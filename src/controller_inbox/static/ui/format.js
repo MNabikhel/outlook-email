@@ -17,15 +17,55 @@ const ABOUT_A_FILE = /\b(attach\w*|file|pdf|document|spreadsheet|workbook|sheet|
 const SENTENCE_END = /(?<!\b(?:p|pp|no|e\.g|i\.e|vs))[.!?](?=\s)|\n/gi;
 const LOCATION = new RegExp([PAGE_AT, SLIDE_AT, SHEET_AT, /\bcells?\s+[A-Z]{1,3}\d/, /!\$?[A-Z]{1,3}\$?\d/].map((re) => re.source).join("|"), "i");
 
-/** "9:30am", "2pm": a time in the app's zone ("2026-10-05T09:30"), as the calendar and every meeting time write it. */
+/** "Sep 22, 10:30am": a stamp ("2026-09-22T14:30:00+00:00") in the app's zone, as the server writes mail's. */
+export function whenSaid(stamp) {
+  const parts = {};
+  const zone = document.body.dataset.tz || undefined;
+  new Intl.DateTimeFormat("en-US", { timeZone: zone, month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(stamp)).forEach((part) => (parts[part.type] = part.value));
+  return `${parts.month} ${parts.day}, ${clockTime(`2000-01-01T${parts.hour}:${parts.minute}`)}`;
+}
+
+/** "9:30am", "2pm": a time in the app's zone ("2026-10-05T09:30"), as every page writes it (clock.clock_time), or
+    "14:00" on a computer set to 24 hours. */
 export function clockTime(stamp) {
   const hh = Number(stamp.slice(11, 13));
   const mm = stamp.slice(14, 16);
+  if (document.documentElement.dataset.hours === "24") return stamp.slice(11, 16);
   return `${((hh + 11) % 12) + 1}${mm === "00" ? "" : `:${mm}`}${hh < 12 ? "am" : "pm"}`;
 }
 
-/** "9:30am–9:45am", or "All day". */
-export const meetingTime = (m) => (m.all_day ? "All day" : `${clockTime(m.start)}–${clockTime(m.end)}`);
+const meetingDay = (day, options) => new Date(`${day}T00:00:00Z`).toLocaleDateString(undefined, { timeZone: "UTC", day: "numeric", ...options });
+const dayPlus = (stamp, n) => new Date(Date.parse(`${stamp.slice(0, 10)}T00:00:00Z`) + n * 86400000).toISOString().slice(0, 10);
+
+/** The last day of a meeting over several days, else "": an all-day one ends the morning after its last day, and one
+    that merely passes midnight ("10pm–2am") is on the day it starts. */
+function lastDay(m) {
+  const first = m.start.slice(0, 10);
+  const end = (m.end || "").slice(0, 10);
+  if (m.all_day) return end > dayPlus(first, 1) ? dayPlus(end, -1) : "";
+  if (end <= first) return "";
+  const hours = (Date.parse(`${m.end}Z`) - Date.parse(`${m.start}Z`)) / 3600000;
+  return end === dayPlus(first, 1) && (hours <= 12 || m.end.slice(11, 16) === "00:00") ? "" : end;
+}
+
+/** "9:30am–9:45am", or "All day"; one over several days with both: "Mon, Oct 5, 9am – Wed, Oct 7, 5pm". */
+export function meetingTime(m) {
+  const last = lastDay(m);
+  const short = { weekday: "short", month: "short" };
+  if (!last) return m.all_day ? "All day" : `${clockTime(m.start)}–${clockTime(m.end)}`;
+  const [from, to] = [meetingDay(m.start.slice(0, 10), short), meetingDay(last, short)];
+  return m.all_day ? `All day, ${from} – ${to}` : `${from}, ${clockTime(m.start)} – ${to}, ${clockTime(m.end)}`;
+}
+
+/** The same with its day in full, for the meeting's own panel: "Monday, October 5 · 9am–10am". */
+export function meetingWhen(m) {
+  const last = lastDay(m);
+  const full = { weekday: "long", month: "long" };
+  const from = meetingDay(m.start.slice(0, 10), full);
+  if (!last) return `${from} · ${m.all_day ? "all day" : meetingTime(m)}`;
+  const to = meetingDay(last, full);
+  return m.all_day ? `${from} – ${to} · all day` : `${from}, ${clockTime(m.start)} – ${to}, ${clockTime(m.end)}`;
+}
 
 /** The calendar on the day of the meeting a citation's sentence names (else the first the answer names), open. */
 function calendarHref(source, context, whole) {

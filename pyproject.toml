@@ -36,7 +36,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0,<10", "aspose-email-foss>=26.3,<27"]
+dev = ["pytest>=8.0,<10", "pytest-xdist>=3.6,<4", "aspose-email-foss>=26.3,<27"]
 # Drives a real Chromium for the tests marked "browser" (pytest -m browser); then run: python -m playwright install chromium
 browser = ["playwright>=1.45,<2"]
 # Reads scanned PDFs and pictures on this computer. Not yet built for Python 3.13+, where Tesseract is used if installed.
@@ -64,7 +64,7 @@ closedesk = "controller_inbox.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-controller_inbox = ["templates/*", "static/*", "static/ui/*"]
+controller_inbox = ["templates/*", "static/*", "static/ui/*", "worth_a_look.json"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

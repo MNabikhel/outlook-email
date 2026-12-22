@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 # About 150 DPI, the long side at most 1,600 pixels: sharp on a laptop screen, quick to send.
 VIEW = vision.Reader("the page view", dpi=150, max_side=1600)
 # Raise when regions are worked out differently, so ones kept by an older version are read again.
-VERSION = 1
+VERSION = 2
 # A page of tiny print can have thousands of runs of text; past this many boxes the page is unreadable anyway.
 MAX_REGIONS = 1500
 # Pages and readings kept; past this, the oldest are dropped.
@@ -141,7 +141,7 @@ def _text_layer(data: bytes, page: int) -> list[dict] | None:
                 turn = sheet.get_rotation() % 360
                 textpage = sheet.get_textpage()
                 try:
-                    if len(textpage.get_text_range().split()) < 5:
+                    if vision.is_scan(sheet, textpage.get_text_range()):
                         return None
                     runs = []
                     for index in range(min(textpage.count_rects(), MAX_REGIONS * 2)):
@@ -241,8 +241,7 @@ def regions(settings: Settings, data: bytes, filename: str, page: int, *, sha256
                 "version": VERSION,
                 "source": "ocr",
                 "regions": [],
-                "reason": "RapidOCR isn't installed, so CloseDesk can't show where it read this scan. "
-                "Double-click CloseDesk once to install it.",
+                "reason": "CloseDesk can't show where it read this scan. " + ocr.missing_note(why_only=True),
             }
         result = {"source": "ocr", "regions": boxes, "reason": "" if boxes else "OCR found no text on this page."}
     result["version"] = VERSION
@@ -372,6 +371,7 @@ def with_model(found: list[dict], model_text: str, sure: dict | None = None) -> 
     lines, cells = _model_lines(model_text)
     # By size only: a phone number's "(509)" reads as a negative figure where its closing bracket touches the digits.
     known = {abs(value) for value in vision.figures("\n".join(lines))}
+    known_days = vision.dates("\n".join(lines))
     line_figures = [{abs(value) for value in vision.figures(line)} for line in lines]
     out = []
     for region, row in zip(found, _rows(found)):
@@ -389,6 +389,9 @@ def with_model(found: list[dict], model_text: str, sure: dict | None = None) -> 
         else:
             text, likeness = _best(region["text"], cells + lines, NEAR)
             agrees = True if likeness >= AGREE else None
+        if agrees is not False and any(day not in known_days for day in vision.dates(region["text"])):
+            # A line alike in all but its date is not the same reading.
+            agrees = False if text and vision.dates(text) else None
         chance = _sure_of(text, figures, agrees, sure_figures, sure_cells) if sure else None
         out.append({**region, "model": {"text": text, "agrees": agrees, "sure": chance}})
     return out

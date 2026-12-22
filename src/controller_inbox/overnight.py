@@ -7,24 +7,27 @@ from the script draft, so the morning board is usable either way.
 
 from __future__ import annotations
 
+import json
 import logging
+import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import calendar_events, cost_codes, link_judge, links, model_choice
-from controller_inbox.actions import local_today
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, long_scans, model_choice, on_hold, statements, trouble
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.file_summaries import summarize_files
-from controller_inbox.folder_mail import ingest_folder, reread_attachments
+from controller_inbox.folder_mail import ingest_folder, list_rereads, reread_attachments
 from controller_inbox.local_llm import LocalReader, check_model, llm_active, stoppable
+from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
-from controller_inbox.fraud import as_model_reads, attachments_locked
+from controller_inbox.fraud import as_model_reads, attachments_locked, finish_rechecks, rechecks_waiting
 from controller_inbox.reading import build_packet, overlay_reading
 from controller_inbox.semantic import index_mail
+from controller_inbox.services import board_day, refresh_digest
 from controller_inbox.store import Store
 from controller_inbox.vision import Result, read_waiting
 
@@ -58,6 +61,9 @@ def run_lock(settings: Settings) -> Iterator[bool]:
             return
         try:
             yield True
+        except sqlite3.DatabaseError as exc:
+            backups.note_damage(settings, exc)  # whatever ran, the next start then offers a copy
+            raise
         finally:
             _unlock(handle)
     finally:
@@ -104,6 +110,33 @@ def waiting_for_reading(store: Store, limit: int) -> list:
     return store.list_emails(model_status="script_draft", held=False, order="queue", limit=limit)
 
 
+UNREAD_KEY = "reading_unread"
+
+
+def _unread(store: Store) -> list[str]:
+    """The ids of the emails the model gave no usable reading of, the one it was asked about longest ago first."""
+    try:
+        found = json.loads(store.get_state(UNREAD_KEY) or "[]")
+    except ValueError:
+        return []
+    return [item for item in found if isinstance(item, str)] if isinstance(found, list) else []
+
+
+def _in_turn(store: Store, limit: int) -> list:
+    """The next ``limit`` emails the model is to read, most important first, and the ones it couldn't read before after
+    all the others: they would be asked first on every run, and stop it before it came to the rest."""
+    unread = {email_id: place for place, email_id in enumerate(_unread(store))}
+    waiting = waiting_for_reading(store, limit + len(unread) if limit > 0 else 0)
+    if unread and len(waiting) < limit + len(unread):  # all that waits: the ones read or corrected since are forgotten
+        still = {email.id for email in waiting}
+        store.set_state(UNREAD_KEY, json.dumps([email_id for email_id in unread if email_id in still]))
+    return sorted(waiting, key=lambda email: unread.get(email.id, -1))[:limit]  # the order stays within the others
+
+
+def _set_aside(store: Store, email_id: str) -> None:
+    store.set_state(UNREAD_KEY, json.dumps([*(item for item in _unread(store) if item != email_id), email_id][-500:]))
+
+
 def read_queue(
     store: Store,
     settings: Settings,
@@ -120,7 +153,7 @@ def read_queue(
     batch = limit if limit is not None else settings.overnight_batch
     # 0 means read none (SQLite would read everything for a negative LIMIT).
     # Held mail is never read by the model, its text no more than its files (waiting_for_reading leaves it out).
-    waiting = waiting_for_reading(store, batch)
+    waiting = _in_turn(store, max(batch, 0))
     if waiting and settings.llm_mode != "off":
         # LM Studio may have unloaded the model since (idle auto-unload, a restart): loaded before the first email,
         # so that email isn't kept waiting while it loads. Nothing to read, nothing loaded.
@@ -155,7 +188,10 @@ def _read_waiting(
         if email is None or attachments_locked(email):
             continue
         packet = build_packet(as_model_reads(store, email), corrections)
+        failed = reader.stats.failed
         parsed = reader.read(packet)
+        if parsed is None and (reader.stats.failed > failed or reader.stats.too_slow):
+            _set_aside(store, email.id)
         if reader.stopped:
             break
         if not parsed:
@@ -164,16 +200,21 @@ def _read_waiting(
         # on it, or another reader may have saved one. The reading is saved onto the email as it is now, and
         # only while it is still the draft the model read; otherwise it waits for the next run.
         current = store.get_email(email.id)
-        if current is None or current.model_status != "script_draft" or build_packet(as_model_reads(store, current), corrections) != packet:
+        if current is None or attachments_locked(current) or current.model_status != "script_draft" or build_packet(as_model_reads(store, current), corrections) != packet:
             continue
         overlay_reading(current, parsed, now=now, tz=settings.tz)
-        store.upsert_email(current)
+        try:
+            store.upsert_email(current)
+        except Changed:
+            continue
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
     # How long this model takes an email here, for Settings to suggest a faster one when it is slow.
     model_choice.record_speed(store, reader.model, reader.stats.typical_seconds, reader.stats.read)
     if reader.stats.stopped_reason:
         result["note"] = f"Stopped reading: {reader.stats.stopped_reason.rstrip('.')}."
+        if reader.stats.last_error:  # what the model or its server said, for the log only
+            log.warning("The reading stopped: %s", reader.stats.last_error)
         if reader.stats.too_slow:
             status = check_model(settings)
             current = status.instances.get(reader.model, (reader.model, 0))[0]
@@ -213,42 +254,54 @@ def run_overnight(
     for it when it isn't running (CloseDesk starting); the scheduled morning run passes False, as nobody is there.
     ``before_reading``: called once the new mail is in and before the model reads it (CloseDesk starting has LM Studio
     load a model then, so the mail isn't held back while it loads)."""
-    with run_lock(settings) as locked:
+    with run_lock(settings) as locked, store.kept_open():
         if not locked:
             raise RunBusy()
-        return _run_overnight(
+        checked_again(store, settings, now, on_progress)
+        result = _run_overnight(
             store, settings, now=now, limit=limit, sync_graph=sync_graph, sync_outlook=sync_outlook, reader=reader,
             on_progress=on_progress, vision_minutes=vision_minutes, should_stop=should_stop, start_outlook=start_outlook,
             before_reading=before_reading,
         )
+        backups.daily(store, settings)  # after the day's first run: with what it read
+        return result
 
 
 def outlook_run(
-    store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None, auto: bool = False
+    store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None, auto: bool = False,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict:
     """Sync classic Outlook, then, when that brought or removed mail, let the model read what came in and write the
     digest again. What Settings → Sync now and the automatic sync (``auto``) run. Raises ``RunBusy`` like
     ``run_overnight``. The automatic sync doesn't start Outlook, and says why it couldn't sync only when that
     changed since the last time, so a closed Outlook isn't announced every few minutes."""
     now = now or datetime.now(timezone.utc)
-    with run_lock(settings) as locked:
+    with run_lock(settings) as locked, store.kept_open():
         if not locked:
             raise RunBusy()
         from controller_inbox import outlook_sync
 
-        report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
+        checked_again(store, settings, now, on_progress)
+        with long_scans.stopped_by(should_stop):
+            report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
+        scans_read = _rest_of_scans(store, settings, on_progress, should_stop)
+        # CloseDesk left open overnight makes the day's copy here. Before the model reads: that can take long.
+        backups.daily(store, settings)
+        unsaid = _not_said_yet(store, report)
         result = {"kind": "outlook", "outlook": report, "message": _outlook_message(report)}
         note = report.get("note") or ""
         said_before = store.get_state(OUTLOOK_NOTE_KEY) or ""
         store.set_state(OUTLOOK_NOTE_KEY, note)
-        if note or not outlook_sync.changed(report):
-            result["quiet"] = not note or (auto and note == said_before)
+        if note or not (outlook_sync.changed(report) or scans_read):
+            result["quiet"] = (auto and note == said_before) if note else not unsaid
             return result
         reading = read_queue(store, settings, now=now, on_progress=on_progress)
         cost_codes.refresh(store, settings)
         if on_progress:
             on_progress("digest", 1, 1, "Writing the digest")
-        as_of = local_today(settings.tz, now)
+        as_of = board_day(store, settings, now)
+        statements.refresh(store, settings)
+        on_hold.refresh(store, settings)
         payload = build_digest(
             store,
             as_of=as_of,
@@ -267,7 +320,34 @@ def outlook_run(
         return result
 
 
+def checked_again(store: Store, settings: Settings, now: datetime | None = None, on_progress: Progress | None = None) -> None:
+    """Finish checking a sender's or domain's mail for fraud again after a verdict on them, when CloseDesk was closed
+    before it was done. A failure here stops nothing: what is left is tried again at the next run."""
+    try:
+        if rechecks_waiting(store):
+            finish_rechecks(store, settings, now=now, on_progress=(lambda i, n, whose: on_progress("rechecking", i, n, whose)) if on_progress else None)
+            refresh_digest(store, settings)
+    except Exception:
+        log.warning("Checking mail for fraud again stopped; the next run carries on", exc_info=True)
+
+
 OUTLOOK_NOTE_KEY = "outlook_last_note"
+OUTLOOK_FAILED_KEY = "outlook_failed_said"
+
+
+def _not_said_yet(store: Store, report: dict) -> bool:
+    """Whether something couldn't be read that the last sync didn't say (a message Outlook won't hand over, a folder
+    that isn't there). It goes first, as only the first is said in full."""
+    failed = report.get("failed") or []
+    try:
+        said = set(json.loads(store.get_state(OUTLOOK_FAILED_KEY) or "[]"))
+    except ValueError:
+        said = set()
+    keys = [str(row.get("entry_id") or row["error"]) for row in failed]
+    report["failed"] = [row for _key, row in sorted(zip(keys, failed, strict=True), key=lambda pair: pair[0] in said)]
+    if not report.get("note"):
+        store.set_state(OUTLOOK_FAILED_KEY, json.dumps(keys))
+    return any(key not in said for key in keys)
 
 
 def _sync_outlook(
@@ -293,12 +373,25 @@ def _sync_outlook(
         note = str(exc)  # written to be read as it is
     except Exception as exc:  # the drop folder and the digest still happen
         log.warning("Syncing Outlook failed", exc_info=True)
-        note = outlook_desktop.trouble("Outlook couldn't be read this time", exc)
+        backups.note_damage(settings, exc)
+        note = trouble.said(exc, settings.data_dir) or outlook_desktop.trouble("Outlook couldn't be read this time", exc)
     # Settings → Sync inbox says so until a sync works again; unless the user disconnected while it ran (connecting
     # again starts afresh).
     if outlook_sync.config(store)["consent"]:
         outlook_sync.note_failure(store, note, now)
     return {"note": note}
+
+
+def _rest_of_scans(store: Store, settings: Settings, on_progress: Progress | None, should_stop: Callable[[], bool] | None) -> int:
+    """The pages of long scans left while the mail came in (long_scans.py). A failure here doesn't end the run."""
+    try:
+        return long_scans.read_rest(
+            store, settings, should_stop=should_stop, on_progress=(lambda i, n, name: on_progress("scans", i, n, name)) if on_progress else None,
+        )
+    except Exception as exc:
+        log.warning("Reading the rest of the scans stopped; the next run carries on", exc_info=True)
+        backups.note_damage(settings, exc)
+        return 0
 
 
 def _outlook_message(report: dict) -> str:
@@ -328,11 +421,9 @@ def _run_overnight(
 ) -> dict:
     now = now or datetime.now(timezone.utc)
     settings.ensure_data_dir()
-    # Files kept from before a new reader version are read again first, so the mail read below (with this version)
-    # isn't read twice.
-    reread = reread_attachments(
-        store, settings, on_progress=(lambda i, n, name: on_progress("rereading", i, n, name)) if on_progress else None
-    )
+    # Which files are to be read again for a new reader version: listed first, so the mail read below (with this version)
+    # isn't read twice, and read again after it, so new mail doesn't wait for them.
+    list_rereads(store, settings)
     # Mail stored before emails were linked is filed under its keys: a few seconds here, so the dashboard isn't kept
     # waiting, and the rest in the background (cli._link_stored_mail) or the next run. A failure here stops nothing.
     try:
@@ -343,7 +434,8 @@ def _run_overnight(
         calendar_events.catch_up_invites(store, settings, now=now)  # once, after an update: stored invitations
     except Exception:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
-    outlook = _sync_outlook(store, settings, sync_outlook, now, on_progress, start=start_outlook)
+    with long_scans.stopped_by(should_stop):
+        outlook = _sync_outlook(store, settings, sync_outlook, now, on_progress, start=start_outlook)
     folder_report: dict = {}
     ingested = ingest_folder(
         store,
@@ -351,6 +443,7 @@ def _run_overnight(
         now=now,
         report=folder_report,
         on_progress=(lambda i, n, name: on_progress("importing", i, n, name)) if on_progress else None,
+        should_stop=should_stop,
     )
     graph_note = ""
     graph_count = 0
@@ -363,15 +456,23 @@ def _run_overnight(
     except Exception:  # the rest of the run still happens
         log.warning("Reading invitations again failed", exc_info=True)
 
+    scans_read = _rest_of_scans(store, settings, on_progress, should_stop)
+    reread = reread_attachments(
+        store, settings, now=now, should_stop=should_stop,
+        on_progress=(lambda i, n, name: on_progress("rereading", i, n, name)) if on_progress else None,
+    )
     if before_reading:
         before_reading()
     reading = read_queue(store, settings, limit=limit, now=now, reader=reader, on_progress=on_progress)
     # After reading: the model may have filed more mail as AP invoices, and the workbook may have changed.
     coded = cost_codes.refresh(store, settings)
     stats = reading["stats"]
+    # The model or its server gave up: nothing more is asked of it. One whose replies about the emails couldn't be used
+    # still answers, and a file or a scan may go better.
+    server_failed = bool(stats and stats.stopped_reason and not stats.unusable)
     # Scans first, so the summaries below are written from the pages as read both ways.
     looked = Result()
-    if reading["model"] and not (stats and stats.stopped_reason):
+    if not server_failed:  # also with no chat model loaded: a document reader needs none
         try:
             looked = read_waiting(
                 store, settings, minutes=vision_minutes, should_stop=should_stop,
@@ -386,7 +487,7 @@ def _run_overnight(
     # prompt it was hung up on, so a related-mail question would wait behind it (with one request at a time), run out
     # of time too and be blamed for it: none is asked this run.
     cut_short = False
-    if reading["model"] and not (stats and stats.stopped_reason) and settings.overnight_file_summaries:
+    if reading["model"] and not server_failed and settings.overnight_file_summaries:
         with stoppable() as stop:  # the page's Stop hangs up on the summary being written
             summarized = summarize_files(
                 store,
@@ -398,9 +499,12 @@ def _run_overnight(
             )
         cut_short = bool(stopped_notes) or stop.done
     # Runs whenever an embedding model answers, even with no chat model loaded.
-    indexed = max(0, index_mail(store, settings, on_progress=(lambda i, n, _name: on_progress("indexing", i, n, "")) if on_progress else None))
+    indexed = index_mail(store, settings, on_progress=(lambda i, n, _name: on_progress("indexing", i, n, "")) if on_progress else None)
+    if indexed < 0:
+        stopped_notes.append("Search by meaning isn't up to date: its model in LM Studio stopped answering. The next run carries on.")
+        indexed = 0
     ai_linked = 0
-    if reading["model"] and not (stats and stats.stopped_reason) and settings.overnight_ai_links and not cut_short:
+    if reading["model"] and not server_failed and settings.overnight_ai_links and not cut_short:
         if on_progress:
             on_progress("linking", 1, 1, "")  # the stage's label says it all
         with stoppable():  # and on the question being asked
@@ -408,7 +512,9 @@ def _run_overnight(
 
     if on_progress:
         on_progress("digest", 1, 1, "Writing the digest")
-    as_of = local_today(settings.tz, now)
+    as_of = board_day(store, settings, now)
+    statements.refresh(store, settings)
+    on_hold.refresh(store, settings)
     payload = build_digest(
         store,
         as_of=as_of,
@@ -425,6 +531,7 @@ def _run_overnight(
         "ingested": len(ingested),
         "already_read": folder_report.get("already_read", 0),
         "failed_files": folder_report.get("failed", []),
+        "files_left": folder_report.get("left", ""),  # still in the drop folder, and why
         "graph_synced": graph_count,
         "graph_note": graph_note,
         "outlook": outlook,
@@ -434,6 +541,7 @@ def _run_overnight(
         "ai_linked": ai_linked,
         "pages_seen": looked.pages,
         "files_reread": reread,
+        "scans_finished": scans_read,
         "meetings_refreshed": meetings_refreshed,
         "invoices_coded": coded,
         "indexed_for_search": indexed,
@@ -462,18 +570,35 @@ def _run_overnight(
     return summary
 
 
+GRAPH_NOTE_KEY = "graph_last_note"
+
+
+def graph_since(store: Store, settings: Settings, now: datetime) -> datetime:
+    """When Microsoft 365 was last read, to read what came since. A time still to come was stamped while the computer's
+    clock was ahead: asked for what came after it, Microsoft 365 would have nothing new until then."""
+    last = parse_stamp(store.get_state("last_sync_at"))
+    return last if last and last <= now else now - timedelta(hours=settings.lookback_hours)
+
+
 def _sync_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, str]:
+    count, note = _read_graph(store, settings, now)
+    store.set_state(GRAPH_NOTE_KEY, note)  # shown on Today and in Settings until a read works
+    return count, note
+
+
+def _read_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, str]:
     try:
         from controller_inbox.cli import _graph_mailbox
         from controller_inbox.pipeline import ingest_mailbox
 
         mailbox = _graph_mailbox(settings)
-        last = store.get_state("last_sync_at")
-        after = parse_stamp(last) or now - timedelta(hours=settings.lookback_hours)
+        after = graph_since(store, settings, now)
         records = ingest_mailbox(mailbox, store, settings, received_after=after, now=now)
         return len(records), ""
     except Exception as exc:
-        return 0, str(exc)
+        log.warning("Couldn't read Microsoft 365 mail", exc_info=True)
+        backups.note_damage(settings, exc)
+        return 0, trouble.said(exc, settings.data_dir) or str(exc)[:300]
 
 
 def _log(summary: dict, *, store: Store) -> str:
@@ -487,9 +612,9 @@ def _log(summary: dict, *, store: Store) -> str:
         f"- Already filed earlier (skipped): {summary['already_read']}",
         f"- Files that could not be read (moved to inbox/failed): {len(summary['failed_files'])}",
         f"- Outlook messages pulled: {summary['graph_synced']}",
-        f"- Read by Bionic this run: {summary['read_by_bionic']}"
+        f"- Read by the local model this run: {summary['read_by_bionic']}"
         + (f" (about {summary['avg_seconds']}s each)" if summary["avg_seconds"] else ""),
-        f"- Still waiting on Bionic: {summary['waiting_on_bionic']}",
+        f"- Still waiting for the local model: {summary['waiting_on_bionic']}",
         f"- Attachments summarized for Ask CloseDesk: {summary.get('files_summarized', 0)}",
         f"- Scanned pages read with the vision model: {summary.get('pages_seen', 0)}",
         f"- Emails and file sections added to search by meaning: {summary.get('indexed_for_search', 0)}",
@@ -500,6 +625,8 @@ def _log(summary: dict, *, store: Store) -> str:
     ]
     for row in summary["failed_files"]:
         lines.append(f"Could not read {row['file']}: {row['error']}")
+    if summary.get("files_left"):
+        lines += [summary["files_left"], ""]
     if summary["graph_note"]:
         lines += [f"Outlook sync note: {summary['graph_note']}", ""]
     if summary.get("outlook_message"):
@@ -510,10 +637,9 @@ def _log(summary: dict, *, store: Store) -> str:
             lines.append(summary["model_note"])
     else:
         lines += [
-            "Bionic was off. Every message is a script draft in a folder, with text, amounts, and dates already pulled.",
+            "The local model was off. Every message is a script draft in a folder, with text, amounts, and dates already pulled.",
             summary["model_note"] or "",
             "Start the LM Studio server with a model loaded, and run this again.",
-            "Or open the closedesk-inbox skill in Bionic Studio and let the agent call the tools.",
         ]
     lines += ["", "## Still waiting"]
     waiting = waiting_for_reading(store, 30)
@@ -524,7 +650,7 @@ def _log(summary: dict, *, store: Store) -> str:
         lines.append("- None. The queue is clear.")
     lines += ["", "## Important"]
     for email in store.list_emails(folder="important", order="score", limit=20):
-        mark = "Bionic" if email.model_status == "bionic" else email.model_status
+        mark = {"bionic": "read by the local model", "corrected": "corrected by you"}.get(email.model_status, "script draft")
         lines.append(f"- [{mark}] {email.subject} — {email.summary}")
     lines.append("")
     return "\n".join(lines)

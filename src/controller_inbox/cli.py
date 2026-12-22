@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import argparse
 import csv
 import io
@@ -16,13 +17,14 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm
+from controller_inbox import local_llm, long_scans, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
-from controller_inbox.fraud import _cell
+from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
 from controller_inbox.pipeline import ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
+from controller_inbox.services import board_day
 from controller_inbox.store import Store
 
 DEMO_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
@@ -157,20 +159,32 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox import app_window
 
         return app_window.main(args)
+    opens = args.cmd in ("run", "serve")
     try:
-        settings = load_settings()
-        store = Store(settings.db_path)
-    except (ValueError, OSError, sqlite3.Error):
+        settings, store = _open_database(look=opens)
+    except (ValueError, OSError, sqlite3.Error) as exc:
         # A line in .env that isn't valid, a folder that can't be written, a database that can't be read: said in
-        # plain words with what to do, not as a traceback.
-        from controller_inbox import doctor
+        # plain words with what to do, not as a traceback. A damaged database can be put back from a copy there: then
+        # it opens after all. One damaged only in part opens as it is when the person leaves it so.
+        from controller_inbox import backups, doctor
 
         print("CloseDesk can't start yet:\n")
-        doctor.main()
-        return 1
+        in_order = doctor.main(ask=opens) == 0
+        if not in_order and (not opens or not backups.is_damage(exc)):
+            return 1
+        if isinstance(exc, backups.Gone) and not in_order and _still_gone():
+            return 1  # not answered yet: an empty board now would put the question away
+        # Put back from its copy; or nothing is found wrong any more (another CloseDesk was just making the database).
+        try:
+            settings, store = _open_database()
+        except (ValueError, OSError, sqlite3.Error) as again:
+            if in_order:
+                print(f"\nIt still can't start. What went wrong: {again}")
+            return 1
+        print("\nCloseDesk opens now.\n")
     apply_saved_timezone(settings, store)
     apply_saved_mode(settings, store)
-    local_llm.remember_thinking(store)
+    local_llm.remember_learned(store)
 
     if args.cmd == "run":
         return _run(settings, store, args)
@@ -188,27 +202,34 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox.overnight import RunBusy
 
         try:
-            records, payload = load_sample(store, settings)
-        except RunBusy as exc:
+            records, payload = load_sample(store, settings, replace=args.force)
+        except (RunBusy, RealMail) as exc:
             print(exc)
             return 2
         _print_run_summary(records, payload)
+        from controller_inbox import backups
+
+        if backups.copies(settings):
+            print(f"\nCopies of the database from before are still in {backups.folder(settings)}, with the mail that was in it: delete that folder to be rid of them.")
         if args.serve:
             return _serve(settings, store, host=args.host, port=args.port)
         print("\nNext: python -m controller_inbox serve")
         return 0
 
     if args.cmd == "auth":
-        mailbox = _graph_mailbox(settings)
+        mailbox = _graph_mailbox(settings, interactive=True)
         user = mailbox.client.signed_in_user()
+        from controller_inbox.overnight import GRAPH_NOTE_KEY
+
+        store.set_state(GRAPH_NOTE_KEY, "")
         print(f"Signed in as {user.get('displayName')} <{user.get('mail') or user.get('userPrincipalName')}>")
         return 0
 
     if args.cmd == "sync":
-        mailbox = _graph_mailbox(settings)
+        mailbox = _graph_mailbox(settings, interactive=sys.stdin is not None and sys.stdin.isatty())
         hours = args.hours if args.hours is not None else settings.lookback_hours
         after = datetime.now(timezone.utc) - timedelta(hours=hours)
-        from controller_inbox.overnight import RunBusy, run_lock
+        from controller_inbox.overnight import GRAPH_NOTE_KEY, RunBusy, run_lock
 
         # The scheduled run and the dashboard read the same mailbox and move the same cursor.
         with run_lock(settings) as locked:
@@ -216,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(RunBusy())
                 return 0
             records = ingest_mailbox(mailbox, store, settings, received_after=after)
+            store.set_state(GRAPH_NOTE_KEY, "")
         print(f"Classified {len(records)} message(s).")
         _print_run_summary(records, None)
         return 0
@@ -237,7 +259,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         now = datetime.now(settings.tz)
         try:
-            as_of = datetime.strptime(args.date, "%Y-%m-%d").date() if args.date else local_today(settings.tz, now)
+            as_of = datetime.strptime(args.date, "%Y-%m-%d").date() if args.date else board_day(store, settings, now)
+            if not 1970 <= as_of.year <= 2200:  # the days around the first and last dates there are can't be counted
+                raise ValueError(args.date)
         except ValueError:
             print(f"Not a real date: {args.date}. Use YYYY-MM-DD, for example 2026-02-28.")
             return 2
@@ -266,14 +290,15 @@ def main(argv: list[str] | None = None) -> int:
                 print(RunBusy())
                 return 0
             records = ingest_folder(store, settings, report=report)
+            long_scans.read_rest(store, settings)
         if records:  # none is said below ("Nothing new.")
             print(f"{new_files_said(len(records))} from {settings.inbox_incoming}")
         if report.get("already_read"):
             print(f"{report['already_read']} were already filed earlier and were left as they were.")
         for row in report.get("failed", []):
             print(f"Could not read {row['file']}: {row['error']} (moved to {settings.inbox_failed})")
-        if report.get("waiting"):
-            print(f"{len(report['waiting'])} file(s) were left for a later run (still copying in, or waiting for their message).")
+        if report.get("left"):
+            print(report["left"])
         if not records:
             print(f"Nothing new. Drop .msg or .eml files in {settings.inbox_incoming}")
             print(f"Put related attachments in {settings.inbox_attachments}/<message name>/")
@@ -287,7 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox.fraud import log_csv
 
         if args.csv:
-            sys.stdout.write(log_csv(store))
+            _print_csv(log_csv(store))
             return 0
         rows = store.fraud_log(limit=args.limit)
         if not rows:
@@ -325,10 +350,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "export":
         text = export_actions_csv(store)
         if args.output:
-            Path(args.output).write_text(text, encoding="utf-8")
+            try:
+                # As the page's download: with the mark that says it is UTF-8, for Excel, and each row's own line end kept.
+                Path(args.output).write_text(text, encoding="utf-8-sig", newline="")
+            except OSError as exc:
+                print(f"Couldn't write {args.output} ({exc.strerror or exc}). Check that its folder is there and that the "
+                      "file isn't open in Excel, then try again.")
+                return 1
             print(f"Wrote {args.output}")
         else:
-            sys.stdout.write(text)
+            _print_csv(text)
         return 0
 
     if args.cmd == "export-fixes":
@@ -344,13 +375,19 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "status":
+        from controller_inbox import outlook_sync
         from controller_inbox.local_llm import check_model
 
         counts = store.counts()
         model = check_model(settings, use_cache=False)
+        routes = outlook_sync.routes(store, settings)
+        synced = {"classic": store.get_state(outlook_sync.LAST_SYNC_KEY), "graph": store.get_state("last_sync_at")}
         info = {
             "database": str(settings.db_path),
             "drop_folder": str(settings.inbox_incoming),
+            "outlook_connected": bool(routes),
+            "outlook_through": routes,
+            "outlook_last_sync": synced["classic"],
             "graph_configured": settings.graph_configured,
             "local_model": model.to_dict(),
             "last_sync": store.get_state("last_sync_at"),
@@ -363,7 +400,12 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"Database: {info['database']}")
         print(f"Drop folder: {info['drop_folder']}")
-        print(f"Outlook connected: {settings.graph_configured}")
+        for route in routes:
+            last = parse_stamp(synced[route])
+            when = f"last synced {last.astimezone(settings.tz):%Y-%m-%d %H:%M}" if last else "not synced yet"
+            print(f"Outlook connected: yes, {OUTLOOK_ROUTES[route]} ({when})")
+        if not routes:
+            print("Outlook connected: no")
         print(model.describe())
         print(f"Last run: {info['last_run'] or 'never'}")
         for key, value in counts.items():
@@ -382,6 +424,12 @@ def main(argv: list[str] | None = None) -> int:
         except RunBusy as exc:
             print(exc)
             return 0
+        except (sqlite3.Error, OSError) as exc:
+            said = trouble.said(exc, settings.data_dir)
+            if not said:
+                raise
+            print(said)
+            return 1
         _print_overnight(result)
         return 0
 
@@ -399,6 +447,10 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def make_digest(store: Store, settings: Settings, *, as_of, now: datetime) -> dict:
+    from controller_inbox import on_hold, statements
+
+    statements.refresh(store, settings)
+    on_hold.refresh(store, settings)
     return build_digest(
         store,
         as_of=as_of,
@@ -409,14 +461,49 @@ def make_digest(store: Store, settings: Settings, *, as_of, now: datetime) -> di
     )
 
 
-def load_sample(store: Store, settings: Settings):
-    """Replace the mail with the sample mailbox. Setup choices, the trust list and conversations stay.
-    Raises ``RunBusy`` while a run is reading mail, rather than clearing the database under it."""
+def _still_gone() -> bool:
+    from controller_inbox import backups
+
+    try:
+        backups.opens(load_settings())
+    except backups.Gone:
+        return True
+    except (ValueError, OSError, sqlite3.Error):
+        pass
+    return False
+
+
+def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
+    """The settings and the database. ``look``: the whole of it is looked over first when the last copy found it damaged
+    (backups.py): SQLite opens a database damaged in part, and says so only once that part is read. One that is empty or
+    not there is begun here, but not while a copy holds mail (``backups.Gone``)."""
+    from controller_inbox import backups
+
+    settings = load_settings()
+    if look:
+        backups.look_if_noted(settings)
+    backups.opens(settings)
+    return settings, Store(settings.db_path)
+
+
+class RealMail(RuntimeError):
+    """There is mail of the user's own, which the sample mailbox never replaces."""
+
+    def __init__(self) -> None:
+        super().__init__("You have mail of your own in CloseDesk, so the sample mailbox wasn't loaded.")
+
+
+def load_sample(store: Store, settings: Settings, *, replace: bool = False):
+    """Load the sample mailbox, in place of an earlier one. Setup choices, the trust list and conversations stay.
+    Raises ``RunBusy`` while a run is reading mail, rather than clearing the database under it, and ``RealMail`` when
+    there is mail that isn't the sample's, unless it is to be erased (``replace``)."""
     from controller_inbox.overnight import RunBusy, run_lock
 
     with run_lock(settings) as locked:
         if not locked:
             raise RunBusy()
+        if not replace and store.real_mail_count():
+            raise RealMail()  # another run stored it since the page was asked
         store.clear_mail()
         records = ingest_demo(store, settings, now=DEMO_NOW)
         as_of = local_today(settings.tz, DEMO_NOW)
@@ -441,7 +528,7 @@ def _run(settings: Settings, store: Store, args) -> int:
     def progress(stage: str, done: int, total: int, note: str) -> None:
         print(_progress_line(stage, done, total, note), flush=True)
 
-    def read_new_mail(on_progress=progress) -> dict:
+    def read_new_mail(on_progress=progress, should_stop=None) -> dict:
         from controller_inbox.model_choice import load_at_start, load_said
 
         loaded = {"message": ""}
@@ -454,7 +541,7 @@ def _run(settings: Settings, store: Store, args) -> int:
                 print(f"  {loaded['message']}", flush=True)
 
         # Nobody should wait on minutes-long page reads for the dashboard to open.
-        result = run_overnight(store, settings, limit=args.limit, on_progress=on_progress, vision_minutes=0, before_reading=load_model)
+        result = run_overnight(store, settings, limit=args.limit, on_progress=on_progress, vision_minutes=0, before_reading=load_model, should_stop=should_stop)
         if loaded["message"]:
             stopped = bool(result.get("model") and result.get("model_note"))
             result["model_load"] = load_said(loaded, stopped=stopped)
@@ -476,7 +563,7 @@ def _run(settings: Settings, store: Store, args) -> int:
     from controller_inbox import doctor
 
     wanted = args.port or settings.port
-    if reopened and not doctor.listening(host, reopened):
+    if reopened and doctor.port_free(host, reopened):
         port, running = reopened, False
     else:
         port, running = _port_to_use(host, wanted)
@@ -487,11 +574,18 @@ def _run(settings: Settings, store: Store, args) -> int:
         return 1
     url = f"http://{host}:{port}/"
     if running:
-        print(f"\nCloseDesk is already open in another window: showing it ({url}).")
+        print(ALREADY_OPEN.format(url=url))
+        older = doctor.opened_before_update(host, port)
+        if older:
+            print(
+                f"\nThe one that is open is still {older}, from before the update. To use the new version, close that "
+                "one (its window, or the black window it runs in), then open CloseDesk again."
+            )
         if not args.no_browser:
             import webbrowser
 
             webbrowser.open(url)
+        _shortcut_beside_an_open_one()
         return 0
     print(f"\nOpening {url}  (leave this window open; press Ctrl+C to stop)")
     # On that port no second tab is opened; on another (it was taken), the waiting page can't find it, so one is.
@@ -499,14 +593,27 @@ def _run(settings: Settings, store: Store, args) -> int:
         _open_browser_soon(url)
     # The dashboard opens first; the new mail is read behind it, its progress on the page's top bar (a local model
     # can take a minute an email: it read all of it before the page opened).
-    return _serve(settings, store, host=host, port=port, startup=lambda job_progress: _read_behind(read_new_mail, progress, job_progress))
+    return _serve(settings, store, host=host, port=port, startup=lambda job_progress, stopping: _read_behind(lambda say: read_new_mail(say, stopping), progress, job_progress, stopping))
+
+
+def _shortcut_beside_an_open_one() -> None:
+    """A launcher found CloseDesk open and shows that one: the shortcut is made and kept right all the same, as where
+    CloseDesk is started. (One open since before an update that brought the shortcut never made it, and each start
+    after that only showed it: no shortcut, and nothing said.)"""
+    from controller_inbox import shortcut, updates
+
+    if not updates.launcher_here():
+        return
+    said = shortcut.upkeep(new_environment=os.environ.pop(shortcut.NEW_ENVIRONMENT_ENV, "") == "1")
+    if said.message:
+        print(f"\n{said.message}", flush=True)
 
 
 # What the launcher window calls each step of a run (shorter than the pages' web_api.STAGES for some).
 _STEPS = {
-    "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "rereading": "Re-reading file",
+    "waiting": "Waiting for the run before to end", "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "scans": "Reading the rest of long scans", "rereading": "Re-reading file",
     "reading": "Model reading", "summarizing": "Summarizing attachments", "vision": "Reading scans with the vision model",
-    "indexing": "Indexing for search", "linking": "Looking for related mail", "digest": "Writing digest",
+    "indexing": "Indexing for search", "rechecking": "Checking for fraud again", "linking": "Looking for related mail", "digest": "Writing digest",
 }
 
 
@@ -517,19 +624,35 @@ def _progress_line(stage: str, done: int, total: int, note: str) -> str:
     return f"  {_STEPS.get(stage, stage)}{suffix}" + (f": {note[:100]}" if note else "")
 
 
-def _read_behind(read_new_mail, say, show) -> dict:
+# How long the start's reading waits for another run to end, and how often it looks. A CloseDesk just closed can take 15
+# seconds to end, its run with it: opened again meanwhile, the new mail wasn't read, and nothing said so.
+BUSY_WAIT, BUSY_LOOK = 60.0, 2.0
+
+
+def _read_behind(read_new_mail, say, show, stopping=lambda: False) -> dict:
     """The start's reading of new mail, as the page's background job: its progress on the page (``show``) and in this
-    window (``say``), and what it did in this window when done."""
+    window (``say``), and what it did in this window when done. ``stopping``: whether it was asked to stop."""
     from controller_inbox.overnight import RunBusy
 
     def both(stage: str, done: int, total: int, note: str) -> None:
         show(stage, done, total, note)
         say(stage, done, total, note)
 
+    def once_free() -> dict:
+        until = time.monotonic() + BUSY_WAIT
+        while True:
+            try:
+                return read_new_mail(both)
+            except RunBusy:
+                if stopping() or time.monotonic() >= until:
+                    raise
+                both("waiting", 0, 0, "")
+                time.sleep(BUSY_LOOK)
+
     try:
-        result = read_new_mail(both)
+        result = once_free()
     except RunBusy as exc:
-        # The overnight schedule (or another run) is reading now: nothing the user did, so the page says nothing.
+        # The overnight schedule (or another run) is reading, and goes on: nothing the user did, so the page says nothing.
         print(exc, flush=True)
         return {"kind": "outlook", "quiet": True, "message": str(exc)}
     except Exception as exc:
@@ -545,9 +668,10 @@ def _port_to_use(host: str, port: int) -> tuple[int, bool]:
     port (LM Studio's server set to it, say), the next free one is used and said; 0 when none is free."""
     from controller_inbox import doctor
 
-    if not doctor.listening(host, port):
+    answers = doctor.listening(host, port)
+    if not answers and doctor.can_open(host, port):
         return port, False
-    found = doctor.closedesk_on(host, port)
+    found = doctor.closedesk_on(host, port) if answers else ""
     if found == "mine":
         return port, True
     # Only this folder's CloseDesk, run by this person, is shown: another's (another folder's, or another person's on
@@ -558,7 +682,8 @@ def _port_to_use(host: str, port: int) -> tuple[int, bool]:
     if not other:
         print(f"\nPort {port} and the twenty after it are all in use. Set CONTROLLER_INBOX_PORT in .env to a free port.")
         return 0, False
-    print(f"\n{doctor.ANOTHER[found]} is using port {port}, so CloseDesk uses {other} this time.")
+    why = f"{doctor.ANOTHER[found]} is using port {port}" if answers else doctor.KEPT_BACK.format(port=port)
+    print(f"\n{why}, so CloseDesk uses {other} this time.")
     return other, False
 
 
@@ -605,6 +730,8 @@ def _print_overnight(result: dict) -> None:
     )
     for row in result.get("failed_files", []):
         print(f"Could not read {row['file']}: {row['error']} (moved to inbox/failed)")
+    if result.get("files_left"):
+        print(result["files_left"])
     if result.get("model_note"):
         print(result["model_note"])
     if result["waiting_on_bionic"]:
@@ -613,11 +740,44 @@ def _print_overnight(result: dict) -> None:
     print(f"Log: {result['log_path']}")
 
 
+ALREADY_OPEN = "\nCloseDesk is already open in another window: showing it ({url})."
+# Set once this CloseDesk answers on its port (``_run_server``).
+_answering = threading.Event()
+
+
 def _open_browser_soon(url: str) -> None:
-    import threading
+    """Open the page once CloseDesk answers there: a slow computer opened it first, on "can't be reached". A start that
+    fails opens none."""
     import webbrowser
 
-    threading.Timer(1.5, lambda: webbrowser.open(url)).start()
+    global _answering
+    answering = _answering = threading.Event()
+
+    def when_it_answers() -> None:
+        answering.wait()
+        webbrowser.open(url)
+
+    threading.Thread(target=when_it_answers, name="open-browser", daemon=True).start()
+
+
+def _opened_meanwhile(host: str, port: int, *, wait: float = 0.0) -> bool:
+    """Whether this CloseDesk, started a moment before by a second double-click, has the port by now (it said nothing
+    there as this one looked). It was the one with the error, "address already in use". ``wait``: how long one that is
+    just opening may take to answer."""
+    from controller_inbox import doctor
+
+    until = time.monotonic() + wait
+    while doctor.listening(host, port):
+        found = doctor.closedesk_on(host, port)
+        if found == "mine":
+            from controller_inbox.app_window import url_for
+
+            print(ALREADY_OPEN.format(url=url_for(host, port)), flush=True)
+            return True
+        if found or time.monotonic() >= until:
+            return False
+        time.sleep(0.2)
+    return False
 
 
 def _llm_check(settings: Settings, store: Store, *, sample: bool) -> int:
@@ -678,7 +838,8 @@ def _print_run_summary(records, payload) -> None:
         print(f"\nDigest {payload['date']}: {payload['headline']}")
 
 
-def _graph_mailbox(settings: Settings):
+def _graph_mailbox(settings: Settings, *, interactive: bool = False):
+    """``interactive``: someone is at the terminal, so a sign-in that has run out can be asked for there."""
     if not settings.graph_configured:
         raise SystemExit(
             "Azure is not configured. Set AZURE_CLIENT_ID (and optionally AZURE_TENANT_ID) "
@@ -692,13 +853,14 @@ def _graph_mailbox(settings: Settings):
         client_secret=settings.azure_client_secret,
         mailbox=settings.mailbox,
         cache_path=settings.token_cache_path,
+        interactive=interactive,
     )
     return GraphMailbox(client)
 
 
 def _serve(settings: Settings, store: Store, host: str | None, port: int | None, *, startup=None) -> int:
     """Run the dashboard. ``startup``: work for the page's background job as it opens (``run``'s reading of new
-    mail), given the job's progress function. Returns 0, or ``updates.UPDATE_AND_RESTART`` when Settings' Update
+    mail), given the job's progress function and whether it was asked to stop. Returns 0, or ``updates.UPDATE_AND_RESTART`` when Settings' Update
     button stopped it."""
     from controller_inbox.web import allowed_hosts, create_app, is_loopback
 
@@ -714,14 +876,21 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
             return 1
         print(f"CloseDesk is at http://{settings.host}:{port}/  (press Ctrl+C to stop)")
     app = create_app(settings, store)
+    if _opened_meanwhile(settings.host, port):
+        return 0  # before this one starts reading the new mail beside it
     if startup is not None:
         # Before the automatic sync's first check, so the two don't both start: it waits while this runs.
-        app.state.job.start(startup, about={"kind": "startup", "auto": True})
+        job = app.state.job
+        job.start(lambda progress: startup(progress, lambda: job.stopping), about={"kind": "startup", "auto": True})
     # Automatic Outlook sync while the dashboard is open (Settings → Sync inbox).
     app.state.start_outlook_sync()
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     threading.Thread(target=_link_stored_mail, args=(settings, store), name="link-mail", daemon=True).start()
+    # Today's copy of the database (Settings → Backups), beside the start.
+    from controller_inbox import backups
+
+    threading.Thread(target=backups.daily, args=(store, settings), name="daily-copy", daemon=True).start()
     if not is_loopback(settings.host):
         names = ", ".join(sorted(allowed_hosts(settings.host, settings.allowed_hosts)))
         print(
@@ -745,7 +914,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     if updates.launcher_here():
         # Started by a launcher (or the window): the CloseDesk shortcut is made the first time, and kept right after
         # that (shortcut.py), beside the start.
-        shortcut.upkeep_soon(new_environment=new_environment)
+        shortcut.upkeep_soon(new_environment=new_environment, heard=app.state.shortcut_note.put)
     _run_server(app, host=host or settings.host, port=port or settings.port)
     # Settings' Update button (or the question's) stopped it: the launcher updates CloseDesk and starts it again.
     if getattr(app.state, "update_asked", False):
@@ -773,11 +942,27 @@ def _reopened_port(store: Store) -> int:
 
 
 def _run_server(app, *, host: str, port: int) -> None:
-    """Serve ``app`` until Ctrl+C, or until it asks to stop (``app.state.stop_server``: Settings' Update button),
+    """Serve ``app`` until Ctrl+C (the launcher's window says to press it: no error), or until it asks to stop (``app.state.stop_server``: Settings' Update button),
     after the request that asked has been answered."""
     import uvicorn
 
-    server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=10))
+    class Server(uvicorn.Server):
+        async def startup(self, *args, **kwargs) -> None:
+            await super().startup(*args, **kwargs)
+            if self.started:
+                _answering.set()
+
+    server = Server(uvicorn.Config(app, host=host, port=port, log_level="warning", timeout_graceful_shutdown=10))
+    refused: list[OSError] = []  # why the port couldn't be opened, which uvicorn would print by itself
+
+    def keep(record: logging.LogRecord) -> bool:
+        if server.started or not isinstance(record.msg, OSError):
+            return True
+        refused.append(record.msg)
+        return False
+
+    said = logging.getLogger("uvicorn.error")
+    said.addFilter(keep)
 
     def stop() -> None:
         server.should_exit = True
@@ -794,7 +979,24 @@ def _run_server(app, *, host: str, port: int) -> None:
             fd = None
         if fd is not None:
             threading.Thread(target=_stop_when_input_ends, args=(fd, stop), name="stop-with-window", daemon=True).start()
-    server.run()
+    try:
+        server.run()
+    except KeyboardInterrupt:
+        print("\nCloseDesk stopped.", flush=True)
+    except SystemExit:
+        if not refused:
+            raise
+        if _opened_meanwhile(host, port, wait=10):
+            return
+        # In plain words: Windows says "[Errno 10048] only one usage of each socket address".
+        taken = refused[0].errno in (errno.EADDRINUSE, errno.EACCES)
+        why = "it is in use by another program on this computer." if taken else refused[0]
+        print(f"\nCloseDesk couldn't open on port {port}: {why}", flush=True)
+        raise
+    finally:
+        said.removeFilter(keep)
+    if (writing := getattr(app.state, "answers", None)) is not None:
+        writing.stop_all()  # an answer still being written is saved as far as it got
     if not server.started and not server.should_exit:
         # The port couldn't be opened (uvicorn has said why): as uvicorn.run does, end with an error.
         raise SystemExit(3)
@@ -804,21 +1006,31 @@ def _run_server(app, *, host: str, port: int) -> None:
 LEAVE_WAIT = 5
 
 
+def exit_code(code) -> int:
+    """The number a program ends with for what ``SystemExit`` was given."""
+    return code if isinstance(code, int) else 0 if code is None else 1
+
+
+def leave_now(code: int) -> None:
+    """End CloseDesk's program at once, with ``code``."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(code)
+
+
 def leave_within(code, seconds: float = LEAVE_WAIT) -> None:
     """Once CloseDesk's command is done: end with ``code`` within ``seconds``, whatever still runs beside it. Python
     otherwise waits for every such thread as it ends: a reply the local model is still writing, for a page that is gone,
     kept CloseDesk open unseen for a minute or more after its window closed (in a Mac's Dock, where opening CloseDesk
     then did nothing), and held up the update or the launcher waiting for it to stop."""
-    code = code if isinstance(code, int) else 0 if code is None else 1
+    code = exit_code(code)
 
     def leave() -> None:
         time.sleep(seconds)
-        for stream in (sys.stdout, sys.stderr):
-            try:
-                stream.flush()
-            except (AttributeError, OSError, ValueError):
-                pass
-        os._exit(code)
+        leave_now(code)
 
     threading.Thread(target=leave, name="leave-within", daemon=True).start()
 
@@ -852,36 +1064,52 @@ def _link_stored_mail(settings: Settings, store: Store) -> None:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
 
 
+# How Outlook can be connected (outlook_sync.routes), as the commands say it.
+OUTLOOK_ROUTES = {"classic": "classic Outlook on this computer", "graph": "Microsoft 365 sign-in"}
+
+
 def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, now: datetime | None = None) -> dict:
     """One watch cycle. Never touches the sample mailbox.
+
+    A connected classic Outlook is read as Settings → Sync inbox says: only once the user agreed, with automatic sync
+    on, and as often as chosen there (``force_digest``, a single check: now). It is only read, and never started.
 
     After the digest hour, today's digest is (re)built when there is none yet or new mail came in, even if
     another run already saved one.
     """
+    from controller_inbox import backups, outlook_sync
     from controller_inbox.folder_mail import ingest_folder
-    from controller_inbox.overnight import read_queue, run_lock
+    from controller_inbox.overnight import GRAPH_NOTE_KEY, _sync_outlook, checked_again, graph_since, read_queue, run_lock
 
     records = []
+    outlook: dict = {}
     reading: dict = {"read_ids": []}
     graph_note = ""
     with run_lock(settings) as locked:
         if locked:
+            at = now or datetime.now(timezone.utc)
+            checked_again(store, settings, now)
+            if force_digest or outlook_sync.due(store, at):
+                outlook = _sync_outlook(store, settings, None, at, None, start=False)
+                records = [email for email in map(store.get_email, outlook.get("new_ids") or []) if email]
             if settings.graph_configured:
                 try:
-                    last = store.get_state("last_sync_at")
-                    after = parse_stamp(last) or datetime.now(timezone.utc) - timedelta(hours=settings.lookback_hours)
-                    records = ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after)
+                    after = graph_since(store, settings, datetime.now(timezone.utc))
+                    records.extend(ingest_mailbox(_graph_mailbox(settings), store, settings, received_after=after))
                 except Exception as exc:  # Outlook being down must not stop the drop folder or the digest
                     log.warning("Outlook sync failed", exc_info=True)
-                    graph_note = str(exc)[:300]
+                    graph_note = trouble.said(exc, settings.data_dir) or str(exc)[:300]
+                store.set_state(GRAPH_NOTE_KEY, graph_note)
             records.extend(ingest_folder(store, settings))
+            long_scans.read_rest(store, settings)
+            backups.daily(store, settings)
             if records or store.counts()["waiting_on_bionic"]:
                 reading = read_queue(store, settings)
     now = now or datetime.now(settings.tz)
-    as_of = local_today(settings.tz, now)
+    as_of = board_day(store, settings, now)
     wrote = None
     if now.hour >= settings.digest_hour:
-        changed = bool(records or reading["read_ids"])
+        changed = bool(records or reading["read_ids"]) or outlook_sync.changed(outlook)
         if force_digest or changed or not store.get_digest(as_of.isoformat()):
             payload = make_digest(store, settings, as_of=as_of, now=now)
             write_digest_files(payload, settings.digest_dir, as_of.isoformat())
@@ -892,14 +1120,22 @@ def watch_tick(settings: Settings, store: Store, *, force_digest: bool = False, 
         "digest": wrote,
         "busy": not locked,
         "graph_note": graph_note,
+        "outlook_note": outlook.get("note") or "",
     }
 
 
 def _watch(settings: Settings, store: Store, *, once: bool) -> int:
-    source = "Outlook and the drop folder" if settings.graph_configured else f"the drop folder {settings.inbox_incoming}"
+    from controller_inbox import outlook_sync
+
+    # A connected Outlook that Settings doesn't keep up to date by itself isn't read here either.
+    reads = [route for route in outlook_sync.routes(store, settings) if route != "classic" or outlook_sync.config(store)["auto"]]
+    names = {"classic": "classic Outlook", "graph": "Outlook (Microsoft 365)"}
+    source = " and ".join([*(names[route] for route in reads), f"the drop folder {settings.inbox_incoming}"])
     print(f"Watching {source}. Digest at {settings.digest_hour}:00 each day. Ctrl+C to stop.")
+    said = ""  # why classic Outlook couldn't be read, said once and not at every check while it is closed
 
     def tick() -> bool:
+        nonlocal said
         stamp = datetime.now(settings.tz).isoformat(timespec="seconds")
         try:
             result = watch_tick(settings, store, force_digest=once)
@@ -909,6 +1145,10 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
                 print(f"{stamp} read {len(result['records'])} message(s); model read {result['read']}")
             if result.get("graph_note"):
                 print(f"{stamp} Outlook could not be read ({result['graph_note']}); the drop folder was still read.", flush=True)
+            note = result.get("outlook_note") or ""
+            if note and note != said:
+                print(f"{stamp} {note} The drop folder was still read.", flush=True)
+            said = note
             payload = result["digest"]
             if payload:
                 print(f"Digest {payload['date']} written: {payload['headline']}")
@@ -926,11 +1166,18 @@ def _watch(settings: Settings, store: Store, *, once: bool) -> int:
         tick()
 
 
+def _print_csv(text: str) -> None:
+    """Print a CSV as it is: its rows end as a CSV's do already, and Windows would add to that (a blank row after each)."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(newline="")
+    sys.stdout.write(text)
+
+
 def export_actions_csv(store: Store) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(
-        ["priority", "due_date", "status", "title", "subject", "sender", "category", "source", "email_id"]
+        ["priority", "due_date", "status", "title", "subject", "sender", "category", "source", "email_id", "note"]
     )
     for action, email in store.list_actions(status=None):
         # The sender writes the subject (and a title can quote it): guarded as in the fraud log export.
@@ -945,6 +1192,7 @@ def export_actions_csv(store: Store) -> str:
                 email.category.value,
                 action.source,
                 email.id,
+                HELD_NOTE if attachments_locked(email) else CHECK_FIRST if doubted(email) else "",
             ]
         )
     return buf.getvalue()

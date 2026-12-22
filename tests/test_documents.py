@@ -475,16 +475,64 @@ def test_compare_columns_ranks_each_row_and_keeps_totals_apart():
     by_header = compare_columns(out.getvalue(), "detail", "Q3", "Q4 budget")
     assert by_header.splitlines() == [
         'Sheet "Detail": C “Q3 actual” → D “Q4 budget”, 3 rows, biggest increase first',
+        "Biggest increase: Mkt · Trade show. Biggest decrease: Sales · Travel.",
         "Mkt · Trade show (row 2): 18,000 → 36,500, +18,500 (+102.8%)",
         "Ops · Lease (row 4): 45,000 → 45,000, +0 (+0.0%)",
         "Sales · Travel (row 3): 31,000 → 29,500, −1,500 (−4.8%)",
-        "Biggest increase: Mkt · Trade show. Biggest decrease: Sales · Travel.",
         "Total rows:",
         "Total (row 5): 94,000 → 111,000, +17,000 (+18.1%)",
     ]
     assert compare_columns(out.getvalue(), "", "C", "D") == by_header
     assert compare_columns(out.getvalue(), "", "Q2", "Q4").startswith("No column called 'Q2'. Give column letters")
     assert "saved without values" in compare_columns(_budget(), "Budget", "Change", "D")
+
+
+def _changes(rows: list[list], first: str, second: str) -> list[str]:
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Budget"
+    for row in rows:
+        sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return compare_columns(out.getvalue(), "", first, second).splitlines()
+
+
+def test_what_went_up_most_counts_new_and_dropped_lines_and_knows_a_total_from_a_vendor():
+    said = _changes([
+        ["Vendor", "Q3", "Q4"], ["Harbor Steel", 1000, 1500], ["Total Quality Logistics", 20000, 48000], ["New crane lease", None, 75000],
+        ["Old lease", 30000, "-"], ["Fuel", 500, 400], ["Subtotal Operating", 51500, 124900], ["Totals", 51500, 124900],
+    ], "Q3", "Q4")
+    assert said == [
+        'Sheet "Budget": B “Q3” → C “Q4”, 5 rows, biggest increase first',
+        "Biggest increase: New crane lease. Biggest decrease: Old lease.",
+        "2 rows are blank in one of the two columns; the blank counts as 0.",
+        "New crane lease (row 4): blank → 75,000, +75,000",
+        "Total Quality Logistics (row 3): 20,000 → 48,000, +28,000 (+140.0%)",
+        "Harbor Steel (row 2): 1,000 → 1,500, +500 (+50.0%)",
+        "Fuel (row 6): 500 → 400, −100 (−20.0%)",
+        "Old lease (row 5): 30,000 → blank, −30,000 (−100.0%)",
+        "Total rows:",
+        "Subtotal Operating (row 7): 51,500 → 124,900, +73,400 (+142.5%)",
+        "Totals (row 8): 51,500 → 124,900, +73,400 (+142.5%)",
+    ]
+
+
+def test_a_row_that_cant_be_compared_is_named():
+    said = _changes([["Vendor", "Q3", "Q4"], ["Harbor Steel", 1000, 1500], ["Crane lease", 900, "TBD"], ["Fuel", 500, "=B4*2"], ["Notes", None, None]], "Q3", "Q4")
+    assert said == [
+        'Sheet "Budget": B “Q3” → C “Q4”, 1 row, biggest increase first',
+        "Biggest increase: Harbor Steel. Nothing went down.",
+        "Not compared, for want of a number in both: Crane lease (row 3): 'TBD' in C; Fuel (row 4): a formula saved without its value in C.",
+        "Harbor Steel (row 2): 1,000 → 1,500, +500 (+50.0%)",
+    ]
+
+
+def test_columns_are_looked_for_in_the_header_not_in_the_title_above_it():
+    rows = [["FY26 Budget vs Actual"], ["Account", "Jan 2026 Budget", "Jan 2026 Actual"], ["Rent", 100, 120], ["Fuel", 50, 20]]
+    assert _changes(rows, "budget", "actual")[0] == 'Sheet "Budget": B “Jan 2026 Budget” → C “Jan 2026 Actual”, 2 rows, biggest increase first'
+    # "Jan" is a month here: the sheet has no column JAN.
+    assert _changes([["Account", "Jan 2026", "Feb 2026"], ["Rent", 100, 120]], "Jan", "Feb")[0].startswith('Sheet "Budget": B “Jan 2026” → C “Feb 2026”')
 
 
 def test_percentages_and_months_read_as_the_sheet_shows_them():
@@ -591,7 +639,7 @@ def test_scanned_pdf_without_ocr_says_how_to_add_it(monkeypatch):
 
     monkeypatch.setattr(ocr, "engine_name", lambda: "")
     text = pdf_text(_scanned_pdf(["Amount due: $12,480.00"]))
-    assert "looks scanned" in text and 'pip install -e ".[ocr]"' in text and "12,480" not in text
+    assert "looks scanned" in text and "The OCR reader " in text and "open CloseDesk again" in text and "pip install" not in text and "12,480" not in text
 
 
 def test_a_landscape_scan_keeps_its_ocr_when_a_strip_cant_be_read_again():
@@ -676,7 +724,7 @@ def test_wide_gaps_and_glued_words_become_readable():
     assert _polish("（in millions except per share data）") == "(in millions except per share data)"
     assert _polish("28.412,414") == "28,412,414"
     assert _polish("(1.097.978)") == "(1,097,978)"
-    assert _polish("7.792") == "7,792"
+    assert _polish("7.792") == "7.792", "a figure with three decimals keeps them (its column says when the dot was a comma)"
     assert _polish("0.61") == "0.61"
     assert _polish("$12,480.00") == "$12,480.00"
     assert _polish("JS'O00") == "JS'000"
@@ -804,7 +852,7 @@ def test_scanned_negatives_keep_their_column_and_rates_keep_their_decimals():
     assert "Other income | 2024: -1,234 | 2023: 450" in _rows(hits)
     assert _polish("Interest rate 5.125%") == "Interest rate 5.125%"
     assert _polish("Mileage rate $0.655 per mile") == "Mileage rate $0.655 per mile"
-    assert _polish("FX rate 0.125, fee 1.250") == "FX rate 0.125, fee 1,250"
+    assert _polish("FX rate 0.125, fee 1.250") == "FX rate 0.125, fee 1.250"
 
 
 def test_ocr_puts_back_dropped_spaces_without_splitting_codes_or_times():

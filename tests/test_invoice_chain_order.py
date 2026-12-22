@@ -136,23 +136,22 @@ def test_a_held_invoice_cleared_but_still_cautioned_is_no_duplicate_of_the_quest
     ingest_folder(store, settings, now=START + timedelta(hours=5))
     invoice = _by_sender(store, "ar@coastalprint.com")
     assert "fraud_risk" in invoice.flags
-    assert [sender for sender, _ in _entry(store)] == ["maya@taz.com"], "the reply about a held invoice keeps its own task"
+    assert _entry(store) == [], "a held invoice isn't entered, and a question about it brings none"
     record_fraud_verdict(store, settings, invoice.id, verdict="safe", now=START + timedelta(hours=6))
     invoice = store.get_email(invoice.id)
     assert "payment_caution" in invoice.flags and "duplicate_invoice" not in invoice.flags, invoice.flags
     assert not _open(store, "Review possible duplicate")
-    # Still cautioned (its bank details changed), it lets nobody off, as when read so: each keeps its own task.
-    assert [sender for sender, _ in _entry(store)] == ["ar@coastalprint.com", "maya@taz.com"]
+    assert [sender for sender, _ in _entry(store)] == ["ar@coastalprint.com"]
 
 
-def test_an_invoice_cleared_after_the_user_held_it_takes_the_entry_task_off_the_reply(store, settings):
+def test_an_invoice_the_user_held_and_then_cleared_is_the_only_one_to_enter(store, settings):
     _invoice(settings, "1-invoice.eml")
     ingest_folder(store, settings, now=START + timedelta(hours=1))
     invoice = _by_sender(store, "ar@coastalprint.com")
     record_fraud_verdict(store, settings, invoice.id, verdict="fraud", now=START + timedelta(hours=1))
     _maya_asks(settings, "2-reply.eml")
     ingest_folder(store, settings, now=START + timedelta(hours=5))
-    assert [sender for sender, _ in _entry(store)] == ["maya@taz.com"], "the reply about a held invoice keeps its own task"
+    assert _entry(store) == [], "a held invoice isn't entered, and a question about it brings none"
     record_fraud_verdict(store, settings, invoice.id, verdict="safe", now=START + timedelta(hours=6))
     assert [sender for sender, _ in _entry(store)] == ["ar@coastalprint.com"]
     assert not _open(store, "Review possible duplicate")

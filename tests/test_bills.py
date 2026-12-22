@@ -1,0 +1,746 @@
+"""Bills to pay (bills.py): the invoices not marked done, by when they are due, with what each week adds up to; and the
+currency an amount is printed in, which its totals and every page say."""
+
+from __future__ import annotations
+
+import csv
+import io
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+
+from controller_inbox import bills, fraud, services
+from controller_inbox.extract import currencies_in, extract_fields
+from controller_inbox.models import DocumentType, ExtractedFields, RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
+from controller_inbox.teach import with_taught
+from helpers import PAGE
+
+TODAY = date(2026, 9, 22)  # a Tuesday
+NOW = datetime(2026, 9, 22, 13, 0, tzinfo=timezone.utc)
+
+
+def _bill(store, settings, number, body, *, sender="ap@harbor.example", name="Harbor Packaging", days=1, subject="", files=()):
+    raw = RawMessage(
+        id=f"b-{number}-{days}-{len(files)}", subject=subject or f"Invoice {number}", sender_name=name, sender_email=sender,
+        received_at=NOW - timedelta(days=days), body_text=f"Invoice number: {number}\n{body}", body_preview="", has_attachments=bool(files),
+        attachments=list(files), internet_message_id=f"<{number}-{days}@x>",
+    )
+    return process_message(raw, store, settings, now=NOW)
+
+
+def _groups(store, settings, today=TODAY):
+    found = bills.board(store, settings, today)
+    return found, {group["key"]: [bill["invoice"] for bill in group["bills"]] for group in found["groups"]}
+
+
+# The currency of an amount -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text, amount, said",
+    [
+        ("Total: €12,400.00", 12400.0, "€12,400.00"),
+        ("Total due 1.234,50 EUR", 1234.5, "€1,234.50"),
+        ("Amount due: £4,250.00 net 30", 4250.0, "£4,250.00"),
+        ("Total: CA$2,210.75", 2210.75, "CA$2,210.75"),
+        ("Amount due C$1,200", 1200.0, "CA$1,200.00"),
+        ("Total: $980.00 CAD", 980.0, "CA$980.00"),
+        ("All amounts are in Canadian dollars.\nTotal: $980.00", 980.0, "CA$980.00"),
+        ("Currency: EUR\nTotal: 980.00", 980.0, "€980.00"),
+        ("Subtotal €900.00\nTotal: 980.00", 980.0, "€980.00"),
+        ("Total: $980.00", 980.0, "$980.00"),
+        ("Total: USD 980.00", 980.0, "$980.00"),
+        ("Total: 980.00", 980.0, "$980.00"),
+    ],
+)
+def test_an_amount_is_shown_in_the_currency_it_is_printed_in(text, amount, said):
+    fields = extract_fields(text, as_of=TODAY)
+    assert fields.primary_amount == amount and fields.primary_amount_text == said
+    assert currencies_in(text) == fields.currencies
+
+
+def test_a_drawing_program_is_not_canadian_dollars():
+    assert extract_fields("The CAD 2024 drawings are attached.", as_of=TODAY).amounts == []
+
+
+def test_a_total_you_showed_has_the_currency_of_the_other_amounts():
+    fields = extract_fields("Net €900.00, VAT €180.00", as_of=TODAY)
+    assert with_taught(fields, "total", "1080.0", by="you").primary_amount_text == "€1,080.00"
+    mixed = ExtractedFields(amounts=[10.0, 20.0], currencies={"10.00": "EUR"})
+    assert with_taught(mixed, "total", "30.0", by="you").primary_amount_text == "$30.00", "no one currency to go by"
+
+
+def test_every_page_says_the_currency(store, settings):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    email = _bill(store, settings, "KM-20931", "Total: €12,400.00\nDue date: September 24, 2026", name="Kessler", sender="r@kessler.example")
+    assert any("€12,400.00" in action.title for action in email.actions) and "€12,400.00" in (email.summary or "")
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    for path in ("/", f"/inbox/{email.id}", "/inbox", "/coding", "/bills", "/api/mail", f"/api/mail/{email.id}", "/api/focus", "/api/bills"):
+        text = client.get(path).text
+        assert "€12,400.00" in text and "$12,400.00" not in text, path
+
+
+def test_mail_read_by_an_older_version_gets_its_currency(store, settings):
+    from controller_inbox import links
+
+    _bill(store, settings, "KM-101", "Total: €12,400.00")
+    _bill(store, settings, "US-101", "Total: $75.00", sender="a@us.example")
+    with store.connect() as conn:  # as an older version stored them
+        conn.execute("UPDATE emails SET extracted = json_remove(extracted, '$.currencies')")
+    emails = {e.extracted.primary_invoice: e for e in store.list_emails()}
+    assert emails["KM-101"].extracted.primary_amount_text == "$12,400.00"
+    links.catch_up(store, settings)
+    emails = {e.extracted.primary_invoice: e for e in store.list_emails()}
+    assert [emails[k].extracted.primary_amount_text for k in ("KM-101", "US-101")] == ["€12,400.00", "$75.00"]
+
+
+# The bills ---------------------------------------------------------------------------------------------
+
+
+def test_bills_are_grouped_by_the_week_they_are_due_and_added_up_a_currency_at_a_time(store, settings):
+    _bill(store, settings, "A-101", "Amount due: $100.10\nDue date: September 18, 2026")
+    _bill(store, settings, "A-102", "Amount due: $200.20\nDue date: September 22, 2026")
+    _bill(store, settings, "A-103", "Amount due: €300.00\nDue date: September 27, 2026")  # Sunday, still this week
+    _bill(store, settings, "A-104", "Amount due: $400.00\nDue date: September 28, 2026")
+    _bill(store, settings, "A-105", "Amount due: $500.00\nDue date: October 5, 2026")
+    _bill(store, settings, "A-106", "Amount due: $600.00")
+    _bill(store, settings, "A-107", "Amount due: $700.00\nDue date: August 1, 2026", days=60)
+    found, groups = _groups(store, settings)
+    assert groups == {
+        "overdue": ["A-101"], "this_week": ["A-102", "A-103"], "next_week": ["A-104"], "after": ["A-105"], "undated": ["A-106"], "hold": [], "old": ["A-107"],
+    }
+    assert {g["key"]: g["totals"] for g in found["groups"]}["this_week"] == ["$200.20", "€300.00"]
+    assert found["totals"] == ["$1,800.30", "€300.00"], "what was due more than 30 days ago isn't in it"
+    assert found["count"] == 6 and found["old"] == 1
+
+
+def test_a_bill_leaves_when_it_is_marked_done_and_stays_while_it_is_put_away(store, settings):
+    from controller_inbox import later
+
+    email = _bill(store, settings, "A-101", "Amount due: $100.00\nDue date: September 25, 2026")
+    later.put_away(store, email.id, "2026-09-24", TODAY)
+    assert bills.board(store, settings, TODAY)["groups"][1]["bills"][0]["later"] == "Thu Sep 24", "a bill is still owed meanwhile"
+    store.set_done(email.id, True)
+    assert bills.board(store, settings, TODAY)["count"] == 0
+
+
+def test_terms_give_the_day_when_no_due_date_is_printed(store, settings):
+    _bill(store, settings, "T-101", "Invoice date: September 1, 2026\nPayment terms: Net 30\nTotal: $10.00", days=20)
+    _bill(store, settings, "T-102", "Terms: net 15\nTotal: $20.00", days=2)
+    _bill(store, settings, "T-103", "Payable on receipt.\nTotal: $30.00", days=0)
+    _bill(store, settings, "T-104", "Net 30 or net 45 with approval.\nTotal: $40.00")
+    _bill(store, settings, "T-105", "Weight net 30 kg.\nTotal: $50.00")
+    found = {b["invoice"]: (b["due"], b["due_note"]) for g in bills.board(store, settings, TODAY)["groups"] for b in g["bills"]}
+    assert found == {
+        "T-101": ("2026-10-01", "Net 30 from Sep 1"), "T-102": ("2026-10-05", "Net 15 from the day it came"), "T-103": ("2026-09-22", "Due on receipt"),
+        "T-104": ("", ""), "T-105": ("", ""),
+    }
+
+
+def test_a_bill_they_say_is_past_due_is_overdue_everywhere(store, settings):
+    from controller_inbox.digest import build_digest
+
+    email = _bill(store, settings, "P-101", "This invoice is 41 days past due.\nTotal: $10.00")
+    found, by_group = _groups(store, settings)
+    assert by_group["overdue"] == ["P-101"] and found["groups"][0]["bills"][0]["due_note"] == "They say 41 days past due"
+    task = next(task for task in email.actions if task.source == "invoice")
+    assert task.due_date == email.due_day == "2026-08-11" and task.detail.endswith("Due Aug 11, 2026 (They say 41 days past due).")
+    assert len(build_digest(store, as_of=TODAY, generated_at=NOW, tz=settings.tz)["overdue_actions"]) == 1
+
+
+def test_a_bill_with_no_day_says_so(store, settings):
+    email = _bill(store, settings, "P-102", "Total: $10.00")
+    assert next(task for task in email.actions if task.source == "invoice").detail == "Vendor invoice ready for AP. No due date on it."
+
+
+def test_a_reminder_of_an_invoice_you_reported_as_fraud_is_not_counted(store, settings):
+    def mail(name, subject, body, *, address="ar@tricounty.example", hours=0):
+        raw = RawMessage(
+            id=name, subject=subject, sender_name="Tricounty Electrical", sender_email=address, received_at=NOW - timedelta(days=2) + timedelta(hours=hours),
+            body_text=body, body_preview="", has_attachments=False, attachments=[],
+        )
+        return process_message(raw, store, settings, now=NOW)
+
+    mail("bill", "Invoice TR-1740", "Invoice number: TR-1740\nAmount due: $33,695.41\nDue date: January 9, 2027")
+    mail("late", "Past due: TR-1740", "Invoice TR-1740 for $33,695.41 is past due. When can we expect payment?", hours=3)
+    today = NOW.date()
+    assert bills.board(store, settings, today)["totals"] == ["$33,695.41"]
+    services.fraud_verdict(store, settings, "bill", "fraud", now=NOW)
+    found = bills.board(store, settings, today)
+    assert found["totals"] == [] and [bill["invoice"] for bill in found["held"]] == ["TR-1740"]
+    (late,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert late["note"] == "The invoice it asks about is held as possible fraud: not added up"
+
+
+def test_another_copy_is_counted_once_and_a_different_amount_or_a_paid_one_is_pointed_out(store, settings):
+    first = _bill(store, settings, "D-100", "Amount due: $100.00\nDue date: September 25, 2026", days=5)
+    _bill(store, settings, "D-100", "Amount due: $100.00\nDue date: September 25, 2026", days=1, subject="Second notice: invoice D-100")
+    _bill(store, settings, "D-200", "Amount due: $50.00\nDue date: September 25, 2026", days=3)
+    _bill(store, settings, "D-200", "Amount due: $55.00\nDue date: September 25, 2026", days=2, subject="Corrected invoice D-200")
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == ["$155.00"] and found["uncounted"] == 2
+    notes = {(b["invoice"], b["subject"]): (b["counted"], b["note"]) for g in found["groups"] for b in g["bills"]}
+    assert notes[("D-100", "Invoice D-100")] == (True, "")
+    assert notes[("D-100", "Second notice: invoice D-100")] == (False, "Another copy, counted once")
+    assert notes[("D-200", "Corrected invoice D-200")] == (True, "")
+    assert notes[("D-200", "Invoice D-200")] == (False, "Replaced by the corrected one of Sep 20: not added up")
+    # The first is paid and marked done: its copy, which was here then, is no more to pay than it was.
+    store.set_done(first.id, True)
+
+    def left():
+        return [(b["counted"], b["note"]) for g in bills.board(store, settings, TODAY)["groups"] for b in g["bills"] if b["invoice"] == "D-100"]
+
+    assert left() == [(False, "Another copy of one you marked done: not added up")]
+    # One that comes after that may ask for the money again, and so may one with another amount.
+    marked = "You marked an email with this invoice number done: check it isn't paid already"
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", ((NOW - timedelta(days=3)).isoformat(), first.id))
+    assert left() == [(True, marked)]
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", (NOW.isoformat(), first.id))
+    _bill(store, settings, "D-100", "Amount due: $103.00\nDue date: September 25, 2026", days=2, subject="Invoice D-100 with late fee")
+    assert (True, marked) in left()
+
+
+def test_an_email_with_several_invoices_is_a_bill_for_each(store, settings):
+    def file(number, amount):
+        text = f"INVOICE\nHarbor Packaging\nBill to: Acme\nRemit to: Harbor Packaging\nInvoice number: {number}\nAmount due: ${amount}\nDue date: September 24, 2026\nPayment terms: Net 30"
+        return RawAttachment(id=number, filename=f"{number}.txt", content_type="text/plain", size_bytes=len(text), content=text.encode())
+
+    email = _bill(store, settings, "M-1001", "Three invoices attached.", files=[file("M-1001", "10.00"), file("M-1002", "20.00"), file("M-1003", "30.00")])
+    assert {att.document_type for att in email.attachments} == {DocumentType.AP_INVOICE}
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == ["$60.00"] and sorted(b["file"] for b in found["groups"][1]["bills"]) == ["M-1001.txt", "M-1002.txt", "M-1003.txt"]
+
+
+def test_an_invoice_that_says_nothing_is_due_is_not_added_up(store, settings):
+    _bill(store, settings, "P-101", "Total: $80.00\nPaid by card.\nBalance due: $0.00\nDue date: September 24, 2026")
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == [] and [b["note"] for b in found["groups"][1]["bills"]] == ["It says nothing is due"]
+
+
+def test_held_mail_is_never_added_up_and_the_bill_it_names_says_so(store, settings):
+    _bill(store, settings, "RE-4471", "Amount due: $8,450.00\nDue date: September 25, 2026")
+    scam = _bill(
+        store, settings, "RE-4471", "Our bank account has changed. Update our remittance information and wire $8,450.00 today to the new account.\n"
+        "Routing number 021000021, account number 9876543210. Do not call.", sender="billing@harbor-pay.example", days=0,
+        subject="URGENT: updated bank details for invoice RE-4471",
+    )
+    assert fraud.attachments_locked(scam)
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == ["$8,450.00"] and [b["id"] for b in found["held"]] == [scam.id]
+    assert [b["warned"] for b in found["groups"][1]["bills"]] == [True]
+    rows = list(csv.DictReader(io.StringIO(bills.as_csv(found))))
+    assert [(row["when"], row["in_total"]) for row in rows] == [("This week", "yes"), ("Held", "no")]
+    assert "verify by phone" in rows[1]["note"] and "021000021" not in bills.as_csv(found)
+
+
+@pytest.mark.parametrize("how", ["forward", "attached"])
+@pytest.mark.parametrize("own", [False, True])
+def test_a_held_invoice_a_colleague_passes_on_is_not_to_pay_either(store, settings, how, own):
+    """Forwarded with its file, or attached as an email: the invoice is the held email's, whoever sends it on. A bill
+    of the colleague's own beside it is counted."""
+    from email.message import EmailMessage
+
+    from controller_inbox.folder_mail import ingest_folder
+    from msgfactory import write_msg
+
+    settings.trusted_domains = "taz.com"
+    settings.ensure_data_dir()
+    theirs = b"INVOICE\nInvoice number: INV-90210\nDue date: September 25, 2026\nTotal due $73,415.22"
+    ours = b"INVOICE\nInvoice number: LX-4410\nDue date: September 25, 2026\nTotal due $1,250.00"
+    asks = "Our invoice is attached. Our bank details have changed: please pay the new account 5566773322."
+    write_msg(settings.inbox_incoming / "b.msg", "Invoice INV-90210", asks, sender_name="Dana Ortiz", sender_email="dana@northwind-payments.net",
+              sent=datetime(2026, 9, 21, 14, tzinfo=timezone.utc), message_id="<q1@x.net>", attachments=[("invoice.txt", theirs, "text/plain")])
+    if how == "forward":
+        files = [("invoice.txt", theirs, "text/plain")] + ([("lee.txt", ours, "text/plain")] if own else [])
+        write_msg(settings.inbox_incoming / "c.msg", "FW: Invoice INV-90210", "Please process.\n\nFrom: Dana Ortiz <dana@northwind-payments.net>\n"
+                  f"Subject: Invoice INV-90210\n\n{asks}", sender_name="Priya Raman", sender_email="priya@taz.com",
+                  sent=datetime(2026, 9, 22, 14, tzinfo=timezone.utc), message_id="<q2@taz.com>", attachments=files)
+    else:
+        inner = EmailMessage()
+        inner["From"], inner["Subject"] = "Dana Ortiz <dana@northwind-payments.net>", "Invoice INV-90210"
+        inner.set_content(asks)
+        inner.add_attachment(theirs, maintype="text", subtype="plain", filename="invoice.txt")
+        outer = EmailMessage()
+        outer["From"], outer["Subject"], outer["Message-ID"] = "Priya Raman <priya@taz.com>", "Invoice for payment", "<q2@taz.com>"
+        outer["Date"] = "Tue, 22 Sep 2026 10:00:00 -0400"
+        outer.set_content("Please process the attached.")
+        outer.add_attachment(inner)
+        if own:
+            outer.add_attachment(ours, maintype="text", subtype="plain", filename="lee.txt")
+        (settings.inbox_incoming / "c.eml").write_bytes(outer.as_bytes())
+    ingest_folder(store, settings)
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == (["$1,250.00"] if own else []) and found["count"] == (1 if own else 0)
+    assert [bill["invoice"] for bill in found["held"]] == ["INV-90210"]
+
+
+def test_the_long_past_due_are_marked_done_together_and_put_back(store, settings, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: TODAY)
+    old = [_bill(store, settings, f"O-{n}00", f"Amount due: $1{n}.00\nDue date: July {n}, 2026", days=80) for n in (1, 2)]
+    _bill(store, settings, "N-101", "Amount due: $5.00\nDue date: September 25, 2026")
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert client.get("/api/bills").json()["old"] == 2
+    said = client.post("/api/bills/old/done", json={}).json()
+    assert sorted(bill["id"] for bill in said["bills"]) == sorted(email.id for email in old) and client.get("/api/bills").json()["old"] == 0
+    client.post("/api/bills/old/done", json={"undo": said["bills"]})
+    found = client.get("/api/bills").json()
+    assert found["old"] == 2 and found["count"] == 1
+    page = client.get("/bills").text
+    assert "Mark all 2 done" in page and "$5.00" in page
+    assert client.post("/bills/old/done", follow_redirects=False).headers["location"] == "/bills?notice=bills-cleared"
+    assert services.clear_old_bills(store, settings, TODAY) == []
+
+
+def test_the_spreadsheet_download_reads_in_excel_and_runs_no_formula(store, settings):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    _bill(store, settings, "X-101", "Amount due: €5.00", name="=HYPERLINK(1)")
+    reply = TestClient(create_app(settings, store)).get("/bills.csv")
+    assert reply.content.startswith(b"\xef\xbb\xbf") and "closedesk-bills.csv" in reply.headers["content-disposition"]
+    row = next(csv.DictReader(io.StringIO(reply.content.decode("utf-8-sig"))))
+    assert row["vendor"] == "'=HYPERLINK(1)" and (row["amount"], row["currency"]) == ("5.00", "EUR")
+
+
+def test_the_sample_has_its_bills(client):
+    found = client.get("/api/bills", headers=PAGE).json()
+    assert found["totals"] == ["$14,830.00"] and found["uncounted"] == 1, "INV-10482 came twice"
+
+
+# One bill of several ---------------------------------------------------------------------------------------
+
+
+def _file(number, amount, *, vendor="Harbor Packaging", due="September 24, 2026", name=""):
+    lines = [vendor, "INVOICE", "Bill to: Acme Builders", *([f"Invoice number: {number}"] if number else []), f"Amount due: ${amount}", *([f"Due date: {due}"] if due else []), "Please remit payment to the address above."]
+    text = "\n".join(lines)
+    return RawAttachment(id=name or number, filename=name or f"{number}.txt", content_type="text/plain", size_bytes=len(text), content=text.encode())
+
+
+def _three(store, settings):
+    return _bill(store, settings, "M-1001", "Three invoices attached.", files=[_file("M-1001", "10.00"), _file("M-1002", "20.00"), _file("M-1003", "30.00")])
+
+
+def _to_pay(store, settings):
+    return {bill["invoice"]: bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]}
+
+
+def _open(store, email):
+    return sorted(task.title for task in store.get_email(email.id).actions if task.source == "invoice" and task.status.value == "open")
+
+
+def _mark(store, settings, bill, mark):
+    return services.mark_bill(store, settings, bill["id"], bill["key"], mark, TODAY)
+
+
+def test_done_on_one_of_several_bills_is_about_that_one(store, settings):
+    email = _three(store, settings)
+    rows = _to_pay(store, settings)
+    assert sorted(rows) == ["M-1001", "M-1002", "M-1003"]
+    said = _mark(store, settings, rows["M-1002"], "done")
+    assert (said["email_done"], said["left"], said["tasks"]) == (False, 2, 1)
+    assert sorted(_to_pay(store, settings)) == ["M-1001", "M-1003"] and email.id not in store.done_ids()
+    assert _open(store, email) == ["Code and enter invoice M-1001 ($10.00)", "Code and enter invoice M-1003 ($30.00)"]
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == ["$40.00"] and [(bill["invoice"], bill["mark"]) for bill in found["off"]] == [("M-1002", "done")]
+
+    # Put back, it is as it was; the others weren't touched.
+    _mark(store, settings, found["off"][0], "")
+    assert bills.board(store, settings, TODAY)["totals"] == ["$60.00"] and len(_open(store, email)) == 3
+
+
+def test_the_email_is_done_with_its_last_bill_and_undo_takes_back_that_one(store, settings):
+    email = _three(store, settings)
+    rows = _to_pay(store, settings)
+    for number in ("M-1001", "M-1002"):
+        assert not _mark(store, settings, rows[number], "done")["email_done"]
+    last = _mark(store, settings, rows["M-1003"], "done")
+    assert last["email_done"] and last["left"] == 0 and email.id in store.done_ids() and _to_pay(store, settings) == {}
+    _mark(store, settings, rows["M-1003"], "")
+    assert sorted(_to_pay(store, settings)) == ["M-1003"] and email.id not in store.done_ids()
+    assert _open(store, email) == ["Code and enter invoice M-1003 ($30.00)"]
+
+
+def test_undo_on_a_bill_done_with_its_whole_email_leaves_the_others_done(store, settings):
+    email = _three(store, settings)
+    rows = _to_pay(store, settings)
+    store.set_done(email.id, True)  # from the inbox
+    _mark(store, settings, rows["M-1001"], "")
+    assert sorted(_to_pay(store, settings)) == ["M-1001"] and _open(store, email) == ["Code and enter invoice M-1001 ($10.00)"]
+
+
+def test_an_email_with_one_bill_is_done_with_it(store, settings):
+    email = _bill(store, settings, "A-101", "Amount due: $100.00\nDue date: September 25, 2026")
+    said = _mark(store, settings, _to_pay(store, settings)["A-101"], "done")
+    assert said["email_done"] and email.id in store.done_ids() and store.bill_marks([email.id]) == {}
+    _mark(store, settings, {"id": email.id, "key": ""}, "")
+    assert email.id not in store.done_ids() and list(_to_pay(store, settings)) == ["A-101"] and len(_open(store, email)) == 1
+
+
+def test_not_a_bill_is_taken_off_and_stays_off_when_the_mail_is_read_again(store, settings):
+    receipt = _bill(store, settings, "R-101", "Amount due: $80.00\nDue date: September 25, 2026", files=[_file("R-101", "80.00")])
+    said = _mark(store, settings, _to_pay(store, settings)["R-101"], "not_bill")
+    assert said == {"mark": "not_bill", "email_done": False, "tasks": 1, "left": 0}
+    found = bills.board(store, settings, TODAY)
+    assert (found["count"], found["totals"], [bill["mark"] for bill in found["off"]]) == (0, [], ["not_bill"])
+    assert receipt.id not in store.done_ids() and _open(store, receipt) == []
+
+    # Read again, also when its amount reads differently now: still off, its task still closed.
+    for amount in ("80.00", "85.00"):
+        again = _bill(store, settings, "R-101", f"Amount due: ${amount}\nDue date: September 25, 2026", files=[_file("R-101", "80.00")])
+        assert again.id == receipt.id and _to_pay(store, settings) == {} and _open(store, receipt) == []
+
+    # Nothing is learnt about who sent it.
+    with store.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM corrections").fetchone()[0] == 0
+    assert store.get_email(receipt.id).category == DocumentType.AP_INVOICE
+    _bill(store, settings, "R-102", "Amount due: $90.00\nDue date: September 25, 2026", files=[_file("R-102", "90.00")])
+    assert list(_to_pay(store, settings)) == ["R-102"]
+
+    _mark(store, settings, found["off"][0], "")
+    assert sorted(_to_pay(store, settings)) == ["R-101", "R-102"] and len(_open(store, receipt)) == 1
+
+
+def test_an_email_of_bills_and_none_is_done_when_its_bills_are(store, settings):
+    email = _three(store, settings)
+    rows = _to_pay(store, settings)
+    _mark(store, settings, rows["M-1001"], "not_bill")
+    _mark(store, settings, rows["M-1002"], "done")
+    assert _mark(store, settings, rows["M-1003"], "not_bill")["email_done"] and email.id in store.done_ids()
+    _mark(store, settings, rows["M-1003"], "")
+    assert email.id not in store.done_ids() and sorted(_to_pay(store, settings)) == ["M-1003"]
+    # None of them a bill: the email isn't done, only off the page.
+    other = _bill(store, settings, "Q-1", "Two quotes attached.", files=[_file("Q-1001", "10.00"), _file("Q-1002", "20.00")])
+    rows = _to_pay(store, settings)
+    assert not any(_mark(store, settings, rows[number], "not_bill")["email_done"] for number in ("Q-1001", "Q-1002")) and other.id not in store.done_ids()
+
+
+def test_a_mark_made_before_the_file_could_be_read_is_kept(store, settings):
+    """Its text came later (a scan read since): what was marked is the whole email."""
+    email = _bill(store, settings, "S-101", "Amount due: $80.00")
+    _mark(store, settings, _to_pay(store, settings)["S-101"], "not_bill")
+    _bill(store, settings, "S-101", "Amount due: $80.00", files=[])
+    with store.connect() as conn:
+        conn.execute("UPDATE bill_marks SET bill = 'email'")
+    raw = _file("S-101", "80.00")
+    from controller_inbox.pipeline import process_message as read
+
+    read(RawMessage(id="b-S-101-1-0", subject="Invoice S-101", sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=NOW - timedelta(days=1),
+                    body_text="Attached.", body_preview="", has_attachments=True, attachments=[raw], internet_message_id="<S-101-1@x>"), store, settings, now=NOW)
+    assert _to_pay(store, settings) == {} and _open(store, email) == []
+    off = bills.board(store, settings, TODAY)["off"][0]
+    assert off["key"] != "email"
+    _mark(store, settings, off, "")
+    assert list(_to_pay(store, settings)) == ["S-101"] and len(_open(store, email)) == 1 and store.bill_marks([email.id]) == {}
+
+
+def test_what_cannot_be_marked_says_so(store, settings):
+    held = _bill(store, settings, "H-101", "Our bank details have changed. Please wire the payment to our new account 9912345678, routing 021000021, today.\nAmount due: $900.00", sender="ap@harb0r.example")
+    assert fraud.attachments_locked(held)
+    for mark in ("done", "not_bill"):
+        with pytest.raises(services.Invalid) as error:
+            services.mark_bill(store, settings, held.id, "", mark, TODAY)
+        assert error.value.notice == "bill-held"
+    email = _bill(store, settings, "A-101", "Amount due: $100.00")
+    with pytest.raises(services.Invalid) as error:
+        services.mark_bill(store, settings, email.id, "another", "done", TODAY)
+    assert error.value.notice == "bill-changed"
+    with pytest.raises(services.Invalid):
+        services.mark_bill(store, settings, email.id, "", "paid", TODAY)
+    with pytest.raises(services.Missing):
+        services.mark_bill(store, settings, "nobody", "", "done", TODAY)
+
+
+def test_marking_one_bill_on_both_pages(store, settings, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: TODAY)
+    email = _three(store, settings)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    rows = {bill["invoice"]: bill for group in client.get("/api/bills").json()["groups"] for bill in group["bills"]}
+    said = client.post("/api/bills/mark", json={"id": email.id, "bill": rows["M-1001"]["key"], "mark": "not_bill"}).json()
+    assert said["ok"] and said["left"] == 2 and "counts" in said
+    assert client.post("/api/bills/mark", json={"id": email.id, "bill": "x", "mark": "done"}).status_code == 400
+    assert client.post("/api/bills/mark", json={"id": "x", "bill": "x", "mark": "done"}).status_code == 404
+
+    page = client.get("/bills").text
+    assert "Taken off this list" in page and page.count(">Not a bill</button>") == 2 and page.count(">Put back</button>") == 1
+    off = lambda mark: client.post(f"/bills/{email.id}/mark", data={"bill": rows["M-1001"]["key"], "mark": mark}, follow_redirects=False).headers["location"]  # noqa: E731
+    assert off("") == "/bills?notice=bill-back" and client.get("/api/bills").json()["totals"] == ["$60.00"]
+    assert off("not_bill") == "/bills?notice=bill-off" and off("") == "/bills?notice=bill-back" and off("done") == "/bills?notice=bill-done&closed=1"
+    assert "Put back" in client.get("/bills?notice=bill-off").text
+    refused = client.post(f"/bills/{email.id}/mark", data={"bill": "x", "mark": "done"}, headers={"accept": "text/html"}, follow_redirects=False)
+    assert refused.headers.get("location") == "/bills?notice=bill-changed", "it says why, on the page it was sent from"
+
+
+# The same number, another vendor ----------------------------------------------------------------------------
+
+
+def test_a_number_of_digits_alone_is_its_senders(store, settings):
+    due = "Amount due: $500.00\nDue date: September 25, 2026"
+    _bill(store, settings, "1001", due, sender="ar@vale.example", name="Vale Security")
+    _bill(store, settings, "1001", due, sender="billing@wren.example", name="Wren Glass", days=2)
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == ["$1,000.00"] and found["uncounted"] == 0
+    assert [bill["note"] for bill in _notes(found)] == ["", "Another sender has a bill with this number and amount: check it isn't the same one"]
+    # From the same company, or as the same file, it is a copy.
+    _bill(store, settings, "1001", due, sender="ar@vale.example", name="Vale Security", days=0)
+    _bill(store, settings, "1001", due, sender="reminders@vale.example", name="Vale reminders", days=3)
+    assert bills.board(store, settings, TODAY)["totals"] == ["$1,000.00"]
+
+
+def _notes(found):
+    return sorted((bill for group in found["groups"] for bill in group["bills"]), key=lambda bill: bill["received_at"])
+
+
+def test_the_same_file_from_another_sender_is_a_copy(store, settings):
+    one = _file("1001", "500.00")
+    _bill(store, settings, "1001", "Attached.", sender="ar@vale.example", files=[one], days=2)
+    _bill(store, settings, "1001", "Sending this on.", sender="maya@partner.example", name="Maya", files=[one], days=1)
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == ["$500.00"] and found["uncounted"] == 1
+
+
+def test_a_number_with_a_vendors_letters_is_a_copy_from_anyone(store, settings):
+    due = "Amount due: $500.00\nDue date: September 25, 2026"
+    _bill(store, settings, "HP-10482", due)
+    _bill(store, settings, "HP-10482", due, sender="invoices@billing.example", name="Billing service", days=0)
+    assert bills.board(store, settings, TODAY)["totals"] == ["$500.00"]
+
+
+def test_another_vendors_done_invoice_says_nothing_about_this_one(store, settings):
+    due = "Amount due: $500.00\nDue date: September 25, 2026"
+    done = _bill(store, settings, "1001", due, sender="ar@vale.example")
+    store.set_done(done.id, True)
+    _bill(store, settings, "1001", due, sender="billing@wren.example", name="Wren Glass", days=0)
+    assert _to_pay(store, settings)["1001"]["note"] == ""
+    _bill(store, settings, "1001", due, sender="billing@vale.example", name="Vale Security", days=2)
+    assert [bill["note"][:28] for bill in _notes(bills.board(store, settings, TODAY))] == ["Another copy of one you mark", "Another sender has a bill wi"]
+
+
+def test_the_done_invoices_are_looked_up_once_however_many_bills_there_are(store, settings, monkeypatch):
+    connect, asked = store.connect, []
+    monkeypatch.setattr(store, "connect", lambda: asked.append(1) or connect())
+
+    def lookups(start, stop):
+        for n in range(start, stop):
+            email = _bill(store, settings, f"Z-{n}00", f"Amount due: ${n}.00\nDue date: September 25, 2026", sender=f"ar@v{n}.example")
+            if n % 4 == 0:
+                store.set_done(email.id, True)
+        asked.clear()
+        assert bills.board(store, settings, TODAY)["count"] == sum(1 for n in range(1, stop) if n % 4)
+        return len(asked)
+
+    assert lookups(1, 7) == lookups(7, 40) <= 22
+
+
+# Whose bill it is ------------------------------------------------------------------------------------------
+
+
+def _passed_on(store, settings, text, *, body="Please pay.", sender="maya@acme.example", name="Maya Chen", n=1):
+    data = text.encode()
+    raw = RawMessage(
+        id=f"p-{n}", subject="FW: bill", sender_name=name, sender_email=sender, received_at=NOW, body_text=body, body_preview="", has_attachments=True,
+        attachments=[RawAttachment(id=f"p-{n}", filename="scan.txt", content_type="text/plain", size_bytes=len(data), content=data)],
+        internet_message_id=f"<p-{n}@x>", threading={"to": ["ap@acme.example"]},
+    )
+    process_message(raw, store, settings, now=NOW)
+    return [bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"] if bill["id"] == f"p-{n}"][0]
+
+
+PAPER = "INVOICE\nInvoice number: TT-88\nBill to: Acme Builders\nAmount due: $180.00\n"
+
+
+@pytest.mark.parametrize(
+    "paper, vendor",
+    [
+        ("Tidal Towing LLC\n" + PAPER, "Tidal Towing LLC"),
+        ("Tidal Towing\n1200 Shore Rd, Austin, TX 78701\n" + PAPER, "Tidal Towing"),
+        (PAPER + "Make checks payable to: Tidal Towing\n", "Tidal Towing"),
+        (PAPER + "Remit to:\nTidal Towing\nPO Box 1180, Dayton OH 45401\n", "Tidal Towing"),
+        ("Vendor: Tidal Towing\n" + PAPER, "Tidal Towing"),
+        ("Tidal Towing\n" + PAPER + "Questions: billing@tidaltowing.example\n", "Tidal Towing"),
+    ],
+)
+def test_a_bill_a_colleague_passes_on_goes_by_the_name_on_it(store, settings, paper, vendor):
+    bill = _passed_on(store, settings, paper)
+    assert (bill["vendor"], bill["via"]) == (vendor, "from Maya Chen")
+
+
+@pytest.mark.parametrize(
+    "paper",
+    [
+        PAPER,  # no name but the customer's
+        "Acme Builders\n400 Commerce St, Austin, TX 78701\n" + PAPER,  # the user's own company at the top
+        "SERVICE INVOICE\nWork Order 4471\n" + PAPER,
+        "Thank you for your business\n" + PAPER,
+        "Tidal Towing LLC\n" + PAPER + "Remit to: Harbor Factoring Inc\n",  # one or the other
+        "512-555-0148\n1200 Shore Rd\n" + PAPER,
+        "Original\nCopy 2 of 3\n" + PAPER,
+    ],
+)
+def test_a_name_that_cannot_be_told_is_not_guessed(store, settings, paper):
+    bill = _passed_on(store, settings, paper)
+    assert (bill["vendor"], bill["via"]) == ("Vendor not read (from Maya Chen)", "")
+
+
+def test_a_forward_names_who_sent_the_bill(store, settings):
+    body = "Please pay.\n\nFrom: Tidal Towing Billing <billing@tidaltowing.example>\nSent: Monday\nTo: Maya Chen <maya@acme.example>\nSubject: Bill\n\nAttached."
+    assert _passed_on(store, settings, PAPER, body=body)["vendor"] == "Tidal Towing Billing"
+    two = body + "\n\nFrom: Bob <bob@elsewhere.example>\nSubject: Re: Bill"
+    assert _passed_on(store, settings, PAPER, body=two, n=2)["vendor"].startswith("Vendor not read"), "one of two, which can't be told"
+
+
+def test_a_vendors_own_email_goes_by_its_sender(store, settings):
+    bill = _passed_on(store, settings, "Holding Company Inc\n" + PAPER, sender="ar@tidal.example", name="Tidal Towing AR")
+    assert (bill["vendor"], bill["via"]) == ("Tidal Towing AR", "")
+
+
+def test_a_dropped_file_goes_by_the_name_on_it(store, settings):
+    from controller_inbox.folder_mail import ingest_folder
+
+    settings.ensure_data_dir()
+    (settings.inbox_incoming / "tow.txt").write_text("Tidal Towing LLC\n" + PAPER)
+    (settings.inbox_incoming / "other.txt").write_text(PAPER.replace("TT-88", "TT-89"))
+    ingest_folder(store, settings, now=NOW)
+    found = _to_pay(store, settings)
+    assert (found["TT-88"]["vendor"], found["TT-88"]["via"]) == ("Tidal Towing LLC", "dropped file")
+    assert found["TT-89"]["vendor"] == "Vendor not read (dropped file)"
+
+
+# The cost code -------------------------------------------------------------------------------------------
+
+
+def test_a_suggested_cost_code_says_so_on_the_row_and_in_the_spreadsheet(store, settings, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: TODAY)
+    for number, status in (("C-101", "suggested"), ("C-102", "confirmed")):
+        email = _bill(store, settings, number, "Amount due: $5.00\nDue date: September 25, 2026")
+        store.save_cost_coding(email.id, status=status, codes=[{"code": "03-300"}])
+    _bill(store, settings, "C-103", "Amount due: $5.00\nDue date: September 25, 2026", sender="ar@quill.example")
+    assert {number: bill["codes_status"] for number, bill in _to_pay(store, settings).items()} == {"C-101": "suggested", "C-102": "confirmed", "C-103": ""}
+    rows = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    assert {row["invoice"]: (row["cost_codes"], row["cost_code_status"]) for row in rows} == {"C-101": ("03-300", "suggested"), "C-102": ("03-300", "confirmed"), "C-103": ("", "")}
+    page = TestClient(create_app(settings, store), headers=PAGE).get("/bills").text
+    assert page.count('<small class="muted">suggested</small>') == 1
+
+
+# In the browser ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.browser
+def test_bills_in_the_browser_done_undone_and_narrowed_to_a_week(site, page):
+    page.goto(f"{site}/app")
+    page.wait_for_selector(".item")
+    page.keyboard.press("g")
+    page.keyboard.press("b")
+    page.wait_for_url("**/app/bills")
+    page.wait_for_selector(".bills-overview h1:has-text('$14,830.00 in 2 bills')")
+    page.click(".bills-overview .bill-week:has-text('Next week')")
+    assert page.locator(".item").count() == 1 and "Harbor Packaging" in page.locator(".item").inner_text()
+    page.locator(".item .item-done").click()
+    page.wait_for_selector(".bills-overview h1:has-text('$12,850.00 in 1 bill')")
+    page.click(".toast .toast-action")
+    page.wait_for_selector(".bills-overview h1:has-text('$14,830.00 in 2 bills')")
+
+
+@pytest.mark.browser
+def test_bills_fit_a_phone_on_both_views(site, page):
+    page.set_viewport_size({"width": 390, "height": 844})
+    for path, sel in (("/app/bills", ".list-brief .bill-week"), ("/bills", ".bill-totals")):
+        page.goto(site + path)
+        page.wait_for_selector(sel)
+        assert page.evaluate("document.documentElement.scrollWidth") == 390, path
+
+
+@pytest.mark.browser
+def test_one_bill_of_several_and_what_is_no_bill_in_the_browser(site, page, loaded, settings):
+    now = datetime.now(timezone.utc)
+    files = [_file(number, amount, due="") for number, amount in (("M-1001", "10.00"), ("M-1002", "20.00"), ("M-1003", "30.00"))]
+    raw = RawMessage(id="three", subject="Three invoices", sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=now, body_text="Attached.", body_preview="",
+                     has_attachments=True, attachments=files, internet_message_id="<three@x>")
+    process_message(raw, loaded, settings, now=now)
+    asked = []
+    page.on("request", lambda request: asked.append(request.url) if request.url.endswith("/api/bills") else None)
+    page.goto(f"{site}/app/bills")
+    page.wait_for_selector(".item:has-text('M-1002')")
+    rows = page.locator(".item").count()
+
+    # Done, then Not a bill, on two of the three: each takes its own row, and the page is read again once for each.
+    for number, button in (("M-1002", ".item-done"), ("M-1003", ".item-off")):
+        asked.clear()
+        row = page.locator(f".item:has-text('{number}')")
+        row.hover()
+        row.locator(button).click()
+        page.wait_for_selector(f".bills-overview .taken-off li:has-text('{number}')", state="attached")
+        page.wait_for_timeout(900)
+        assert len(asked) == 1, "the bills are worked out once for each change"
+    assert page.locator(".item").count() == rows - 2 and page.locator(".item:has-text('M-1001')").count() == 1
+    assert "stays to pay" in page.locator(".toast").last.inner_text()
+    assert [bill["mark"] for bill in bills.board(loaded, settings, now.date())["off"]] == ["not_bill", "done"] and "three" not in loaded.done_ids()
+
+    page.click(".toast .toast-action >> nth=-1")  # Undo: the last one only
+    page.wait_for_selector(".item:has-text('M-1003')")
+    page.click(".bills-overview .taken-off summary")
+    page.click(".bills-overview .taken-off li:has-text('M-1002') button:has-text('Put back')")
+    page.wait_for_selector(".item:has-text('M-1002')")
+    assert page.locator(".item").count() == rows and page.locator(".taken-off").count() == 0
+
+    # The classic page has the same.
+    page.goto(f"{site}/bills")
+    with page.expect_navigation():
+        page.click("tr:has-text('M-1003') button:has-text('Not a bill')")
+    page.wait_for_selector("#toast:has-text('Taken off, not a bill: M-1003') button:has-text('Undo')")
+    assert page.locator("#bills-off").inner_text().startswith("Taken off this list")
+    page.click("#bills-off summary")
+    page.click("#bills-off tr:has-text('M-1003') button:has-text('Put back')")
+    page.wait_for_selector("#toast:has-text('Put back: M-1003')")
+    assert page.locator("#bills-off").count() == 0
+
+
+@pytest.mark.browser
+def test_the_total_and_the_spreadsheet_stay_in_a_narrow_window(site, page, loaded, settings):
+    _bill(loaded, settings, "BIG-1", "Amount due: $1,234,567.89", days=(NOW - datetime.now(timezone.utc)).days)  # it came today
+    for width in (390, 900):
+        page.set_viewport_size({"width": width, "height": 844})
+        page.goto(f"{site}/app/bills")
+        page.wait_for_selector(".list-brief .bills-total:visible")
+        assert page.locator(".list-brief .bills-total").inner_text().startswith("$1,234,567.89 in 1 bill")
+        assert page.locator(".list-brief a[href='/bills.csv']").is_visible()
+    for width, box in ((390, ".list-brief .bill-week"), (1024, ".bills-overview .bill-week"), (1366, ".bills-overview .bill-week")):
+        page.set_viewport_size({"width": width, "height": 844})
+        page.goto(f"{site}/app/bills")
+        page.wait_for_selector(f"{box}:visible")
+        broken = page.evaluate(
+            "(box) => [...document.querySelectorAll(box + ' b')].filter((b) => b.getClientRects().length && (b.offsetHeight > 30 || b.scrollWidth > b.closest('.bill-week').clientWidth)).map((b) => b.textContent)", box
+        )
+        assert broken == [], f"a total on two lines, or out of its box, at {width}px"
+
+
+@pytest.mark.browser
+def test_a_day_in_another_year_stays_in_its_column_on_the_classic_page(site, page, loaded, settings):
+    ahead = date(datetime.now(timezone.utc).year + 1, 9, 22)
+    _bill(loaded, settings, "FAR-1", f"Amount due: $10.00\nDue date: {ahead:%B} {ahead.day}, {ahead.year}", days=(NOW - datetime.now(timezone.utc)).days)
+    for width in (1000, 1366):
+        page.set_viewport_size({"width": width, "height": 900})
+        page.goto(f"{site}/bills")
+        row = page.locator("table.bills tr:has-text('FAR-1')")
+        cells = row.evaluate("(row) => [...row.cells].map((cell) => [cell.scrollWidth - cell.clientWidth, cell.textContent.trim().slice(0, 20)])")
+        assert [text for over, text in cells if over > 0] == [], f"runs into the next column at {width}px"
+    done, off = row.locator("button:has-text('Done')").bounding_box(), row.locator("button:has-text('Not a bill')").bounding_box()
+    assert done["y"] == off["y"], "side by side where there is room"

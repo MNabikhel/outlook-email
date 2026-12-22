@@ -38,7 +38,7 @@ def missing_note(version: tuple[int, int] | None = None, *, why_only: bool = Fal
     version = version or sys.version_info[:2]
     if version >= (3, 13):
         why = ("The OCR reader isn't built for this version of Python yet. It works with Python 3.11 and 3.12: install "
-               "Python 3.12, delete the .venv folder in the CloseDesk folder and open CloseDesk again.")
+               "Python 3.12.10 (the last 3.12 with an installer on python.org), delete the .venv folder in the CloseDesk folder and open CloseDesk again.")
     else:
         why = ("The OCR reader couldn't be added on this computer. To try again, delete the .venv folder in the "
                "CloseDesk folder and open CloseDesk again.")
@@ -78,13 +78,21 @@ def picture_page(data: bytes, page: int) -> bytes:
 def image_text(data: bytes) -> str:
     """The text in a picture, top to bottom, or "" when it has none or no OCR engine is installed. A TIFF of
     several pages is read page by page, each under its ``[page N]`` mark, as a PDF's pages are."""
+    from controller_inbox import long_scans  # here: it imports this module
+
     pages = picture_pages(data) if engine_name() else 1
     if pages > 1:
+        read, waiting = [], []
         try:
-            read = [_page_text(picture_page(data, page)) for page in range(1, pages + 1)]
+            for page in range(1, pages + 1):
+                if page > 1 and (waiting or long_scans.over(page - 1)):  # other mail is waiting
+                    waiting.append(page)
+                    read.append(long_scans.NOT_YET)
+                else:
+                    read.append(_page_text(picture_page(data, page)))
         except Exception:
             return ""
-        return "\n\n".join(f"[page {page}]\n{text or '(no text on this page)'}" for page, text in enumerate(read, start=1))
+        return "\n\n".join([*long_scans.notes(waiting, []), *(f"[page {page}]\n{text or '(no text on this page)'}" for page, text in enumerate(read, start=1))])
     return _page_text(data)
 
 
@@ -153,6 +161,9 @@ def line_boxes(data: bytes) -> list[dict] | None:
         for top, left, right, text in map(_prepared, _cells(line)):
             if text:
                 out.append({"left": left, "top": top, "right": right, "bottom": float(bottom), "text": text, "score": score})
+    # Figures read as the page's text reads them, by the column they are in.
+    for region, cell in zip(out, _commas([(r["top"], r["left"], r["right"], r["text"]) for r in out])):
+        region["text"] = cell[3]
     return out
 
 
@@ -164,7 +175,54 @@ def _rapid(data: bytes) -> str:
     hits = [cell for line in result or [] for cell in _cells(line)]
     hits += _missed_lines(_engine, image, hits)
     hits = [_reread_empty_parens(_engine, image, hit) for hit in hits]
+    hits = _level(hits, result or [])
     return "\n".join(line for line in _rows(hits) if line.strip())[:MAX_CHARS]
+
+
+# A sheet fed straight is within this of level (a fifth of a degree); past MOST it isn't a tilted scan.
+LEVEL = 0.0035
+MOST_TILT = 0.12
+
+
+def _tilt(lines: list) -> float:
+    """How far the page's lines of text run downhill, across against down (0 for a level page): the middle slope of
+    the boxes RapidOCR drew round them, each weighed by its width. A short box says too little to count."""
+    slopes = []
+    for line in lines:
+        (ax, ay), (bx, by), (cx, cy), (dx, dy) = line[0]
+        width = bx - ax
+        if width > 4 * max(1.0, dy - ay):
+            slopes.append(((by - ay + cy - dy) / (2 * width), width))
+    slopes.sort()
+    if len(slopes) < 4:
+        return 0.0
+    half, seen = sum(width for _slope, width in slopes) / 2, 0.0
+    middle = 0.0
+    for slope, width in slopes:
+        seen += width
+        if seen >= half:
+            middle = slope
+            break
+    agree = sum(width for slope, width in slopes if abs(slope - middle) <= 0.006)
+    return middle if LEVEL <= abs(middle) <= MOST_TILT and agree >= 0.6 * 2 * half else 0.0
+
+
+def _level(hits: list[tuple], lines: list) -> list[tuple]:
+    """The cells where they would be on a sheet fed straight: a page scanned one degree off has the end of each line
+    higher or lower than its start by more than a line's height, and its figures would join the next line's."""
+    tilt = _tilt(lines)
+    if not tilt:
+        return hits
+    # A box's top is its highest corner: the right one on a page that runs uphill.
+    corners = {}
+    for line in lines:
+        for cell in _cells(line):
+            corners[cell[:3]] = (line[0][0][1] + line[0][1][1] - tilt * (line[0][0][0] + line[0][1][0])) / 2
+    out = []
+    for top, left, right, text in hits:
+        level = corners.get((top, left, right), top - tilt * (left if tilt > 0 else right))
+        out.append((level, left + tilt * top, right + tilt * top, text))
+    return out
 
 
 # On JPEG scans RapidOCR tends to drop spaces ("Duedate:15October2026"); put back the ones that are certain.
@@ -231,9 +289,10 @@ def _rows(hits: list[tuple]) -> list[str]:
     """Put cells that share a baseline on one line, and name the column an amount sits in.
 
     A blank cell is written ``not listed`` under its own column. Leaving the slot out is what
-    makes the next amount look like it belongs to the column before it.
+    makes the next amount look like it belongs to the column before it. Each table on the page has
+    its own columns and names: a row of headings over figures starts a new one.
     """
-    cells = [cell for cell in map(_prepared, hits) if cell[3]]
+    cells = _commas([cell for cell in map(_prepared, hits) if cell[3]])
     ordered = sorted(cells, key=lambda hit: (hit[0], hit[1]))
     gaps = [b[0] - a[0] for a, b in zip(ordered, ordered[1:]) if 12 <= b[0] - a[0] <= 80]
     pitch = sorted(gaps)[len(gaps) // 2] if gaps else 22
@@ -247,12 +306,93 @@ def _rows(hits: list[tuple]) -> list[str]:
             rows.append([hit])
             anchors.append(hit[0])
     rows = [_currency(row) for row in rows]
-    columns = _amount_columns(rows)
-    labels = _column_labels(rows, columns)
+    heads = [index for index in range(len(rows)) if _heads_figures(rows, index) or _heads_values(rows, index)]
     lines = []
-    for row in rows:
-        lines.append(_emit(row, columns, labels) if columns else _plain_row(row))
+    for start, end in zip([0, *heads], [*heads, len(rows)]):
+        head = rows[start] if start in heads else None
+        block = rows[start:end]
+        columns = _amount_columns(block, head)
+        labels = _column_labels(rows, start, end, columns, head) if columns else []
+        for index, row in enumerate(block):
+            if columns:
+                lines.append(_emit(row, columns, labels))
+            elif index == 1 and head is not None and _heads_values(rows, start):
+                lines.append(_named_values(head, row))
+            else:
+                lines.append(_plain_row(row))
     return lines
+
+
+def _over(head: list[tuple[float, float, float, str]], cell: tuple[float, float, float, str]) -> int | None:
+    """Which heading of the row ``head`` is printed over this cell: the one that shares most of its width."""
+    shared = [(min(right, cell[2]) - max(left, cell[1]), index) for index, (_top, left, right, _text) in enumerate(head)]
+    width, index = max(shared, default=(0.0, 0))
+    return index if width > 0 else None
+
+
+def _wordy(text: str) -> bool:
+    """A cell that can be a heading: words, or a year; not an amount, a date, an ID or a dash."""
+    text = text.strip()
+    return bool(_YEAR.fullmatch(text)) or (len(re.findall(r"[A-Za-z]", text)) >= 2 and not _NIL.fullmatch(text))
+
+
+def _heads_figures(rows: list[list[tuple[float, float, float, str]]], index: int) -> bool:
+    """Whether a row is the headings of the figures under it: no amount of its own, and at least two of its cells
+    over amounts in the next three rows ("Qty | Description | Price | Total")."""
+    head = rows[index]
+    if len(head) < 2 or not all(_wordy(cell[3]) for cell in head) or any(cell[3].rstrip().endswith(":") for cell in head):
+        return False
+    under = set()
+    for row in rows[index + 1 : index + 4]:
+        under |= {_over(head, cell) for cell in row if _is_amount(cell[3])}
+    return len(under - {None}) >= 2
+
+
+# A date with its day, as an invoice's box prints it; and a value with a figure in it (an ID, "Net 30").
+_FULL_DATE = re.compile(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}|(?=.*[A-Za-z]{3})(?=.*\d{1,2}\b).*\b(?:19|20)\d{2}")
+
+
+def _heads_values(rows: list[list[tuple[float, float, float, str]]], index: int) -> bool:
+    """Whether a row is the names over one row of an invoice's details ("Invoice No. | Date | Terms | Due Date" over
+    "KP-55120 | 09/01/2026 | Net 45 | 10/16/2026"): each value under a name of its own, one of them a date."""
+    if index + 1 >= len(rows):
+        return False
+    head, row = rows[index], rows[index + 1]
+    if len(head) < 3 or not 2 <= len(row) <= len(head):
+        return False
+    if any(re.search(r"\d", cell[3]) or not _wordy(cell[3]) or cell[3].rstrip().endswith(":") for cell in head):
+        return False
+    under = [_over(head, cell) for cell in row]
+    if None in under or len(set(under)) != len(under):
+        return False
+    return any(_FULL_DATE.fullmatch(cell[3].strip()) for cell in row) and 2 * sum(bool(re.search(r"\d", cell[3])) for cell in row) >= len(row)
+
+
+def _named_values(head: list[tuple[float, float, float, str]], row: list[tuple[float, float, float, str]]) -> str:
+    names = sorted(head, key=lambda hit: hit[1])
+    placed = {_over(names, cell): cell[3] for cell in row}
+    return " | ".join(f"{name[3]}: {placed.get(index, 'not listed')}" for index, name in enumerate(names))
+
+
+# A figure with one dot before its last three digits: 412.600 gallons, or 7,792 with its comma read as a dot.
+_DOTTED = re.compile(r"\(?[$€£]?(\d{1,3}(?:,\d{3})*)\.(\d{3})\)?")
+_THOUSANDS = re.compile(r"[-−]?\(?[$€£]?\d{1,3}(?:,\d{3})+\)?")
+
+
+def _commas(cells: list[tuple[float, float, float, str]]) -> list[tuple[float, float, float, str]]:
+    """A dot before three digits is a comma misread when the figures printed above and below it are whole thousands
+    ("28,412,414" over "7.792"). A column of quantities or rates (412.600 gallons at 3.459) keeps its decimals."""
+    figures = [cell for cell in cells if _is_amount(cell[3])]
+    out = []
+    for top, left, right, text in cells:
+        if _DOTTED.fullmatch(text) and not text.lstrip("($€£").startswith("0"):
+            column = [other[3] for other in figures if other[1] < right and other[2] > left]
+            whole = sum(bool(_THOUSANDS.fullmatch(other)) for other in column)
+            dotted = sum(bool(_DOTTED.fullmatch(other)) for other in column)
+            if whole >= 2 and whole >= dotted and not any("." in other and not _DOTTED.fullmatch(other) for other in column):
+                text = text.replace(".", ",")
+        out.append((top, left, right, text))
+    return out
 
 
 def _prepared(hit: tuple) -> tuple[float, float, float, str]:
@@ -262,7 +402,7 @@ def _prepared(hit: tuple) -> tuple[float, float, float, str]:
     else:
         top, left, text = hit
         right = left + max(16.0, 7.5 * len(text))
-    text = _polish(_spaced(str(text))).strip()
+    text = _tidied(str(text)).strip()
     return float(top), float(left), float(right), text
 
 
@@ -305,37 +445,86 @@ def _is_amount(text: str) -> bool:
     return bool(_AMOUNT.fullmatch(text.replace(" ", ""))) and not _YEAR.fullmatch(text.strip())
 
 
-def _amount_columns(rows: list[list[tuple[float, float, float, str]]]) -> list[float]:
-    """Right edges where amounts stack often enough to be a column, left to right."""
-    rights = sorted(right for row in rows for _top, _left, right, text in row if _is_amount(text))
-    if len(rights) < 6:
+def _amount_columns(rows: list[list[tuple[float, float, float, str]]], head: list[tuple[float, float, float, str]] | None = None) -> list[float]:
+    """Right edges where amounts stack often enough to be a column, left to right. Under a row of headings, amounts
+    under two of them are two columns however close, and one or two amounts are a column when a heading is over them."""
+    amounts = sorted((cell for row in rows for cell in row if _is_amount(cell[3])), key=lambda cell: cell[2])
+    rights = [cell[2] for cell in amounts]
+    if len(rights) < (2 if head else 6):
         return []
     gaps = [b - a for a, b in zip(rights, rights[1:]) if b > a]
     typical = sorted(gaps)[len(gaps) // 2] if gaps else 40
     cut = max(36.0, typical * 0.55)
-    clusters: list[list[float]] = [[rights[0]]]
-    for right in rights[1:]:
-        if right - clusters[-1][-1] <= cut:
-            clusters[-1].append(right)
+    over = [_over(head, cell) if head else None for cell in amounts]
+    clusters: list[list[int]] = [[0]]
+    for index in range(1, len(rights)):
+        named = {over[i] for i in clusters[-1]} - {None}
+        apart = over[index] is not None and named and over[index] not in named
+        if rights[index] - rights[index - 1] <= cut and not apart:
+            clusters[-1].append(index)
         else:
-            clusters.append([right])
-    columns = [sum(cluster) / len(cluster) for cluster in clusters if len(cluster) >= 3]
+            clusters.append([index])
+
+    def headed(cluster: list[int]) -> bool:
+        """A heading of its own over these amounts, and no words under it (a number among the descriptions)."""
+        names = {over[i] for i in cluster} - {None}
+        if len(names) != 1:
+            return False
+        name = names.pop()
+        if any(name in {over[i] for i in other} for other in clusters if other is not cluster):
+            return False
+        return not any(_over(head, cell) == name for row in rows if row is not head for cell in row if _wordy(cell[3]) and not _YEAR.fullmatch(cell[3]))
+
+    columns = [sum(rights[i] for i in cluster) / len(cluster) for cluster in clusters if len(cluster) >= 3 or (head and headed(cluster))]
     return columns if len(columns) >= 2 else []
 
 
-def _column_labels(rows: list[list[tuple[float, float, float, str]]], columns: list[float]) -> list[str]:
-    """The words that sit on a column: a year, or the heading above that column."""
-    if not columns:
-        return []
+# A full date, an ID or a label ending in ":" is one of a page's details, not a heading over a table's columns.
+_HEAD_FIGURES = re.compile(
+    r"(?i)\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d{0,2}\b|\b(?:19|20)\d{2}\b|\b(?:q|fy)\s?\d+\b|\b\d+(?:st|nd|rd|th)?[\s-]+(?:weeks?|months?|days?|years?|quarter)\b"
+)
+
+
+def _names_columns(row: list[tuple[float, float, float, str]]) -> bool:
+    return all(not cell[3].rstrip().endswith(":") and not re.search(r"\d", _HEAD_FIGURES.sub(" ", cell[3])) for cell in row)
+
+
+def _heading_rows(rows: list[list[tuple[float, float, float, str]]], start: int, end: int, columns: list[float], head) -> tuple[list[int], int]:
+    """The rows that name the columns, top to bottom: the ones directly above the first row with an amount in a
+    column, not the letterhead and the invoice's details further up. Also where the rows of figures begin."""
     ranges = _ranges(columns)
-    first_data = next((index for index, row in enumerate(rows) if any(not _YEAR.fullmatch(text) and _is_amount(text) for _t, _l, _r, text in row)), len(rows))
+
+    def figures(row) -> bool:
+        return any(_is_amount(text) and any(lo <= right <= hi for lo, hi in ranges) for _t, _l, right, text in row)
+
+    first = start + 1 if head is not None else next((index for index in range(start, end) if figures(rows[index])), end)
+    if first >= len(rows) or first == 0:
+        return [], first
+    tops = [min(cell[0] for cell in row) for row in rows]
+    steps = sorted(b - a for a, b in zip(tops[first:end], tops[first + 1 : end]))
+    pitch = steps[len(steps) // 2] if steps else 24.0
+    above: list[int] = []
+    for index in range(first - 1, max(-1, first - 5), -1):
+        # The nearest line can sit further off (a rule under it), the lines of one wrapped heading sit close.
+        room = 4.0 * pitch if not above else 1.6 * pitch
+        if tops[index + 1] - tops[index] > room or any(_is_amount(cell[3]) or _NIL.fullmatch(cell[3]) for cell in rows[index]):
+            break
+        if above and not _names_columns(rows[index]):
+            break
+        above.append(index)
+    return above[::-1], first
+
+
+def _column_labels(rows: list[list[tuple[float, float, float, str]]], start: int, end: int, columns: list[float], head=None) -> list[str]:
+    """The words that sit on a column: a year, or the heading above that column."""
+    named, first_data = _heading_rows(rows, start, end, columns, head)
     labels = [""] * len(columns)
-    band = ranges[0][0]
-    for row in rows[:first_data]:
+    band = _ranges(columns)[0][0]
+    for at in named:
         headings = [
             (left, text)
-            for _top, left, right, text in row
-            if text and not _is_amount(text) and not _YEAR.fullmatch(text) and len(text) <= 48 and right >= band
+            for _top, left, right, text in rows[at]
+            if text and not _YEAR.fullmatch(text) and len(text) <= 48 and right >= band
         ]
         headings.sort()
         for index, center in enumerate(columns):
@@ -343,7 +532,8 @@ def _column_labels(rows: list[list[tuple[float, float, float, str]]], columns: l
             covering = [text for left, text in headings if left <= center + 8]
             if covering and covering[-1] not in labels[index]:
                 labels[index] = f"{labels[index]} {covering[-1]}".strip()
-    for row in rows[: first_data + 1]:
+    # Years over the columns, on a heading line or (with none) on the first row itself.
+    for row in [rows[at] for at in named] or rows[first_data : first_data + 1]:
         for _top, _left, right, text in row:
             if not _YEAR.fullmatch(text):
                 continue
@@ -389,10 +579,10 @@ def _emit(row: list[tuple[float, float, float, str]], columns: list[float], labe
         slot = None
         # A dash or "N/A" printed in a column is that column's value, not a blank.
         if _is_amount(text) or _YEAR.fullmatch(text) or _NIL.fullmatch(text):
-            for index, (start, end) in enumerate(ranges):
-                if start <= right <= end or abs(right - columns[index]) <= (end - start) / 2:
-                    slot = index
-                    break
+            index = min(range(len(columns)), key=lambda item: abs(columns[item] - right))
+            start, end = ranges[index]
+            if start <= right <= end or abs(right - columns[index]) <= (end - start) / 2:
+                slot = index
         if slot is None:
             # Words among the columns (a reference, a note) stay with the row instead of vanishing.
             label_parts.append(text)
@@ -528,6 +718,13 @@ def _spaced(line: str) -> str:
     return _JOINS.sub(" ", _OCTOBER.sub(r"\1 O", line))
 
 
+def _tidied(line: str) -> str:
+    """The line with its dropped spaces and misread marks put right; an email address in it is left as it was read."""
+    if "@" not in line:
+        return _polish(_spaced(line))
+    return "".join(part if "@" in part or part.isspace() else _polish(_spaced(part)) for part in re.split(r"(\s+)", line))
+
+
 def _open_gaps(chars: list[str], boxes: list) -> str:
     """Put a space back where the letters sit further apart than the rest of the line.
 
@@ -563,8 +760,10 @@ def _open_gaps(chars: list[str], boxes: list) -> str:
             right_run = index
             while right_run + 1 < len(chars) and chars[right_run + 1].isdigit():
                 right_run += 1
-            # "1234 1234", not a year ("2026") and not "15" before a misread letter.
-            digit_group = (index - left_run) >= 3 and (right_run - index + 1) >= 3
+            # "1234 1234", not a year ("2026") and not "15" before a misread letter. The space between two groups is a
+            # good part of a digit wide; the gap beside a thin 1 ("4500018872") is not.
+            wide = sorted(right(box) - left(box) for box in boxes[left_run : right_run + 1])
+            digit_group = (index - left_run) >= 3 and (right_run - index + 1) >= 3 and gap >= 0.35 * wide[len(wide) // 2]
         prose_space = len(chars) >= 40 and before.isalpha() and after.isalpha() and gap >= prose
         money_space = gap >= 6 and before.isalpha() and after == "$"
         if out[-1] != " " and (word_edge or punctuation or digit_group or prose_space or money_space):
@@ -596,8 +795,8 @@ def _divider(chars: list[str], index: int, gaps: list[float]) -> bool:
 def _thousands(line: str) -> str:
     """A comma read as a dot inside a thousands group is still a thousands separator.
 
-    28.412,414 and (1.097.978) are grouped in threes. 0.61 and 12,480.00 keep their decimals, and so do
-    a rate (5.125%) and a figure under one (0.655), which can't be thousands.
+    28.412,414 and (1.097.978) are grouped in threes. A figure whose one dot comes last keeps its decimals, three
+    of them too: 412.600 gallons, a price of 3.459, a rate of 1.085 (see ``_commas`` for a column of thousands).
     """
 
     def fix(match: re.Match) -> str:
@@ -608,6 +807,8 @@ def _thousands(line: str) -> str:
         if len(parts) < 2 or not all(part.isdigit() for part in parts) or parts[0].startswith("0"):
             return token
         if any(len(part) != 3 for part in parts[1:]):
+            return token
+        if core.count(".") == 1 and "," not in core[core.index("."):]:
             return token
         grouped = parts[0] + "".join("," + part for part in parts[1:])
         return f"({grouped})" if wrapped else grouped
@@ -661,7 +862,7 @@ def _unglue(run: str) -> str:
 
 def _known_words(chunk: str) -> list[str] | None:
     """The chunk as known words, or None when any piece is unknown."""
-    if chunk.lower() in _WORDS and len(chunk) > 1:
+    if (chunk.lower() in _WORDS or chunk.lower() in _WHOLE) and len(chunk) > 1:
         return [chunk]
     split = _segment(chunk)
     return split.split() if split != chunk else None
@@ -686,6 +887,13 @@ def _segment(word: str) -> str:
     "Northwind" intact instead of cutting them at a smaller word inside.
     """
     lower = word.lower()
+    if lower in _WHOLE:
+        return word
+
+    def capital_i(at: int) -> bool:
+        """The word I: a capital among small letters. Any other i is a letter ("taxation" isn't "tax at i on")."""
+        return word[at] == "I" and not word.isupper()
+
     size = len(lower)
     cost = [10**6] * (size + 1)
     cut = [-1] * (size + 1)
@@ -695,7 +903,7 @@ def _segment(word: str) -> str:
             continue
         for end in range(start + 1, min(size, start + 22) + 1):
             piece = lower[start:end]
-            if piece not in _WORDS or (end - start == 1 and piece not in {"a", "i"}):
+            if piece not in _WORDS or (end - start == 1 and piece != "a" and not capital_i(start)):
                 continue
             if cost[start] + 1 < cost[end]:
                 cost[end] = cost[start] + 1
@@ -737,6 +945,29 @@ _WORDS = frozenset(
     primarily driven organic growth movement movements twelve collectively base average technology past
     service services portfolio portfolios company
     within days day late subject choosing bank from date of thanks
+    today another without cannot overdue update overall overpaid underpaid overpayment underpayment areas anyone someone
+    """.split()
+)
+
+# Whole words that only look like two of the words above run together ("Andover" is not "And over"). They stay as read,
+# but a glued run is not cut at them: "incomeandoverhead" has no Andover in it.
+_WHOLE = frozenset(
+    """
+    adidas adobe aftermarket afternoon alike allan allison allover allstate andover anthem anyday anyhow anymore
+    anyway anywhere asana ascertain asher asunder athena atone atwell avery awesome baseless beaton behave
+    benet benoit berate bookend bookended bookmark botha bothwell businesslike byway canaan canby candid candida
+    cannon canon canto cashless changeover databank database dayan doorway dowell downbeat
+    downpayment downstate endless foreach hasan hasina haswell heathen heather heaton heron inasmuch indoor
+    ineffective inequity inherit inheritor inherits inorganic instate irate isolate justin justina lesson lessor
+    lossless markdown marketshare markup moreno moreover netbook nether netsuite newmark newmarket newsome
+    nonetheless nonpayment noonan noone nowadays nowell nowhere numberless offbeat offend offended orator
+    orwell outdid outdo outdoes outdoor outgrowth outlast outnumber overdo overgrowth overheat overrate
+    oversee overstate overstates overstreet overvaluation overvalue pasta pastor perdue seedless servicenow someday
+    somehow someway somewhat sowell stateless suchlike taxis taxon thereafter thereby therefor therefrom
+    therein thereof thereon thereto thereunder thereupon therewith threesome todays undergrowth underrate understate
+    understates undervalue underway upbeat upend upended upmarket upmost upper uppermost upstate valueless washer
+    weather weatherby welland wellbeing whatnot whereas whereby wherein whereof whereon whereupon wherewith willan
+    willis
     """.split()
 )
 

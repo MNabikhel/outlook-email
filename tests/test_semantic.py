@@ -327,3 +327,171 @@ def test_search_asks_the_model_for_a_question_once(store, settings, mail, server
     first = semantic.search(store, settings, "team trip in Portugal")
     assert semantic.search(store, settings, "team trip in Portugal") == first
     assert server.calls == 1, "the question's vector is kept, as it is for the file sections"
+
+
+def _index_from_settings(client, app) -> dict:
+    """Index all mail now, and the job once it has ended."""
+    import time
+
+    assert client.post("/settings/index", follow_redirects=False).headers["location"] == "/settings?notice=indexing#search"
+    deadline = time.monotonic() + 60
+    while app.state.job.snapshot()["state"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return app.state.job.snapshot()
+
+
+def test_an_index_that_stopped_says_so_and_one_with_nothing_new_too(store, settings, mail, server, monkeypatch):
+    """With LM Studio's server closed since the page was opened, "Indexed for search: 0 emails" was said, in green."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox import web
+
+    app = web.create_app(settings, store)
+    client = TestClient(app)
+    assert semantic.embedding_model(settings) == MODEL
+
+    def refuse(*_args, **_kwargs):
+        raise httpx.ConnectError("refused")
+
+    with monkeypatch.context() as closed:
+        closed.setattr(semantic.httpx, "post", refuse)
+        job = _index_from_settings(client, app)
+    assert job["state"] == "error" and job["about"] == {"kind": "index"}
+    assert job["error"].startswith("the search model stopped answering. Check that LM Studio's server is running")
+    assert "Indexing stopped." in client.get("/").text and "Indexed for search" not in client.get("/").text
+    assert _index_from_settings(client, app)["result"]["indexed"] > 0
+    assert "file sections added" in client.get("/").text
+    assert _index_from_settings(client, app)["result"]["indexed"] == 0
+    assert "Nothing new to index." in client.get("/").text
+
+
+def test_check_again_looks_for_the_search_model_too(store, settings, mail, server, monkeypatch):
+    """Started after Settings was opened, the search model stayed "Off" for up to a minute of pressing Check again."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox import web
+
+    client = TestClient(web.create_app(settings, store))
+    page = {"X-CloseDesk": "1"}
+    server.embedding_loaded = False
+    assert client.get("/api/settings", headers=page).json()["search"]["model"] == ""
+    server.embedding_loaded = True
+    assert client.get("/api/settings", headers=page).json()["search"]["model"] == "", "asked again once a minute at most"
+    assert client.get("/api/settings?recheck=1", headers=page).json()["search"]["model"] == MODEL
+    server.embedding_loaded = False
+    assert "Index all mail now" in client.get("/settings").text
+    assert "Index all mail now" not in client.get("/settings?recheck=1").text
+
+
+def test_the_sample_mailbox_loaded_again_puts_the_last_runs_result_away(settings, loaded, server):
+    """Today went on saying "Indexed for search. 32 emails and file sections added." of the mail just replaced."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox import web
+
+    app = web.create_app(settings, loaded)
+    client = TestClient(app)
+    assert _index_from_settings(client, app)["result"]["indexed"] > 0
+    assert "Indexed for search" in client.get("/").text
+    assert client.post("/api/settings/sample", headers={"X-CloseDesk": "1"}).status_code == 200
+    assert "Indexed for search" not in client.get("/").text and app.state.job.snapshot()["state"] == "idle"
+
+
+# A text the embedding model refuses, a model that fails, and mail held while it is indexed ---------------------------
+
+
+def _refusing(server, monkeypatch, refused, status=400):
+    """The server refuses every request with a text ``refused`` says yes to, as llama.cpp does one that is too long."""
+    answer = server.post
+
+    def post(url, json=None, **kwargs):
+        if any(refused(text) for text in json["input"]):
+            server.calls += 1
+            said = {"error": "input is too large to process. increase the physical batch size"}
+            return httpx.Response(status, request=httpx.Request("POST", url), json=said)
+        return answer(url, json=json, **kwargs)
+
+    monkeypatch.setattr(semantic.httpx, "post", post)
+
+
+@pytest.mark.parametrize("status", [400, 500])
+def test_one_text_the_model_wont_take_doesnt_stop_the_rest(store, settings, mail, server, monkeypatch, status):
+    budget = mail["Q4 budget draft"]
+    budget.body_text = "4410 " * 300
+    store.upsert_email(budget)
+    _refusing(server, monkeypatch, lambda text: text.count("4410") > 100, status)
+    assert semantic.index_mail(store, settings) == len(store.embedding_keys(MODEL)) > 1
+    assert semantic.coverage(store, settings)["waiting"] == 0, "the long one by its beginning"
+    assert semantic.index_mail(store, settings) == 0
+
+
+def test_a_text_refused_even_when_shortened_is_left_out_alone(store, settings, mail, server, monkeypatch):
+    subject = mail["Q4 budget draft"].subject
+    _refusing(server, monkeypatch, lambda text: subject in text)
+    assert semantic.index_mail(store, settings) > 0
+    done = semantic.coverage(store, settings)
+    assert done["waiting"] == 1 and done["emails_done"] == done["emails"] - 1
+    assert semantic.index_mail(store, settings) == 0, "not a server that stopped answering"
+
+
+def test_a_server_that_refuses_everything_has_stopped(store, settings, mail, server, monkeypatch):
+    _refusing(server, monkeypatch, lambda _text: True)
+    assert semantic.index_mail(store, settings) == -1
+    assert server.calls < 6, "it isn't asked about every text"
+
+
+def test_a_run_says_when_search_by_meaning_wasnt_brought_up_to_date(store, settings, mail, monkeypatch):
+    from controller_inbox import overnight
+
+    settings.llm = False
+    monkeypatch.setattr(overnight, "index_mail", lambda *_a, **_k: -1)
+    result = overnight.run_overnight(store, settings, sync_graph=False)
+    assert "Search by meaning isn't up to date" in result["model_note"] and result["indexed_for_search"] == 0
+
+
+def test_a_search_the_model_didnt_answer_says_it_was_by_words_only(store, settings, mail, server, monkeypatch):
+    semantic.index_mail(store, settings)
+    semantic._question_cache.clear()
+    _refusing(server, monkeypatch, lambda _text: True)
+    found, by_meaning, how = semantic.find_mail(store, settings, "team trip in Portugal", ["trip", "portugal"], limit=5)
+    assert not by_meaning and how == "no_answer"
+    said = semantic.search_step(how, settings, 0)
+    assert "by words only" in said and "nothing extra by meaning" not in said
+
+
+def test_mail_held_while_the_mail_is_indexed_isnt_given_to_the_model(store, settings, mail, server, monkeypatch):
+    from controller_inbox import fraud
+
+    monkeypatch.setattr(semantic, "BATCH", 1)
+    budget = mail["Q4 budget draft"]
+    budget.body_text = "SECRETWORD " + budget.body_text
+    store.upsert_email(budget)
+    answer = server.post
+    given = []
+
+    def post(url, json=None, **kwargs):
+        given.append(json["input"])
+        if len(given) == 1:  # the user marks it as fraud while another email is being indexed
+            fraud.record_fraud_verdict(store, settings, budget.id, verdict="fraud", scope="email", note="")
+        return answer(url, json=json, **kwargs)
+
+    monkeypatch.setattr(semantic.httpx, "post", post)
+    order = sorted(store.list_emails(limit=50), key=lambda email: email.id == budget.id)  # that one last
+    semantic.index_mail(store, settings, emails=order)
+    assert len(given) > 3 and not any("SECRETWORD" in text for batch in given for text in batch)
+    assert any(budget.subject in text for batch in given for text in batch), "by its subject and sender only"
+
+
+def test_a_vector_made_of_mail_held_meanwhile_isnt_kept(store, settings, mail, server, monkeypatch):
+    from controller_inbox import fraud
+
+    budget = mail["Q4 budget draft"]
+    answer = server.post
+
+    def post(url, json=None, **kwargs):
+        fraud.record_fraud_verdict(store, settings, budget.id, verdict="fraud", scope="email", note="")
+        return answer(url, json=json, **kwargs)
+
+    monkeypatch.setattr(semantic.httpx, "post", post)
+    semantic.index_mail(store, settings, emails=[store.get_email(budget.id)])
+    assert not store.embedding_keys(MODEL, email_id=budget.id)

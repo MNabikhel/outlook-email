@@ -1,0 +1,3 @@
+{# An email's message; of a long one the first lines, until Show all (open_email.py). Needs: email, long, said. #}
+<pre class="body">{% for part, read in email.body_text | with_said(said or []) %}{% if read %}<mark{% if read == 1 %} id="said"{% endif %}>{{ part }}</mark>{% else %}{{ part }}{% endif %}{% endfor %}{% if not email.body_text %}(no text){% endif %}</pre>
+{% if long and not said %}<details class="show-all"><summary><span class="when-shut">Show all</span><span class="when-open">Show less</span></summary></details>{% endif %}

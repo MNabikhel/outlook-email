@@ -86,6 +86,42 @@ def test_the_workspace_list_loads_more_than_200(settings, store):
 
 
 @pytest.mark.browser
+def test_the_workspace_coding_list_says_when_it_isnt_all_and_loads_the_rest(settings, store):
+    """AP coding in the workspace: 500 invoices at first, how many there are, and the rest a click away; what is typed
+    in its filter says it looked in those only."""
+    pytest.importorskip("playwright")
+    from playwright.sync_api import sync_playwright
+
+    from liveserver import chromium_path, serving
+
+    path = chromium_path()
+    if path is None:
+        pytest.skip("no Chromium for Playwright on this machine")
+    _fill(store, 505)
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET category = 'ap_invoice'")
+        conn.execute("INSERT INTO cost_codings(email_id) SELECT id FROM emails")
+        conn.execute("UPDATE emails SET subject = 'The oldest invoice', received_at = '2020-01-01T00:00:00+00:00' WHERE id = 'm000'")
+    with serving(web.create_app(settings, store)) as base, sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=path)
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(f"{base}/app/coding")
+        page.wait_for_selector(".items li")
+        assert page.locator(".items li").count() == 500
+        assert "Showing 500 of 505" in page.text_content(".list-more")
+        page.fill(".list-filter input, .list-head input[type=search]", "oldest")
+        page.wait_for_selector(".list-empty")
+        assert "Showing 500 of 505" in page.text_content(".list-more"), "the ones the filter didn't look in"
+        page.click(".list-more button")
+        page.wait_for_function("() => document.querySelectorAll('.items li').length === 1")
+        assert "The oldest invoice" in page.inner_text(".items li") and page.locator(".list-more").count() == 0
+        browser.close()
+        assert errors == []
+
+
+@pytest.mark.browser
 def test_load_more_does_not_loop_when_mail_arrives_between_pages(settings, store):
     # Mail filed between two pages repeats a row on the next; the list pages on by the rows sent, not those kept.
     pytest.importorskip("playwright")

@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field, fields
 from datetime import date, datetime
 from enum import Enum
 from typing import Any
+
+from controller_inbox.money import fmt_money, symbol_for
+
+# How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
+# mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
+READING_VERSION = 3
 
 
 class DocumentType(str, Enum):
@@ -17,6 +24,7 @@ class DocumentType(str, Enum):
     PURCHASE_ORDER = "purchase_order"
     PACKING_SLIP = "packing_slip"
     REMITTANCE_ADVICE = "remittance_advice"
+    VENDOR_STATEMENT = "vendor_statement"
     BANK_STATEMENT = "bank_statement"
     BANK_RECONCILIATION = "bank_reconciliation"
     WIRE_ACH_REQUEST = "wire_ach_request"
@@ -63,6 +71,7 @@ DOCUMENT_LABELS = {
     DocumentType.PURCHASE_ORDER: "Purchase order",
     DocumentType.PACKING_SLIP: "Packing slip",
     DocumentType.REMITTANCE_ADVICE: "Remittance / cash application",
+    DocumentType.VENDOR_STATEMENT: "Vendor statement",
     DocumentType.BANK_STATEMENT: "Bank statement",
     DocumentType.BANK_RECONCILIATION: "Bank reconciliation",
     DocumentType.WIRE_ACH_REQUEST: "Wire / ACH request",
@@ -116,6 +125,18 @@ class ExtractedFields:
     invoice_numbers: list[str] = field(default_factory=list)
     po_numbers: list[str] = field(default_factory=list)
     amounts: list[float] = field(default_factory=list)
+    # What it asks to be paid, where it says so ("Balance due $6,000.00"); None when no figure is labelled so.
+    payable: float | None = None
+    # ``payable`` as its invoice file prints it (``pipeline._email_fields``), which counts over what the email says.
+    payable_in_file: bool = False
+    # How many invoices the email brings, when it is more than one (invoices.py): ``payable`` is then their sum.
+    several: int = 0
+    # Its invoice prints figures and doesn't say which is its total, and the email doesn't either: no amount is shown.
+    amount_unsure: bool = False
+    # Figures it names as something else ("Credit limit", "Previous balance", "Payment received"): never what is owed.
+    not_owed: list[float] = field(default_factory=list)
+    # The credit memo's own number, when that is what it is; "" for anything else.
+    credit_number: str = ""
     due_dates: list[str] = field(default_factory=list)
     vendor_candidates: list[str] = field(default_factory=list)
     account_last4: list[str] = field(default_factory=list)
@@ -127,6 +148,46 @@ class ExtractedFields:
     # A taught value is also put first in its list (``TAUGHT_LISTS``). The list as the scripts read it is kept here,
     # by field, so taking the taught value back (Undo) puts the list back as it was read.
     as_read: dict[str, list] = field(default_factory=dict)
+    # The amounts that aren't in dollars, by the figure: {"1234.56": "EUR"}. One that isn't here is written with "$".
+    currencies: dict[str, str] = field(default_factory=dict)
+    # A subcontractor's pay application, as its form was read (payapp.py); empty for anything else.
+    pay_app: dict[str, Any] = field(default_factory=dict)
+    # A scan read two ways: what the other reading has for "total", "due_date" and "invoice_number" where it differs,
+    # and "by", whose that reading is. {"alone": "OvisOCR2"} for one that only the page reader could read.
+    other_reading: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def reading_note(self) -> str:
+        """What to check on a scan before its figures are used, in a sentence; "" when there is nothing."""
+        told = {key: value for key, value in self.other_reading.items() if (self.taught.get(key) or {}).get("by") != "you"}
+        names = {"total": "total", "due_date": "due date", "invoice_number": "invoice number"}
+        parts = [f"{told[key]} for the {name}" for key, name in names.items() if told.get(key)]
+        if parts:
+            said = parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+            return f"This scan was read two ways, and {told.get('by') or 'the other reading'} read {said}: check it against the file"
+        if told.get("alone") and len([key for key in ("total", "due_date") if (self.taught.get(key) or {}).get("by") == "you"]) < 2:
+            return f"Only {told['alone']} could read this scan: check it against the file"
+        return ""
+
+    def currency_of(self, amount: float | None) -> str:
+        """"EUR", "GBP" or "CAD" for an amount the mail prints in it; "" for dollars, or when it doesn't say. A total
+        you showed that the scripts hadn't read has the currency of the others, when they all have the same."""
+        if amount is None:
+            return ""
+        read = self.as_read.get("total", self.amounts)
+        found = self.currencies.get(f"{amount:.2f}", "")
+        if found or not self.currencies or amount in read:
+            return found
+        others = {self.currencies.get(f"{other:.2f}", "") for other in read}
+        return others.pop() if len(others) == 1 else ""
+
+    def amount_text(self, amount: float | None) -> str:
+        """The amount as it is shown, with its currency's mark: "$4,210.00", "€4,210.00"; "" for none."""
+        return fmt_money(amount, symbol=symbol_for(self.currency_of(amount)))
+
+    @property
+    def primary_amount_text(self) -> str:
+        return self.amount_text(self.primary_amount)
 
     def _taught(self, key: str) -> str | None:
         value = (self.taught.get(key) or {}).get("value")
@@ -134,17 +195,27 @@ class ExtractedFields:
 
     @property
     def primary_amount(self) -> float | None:
-        taught = self._taught("total")
+        taught = self._taught("total") if not self.several else None
         if taught is not None:
             try:
                 return float(taught)
             except ValueError:
                 pass
-        return max(self.amounts) if self.amounts else None
+        if self.payable is not None or self.amount_unsure:
+            return self.payable
+        return max([amount for amount in self.amounts if amount not in self.not_owed] or self.amounts, default=None)
 
     @property
     def primary_invoice(self) -> str | None:
         return self._taught("invoice_number") or (self.invoice_numbers[0] if self.invoice_numbers else None)
+
+    @property
+    def invoice_label(self) -> str:
+        """The invoice it is about, as it is shown beside the amount: its number, or "3 invoices"."""
+        if self.several:
+            return f"{self.several} {'bills' if self.pay_app else 'invoices'}"
+        number = self.pay_app.get("n")
+        return self.primary_invoice or (f"Pay app {number}" if number else "Pay app" if self.pay_app else "")
 
     @property
     def primary_due(self) -> str | None:
@@ -161,10 +232,24 @@ class ExtractedFields:
                     out.append(item)
             return out
 
+        # The invoice file's figure over the email's; the larger of two files'.
+        asked = [side for side in (self, other) if side.payable is not None]
+        asked = [side for side in asked if side.payable_in_file] or asked
+        payable = max((side.payable for side in asked), default=None)
         return ExtractedFields(
             invoice_numbers=uniq(self.invoice_numbers + other.invoice_numbers),
             po_numbers=uniq(self.po_numbers + other.po_numbers),
             amounts=uniq(self.amounts + other.amounts),
+            payable=payable,
+            payable_in_file=self.payable_in_file or other.payable_in_file,
+            several=self.several or other.several,
+            amount_unsure=payable is None and (self.amount_unsure or other.amount_unsure),
+            not_owed=[
+                amount
+                for amount in uniq(self.not_owed + other.not_owed)
+                if all(amount in side.not_owed or amount not in side.amounts for side in (self, other))
+            ],
+            credit_number=self.credit_number or other.credit_number,
             due_dates=uniq(self.due_dates + other.due_dates),
             vendor_candidates=uniq(self.vendor_candidates + other.vendor_candidates),
             account_last4=uniq(self.account_last4 + other.account_last4),
@@ -178,6 +263,9 @@ class ExtractedFields:
                 for key in {**self.as_read, **other.as_read}
                 if key in TAUGHT_LISTS
             },
+            currencies={**other.currencies, **self.currencies},
+            other_reading=self.other_reading or other.other_reading,
+            pay_app=self.pay_app or other.pay_app,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -212,6 +300,21 @@ class AttachmentRecord:
     document_confidence: float
     extracted_fields: ExtractedFields = field(default_factory=ExtractedFields)
     classification_reasons: list[str] = field(default_factory=list)
+    # Its text as it was shown when it was loaded: handed back like that, it is no new reading of the file.
+    as_loaded: str | None = field(default=None, compare=False, repr=False)
+
+    @property
+    def number_label(self) -> str:
+        """The number on its card: its invoice's, and a credit memo's own (or the invoice it is for, said as such)."""
+        fields = self.extracted_fields
+        if self.document_type == DocumentType.CREDIT_MEMO:
+            return f"Credit memo {fields.credit_number}" if fields.credit_number else f"Credit for invoice {fields.primary_invoice}" if fields.primary_invoice else ""
+        return "" if self.document_type == DocumentType.VENDOR_STATEMENT else fields.invoice_label
+
+
+# In the detail of the task to enter a bill, after "Due Dec 24, 2026.": the day its sender asks for it (actions.py).
+ASKED_FOR_BY = " They ask for it by "
+_OWN_DAY = re.compile(r"\bDue ([A-Z][a-z]{2} \d{1,2}, \d{4})\b")
 
 
 @dataclass
@@ -225,6 +328,59 @@ class ActionItem:
     status: ActionStatus = ActionStatus.OPEN
     source: str = "body"
     created_at: str = ""
+    # On the task to enter an invoice, which of the email's invoices it is for (``invoices.Invoice.key``).
+    bill: str = ""
+
+    @property
+    def own_day(self) -> str:
+        """The day a bill falls due itself, when its sender asks for it sooner and ``due_date`` is the day they ask;
+        else ""."""
+        own = _OWN_DAY.search(self.detail) if self.due_date and ASKED_FOR_BY in self.detail else None
+        try:
+            return datetime.strptime(own[1], "%b %d, %Y").date().isoformat() if own else ""
+        except ValueError:
+            return ""
+
+    def due_on(self, today: str) -> str | None:
+        """The day it is due. A bill asked for sooner is for the day they ask, and once that has gone by for its own:
+        only after that is it overdue."""
+        return self.own_day if self.own_day and self.due_date < today else self.due_date
+
+    def asked_for(self, today: str) -> str:
+        """The day its sender asks for a bill by, until the bill's own day has come; "" when they don't."""
+        return self.due_date if self.own_day and (self.due_date >= today or self.own_day > today) else ""
+
+
+# How "Why it was flagged" starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
+MODEL_SAID = "Local model: "
+CHECK_SAID = "Checked: "
+# As these were written before: mail read then shows today's words (``plain_reasons``).
+_SAID_BEFORE = {"Bionic: ": MODEL_SAID, "Guard: ": CHECK_SAID}
+
+
+def plain_reasons(reasons: list[str]) -> list[str]:
+    """``reasons`` with today's words in place of the ones mail read by an older CloseDesk was saved with."""
+    reasons = [re.sub(r"^Due in \d+ day\(s\)$", "Due soon when it was read", reason) for reason in reasons]
+    reasons = [re.sub(r"^Month-end is in \d+ day\(s\)$", "Close to month-end", reason) for reason in reasons]
+    return [
+        next((now + reason[len(before):] for before, now in _SAID_BEFORE.items() if reason.startswith(before)), reason)
+        for reason in reasons
+    ]
+
+
+# How the summary of mail in Reference ends.
+FILED = "Filed for reference."
+
+
+def plain_summary(summary: str, open_tasks: bool) -> str:
+    """``summary`` without "Filed for reference." while the email has an open task, and in today's words."""
+    summary = summary.replace("Filed for reference, not an overnight task.", FILED)
+    return summary.removesuffix(f" {FILED}") if open_tasks else summary
+
+
+class Changed(Exception):
+    """The email was filed otherwise since the copy to be saved was loaded (a verdict, a correction, a field taught), or
+    is gone: it wasn't saved, and is to be worked out again from what it is now."""
 
 
 @dataclass
@@ -261,6 +417,57 @@ class EmailRecord:
     # How the message ties to others (links.py): "in_reply_to" and "references" (Message-IDs), "conversation"
     # (Outlook's conversation, from its Thread-Index), "to" (the addresses it went to, To and Cc).
     threading: dict = field(default_factory=dict)
+    # When it was loaded: whether it was put away until later (later.py), its open tasks "snoozed" only until it is back,
+    # and the tasks that were done with it when it was marked done, not ticked one by one (``actions.tasks_before``).
+    away: bool = field(default=False, compare=False, repr=False)
+    done_with: tuple = field(default=(), compare=False, repr=False)
+    # A mark of how it was filed when it was loaded (``Store.upsert_email``); none on one that was just read.
+    read_as: bytes = field(default=b"", compare=False, repr=False)
+
+    @property
+    def titled(self) -> str:
+        """Its subject as a list or a page names it: one without a subject says so, or its link would have no words."""
+        return self.subject.strip() or "(no subject)"
+
+    @property
+    def due_day(self) -> str:
+        """When it falls due: the day printed on it, else the one its invoice's terms come to, which its task to enter
+        it has (``invoices.terms_due``); "" for none. The first, when it brings several invoices."""
+        days = sorted(task.own_day or task.due_date for task in self.actions if task.source == "invoice" and task.due_date)
+        if self.extracted.several and days:
+            return days[0]
+        printed = self.extracted.primary_due
+        # The day the email asks for a bill by isn't the day on the bill.
+        return next((task.own_day for task in self.actions if task.own_day and task.due_date == printed), printed) or (days[0] if days else "")
+
+
+    @property
+    def asked_about(self) -> list[str]:
+        """The invoices an email that is no bill itself names, when it names several ("when are 55120 and 55163 paid?").
+        One amount beside them reads as the first one's, and may be another's, so none is shown (``amount_unclear``)."""
+        numbers = self.extracted.invoice_numbers
+        no_bill = self.category not in (DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT)
+        return numbers if no_bill and len(numbers) > 1 and not self.extracted.several and not self.extracted.taught else []
+
+    @property
+    def invoice_shown(self) -> str:
+        """The invoice, or invoices, shown for it on a list and on its page."""
+        asked = self.asked_about
+        return ", ".join(asked[:3]) + (f", +{len(asked) - 3}" if len(asked) > 3 else "") if asked else self.extracted.invoice_label
+
+    @property
+    def amount_unclear(self) -> bool:
+        """Whether its amount may be only one of the several invoices it names. What a customer writes they paid for them
+        is known: the one amount given, or the one the others add up to."""
+        if not self.asked_about:
+            return False
+        main, amounts = self.extracted.primary_amount, self.extracted.amounts
+        paid = self.category == DocumentType.REMITTANCE_ADVICE and main is not None
+        return not (paid and (len(amounts) == 1 or abs(sum(amounts) - 2 * main) < 0.005))
+
+    @property
+    def amount_shown(self) -> str:
+        return "" if self.amount_unclear else self.extracted.primary_amount_text
 
 
 EVERYDAY_CATEGORIES = frozenset(
@@ -291,6 +498,7 @@ class RawAttachment:
     content_type: str
     size_bytes: int
     content: bytes = b""
+    quoted: bool = False  # a picture shown only in an earlier email this one quotes
 
 
 @dataclass
@@ -315,3 +523,4 @@ class RawMessage:
     # What a dropped .eml or .msg doesn't say itself and was taken from its file: "subject" (the file's name)
     # or "sent" (the file's date).
     from_file: tuple[str, ...] = ()
+    has_pictures: bool = False  # its body shows pictures, which Microsoft 365 doesn't count among the attachments

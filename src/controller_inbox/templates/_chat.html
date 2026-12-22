@@ -1,15 +1,10 @@
 {% set chat_window = page == 'chat' %}
-{% if not chat_window %}
-<button type="button" class="chat-fab" id="chat-toggle" aria-controls="chat" aria-expanded="false" title="{{ 'Ask CloseDesk: local model running' if model.active else 'Ask CloseDesk: no local model running' }}">
-  <span class="dot {{ 'on' if model.active else 'off' }}"></span> Ask CloseDesk
-</button>
-{% endif %}
 <section class="chat" id="chat" {{ '' if chat_window else 'hidden' }} aria-label="Ask CloseDesk">
   {% if not chat_window %}<div class="chat-grip" title="Drag to resize. Double-click to reset." aria-hidden="true"></div>{% endif %}
   <header class="chat-head">
     <div>
       <strong data-chat-title>Ask CloseDesk</strong>
-      <small>{% if model.active %}Answers from {{ model.model }} on this computer{% else %}No local model running: I'll look things up instead{% endif %}</small>
+      <small data-chat-model{{ ' data-active' if model.active else '' }}>{% if model.active %}Answers from {{ model.model }} {{ model.where }}{% else %}No local model running: I'll look things up instead{% endif %}</small>
     </div>
     <div class="chat-tools">
       <button type="button" class="icon" data-action="chat-history" title="Past conversations" aria-label="Past conversations"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
@@ -21,6 +16,10 @@
       <button type="button" class="icon" data-action="close-chat" aria-label="Close chat" title="Close"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
   </header>
+  {% if chat_window and email %}
+  {# Beside a page the email is in sight; in its own window it is named, with a way to ask about all mail again. #}
+  <p class="chat-about"><span>About <a href="/inbox/{{ email.id }}">{{ email.subject or '(no subject)' }}</a></span> <button type="button" class="ghost tiny" data-action="about-all-mail">Ask about all mail</button></p>
+  {% endif %}
   <div class="chat-body">
     <div class="chat-log" aria-live="polite"></div>
     <aside class="chat-history" hidden aria-label="Past conversations">
@@ -35,16 +34,18 @@
     {% if email is defined and email %}
     <button type="button" class="ghost tiny" data-ask="Summarize this email and its attachments">Summarize this email</button>
     {% endif %}
-    <button type="button" class="ghost tiny" data-ask="What's urgent today?">What's urgent today?</button>
-    <button type="button" class="ghost tiny" data-ask="What needs a reply from me?">Needs a reply</button>
-    <button type="button" class="ghost tiny" data-ask="Anything waiting for my approval?">Approvals</button>
-    <button type="button" class="ghost tiny" data-ask="How do I set this up?">Setup help</button>
+    {# These are about all mail, whatever email is open. #}
+    <button type="button" class="ghost tiny" data-ask-all data-ask="What's urgent today?">What's urgent today?</button>
+    <button type="button" class="ghost tiny" data-ask-all data-ask="What needs a reply from me?">Needs a reply</button>
+    <button type="button" class="ghost tiny" data-ask-all data-ask="Anything waiting for my approval?">Approvals</button>
+    <button type="button" class="ghost tiny" data-ask-all data-ask="How do I set up CloseDesk?">Setup help</button>
   </div>
   <div class="chat-files" hidden></div>
+  <p class="chat-hint" role="status"></p>
   <form class="chat-form">
     <button type="button" class="icon attach" data-action="attach-file" title="Add files: PDF, Word, Excel, PowerPoint, CSV, text or pictures" aria-label="Add files"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5l-8.6 8.6a5 5 0 0 1-7.1-7.1l8.6-8.6a3.3 3.3 0 0 1 4.7 4.7l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg></button>
     <input type="file" class="chat-file-input" multiple hidden accept=".pdf,.docx,.xlsx,.xlsm,.xls,.csv,.pptx,.txt,.md,.rtf,.html,.htm,.png,.jpg,.jpeg,.tif,.tiff,.bmp"/>
-    <textarea rows="2" maxlength="1000" placeholder="Ask about your mail or add files… (Enter to send)" aria-label="Your question"></textarea>
+    <textarea rows="2" placeholder="Ask about your mail or add files… (Enter to send)" aria-label="Your question"></textarea>
     <button type="submit">Send</button>
   </form>
 </section>

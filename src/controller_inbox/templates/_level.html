@@ -6,7 +6,7 @@
 {% if item.locked %}<span class="pill held item-level">Held for fraud</span>{% elif item.importance_label %}<span class="pill {{ item.importance }} item-level">{{ item.importance_label }}</span>{% endif %}
 {%- endmacro %}
 {# An email's edge, as in the Inbox: its importance when it is Critical or High, and that it is held when it is (static/
-   app.css, .focus-item and the lists of Today's folder cards and the digest); else none. A task has no importance of
+   app.css, .focus-item and the lists of Today's line on what came in and the digest); else none. A task has no importance of
    its own, so none. #}
 {% macro edge(item) -%}
 {% if item.locked %}is-held{% elif item.importance in ('critical', 'high') %}imp-{{ item.importance }}{% endif %}
@@ -18,4 +18,8 @@
 {# The edge of an email in a list, as the class of its <li>. #}
 {% macro edge_class(item) -%}
 {% set name = edge(item) %}{% if name %} class="{{ name }}"{% endif %}
+{%- endmacro %}
+{# "Check before paying", on an email or a task of one that has a payment caution (fraud.doubted). #}
+{% macro check_first(item) -%}
+{% if item.caution and not item.locked %}<span class="tag caution">Check before paying</span>{% endif %}
 {%- endmacro %}

@@ -1,17 +1,18 @@
 /* Ctrl/Cmd+K: jump to a view, find an email, run a command, or ask Ask CloseDesk. And the ? help sheet. */
 
-import { h, icon, replace } from "./dom.js";
+import { h, icon, keepTabIn, replace } from "./dom.js";
 import { getJSON } from "./api.js";
+import { folded, hasWords, startsWords, typedWords } from "./lists.js";
 
 const SHORTCUTS = [
   ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
-  ["Acting", [["e", "Mark done, with Undo"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
-  ["Going", [["g t", "Today"], ["g m", "Calendar"], ["g i", "Important"], ["g n", "Informational"], ["g r", "Reference"], ["g a", "All mail"], ["g k", "Tasks"], ["g f", "Fraud check"], ["g c", "AP coding"], ["g d", "Digest"], ["g s", "Settings"]]],
+  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["z", "Undo the last one"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
+  ["Going", [["g t", "Today"], ["g m", "Calendar"], ["g i", "Important"], ["g n", "Informational"], ["g r", "Reference"], ["g a", "All mail"], ["g k", "Tasks"], ["g l", "Later"], ["g f", "Fraud check"], ["g c", "AP coding"], ["g b", "Bills to pay"], ["g d", "Digest"], ["g s", "Settings"]]],
   ["Calendar", [["d w m", "Day, week or month"], ["t", "Back to today"], ["← →", "Earlier or later"]]],
   ["Layout", [["[", "Collapse the side bar"], ["?", "This sheet"]]],
 ];
 
-export function createOverlays({ overlay, commands, localMail, ask, openMail }) {
+export function createOverlays({ overlay, commands, about, localMail, ask, openMail }) {
   let mode = "";
   let returnFocus = null;
 
@@ -50,6 +51,7 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
     let results = [];
     let index = 0;
     let remote = [];
+    let remoteFor = ""; // the words they were found for
     let timer = 0;
     let controller = null;
 
@@ -57,17 +59,27 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
 
     function compute() {
       const q = input.value.trim();
-      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      const words = typedWords(q);
       const out = [];
-      const cmds = commands().filter((cmd) => !words.length || matches(`${cmd.label} ${cmd.keywords || ""}`.toLowerCase(), words));
+      const asked = (cmd) => !words.length || matches(folded(`${cmd.label} ${cmd.keywords || ""}`), words);
+      // The email that is open comes first: what can be done with it.
+      const own = about().filter(asked);
+      if (own.length) out.push({ group: "This email" }, ...own);
+      const cmds = commands().filter(asked);
       if (cmds.length) out.push({ group: "Go to and do" }, ...cmds.slice(0, words.length ? 6 : 12));
       const seen = new Set();
       const mail = [];
-      for (const item of [...localMail(words), ...remote]) {
+      const later = []; // the words typed are only in the middle of others
+      // What was found for the words typed a moment ago stays only while it still matches what is typed now.
+      const found = remoteFor === q ? remote : remote.filter((item) => hasWords(folded(`${item.subject} ${item.sender}`), words));
+      for (const item of [...localMail(words), ...found]) {
         if (seen.has(item.id)) continue;
         seen.add(item.id);
-        mail.push({ label: item.subject, hint: item.sender, icon: item.locked ? "lock" : "mail", run: () => openMail(item.id) });
+        const from = [item.sender, item.amount_label, item.when].filter(Boolean).join(" · ");
+        const starts = startsWords(folded(`${item.subject} ${item.sender} ${item.sender_email || ""}`), words);
+        (starts ? mail : later).push({ label: item.subject, hint: from, icon: item.locked ? "lock" : "mail", run: () => openMail(item.id) });
       }
+      mail.push(...later);
       if (words.length && mail.length) out.push({ group: "Emails" }, ...mail.slice(0, 8));
       if (q) out.push({ group: "Ask CloseDesk" }, { label: `Ask: ${q}`, icon: "chat", hint: "Ctrl Enter", run: () => ask(q), ask: true });
       results = out;
@@ -102,7 +114,8 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
                 },
                 icon(r.icon || "right", 15),
                 h("span", { class: "pal-label" }, r.label),
-                r.hint ? h("span", { class: "pal-hint" }, r.hint) : null
+                r.hint ? h("span", { class: "pal-hint" }, r.hint) : null,
+                r.keys ? h("span", { class: "pal-keys" }, r.keys.split(" ").map((key, i) => [i ? " " : "", h("kbd", null, key)])) : null
               );
             })
           : h("li", { class: "pal-empty" }, "Nothing matches. Press Enter to ask CloseDesk.")
@@ -121,29 +134,45 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       else if (q) ask(q);
     }
 
+    async function search(q) {
+      clearTimeout(timer);
+      if (controller) controller.abort();
+      controller = new AbortController();
+      try {
+        const data = await getJSON(`/api/mail?q=${encodeURIComponent(q)}&order=starts&limit=8`, { signal: controller.signal });
+        if (input.value.trim() !== q) return;
+        remote = data.items;
+        remoteFor = q;
+        compute();
+      } catch (error) {
+        /* typing on, or the search failed: local matches stay */
+      }
+    }
+
     input.addEventListener("input", () => {
       index = 0;
-      compute();
       clearTimeout(timer);
       const q = input.value.trim();
       if (q.length < 2) {
-        remote = [];
-        return;
-      }
-      timer = setTimeout(async () => {
         if (controller) controller.abort();
-        controller = new AbortController();
-        try {
-          const data = await getJSON(`/api/mail?q=${encodeURIComponent(q)}&limit=8`, { signal: controller.signal });
-          if (input.value.trim() === q) {
-            remote = data.items;
-            compute();
-          }
-        } catch (error) {
-          /* typing on, or the search failed: local matches stay */
-        }
-      }, 180);
+        remote = [];
+        remoteFor = "";
+      }
+      compute();
+      if (q.length >= 2) timer = setTimeout(() => search(q), 180);
     });
+
+    /** Enter: what is chosen. Pressed before the mail has been searched, with only "Ask" to choose, it waits for the
+        search: a name typed quickly opens its email, as it does typed slowly. */
+    async function enter() {
+      const picked = results.filter((r) => !r.group)[index];
+      const q = input.value.trim();
+      if ((!picked || picked.ask) && index === 0 && q.length >= 2 && remoteFor !== q) {
+        await search(q);
+        if (!input.isConnected || input.value.trim() !== q) return;
+      }
+      choose(index);
+    }
     input.addEventListener("keydown", (event) => {
       // The palette owns these keys while it is open; the page's own shortcuts never see them.
       event.stopPropagation();
@@ -165,7 +194,7 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
           const q = input.value.trim();
           hide();
           if (q) ask(q);
-        } else choose(index);
+        } else enter();
       } else if (event.key === "Escape") {
         event.preventDefault();
         hide();
@@ -189,7 +218,8 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
       h("div", { class: "help-head" }, h("h2", null, "Keyboard shortcuts"), closeBtn),
       h(
         "div",
-        { class: "help-cols" },
+        // Scrolls in a short window: reached with Tab, so that the arrow keys and Page Down can.
+        { class: "help-cols", tabindex: "0", role: "group", "aria-label": "The shortcuts" },
         SHORTCUTS.map(([title, rows]) =>
           h("section", null, h("h3", null, title), h("dl", null, rows.map(([keys, what]) => [h("dt", null, keys.split(" ").map((key) => h("kbd", null, key))), h("dd", null, what)])))
         )
@@ -197,6 +227,7 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
     );
     panel.addEventListener("keydown", (event) => {
       event.stopPropagation();
+      if (event.key === "Tab") keepTabIn(panel, event);
       if (event.key === "Escape" || event.key === "?") {
         event.preventDefault();
         hide();
@@ -206,5 +237,52 @@ export function createOverlays({ overlay, commands, localMail, ask, openMail }) 
     closeBtn.focus();
   }
 
-  return { palette, help, hide, mode: () => mode, isOpen: () => !overlay.hidden };
+  /* ---------- Later ---------- */
+
+  /** The days an email can be put away until (``data``, from the server); ``pick`` is given the one chosen. */
+  function later(data, pick) {
+    const choose = (until) => {
+      hide();
+      pick(until);
+    };
+    const day = h("input", { type: "date", min: data.first, max: data.last, required: true, "aria-label": "Another day" });
+    const buttons = data.choices.map((choice, i) =>
+      h("button", { type: "button", class: "later-choice", onclick: () => choose(choice.until) }, h("kbd", null, String(i + 1)), h("span", null, choice.label), h("small", null, choice.day))
+    );
+    const panel = h(
+      "div",
+      { class: "help later-panel", role: "dialog", "aria-modal": "true", "aria-label": "Put away until" },
+      h("div", { class: "help-head" }, h("div", null, h("h2", null, "Put away until"), h("p", { class: "later-subject" }, data.subject)), h("button", { type: "button", class: "icon-btn", "aria-label": "Close", onclick: () => hide() }, icon("x"))),
+      h("div", { class: "later-choices" }, buttons),
+      h(
+        "form",
+        { class: "later-day", onsubmit: (event) => { event.preventDefault(); if (day.value) choose(day.value); } },
+        day,
+        h("button", { type: "submit", class: "btn btn-sm" }, "Put away until that day")
+      ),
+      h("p", { class: "later-help" }, "It leaves Today and its folder until then, and is back on Today by itself that morning.")
+    );
+    panel.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        return hide();
+      }
+      if (event.key === "Tab") return keepTabIn(panel, event);
+      if (event.target === day) return;
+      const at = buttons.indexOf(document.activeElement);
+      const step = { ArrowDown: 1, j: 1, ArrowUp: -1, k: -1 }[event.key];
+      if (step) {
+        event.preventDefault();
+        buttons[(Math.max(at, step > 0 ? -1 : 0) + step + buttons.length) % buttons.length].focus();
+      } else if (data.choices[Number(event.key) - 1]) {
+        event.preventDefault();
+        choose(data.choices[Number(event.key) - 1].until);
+      }
+    });
+    show(panel, "later");
+    buttons[0].focus();
+  }
+
+  return { palette, help, later, hide, mode: () => mode, isOpen: () => !overlay.hidden };
 }

@@ -81,7 +81,7 @@ def test_msg_with_forwarded_email_attached(store, settings, monkeypatch):
             self.data = data
 
     class FakeMessage:
-        def __init__(self, path):
+        def __init__(self, path, **options):
             self.subject = "FW: vendor dispute"
             self.sender = "Pat Lee <pat@corp.example>"
             self.body = "See the forwarded note below. Can you handle this?"
@@ -113,7 +113,7 @@ def test_sample_loader_never_erases_real_mail(store, settings):
     client = TestClient(create_app(settings, store))
     response = client.post("/demo/reload", follow_redirects=True)
     assert response.status_code == 200
-    assert "would erase your own mail" in response.text
+    assert "your own mail is here, and the sample would replace it" in response.text
     assert [e.subject for e in store.list_emails()] == ["Board pack"]
     settings_page = client.get("/settings")
     assert "Load sample mailbox</button>" not in settings_page.text
@@ -167,15 +167,17 @@ def test_done_redirect_stays_inside_the_dashboard(loaded, settings):
     client = TestClient(create_app(settings, loaded))
     action = loaded.get_email("demo-bec-wire").actions[0]
     response = client.post(f"/actions/{action.id}/complete?next=https://evil.example/", follow_redirects=False)
-    assert response.headers["location"] == "/actions"
+    assert response.headers["location"].split("?")[0] == "/actions" and "evil" not in response.headers["location"]
 
 
 
 def test_digest_with_an_impossible_date_says_so(settings, monkeypatch, capsys):
     monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
     monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
-    assert main(["digest", "--date", "2026-02-30"]) == 2
-    assert "2026-02-30" in capsys.readouterr().out
+    for day in ("2026-02-30", "9999-12-31", "0001-01-01"):
+        assert main(["digest", "--date", day]) == 2
+        assert day in capsys.readouterr().out
+
 
 def test_run_command_end_to_end(settings, monkeypatch, capsys):
     monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
@@ -189,7 +191,7 @@ def test_run_command_end_to_end(settings, monkeypatch, capsys):
     )
     assert main(["run", "--no-serve"]) == 0
     out = capsys.readouterr().out
-    assert "payment-change warning" in out
+    assert "held as possible payment fraud" in out
     assert "Digest:" in out
 
     assert main(["digest", "--history", "--json"]) == 0
@@ -226,7 +228,7 @@ def test_msg_strings_lose_outlook_padding(store, settings, monkeypatch):
     import extract_msg
 
     class FakeMessage:
-        def __init__(self, path):
+        def __init__(self, path, **options):
             self.subject = "Test: multiple To recipients\x00\x00\x00   "
             self.sender = None
             self.body = "Body\x00"

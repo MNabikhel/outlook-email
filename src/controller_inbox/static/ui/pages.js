@@ -1,16 +1,16 @@
 /* What the reading pane shows when no email is open (the day's overview, the fraud and coding summaries),
    and the daily digest. The Settings page is settings.js. */
 
-import { h, icon, plural, toast } from "./dom.js";
+import { h, icon, plural, replace, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
-import { edgeClass, levelTag } from "./lists.js";
+import { cautionChip, edgeClass, levelTag } from "./lists.js";
 
 const enc = encodeURIComponent;
 const mailLink = (id, text, listKey) => h("a", { href: `/app/mail/${enc(id)}${listKey ? `?in=${enc(listKey)}` : ""}`, dataset: { nav: "" } }, text);
 
 function kpi(label, value, tone = "", href = "") {
   const inner = [h("span", null, label), h("b", null, String(value))];
-  return href ? h("a", { class: `kpi ${tone}`, href, dataset: { nav: "" } }, inner) : h("div", { class: `kpi ${tone}` }, inner);
+  return href ? h("a", { class: `kpi ${tone}`, href, dataset: { nav: "" } }, inner, icon("right", 13)) : h("div", { class: `kpi ${tone}` }, inner);
 }
 
 function card(title, ...children) {
@@ -48,7 +48,7 @@ export function emptyReader(text, hints = true) {
 }
 
 /* With no mail at all, Today says how to get some in, as the classic "Get started" page does. */
-function getStarted(meta, actions) {
+export function getStarted(meta, actions) {
   const running = meta.job && meta.job.state === "running";
   return h(
     "div",
@@ -59,6 +59,7 @@ function getStarted(meta, actions) {
       h("p", { class: "kicker" }, meta.today_long),
       h("h1", { class: "page-title" }, "Get started"),
       h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
+      ...notRead(meta.not_read, actions),
       h(
         "ol",
         { class: "set-steps" },
@@ -72,7 +73,29 @@ function getStarted(meta, actions) {
         h("button", { type: "button", class: "btn btn-primary", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
         h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
       ),
-      h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings", dataset: { nav: "" } }, "More on getting mail in"), ".")
+      h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings#set-mail-in", dataset: { nav: "" } }, "More on getting mail in"), ".")
+    )
+  );
+}
+
+/* Mail CloseDesk knows it couldn't read (a message Outlook won't hand over, Microsoft 365 asking for a sign-in): named,
+   so it can be opened where it is, until it comes in. */
+function notRead(rows, actions) {
+  return (rows || []).map((row) =>
+    h(
+      "section",
+      { class: "card not-read" },
+      h("h2", { class: "rd-h" }, icon("alert", 14), " ", row.title),
+      h("p", null, row.text),
+      row.items.length ? itemList(row.items, "", (item) => [h("b", null, item.title), h("small", null, item.text)]) : null,
+      row.files_to && actions
+        ? h(
+            "div",
+            { class: "row-actions" },
+            h("button", { type: "button", class: "btn btn-sm", onclick: () => actions.openFailed() }, "Open the folder"),
+            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "OK")
+          )
+        : null
     )
   );
 }
@@ -94,6 +117,26 @@ function modelTip(tip, actions) {
   );
 }
 
+/* After an update: mail an older version read can be sorted again. Asked once; either answer puts it away. */
+function sortOffer(offer, actions) {
+  if (!offer || !actions || !actions.sortAgain) return null;
+  return h(
+    "div",
+    { class: "sort-offer", role: "status" },
+    h("p", null, offer.message, " ", h("span", { class: "muted" }, offer.detail)),
+    h(
+      "div",
+      { class: "model-tip-actions" },
+      h("button", { type: "button", class: "btn btn-sm", onclick: (event) => actions.sortAgain("yes", event.currentTarget) }, "Sort again"),
+      h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => actions.sortAgain("no", event.currentTarget) }, "Not now")
+    )
+  );
+}
+
+/** The figures count tasks, the list's filters its emails: where the two differ (an email with two tasks, one put away),
+    the figure says what it counts, so the same words never stand by two numbers. */
+const tasksSaid = (words, tasks, emails) => (tasks === emails ? words : `Tasks ${words.toLowerCase()}`);
+
 export function todayView(data, meta, actions) {
   if (!meta.counts.emails && actions) return getStarted(meta, actions);
   const k = data.kpis;
@@ -102,53 +145,110 @@ export function todayView(data, meta, actions) {
     { class: "page" },
     h(
       "div",
-      { class: "page-inner" },
-      h("p", { class: "kicker" }, meta.today_long, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ""),
-      h("h1", { class: "page-title" }, data.headline),
+      { class: "page-inner today-overview" },
+      h("h1", { class: "page-title" }, data.today.lead),
+      data.today.rest ? h("p", { class: "lede" }, data.today.rest) : null,
+      fraudCheckLink(data),
+      meta.finance ? h("p", { class: "lede" }, `${plural(meta.days_to_close, "day")} to month-end`) : null,
       h(
         "div",
         { class: "kpis" },
-        kpi("Need you", k.need_you, "", "/app/folder/important"),
         kpi("Open tasks", k.open_actions, "", "/app/tasks"),
-        kpi("Overdue", k.overdue_actions, k.overdue_actions ? "warn" : ""),
-        kpi("Due today", k.due_today),
+        kpi(tasksSaid("Overdue", k.overdue_actions, data.focus.filter((row) => row.overdue).length), k.overdue_actions, k.overdue_actions ? "warn" : ""),
+        kpi(tasksSaid("Due today", k.due_today, data.focus.filter((row) => row.due_today).length), k.due_today),
         kpi("Fraud flags", meta.counts.fraud_alerts, meta.counts.fraud_alerts ? "danger" : "", "/app/fraud"),
-        meta.coding.review ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
+        meta.coding.review && !meta.coding.waiting ? kpi("AP to code", meta.coding.review, "", "/app/coding") : null
       ),
       ...todayBrief(data, meta, actions),
       h(
         "div",
         { class: "cards2" },
-        card(
-          "Coming up in the next 7 days",
-          itemList(data.due_this_week, "Nothing else is dated this week.", (item) => [mailLink(item.email_id, item.title, "today"), h("small", null, `Due ${item.due_label} · ${item.subject}`)])
-        ),
+        data.coming_up.length ? comingUp(data.coming_up, "today") : null,
         card(
           `What came in since ${data.since_label}`,
-          h(
-            "ul",
-            { class: "plain-list folders" },
-            meta.folders.map((folder) =>
-              h(
-                "li",
-                null,
-                h("a", { href: `/app/folder/${folder.key}`, dataset: { nav: "" } }, folder.label),
-                h("b", { class: "num" }, String(data.new_mail[folder.key] || 0))
-              )
-            )
-          ),
+          cameIn(data, actions),
           h("p", { class: "muted small" }, `${plural(meta.counts.emails, "email")} in all · `, h("a", { href: "/app/digest", dataset: { nav: "" } }, "the daily digest"), " is this page as a file to print or forward.")
         )
       ),
-      h("p", { class: "muted small keys" }, "Work down the focus list: ", h("kbd", null, "j"), "/", h("kbd", null, "k"), " to move, ", h("kbd", null, "Enter"), " to open, ", h("kbd", null, "e"), " to mark done.")
+      h("p", { class: "muted small keys" }, "Work down the focus list: ", h("kbd", null, "j"), "/", h("kbd", null, "k"), " to move, ", h("kbd", null, "Enter"), " to open, ", h("kbd", null, "e"), " to mark done or review a payment warning.")
     )
   );
 }
 
-/** The top of Today: a model that would fit better, the payment warnings and today's meetings. A phone, which
+/** What is due in the next 7 days, under each day: one row for each email, and none the list beside it says already. */
+function comingUp(days, listKey) {
+  return card(
+    "Also coming up in the next 7 days",
+    days.length
+      ? [
+          days.map((day) => [
+            h("h3", { class: "day-h" }, day.label),
+            itemList(day.items, "", (item) => [cautionChip(item), mailLink(item.email_id, item.title, listKey), h("small", null, `${item.subject}${item.more ? ` · +${item.more} more` : ""}`)]),
+          ]),
+          h("p", { class: "muted small" }, `Besides what is in the list${listKey ? "" : " above"}.`),
+        ]
+      : h("p", { class: "muted" }, "Nothing else is dated in the next 7 days.")
+  );
+}
+
+/** Finished, with an email still held as possible payment fraud: where to look at it. */
+export const fraudCheckLink = (data) =>
+  data.today.held_off ? h("p", { class: "small" }, h("a", { class: "link-arrow", href: "/app/fraud", dataset: { nav: "" } }, "Open the fraud check", icon("right", 12))) : null;
+
+/** One closed line on every email that came in. Opened, it lists the filed ones: "Needs me" puts one on Today, and those
+    with nothing left to do are marked done together. */
+export function cameIn(data, actions) {
+  const n = data.today.undo;
+  const line = cameLine(data.today.came_in, actions);
+  return n ? h("div", null, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
+}
+
+function cameLine(came, actions) {
+  if (!came.filed.length) return h("p", { class: "came-in" }, came.line);
+  const n = came.closable.length;
+  return h(
+    "details",
+    { class: "came-in", open: actions.cameOpen(), ontoggle: (event) => actions.cameOpen(event.currentTarget.open) },
+    h("summary", { dataset: { keep: "came-in" } }, came.line, " ", h("span", { class: "look" }, "Look them over")),
+    h(
+      "ul",
+      { class: "plain-list" },
+      came.filed.map((item) =>
+        h(
+          "li",
+          { class: edgeClass(item) || null },
+          h(
+            "div",
+            { class: "came-words" },
+            h(
+              "p",
+              null,
+              levelTag(item),
+              h("b", null, item.sender),
+              [item.amount_label, item.due_label ? `Due ${item.due_label}` : "", item.tasks ? plural(item.tasks, "task") : "", item.caution ? "Check before paying" : ""]
+                .filter(Boolean)
+                .map((said) => h("span", { class: "came-fact" }, said))
+            ),
+            mailLink(item.id, item.summary || item.subject, "today")
+          ),
+          h("button", { type: "button", class: "btn btn-sm", title: "Put it on Today until you mark it done", "aria-label": `Needs me: ${item.subject}`, onclick: (event) => actions.needsMe(item.id, event.currentTarget) }, "Needs me")
+        )
+      )
+    ),
+    came.filed_count > came.filed.length ? h("p", { class: "muted small" }, `The first ${came.filed.length} of ${came.filed_count} filed emails. The others are in Informational and Reference.`) : null,
+    n ? h("button", { type: "button", class: "btn btn-sm came-done", onclick: (event) => actions.filedDone(came.closable, event.currentTarget) }, came.kept ? `Mark the other ${n} done` : n === 1 ? "Mark it done" : `Mark all ${n} done`) : null,
+    came.kept ? h("p", { class: "muted small" }, came.kept_said) : null
+  );
+}
+
+/** The day is done: what comes next, as far as the calendar and the bills say. */
+const nextCard = (data) => (data.today.next.length ? card("Next", ...data.today.next.map((said) => h("p", { class: "day-next" }, said))) : null);
+
+/** The top of Today: whether to sort the mail again after an update, a model that would fit better, the payment warnings and today's meetings. A phone, which
     shows the list on its own, shows these above it (main.js). */
 export function todayBrief(data, meta, actions) {
   return [
+    sortOffer(meta && meta.sort_again, actions),
     modelTip(meta && meta.model_tip, actions),
     data.alerts && data.alerts.length
       ? h(
@@ -159,6 +259,8 @@ export function todayBrief(data, meta, actions) {
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
       : null,
+    ...notRead(meta && meta.not_read, actions),
+    nextCard(data),
     meetingsCard(data.meetings_today || []),
   ].filter(Boolean);
 }
@@ -185,7 +287,7 @@ function meetingsCard(meetings) {
             },
             m.subject
           ),
-          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : ""].filter(Boolean).join(" · ")),
+          h("small", null, [meetingTime(m), m.location, m.cancelled ? "cancelled" : "", m.off_calendar ? "not on your Outlook calendar" : ""].filter(Boolean).join(" · ")),
           m.caution ? h("p", { class: "tag tag-due_soon cal-caution-note", "aria-hidden": "true" }, icon("alert", 13), " ", m.caution) : null
         )
       )
@@ -196,6 +298,13 @@ function meetingsCard(meetings) {
   );
 }
 
+/* The same two numbers as the side bar (held) and the emails' own notes (caution): mail the user cleared is neither. */
+function flaggedSaid({ held, caution }) {
+  if (!held && !caution) return "Nothing is flagged right now.";
+  if (!held) return `${plural(caution, "email")} to double-check before paying.`;
+  return `${plural(held, "email")} blocked right now${caution ? `, ${caution} more to double-check` : ""}.`;
+}
+
 export function fraudView(data) {
   return h(
     "div",
@@ -204,17 +313,19 @@ export function fraudView(data) {
       "div",
       { class: "page-inner" },
       h("p", { class: "kicker" }, "Fraud check"),
-      h("h1", { class: "page-title" }, data.flagged.length ? `${plural(data.flagged.length, "email")} flagged right now.` : "Nothing is flagged right now."),
+      h("h1", { class: "page-title" }, flaggedSaid(data.counts)),
+      data.counts.all > data.flagged.length ? h("p", { class: "muted small" }, `The list shows the first ${data.flagged.length} of ${data.counts.all}.`) : null,
       h(
         "p",
         { class: "lede" },
-        `Each email gets a score from its signals. At ${data.high_at} or more it is blocked as possible payment fraud: nothing on it is processed and its files are locked. From ${data.caution_at} it gets a “double-check before paying” note that doesn't block work.`
+        `An email is blocked as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
       ),
       h(
         "div",
         { class: "kpis" },
-        kpi("Blocked", data.flagged.filter((f) => f.level === "high").length, "danger"),
-        kpi("Caution", data.flagged.filter((f) => f.level === "caution").length, "warn"),
+        kpi("Blocked", data.counts.held, "danger"),
+        kpi("Caution", data.counts.caution, "warn"),
+        data.counts.cleared ? kpi("Cleared by you", data.counts.cleared) : null,
         kpi("Trusted domains", data.trusted_domains),
         kpi("Trusted senders", data.trusted_senders),
         kpi("Reported", data.reported)
@@ -233,8 +344,26 @@ export function fraudView(data) {
   );
 }
 
-export function codingView(data) {
+const codesExample = () => ["One row each in the workbook, for example ", h("b", null, "Office supplies"), " and ", h("code", { class: "cost-code" }, "1100.6110.100"), ". Save it, and CloseDesk suggests a code for every AP invoice."];
+
+const codingButtons = (first, { openCodes, check }) =>
+  h(
+    "div",
+    { class: "row-actions" },
+    h("button", { type: "button", class: `btn${first ? " btn-primary" : ""}`, onclick: (event) => openCodes(event.currentTarget) }, icon("external", 14), "Open workbook"),
+    h("button", { type: "button", class: "btn", onclick: (event) => check(event.currentTarget) }, icon("refresh", 14), "Check invoices again")
+  );
+
+/** The same above the list, where the window has no room for the page beside it. */
+export function codingBrief(data, actions) {
+  const first = data.counts.waiting;
+  return [first ? h("h2", { class: "card-h" }, "Add your cost codes to start.") : null, first ? h("p", { class: "small" }, ...codesExample()) : null, ...data.warnings.map((warning) => h("p", { class: "note" }, warning)), codingButtons(first, actions)].filter(Boolean);
+}
+
+/** ``openCodes`` opens the workbook in Excel, ``check`` looks for its codes on every invoice again. */
+export function codingView(data, { openCodes, check }) {
   const c = data.counts;
+  const first = c.waiting; // no code in the workbook yet: what to do, not what couldn't be done
   return h(
     "div",
     { class: "page" },
@@ -242,19 +371,200 @@ export function codingView(data) {
       "div",
       { class: "page-inner" },
       h("p", { class: "kicker" }, "AP coding"),
-      h("h1", { class: "page-title" }, c.review ? `${plural(c.review, "invoice")} to review.` : "Every AP invoice is confirmed."),
-      h("p", { class: "lede" }, "Codes come from your workbook: a code printed on the invoice, the one you last confirmed for the sender, or a description whose words are on it. Nothing is final until you confirm it."),
-      h("div", { class: "kpis" }, kpi("Suggested", c.suggested), kpi("No code found", c.unmatched, c.unmatched ? "warn" : ""), kpi("Confirmed", c.confirmed, "ok"), kpi("Codes in workbook", data.codebook_size)),
+      h("h1", { class: "page-title" }, first ? "Add your cost codes to start." : c.review ? `${plural(c.review, "invoice")} to review.` : "Every AP invoice is confirmed."),
+      first
+        ? h("p", { class: "lede" }, ...codesExample())
+        : h("p", { class: "lede" }, "Codes come from your workbook: a code printed on the invoice, the one you last confirmed for the sender, or a description whose words are on it. Nothing is final until you confirm it."),
+      first ? null : h("div", { class: "kpis" }, kpi("Suggested", c.suggested), kpi("No code found", c.unmatched, c.unmatched ? "warn" : ""), kpi("Confirmed", c.confirmed, "ok"), kpi("Codes in workbook", data.codebook_size)),
       data.warnings.map((warning) => h("p", { class: "note" }, warning)),
-      h("p", { class: "small" }, h("a", { href: "/coding" }, "Open the workbook and check invoices again"), " (classic AP coding page)")
+      codingButtons(first, { openCodes, check })
+    )
+  );
+}
+
+/** What the bills of each week add up to, each a button that narrows the list to them (``show``). */
+function billWeeks(data, show) {
+  if (!data.count && !data.on_hold.count) return null;
+  return h(
+    "div",
+    { class: "bill-weeks" },
+    data.groups
+      .filter((group) => group.key !== "old" && (group.key !== "hold" || group.count))
+      .map((group) =>
+        h(
+          "button",
+          { type: "button", class: `bill-week${group.key === "overdue" && group.count ? " late" : group.key === "hold" ? " hold" : ""}`, disabled: !group.count, onclick: () => show(group.key) },
+          h("span", null, group.label),
+          (group.totals.length ? group.totals : ["—"]).map((total) => h("b", null, total)),
+          h("small", null, plural(group.owed, "bill"))
+        )
+      )
+  );
+}
+
+const billsTotal = (data) =>
+  !data.count ? "No bills to pay." : data.count === data.uncounted ? "Nothing here is added up: each bill says why." : `${data.totals.join(" + ") || "No amounts read"} in ${plural(data.count - data.uncounted, "bill")}`;
+
+/** What is on hold, beside the total it isn't in. */
+const holdSaid = (data) => {
+  const { count, totals } = data.on_hold;
+  if (!count) return null;
+  return h("p", { class: "bills-hold" }, `${data.count ? "Another " : ""}${totals.join(" + ") || "No amount read"} in ${plural(count, "bill")} is on hold${data.count ? " and not in this sum" : ""}.`);
+};
+
+/** "Which bill is this about?": a colleague asked to hold something, and it isn't clear which bill. ``pay`` saves the
+    answer. */
+function askWhich(data, pay) {
+  if (!data.asks.length) return null;
+  const open = data.groups.flatMap((group) => group.bills);
+  const one = (ask) => {
+    const hold = (id, key) => pay({ id, bill: key, state: "hold", note: ask.id });
+    const others = open.filter((bill) => !ask.bills.some((offered) => offered.id === bill.id && offered.key === bill.key));
+    const pick = h(
+      "select",
+      { class: "set-select ask-pick", "aria-label": "Another bill", onchange: () => pick.value && hold(others[pick.value].id, others[pick.value].key) },
+      h("option", { value: "" }, ask.bills.length ? "Another bill…" : "Choose the bill…"),
+      others.map((bill, i) => h("option", { value: String(i) }, bill.label))
+    );
+    return h(
+      "div",
+      { class: "ask-which" },
+      h("p", null, ask.line, " ", h("a", { href: `/app/mail/${enc(ask.id)}?in=bills`, dataset: { nav: "", focus: "said" } }, "Open the email")),
+      h(
+        "div",
+        { class: "row-actions" },
+        ask.bills.map((bill) => h("button", { type: "button", class: "btn btn-sm", onclick: () => hold(bill.id, bill.key) }, bill.label)),
+        ask.all.length
+          ? h(
+              "button",
+              { type: "button", class: "btn btn-sm", title: ask.all.map((bill) => bill.label).join("\n"), onclick: () => hold(ask.id, "all") },
+              ask.all.length === 2 ? "Both of these" : `All ${ask.all.length} of these`
+            )
+          : null,
+        others.length ? pick : null,
+        h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: () => pay({ id: ask.id, state: "not" }) }, "Not one of these bills")
+      )
+    );
+  };
+  return h(
+    "section",
+    { class: "card card-ask" },
+    h("h2", { class: "rd-h" }, "Which bill is this about?"),
+    h("p", { class: "muted small" }, "A colleague asked to hold a payment. The bill you choose is put on hold with their words."),
+    data.asks.slice(0, 3).map(one),
+    data.asks.length > 3 ? h("p", { class: "muted small" }, `${data.asks.length - 3} more after these.`) : null
+  );
+}
+
+/** What the total leaves out, and the bills as a spreadsheet. */
+function billsNotes(data) {
+  const old = data.groups.find((group) => group.key === "old");
+  return [
+    data.no_amount || data.uncounted
+      ? h(
+          "p",
+          { class: "muted small" },
+          [data.uncounted ? `${plural(data.uncounted, "more bill")} not added up: ${data.uncounted_said}.` : "", data.no_amount ? `No amount was read on ${plural(data.no_amount, "bill")}.` : ""].filter(Boolean).join(" ")
+        )
+      : null,
+    data.count || data.on_hold.count || (old && old.count) ? h("p", { class: "small" }, h("a", { href: "/bills.csv", download: true }, "Download as a spreadsheet (CSV)")) : null,
+  ];
+}
+
+/** What was marked not a bill, and the done bills of emails with another to pay, each with a way back. */
+function takenOff(data, putBack) {
+  if (!data.off.length) return null;
+  return h(
+    "details",
+    { class: "card taken-off" },
+    h("summary", null, `Taken off this list (${data.off.length})`),
+    itemList(data.off, "", (bill) => [
+      mailLink(bill.id, bill.vendor, "bills"),
+      h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label].filter(Boolean).join(" · ")),
+      h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
+    ])
+  );
+}
+
+/** What the pay applications say is held back: one line, opened to a row for each contract. */
+function retainageHeld(data) {
+  const held = data.retainage;
+  if (!held || !held.rows.length) return null;
+  return h(
+    "details",
+    { class: "card retainage" },
+    h("summary", null, held.title),
+    h("p", { class: "muted small" }, held.about),
+    itemList(held.rows, "", (row) => [
+      mailLink(row.id, row.vendor, "bills"),
+      " ",
+      h("b", { class: "num" }, row.amount_label),
+      h("small", null, [row.percent, row.contract, row.pay_app, row.period && `to ${row.period}`].filter(Boolean).join(" · ")),
+      row.note ? h("small", null, row.note) : null,
+    ])
+  );
+}
+
+/** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
+    total leaves out and the spreadsheet, and what was taken off. */
+export function billsBrief(data, { show, putBack, pay }) {
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
+}
+
+/** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
+    those done; ``show`` narrows the list beside it to a group; ``putBack`` puts back one that was taken off. */
+export function billsView(data, { clearOld, show, putBack, pay }) {
+  const old = data.groups.find((group) => group.key === "old");
+  const [notes, csv] = billsNotes(data);
+  return h(
+    "div",
+    { class: "page" },
+    h(
+      "div",
+      { class: "page-inner bills-overview" },
+      h("p", { class: "kicker" }, "Bills to pay"),
+      h("h1", { class: "page-title" }, billsTotal(data)),
+      holdSaid(data),
+      h("p", { class: "lede" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide."),
+      billWeeks(data, show),
+      notes,
+      askWhich(data, pay),
+      data.held.length
+        ? h(
+            "section",
+            { class: "card card-danger" },
+            h("h2", { class: "rd-h" }, icon("alert", 14), " Do not pay — verify by phone"),
+            itemList(data.held, "", (bill) => [mailLink(bill.id, bill.vendor, "bills"), h("small", null, [bill.subject, bill.amount_label].filter(Boolean).join(" · "))]),
+            h("p", { class: "muted small" }, "Held as possible payment fraud, and not in the totals.")
+          )
+        : null,
+      old && old.count
+        ? card(
+            old.label,
+            h("p", null, `${plural(old.count, "bill")}${old.totals.length ? `, ${old.totals.join(" + ")}` : ""}. Most likely paid already, so not in the totals.`),
+            h(
+              "div",
+              { class: "row-actions" },
+              h("button", { type: "button", class: "btn btn-sm", onclick: () => show("old") }, "Show them"),
+              data.old_to_clear
+                ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => clearOld(event.currentTarget) }, icon("check", 14), old.count === 1 ? "Mark it done" : data.old_to_clear === old.count ? `Mark all ${old.count} done` : `Mark the other ${data.old_to_clear} done`)
+                : null
+            ),
+            data.old_to_clear < old.count ? h("p", { class: "muted small" }, `${old.count - data.old_to_clear} put away until later ${old.count - data.old_to_clear === 1 ? "stays" : "stay"} here.`) : null
+          )
+        : null,
+      retainageHeld(data),
+      takenOff(data, putBack),
+      csv
     )
   );
 }
 
 /* ---------- Digest ---------- */
 
-export function digestView(data) {
+export function digestView(data, { rebuild } = {}) {
   const p = data.payload;
+  const said = (day) => (data.said || {})[day] || day;
   // The latest days are listed here; the classic page has every day with its numbers.
   const history = data.history || [];
   const past = history.length
@@ -262,16 +572,16 @@ export function digestView(data) {
         "section",
         { class: "card", id: "past-digests" },
         h("h2", { class: "rd-h" }, "Past digests"),
-        h("ul", { class: "plain-list" }, history.map((day) => h("li", null, day === data.date ? h("b", null, day) : h("a", { href: `/app/digest?date=${enc(day)}`, dataset: { nav: "" } }, day)))),
+        h("ul", { class: "plain-list" }, history.map((day) => h("li", null, day === data.date ? h("b", null, said(day)) : h("a", { href: `/app/digest?date=${enc(day)}`, dataset: { nav: "" } }, said(day))))),
         h("p", { class: "muted small" }, h("a", { href: "/digests" }, "Every past digest"), " (classic view).")
       )
     : null;
   const nav = h(
     "div",
     { class: "doc-nav" },
-    data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", data.older) : null,
-    data.date ? h("span", { class: "doc-date" }, data.date) : null,
-    data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, data.newer, " →") : null,
+    data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", said(data.older)) : null,
+    data.date ? h("span", { class: "doc-date" }, said(data.date)) : null,
+    data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
     h("span", { class: "rd-bar-gap" }),
     data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Printable page") : null,
     past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : h("a", { class: "btn btn-sm", href: "/digests" }, "All past digests")
@@ -283,10 +593,27 @@ export function digestView(data) {
   const list = (items, empty, summary = false) =>
     itemList(items || [], empty, (item) => [
       levelTag(item),
+      cautionChip(item),
       mailLink(item.email_id || item.id, item.title || item.subject),
-      h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
+      h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? item.amount_label || `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
       summary && item.summary ? h("p", { class: "muted small" }, item.summary) : null,
     ]);
+  // A card that lists the first few says how many more there are, and shows them: what was open on the digest's own day
+  // is only here.
+  const few = (items, most, ...how) => {
+    items = items || [];
+    if (items.length <= most) return [list(items, ...how)];
+    const box = h("div", null, list(items.slice(0, most), ...how));
+    const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+      replace(box, list(items, ...how));
+      more.remove();
+      const next = box.querySelectorAll("li")[most];
+      const link = next && next.querySelector("a");
+      if (link) link.focus({ preventScroll: true });
+    } }, `Show ${items.length - most} more`);
+    return [box, more];
+  };
+  const undated = p.undated_actions || [];
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(data.markdown || "");
@@ -305,13 +632,22 @@ export function digestView(data) {
       h("p", { class: "kicker" }, `Daily digest · ${p.date_long || p.date}`),
       h("h1", { class: "page-title" }, p.headline || `Digest for ${p.date}`),
       p.window ? h("p", { class: "lede" }, `Covers mail since ${p.window.since_label}; open tasks carry over until you mark them done.`) : null,
+      data.today && data.written
+        ? h(
+            "p",
+            { class: "muted small written" },
+            `${data.written}. What you have done since is still on it. `,
+            rebuild ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => rebuild(event.currentTarget) }, "Rebuild today's digest") : null
+          )
+        : null,
       p.critical_alerts && p.critical_alerts.length ? h("section", { class: "card card-danger" }, h("h2", { class: "rd-h" }, icon("alert", 14), " Do not process — verify by phone"), list(p.critical_alerts, "")) : null,
       p.focus
         ? card(
             "Your focus",
             p.focus.length
-              ? h("ol", { class: "plain-list ranked" }, p.focus.map((row) => h("li", { class: edgeClass(row) || null }, h("span", { class: `tag tag-${row.kind}` }, row.label), " ", levelTag(row), " ", mailLink(row.email_id, row.title), h("small", null, `${row.sender}${row.more_tasks ? ` · +${row.more_tasks} more` : ""}`))))
-              : h("p", { class: "muted" }, "Nothing needed you.")
+              ? h("ol", { class: "plain-list ranked" }, p.focus.map((row) => h("li", { class: edgeClass(row) || null }, h("span", { class: `tag tag-${row.kind}` }, row.label), " ", levelTag(row), " ", cautionChip(row), " ", mailLink(row.email_id, row.title), h("small", null, `${row.sender}${row.more_tasks ? ` · +${row.more_tasks} more` : ""}`))))
+              : h("p", { class: "muted" }, p.more && (p.more.tasks || p.more.emails) ? "Nothing new needed you." : "Nothing needed you."),
+            p.more && (p.more.tasks || p.more.emails) ? h("p", { class: "muted small" }, [p.more.tasks_said, p.more.emails_said].filter(Boolean).join(" · ")) : null
           )
         : null,
       p.new_mail
@@ -319,7 +655,7 @@ export function digestView(data) {
             "div",
             { class: "cards3" },
             [["important", "Needs you"], ["informational", "Worth knowing"], ["reference", "Filed for reference"]].map(([key, label]) =>
-              card(`${label} (${(p.new_mail[key] || []).length})`, list((p.new_mail[key] || []).slice(0, 12), "None.", key !== "reference"))
+              card(`${label} (${(p.new_mail[key] || []).length})`, ...few(p.new_mail[key], 12, "None.", key !== "reference"))
             )
           )
         : null,
@@ -328,10 +664,10 @@ export function digestView(data) {
         { class: "cards2" },
         card("Overdue", list(p.overdue_actions, "Nothing overdue.")),
         card("Due today", list(p.due_today, "Nothing due today.")),
-        card("Coming up in the next 7 days", list(p.due_this_week, "Nothing else dated this week.")),
+        comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
-          ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."))
-          : card("Open tasks with no due date", list((p.undated_actions || []).slice(0, 8), "Nothing undated is open."))
+          ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."), ...(p.finance ? [h("h2", { class: "rd-h" }, "Close / reconcile"), list(p.close_items, "No close items.")] : []))
+          : card(`Open tasks with no due date${undated.length ? ` (${undated.length})` : ""}`, ...few(undated, 8, "Nothing undated is open."))
       ),
       data.markdown
         ? h("details", { class: "card" }, h("summary", { class: "rd-h" }, "Markdown copy"), h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn btn-sm", onclick: copy }, icon("copy", 14), "Copy")), h("pre", { class: "md-copy" }, data.markdown))

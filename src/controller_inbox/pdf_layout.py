@@ -35,6 +35,7 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from controller_inbox import tables, totals
 
@@ -108,6 +109,17 @@ class PageText:
     text: str
     tables: list[Table]
     unreadable: bool = False
+
+
+@lru_cache(maxsize=1)
+def know_euro_width() -> None:
+    """The width of "€" in the fonts every PDF reader has built in (Helvetica, Arial, Times, Courier). pdfminer's list
+    of them is older than the sign: it came out with no width, was dropped, and the amount read as dollars."""
+    from pdfminer.fontmetrics import FONT_METRICS
+
+    for name, (_font, widths) in FONT_METRICS.items():
+        if "A" in widths:  # not the symbol fonts
+            widths.setdefault("€", 600 if name.startswith("Courier") else 500 if name.startswith("Times") else 556)
 
 
 def glyphs_of(layout) -> list[Glyph]:
@@ -399,6 +411,15 @@ def page_text(glyphs: list[Glyph], previous: list[Table] | None = None, rules: l
     index = 0
     for start, end in _table_blocks(lines):
         chunks.extend(_prose_chunks(lines[index:start]))
+        index = end
+        beside = _details_beside(lines[start:end])
+        if beside is not None:
+            chunks.extend(beside)
+            continue
+        above = _facts_above(lines[start:end])
+        if above:
+            chunks.append(("facts", [_segment_text(segment) for line in lines[start : start + above] for segment in line.segments]))
+            start += above
         text, table, facts = _table(lines[start:end], None if found else previous)
         if facts:
             chunks.append(("facts", facts))
@@ -406,7 +427,6 @@ def page_text(glyphs: list[Glyph], previous: list[Table] | None = None, rules: l
             found.append(table)
         if text:
             chunks.append((_chunk_role(text, table), text))
-        index = end
     chunks.extend(_prose_chunks(lines[index:]))
     return PageText(_render_sections(chunks), found)
 
@@ -1046,11 +1066,17 @@ def _table_blocks(lines: list[Line]) -> list[tuple[int, int]]:
             start = i - 1 if i > 0 and free(i - 1) and _labels_above(lines[i - 1], lines[i:end]) else i
             if start == i and i >= 2 and free(i - 2) and free(i - 1) and _section_under_names(lines, i, end):
                 start = i - 2
+            if start == i and (heading := _one_heading_above(lines, i, end, floor)) is not None:
+                start = heading
             blocks.append((start, end))
             i = end
         else:
             i += 1
     return blocks
+
+
+# How many lines after a blank row are looked at for the first with figures: a section's label, its groups' labels.
+_LABELS_IN_A_ROW = 4
 
 
 def _continues(lines: list[Line], start: int, index: int) -> bool:
@@ -1078,12 +1104,14 @@ def _continues(lines: list[Line], start: int, index: int) -> bool:
     if line.size > median * limit:
         return False
     data_started = any(not ln.bold for ln in block)
-    words = [word.text for seg in line.segments for word in seg]
+    # An aging's ranges ("1-30 days", "Over 90") are names of columns, not figures.
+    ranges = sum(map(_days_late, line.segments))
+    words = [word.text for seg in line.segments if not _days_late(seg) for word in seg]
     # A new bold header (several cells, no figures) starts a new table. A single bold label
-    # is a group row inside this table ("Employees", "Contractors").
+    # is a group row inside this table ("Employees", "Contractors"). An aging's header under a statement's lines starts
+    # one whether it is bold or not.
     if (
-        data_started
-        and line.bold
+        (data_started and line.bold or ranges >= 2 and _figures_started(block))
         and len(line.segments) >= 2
         and words
         and not any(tables.is_value(word) for word in words)
@@ -1119,16 +1147,28 @@ def _continues(lines: list[Line], start: int, index: int) -> bool:
         return False
     if gap <= 1.6 * usual + 1:
         return True
-    # A section label after a blank row ("Operating Expenses") still belongs when rows on the same
-    # columns follow it.
-    nxt = lines[index + 1] if index + 1 < len(lines) else None
-    return (
-        nxt is not None
-        and len(nxt.segments) >= 2
-        and line.mid - nxt.mid <= 1.6 * usual + 1
-        and _fits_columns(nxt, columns)
-        and any(_amount_cell(word.text) for segment in nxt.segments for word in segment)
-    )
+    # A section label after a blank row ("Operating Expenses") still belongs when rows on the same columns follow it,
+    # right under it or under labels of its own ("LIABILITIES AND EQUITY", then "Current Liabilities:").
+    above = line
+    for nxt in lines[index + 1 : index + 1 + _LABELS_IN_A_ROW]:
+        if above.mid - nxt.mid > 1.6 * usual + 1 or nxt.size > median * 1.35:
+            return False
+        if len(nxt.segments) >= 2:
+            return _fits_columns(nxt, columns) and any(_amount_cell(word.text) for segment in nxt.segments for word in segment)
+        if not any(nxt.segments[0][0].x0 < right and nxt.segments[0][-1].x1 > left for left, right in columns[:1]):
+            return False
+        above = nxt
+    return False
+
+
+def _days_late(segment: list[Word]) -> bool:
+    """An aging's column name ("1-30 days", "Over 90"), which is no figure."""
+    return tables.is_range_of_days(" ".join(word.text for word in segment))
+
+
+def _figures_started(block: list[Line]) -> bool:
+    """A row of the block has an amount in it."""
+    return any(_amount_cell(word.text) for line in block for seg in line.segments[1:] if not _days_late(seg) for word in seg)
 
 
 def _under_first_heading(x0: float, x1: float, block: list[Line], columns: list[tuple[float, float]]) -> bool:
@@ -1187,6 +1227,33 @@ def _section_under_names(lines: list[Line], start: int, end: int) -> bool:
     if not (_outdented(section, columns) or columns[0][0] <= x0 < x1 <= columns[0][1]):
         return False
     return _labels_above(lines[start - 2], lines[start - 1 : end])
+
+
+def _one_heading_above(lines: list[Line], start: int, end: int, floor: int = 0) -> int | None:
+    """The line that heads the figures of a statement with one column of them ("TOTAL" over a balance sheet's amounts),
+    above the names of its first sections ("ASSETS", "Current Assets:"); None when there is none."""
+    block = lines[start:end]
+    rows = [line for line in block if len(line.segments) == 2]
+    figures = [row for row in rows if any(_amount_cell(word.text) for word in row.segments[1])]
+    if len(figures) < 4 or len(figures) < 0.9 * len(rows) or any(len(line.segments) > 2 for line in block):
+        return None
+    columns = _columns(block)
+    if len(columns) != 2:
+        return None
+    names, amounts = columns
+    usual = statistics.median(above.mid - below.mid for above, below in zip(block, block[1:]))
+    for at in range(start - 1, max(floor, start - 1 - _LABELS_IN_A_ROW) - 1, -1):
+        line = lines[at]
+        if len(line.segments) != 1 or line.mid - lines[at + 1].mid > max(2.2 * usual, 3.0 * line.size):
+            return None
+        words = line.segments[0]
+        x0, x1 = words[0].x0, words[-1].x1
+        if x0 > (names[0] + amounts[0]) / 2 and x0 < amounts[1] and x1 > amounts[0]:
+            named = len(words) <= 5 and not words[-1].text.endswith(":") and not any(_amount_cell(word.text) for word in words)
+            return at if named else None
+        if not (_outdented(line, columns) or names[0] <= x0 < x1 <= amounts[0]):
+            return None
+    return None
 
 
 def _new_header(line: Line) -> bool:
@@ -1427,9 +1494,10 @@ def _is_table(rows: list[Line]) -> bool:
         return True
     if len(rows) != 2 or len(rows[0].segments) < 2 or len(rows[1].segments) < 2:
         return False
-    top = [word.text for segment in rows[0].segments for word in segment]
+    top = [word.text for segment in rows[0].segments if not _days_late(segment) for word in segment]
     bottom = [word.text for segment in rows[1].segments for word in segment]
-    # A year or a date in the top row is a column name. An amount there means this is not a header.
+    # A year, a date or an aging's range of days in the top row is a column name. An amount there means this is not a
+    # header.
     if not top or any(word.endswith(":") for word in top) or any(_amount_cell(word) for word in top):
         return False
     return any(tables.is_value(word) for word in bottom)
@@ -1961,7 +2029,30 @@ def _absorbed(rows: list[list[str]], index: int) -> bool:
     return False
 
 
+_SAYS_ONE_THING = re.compile(r"[A-Za-z][^:|]{0,40}:\s*\S.*")
+
+
+def _segment_text(segment) -> str:
+    return " ".join(word.text for word in segment).strip()
+
+
+def _facts_above(block: list[Line]) -> int:
+    """How many lines at the top say one thing each ("Account No: 4471-2209   Terms: Net 30") right over a table's own
+    headings: they are no part of its headings, which would name every column after them."""
+    count = 0
+    while count < len(block) - 2 and all(_SAYS_ONE_THING.fullmatch(_segment_text(segment)) for segment in block[count].segments):
+        count += 1
+    if not count:
+        return 0
+    headings = [_segment_text(segment) for segment in block[count].segments]
+    return count if tables.names_columns(headings) and not any(":" in cell for cell in headings) else 0
+
+
 def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], Table | None, list[str]]:
+    first = next((index for index, line in enumerate(block) if len(line.segments) > 1), 0)
+    heading, top = "", block[0].mid
+    if first and _one_heading_above(block, first, len(block)) == 0:
+        heading, block = " ".join(word.text for word in block[0].segments[0]), block[1:]
     columns = _columns(block)
     # Columns found across the page can be empty in this block (another table's columns).
     used = sorted({_place(segment, columns) for line in block for segment in line.segments})
@@ -2034,11 +2125,14 @@ def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], 
 
     bold_first = bolds[0] and not all(bolds[1:])
     heads = _header_depth(grid) if not peeled else 1
-    spanned = _span_labels(seg_rows[:heads], columns) if not peeled else None
-    header_mid = None if continued is not None else mids[0]
+    details = _only_details(grid)
+    spanned = _span_labels(seg_rows[:heads], columns) if not peeled and not details else None
+    header_mid = None if continued is not None else top if heading else mids[0]
     if continued is not None:
         # More rows of the table on the page before, under its column names.
         labels = list(continued.labels)
+    elif heading and len(columns) == 2:
+        labels = ["Line", heading]
     elif spanned and (_usable_header(spanned, grid[heads:], bold_first) or heads > 1):
         labels = spanned
         grid, bolds, mids, row_x, cell_x, cell_end, sizes = (
@@ -2046,7 +2140,7 @@ def _table(block: list[Line], previous: list[Table] | None) -> tuple[list[str], 
         )
     else:
         labels = None
-        header = tables.has_header(grid, bold_first=bold_first)
+        header = not details and tables.has_header(grid, bold_first=bold_first)
         if header:
             labels = [_clean_label(cell) for cell in grid[0]]
             grid, bolds, mids, row_x, cell_x, cell_end, sizes = (
@@ -2368,6 +2462,60 @@ def _side_by_side(grid: list[list[str]]) -> bool:
         return False
     alone = [index for index in right if index >= len(left)]
     return len(left) >= 2 and len(alone) >= 2 and not any(tables.is_value(grid[index][1]) for index in right)
+
+
+# The names an invoice, an order or a statement prints beside its details ("Invoice number:", "DUE DATE", "P.O. #").
+_PAPER = r"(?:invoice|inv\.?|bill|statement|credit(?:\s+(?:memo|note))?|document|doc\.?|(?:sales\s+|purchase\s+|work\s+)?order|quote|estimate|contract|receipt)"
+_PARTY = r"(?:account|acct\.?|customer|cust\.?|client|vendor|supplier|job|project|reference|ref\.?|(?:customer\s+)?p\.?\s?o\.?|tax|tracking)"
+_NUMBER = r"(?:no\.?|num\.?|number|nbr\.?|#|id|code|ref\.?|reference)"
+_DETAIL = re.compile(
+    rf"(?i)(?:{_PAPER}\s*{_NUMBER}|{_PARTY}(?:\s*{_NUMBER})?"
+    rf"|(?:(?:{_PAPER}|billing|issued?|due|payment(?:\s+due)?|ship(?:ping|ment|ped)?|delivery|service|posting|closing)\s+)?date(?:\s+(?:due|issued|of\s+(?:issue|invoice)))?"
+    r"|due(?:\s+(?:on|by))?|payment\s+due|pay\s+(?:by|before)|issued(?:\s+on)?|(?:payment\s+)?terms|ship\s+via|sales\s*(?:rep\.?|person)|(?:billing\s+|service\s+)?period"
+    r"|(?:total|amount|balance)\s+due|currency|page)\s*[:#.]?"
+)
+
+
+def _only_details(grid: list[list[str]]) -> bool:
+    """An invoice's details with nothing beside them ("Invoice No." | CP-3101, "Date" | 09/02/2026): every line is a
+    detail's name and its value, so the first is no heading of the others."""
+    names = [row[0].strip() for row in grid]
+    if len(grid) < 2 or any(len(row) != 2 or not row[1].strip() for row in grid) or not all(_DETAIL.fullmatch(name) for name in names):
+        return False
+    return len({name.lower() for name in names}) == len(names) and not _DETAIL.fullmatch(grid[0][1].strip())
+
+
+def _details_beside(block: list[Line]) -> list[tuple[str, list[str]]] | None:
+    """An invoice's details printed beside an address ("Bill to:", "Northwind Traders", "PO Box 118" | "Invoice
+    number:", "Due date:" | their values): the address and the line above it (the company's name | "INVOICE") as
+    lines, then each detail as "Due date: 10/14/2026". None for anything else: every line has at most one piece of
+    text on the left and one named detail on the right, and no name comes twice, as it would in a table's column."""
+    details: dict[int, tuple[str, str, float]] = {}
+    pieces = [[(segment[0].x0, segment[-1].x1, " ".join(word.text for word in segment).strip()) for segment in line.segments] for line in block]
+    for index, row in enumerate(pieces):
+        name = next((at for at, (_x0, _x1, text) in enumerate(row[:2]) if _DETAIL.fullmatch(text)), None)
+        if name is not None and len(row) == name + 2 and not _DETAIL.fullmatch(row[-1][2]):
+            details[index] = (row[name][2], row[-1][2], row[name][0])
+    names = [re.sub(r"\W", "", name).lower() for name, _value, _x in details.values()]
+    if len(details) < 2 or len(set(names)) != len(names):
+        return None
+    edge = min(x for _name, _value, x in details.values())
+    left: dict[int, str] = {}
+    right: dict[int, str] = {}
+    for index, row in enumerate(pieces):
+        rest = row[:-2] if index in details else row
+        for x0, x1, text in rest:
+            side = left if x1 < edge else right if x0 >= edge - 1 and index not in details else None
+            if side is None or index in side:
+                return None
+            side[index] = text
+    # An address goes down beside the details. Figures there are a table's, and so are more lines on the right.
+    if not any(min(details) <= index <= max(details) for index in left) or len(right) > 2 or len(left) < 2:
+        return None
+    if any(tables.is_value(text) and not re.search(r"[A-Za-z]|\d{3}\W+\d{4}", text) for text in left.values()):
+        return None
+    lines = [*left.values(), *right.values()]
+    return [("notes", lines), ("facts", [f"{name.rstrip(': ')}: {value}" for name, value, _x in details.values()])]
 
 
 def _prose(grid: list[list[str]]) -> bool:

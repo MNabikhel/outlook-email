@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
 
-from controller_inbox import sheet_preview, teach, web
+from controller_inbox import page_details, sheet_preview, teach, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import ExtractedFields
 from controller_inbox.sheet_preview import display
@@ -143,13 +143,13 @@ SENDER = "billing@keystonepaper.com"
 
 
 def _invoice(ref: str, balance: str, pay_by: str, credit: str = "$10,000.00") -> bytes:
-    """Keystone Paper's invoice: its own labels ("Ref #", "Balance payable", "Pay by"), which the scripts don't know,
-    and a credit limit larger than the total."""
+    """Keystone Paper's invoice: its own labels ("Ref #", "Balance to settle", "Settle before"), which the scripts don't know,
+    and an account ceiling larger than the total."""
     items = [Text(54, 740, "Keystone Paper Co", size=17, bold=True), Text(54, 722, "12 Mill Road, Albany NY", size=9.5)]
-    for i, (label, value) in enumerate([("Ref #", ref), ("Pay by", pay_by), ("Credit limit", credit)]):
+    for i, (label, value) in enumerate([("Ref #", ref), ("Settle before", pay_by), ("Account ceiling", credit)]):
         items += [Text(380, 700 - 16 * i, label, size=10, bold=True), Text(558, 700 - 16 * i, value, size=10, right=True)]
     items += [Text(54, 600, "Copy paper, 40 cases", size=10), Text(558, 600, balance, size=10, right=True)]
-    items += [Text(380, 560, "Balance payable", size=10, bold=True), Text(558, 560, balance, size=10, bold=True, right=True)]
+    items += [Text(380, 560, "Balance to settle", size=10, bold=True), Text(558, 560, balance, size=10, bold=True, right=True)]
     return build_pdf([items])
 
 
@@ -220,7 +220,7 @@ def test_a_locked_files_preview_isnt_shown(client, store, mail, monkeypatch):
 
 def test_teaching_fields_fixes_this_email_and_reads_the_vendors_next_invoice(client, store, settings, mail):
     email = mail["Your Keystone invoice"]
-    assert store.get_email(email.id).extracted.primary_amount == 10000.0, "the scripts take the largest amount"
+    assert store.get_email(email.id).extracted.primary_amount is None, "the scripts can't tell its total from the account ceiling above it"
 
     reply = _teach(client, email, "invoice_number", "KP-55120")
     assert reply["message"].startswith("Invoice number set to KP-55120. Learned for Keystone Paper: their next files are read after “Ref #”.")
@@ -232,7 +232,7 @@ def test_teaching_fields_fixes_this_email_and_reads_the_vendors_next_invoice(cli
     assert stored.extracted.primary_invoice == "KP-55120"
     assert stored.extracted.primary_amount == 2118.40
     assert stored.extracted.primary_due == "2026-11-15"
-    assert stored.extracted.taught["total"] == {"value": "2118.4", "by": "you", "label": "Balance payable"}
+    assert stored.extracted.taught["total"] == {"value": "2118.4", "by": "you", "label": "Balance to settle"}
     # The email page marks them.
     fields = client.get(f"/api/mail/{email.id}", headers=PAGE).json()["fields"]
     assert fields["taught"]["total"]["shown"] == "$2,118.40" and fields["taught"]["total"]["by"] == "you"
@@ -262,8 +262,31 @@ def test_taking_a_taught_field_back(client, store, mail):
     undone = client.post(f"/api/mail/{email.id}/files/1/pages/1/fixes/{reply['id']}/undo", headers=PAGE)
     assert undone.status_code == 200 and "isn't learnt" in undone.json()["message"]
     stored = store.get_email(email.id)
-    assert stored.extracted.primary_amount == 10000.0 and "total" not in stored.extracted.taught
+    assert stored.extracted.primary_amount is None and "total" not in stored.extracted.taught
     assert teach.templates(store, SENDER) == []
+
+
+def test_a_taught_field_is_the_one_in_the_pages_key_details(client, mail):
+    email = mail["Your Keystone invoice"]
+
+    def view() -> dict:
+        return client.get(f"/api/mail/{email.id}/files/1/pages/1/regions", headers=PAGE).json()
+
+    before = {field["label"]: field["value"] for field in view()["fields"]}
+    assert before.get("Total due") != "$2,118.40", "its label is one the scripts don't know"
+    _teach(client, email, "invoice_number", "KP-55120")
+    reply = _teach(client, email, "total", "$2,118.40")
+    shown = view()
+    fields = {field["label"]: field for field in shown["fields"]}
+    assert fields["Invoice no."]["value"] == "KP-55120" and fields["Total due"]["value"] == "$2,118.40"
+    assert fields["Total due"]["taught"] is True
+    # It points at the box it was shown in, the balance and not the line above with the same figure.
+    assert shown["regions"][fields["Total due"]["region"]] == _region(shown, "$2,118.40")
+    assert [field["label"] for field in shown["fields"]] == sorted(fields, key=[name for name, *_ in page_details.DETAILS].index)
+
+    client.post(f"/api/mail/{email.id}/files/1/pages/1/fixes/{reply['id']}/undo", headers=PAGE)
+    after = {field["label"]: field["value"] for field in view()["fields"]}
+    assert after.get("Total due") == before.get("Total due"), "taken back, the page's own reading shows again"
 
 
 def test_words_that_dont_read_as_the_field_are_refused(client, mail):

@@ -3,7 +3,7 @@
    about it. Keys: t today, d / w / m day, week, month, ← / → back and on. */
 
 import { h, icon, plural, replace } from "./dom.js";
-import { clockTime as timeLabel, meetingTime } from "./format.js";
+import { clockTime as timeLabel, meetingTime, meetingWhen } from "./format.js";
 
 const enc = encodeURIComponent;
 const DAY_MS = 86400000;
@@ -109,9 +109,10 @@ export function calendarView(data, route, ctx) {
   page = h("article", { class: "rd cal" }, bar, sourceNote(data.source), h("div", { class: "cal-main" }, h("div", { class: "cal-body" }, body), panel));
   page.keys = (event) => {
     const keys = { t: () => go(view, data.today), d: () => go("day", date), w: () => go("week", date), m: () => go("month", date), ArrowLeft: () => go(view, step(view, date, -1)), ArrowRight: () => go(view, step(view, date, 1)) };
-    if (!keys[event.key]) return false;
+    const key = event.key.length === 1 && !event.shiftKey ? event.key.toLowerCase() : event.key; // Caps Lock on
+    if (!keys[key]) return false;
     event.preventDefault();
-    keys[event.key]();
+    keys[key]();
     return true;
   };
   // Arriving with a meeting in the address (from Today, an answer, or back from its mail): it opens, and keys go to
@@ -152,7 +153,7 @@ function sourceNote(source) {
 }
 
 function chip(meeting, open, { time = true } = {}) {
-  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
+  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.off_calendar ? " · not on your Outlook calendar" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
   return h(
     "button",
     {
@@ -227,7 +228,8 @@ function timeGrid(data, view, date, open) {
   );
   const columns = days.map((day) => {
     const meetings = onDay(timed, day);
-    const lanes = layout(meetings);
+    // A short meeting is drawn taller than it lasts (20 px at least), so the next one goes beside it, not over it.
+    const lanes = layout(meetings, (22 / hourPx) * 60);
     // A list of the day's meetings, each a button in its place on the day.
     return h(
       "ul",
@@ -255,12 +257,16 @@ function timeGrid(data, view, date, open) {
   return h("div", { class: `cal-week view-${view}` }, head, allDay, grid);
 }
 
-/** Meetings at the same time side by side: each gets a lane, and every meeting in a cluster the cluster's lanes. */
-function layout(meetings) {
+/** Meetings at the same time side by side: each gets a lane, and every meeting in a cluster the cluster's lanes.
+    ``least``: the minutes the shortest block takes on the page. */
+function layout(meetings, least) {
   const out = new Map();
-  const sorted = [...meetings].sort((a, b) => a.start.localeCompare(b.start) || b.end.localeCompare(a.end));
+  const at = (stamp) => Date.parse(stamp) / 60000;
+  const sorted = meetings
+    .map((m) => ({ id: m.id, start: at(m.start), end: Math.max(at(m.end), at(m.start) + least) }))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
   let cluster = [];
-  let clusterEnd = "";
+  let clusterEnd = 0;
   const flush = () => {
     const lanes = [];
     for (const m of cluster) {
@@ -284,13 +290,13 @@ function layout(meetings) {
 /* ---------- One meeting, and its mail ---------- */
 
 async function showMeeting(panel, meeting, ctx) {
-  const when = `${fmt(parseDay(meeting.start), { weekday: "long", month: "long", day: "numeric" })} · ${meeting.all_day ? "all day" : meetingTime(meeting)}`;
+  const when = meetingWhen(meeting);
   const facts = [
     ["When", when],
     meeting.location ? ["Where", meeting.location] : null,
     meeting.organizer ? ["Organizer", meeting.organizer] : null,
     meeting.attendees.length ? ["With", meeting.attendees.join(", ")] : null,
-    ["From", meeting.source === "outlook" ? "Your Outlook calendar" : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}`],
+    ["From", meeting.source === "outlook" ? "Your Outlook calendar" : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}${meeting.off_calendar ? ". It isn't on your Outlook calendar." : ""}`],
   ].filter(Boolean);
   const list = h("div", { class: "cal-related" }, h("p", { class: "muted small" }, "Looking for the mail about it…"));
   const ask = h(
@@ -329,7 +335,7 @@ async function showMeeting(panel, meeting, ctx) {
               )
             )
           )
-        : h("p", { class: "muted small" }, "No mail names this meeting or comes from its people near its date.")
+        : h("p", { class: "muted small" }, "No mail near its date names this meeting, and its people wrote nothing in the two working days before it.")
     );
   } catch (error) {
     list.replaceChildren(h("p", { class: "muted small" }, error.message));

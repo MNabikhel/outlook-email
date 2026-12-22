@@ -190,3 +190,68 @@ def test_a_run_is_not_spent_on_cautioned_mail(store, settings, model):
     link_judge.judge_recent(store, settings, limit=2, now=datetime(2026, 10, 10, tzinfo=timezone.utc))
     assert model, "the ordinary pair is still asked about"
     assert not any("lookalike" in prompt for prompt in model)
+
+
+# A model that gives no verdict -------------------------------------------------------------------------------------
+
+
+def _two_about_harbor(store):
+    _mail(store, "quote", "Harbor quote for pallet wrap", body="Our Harbor quote is attached.")
+    return _mail(store, "question", "Question on the Harbor quote", sender="ap@taz.com", body="Is the Harbor quote still good?", received="2026-10-10T09:00:00+00:00")
+
+
+def test_an_email_the_model_gave_no_verdict_on_is_weighed_again_by_another_model(store, settings, model, monkeypatch):
+    from datetime import datetime, timezone
+
+    _two_about_harbor(store)
+    asked = []
+    monkeypatch.setattr(link_judge, "check_model", lambda _settings: link_judge.ModelStatus(mode="on", reachable=True, model=loaded[0]))
+    good = link_judge.complete_text
+    monkeypatch.setattr(link_judge, "complete_text", lambda _s, messages, **_k: asked.append(1) or "They look alike to me.")
+    now = datetime(2026, 10, 12, tzinfo=timezone.utc)
+    loaded = ["tiny-1b"]
+    assert link_judge.judge_recent(store, settings, now=now) == 0 and asked
+    asked.clear()
+    assert link_judge.judge_recent(store, settings, now=now) == 0 and not asked, "the same model isn't asked every run"
+    loaded[0] = "qwen3-8b"
+    monkeypatch.setattr(link_judge, "complete_text", good)
+    assert link_judge.judge_recent(store, settings, now=now) == 2
+    assert store.ai_link("question", "quote")["same"] is True
+
+
+def _look(store, settings, monkeypatch, answer):
+    from fastapi.testclient import TestClient
+    from helpers import PAGE
+
+    from controller_inbox import web_api
+    from controller_inbox.web import create_app
+
+    class Active:
+        active, model = True, "qwen3-8b"
+
+    monkeypatch.setattr(web_api, "check_model", lambda _settings: Active())
+    monkeypatch.setattr(link_judge, "complete_text", answer)
+    client = TestClient(create_app(settings, store), headers=PAGE, raise_server_exceptions=False)
+    return client.post("/api/mail/question/related/look")
+
+
+def _fails(_settings, _messages, **_kwargs):
+    import httpx
+
+    request = httpx.Request("POST", "http://127.0.0.1:1234/v1/chat/completions")
+    said = {"error": "The model has crashed without additional information. (Exit code: 18446744072635812000)"}
+    raise httpx.HTTPStatusError("Client error", request=request, response=httpx.Response(400, json=said, request=request))
+
+
+def test_look_for_more_says_when_the_model_gave_no_usable_answer(store, settings, model, monkeypatch):
+    _two_about_harbor(store)
+    reply = _look(store, settings, monkeypatch, lambda *_a, **_k: "They look alike to me.")
+    assert reply.status_code == 503 and reply.json()["detail"].startswith("The local model gave no answer that could be used.")
+    reply = _look(store, settings, monkeypatch, _fails)
+    assert reply.status_code == 503 and reply.json()["detail"].startswith("The local model ran out of memory before it could answer.")
+    assert _look(store, settings, monkeypatch, lambda *_a, **_k: '{"why": "Both are the quote.", "same_matter": true}').json()["message"] == "Found 1 more related email."
+
+
+def test_look_for_more_still_says_when_nothing_looks_like_a_match(store, settings, model, monkeypatch):
+    _mail(store, "question", "Question on the Harbor quote", sender="ap@taz.com", body="Is the Harbor quote still good?")
+    assert _look(store, settings, monkeypatch, _fails).json()["message"] == "No other email looks like a match."

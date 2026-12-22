@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import platform
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -24,25 +25,29 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, calendar_events, cost_codes, documents, fixes, fraud, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view,
-    semantic, services, shortcut, table_lookup, updates, version, vision,
+    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
 )
-from controller_inbox.extract import extraction_failed
 from controller_inbox.local_llm import check_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, EmailRecord
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
+from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
-from controller_inbox.clock import effective_timezone, format_when, offset_label, on_daylight_time, set_timezone, zone_name
+from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
-    DOWNLOADABLE, NOTICES, attachment_or_404, json_body, nearest_step, original_downloads, require_page, same_origin,
+    DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, doing, json_body, nearest_step, original_downloads, require_page, same_origin,
+    why_unreadable,
 )
+from controller_inbox import today as today_page  # noqa: E402
 from controller_inbox import sheet_preview, teach  # noqa: E402 - the Preview tab and teaching a field
+from controller_inbox.store import QUICK_FILTERS  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -64,19 +69,23 @@ OUTLOOK_TICK_SECONDS = 30
 MAX_TABLES = 40
 MAX_TABLE_ROWS = 1500
 CLIP_CHARS = 280
-UNREADABLE = "This file couldn't be read: it looks damaged or cut short. Download it to check, or ask the sender for it again."
 # When CloseDesk last ran overnight, read the drop folder and synced Outlook, as Setup shows them.
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
     "starting": "Starting",
+    "waiting": "Waiting for the run before to end",
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
     "importing": "Reading files",
+    "scans": "Reading the rest of long scans",
     "rereading": "Re-reading attachments",
     "reading": "Local model reading",
     "summarizing": "Summarizing attachments",
     "vision": "Reading scans with the vision model",
     "indexing": "Indexing for search",
+    "copying": "Making a copy of your mail first",
+    "sorting": "Sorting your mail again",
+    "rechecking": "Checking mail for fraud again",
     "linking": "Looking for related mail",
     "digest": "Writing the digest",
 }
@@ -95,10 +104,6 @@ def _yes(value) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in ("1", "true", "on", "yes")
     return value is True or value == 1
-
-
-def _money(value: float | None) -> str:
-    return "" if value is None else f"${value:,.2f}"
 
 
 def _size(size: int) -> str:
@@ -121,25 +126,48 @@ def _local(value: str, tz) -> datetime | None:
 
 
 def short_when(value: str, tz, today: date) -> str:
-    """``10:30`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
+    """``10:30am`` today, ``Sep 22`` this year, ``Sep 22, 2025`` before."""
     local = _local(value, tz)
     if local is None:
         return value or ""
     if local.date() == today:
-        return local.strftime("%H:%M")
+        return clock_time(local)
     if local.year == today.year:
         return f"{local.strftime('%b')} {local.day}"
     return f"{local.strftime('%b')} {local.day}, {local.year}"
 
 
-def due_label(due: str, today: date) -> str:
-    """``Due today``, ``Due tomorrow``, ``Due Fri Sep 25``, ``Overdue · Mon Sep 21``."""
+def written_at(value: str, tz) -> str:
+    """When a digest was written: ``Written at 9:54pm`` today, ``Written Dec 20 at 9:54pm`` before."""
+    local = _local(value, tz)
+    if local is None:
+        return ""
+    now = datetime.now(tz)
+    day = "" if local.date() == now.date() else f" {short_when(value, tz, now.date())}"
+    return f"Written{day} at {clock_time(local)}"
+
+
+def task_day(action: ActionItem, today: date) -> tuple[str, str, bool]:
+    """A task's day, how it is said, and whether it is overdue. A bill its sender asks for sooner says so until its own
+    day, and is overdue only after that."""
+    due, open_ = action.due_on(today.isoformat()) or "", action.status == ActionStatus.OPEN
+    if open_ and (asked := action.asked_for(today.isoformat())):
+        said = "Asked for today" if asked == today.isoformat() else f"Asked for by {day_words(asked, today)}"
+        return due, said, False
+    return due, due_label(due, today, done=not open_ and action.status == ActionStatus.DONE), bool(due and due < today.isoformat() and open_)
+
+
+def due_label(due: str, today: date, *, done: bool = False) -> str:
+    """``Due today``, ``Due tomorrow``, ``Due Fri Sep 25``, ``Overdue · Mon Sep 21``; ``Was due Mon Sep 21`` for a
+    task that is done, which nothing is late for any more."""
     if not due:
         return ""
     try:
         when = date.fromisoformat(due)
     except ValueError:
         return f"Due {due}"
+    if done:
+        return f"Was due {day_words(due, today)}"
     days = (when - today).days
     if days == 0:
         return "Due today"
@@ -164,7 +192,7 @@ def _importance(email: EmailRecord | None) -> dict[str, Any]:
     }
 
 
-def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None) -> dict[str, Any]:
+def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, back_on: str = "") -> dict[str, Any]:
     """One row of a mail list: enough to read it at a glance, nothing from its files."""
     return {
         "id": email.id,
@@ -173,7 +201,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None) 
         "sender_email": email.sender_email,
         "received_at": email.received_at,
         "when": short_when(email.received_at, tz, today),
-        "when_full": format_when(email.received_at, tz),
+        "when_full": format_when(email.received_at, tz, today),
         **_importance(email),
         "score": email.importance_score,
         **_category(email.category),
@@ -181,15 +209,18 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None) 
         "flags": email.flags,
         "summary": email.summary,
         "why": next((reason for reason in email.importance_reasons if reason), ""),
-        "amount": email.extracted.primary_amount,
-        "amount_label": _money(email.extracted.primary_amount),
-        "invoice": email.extracted.primary_invoice or "",
-        "due": email.extracted.primary_due or "",
+        "amount": None if email.amount_unclear else email.extracted.primary_amount,
+        "amount_label": email.amount_shown,
+        "invoice": email.invoice_shown,
+        "due": email.due_day,
+        "due_label": day_words(email.due_day, today),
         "files": len(email.attachments),
         "open_tasks": sum(1 for action in email.actions if action.status == ActionStatus.OPEN),
-        "caution": "payment_caution" in email.flags,
+        "caution": fraud.doubted(email),
         "model_status": email.model_status,
         "done": done,
+        # Put away until a day (later.py): the day it comes back, as it is said.
+        "later": later.day_label(date.fromisoformat(back_on), today) if back_on else "",
     }
 
 
@@ -198,7 +229,10 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
     verdict = table_lookup.verify(table)
     labels = list(table.labels)
     rows = []
-    for row in table.rows[:MAX_TABLE_ROWS]:
+    # Cells past the last heading get a column without a name: by its letters in a sheet, in their order elsewhere.
+    unnamed = [{ref.rstrip("0123456789") or f"{at:03}": (ref, value) for at, (ref, value) in enumerate(row.extra)} for row in table.rows[:MAX_TABLE_ROWS]]
+    more = sorted({column for row in unnamed for column, (_ref, value) in row.items() if value}, key=lambda column: (len(column), column))
+    for row, own in zip(table.rows[:MAX_TABLE_ROWS], unnamed):
         refs = {label: ref for (label, _value), ref in zip(row.cells, row.refs)}
         # The total cells a check message is about ("Totals (Net pay): printed 6,982.60, ..."), to mark on the grid.
         flagged = [
@@ -207,9 +241,9 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
         ]
         rows.append(
             {
-                "cells": [row.value(label) for label in labels],
-                "refs": [refs.get(label, "") for label in labels],
-                "flags": flagged,
+                "cells": [row.value(label) for label in labels] + [own.get(column, ("", ""))[1] for column in more],
+                "refs": [refs.get(label, "") for label in labels] + [own.get(column, ("", ""))[0] for column in more],
+                "flags": flagged + [""] * len(more),
                 "total": row.total,
                 "name": row.name,
                 "group": row.group,
@@ -219,10 +253,13 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
     return {
         "n": number,
         "where": table.where,
-        "labels": labels,
-        "kinds": [table.kinds.get(label, "text") for label in labels],
+        "labels": labels + ["(no heading)"] * len(more),
+        "kinds": [table.kinds.get(label, "text") for label in labels] + ["text"] * len(more),
         "rows": rows,
         "truncated": max(0, len(table.rows) - MAX_TABLE_ROWS),
+        # A sheet or file too long to read to its end: how many of its rows were not read (0 when that isn't known).
+        "partial": bool(table.missing),
+        "unread": table.left_out,
         "check": {"matched": verdict.matched, "mismatched": verdict.mismatched, "checked": verdict.checked},
     }
 
@@ -230,13 +267,13 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
 @contextmanager
 def service_errors(*, missing: str = "That email isn't here any more.") -> Iterator[None]:
     """A service's ``Missing`` as a 404 saying ``missing``, and its ``Invalid`` as a 400 saying why (its notice's
-    text, or its message)."""
+    message, or its notice's text)."""
     try:
         yield
     except Missing:
         raise HTTPException(status_code=404, detail=missing) from None
     except Invalid as exc:
-        raise HTTPException(status_code=400, detail=NOTICES.get(exc.notice) or str(exc)) from None
+        raise HTTPException(status_code=400, detail=str(exc) or NOTICES.get(exc.notice, "")) from None
 
 
 def register_workspace(
@@ -276,16 +313,20 @@ def register_workspace(
 
     def meta() -> dict[str, Any]:
         sample = store.only_sample()
+        today = board_date(sample)  # first: what comes back today is in the counts
         counts = store.counts()
         model = check_model(settings)
         snapshot = job.snapshot()
-        coding = store.coding_counts()
+        coding = services.coding_counts(store, settings)
         last_run = store.get_state("last_overnight_at") or ""
         # A model that fits this computer better than the one answering, offered once on Today.
         tip = model_choice.recommendation(settings, store, model)
         update = updates.status(store, settings)
+        # Whether to sort the mail an older version read again, asked once after an update.
+        sorting = services.sort_offer(store, snapshot)
+        not_read = services.not_read(store, settings)
         return {
-            **services.today_fields(board_date(sample), sample=sample),
+            **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
             "counts": counts,
             "coding": coding,
@@ -294,9 +335,12 @@ def register_workspace(
                 "name": model.model if model.active else "",
                 "label": model.model if model.active else ("off" if model.mode == "off" else "not running"),
                 "describe": model.describe(),
+                "where": model.where,
             },
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
+            "sort_again": sorting,
+            "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
@@ -313,63 +357,49 @@ def register_workspace(
             "categories": [{"value": key.value, "label": label} for key, label in DOCUMENT_LABELS.items()],
             # The colors and importance words chosen in Settings, so a page left open follows a change made elsewhere.
             "appearance": appearance.current(store),
-            # Changes whenever a count does, so the page knows when its lists are out of date.
+            # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
+            # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([counts, coding, last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]]], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
     @api.get("/state")
     def state():
-        return meta()
+        # The shortcut's note is taken here only: the pages' other reads of the state don't show it.
+        return {**meta(), "shortcut_note": app.state.shortcut_note.take()}
+
+    @api.get("/day")
+    def the_day():
+        """The day it is, in words too: a classic page left open asks whether it is still the one it was written on."""
+        fields = services.today_fields(board_date(), sample=False)
+        return {"today": fields["today"], "today_long": fields["today_long"]}
 
     @api.get("/focus")
     def focus():
-        payload = services.digest_now(store, settings, board_date())
         today = board_date()
-        rows = []
-        for row in payload["focus"]:
-            # "Needs a look" rows have no task to tick off; marking the email done is how they leave the list.
-            if not row.get("action_id") and store.is_done(row["email_id"]):
-                continue
-            email = store.get_email(row["email_id"])
-            rows.append(
-                {
-                    **row,
-                    "amount_label": _money(row.get("amount")),
-                    "importance": email.importance.value if email else "",
-                    "importance_label": IMPORTANCE_LABELS.get(email.importance, email.importance.value) if email else "",
-                    "files": len(email.attachments) if email else 0,
-                    "locked": fraud.attachments_locked(email) if email else False,
-                    "when": short_when(email.received_at, settings.tz, today) if email else "",
-                }
-            )
-        return {
+        payload = services.digest_now(store, settings, today, whole=True)
+        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today)} for row in payload["focus"]]
+        # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
+        return JSONResponse({
             "headline": payload["headline"],
+            # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
+            "today": today_page.board(store, settings, today, payload),
             "date_long": payload["date_long"],
             "since_label": payload["window"]["since_label"],
             "kpis": payload["kpis"],
             "focus": rows,
+            "more": payload["more"],
             "alerts": payload["critical_alerts"],
             "overdue": payload["overdue_actions"],
             "due_today": payload["due_today"],
-            "due_this_week": payload["due_this_week"],
+            "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
-            "meetings_today": meetings_on(today, today),
-        }
+            "meetings_today": services.meetings_on(store, settings, today, today),
+        })
 
-    def meetings_on(first: date, last: date) -> list[dict[str, Any]]:
-        start, end = calendar_events.utc_range(first, last, settings.tz)
-        # Outlook's meetings only while it is connected with the calendar on: a sync still running at Disconnect may
-        # have written some after they were cleared.
-        meetings = calendar_events.with_cautions(store, store.meetings_between(start, end, outlook=outlook_sync.calendar_on(store)))
-        return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if meeting_overlaps(meeting, first, last)]
-
-    def meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
-        """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
-        if not meeting["all_day"]:
-            return True
-        return meeting["start"][:10] <= last.isoformat() and meeting["end"][:10] > first.isoformat()
+    # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
+    first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
 
     @api.get("/calendar")
     def calendar(start: str = "", end: str = ""):
@@ -380,13 +410,15 @@ def register_workspace(
             last = date.fromisoformat(end) if end else first
         except ValueError:
             raise HTTPException(status_code=400, detail="Dates are written 2026-10-05.") from None
+        if first < first_day or last > last_day:
+            raise HTTPException(status_code=400, detail="Ask for days between 1970 and 2200.")
         if last < first or (last - first).days > 62:
             raise HTTPException(status_code=400, detail="Ask for up to two months at a time.")
         cfg = outlook_sync.config(store)
         return {
             "today": today.isoformat(),
             "tz": getattr(settings.tz, "key", str(settings.tz)),
-            "meetings": meetings_on(first, last),
+            "meetings": services.meetings_on(store, settings, first, last),
             "source": {
                 "outlook_available": not outlook_desktop.available(),
                 "connected": cfg["consent"],
@@ -404,7 +436,7 @@ def register_workspace(
         if meeting is None:
             raise HTTPException(status_code=404, detail="That meeting isn't in the calendar any more.")
         # Doubted as on the calendar: beside the other invitations with its id (a lookalike's), or for its email.
-        around = date.fromisoformat(meeting["start"][:10])
+        around = min(max(date.fromisoformat(meeting["start"][:10]), first_day), last_day)
         with_its_kind = store.meetings_between((around - timedelta(days=90)).isoformat(), (around + timedelta(days=90)).isoformat(),
                                                outlook=outlook_sync.calendar_on(store), uid=meeting["uid"])
         same = [m for m in with_its_kind if m["uid"] == meeting["uid"] and m["id"] != meeting["id"]]
@@ -412,100 +444,161 @@ def register_workspace(
         today = board_date()
         return {
             "meeting": calendar_events.shown(meeting, settings.tz),
-            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting)],
+            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting, own={settings.mailbox.lower()})],
         }
 
     @api.get("/mail")
     def mail(
-        folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0
+        folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0,
+        only: str = "", order: str = "",
     ):
-        # ``total`` is how many match; the page asks again with ``offset`` for the next ones.
+        # ``total`` is how many match; the page asks again with ``offset`` for the next ones. ``only``: one of the
+        # page's quick filters, for a list longer than the page has been sent (``filters`` in the reply counts each).
+        # ``order=starts``: what the Ctrl+K box finds, with the words that start as typed first.
         limit = max(1, min(limit, 500))
         offset = max(0, offset)
         today = board_date()
+        if only not in QUICK_FILTERS:
+            only = ""
+
+        def counted(filters: dict, sent: int) -> dict[str, Any]:
+            total = store.count_emails(**filters)
+            return {"total": total, **({"filters": store.quick_counts(**filters)} if only or offset + sent < total else {})}
+
         if folder:
             if folder not in FOLDER_LABELS:
                 raise HTTPException(status_code=404, detail="Unknown folder")
-            filters = dict(folder=folder, done=bool(done), q=q or None)
+            filters = dict(folder=folder, done=bool(done), q=q or None, only=only or None)
             emails = store.list_emails(**filters, order="score", limit=limit, offset=offset)
             items = [mail_card(email, settings.tz, today, done=bool(done)) for email in emails]
-            total = store.count_emails(**filters)
-            return {"items": items, "total": total, "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
+            return {"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
         if q:
             cost_codes.refresh_if_changed(store, settings)
-        filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None)
-        emails = store.list_emails(**filters, limit=limit, offset=offset)
+        filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
+        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset)
         done_ids = store.done_ids() if emails else set()
-        items = [mail_card(email, settings.tz, today, done=email.id in done_ids) for email in emails]
-        return {"items": items, "total": store.count_emails(**filters), "title": "Search results" if q else "All mail"}
+        away = store.later_days() if emails else {}
+        items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
+        return {"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"}
+
+    @api.get("/later")
+    def put_away_mail():
+        """The emails put away until a day (later.py), the first to come back first."""
+        today = board_date()
+        away = store.later_days()
+        emails = store.get_emails(list(away))
+        items = [mail_card(emails[key], settings.tz, today, done=False, back_on=day) for key, day in away.items() if key in emails]
+        return {"items": items, "total": len(items), "title": "Later"}
+
+    @api.get("/mail/{email_id}/later")
+    def later_choices(email_id: str):
+        """The days this email can be put away until, and the first and last a day can be picked from."""
+        email = known(email_id)
+        today = board_date()
+        dated = [a.due_date for a in email.actions if a.due_date and a.status == ActionStatus.OPEN and a.due_date >= today.isoformat()]
+        due = min(dated, default="") or email.due_day
+        return {
+            "subject": email.subject or "(no subject)",
+            "choices": later.choices(today, due),
+            "first": (today + timedelta(days=1)).isoformat(),
+            "last": (today + timedelta(days=later.MOST_DAYS)).isoformat(),
+            "until": store.later_day(email.id),
+        }
+
+    @api.post("/mail/{email_id}/later")
+    def put_away(email_id: str, data: dict = Depends(json_body)):
+        was = store.later_day(email_id)  # for Undo: the day it had, or none
+        with service_errors():
+            put = later.put_away(store, email_id, str(data.get("until") or "").strip()[:10], board_date(), undo=bool(data.get("undo")))
+        return {"ok": True, "message": put.message, "was": was, "counts": store.counts()}
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
+        statements.refresh(store, settings)  # before the email is read: its task's title may change
+        on_hold.refresh(store, settings)
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
         today = board_date()
-        locked = fraud.attachments_locked(email)
+        original_locked = fraud.why_original_locked(store, email)
         files = []
         for card in file_cards(email):
             att = card["att"]
             suffix = Path(att.filename).suffix.lower()
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
-            broken = extraction_failed(att.extracted_text)
+            unreadable = why_unreadable(att)
+            broken = bool(unreadable)
+            kept = not card["locked"] and agent.has_original(settings, email, att)
             item = {
                 "n": card["n"],
                 "name": att.filename,
                 "kind": card["kind"],
                 "size": _size(att.size_bytes),
-                "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
-                "confidence": round((att.document_confidence or 0) * 100),
-                "invoice": att.extracted_fields.primary_invoice or "",
-                "amount_label": _money(att.extracted_fields.primary_amount),
+                **file_type(att),
+                # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
+                "locked": card["locked"],
+                "invoice": att.number_label,
+                "amount_label": att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
                 "search": card["search"],
                 "blocked_type": card["blocked_type"],
+                "why_blocked": card["why_blocked"],
             }
-            if not locked:
+            if not card["locked"]:
                 text = att.extracted_text or ""
                 item.update(
-                    clip=UNREADABLE if broken else text[:CLIP_CHARS],
+                    clip=unreadable or documents.opening(text, CLIP_CHARS),
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
-                    view=suffix in agent.VIEWABLE and agent.original_file(settings, email, att) is not None,
-                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and agent.original_file(settings, email, att) is not None,
-                    show="" if broken else show_as(att, agent.original_file(settings, email, att)),
+                    view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
+                    show=show_as(att) if kept and not broken else "",
+                    zip=came_in(att),
+                    left_out=card["left_out"],
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
+        paying = bills.paying(store, settings, email, today)
         if coding is not None:
             book = cost_codes.load(settings)
+            coding = cost_codes.with_named(store, book, coding, paying)
             coding = {
                 **coding,
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
                 "choices": cost_codes.choices(book, coding),
                 "codebook_size": len(book.codes),
+                "waiting": not book.codes and not book.warnings,
             }
         check = fraud_view(email)
         sender_domain = fraud.domain_of(email.sender_email)
         signal_keys = {signal.get("key") for signal in check.get("signals") or []}
         fields = email.extracted
         return {
-            **mail_card(email, settings.tz, today, done=store.is_done(email.id)),
+            **mail_card(email, settings.tz, today, done=store.is_done(email.id), back_on=store.later_day(email.id)),
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",
+            # What is said under the subject, and whether only its first lines show at first (open_email.py).
+            "to": open_email.sent_to(email),
+            "summary": open_email.summary(email),
+            "in_short": open_email.in_short(email, today),
+            "long": open_email.is_long(email.body_text or ""),
             "reasons": [reason for reason in email.importance_reasons if reason],
+            # The correction of another email that this one is filed by, which can be taken back here (learn.py).
+            "lesson": learn.lesson_view(store, email),
+            "corrected_by_you": learn.corrected_by_you(email),
             "fields": {
                 "invoices": fields.invoice_numbers,
                 "pos": fields.po_numbers,
-                "amounts": [_money(amount) for amount in fields.amounts],
+                "amounts": [fields.amount_text(amount) for amount in fields.amounts],
                 "due_dates": fields.due_dates,
-                "vendors": fields.vendor_candidates,
+                **bills.read_facts(email, paying, company.ours(store, settings)),
+                "due_labels": {due: day_words(due, today) for due in fields.due_dates},
                 "accounts": [f"••{last4}" for last4 in fields.account_last4],
                 "bank_details": fields.mentions_routing_or_account,
                 # Fields shown on a file's page (teach.py): {field: {value, by: "you" | "learnt", label}}.
                 "taught": {
-                    key: {**entry, "shown": teach.shown(key, str(entry.get("value") or ""))}
+                    key: {**entry, "shown": teach.shown(key, str(entry.get("value") or ""), fields)}
                     for key, entry in fields.taught.items()
                     if entry.get("value")
                 },
@@ -515,19 +608,20 @@ def register_workspace(
                     "id": action.id,
                     "title": action.title,
                     "detail": action.detail,
-                    "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today),
-                    "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
+                    **dict(zip(("due", "due_label", "overdue"), task_day(action, today))),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
                 }
-                for action in email.actions
+                for action in on_hold.titled(store, email.actions)
             ],
+            "pay_apps": payapp.view(store, settings, email),
             "attachments": files,
-            # Held as possible fraud: no way to open it in a mail app, where its links and files would work.
-            "has_original": original_path(email) is not None and not fraud.attachments_locked(email),
-            "original_downloads": original_downloads(original_path(email)) and not fraud.attachments_locked(email),
+            # Held as possible fraud, or with a held email's files in it: no way to open it in a mail app, where
+            # its links and files would work.
+            "original_locked": original_locked,
+            "has_original": original_path(email) is not None and not original_locked,
+            "original_downloads": original_downloads(original_path(email)) and not original_locked,
             "fraud": {
                 **check,
                 "sender_domain": sender_domain,
@@ -537,8 +631,17 @@ def register_workspace(
                 and "trusted_domain" not in signal_keys,
             },
             "coding": coding,
+            # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
+            "paying": paying,
+            "board_day": today.isoformat(),
+            "said": pay_word.said_in(store, settings, email),
+            # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
+            "known": payment_questions.known(store, settings, email, today),
+            # The other email with the same invoice number, and what differs (same_bill.py), or null.
+            "copy": same_bill.view(store, settings, email, today),
+            "statement": statements.check(store, settings, email, today),
             "findings": [
-                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in store.findings(email.id, limit=20)
+                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in services.findings(store, email)
             ],
             "related": related_json(email, today),
         }
@@ -566,17 +669,25 @@ def register_workspace(
         }
 
     @api.post("/mail/{email_id}/related/look")
-    async def look_for_related(email_id: str):
+    def look_for_related(email_id: str):
         """Ask the local model about this email and the few others most likely about the same matter (link_judge)."""
         email = known(email_id)
         if not check_model(settings).active:
             raise HTTPException(409, "Start the local model to have it look for related mail.")
         if fraud.attachments_locked(email):
             raise HTTPException(409, "This email is held as possible payment fraud, so it isn't shown to the model.")
-        verdicts = await run_in_threadpool(link_judge.judge, store, settings, email)
+        unanswered: list[str] = []
+        try:
+            verdicts = link_judge.judge(store, settings, email, unanswered=unanswered)
+        except (httpx.HTTPError, local_llm.ContextOverflow) as exc:
+            raise HTTPException(503, local_llm.failure_note(exc, settings).replace("ask again", "try again").replace("Ask again", "Try again")) from None
         same = sum(1 for verdict in verdicts if verdict["same"])
+        if unanswered and not verdicts:
+            raise HTTPException(503, "The local model gave no answer that could be used. Another model may do better: choose one in Settings → Local model.")
         if same:
             message = f"Found {same} more related email{'s' if same != 1 else ''}."
+        elif unanswered:
+            message = f"The local model gave no usable answer about {len(unanswered)} of the {len(unanswered) + len(verdicts)} likeliest emails; the others aren't about the same matter."
         elif verdicts:
             message = "Looked at the likeliest emails: none is about the same matter."
         else:
@@ -622,34 +733,36 @@ def register_workspace(
     def mail_file(email_id: str, n: int):
         email, att = file_of(email_id, n)
         text = att.extracted_text or ""
-        broken = extraction_failed(text)
+        unreadable = why_unreadable(att)
+        broken = bool(unreadable)
         if broken:
             text = ""
         found = table_lookup.tables_in(text) if text.strip() else []
         suffix = Path(att.filename).suffix.lower()
-        original = agent.original_file(settings, email, att)
-        show = "" if broken else show_as(att, original)
+        kept = agent.has_original(settings, email, att)
+        show = show_as(att) if kept and not broken else ""
         return {
-            "email": {"id": email.id, "subject": email.subject, "sender": email.sender_name or email.sender_email},
+            "email": {"id": email.id, "subject": email.titled, "sender": email.sender_name or email.sender_email},
             "file": {
                 "n": n,
                 "name": att.filename,
                 "kind": agent.file_kind(att),
                 "size": _size(att.size_bytes),
-                "type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value),
+                "type_label": file_type(att)["type_label"],
                 "search": semantic.file_states(store, settings, email).get(att.id, "no_text"),
-                "view": suffix in agent.VIEWABLE and original is not None,
-                "download": suffix in DOWNLOADABLE and original is not None,
+                "view": suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                "download": suffix in DOWNLOADABLE and kept,
                 # Its pages can be shown as pictures, with where each piece of text was read (the Page tab).
-                "preview": not broken and vision.readable_file(att.filename) and original is not None and vision.can_render(),
+                "preview": not broken and vision.readable_file(att.filename) and kept and vision.can_render(),
                 # How the Preview tab shows the file as it came: "pdf", "image", "pages", "sheet", "doc" or "".
                 # A file that couldn't be read has none.
                 "show": show,
                 # How many pages the Preview tab draws a TIFF or HEIC as, counted without reading any of them.
                 "pages": page_count(email, att) if show == "pages" else 0,
-                "unreadable": UNREADABLE if broken else "",
+                "unreadable": unreadable,
             },
             "parts": [{"label": part.label, "text": part.text} for part in documents.split_parts(text)] if text.strip() else [],
+            "in_part": documents.read_in_part(text),
             "tables": [table_json(table, number) for number, table in enumerate(found[:MAX_TABLES], start=1)],
             "more_tables": max(0, len(found) - MAX_TABLES),
             "vision": {
@@ -665,14 +778,23 @@ def register_workspace(
         except Exception:
             return 0
 
-    def show_as(att, original: Path | None) -> str:
+    def file_type(att) -> dict[str, Any]:
+        """What kind of document a file is, and how sure that is; an empty file is none."""
+        if why_unreadable(att) == EMPTY:
+            return {"type_label": "Empty file", "confidence": 0}
+        return {"type_label": DOCUMENT_LABELS.get(att.document_type, att.document_type.value), "confidence": round((att.document_confidence or 0) * 100)}
+
+    def came_in(att) -> str:
+        """The zip a file was taken out of ("pack.zip"; its id starts with it), or ""."""
+        found = re.match(r"(?i)(.+?\.zip):", att.id.removeprefix(f"{att.email_id}:"))
+        return found.group(1) if found else ""
+
+    def show_as(att) -> str:
         """How the Preview tab shows a file as it came: the browser's own PDF viewer ("pdf"), the picture itself
         ("image"), its pages drawn as pictures ("pages": a TIFF or HEIC the browser can't show), a workbook or CSV as
         a grid ("sheet"), a Word document's text and tables ("doc"), a PowerPoint deck slide by slide ("slides"), a text,
         RTF, web page or calendar file as its text ("text"), a zip kept whole as its list of files ("zip"); "" when it
         has no preview."""
-        if original is None:
-            return ""
         suffix = Path(att.filename).suffix.lower()
         if suffix == ".pdf":
             return "pdf"
@@ -689,11 +811,11 @@ def register_workspace(
         email, att = file_of(email_id, n)
         if not sheet_preview.kind(att.filename):
             raise HTTPException(status_code=404, detail="Only a workbook, a CSV or a Word document is shown this way.")
-        original = agent.original_file(settings, email, att)
+        original = agent.original_data(settings, email, att)
         if original is None:
             raise HTTPException(status_code=404, detail="The original file wasn't kept for this email.")
         try:
-            return sheet_preview.preview(original.read_bytes(), att.filename, rows=rows, cols=cols)
+            return sheet_preview.preview(original, att.filename, rows=rows, cols=cols)
         except Exception as exc:
             log.warning("Couldn't preview %s", att.filename, exc_info=True)
             raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its Text tab has what was read from it.") from None
@@ -754,7 +876,8 @@ def register_workspace(
         else:
             boxes = [{**box, "model": None} for box in boxes]
         own = store.page_fixes(att.id, att.sha256, page=p)
-        learnt = store.sender_fixes(email.sender_email, not_attachment=att.id)
+        learnt = senders.fixes_for(store, email, not_attachment=att.id)
+        hidden: list[dict] = []
         # A PDF's own text is exact: a word fixed on a scan from the same sender isn't put on it.
         boxes = fixes.apply(boxes, own, learnt if found["source"] == "ocr" else [])
         known_fields = [att.extracted_fields, email.extracted]
@@ -767,8 +890,14 @@ def register_workspace(
         try:
             seen = page_view.found_tables(settings, data, att.filename, p, sha256=att.sha256) if boxes else None
             on_page = page_details.page_tables(boxes, found["source"], att.extracted_text or "", p, model_text, seen)
-            on_page = fixes.tables(boxes, on_page, own, learnt)
+            on_page = fixes.tables(boxes, on_page, own, learnt, hidden=hidden)
             details = page_details.key_details(boxes, found["source"], model_text, extracted)
+            app, lines = att.extracted_fields.pay_app, []
+            if app and app.get("page") == p and app["lines"]:
+                # A pay application's lines say what its subtotal and total would only confuse.
+                lines = page_details.pay_app_rows(boxes, app, att.extracted_fields.currency_of(app["lines"].get("due")))
+                details = [row for row in details if row["label"] not in ("Subtotal", "Tax", "Total due")]
+            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"]) + lines
         except Exception:
             # Tables and details only help to read the page; the page and its boxes still show without them.
             log.exception("Couldn't find the tables and key details on page %s of %s", p, att.filename)
@@ -783,6 +912,8 @@ def register_workspace(
             "regions": boxes,
             "model_name": (vision.reader_name(reading.get("model") or "") or "The vision model") if reading is not None else "",
             "tables": on_page,
+            # Outlines left out because you said so of one on another of this sender's files.
+            "hidden_tables": hidden,
             "fields": details,
             "fixes": len(own),
             # Fields taught on this page (teach.py), drawn where they were shown.
@@ -810,10 +941,9 @@ def register_workspace(
         return page_state(email, att, data, p)
 
     @api.post("/mail/{email_id}/files/{n}/pages/{p}/fixes")
-    async def mail_file_fix(request: Request, email_id: str, n: int, p: int):
+    def mail_file_fix(email_id: str, n: int, p: int, data_in: dict = Depends(json_body)):
         """Keep a fix made on the page: {kind: "text", region: index, now: "what the page says"}, or {kind: "table"
         | "not_table", box: {x, y, w, h}}. It shows at once, and is learnt for the sender's later files."""
-        data_in = await json_body(request)
         email, att, data = page_file(email_id, n)
         kind = str(data_in.get("kind") or "")
         if kind not in fixes.KINDS:
@@ -827,11 +957,17 @@ def register_workspace(
                 raise HTTPException(status_code=400, detail="That box isn't on this page any more. Open the page again.")
             if not now.strip():
                 raise HTTPException(status_code=400, detail="Type what the page says there.")
-            fix = fixes.text_fix(boxes[index], now)
+            fix = fixes.text_fix(boxes[index], now, boxes)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
-            message = "Fixed. The file's text has it now, and the same word is put right on this sender's later files." if fixes.learnable(fix["was"], fix["now"]) else "Fixed. The file's text has it now."
-            # Filing the email again can take a moment: off the event loop.
-            message += await run_in_threadpool(read_fixed, email.id, n)
+            readings = store.page_readings(att.id, att.sha256)
+            if fix_id in fixes.not_placed(vision.shown_text(store.stored_text(att.id) or "", readings), store.page_fixes(att.id, att.sha256)):
+                left = "what you typed is written under the page in it" if p in readings else "its text is as it was"
+                message = f"Fixed on this page. Where “{fix['was']}” is in the file's text couldn't be told, so {left}."
+            else:
+                message = "Fixed. The file's text has it now."
+            if state["source"] == "ocr" and fixes.learnable(fix["was"], fix["now"]):
+                message += " The same word is put right on the Page tab of this sender's later scans."
+            message += read_fixed(email.id, n)
             return {"ok": True, "id": fix_id, "message": message}
         elif kind == "field":
             from controller_inbox.pipeline import sent_date
@@ -843,6 +979,7 @@ def register_workspace(
             except (TypeError, KeyError, ValueError) as exc:
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
+            fix = teach.learnable(fix, att.extracted_text or "", as_of=anchor_day)
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]
 
@@ -850,12 +987,13 @@ def register_workspace(
                 taught = teach.teach_file(store, settings, email, n, field, fix["anchor"]["value"], label=label)
                 return taught, teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date())
 
-            # Filing the sender's other emails again can take a moment: off the event loop.
-            email, others = await run_in_threadpool(learn)
+            email, others = learn()
             who = email.sender_name or email.sender_email or "this sender"
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
             if label:
                 message += f" Learned for {who}: their next files are read after “{label}”."
+            elif fix["anchor"].get("unread"):
+                message += f" The label beside it, “{fix['anchor']['unread']}”, doesn't lead to it in the file's text, so it's set for this file only."
             else:
                 message += " No label was printed beside it, so it's set for this file only."
             if others:
@@ -889,7 +1027,7 @@ def register_workspace(
             return ""
         after = email.extracted.primary_amount
         if after != before and after is not None:
-            return f" The email was read again from it: its amount is {teach.shown('total', str(after))} now."
+            return f" The email was read again from it: its amount is {email.extracted.primary_amount_text} now."
         return " The email's details were read again from it."
 
     @api.post("/mail/{email_id}/files/{n}/pages/{p}/fixes/{fix_id}/undo")
@@ -906,8 +1044,8 @@ def register_workspace(
             still = (email.attachments[n - 1].extracted_fields.taught.get(field) or {}) if n <= len(email.attachments) else {}
             if still.get("by") == "you":
                 # An earlier fix of the same field on this file is used again.
-                return {"ok": True, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''))} again, as you showed it before."}
-            if any(t["field"] == field for t in teach.templates(store, email.sender_email)):
+                return {"ok": True, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''), email.attachments[n - 1].extracted_fields)} again, as you showed it before."}
+            if any(t["field"] == field for t in teach.templates(store, email)):
                 return {"ok": True, "message": f"Taken back. {name} is read as the sender's other files taught it."}
             return {"ok": True, "message": f"Taken back. {name} is read as before, and isn't learnt for this sender."}
         if taken is not None and taken["kind"] == "text":
@@ -927,6 +1065,8 @@ def register_workspace(
     def tasks(status: str = "open"):
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
+        statements.refresh(store, settings)
+        on_hold.refresh(store, settings)
         items = []
         for action, email in store.list_actions(status=None if status == "all" else status):
             items.append(
@@ -935,14 +1075,13 @@ def register_workspace(
                     "email_id": email.id,
                     "title": action.title,
                     "detail": action.detail,
-                    "due": action.due_date or "",
-                    "due_label": due_label(action.due_date or "", today),
-                    "overdue": bool(action.due_date and action.due_date < today.isoformat() and action.status == ActionStatus.OPEN),
+                    **dict(zip(("due", "due_label", "overdue"), task_day(action, today))),
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
-                    "subject": email.subject,
+                    "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
+                    "caution": fraud.doubted(email),
                     **_category(email.category),
                 }
             )
@@ -952,10 +1091,10 @@ def register_workspace(
     @api.get("/fraud")
     def fraud_overview():
         today = board_date()
-        checked = store.flagged(limit=100)
+        checked = fraud.flagged(store, limit=-1)
         # Each email's importance, and whether it is held: a Caution email that is Critical or High has the edge of
         # its importance, and its word when Settings → Appearance asks, as in the mail lists.
-        emails = store.get_emails([row["email_id"] for row in checked])
+        emails = store.get_emails([row["email_id"] for row in checked], brief=True)
         flagged = [
             {
                 "id": row["email_id"],
@@ -965,7 +1104,7 @@ def register_workspace(
                 "when": short_when(row["received_at"], settings.tz, today),
                 "level": row["level"],
                 "score": row["score"],
-                "signals": [signal.get("label", "") for signal in row["signals"] if (signal.get("points") or 0) > 0],
+                "signals": row["why"],
                 "cleared": "fraud_cleared" in row["flags"],
                 **_importance(emails.get(row["email_id"])),
             }
@@ -987,6 +1126,7 @@ def register_workspace(
         trust = store.trust_entries()
         return {
             "flagged": flagged,
+            "counts": store.flagged_counts(),
             "log": log,
             "high_at": fraud.HIGH_AT,
             "caution_at": fraud.CAUTION_AT,
@@ -996,16 +1136,20 @@ def register_workspace(
         }
 
     @api.get("/coding")
-    def coding(status: str = "review", q: str = ""):
-        status, rows = services.coding_rows(store, settings, status, q[:200])
+    def coding(status: str = "review", q: str = "", limit: int = 500, offset: int = 0):
+        """The AP invoices of a status, ``limit`` at a time from the first ``offset`` on; ``total`` is how many it has."""
+        limit, offset = max(1, min(limit, 500)), max(0, min(offset, 10_000_000))
+        status, rows, total = services.coding_rows(store, settings, status, q[:200], limit=limit, offset=offset)
         today = board_date()
         book = cost_codes.load(settings)
+        counts = services.coding_counts(store, settings)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
         return {
             "status": status,
-            "counts": store.coding_counts(),
+            "total": total,
+            "counts": counts,
             "codebook_size": len(book.codes),
             "warnings": book.warnings,
             "items": [
@@ -1014,15 +1158,56 @@ def register_workspace(
                     "subject": row["subject"] or "(no subject)",
                     "sender": row["sender_name"] or row["sender_email"],
                     "when": short_when(row["received_at"], settings.tz, today),
-                    "invoice": row["extracted"].primary_invoice or "",
-                    "amount_label": _money(row["extracted"].primary_amount),
+                    "invoice": row["extracted"].invoice_label,
+                    "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
-                    "status": row["status"],
+                    "status": "waiting" if counts["waiting"] and row["status"] == "unmatched" else row["status"],
                     **_importance(emails.get(row["email_id"])),
                 }
                 for row in rows
             ],
         }
+
+    @api.post("/coding/check")
+    def coding_check():
+        """Read the workbook again and look for its codes on every invoice, as "Check invoices again" asks."""
+        cost_codes.ensure_workbook(settings)
+        cost_codes.refresh(store, settings, force=True)
+        return {"ok": True, "message": NOTICES["coding-checked"], "counts": services.coding_counts(store, settings)}
+
+    @api.get("/bills")
+    def bills_to_pay():
+        """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
+        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED}
+
+    @api.post("/bills/old/done")
+    def old_bills_done(data: dict = Depends(json_body)):
+        """Mark the long past due bills done, or put back the ones it marked (``undo``: those it answered with)."""
+        undo = data.get("undo")
+        if isinstance(undo, list):
+            services.restore_bills(store, settings, undo, board_date())
+            return {"ok": True, "bills": [], "counts": store.counts()}
+        return {"ok": True, "bills": services.clear_old_bills(store, settings, board_date()), "counts": store.counts()}
+
+    @api.post("/bills/mark")
+    def mark_bill(data: dict = Depends(json_body)):
+        """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``."""
+        with service_errors(missing="That email isn't here any more."):
+            said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
+        return {"ok": True, **said, "counts": store.counts()}
+
+    @api.post("/bills/pay")
+    async def pay_mark(request: Request):
+        """What you say about paying one bill (``services.mark_paying``): ``{"id": its email, "bill": its key, "state":
+        "hold"|"ok"|"lifted"|"not"|"undo", "who", "day", "reason", "note": the colleague's email a hold is taken from}``.
+        With a note, "bill" can be "all": every bill the note may be about."""
+        data = await json_body(request)
+        text = {name: str(data.get(name) or "") for name in ("id", "bill", "state", "who", "day", "reason", "note")}
+        with service_errors():
+            notice = services.mark_paying(
+                store, settings, text["id"], text["bill"], text["state"], board_date(), who=text["who"], day=text["day"], reason=text["reason"], note_id=text["note"],
+            )
+        return {"ok": True, "message": NOTICES[notice], "counts": store.counts()}
 
     @api.get("/digest")
     def digest(date: str = ""):
@@ -1038,52 +1223,114 @@ def register_workspace(
             "history": view["dates"][:12],
             "newer": view["newer"],
             "older": view["older"],
+            # Each of those days as it is said: "Mon Dec 21".
+            "said": {day: day_words(day, board_date()) for day in {current, view["newer"], view["older"], *view["dates"][:12]} if day},
             "printable": f"/digest/{current}.html" if current else "",
+            # Only today's can be written again; what was done since it was written is still on it.
+            "today": current == board_date().isoformat(),
+            "written": written_at((view["row"] or {}).get("generated_at", ""), settings.tz),
         }
+
+    @api.post("/digest/rebuild")
+    def digest_rebuild():
+        """Write today's digest again, as it is now."""
+        services.write_digest(store, settings, board_date(), datetime.now(settings.tz))
+        return {"ok": True, "counts": store.counts()}
 
     # Changes. The classic forms post to their own routes; these do the same work for the workspace.
 
     @api.post("/mail/{email_id}/done")
-    async def mail_done(request: Request, email_id: str):
-        data = await json_body(request)
+    def mail_done(email_id: str, data: dict = Depends(json_body)):
         done = bool(data.get("done", True))
         with service_errors():
-            services.mark_done(store, email_id, done)
-        return {"ok": True, "done": done, "counts": store.counts()}
+            bills_off = services.bills_leaving(store, settings, email_id, board_date()) if done else 0
+            tasks = services.mark_done(store, email_id, done)
+        # Put away until later before it was done: away again, until that day.
+        until = "" if done else later.shown(store, email_id, board_date())
+        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
 
     @api.post("/tasks/{action_id}")
-    async def task_status(request: Request, action_id: str):
-        data = await json_body(request)
+    def task_status(action_id: str, data: dict = Depends(json_body)):
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
-            services.set_task_status(store, action_id, status)
-        return {"ok": True, "status": status, "counts": store.counts()}
+            did = services.set_task_status(store, settings, action_id, status, board_date())
+        if did.get("waits"):
+            day = later.day_label(date.fromisoformat(did["waits"]), board_date())
+            return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}
+        return {"ok": True, "status": status, **did, "counts": store.counts()}
 
-    @api.post("/mail/{email_id}/fraud")
-    async def mail_fraud(request: Request, email_id: str):
+    @api.post("/files-not-read/ok")
+    def files_not_read_ok(data: dict = Depends(json_body)):
+        """The files that couldn't be read have been seen: they go from Today, and stay in their folder."""
+        unread_files.ok(store, str(data.get("to") or ""))
+        return {"not_read": services.not_read(store, settings)}
+
+    @api.post("/mail/{email_id}/copy")
+    def mail_copy(email_id: str, data: dict = Depends(json_body)):
+        """An email with another's invoice number: "same", close this copy, or "different", two bills (same_bill.py)."""
+        with service_errors():
+            notice = same_bill.answer(store, settings, email_id, str(data.get("answer") or ""))
+        return {**answer(notice), "counts": store.counts()}
+
+    @api.post("/mail/{email_id}/needs-me")
+    async def mail_needs_me(request: Request, email_id: str):
+        """Put an email CloseDesk filed on Today until it is dealt with (``{"on": true}``), or take that back."""
         data = await json_body(request)
         with service_errors():
+            today_page.needs_me(store, email_id, bool(data.get("on", True)), board_date())
+        return {"ok": True, "counts": store.counts()}
+
+    @api.post("/today/filed/done")
+    async def filed_done(request: Request):
+        """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``: their ids, or true for
+        all of today's)."""
+        data = await json_body(request)
+        undo, ids = data.get("undo"), data.get("ids")
+        if undo is True or isinstance(undo, list):
+            with service_errors():
+                today_page.undo_filed(store, board_date(), None if undo is True else [str(one) for one in undo])
+            return {"ok": True, "ids": [], "counts": store.counts()}
+        wanted = [str(one) for one in ids] if isinstance(ids, list) else []
+        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
+
+    @api.post("/mail/{email_id}/fraud")
+    def mail_fraud(email_id: str, data: dict = Depends(json_body)):
+        with service_errors():
             notice = services.fraud_verdict(
-                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now()
+                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job
             )
         return answer(notice)
 
     @api.post("/mail/{email_id}/category")
-    async def mail_category(request: Request, email_id: str):
-        data = await json_body(request)
+    def mail_category(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.correct_category(
-                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500]
+                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now()
             )
         return answer(notice)
 
+    @api.post("/lessons/{correction_id}/forget")
+    def lesson_forget(correction_id: str):
+        """Take back what a correction teaches about its sender's other mail."""
+        with service_errors(missing="That correction is no longer there."):
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id)}
+
     @api.post("/mail/{email_id}/coding")
-    async def mail_coding(request: Request, email_id: str):
-        data = await json_body(request)
-        codes = data.get("codes")
+    def mail_coding(email_id: str, data: dict = Depends(json_body)):
+        # "codes": those picked; "shown", when the suggestion is confirmed: the codes the page suggested.
+        codes, shown = ([str(code) for code in data[name]][:20] if isinstance(data.get(name), list) else None for name in ("codes", "shown"))
         with service_errors():
-            notice = services.code_invoice(store, settings, email_id, [str(code) for code in codes][:20] if isinstance(codes, list) else None)
+            notice = services.code_invoice(store, settings, email_id, codes, shown=shown)
         return answer(notice)
+
+    @api.post("/mail/{email_id}/statement")
+    async def mail_statement(request: Request, email_id: str):
+        """"We have it" on an invoice of a vendor's statement (statements.py), or no longer."""
+        data = await json_body(request)
+        have = data.get("have") is not False
+        with service_errors():
+            await run_in_threadpool(statements.have, store, settings, known(email_id), str(data.get("number") or "")[:80], have, board_date())
+        return answer("statement-have" if have else "statement-have-not")
 
     @api.post("/mail/{email_id}/findings/clear")
     def mail_findings_clear(email_id: str):
@@ -1095,6 +1342,14 @@ def register_workspace(
     def process():
         started = services.start_processing(store, settings, job) == "processing"
         return {"ok": True, "started": started, "job": job.snapshot()}
+
+    @api.post("/sort-again")
+    def sort_mail_again(data: dict = Depends(json_body)):
+        """Today's question whether to sort the mail an older version read again ({answer: "yes" or "no"}), and
+        Settings' button for it ("yes")."""
+        with service_errors():
+            notice = services.answer_sorting(store, settings, job, str(data.get("answer") or ""))
+        return {"ok": True, "started": notice == "sorting", "message": NOTICES[notice], "job": job.snapshot()}
 
     @api.post("/process/stop")
     def process_stop():
@@ -1109,6 +1364,8 @@ def register_workspace(
         return model_fit.context_line(settings, model)
 
     def settings_state(recheck: bool = False) -> dict[str, Any]:
+        if recheck:
+            semantic.forget_model()
         model = check_model(settings, use_cache=not recheck)
         choice = model_roles.chat_choices(settings, model)
         search = semantic.coverage(store, settings)
@@ -1124,7 +1381,7 @@ def register_workspace(
                 "zone_name": zone_name(effective_timezone(settings.timezone)),
                 "offset": offset_label(settings.tz),
                 "daylight": on_daylight_time(settings.tz),
-                "now_local": datetime.now(settings.tz).strftime("%a, %b %d, %Y · %H:%M"),
+                "now_local": now_words(settings.tz),
             },
             "model": {
                 "mode": model.mode,
@@ -1133,6 +1390,7 @@ def register_workspace(
                 "describe": model.describe(),
                 "base_url": model.base_url,
                 "configured_url": settings.llm_base_url,
+                "elsewhere": model.elsewhere,
                 "error": model.error,
                 "loaded": list(model.loaded if model.lm_studio else model.models),
                 "server": "LM Studio" if model.lm_studio else "the model server",
@@ -1158,6 +1416,7 @@ def register_workspace(
                 "window": context_note(model),
             },
             "vision": {**setup["vision_setup"](model), "minutes_per_run": round(settings.vision_minutes_per_run)},
+            "table_finder": table_finder.describe(settings),
             "search": {**search, "indexed_label": format_when(search.get("indexed_at") or "", settings.tz)},
             "ocr_engine": ocr.engine_name(),
             "ocr_missing": "" if ocr.engine_name() else ocr.missing_note(),
@@ -1170,10 +1429,12 @@ def register_workspace(
             },
             "runs": {name: format_when(store.get_state(key) or "", settings.tz) for name, key in RUN_STATES.items()},
             "graph_configured": settings.graph_configured,
+            "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook": outlook_state(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
-            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": store.coding_counts()},
+            "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
+            "cost_codes": {"workbook": str(cost_codes.workbook_path(settings)), "counts": services.coding_counts(store, settings)},
             "sample": {
                 "emails": counts["emails"],
                 "is_sample": bool(counts["emails"]) and not store.real_mail_count(),
@@ -1181,13 +1442,15 @@ def register_workspace(
                 "can_load": not (counts["emails"] and store.real_mail_count()),
             },
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "sort_again": sort_again.describe(store),
+            "backups": backups.describe(store, settings),
             "about": {
                 "version": version.label(), "python": platform.python_version(), "folder": str(version.ROOT),
                 # "Add the CloseDesk shortcut again" (Windows and macOS).
                 "shortcut": shortcut.offer(),
             },
-            # "waits": Update now waits for the mail being processed (not for what CloseDesk reads by itself).
-            "update": {**updates.status(store, settings), "waits": updates.state_for_update(snapshot) == "running"},
+            # "waits": what Update now waits for, in a sentence (not for what CloseDesk reads by itself).
+            "update": {**updates.status(store, settings), "waits": updates.waits_for(app.state)},
         }
 
     def saved(notice: str, **extra) -> dict[str, Any]:
@@ -1221,12 +1484,11 @@ def register_workspace(
     def update_question():
         """The question the first page shown asks each time CloseDesk opens (updates.Question): whether a newer
         version is out and can be updated to now, and while GitHub is still being asked, to ask again shortly."""
-        return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()))
+        return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()), waits=updates.waits_for(app.state))
 
     @api.post("/update/question")
-    async def update_question_answer(request: Request):
+    def update_question_answer(data: dict = Depends(json_body)):
         """Not now: not asked again until CloseDesk opens again. (Update now is POST /api/update.)"""
-        data = await json_body(request)
         if data.get("answer") != "not-now":
             raise HTTPException(status_code=400, detail="Answer not-now, or update with /api/update.")
         app.state.update_question.answer()
@@ -1241,6 +1503,16 @@ def register_workspace(
             raise HTTPException(status_code=409, detail=said.message)
         return {"ok": True, "message": said.message}
 
+    @api.post("/backup")
+    def back_up():
+        """Settings' "Back up now": the zip is made, then downloaded from ``download`` (what went wrong is said here)."""
+        try:
+            with doing(app.state.work, "backup"):
+                path, said = backups.make_zip(store, settings)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=507, detail=str(exc)) from None
+        return {"ok": True, "message": said, "download": f"/backup.zip?file={path.name}"}
+
     @api.get("/settings/check")
     def settings_check():
         """The self-check the launchers run (``doctor``), for Settings: what is in order and what isn't."""
@@ -1249,8 +1521,7 @@ def register_workspace(
         return {"checks": [{"state": check.state, "text": check.text, "todo": check.todo} for check in doctor.checks(port=False, settings=settings)]}
 
     @api.post("/settings/profile")
-    async def settings_profile(request: Request):
-        data = await json_body(request)
+    def settings_profile(data: dict = Depends(json_body)):
         try:
             set_profile(store, str(data.get("profile") or ""))
         except ValueError:
@@ -1258,8 +1529,7 @@ def register_workspace(
         return saved("profile")
 
     @api.post("/settings/timezone")
-    async def settings_timezone(request: Request):
-        data = await json_body(request)
+    def settings_timezone(data: dict = Depends(json_body)):
         try:
             set_timezone(store, settings, str(data.get("zone") or "")[:100])
         except ValueError:
@@ -1281,9 +1551,8 @@ def register_workspace(
         return saved(notice)
 
     @api.post("/settings/chat-model/keep")
-    async def settings_keep_chat_model(request: Request):
+    def settings_keep_chat_model(data: dict = Depends(json_body)):
         """Keep the model answering when another was suggested: it isn't suggested against again."""
-        data = await json_body(request)
         model = str(data.get("model") or "").strip()[:200]
         if not model:
             raise HTTPException(status_code=400, detail="Choose a model.")
@@ -1291,9 +1560,8 @@ def register_workspace(
         return saved("chat-model-kept")
 
     @api.post("/settings/model-wait")
-    async def settings_model_wait(request: Request):
+    def settings_model_wait(data: dict = Depends(json_body)):
         """How long the chat waits for a model, in minutes (1 to 120), or with ``minutes`` null, automatic again."""
-        data = await json_body(request)
         model = str(data.get("model") or "").strip()[:200]
         minutes = data.get("minutes")
         try:
@@ -1303,14 +1571,29 @@ def register_workspace(
         return saved("model-wait" if minutes is not None else "model-wait-auto")
 
     @api.post("/settings/vision")
-    async def settings_vision(request: Request):
-        data = await json_body(request)
+    def settings_vision(data: dict = Depends(json_body)):
         model = data.get("model")
         try:
             vision.save_mode(settings, store, str(data.get("mode") or ""), None if model is None else str(model))
         except ValueError:
             raise HTTPException(status_code=400, detail="Choose Automatic, Only when I ask, or Off.") from None
         return saved("vision-saved")
+
+    @api.post("/settings/table-finder")
+    async def settings_table_finder(request: Request):
+        """The one yes that downloads the table finder ({"on": true}), or its removal ({"on": false})."""
+        on = (await json_body(request)).get("on")
+        if not isinstance(on, bool):
+            raise HTTPException(status_code=400, detail="Say whether to download the table finder or remove it.")
+        # A download can take a minute: off the event loop.
+        if on:
+            with doing(app.state.work, "table-finder"):
+                notice = await run_in_threadpool(table_finder.turn_on, settings)
+        else:
+            notice = await run_in_threadpool(table_finder.turn_off, settings)
+        if notice not in ("table-finder-on", "table-finder-off"):
+            raise refused(notice)
+        return saved(notice)
 
     @api.post("/settings/context")
     async def settings_context(request: Request):
@@ -1382,9 +1665,8 @@ def register_workspace(
             raise HTTPException(status_code=409, detail="Connect Outlook first: CloseDesk reads Outlook only once you agree.")
 
     @api.post("/settings/outlook/connect")
-    async def settings_outlook_connect(request: Request):
+    def settings_outlook_connect(data: dict = Depends(json_body)):
         """The user agreed in the prompt: CloseDesk reads their mail (and calendar, when ticked) from Outlook."""
-        data = await json_body(request)
         why = outlook_desktop.available()
         if why:
             raise HTTPException(status_code=409, detail=why)
@@ -1402,7 +1684,7 @@ def register_workspace(
     @api.post("/settings/outlook/disconnect")
     def settings_outlook_disconnect():
         outlook_sync.disconnect(store)
-        return {"ok": True, "message": "Disconnected. CloseDesk no longer reads Outlook; the mail it copied stays here."}
+        return {"ok": True, "message": "Disconnected. CloseDesk no longer reads Outlook. The mail it copied stays here; meetings read from your Outlook calendar are gone from CloseDesk's calendar."}
 
     @api.get("/settings/colors")
     def settings_colors_now():
@@ -1411,27 +1693,34 @@ def register_workspace(
         return {"appearance": appearance.current(store)}
 
     @api.post("/settings/colors")
-    async def settings_colors(request: Request):
+    def settings_colors(data: dict = Depends(json_body)):
         """Settings → Appearance: the colors for color blindness, and the importance on each email; each saved on its
         own, as its box is ticked."""
-        data = await json_body(request)
         colors, words = data.get("colors"), data.get("importance_words")
         if (colors is None and words is None) or (colors is not None and colors not in appearance.COLORS):
             raise HTTPException(status_code=400, detail="Choose the standard colors or the colors for color blindness.")
         look = appearance.save(store, colors=colors, importance_words=None if words is None else _yes(words))
         return saved("colors" if colors is not None else "importance-words", appearance=look)
 
+    @api.post("/settings/text-size")
+    def settings_text_size(data: dict = Depends(json_body)):
+        """Settings → Appearance → Text size, saved as it is clicked."""
+        try:
+            look = appearance.save(store, text_size=str(data.get("size") or ""))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Choose Normal, Large or Larger.") from None
+        return saved("text-size", appearance=look)
+
     @api.post("/settings/outlook/calendar")
-    async def settings_outlook_calendar(request: Request):
+    def settings_outlook_calendar(data: dict = Depends(json_body)):
         must_be_connected()
-        on = _yes((await json_body(request)).get("on"))
+        on = _yes(data.get("on"))
         outlook_sync.set_calendar(store, on)
         return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook."}
 
     @api.post("/settings/outlook")
-    async def settings_outlook(request: Request):
+    def settings_outlook(data: dict = Depends(json_body)):
         must_be_connected()
-        data = await json_body(request)
         folders = data.get("folders")
         try:
             outlook_sync.save_config(
@@ -1460,10 +1749,10 @@ def register_workspace(
         return {"ok": True, "message": f"Found classic Outlook{where}: {len(mail)} mail folder{'' if len(mail) == 1 else 's'}. Pick the ones to copy below."}
 
     @api.post("/settings/outlook/check")
-    async def settings_outlook_check():
+    def settings_outlook_check():
         must_be_connected()
         try:
-            return await run_in_threadpool(check_outlook)
+            return check_outlook()
         except outlook_desktop.OutlookUnavailable as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
         except Exception as exc:
@@ -1473,7 +1762,7 @@ def register_workspace(
         from controller_inbox.overnight import RunBusy, outlook_run
 
         try:
-            return outlook_run(store, settings, on_progress=progress, auto=auto)
+            return outlook_run(store, settings, on_progress=progress, auto=auto, should_stop=lambda: job.stopping)
         except RunBusy:
             message = "Another run was processing mail, so Outlook wasn't synced. It syncs next time."
             return {"kind": "outlook", "message": message, "outlook": {}, "quiet": auto}

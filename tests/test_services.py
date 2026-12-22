@@ -75,7 +75,7 @@ def test_services_raise_missing_and_invalid(settings, demo):
         services.fraud_verdict(demo, settings, "demo-bec-wire", "nonsense")
     assert refused.value.notice == "fraud-invalid"
     with pytest.raises(services.Invalid):
-        services.set_task_status(demo, "anything", "snoozed")
+        services.set_task_status(demo, settings, "anything", "snoozed", date(2026, 9, 22))
     services.mark_done(demo, "demo-bec-wire", True)
     assert demo.is_done("demo-bec-wire")
 
@@ -85,11 +85,33 @@ def test_digest_view_steps_between_saved_digests(store, settings):
         store.save_digest(day, NOW.isoformat(), f"# {day}", f"<p>{day}</p>", {"day": day})
     view = services.digest_view(store, date(2026, 9, 25), "2026-09-21")
     assert (view["current"], view["newer"], view["older"]) == ("2026-09-21", "2026-09-22", "2026-09-20")
-    assert view["payload"] == {"day": "2026-09-21"}
+    assert view["payload"] == {"day": "2026-09-21", "coming_up": []}, "as saved, and what was coming up then"
     latest = services.digest_view(store, date(2026, 9, 25))
     assert latest["current"] == "2026-09-22" and latest["newer"] == ""
     with pytest.raises(services.Missing):
         services.digest_view(store, date(2026, 9, 25), "2026-01-01")
+
+
+def test_digest_view_steps_to_the_days_beside_it_however_old(store, settings):
+    """The days beside a digest are found among all of them, not only the latest ones."""
+    first = date(2026, 1, 1)
+    for i in range(0, 120, 2):  # every other day
+        day = (first + timedelta(days=i)).isoformat()
+        store.save_digest(day, NOW.isoformat(), f"# {day}", f"<p>{day}</p>", {"day": day})
+    oldest = services.digest_view(store, date(2026, 9, 25), "2026-01-01")
+    assert (oldest["newer"], oldest["older"]) == ("2026-01-03", "")
+    middle = services.digest_view(store, date(2026, 9, 25), "2026-01-31")
+    assert (middle["newer"], middle["older"]) == ("2026-02-02", "2026-01-29")
+    latest = services.digest_view(store, date(2026, 9, 25))
+    assert (latest["newer"], latest["older"]) == ("", "2026-04-27") and latest["current"] == "2026-04-29"
+
+
+def test_the_board_day_is_the_samples_while_only_it_is_loaded(settings, store, demo):
+    later = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)
+    assert services.board_day(demo, settings, later) == date(2026, 9, 22)
+    with demo.connect() as conn:
+        conn.execute("UPDATE emails SET source = 'folder' WHERE id = 'demo-newsletter'")
+    assert services.board_day(demo, settings, later) == date(2026, 12, 21)
 
 
 def test_coding_rows_falls_back_to_review_for_an_unknown_status(settings, demo):
@@ -104,6 +126,7 @@ def test_today_fields():
         "today_long": "Tuesday, September 22, 2026",
         "days_to_close": 8,
         "close_date": "2026-09-30",
+        "close_label": "Wed Sep 30",
         "is_sample": True,
     }
 

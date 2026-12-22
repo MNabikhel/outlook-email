@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -43,6 +44,9 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "STATE", root / ".venv" / "closedesk-setup.json")
     monkeypatch.setattr(module, "LOG", root / ".venv" / "closedesk-setup.log")
     monkeypatch.setattr(module, "runs_this_folder", lambda: True)
+    # The real one rewrites a line in the environment it runs in: here, the one running the tests.
+    module.really_point_at_this_folder = module.point_at_this_folder
+    monkeypatch.setattr(module, "point_at_this_folder", lambda: False)
     monkeypatch.setattr(module, "app_log_path", lambda: tmp_path / "logs" / "CloseDesk-app.log")
     monkeypatch.setattr(module, "NO_WINDOW", NO_WINDOW)
     monkeypatch.setattr(module, "APP_LOGS", True)  # as on Windows and macOS, where the app has no console
@@ -102,7 +106,7 @@ def test_the_start_whose_environment_was_just_made_says_so_to_closedesk_and_no_l
 
     assert launch.NEW_ENVIRONMENT_ENV == shortcut.NEW_ENVIRONMENT_ENV
     monkeypatch.setattr(launch, "in_venv", lambda: True)
-    monkeypatch.setattr(launch, "install", lambda *what: True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: True)
     monkeypatch.setattr(launch.check_deps, "problem", lambda req: "")
     monkeypatch.setattr(launch.check_deps, "extra_installed", lambda reqs: True)
     handed: list = []
@@ -205,10 +209,35 @@ def test_an_app_whose_environment_must_be_made_again_opens_the_double_click_laun
 def test_installing_in_the_app_says_so_without_a_console(launch, monkeypatch):
     monkeypatch.setenv("CLOSEDESK_APP", "1")
     monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
-    monkeypatch.setattr(launch, "install", lambda *what: True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: True)
     launch.write_state({"extras": {}, "python": "3.12.0"})
     assert launch.ensure_packages() == 0
     assert launch.noticed == [launch.INSTALLING], "nothing on screen for a minute would look like nothing happened"
+
+
+@pytest.mark.parametrize("app", [False, True], ids=["launcher", "shortcut"])
+def test_a_renamed_folders_set_up_is_pointed_at_it_from_the_launcher_and_the_shortcut(launch, monkeypatch, app):
+    if app:
+        monkeypatch.setenv("CLOSEDESK_APP", "1")
+        monkeypatch.setattr(launch, "NO_WINDOW", getattr(subprocess, "CREATE_NO_WINDOW", 0))  # a Python is really started
+    (launch.ROOT / "src" / "controller_inbox").mkdir(parents=True)
+    (launch.ROOT / "src" / "controller_inbox" / "__init__.py").write_text("", encoding="utf-8")
+    site = launch.VENV / "lib" / "python3.12" / "site-packages"
+    site.mkdir(parents=True)
+    pointer = site / "__editable__.controller_inbox-0.1.0.pth"
+    pointer.write_text("/where/it/was/src\n", encoding="utf-8")
+    # uv keeps one file for its cache and every environment made from it: only this folder's may change.
+    cached = launch.ROOT / "cached.pth"
+    os.link(pointer, cached)
+    monkeypatch.setattr(launch, "sysconfig", SimpleNamespace(get_path=lambda name: str(site)))
+    monkeypatch.setattr(launch, "sys", SimpleNamespace(prefix=str(launch.VENV), platform=sys.platform, executable=sys.executable))
+    monkeypatch.setattr(launch, "_console_python", lambda: sys.executable)
+    monkeypatch.setenv("PYTHONPATH", str(launch.ROOT / "src"))  # the Python asked reads this folder's line, had it one
+    assert launch.really_point_at_this_folder() is True
+    line = pointer.read_text(encoding="utf-8").strip()
+    assert not os.path.isabs(line) and (site / line).resolve() == (launch.ROOT / "src").resolve()
+    assert cached.read_text(encoding="utf-8") == "/where/it/was/src\n"
+    assert [path.name for path in site.iterdir()] == [pointer.name], "nothing half-written is left"
 
 
 def test_the_check_after_the_windows_update_installs_without_a_second_message(launch, monkeypatch):
@@ -221,28 +250,44 @@ def test_the_check_after_the_windows_update_installs_without_a_second_message(la
     (launch.ROOT / "pyproject.toml").write_text(
         '[project]\nname = "controller-inbox"\ndependencies = ["surely-not-installed-new-part>=1"]\n', encoding="utf-8")
     installs: list = []
-    monkeypatch.setattr(launch, "install", lambda *what: installs.append(what) or True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: installs.append(what) or True)
     monkeypatch.setattr(launch, "_hand_over", lambda cmd: 0)
     launch.write_state({"extras": {}, "python": "3.12.0"})
     assert launch.main(["--check"]) == 0
     assert installs and launch.noticed == [], "the window says CloseDesk is updating already"
 
 
-def test_the_window_is_tried_again_at_each_app_start_until_it_installs(launch, monkeypatch):
+def test_the_window_is_tried_again_from_the_app_once_a_day_for_a_minute_at_most(launch, monkeypatch):
     # The window's add-on (pywebview) that didn't install (offline, say) would mean the browser for good if it were
-    # tried only once, as the other add-ons are.
+    # tried only once, as the other add-ons are. Tried at every opening, each waited for it, with nothing on screen, up
+    # to 100 seconds behind a proxy that never answers.
     (launch.ROOT / "pyproject.toml").write_text(
         '[project]\nname = "controller-inbox"\ndependencies = []\n'
         '[project.optional-dependencies]\nwindow = ["surely-not-installed-window>=1"]\n', encoding="utf-8")
     monkeypatch.setattr(launch.check_deps, "LAUNCHER_EXTRAS", ("window",))
     installs: list = []
-    monkeypatch.setattr(launch, "install", lambda *what: installs.append(what) or False)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: installs.append((what, longest)) or False)
     launch.ensure_packages()
     launch.ensure_packages()
-    assert installs == [("surely-not-installed-window>=1",)], "the ordinary start tries it once"
+    assert installs == [(("surely-not-installed-window>=1",), None)], "the ordinary start tries it once"
     monkeypatch.setenv("CLOSEDESK_APP", "1")
     launch.ensure_packages()
-    assert len(installs) == 2
+    assert installs[1:] == [(("surely-not-installed-window>=1",), launch.WINDOW_AGAIN_LONGEST)]
+    assert launch.noticed == [launch.INSTALLING], "what it waits for is said"
+    launch.ensure_packages()
+    assert len(installs) == 2 and len(launch.noticed) == 1, "the next opening goes straight to the browser"
+    state = launch.read_state()
+    launch.write_state({**state, launch.WINDOW_TRIED_KEY: state[launch.WINDOW_TRIED_KEY] - launch.WINDOW_AGAIN})
+    launch.ensure_packages()
+    assert len(installs) == 3, "a day later it is tried once more"
+
+
+def test_an_install_with_a_limit_is_stopped_at_it(launch, monkeypatch):
+    monkeypatch.setattr(launch, "NO_WINDOW", getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    monkeypatch.setattr(launch, "_console_python", lambda executable=None: sys.executable)
+    started = time.monotonic()
+    assert launch._run([sys.executable, "-c", "import time; time.sleep(60)"], until=time.monotonic() + 1) is False
+    assert time.monotonic() - started < 30
 
 
 def test_the_window_add_on_is_for_windows_and_macos_only():
@@ -545,7 +590,7 @@ def test_the_environment_says_which_kind_of_processor_it_was_set_up_for(launch, 
 
 
 def test_the_set_up_records_the_kind_of_processor(launch, monkeypatch, tmp_path):
-    monkeypatch.setattr(launch, "install", lambda *what: True)
+    monkeypatch.setattr(launch, "install", lambda *what, longest=None: True)
     monkeypatch.setattr(launch.check_deps, "problem", lambda req: "")
     monkeypatch.setattr(launch.check_deps, "extra_installed", lambda reqs: True)
     monkeypatch.setattr(launch.platform, "machine", lambda: "x86_64")
@@ -933,6 +978,38 @@ def test_update_now_after_closedesk_update_replaced_the_files_opens_them_without
     assert launch.UPDATED_UNDER in said and handed == [["--check"]]
     assert not (launch.VENV / launch.NEWEST_NOTE).exists(), "nothing says the folder was found the newest"
     assert launch.STOPPED_NOTE == updates.STOPPED_NOTE and launch.STOPPED_FRESH == updates.STOPPED_FRESH
+
+
+def test_closedesk_update_gets_the_next_version_when_the_new_one_doesnt_open(launch, monkeypatch, capsys):
+    # Update now put a version in place that doesn't start. CloseDesk-Update, double-clicked for a fixed one, said it
+    # "had already updated CloseDesk's folder" and downloaded nothing for ten minutes: only a start that works took the
+    # word on the version that stopped away.
+    archival = launch.ROOT / ".git_archival.txt"
+    archival.write_text(f"commit: {'a' * 40}\ndate: 2026-11-13\n", encoding="utf-8")
+    _stopped(launch, "a" * 40)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", "file:///nowhere/closedesk.zip")
+    monkeypatch.setattr(launch, "_hand_over", lambda cmd: 0)
+    asked: list = []
+
+    def update(stopped=""):
+        asked.append(stopped)
+        archival.write_text(f"commit: {'b' * 40}\ndate: 2026-11-16\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(launch, "update", update)
+    assert launch.main(["--update"]) == 0 and asked == ["a" * 40], "Update now's own update"
+    assert launch.main(["--update"]) == 0 and asked == ["a" * 40, ""], "CloseDesk-Update: whatever is there, the newest is fetched"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the Mac and Linux launcher")
+@pytest.mark.parametrize("args, says", [([], True), (["--check"], False)])
+def test_the_launcher_names_closedesk_update_when_closedesk_doesnt_open(tmp_path, args, says):
+    shutil.copy(Path(__file__).resolve().parent.parent / "CloseDesk.command", tmp_path / "CloseDesk.command")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "launch.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    done = subprocess.run(["bash", str(tmp_path / "CloseDesk.command"), *args], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert done.returncode == 1 and "CloseDesk stopped." in done.stdout, done
+    assert ("double-click CloseDesk-Update.command" in done.stdout) is says
 
 
 def test_an_update_downloads_when_closedesk_stopped_as_the_folders_version_or_long_ago(launch, monkeypatch):

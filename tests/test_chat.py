@@ -15,7 +15,7 @@ from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.local_llm import ToolReply
 from controller_inbox.models import DocumentType, EmailRecord, ExtractedFields, Importance
-from controller_inbox.reading import _number_in, ungrounded_amounts
+from controller_inbox.reading import ungrounded_amounts
 from msgfactory import write_msg
 
 
@@ -617,7 +617,6 @@ def test_amount_check_matches_whole_numbers_only():
     assert ungrounded_amounts("Pay $4,850 deposit.", email) == ["$4,850"]
     assert ungrounded_amounts("Pay $500.", email) == ["$500"]
     assert ungrounded_amounts("Invoice for $48,500.00.", email) == []
-    assert _number_in("48500", "total 48500.00") and not _number_in("4850", "total 48500.00")
 
 
 # Ask CloseDesk without a model: "due this week" keeps the matches due then; a letterhead isn't read as a table.
@@ -633,7 +632,7 @@ def test_a_lookup_for_invoices_due_this_week_leaves_out_later_and_undated_ones(s
         return "".join(e.get("text", "") for e in answer_stream(store, settings, question, today="2026-09-22") if e["type"] == "delta")
 
     this_week = ask("Which invoices are due this week?")
-    assert "None of the emails that match is due this week" in this_week and "INV-10482" not in this_week
+    assert "No bill is due this week" in this_week and "INV-10482" not in this_week
     next_week = ask("Which invoices are due next week?")
     assert "Harbor Packaging" in next_week and "INV-10482" not in next_week
 

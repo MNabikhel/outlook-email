@@ -3,35 +3,29 @@
     <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
     {{ email.category.value | label_doc }}{% if email.folder %} · {{ email.folder | capitalize }}{% endif %}
   </p>
-  <h2>{{ email.subject }}</h2>
-  <p class="muted">{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}</p>
+  <h2>{{ email.titled }}</h2>
+  <p class="muted">{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
+  {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
   {% if locked %}
-  <p class="warn-box">Payment details may have changed. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you mark it safe.{% endif %}</p>
+  <p class="warn-box">Held as possible payment fraud. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you mark it safe.{% endif %}</p>
   {% elif 'payment_caution' in email.flags %}
   <p class="note">Worth a second look before any money moves. <a data-full href="/inbox/{{ email.id }}#fraud">See why</a></p>
   {% endif %}
-  <div class="preview-done">
-    {% if done %}
-    <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ back | urlencode }}"><button class="tiny ghost" type="submit">Undo done</button></form>
-    <small class="muted">Marked done. It is hidden from its folder list.</small>
-    {% elif email.folder %}
-    <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}"><button class="tiny" type="submit">Mark done</button></form>
-    <small class="muted">Read it? Remove it from the {{ email.folder | capitalize }} list.</small>
-    {% endif %}
-  </div>
-  {% if email.summary %}<p class="preview-summary">{{ email.summary }}</p>{% endif %}
+  {% include "_same_bill.html" %}
+  {% include "_done.html" %}
+  {% if summary %}<p class="preview-summary">{{ summary }}</p>{% endif %}
+  {% with known_class="preview-part" %}{% include "_known.html" %}{% endwith %}
   {% include "_mail_tools.html" %}
-  {% with coding_class="preview-part" %}{% include "_coding_panel.html" %}{% endwith %}
 
-  {% if email.actions %}
+  {% if tasks %}
   <section class="preview-part">
     <h3>Tasks</h3>
     <ul class="actions">
-      {% for action in email.actions %}
+      {% for action in tasks %}
       <li class="{{ 'is-done' if action.status.value == 'done' else '' }}">
         <div>
           <strong>{{ action.title }}</strong>
-          <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · due {{ action.due_date }}{% endif %} · {{ action.status.value }}</small>
+          <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · {{ action | task_day('due ') }}{% endif %} · {{ action.status.value }}</small>
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
@@ -46,7 +40,7 @@
 
   <section class="preview-part">
     <h3>Email</h3>
-    <pre class="body">{{ email.body_text or '(no text)' }}</pre>
+    {% include "_message.html" %}
   </section>
 
   {% if files %}
@@ -57,11 +51,11 @@
       <li>
         <span><b>{{ card.att.filename }}</b> <small class="muted">· {{ card.kind }} · {{ card.att.document_type.value | label_doc }}</small></span>
         <span class="file-actions">
-          {% if card.chars and not locked %}<a class="ghost tiny" data-full href="/inbox/{{ email.id }}/files/{{ card.n }}">Read</a>{% endif %}
-          {% if card.chars and not locked %}
+          {% if not card.locked %}<a class="ghost tiny" data-full href="/inbox/{{ email.id }}/files/{{ card.n }}">{{ 'Read' if card.chars else 'Open' }}</a>{% endif %}
+          {% if card.chars and not card.locked %}
           <button type="button" class="tiny" data-action="ask-file" data-mode="summary" data-id="{{ email.id }}" data-file="{{ card.att.filename }}">Summarize</button>
           <button type="button" class="tiny ghost" data-action="ask-file" data-id="{{ email.id }}" data-file="{{ card.att.filename }}">Ask…</button>
-          {% elif locked %}<small class="muted">locked: possible payment fraud</small>
+          {% elif card.locked %}<small class="muted">locked: possible payment fraud</small>
           {% elif not card.chars %}<small class="muted">no readable text</small>{% endif %}
         </span>
       </li>
@@ -69,8 +63,19 @@
     </ul>
   </section>
   {% endif %}
+  {% with coding_class="preview-part" %}{% include "_coding_panel.html" %}{% endwith %}
+  {% if lesson %}
+  <div class="preview-part">
+    <p>{{ lesson.said }}</p>
+    <form method="post" action="/lessons/{{ lesson.id }}/forget"><input type="hidden" name="next" value="{{ back }}"/>
+      <button type="submit" class="ghost tiny">Stop filing mail this way</button></form>
+  </div>
+  {% endif %}
   <details class="preview-part correct">
     <summary>Wrong category? <small class="muted">({{ email.category.value | label_doc }})</small></summary>
+    {% if locked %}
+    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
+    {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct">
       <input type="hidden" name="next" value="{{ back }}"/>
       <label>Correct category

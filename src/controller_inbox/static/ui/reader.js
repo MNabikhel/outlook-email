@@ -4,6 +4,9 @@
 import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
+import { keep, kept } from "./kept.js";
+import { toReview } from "./lists.js";
+import { findInParts, piecesFound } from "./find.js";
 
 const enc = encodeURIComponent;
 
@@ -15,30 +18,59 @@ function btn(label, attrs = {}, iconName = "") {
   return h("button", { type: "button", ...rest, class: `btn ${cls}` }, iconName ? icon(iconName, 15) : null, h("span", null, label));
 }
 
+/** A click handler that leaves out the second click of a double-click: the first has done it, and what is under the
+    mouse by then is another email's button, or the one that undoes it. */
+const once = (act) => (event) => (event.detail > 1 ? undefined : act(event));
+
 /* ---------- Header and toolbar ---------- */
 
-function toolbar(d, ctx) {
+/** "4 of 12" and its arrows: where the open email stands in the list beside it. Drawn again as the list loads or
+    changes; nothing to say for an email that isn't in it (opened from a search, a link, a meeting). */
+export function showPosition(box, ctx) {
   const pos = ctx.position();
-  const doneBtn = btn(d.done ? "Undo done" : "Done", { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list" : "Mark done (e)", onclick: () => ctx.emailDone(d, !d.done) }, d.done ? "undo" : "check");
+  const known = pos.total > 0 && pos.index >= 0;
+  box.hidden = !known;
+  if (!known) return;
+  box.querySelector(".rd-pos-text").textContent = `${pos.index + 1} of ${pos.total}`;
+  const [up, down] = box.querySelectorAll("button");
+  up.disabled = pos.index <= 0;
+  down.disabled = pos.index >= pos.total - 1;
+}
+
+function toolbar(d, ctx) {
+  const place = h(
+    "span",
+    { class: "rd-pos" },
+    h("button", { type: "button", class: "icon-btn", title: "Previous (k)", "aria-label": "Previous email", onclick: () => ctx.step(-1) }, icon("up")),
+    h("span", { class: "rd-pos-text" }),
+    h("button", { type: "button", class: "icon-btn", title: "Next (j)", "aria-label": "Next email", onclick: () => ctx.step(1) }, icon("down"))
+  );
+  showPosition(place, ctx);
+  // Held as possible payment fraud: its warning first, as on its row. Done once it is answered (Not fraud, or This is fraud).
+  const doneBtn = toReview(d)
+    ? btn("Review warning", { class: "btn-danger-quiet", title: "Go to the fraud check (e)", dataset: { keep: "done" }, onclick: () => ctx.review() }, "fraud")
+    : btn(
+        d.done ? "Undo done" : "Done",
+        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once(() => ctx.emailDone(d, !d.done)) },
+        d.done ? "undo" : "check"
+      );
   return h(
     "div",
     { class: "rd-bar" },
     d.folder ? doneBtn : null,
+    d.locked
+      ? null
+      : d.later
+        ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: () => ctx.later(d, "") }, "undo")
+        : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
     btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.ask("What does this email need from me?", d.id) }, "chat"),
     btn("Draft reply", { class: "btn-quiet", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
-    // Held as possible fraud: it doesn't open in a mail app, where its links and files would work.
-    d.locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", onclick: () => openOriginal(d) }, "mail"),
-    d.locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
+    // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
+    // files would work.
+    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", onclick: () => openOriginal(d) }, "mail"),
+    d.original_locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
     h("span", { class: "rd-bar-gap" }),
-    pos.total
-      ? h(
-          "span",
-          { class: "rd-pos" },
-          h("button", { type: "button", class: "icon-btn", title: "Previous (k)", "aria-label": "Previous email", disabled: pos.index <= 0 ? true : null, onclick: () => ctx.step(-1) }, icon("up")),
-          h("span", { class: "rd-pos-text" }, pos.index >= 0 ? `${pos.index + 1} of ${pos.total}` : `${pos.total}`),
-          h("button", { type: "button", class: "icon-btn", title: "Next (j)", "aria-label": "Next email", disabled: pos.index >= pos.total - 1 ? true : null, onclick: () => ctx.step(1) }, icon("down"))
-        )
-      : null
+    place
   );
 }
 
@@ -54,7 +86,8 @@ function header(d) {
       h("span", { class: "rd-tag" }, d.category_label),
       d.folder ? h("span", { class: "rd-tag" }, d.folder.charAt(0).toUpperCase() + d.folder.slice(1)) : null,
       d.done ? h("span", { class: "rd-tag ok" }, icon("check", 12), "Done") : null,
-      d.model_status === "bionic" ? h("span", { class: "rd-tag" }, "Read by local model") : d.model_status === "corrected" ? h("span", { class: "rd-tag" }, "Corrected by you") : null
+      d.later ? h("span", { class: "rd-tag" }, icon("later", 12), `Back ${d.later}`) : null,
+      d.model_status === "bionic" ? h("span", { class: "rd-tag" }, "Read by local model") : d.model_status === "corrected" ? h("span", { class: "rd-tag" }, d.corrected_by_you ? "Corrected by you" : "Filed as you taught") : null
     ),
     h("h1", { class: "rd-subject" }, d.subject),
     h(
@@ -63,8 +96,10 @@ function header(d) {
       h("b", null, d.sender_name || (d.sender_email || "").toLowerCase()),
       // In lower case, as addresses are compared: a capital I in "acmesteeI-billing.com" looks like an l.
       d.sender_name && d.sender_email ? h("span", { class: "muted" }, ` <${d.sender_email.toLowerCase()}>`) : null,
-      h("span", { class: "muted" }, ` · ${d.when_full}`)
+      h("span", { class: "muted" }, ` · ${d.when_full}`),
+      d.to.length ? h("span", { class: "muted", title: d.to.join("\n") }, ` · to ${d.to[0]}${d.to.length > 1 ? `, +${d.to.length - 1}` : ""}`) : null
     ),
+    d.in_short ? h("p", { class: "rd-short" }, d.in_short) : null,
     differentReply ? h("p", { class: "rd-replyto" }, icon("alert", 13), " Replies go to ", h("b", null, d.reply_to)) : null
   );
 }
@@ -80,6 +115,7 @@ function alertBox(d) {
         null,
         h("b", null, "Possible payment fraud. Verify by phone before anything else."),
         h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you mark it safe in the fraud check below." : ""),
+        kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
         h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
       )
     );
@@ -95,24 +131,115 @@ function alertBox(d) {
   return null;
 }
 
+/** The other email with this one's invoice number, what differs, and the two answers (same_bill.py). */
+function copyBox(d, ctx) {
+  const c = d.copy;
+  if (!c) return null;
+  const say = async (answer, button) => {
+    button.disabled = true;
+    try {
+      const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
+      toast(result.message, { tone: "ok", ms: 7000 });
+      ctx.reload(true);
+    } catch (error) {
+      button.disabled = false;
+      toast(error.message, { tone: "error", ms: 8000 });
+    }
+  };
+  return h(
+    "section",
+    { class: "rd-alert plain same-bill" },
+    icon("copy", 18),
+    h(
+      "div",
+      null,
+      c.others.map((other) =>
+        h(
+          "p",
+          null,
+          h("b", null, "Same number as ", h("a", { href: `/app/mail/${enc(other.id)}`, dataset: { nav: "" } }, `${other.sender}'s email of ${other.when}`), "."),
+          other.same_file ? " Same file, sent twice." : "",
+          other.done ? " You marked that one done." : "",
+          other.differs ? [" ", h("mark", { class: "not-same" }, `${other.differs}.`)] : other.same_file ? "" : " Same amount."
+        )
+      ),
+      c.more ? h("p", null, `${plural(c.more, "more email")} with this number.`) : null,
+      c.closed
+        ? h("p", { class: "muted" }, "You closed this one as another copy.")
+        : h(
+            "div",
+            { class: "row-actions" },
+            c.bills > 1
+              ? h("a", { class: "btn btn-sm", href: "/app/bills", dataset: { nav: "" } }, "Mark it in Bills to pay")
+              : c.which
+                ? null
+                : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
+            // With another amount, which of the two is to be paid is for the user to say.
+            c.which ? btn("Same bill: this one holds", { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
+            c.which && c.bills <= 1 ? btn("Same bill: the other one holds", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
+            btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
+          )
+    )
+  );
+}
+
 /* ---------- What was read from it ---------- */
 
 // Which row of "What was read from it" a taught field (teach.py) belongs to.
 const TAUGHT_ROW = { invoice_number: "Invoice", po_number: "PO", total: "Total", due_date: "Due", invoice_date: "Invoice date", vendor: "Vendor" };
 
-function facts(d) {
+/** What is known about the invoices an email asks to be paid for: the server's words, as the classic page has them. */
+function knownBox(d) {
+  const box = d.known;
+  if (!box) return null;
+  const mail = (id, words) => (id && id !== d.id ? h("a", { href: `/app/mail/${encodeURIComponent(id)}` }, words) : words);
+  return section(
+    "What you know",
+    { class: "rd-known" },
+    box.careful ? h("p", { class: "known-warn" }, icon("alert", 14), h("span", null, box.careful)) : null,
+    box.head ? h("p", null, box.head) : null,
+    box.lines.length
+      ? h(
+          "ul",
+          null,
+          box.lines.map((line) =>
+            h(
+              "li",
+              { class: `known-${line.state}` },
+              h("b", null, mail(line.id, line.number)),
+              `${line.amount ? `, ${line.amount}` : ""}: `,
+              h("span", null, `${line.text}.`),
+              line.notes.map((note) =>
+                h("p", { class: "known-note" }, note.who ? [`${note.who} wrote ${note.when}: “`, mail(note.id, note.words), "”"] : mail(note.id, note.words))
+              )
+            )
+          )
+        )
+      : null,
+    box.more ? h("p", null, box.more) : null,
+    h("p", { class: "muted small" }, box.foot)
+  );
+}
+
+/** The figures beside the one to pay: the first four, and the rest a click away. */
+const figures = (list) =>
+  list.length > 4 ? [list.slice(0, 4).join(", "), " ", h("details", { class: "more-figures" }, h("summary", null, `+${list.length - 4}`), list.slice(4).join(", "))] : list.join(", ");
+
+function facts(d, ctx) {
   const f = d.fields;
   const coding = d.coding;
   const taught = f.taught || {};
-  const shown = (key, rest) => (taught[key] ? [taught[key].shown, ...rest.filter((v) => v !== taught[key].shown && v !== taught[key].value)].join(", ") : rest.join(", "));
+  const shown = (key, rest, say = (v) => v) =>
+    (taught[key] ? [say(taught[key].shown), ...rest.filter((v) => v !== taught[key].shown && v !== taught[key].value).map(say)] : rest.map(say)).join(", ");
   const rows = [
     ["Invoice", shown("invoice_number", f.invoices)],
     ["PO", shown("po_number", f.pos)],
     taught.total ? ["Total", taught.total.shown] : null,
-    ["Amount", f.amounts.slice(0, 4).join(", ") + (f.amounts.length > 4 ? ` +${f.amounts.length - 4}` : "")],
+    taught.total ? null : [f.to_pay ? "To pay" : "Amount", f.amount],
+    [f.amount || taught.total ? "Also on it" : "Amounts on it", figures(f.also)],
     ["Invoice date", taught.invoice_date ? taught.invoice_date.shown : ""],
-    ["Due", shown("due_date", f.due_dates)],
-    ["Vendor", shown("vendor", f.vendors.slice(0, 3))],
+    ["Due", shown("due_date", f.due_dates, (day) => f.due_labels[day] || day) || (d.due_label && [d.due_label, f.due_note ? ` (${f.due_note})` : ""])],
+    ["Vendor", shown("vendor", f.vendors)],
     ["Account", f.accounts.join(", ")],
     ["Cost code", coding && coding.codes.length ? coding.codes.map((c) => c.code).join(", ") : ""],
   ].filter((row) => row && row[1]);
@@ -127,18 +254,19 @@ function facts(d) {
   const reasons = d.reasons.length
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
-  const flags = (d.flags || []).filter((flag) => !["needs_model"].includes(flag));
+  const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: () => forgetLesson(d, ctx) })) : null;
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts", "call_first", "user_trained", "worth_a_look"].includes(flag));
   return h(
     "div",
     { class: "rd-grid2" },
-    section("Why it was flagged", {}, reasons, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
-    section(
-      "What was read from it",
-      {},
-      rows.length
-        ? h("dl", { class: "rd-facts" }, rows.map(([label, value]) => [h("dt", null, label), h("dd", { class: label === "Amount" || label === "Total" ? "num" : "" }, value, " ", mark(label))]))
-        : h("p", { class: "muted" }, "No invoice numbers, amounts or dates found.")
-    )
+    section("Why it was flagged", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
+    rows.length
+      ? section(
+          "What was read from it",
+          {},
+          h("dl", { class: "rd-facts" }, rows.map(([label, value]) => [h("dt", null, label), h("dd", { class: ["To pay", "Amount", "Total", "Also on it", "Amounts on it"].includes(label) ? "num" : "" }, value, " ", mark(label))]))
+        )
+      : null
   );
 }
 
@@ -165,7 +293,8 @@ function tasks(d, ctx) {
               "aria-checked": done ? "true" : "false",
               "aria-label": done ? `Reopen: ${task.title}` : `Mark done: ${task.title}`,
               title: done ? "Reopen" : "Mark done",
-              onclick: () => ctx.taskStatus(task, done ? "open" : "done", d),
+              dataset: { keep: `task ${task.id}` },
+              onclick: once(() => ctx.taskStatus(task, done ? "open" : "done", d)),
             },
             icon("check", 13)
           ),
@@ -182,7 +311,115 @@ function tasks(d, ctx) {
   );
 }
 
+/* ---------- A vendor's statement beside the invoices in the mail (statements.py) ---------- */
+
+const STATEMENT_ROWS = 12;
+
+function statementCheck(d, ctx) {
+  const s = d.statement;
+  if (!s) return null;
+  const aside = h("span", { class: `rd-h-aside chip ${{ ok: "chip-ok", warn: "chip-warn" }[s.tone] || "faint"}` }, s.badge);
+  const file = d.attachments.find((f) => f.n === s.file_n);
+  if (s.why) {
+    return section(
+      "Statement check",
+      { id: "rd-statement", aside },
+      h("p", { class: "stmt-note" }, s.why, file && file.tables ? [" ", h("a", { href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "" } }, "See what was read from it")] : null)
+    );
+  }
+  const have = async (number, on) => {
+    if (!on) toKept(`stmt ${number}`); // the message's Undo goes with it: the keys go back to the invoice
+    try {
+      const result = await postJSON(`/api/mail/${enc(d.id)}/statement`, { number, have: on });
+      toast(result.message, on ? { tone: "ok", action: "Undo", ms: 8000, onAction: () => have(number, false) } : { tone: "ok" });
+      ctx.reload(true);
+    } catch (error) {
+      toast(error.message, { tone: "error" });
+    }
+  };
+  const url = (row) => (row.file_n ? `/app/mail/${enc(row.email_id)}/file/${row.file_n}?tab=preview` : `/app/mail/${enc(row.email_id)}`);
+  const line = (row, words) => {
+    const cells = [
+      h("b", { class: "stmt-no" }, row.number),
+      h("span", { class: "stmt-day" }, row.date_label || ""),
+      h("span", { class: "stmt-sum num" }, row.amount_label),
+      h("span", { class: `stmt-said${row.ends ? " is-open" : ""}` }, words),
+    ];
+    return row.email_id ? h("a", { class: "stmt-line", href: url(row), dataset: { nav: "" } }, cells, icon("right", 14)) : h("div", { class: "stmt-line" }, cells);
+  };
+  const rows = s.rows.map((row, at) =>
+    h(
+      "li",
+      { hidden: at >= STATEMENT_ROWS ? true : null },
+      line(row, row.text),
+      row.can_have ? btn("We have it", { class: "btn-sm stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: () => have(row.number, true) }) : null,
+      row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `Undo: we have ${row.number}`, onclick: () => have(row.number, false) }) : null
+    )
+  );
+  const all = rows.length > STATEMENT_ROWS
+    ? btn(`Show all ${rows.length}`, { class: "btn-sm btn-quiet", onclick: (event) => {
+        rows.forEach((row) => (row.hidden = false));
+        event.currentTarget.remove();
+      } })
+    : null;
+  return section(
+    "Statement check",
+    { id: "rd-statement", aside },
+    h("p", { class: "stmt-note" }, s.head, s.since ? h("span", { class: "muted" }, ` Checked against the mail here since ${s.since}.`) : null),
+    h("ul", { class: "stmt" }, rows),
+    all,
+    s.also.length ? h("p", { class: "stmt-note muted" }, `Also on it: ${s.also.join("; ")}`) : null,
+    s.not_on_it.length
+      ? [
+          h("h3", { class: "stmt-h" }, "In Bills to pay but not on this statement"),
+          h("ul", { class: "stmt" }, s.not_on_it.map((bill) => h("li", null, line({ ...bill, date_label: "" }, bill.due_label ? `due ${bill.due_label}` : "no due date")))),
+          h("p", { class: "stmt-note muted" }, `${s.more_not_on_it ? `And ${s.more_not_on_it} more in Bills to pay. ` : ""}Paid already, or left off by the vendor. Mark it done if it is paid.`),
+        ]
+      : null,
+    s.ask_label ? h("div", { class: "row-actions" }, btn(s.ask_label, { class: "btn-primary btn-sm", onclick: (event) => askVendor(d, event.currentTarget.closest(".rd")) }, "pen")) : null,
+    s.unread ? h("p", { class: "stmt-note" }, `${plural(s.unread, "file")} from this vendor couldn't be read: an invoice may be in ${s.unread === 1 ? "it" : "one of them"}.`) : null,
+    s.missing ? h("p", { class: "stmt-note muted" }, "“Not in your mail” can still mean it came on paper, through a portal or to a colleague.") : null
+  );
+}
+
+// The files whose pages can be pictures of text (agent.file_kind); any other without text is no scan.
+const PICTURED = /^(pdf|picture|heic|heif|webp)$/i;
 const SEARCH_STATE = { indexed: "Indexed for search", waiting: "Not indexed yet", changed: "Changed since indexed" };
+
+/** What can be done with a file: to look at it and to download it in sight, the rest under More. */
+function fileActions(d, file, base, ctx) {
+  const link = (words, sign, attrs) => h("a", { class: "btn btn-sm", ...attrs }, icon(sign, 14), words);
+  const looks = [
+    file.show ? link("Preview", "eye", { href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "" }, title: "The file as it came" }) : null,
+    file.tables ? link("Tables", "table", { href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "" } }) : null,
+    file.preview ? link("Page", "pen", { href: ctx.fileUrl(file.n, "page"), dataset: { nav: "" }, title: "The page with where each piece of text was read: fix a reading or teach a field here" }) : null,
+    file.has_text ? link("Text", "text", { href: ctx.fileUrl(file.n, "text"), dataset: { nav: "" } }) : null,
+  ].filter(Boolean);
+  if (looks.length) looks[0].classList.add("btn-primary");
+  const more = [
+    ...looks.slice(1),
+    file.view ? link("Open", "external", { href: `${base}/view`, target: "_blank", rel: "noopener" }) : null,
+    file.has_text
+      ? h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.ask(`Summarize the attachment "${file.name}": what it is, the key figures, and anything I need to act on.`, d.id) }, "Summarize")
+      : null,
+  ].filter(Boolean);
+  const name = `more-${file.n}`;
+  return h(
+    "div",
+    { class: "file-actions" },
+    looks[0],
+    file.download ? link("Download", "download", { href: `${base}/download`, download: true }) : null,
+    file.blocked_type ? h("span", { class: "muted small", title: file.why_blocked }, "Opens from Outlook") : null,
+    more.length
+      ? h(
+          "details",
+          { class: "file-more", open: kept(d.id, name) ? true : null, ontoggle: (event) => keep(d.id, name, event.currentTarget.open || null) },
+          h("summary", { class: "btn btn-sm", "aria-label": `More for ${file.name}` }, "More"),
+          h("div", { class: "file-more-list" }, more)
+        )
+      : null
+  );
+}
 
 function attachments(d, ctx) {
   if (!d.attachments.length) {
@@ -193,14 +430,16 @@ function attachments(d, ctx) {
   const cards = d.attachments.map((file) => {
     const base = filePath(d.id, file.n);
     const tables = file.tables || 0;
+    // Held as possible fraud: every file of a held email, and those of one that another email passes on.
+    const locked = file.locked;
     return h(
       "div",
-      { class: `file${d.locked ? " locked" : ""}${!d.locked && file.show ? " has-thumb" : ""}` },
-      d.locked ? null : thumb(d.id, file, ctx.fileUrl(file.n, "preview")),
+      { class: `file${locked ? " locked" : ""}${!locked && file.show ? " has-thumb" : ""}` },
+      locked ? null : thumb(d.id, file, ctx.fileUrl(file.n, "preview")),
       h(
         "div",
         { class: "file-top" },
-        h("span", { class: "file-ic" }, icon(d.locked ? "lock" : tables ? "table" : "file", 16)),
+        h("span", { class: "file-ic" }, icon(locked ? "lock" : tables ? "table" : "file", 16)),
         h("div", { class: "file-name" }, h("b", { title: file.name }, file.name), h("small", null, `${file.kind} · ${file.size} · ${file.type_label}${file.confidence ? ` ${file.confidence}%` : ""}`))
       ),
       h(
@@ -209,29 +448,16 @@ function attachments(d, ctx) {
         file.invoice ? h("span", { class: "chip" }, file.invoice) : null,
         file.amount_label ? h("span", { class: "chip chip-num" }, file.amount_label) : null,
         tables ? h("span", { class: "chip" }, plural(tables, "table")) : null,
+        file.zip ? h("span", { class: "chip faint" }, `Came in ${file.zip}`) : null,
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
-      d.locked
-        ? h("p", { class: "file-locked" }, "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe.")
+      locked
+        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
-          : h("p", { class: "file-clip muted" }, "No readable text (a scan or a picture)."),
-      d.locked
-        ? null
-        : h(
-            "div",
-            { class: "file-actions" },
-            file.show ? h("a", { class: "btn btn-sm btn-primary", href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "" }, title: "The file as it came" }, icon("eye", 14), "Preview") : null,
-            file.preview ? h("a", { class: "btn btn-sm", href: ctx.fileUrl(file.n, "page"), dataset: { nav: "" }, title: "The page with where each piece of text was read: fix a reading or teach a field here" }, icon("pen", 14), "Page") : null,
-            tables ? h("a", { class: `btn btn-sm${file.show ? "" : " btn-primary"}`, href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "" } }, icon("table", 14), "Tables") : null,
-            file.has_text ? h("a", { class: "btn btn-sm", href: ctx.fileUrl(file.n, "text"), dataset: { nav: "" } }, icon("text", 14), "Text") : null,
-            file.view ? h("a", { class: "btn btn-sm", href: `${base}/view`, target: "_blank", rel: "noopener" }, icon("external", 14), "Open") : null,
-            file.download ? h("a", { class: "btn btn-sm", href: `${base}/download`, download: true }, icon("download", 14), "Download") : null,
-            file.blocked_type ? h("span", { class: "muted small", title: "Programs, scripts and macro files only open from Outlook" }, "Opens from Outlook") : null,
-            file.has_text
-              ? h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.ask(`Summarize the attachment "${file.name}": what it is, the key figures, and anything I need to act on.`, d.id) }, "Summarize")
-              : null
-          )
+          : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
+      file.left_out ? h("p", { class: "small" }, file.left_out) : null,
+      locked ? null : fileActions(d, file, base, ctx)
     );
   });
   return section("Attachments", { aside: h("span", { class: "rd-h-aside" }, plural(d.attachments.length, "file")) }, h("div", { class: "files" }, cards));
@@ -239,28 +465,32 @@ function attachments(d, ctx) {
 
 /* ---------- AP coding ---------- */
 
-const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested · check and confirm", unmatched: "No code found" };
+const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested · check and confirm", unmatched: "No code found", waiting: "Waiting for your codes" };
 
 function coding(d, ctx) {
   const c = d.coding;
   if (!c) return null;
+  const state = c.waiting && c.status === "unmatched" ? "waiting" : c.status;
   const save = async (body) => {
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/coding`, body);
       toast(result.message, { tone: "ok" });
-      ctx.reload();
+      // Confirming the suggested code leaves codes ticked in the list as they are: they weren't saved.
+      if (body.codes) keep(d.id, "codes", null);
+      ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
     }
   };
   let picker = null;
   if (c.codebook_size) {
+    const left = kept(d.id, "codes") || {};
     const filter = h("input", { type: "search", placeholder: "Filter by code or description", "aria-label": "Filter cost codes", autocomplete: "off" });
     const options = c.choices.map((pick) =>
       h(
         "label",
         { class: `code-pick${pick.likely ? " likely" : ""}`, dataset: { text: `${pick.code} ${pick.description}`.toLowerCase() } },
-        h("input", { type: "checkbox", value: pick.code, checked: pick.checked ? true : null }),
+        h("input", { type: "checkbox", value: pick.code, checked: (left.picked ? left.picked.includes(pick.code) : pick.checked) ? true : null }),
         h("code", { class: "cost-code" }, pick.code),
         h("span", null, pick.description),
         pick.likely ? h("small", null, "possible") : null
@@ -277,20 +507,28 @@ function coding(d, ctx) {
       });
       none.hidden = shown > 0;
     });
+    const picked = () => options.map((label) => $("input", label)).filter((box) => box.checked).map((box) => box.value);
+    // The codes ticked here, until they are saved: null while none was touched.
+    let ticked = left.picked || null;
+    const note = () => keep(d.id, "codes", picker.open || ticked ? { open: picker.open, picked: ticked } : null);
     picker = h(
       "details",
-      { class: "code-revise" },
+      { class: "code-revise", open: left.open ? true : null, ontoggle: note, onchange: (event) => {
+        if (event.target.type !== "checkbox") return;
+        ticked = picked();
+        note();
+      } },
       h("summary", null, c.codes.length ? "Revise" : "Choose a code"),
       filter,
       h("div", { class: "code-list" }, options),
       none,
       h("p", { class: "muted small" }, "Tick more than one when the invoice is split across codes."),
-      btn("Save and confirm", { class: "btn-primary btn-sm", onclick: () => save({ codes: options.filter((label) => $("input", label).checked).map((label) => $("input", label).value) }) })
+      btn("Save and confirm", { class: "btn-primary btn-sm", onclick: () => save({ codes: picked() }) })
     );
   }
   return section(
     "AP coding",
-    { id: "rd-coding", class: `coding coding-${c.status}`, aside: h("span", { class: `tag tag-coding-${c.status}` }, CODING_STATE[c.status] + (c.status === "confirmed" && c.decided_label ? ` · ${c.decided_label}` : "")) },
+    { id: "rd-coding", class: `coding coding-${c.status}`, aside: h("span", { class: `tag tag-coding-${state}` }, CODING_STATE[state] + (c.status === "confirmed" && c.decided_label ? ` · ${c.decided_label}` : "")) },
     c.codes.length
       ? h(
           "ul",
@@ -304,16 +542,179 @@ function coding(d, ctx) {
             )
           )
         )
-      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches it.` : "Your cost code workbook is empty. Fill it in from the classic AP coding page."),
-    c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`])) : null,
+      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
+    c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "On the invoice but not in your workbook: ", c.unlisted.join(", ")) : null,
     h(
       "div",
       { class: "row-actions" },
-      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({}) }, "check") : null,
+      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({ shown: c.codes.map((item) => item.code) }) }, "check") : null,
       picker
     )
   );
+}
+
+/* ---------- Paying this bill: what colleagues wrote about it, and a hold or an OK set here ---------- */
+
+const saidRow = (one, ctx) =>
+  h(
+    "li",
+    { class: `bill-said ${one.kind}` },
+    one.kind === "hold" ? icon("hold", 15) : one.kind === "ok" ? icon("ok", 15) : null,
+    h("span", null, one.line, one.email_id ? [" ", h("a", { href: ctx.mailUrl(one.email_id), dataset: { nav: "", focus: "said" } }, "Open the email")] : null)
+  );
+
+/** Give the keys to a control of the email by its data-keep, which the one drawn in its place has too. */
+export function toKept(name) {
+  const control = document.querySelector(`#reader [data-keep="${CSS.escape(name)}"]`);
+  if (control) control.focus({ preventScroll: true });
+}
+
+/** One bill of the email. What is typed and not saved is kept (kept.js), and the form it is in stays open. */
+function payingBill(d, bill, ctx) {
+  const name = `pay:${bill.key}`;
+  const left = kept(d.id, name) || {};
+  const of = bill.invoice ? ` for ${bill.invoice}` : "";
+  const field = (key, label, attrs) => {
+    const input = h("input", { type: "text", "aria-label": `${label}${of}`, ...attrs, oninput: () => note() });
+    input.value = left[key] || attrs.value || "";
+    return { key, input, row: h("label", { class: "pay-field" }, h("span", null, label), input) };
+  };
+  const form = (state, save, fields, more = null) => {
+    const el = h(
+      "form",
+      { class: "pay-form", hidden: left.open !== state ? true : null, dataset: { state }, onsubmit: async (event) => {
+        event.preventDefault();
+        const button = $("button[type=submit]", el);
+        button.disabled = true;
+        const mark = { id: d.id, bill: bill.key, state };
+        for (const { key, input } of fields) mark[key] = input.value;
+        const was = kept(d.id, name);
+        keep(d.id, name, null); // before the email is drawn again
+        const from = document.activeElement;
+        openers.find((one) => one.dataset.state === state).focus(); // the form goes: the keys stay in the card
+        if (!(await ctx.pay(mark))) {
+          keep(d.id, name, was);
+          button.disabled = false;
+          if (el.contains(from)) from.focus();
+        }
+      }, onkeydown: (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation(); // the form closes, not the email
+        close();
+      } },
+      fields.map((one) => one.row),
+      more,
+      h("div", { class: "row-actions" }, h("button", { type: "submit", class: "btn btn-sm btn-primary" }, save), btn("Cancel", { class: "btn-sm btn-quiet", onclick: () => close() }))
+    );
+    return { state, el, fields };
+  };
+  const forms = [
+    bill.hold
+      ? form("lifted", "Lift the hold", [field("reason", "Why? (a few words, if you like)", { maxlength: "200" })])
+      : form("hold", "Put on hold", [field("reason", "Why? (a few words)", { maxlength: "200" })]),
+    form(
+      "ok",
+      "Save",
+      [
+        field("who", "Who said OK?", { maxlength: "80", required: true }),
+        field("day", "When", { type: "date", max: d.board_day, value: d.board_day, required: true }),
+        field("reason", "How, or anything to remember", { maxlength: "200", placeholder: "e.g. by phone" }),
+      ],
+      bill.hold ? h("p", { class: "small" }, "This also takes it off hold.") : null
+    ),
+  ];
+  let open = left.open || "";
+  function note() {
+    const shown = forms.find((one) => one.state === open);
+    keep(d.id, name, shown ? { open, ...Object.fromEntries(shown.fields.map(({ key, input }) => [key, input.value])) } : null);
+  }
+  const openers = [];
+  function show(state) {
+    open = open === state ? "" : state;
+    for (const one of forms) one.el.hidden = one.state !== open;
+    for (const button of openers) button.setAttribute("aria-expanded", String(button.dataset.state === open));
+    note();
+    const shown = forms.find((one) => one.state === open);
+    if (shown) $("input", shown.el).focus();
+  }
+  function close() {
+    const button = openers.find((one) => one.dataset.state === open);
+    show("");
+    if (button) button.focus();
+  }
+  const opener = (label, state) => {
+    const button = btn(label, { class: "btn-sm", "aria-expanded": String(open === state), dataset: { state, keep: `pay ${bill.key} ${state === "ok" ? "ok" : "hold"}` }, onclick: () => show(state) });
+    openers.push(button);
+    return button;
+  };
+  const now = [bill.hold, bill.ok, bill.wrote].filter(Boolean);
+  const standing = new Set(now.map((one) => one.line));
+  const earlier = bill.said.filter((one) => !standing.has(one.line)).reverse();
+  return [
+    now.length || bill.credit
+      ? h("ul", { class: "pay-said" }, now.map((one) => saidRow(one, ctx)), bill.credit ? saidRow({ ...bill.credit, kind: "credit" }, ctx) : null)
+      : null,
+    bill.said.length ? null : h("p", { class: "muted" }, "No one has written about paying this bill in the mail CloseDesk has read."),
+    earlier.length ? [h("h3", { class: "pay-earlier" }, "Also written"), h("ul", { class: "pay-said earlier" }, earlier.map((one) => saidRow(one, ctx)))] : null,
+    h(
+      "div",
+      { class: "row-actions" },
+      bill.hold ? opener("Lift the hold", "lifted") : opener("Put on hold", "hold"),
+      opener("Note an OK", "ok"),
+      h("a", { class: "btn btn-sm", href: bill.ask, title: "Opens a draft in your mail app. You choose whom it goes to." }, "Ask for an OK"),
+      bill.undo ? btn("Undo", { class: "btn-sm btn-quiet", title: "Take back what you set last", onclick: () => {
+        toKept(`pay ${bill.key} hold`); // Undo may be gone once it is done
+        ctx.pay({ ...bill.undo, state: "undo" });
+      } }, "undo") : null
+    ),
+    forms.map((one) => one.el),
+  ];
+}
+
+function payingCard(d, ctx) {
+  if (!d.paying.length) return null;
+  const many = d.paying.length > 1;
+  return section(
+    "Paying this bill",
+    { id: "rd-paying", class: "paying" },
+    d.paying.map((bill) =>
+      many
+        ? h("details", { class: "pay-bill", open: d.paying.length < 4 || bill.said.length || kept(d.id, `pay:${bill.key}`) ? true : null }, h("summary", null, h("b", null, bill.invoice || bill.file || "Bill"), bill.amount_label ? ` · ${bill.amount_label}` : "", bill.hold ? " · on hold" : ""), payingBill(d, bill, ctx))
+        : payingBill(d, bill, ctx)
+    ),
+    h("p", { class: "muted small" }, "Read from emails sent by your own company. CloseDesk doesn't approve or pay anything.")
+  );
+}
+
+/** The message, with the sentences marked that were read as an OK or a hold. */
+function withSaid(body, said) {
+  const out = [];
+  let at = 0;
+  for (const words of said) {
+    const start = body.indexOf(words, at);
+    if (start < 0) continue;
+    out.push(body.slice(at, start), h("mark", { id: out.length ? null : "said" }, words));
+    at = start + words.length;
+  }
+  return [...out, body.slice(at)];
+}
+
+/** The message: of a long one the first lines, until Show all. One that says OK or hold shows whole, to see where. */
+function message(d) {
+  const body = d.body.trim();
+  const box = h("div", { class: "rd-body" }, body ? withSaid(body, d.said) : "(no text)");
+  const short = d.long && !d.said.length;
+  const button = short ? h("button", { type: "button", class: "btn btn-sm rd-body-more", onclick: () => set(box.classList.contains("cut")) }) : null;
+  const set = (all) => {
+    keep(d.id, "message", all || null);
+    box.classList.toggle("cut", !all);
+    button.textContent = all ? "Show less" : "Show all";
+    button.setAttribute("aria-expanded", all ? "true" : "false");
+  };
+  if (short) set(Boolean(kept(d.id, "message")));
+  return section("Message", { class: "rd-body-sec" }, box, button);
 }
 
 /* ---------- Fraud check ---------- */
@@ -322,10 +723,13 @@ function fraudPanel(d, ctx) {
   const f = d.fraud;
   const level = f.level || "none";
   const note = h("input", { type: "text", maxlength: "300", placeholder: "Note for the log (optional), e.g. called Dana at the number on file", "aria-label": "Note for the fraud log" });
+  const left = kept(d.id, "fraud") || {};
+  note.value = left.note || "";
   const verdict = async (choice) => {
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
       toast(result.message, { tone: "ok", ms: 6000 });
+      keep(d.id, "fraud", null);
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
@@ -338,10 +742,11 @@ function fraudPanel(d, ctx) {
   if (f.can_trust_domain) choices.push(btn(`Trust @${f.sender_domain}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:domain") }));
   if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
   if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));
-  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : "Nothing suspicious";
+  const unread = (d.flags || []).includes("not_read"); // encrypted: only its subject and sender could be looked at
+  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : unread ? "Not checked: it couldn't be read" : "Nothing suspicious";
   const tone = level === "high" || f.held ? "high" : level;
   const body = [
-    f.held_reason ? h("p", { class: "note" }, `${f.held_reason} Its files are locked and the model doesn't read it until you mark it Not fraud. To stop holding this sender's mail, trust the sender or correct the category.`) : null,
+    f.held_reason ? h("p", { class: "note" }, `${f.held_reason} Its files are locked and the model doesn't read it until you mark it Not fraud. To stop holding this sender's mail for it, take that correction back (Stop filing mail this way) or trust the sender.`) : null,
     f.verdict === "safe" ? h("p", { class: "note" }, "You marked this email as not fraud.") : f.verdict === "fraud" ? h("p", { class: "note" }, "You reported this email as fraud.") : null,
     f.signals && f.signals.length
       ? h(
@@ -353,11 +758,15 @@ function fraudPanel(d, ctx) {
     h("div", { class: "verdict" }, note, h("div", { class: "row-actions" }, choices)),
     h("p", { class: "muted small" }, "Every answer goes to the fraud log and changes how much these signals count next time. A request to change bank details always gets at least a caution, even from someone you trust."),
   ];
-  const head = h("span", { class: `tag ${tone === "high" ? "tag-fraud" : tone === "caution" ? "tag-due_soon" : "tag-ok"}` }, `${label} · score ${f.score}`);
-  if (tone === "none") {
-    return h("details", { class: "rd-sec rd-fold", id: "rd-fraud" }, h("summary", { class: "rd-h" }, "Fraud check", h("span", { class: "rd-h-aside" }, head)), ...body);
-  }
-  return section("Fraud check", { id: "rd-fraud", class: `fraud-${tone}`, aside: head }, ...body);
+  const head = h("span", { class: `tag ${tone === "high" ? "tag-fraud" : tone === "caution" || unread ? "tag-due_soon" : "tag-ok"}` }, `${label} · score ${f.score}`);
+  const panel =
+    tone === "none"
+      ? h("details", { class: "rd-sec rd-fold", id: "rd-fraud", open: left.open ? true : null }, h("summary", { class: "rd-h" }, "Fraud check", h("span", { class: "rd-h-aside" }, head)), ...body)
+      : section("Fraud check", { id: "rd-fraud", class: `fraud-${tone}`, aside: head }, ...body);
+  const jot = () => keep(d.id, "fraud", panel.open || note.value ? { open: Boolean(panel.open), note: note.value } : null);
+  panel.addEventListener("toggle", jot);
+  note.addEventListener("input", jot);
+  return panel;
 }
 
 /* ---------- Related mail: the conversation, and mail sharing an invoice, a PO or a file ---------- */
@@ -410,6 +819,31 @@ function lookButton(d, ctx) {
   return button;
 }
 
+const THREAD_ROWS = 6;
+
+/** The conversation's emails: of a long one, those nearest the open email and any with a warning, with a button for
+    the rest. */
+function threadList(thread) {
+  const list = h("ol", { class: "rel-list rel-thread" });
+  const all = () => replace(list, thread.map(relatedRow));
+  if (thread.length <= THREAD_ROWS + 1) {
+    all();
+    return list;
+  }
+  const at = Math.max(0, thread.findIndex((r) => r.here));
+  const from = Math.max(0, Math.min(at - 2, thread.length - THREAD_ROWS + 1));
+  const kept = (r, i) => (i >= from && i < from + THREAD_ROWS - 1) || r.here || r.locked || r.caution || r.new_domain;
+  const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+    all();
+    row.remove();
+    const link = list.querySelector("a");
+    if (link) link.focus({ preventScroll: true });
+  } }, `Show all ${thread.length}`);
+  const row = h("p", { class: "rel-more" }, more);
+  replace(list, thread.filter(kept).map(relatedRow));
+  return h("div", null, list, row);
+}
+
 function related(d, ctx) {
   const rel = d.related || { thread: [], groups: [] };
   if (!rel.thread.length && !rel.groups.length) {
@@ -431,7 +865,7 @@ function related(d, ctx) {
   return section(
     "Related",
     { id: "rd-related", aside },
-    rel.thread.length ? h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, "This conversation, oldest first"), h("ol", { class: "rel-list rel-thread" }, rel.thread.map(relatedRow))) : null,
+    rel.thread.length ? h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, "This conversation, oldest first"), threadList(rel.thread)) : null,
     ...rel.groups.map((g) => h("div", { class: "rel-block" }, h("h3", { class: "rel-h" }, g.label), h("ul", { class: "rel-list" }, g.emails.map(relatedRow))))
   );
 }
@@ -454,9 +888,34 @@ function findings(d, ctx) {
   );
 }
 
+/** Take back the correction of another email that this one is filed by. */
+async function forgetLesson(d, ctx) {
+  try {
+    toast((await postJSON(`/api/lessons/${enc(d.lesson.id)}/forget`)).message, { tone: "ok", ms: 8000 });
+    ctx.reload(true);
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+  }
+}
+
 function correction(d, ctx) {
   const select = h("select", { "aria-label": "Correct category" }, ctx.categories().map((c) => h("option", { value: c.value, selected: c.value === d.category ? true : null }, c.label)));
   const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why was this wrong? e.g. Friday files from this vendor are remittances, not invoices.", "aria-label": "Why was this wrong?" });
+  const left = kept(d.id, "correction") || {};
+  if (left.category) select.value = left.category;
+  reason.value = left.reason || "";
+  const note = () => {
+    const category = select.value === d.category ? "" : select.value;
+    keep(d.id, "correction", fold.open || category || reason.value ? { open: fold.open, category, reason: reason.value } : null);
+  };
+  // On a held email another category is a "Not fraud" too, so the form says so, and the button as well.
+  const clears = () => Boolean(d.locked) && select.value !== "payment_instruction_change";
+  const button = btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(() => save()) });
+  const saying = () => {
+    button.lastChild.textContent = clears() ? "Not fraud: save and learn" : "Save and learn";
+  };
+  select.addEventListener("change", saying);
+  saying();
   const save = async () => {
     if (reason.value.trim().length < 3) {
       reason.focus();
@@ -464,23 +923,28 @@ function correction(d, ctx) {
     }
     try {
       toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value })).message, { tone: "ok", ms: 6000 });
+      keep(d.id, "correction", null);
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
     }
   };
-  return h(
+  const fold = h(
     "details",
-    { class: "rd-sec rd-fold" },
+    { class: "rd-sec rd-fold", open: left.open ? true : null, ontoggle: note, oninput: note },
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
-    h("p", { class: "muted small" }, "Say what this actually is, and why. The next message from this sender follows the correction, and the example is saved for the local model."),
-    h("div", { class: "correct-form" }, select, reason, btn("Save and learn", { class: "btn-sm btn-primary", onclick: save }))
+    h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
+    d.locked
+      ? h("p", { class: "note" }, "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
+      : null,
+    h("div", { class: "correct-form" }, select, reason, button)
   );
+  return fold;
 }
 
 /* ---------- Actions that talk to the server ---------- */
 
-async function openOriginal(d) {
+export async function openOriginal(d) {
   try {
     const data = await postJSON(`${mailPath(d.id)}/open`);
     toast(data.message || "Opening…");
@@ -492,63 +956,224 @@ async function openOriginal(d) {
   }
 }
 
-async function draftReply(d, root) {
-  let box = $(".draft", root);
+/* ---------- A reply being written ---------- */
+
+// The reply box of each email. It is the same box all along: it goes from the page while a file or another
+// email is shown, and comes back with the email, also when the model was still writing.
+const replies = new Map();
+// A mail link longer than this doesn't open in every mail app (assistant.draft_reply cuts at the same length).
+const MAIL_CHARS = 1500;
+
+/** The name the email's reply is kept under. Held as possible fraud, an email has a box of its own, with the advice for
+    such mail: a reply written before that is put away, and comes back when the email is marked safe. */
+const replyName = (d) => (d.locked || (!kept(d.id, "reply") && kept(d.id, "held-reply")) ? "held-reply" : "reply");
+
+/** The email's reply box, or null when it has none. ``open``: make one. */
+function replyBox(d, { open = false } = {}) {
+  const name = replyName(d);
+  const key = `${name}:${d.id}`;
+  let box = replies.get(key);
   if (!box) {
-    const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
-    const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
-    const note = h("span", { class: "draft-note muted small" });
-    const mailto = h("a", { class: "btn btn-sm", hidden: true }, "Open in mail app");
-    box = h(
-      "section",
-      { class: "draft" },
-      h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: () => box.remove() }, icon("x", 14))),
-      text,
-      h(
-        "div",
-        { class: "draft-row" },
-        askFor,
-        btn("Redo", { class: "btn-sm", onclick: () => write() }),
-        btn("Copy", { class: "btn-sm btn-primary", onclick: async () => {
-          try {
-            await navigator.clipboard.writeText(text.value);
-          } catch (error) {
-            text.select();
-            document.execCommand("copy");
-          }
-          toast("Draft copied. Paste it into your reply.");
-        } }, "copy"),
-        mailto
-      )
-    );
-    const write = async () => {
-      text.value = "";
-      text.placeholder = "Writing a draft…";
-      note.textContent = "";
-      try {
-        const data = await postJSON(`${mailPath(d.id)}/draft`, { instructions: askFor.value });
-        text.value = data.text || "";
-        note.textContent = data.mode === "model" ? "Written by your local model. Check it before sending." : data.note || "";
-        mailto.hidden = !data.mailto;
-        if (data.mailto && /^mailto:/i.test(data.mailto)) mailto.setAttribute("href", data.mailto);
-        box.classList.toggle("safety", data.mode === "safety");
-      } catch (error) {
-        note.textContent = `Couldn't write a draft: ${error.message}`;
-      } finally {
-        text.placeholder = "";
-      }
-    };
-    box.write = write;
-    $(".rd-head", root).after(box);
+    const left = kept(d.id, name);
+    if (!left && !open) return null;
+    box = newReply(d.id, name, left || {});
+    replies.set(key, box);
   }
-  box.write();
+  box.hold(d.locked);
+  return box;
+}
+
+function newReply(id, name, left) {
+  const key = `${name}:${id}`;
+  const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
+  const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
+  const note = h("span", { class: "draft-note muted small", "aria-live": "polite" });
+  const redo = btn("Redo", { class: "btn-sm", onclick: () => box.write() });
+  // The address and subject for the mail app; the link always carries the words in the box, not the first draft's.
+  let mail = left.mail || "";
+  let locked = false;
+  let writing = false;
+  const mailto = h("a", { class: "btn btn-sm", hidden: true, onclick: () => {
+    if ([...text.value].length > MAIL_CHARS) toast(`A mail app gets only the first ${MAIL_CHARS.toLocaleString("en-US")} characters of a reply this long. Use Copy for all of it.`, { ms: 9000 });
+  } }, "Open in mail app");
+
+  const link = () => {
+    mailto.hidden = !mail || locked;
+    const words = [...text.value].slice(0, MAIL_CHARS).join("").replace(/\r?\n/g, "\r\n");
+    if (mail) mailto.setAttribute("href", `${mail}&body=${encodeURIComponent(words)}`);
+  };
+  const changed = () => {
+    link();
+    keep(id, name, { text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety") });
+  };
+  // Back where it belongs, when its email is the one shown.
+  const place = () => {
+    const head = document.querySelector(`.rd[data-email="${CSS.escape(id)}"] .rd-head`);
+    if (head) head.after(box);
+  };
+  const close = () => {
+    replies.delete(key);
+    keep(id, name, null);
+    box.remove();
+    if (!text.value.trim()) return;
+    toast("Reply draft closed.", { action: "Undo", ms: 10000, onAction: () => {
+      // Another one started since goes the same way, with its own Undo.
+      if (replies.has(key)) replies.get(key).shut();
+      replies.set(key, box);
+      changed();
+      place();
+    } });
+  };
+
+  const box = h(
+    "section",
+    { class: `draft${left.safety ? " safety" : ""}` },
+    h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: close }, icon("x", 14))),
+    text,
+    h(
+      "div",
+      { class: "draft-row" },
+      askFor,
+      redo,
+      btn("Copy", { class: "btn-sm btn-primary", onclick: async () => {
+        try {
+          await navigator.clipboard.writeText(text.value);
+        } catch (error) {
+          text.select();
+          document.execCommand("copy");
+        }
+        toast("Draft copied. Paste it into your reply.");
+      } }, "copy"),
+      mailto
+    )
+  );
+  box.shut = close;
+  // Held as possible fraud: no way into a mail app, as for the email itself.
+  box.hold = (held) => {
+    locked = Boolean(held);
+    link();
+  };
+  // ``about``: "statement" for the request to the vendor (statements.ask) in place of a reply to the email.
+  box.write = async ({ about = "" } = {}) => {
+    if (writing) return;
+    const before = { text: text.value, note: note.textContent, mail, safety: box.classList.contains("safety") };
+    writing = true;
+    // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
+    text.readOnly = redo.disabled = true;
+    text.placeholder = "Writing a draft…";
+    note.textContent = before.text ? "Writing a new draft…" : "";
+    try {
+      const data = await postJSON(`${mailPath(id)}/draft`, { instructions: askFor.value, about });
+      if (replies.get(key) !== box) {
+        note.textContent = before.note; // closed meanwhile: what was in it can still be brought back
+        return;
+      }
+      text.value = data.text || before.text;
+      note.textContent = [data.mode === "model" ? "Written by your local model. Check it before sending." : "", data.note].filter(Boolean).join(" ");
+      mail = data.mailto && /^mailto:/i.test(data.mailto) ? data.mailto.split("&body=")[0] : "";
+      box.classList.toggle("safety", data.mode === "safety");
+      changed();
+      if (before.text.trim() && before.text !== text.value) {
+        toast("The new draft replaced your reply.", { action: "Undo", ms: 12000, onAction: () => {
+          text.value = before.text;
+          note.textContent = before.note;
+          mail = before.mail;
+          box.classList.toggle("safety", before.safety);
+          if (replies.get(key) === box) changed();
+        } });
+      }
+    } catch (error) {
+      note.textContent = `Couldn't write a draft: ${error.message}`;
+    } finally {
+      writing = false;
+      text.readOnly = redo.disabled = false;
+      text.placeholder = "";
+    }
+  };
+  text.value = left.text || "";
+  askFor.value = left.ask || "";
+  note.textContent = left.note || "";
+  text.addEventListener("input", changed);
+  askFor.addEventListener("input", changed);
+  return box;
+}
+
+export function draftReply(d, root) {
+  const box = replyBox(d, { open: true });
+  if (!box.isConnected) $(".rd-head", root).after(box);
+  const text = $(".draft-text", box);
+  // A reply is there already: back to it, as it was left. Redo asks for another.
+  if (text.value.trim()) text.focus({ preventScroll: true });
+  else box.write();
   box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+/** The request for what the statement check didn't find, in the reply box; one being written comes back with Undo. */
+function askVendor(d, root) {
+  const box = replyBox(d, { open: true });
+  if (!box.isConnected) $(".rd-head", root).after(box);
+  box.write({ about: "statement" });
+  box.scrollIntoView({ block: "center" });
+}
+
+/* ---------- A pay application ---------- */
+
+// Its lines as the form was read, each a click from its place on the page, and what re-adding them and last month's
+// pay app say (payapp.py): the server writes the words, so the classic page says the same.
+const CHECK_LOOK = { wrong: ["chip-warn", "alert"], look: ["", "info"], ok: ["chip-ok", "check"], none: ["faint", "info"] };
+
+function payApp(d, ctx) {
+  return (d.pay_apps || []).map((app) => {
+    const file = d.attachments.find((one) => one.n === app.file) || {};
+    const tab = file.preview && app.page ? "page" : file.tables && !app.page ? "tables" : "text";
+    // The page and the line it is opened for: pageView scrolls to its box and marks it, once.
+    const go = (key) => () => {
+      if (tab !== "page") return;
+      keep(d.id, `page-${app.file}`, app.page > 1 ? app.page : null);
+      keep(d.id, `box-${app.file}`, key);
+    };
+    const link = (key, words, attrs) => h("a", { href: ctx.fileUrl(app.file, tab), dataset: { nav: "" }, onclick: go(key), ...attrs }, words);
+    return section(
+      app.title,
+      { class: "pay-app", aside: app.period ? h("span", { class: "rd-h-aside" }, app.period) : null },
+      app.several ? h("p", { class: "muted small" }, app.name) : null,
+      app.said ? h("p", { class: "pay-said" }, app.said) : null,
+      app.trouble ? h("p", { class: "note" }, app.trouble) : null,
+      app.lines.length
+        ? h(
+            "table",
+            { class: "pay-lines" },
+            h(
+              "tbody",
+              null,
+              app.lines.map((line) =>
+                h("tr", { class: line.key === "due" ? "is-due" : null }, h("td", { class: "pay-no" }, line.line), h("th", { scope: "row" }, line.label), h("td", { class: "num" }, link(line.key, line.value, { title: "Show where it is on the page" })))
+              )
+            )
+          )
+        : null,
+      app.checks.length
+        ? h(
+            "ul",
+            { class: "pay-checks" },
+            app.checks.map((check) => {
+              const [look, sign] = CHECK_LOOK[check.level];
+              const at = check.email_id ? check.text.indexOf(check.named) : -1;
+              const words = at < 0 ? check.text : [check.text.slice(0, at), h("a", { href: `/app/mail/${encodeURIComponent(check.email_id)}`, dataset: { nav: "" } }, check.named), check.text.slice(at + check.named.length)];
+              return h("li", { class: `is-${check.level}` }, h("span", { class: `chip ${look}`, "aria-hidden": "true" }, icon(sign, 12)), h("span", null, words, check.note ? h("small", null, check.note) : null));
+            })
+          )
+        : null,
+      app.notes.map((note) => h("p", { class: "muted small" }, note)),
+      app.trouble ? h("p", null, link(null, "Open the page", { class: "btn btn-sm" })) : null
+    );
+  });
 }
 
 /* ---------- The email ---------- */
 
 export function emailView(d, ctx) {
-  const body = d.body.trim();
+  const wrote = d.paying.some((bill) => bill.said.length || bill.hold || bill.ok || bill.wrote || bill.credit);
   return h(
     "article",
     { class: "rd", dataset: { email: d.id } },
@@ -560,14 +1185,22 @@ export function emailView(d, ctx) {
         "div",
         { class: "rd-inner" },
         header(d),
+        replyBox(d),
         alertBox(d),
+        copyBox(d, ctx),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
-        facts(d),
+        payApp(d, ctx),
+        knownBox(d),
+        // A hold, an OK or a credit is seen before the bill is worked on; with none, the card only offers to add one.
+        wrote ? payingCard(d, ctx) : null,
         tasks(d, ctx),
+        message(d),
+        statementCheck(d, ctx),
         attachments(d, ctx),
-        related(d, ctx),
         coding(d, ctx),
-        section("Message", { class: "rd-body-sec" }, h("div", { class: "rd-body" }, body || "(no text)")),
+        wrote ? null : payingCard(d, ctx),
+        facts(d, ctx),
+        related(d, ctx),
         fraudPanel(d, ctx),
         findings(d, ctx),
         correction(d, ctx)
@@ -578,11 +1211,12 @@ export function emailView(d, ctx) {
 
 /* ---------- An attachment: Tables and Text ---------- */
 
-function checkBadge(check) {
+function checkBadge({ check, partial }) {
   if (check.mismatched.length) {
     const n = check.mismatched.length;
     return h("span", { class: "badge warn", title: check.mismatched.join("\n") }, icon("alert", 13), `${n === 1 ? "1 total doesn't" : `${n} totals don't`} add up as read`);
   }
+  if (partial) return h("span", { class: "badge warn" }, icon("alert", 13), "Only part was read");
   if (check.matched) return h("span", { class: "badge ok" }, icon("ok", 13), `Totals check out (${check.matched})`);
   return h("span", { class: "badge" }, "No printed totals to check");
 }
@@ -624,7 +1258,15 @@ function grid(table) {
   return h("div", { class: "grid-wrap", tabindex: "0", role: "region", "aria-label": `Table ${table.n}` }, h("table", { class: "grid" }, head, body));
 }
 
+/** What of a table too long to read to its end is missing, or "". */
+function missingRows(table) {
+  if (!table.partial) return "";
+  if (!table.unread) return "This file is too long to read whole, and reading it stopped in this table: it has more rows than these. Open the original file to see them all.";
+  return `${table.unread.toLocaleString("en-US")} more ${table.unread === 1 ? "row of this table was" : "rows of this table were"} not read. Open the original file to see them all.`;
+}
+
 function tableCard(table) {
+  const missing = missingRows(table);
   const body = table.rows.filter((row) => !row.total).length;
   const totals = table.rows.length - body;
   return h(
@@ -633,9 +1275,10 @@ function tableCard(table) {
     h(
       "div",
       { class: "tbl-head" },
-      h("div", null, h("b", null, `Table ${table.n}`), h("small", null, [table.where, plural(body, "row"), totals ? plural(totals, "total") : "", plural(table.labels.length, "column")].filter(Boolean).join(" · "))),
-      checkBadge(table.check)
+      h("div", null, h("b", null, `Table ${table.n}`), h("small", null, [table.where, `${missing ? "first " : ""}${plural(body, "row")}`, totals ? plural(totals, "total") : "", plural(table.labels.length, "column")].filter(Boolean).join(" · "))),
+      checkBadge(table)
     ),
+    missing ? h("div", { class: "tbl-warn" }, h("p", null, missing)) : null,
     table.check.mismatched.length
       ? h(
           "div",
@@ -645,14 +1288,13 @@ function tableCard(table) {
         )
       : null,
     grid(table),
-    table.truncated ? h("p", { class: "muted small" }, `${table.truncated} more rows aren't shown.`) : null
+    table.truncated ? h("p", { class: "muted small" }, `${table.truncated} more rows aren't shown.`) : null,
+    missing ? h("p", { class: "muted small" }, missing) : null
   );
 }
 
-function highlight(text, words) {
-  if (!words.length) return [text];
-  const pattern = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})`, "gi");
-  return text.split(pattern).map((piece, i) => (i % 2 ? h("mark", null, piece) : piece));
+function highlight(text, pattern) {
+  return piecesFound(text, pattern).map(([piece, hit]) => (hit ? h("mark", null, piece) : piece));
 }
 
 /* ---------- Pages read two ways (OCR and the vision model) ---------- */
@@ -700,7 +1342,8 @@ function visionBox(data, ctx, { brief = false } = {}) {
   if (ctx.visionReading(email.id, file.n)) {
     body = [h("p", null, "The vision model is reading this file now. Its reading shows here when it's done; the bar at the top can stop it.")];
   } else if (offer.available && offer.pages.length) {
-    const which = `${offer.pages.length === 1 ? "page" : "pages"} ${offer.pages.join(", ")}`;
+    const now = offer.pages.slice(0, offer.at_once);
+    const which = `${now.length === 1 ? "page" : "pages"} ${now.join(", ")}`;
     body = [
       h("p", null, `${offer.text} The model looks at ${which} itself, and its reading is compared with the first one figure by figure.`),
       h("div", { class: "vision-go" }, btn("Read with the vision model", { class: "btn-sm btn-primary", onclick: start(false) }, "eye"), status),
@@ -911,7 +1554,7 @@ let stopOpenDrawing = null;
 window.addEventListener(
   "keydown",
   (event) => {
-    if (event.key !== "Escape" || isTyping(event.target)) return;
+    if (event.key !== "Escape" || isTyping(event.target, { text: true })) return;
     if (stopOpenDrawing && stopOpenDrawing()) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -977,7 +1620,7 @@ function pageView(data, ctx) {
   const api = `/api/mail/${encodeURIComponent(email.id)}/files/${file.n}/pages`;
   const sheet = h("div", { class: "pv-sheet loading" });
   const frame = h("div", { class: "pv-frame" }, sheet);
-  const where = h("span", { class: "pv-where", "aria-live": "polite" }, "Page 1");
+  const where = h("span", { class: "pv-where", "aria-live": "polite" });
   const prev = h("button", { type: "button", class: "icon-btn pv-prev", title: "Previous page", "aria-label": "Previous page", disabled: true }, icon("right", 15));
   const next = h("button", { type: "button", class: "icon-btn", title: "Next page", "aria-label": "Next page", disabled: true }, icon("right", 15));
   const about = h("p", { class: "pv-about" });
@@ -985,7 +1628,8 @@ function pageView(data, ctx) {
   const keys = h("div", { class: "pv-keys", hidden: true });
   const tools = h("div", { class: "pv-tools", hidden: true });
   const panel = h("section", { class: "pv-panel", hidden: true, "aria-live": "polite" });
-  let page = 1;
+  // The page it was left on: another tab, the email or a reload in between doesn't lose the place.
+  let page = kept(email.id, `page-${file.n}`) || 1;
   let pages = 0;
   let token = 0;
   let zoom = savedZoom();
@@ -1133,6 +1777,7 @@ function pageView(data, ctx) {
     closeTable();
     stopDrawing();
     page = number;
+    keep(email.id, `page-${file.n}`, page > 1 ? page : null);
     where.textContent = pages ? `Page ${page} of ${pages}` : `Page ${page}`;
     prev.disabled = next.disabled = true;
     sheet.classList.add("loading");
@@ -1213,7 +1858,7 @@ function pageView(data, ctx) {
         { class: "pv-fix" },
         h("label", { class: "pv-fix-h" }, "What does the page say here?", input),
         h("div", { class: "pv-fix-btns" }, save, cancel, extra),
-        h("p", { class: "pv-fix-note muted" }, "The file's text gets your fix. A word or name fixed here is put right on this sender's later files too; a figure is fixed on this file only.")
+        h("p", { class: "pv-fix-note muted" }, view.source === "ocr" ? "The file's text gets your fix. A word or name fixed here is put right on the Page tab of this sender's later scans too; a figure, or words with another number in them, on this file only." : "The file's text gets your fix. It is for this file only.")
       );
       form.addEventListener("submit", (event) => {
         event.preventDefault();
@@ -1417,9 +2062,12 @@ function pageView(data, ctx) {
     replace(
       tools,
       h("div", { class: "pv-check" }, step, count, view.regions.length ? h("label", { class: "pv-only" }, only, "Only show what needs checking") : null, teachPick, markTable),
-      chips.length ? h("div", { class: "pv-chips" }, h("span", { class: "pv-chips-h" }, `${chips.length === 1 ? "Table" : "Tables"} on this page`), chips) : null
+      chips.length ? h("div", { class: "pv-chips" }, h("span", { class: "pv-chips-h" }, `${chips.length === 1 ? "Table" : "Tables"} on this page`), chips) : null,
+      ...(view.hidden_tables || []).map((table) =>
+        h("div", { class: "pv-chips pv-left-out" }, h("span", { class: "pv-chips-h" }, "A table is hidden here: you said one like it isn't a table on another file."), btn("Show it", { class: "btn-sm btn-quiet", onclick: () => send({ kind: "table", box: table.box }) }))
+      )
     );
-    tools.hidden = !view.regions.length;
+    tools.hidden = !view.regions.length && !(view.hidden_tables || []).length;
     // Kept in view under the file's own bar, so "Next to check" stays at hand while the page scrolls.
     tools.style.top = `${barHeight()}px`;
 
@@ -1444,12 +2092,19 @@ function pageView(data, ctx) {
               onclick: () => reveal(field.region),
             },
             h("span", { class: "pv-field-label" }, field.label),
-            h("span", { class: "pv-field-value" }, h("i", { class: `pv-dot ${shade}`, "aria-label": said || null, role: said ? "img" : null }), h("span", { class: "pv-field-text", title: field.value }, field.value))
+            h("span", { class: "pv-field-value" }, h("i", { class: `pv-dot ${shade}`, "aria-label": said || null, role: said ? "img" : null }), h("span", { class: "pv-field-text", title: field.value }, field.value), field.taught ? h("span", { class: "chip chip-ok taught-chip", title: "You showed this on the page." }, "taught") : null)
           );
         })
       )
     );
     keys.hidden = !fields.length;
+    // Opened from a figure of the email's pay app card: its box, once.
+    const wanted = kept(email.id, `box-${file.n}`);
+    if (wanted) {
+      keep(email.id, `box-${file.n}`, null);
+      const line = fields.find((field) => field.key === wanted);
+      if (line && line.region !== null) reveal(line.region);
+    }
 
     const told = [];
     if (view.source === "text") told.push("Read from the file's own text (exact): each box is exactly what the file says.");
@@ -1486,7 +2141,7 @@ function pageView(data, ctx) {
 
   prev.addEventListener("click", () => page > 1 && show(page - 1));
   next.addEventListener("click", () => page < pages && show(page + 1));
-  show(1);
+  show(page);
   return h(
     "div",
     { class: "pv" },
@@ -1533,6 +2188,7 @@ export function fileView(data, tab, ctx) {
   } else if (tab === "tables") {
     const off = data.tables.filter((t) => t.check.mismatched.length).length;
     const ok = data.tables.reduce((n, t) => n + t.check.matched, 0);
+    const cut = data.tables.filter((t) => t.partial).length;
     content = h(
       "div",
       { class: "tbls" },
@@ -1544,8 +2200,10 @@ export function fileView(data, tab, ctx) {
           ? h("b", { class: "warn-text" }, `${plural(off, "table")} ha${off === 1 ? "s" : "ve"} totals that don't add up as read.`)
           : ok
             ? h("span", { class: "ok-text" }, "Every printed total it could check adds up.")
-            : "None has printed totals to check against.",
-        " Figures are shown exactly as read."
+            : cut
+              ? null
+              : "None has printed totals to check against.",
+        cut ? h("b", { class: "warn-text" }, ` Only part of ${cut === 1 ? "1 table" : `${cut} tables`} was read, so check the totals in the original.`) : " Figures are shown exactly as read."
       ),
       data.tables.map(tableCard),
       data.more_tables ? h("p", { class: "muted small" }, `${plural(data.more_tables, "more table")} not shown.`) : null
@@ -1553,16 +2211,25 @@ export function fileView(data, tab, ctx) {
   } else {
     const find = h("input", { type: "search", placeholder: "Find in this file", "aria-label": "Find in this file" });
     const parts = h("div", { class: "parts" });
-    const count = h("span", { class: "muted small" });
+    const count = h("span", { class: "muted small", role: "status" });
+    const note = h("p", { class: "muted small find-note", hidden: true });
     const draw = () => {
-      const words = find.value.toLowerCase().split(/\s+/).filter((w) => w.length > 1);
-      const shown = data.parts.filter((part) => !words.length || words.every((w) => `${part.label}\n${part.text}`.toLowerCase().includes(w)));
-      count.textContent = words.length ? `${plural(shown.length, "section")} of ${data.parts.length}` : "";
+      const typed = find.value.trim();
+      const found = typed.length > 1 ? findInParts(data.parts, typed) : null;
+      const shown = found ? found.hits.map((i) => data.parts[i]) : data.parts;
+      count.textContent = found ? `${plural(shown.length, "section")} of ${data.parts.length}` : "";
+      note.textContent = !found
+        ? ""
+        : [
+            found.whole || !shown.length ? "" : "None has it as you typed it; these have all its words.",
+            data.in_part ? "This file wasn't read to its end, so look in the original too." : "",
+          ].join(" ").trim();
+      note.hidden = !note.textContent;
       replace(
         parts,
         shown.length
-          ? shown.map((part) => h("section", { class: "part" }, part.label ? h("h3", null, part.label) : null, h("pre", null, highlight(part.text, words))))
-          : h("p", { class: "muted" }, data.parts.length ? "No section mentions that." : file.unreadable || "No readable text in this file. It is probably a scan or a picture.")
+          ? shown.map((part) => h("section", { class: "part" }, part.label ? h("h3", null, part.label) : null, h("pre", null, found ? highlight(part.text, found.pattern) : part.text)))
+          : h("p", { class: "muted" }, data.parts.length ? "No section has that." : file.unreadable || (PICTURED.test(file.kind) ? "No readable text in this file. It is probably a scan or a picture." : "No readable text in this file."))
       );
     };
     let timer = 0;
@@ -1571,7 +2238,7 @@ export function fileView(data, tab, ctx) {
       timer = setTimeout(draw, 120);
     });
     draw();
-    content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), parts);
+    content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), note, parts);
   }
   return h(
     "article",

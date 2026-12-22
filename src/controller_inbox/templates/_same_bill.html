@@ -1,0 +1,21 @@
+{# The other email with the same invoice number, what differs, and the two answers (same_bill.py), as the workspace has
+   it (copyBox in ui/reader.js). Needs: email, copy. #}
+{% if copy %}
+<section class="panel same-bill" id="same-bill">
+  {% for other in copy.others %}
+  <p><b>Same number as <a data-full href="/inbox/{{ other.id }}">{{ other.sender }}'s email of {{ other.when }}</a>.</b>
+    {% if other.same_file %}Same file, sent twice.{% endif %}{% if other.done %} You marked that one done.{% endif %}
+    {% if other.differs %}<mark class="not-same">{{ other.differs }}.</mark>{% elif not other.same_file %}Same amount.{% endif %}</p>
+  {% endfor %}
+  {% if copy.more %}<p>{{ copy.more }} more email{{ '' if copy.more == 1 else 's' }} with this number.</p>{% endif %}
+  {% if copy.closed %}<p class="muted">You closed this one as another copy.</p>
+  {% else %}
+  <form method="post" action="/inbox/{{ email.id }}/copy" class="same-bill-answers">
+    {% if copy.bills > 1 %}<a class="ghost" href="/bills">Mark it in Bills to pay</a>{% elif not copy.which %}<button type="submit" name="answer" value="same">Same bill: close this copy</button>{% endif %}
+    {% if copy.which %}<button type="submit" name="answer" value="this">Same bill: this one holds</button>
+    {% if copy.bills <= 1 %}<button type="submit" name="answer" value="other">Same bill: the other one holds</button>{% endif %}{% endif %}
+    <button type="submit" name="answer" value="different" class="ghost">Different bills</button>
+  </form>
+  {% endif %}
+</section>
+{% endif %}

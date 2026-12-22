@@ -1,0 +1,969 @@
+"""The classic pages in a real browser: they aren't loaded again under what is being typed, fit their window whatever
+is in a mail, say what a button did in sight and once, and come back to the same place in a long list."""
+
+from __future__ import annotations
+
+import unicodedata
+import threading
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from controller_inbox import documents, fraud, web
+from controller_inbox.digest import build_digest
+from controller_inbox.models import AttachmentRecord, DocumentType
+from liveserver import serving
+from test_classic_pages import FINDS, LINES
+
+AFTER_POLL = 2500  # ms: the pages ask every 1.2 s whether the run is over
+
+
+@pytest.fixture
+def desk(settings, loaded):
+    app = web.create_app(settings, loaded)
+    with serving(app) as base:
+        yield SimpleNamespace(url=base, job=app.state.job, store=loaded, settings=settings)
+
+
+@contextmanager
+def running(job, result=None):
+    """Something is being processed until ``over()`` is called."""
+    end = threading.Event()
+
+    def work(progress):
+        progress("reading", 1, 4, "An email")
+        end.wait(60)
+        return result or {"ingested": 2}
+
+    def over():
+        end.set()
+
+    assert job.start(work)
+    try:
+        yield over
+    finally:
+        end.set()
+
+
+def the_run_ends(page, over):
+    with page.expect_response(lambda r: r.url.endswith("/process/status") and '"running"' not in r.text()):
+        over()
+    page.wait_for_timeout(300)
+
+
+# The page isn't loaded again under what is being typed --------------------------------------------------------
+
+
+def test_today_shows_the_new_mail_by_itself_when_nobody_is_using_it(desk, page):
+    page.goto(f"{desk.url}/settings")
+    with running(desk.job) as over:
+        page.goto(f"{desk.url}/?notice=processing")
+        assert "Processing started" in page.inner_text(".notice")
+        over()
+        page.wait_for_selector(".job.done")
+    assert "Read 2 new files" in page.inner_text(".job.done") and page.locator(".notice").count() == 0
+    page.go_back()
+    page.wait_for_url("**/settings")  # not Today again, saying that processing started
+
+
+@pytest.mark.parametrize("using", ["preview", "question", "answer"])
+def test_today_isnt_loaded_again_under_what_is_being_typed(desk, page, using):
+    with running(desk.job) as over:
+        page.goto(desk.url)
+        if using == "preview":
+            page.click(".focus-item:not(.fraud) .focus-top a")
+            page.click(".preview summary:has-text('Wrong category?')")
+            field = page.locator(".preview textarea[name=reason]")
+        else:
+            page.click("#chat-toggle")
+            field = page.locator("#chat textarea")
+        field.fill("Friday files from this vendor are")
+        if using == "question":
+            page.click("#chat [data-action='close-chat']")  # put aside, not sent
+        the_run_ends(page, over)
+        page.wait_for_selector(".job.done a")
+        assert page.inner_text(".job.done").split() == "Processed. Show the new mail".split()
+        assert not page.locator(".job .job-stop, .job progress").count()
+        page.wait_for_timeout(AFTER_POLL)
+        assert field.input_value() == "Friday files from this vendor are"
+        assert page.locator("#drawer").is_visible() == (using == "preview")
+    page.keyboard.press("Escape")
+    page.click(".job.done a")
+    page.wait_for_selector(".job.done:has-text('Read 2 new files')")
+
+
+def test_setup_isnt_loaded_again_under_a_choice_not_saved_yet(desk, page, monkeypatch):
+    monkeypatch.setattr(web.semantic, "embedding_model", lambda settings: "nomic-embed-text")
+    with running(desk.job, {"kind": "index", "indexed": 3}) as over:
+        page.goto(f"{desk.url}/settings#search")
+        page.select_option("[data-tz-select]", "America/Los_Angeles")
+        the_run_ends(page, over)
+        page.wait_for_selector(".search-job a")
+        page.wait_for_timeout(AFTER_POLL)
+        assert page.input_value("[data-tz-select]") == "America/Los_Angeles"
+        page.click(".search-job a")
+        page.wait_for_selector("#search .search-action")
+    with running(desk.job, {"kind": "index", "indexed": 3}) as over:
+        page.goto(f"{desk.url}/settings")
+        page.wait_for_selector(".search-job")
+        over()
+        page.wait_for_selector("#search .search-action")  # nothing in use: by itself
+
+
+# Every page fits its window -----------------------------------------------------------------------------------
+
+LINK = "https://nam02.safelinks.protection.outlook.com/?url=" + "https%3A%2F%2Fportal.harbor.example%2Finvoices%2F" * 9
+FILE = "Harbor_Packaging_2026-09_statement_of_account_and_open_invoices_FINAL_signed_by_controller_v12.pdf"
+ADDRESS = "accounts.receivable.department.north.america.shared.mailbox@harbor-packaging-international.example"
+
+TOO_WIDE = """() => {
+  const main = document.querySelector('.main, body > main');
+  const over = [];
+  if (document.documentElement.scrollWidth > innerWidth) over.push('page ' + document.documentElement.scrollWidth);
+  if (main.scrollWidth > main.clientWidth) over.push('main ' + main.scrollWidth + ' of ' + main.clientWidth);
+  const drawer = document.querySelector('.drawer-body');
+  if (drawer && drawer.scrollWidth > drawer.clientWidth) over.push('preview ' + drawer.scrollWidth);
+  for (const button of document.querySelectorAll('.preview-done button, .actions button, .fraud-panel button')) {
+    const box = button.getBoundingClientRect();
+    if (box.width && button.checkVisibility() && box.right > innerWidth) over.push(button.textContent.trim() + ' ends at ' + Math.round(box.right));
+  }
+  return over;
+}"""
+
+
+def _long_mail(store, id="long-words"):
+    email = replace(store.get_email("demo-inv-10482"))
+    email.id = id
+    email.sender_email = ADDRESS
+    email.sender_name = ""
+    email.subject = "Statement " + FILE
+    email.body_text = f"Please see {LINK} and reply."
+    email.summary = f"See {LINK}"
+    text = f"Statement of account\n{LINK}\nTotal $1,980.00"
+    email.attachments = [
+        AttachmentRecord(
+            id=f"{id}-1", email_id=email.id, filename=FILE, content_type="application/pdf", size_bytes=900, sha256="x",
+            extracted_text=text, document_type=email.category, document_confidence=0.9,
+        )
+    ]
+    email.actions = [replace(action, id=f"{id}-task-{i}", email_id=email.id, title=f"Open {LINK}", detail=LINK) for i, action in enumerate(email.actions[:1])]
+    store.upsert_email(email)
+    day = datetime(2026, 9, 22, 12, tzinfo=timezone.utc)
+    build_digest(store, as_of=day.date(), generated_at=day)
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/inbox/long-words", "/inbox/long-words/files/1", "/", "/folder/important", "/actions?status=all", "/later", "/digest", "/digest/2026-09-22.html",
+     "/coding?status=all", "/fraud", "/settings", "/no-such-page", "preview"],
+)
+def test_no_page_is_wider_than_its_window(desk, page, path):
+    _long_mail(desk.store)
+    page.goto(desk.url + ("/folder/important" if path == "preview" else path))
+    if path == "preview":
+        page.click("a[href='/inbox/long-words']")
+        page.wait_for_selector(".preview")
+        page.click(".preview summary:has-text('Wrong category?')")
+    wide = {}
+    for width in (360, 390, 768, 981, 985, 1000, 1024, 1280, 1440):
+        page.set_viewport_size({"width": width, "height": 900})
+        if over := page.evaluate(TOO_WIDE):
+            wide[width] = over
+    assert not wide
+
+
+@pytest.mark.parametrize("width", [360, 390, 1280])
+def test_the_later_menu_opens_inside_the_window(desk, page, width):
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{desk.url}/inbox/demo-inv-10482")
+    page.click(".preview-done details.later summary")
+    menu = page.locator(".later-pop").bounding_box()
+    assert menu["x"] >= 0 and menu["x"] + menu["width"] <= width
+    assert not page.evaluate(TOO_WIDE)
+
+
+LISTS = ["/folder/important", "/inbox", "/actions?status=all", "/later", "/attachments", "/coding?status=all", "/bills", "/fraud", "/digests"]
+SPLIT_WORDS = """() => [...document.querySelectorAll('table.mail .from')].filter((el) => {
+  const natural = document.createElement('span');
+  natural.style.cssText = 'position: absolute; width: min-content; overflow-wrap: normal; font: ' + getComputedStyle(el).font;
+  natural.textContent = el.textContent;
+  document.body.append(natural);
+  const wide = !el.textContent.includes('@') && natural.offsetWidth > el.clientWidth;
+  natural.remove();
+  return wide;
+}).map((el) => el.textContent)"""
+LIST_WIDTHS = """() => [...document.querySelectorAll('.table-wrap')].map((box) => box.scrollWidth - box.clientWidth)"""
+
+
+def test_one_long_link_or_name_makes_no_list_wider(desk, page):
+    """A list scrolls sideways in its own box, so one mail's long link took every row's Done out of sight with it."""
+    def widths():
+        found = {}
+        for path in LISTS:
+            page.goto(desk.url + path)
+            for width in (360, 768, 981, 1024, 1280, 1440):
+                page.set_viewport_size({"width": width, "height": 900})
+                found[path, width] = max(page.evaluate(LIST_WIDTHS), default=0)
+        return found
+
+    def put_away(email_id):
+        with desk.store.connect() as conn:
+            conn.execute("UPDATE emails SET later_until = '2027-01-04' WHERE id = ?", (email_id,))
+
+    put_away("demo-inv-10482-dup")
+    before = widths()
+    _long_mail(desk.store)
+    _long_mail(desk.store, "long-later")
+    put_away("long-later")
+    with desk.store.connect() as conn:
+        conn.execute(
+            "INSERT INTO fraud_checks(email_id, score, level, signals, checked_at)"
+            " VALUES ('long-words', 30, 'caution', '[{\"label\": \"A link to check\", \"points\": 30}]', '2026-09-22')"
+        )
+    after = widths()
+    assert {where: (before[where], over) for where, over in after.items() if over > before[where] + 40} == {}
+    assert {where: over for where, over in after.items() if where[1] >= 1280 and over} == {}
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.goto(f"{desk.url}/folder/important")
+    done = page.locator("#mail-long-words button").first.bounding_box()
+    assert done["x"] + done["width"] <= 1280, "Done is in sight"
+    # Words are still whole beside it: a sender's name isn't squeezed to a few letters a line.
+    for width in (981, 1280):
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate(SPLIT_WORDS) == []
+
+
+# What a button did is said in sight, and once -------------------------------------------------------------------
+
+IN_SIGHT = """el => { const box = el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight && box.width > 0; }"""
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/settings?notice=vision-saved#vision",
+        "/settings?notice=context#context",
+        "/settings?notice=indexing#search",
+        "/settings?notice=model-wait#model-wait",  # no such section while no model runs: at the top of the page, as it is
+        "/inbox/demo-bec-wire?notice=fraud-freemail#fraud",
+        "/inbox/demo-newsletter?notice=fraud-safe#fraud",
+        "/inbox/demo-inv-10482?notice=coding-confirmed#coding",
+        "/inbox/demo-inv-10482?notice=indexed#files",
+        "/inbox/demo-newsletter?notice=correct-why#correct",
+    ],
+)
+def test_what_a_button_did_is_said_where_the_page_goes_back_to(desk, page, path, width):
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(desk.url + path)
+    key = path.split("notice=")[1].split("#")[0]
+    said = page.locator(".notice", has_text=web.NOTICES[key][:40])
+    said.wait_for()
+    for _ in range(30):  # the page goes to its section once its letters are in; a busy machine takes longer over it
+        if said.evaluate(IN_SIGHT):
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(200)
+    assert said.count() == 1 and said.evaluate(IN_SIGHT)
+
+
+def test_a_notice_that_takes_many_lines_is_in_sight_whole(desk, page):
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.add_init_script("document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('style'); s.textContent = '.notice { font-size: 24px }'; document.head.append(s); })")
+    page.goto(f"{desk.url}/inbox/demo-bec-wire?notice=fraud-freemail#fraud")
+    said = page.locator(".notice", has_text="That is a free email service")
+    said.wait_for()
+    page.wait_for_timeout(300)
+    assert said.bounding_box()["height"] > 120 and said.evaluate(IN_SIGHT)
+
+
+def test_a_notice_is_said_once(desk, page):
+    page.goto(f"{desk.url}/?notice=corrected")
+    assert "Category corrected" in page.inner_text(".notice")
+    assert page.url == f"{desk.url}/"
+    page.click(".focus-item:not(.fraud) .focus-top a")
+    page.click(".preview-done button:has-text('Mark done')")
+    page.wait_for_function("() => !document.querySelector('#drawer:not([hidden])')")
+    page.wait_for_url(f"{desk.url}/")
+    assert page.locator(".notice").count() == 0
+    page.goto(f"{desk.url}/inbox?q=invoice&notice=mail-gone")
+    assert page.url == f"{desk.url}/inbox?q=invoice"
+    page.goto(f"{desk.url}/actions")
+    page.go_back()
+    page.wait_for_url("**/inbox?q=invoice")
+    assert page.locator(".notice").count() == 0
+
+
+# Done in a long list ----------------------------------------------------------------------------------------------
+
+
+def _long_folder(store, count=260):
+    base = replace(store.get_email("demo-newsletter"), folder="important", attachments=[], actions=[])
+    for i in range(count):
+        store.upsert_email(replace(base, id=f"row-{i:03}", subject=f"Row {i:03}", importance_score=99 - i // 3))
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+@pytest.mark.parametrize("path, row, button", [("/folder/important?limit=400", "#mail-row-230", "Done"), ("/actions?status=all", ".mail tbody tr:nth-child(20)", "Done")])
+def test_done_far_down_a_list_comes_back_to_the_same_place(desk, page, path, row, button, width):
+    _long_folder(desk.store)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(desk.url + path)
+    page.locator(row).scroll_into_view_if_needed()
+    place = "() => [document.querySelector('.main').scrollTop, window.scrollY]"
+    before = page.evaluate(place)
+    assert sum(before) > 300
+    with page.expect_navigation():
+        page.locator(f"{row} button:has-text('{button}')").click()
+    assert page.url == desk.url + path
+    page.wait_for_load_state()
+    after = page.evaluate(place)
+    assert abs(sum(after) - sum(before)) < 200, (before, after)
+    # The next page is at its top as ever.
+    page.goto(f"{desk.url}/inbox")
+    assert page.evaluate(place) == [0, 0]
+
+
+def test_done_far_down_a_list_comes_back_beside_the_row_without_scripts(browser, desk):
+    _long_folder(desk.store)
+    context = browser.new_context(java_script_enabled=False, viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    page.goto(f"{desk.url}/folder/important?limit=400")
+    page.locator("#mail-row-230 button").click()
+    page.wait_for_url("**/folder/important?limit=400&closed=0#mail-row-231")
+    assert not page.locator("#mail-row-230").count()
+    box = page.locator("#mail-row-231").bounding_box()
+    assert 0 <= box["y"] < 700
+    context.close()
+
+
+def test_without_scripts_done_says_what_it_did_and_no_button_does_nothing(browser, desk):
+    """Done on Today only loaded the page again, and Draft a reply, Ask and Open in Outlook did nothing at all."""
+    context = browser.new_context(java_script_enabled=False, viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    page.goto(desk.url)
+    page.locator("#focus-rest > summary").click()
+    page.locator("li[data-email=demo-inv-10482] form[action*='/complete'] button").click()
+    page.wait_for_url("**/?last=*")
+    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Action items, Done, if you want it back."]
+    page.goto(f"{desk.url}/inbox/demo-missing-att")
+    assert "off Bills to pay" in page.locator(".preview-done").first.inner_text()
+    shown = [button.inner_text() for button in page.locator("button[type=button]").all() if button.is_visible()]
+    assert shown == [] and page.get_by_text("Download").first.is_visible()
+    page.get_by_role("button", name="Mark done").first.click()
+    page.wait_for_url("**bills=1*")
+    assert "Its bill is off Bills to pay too." in page.locator("noscript .notice").inner_text()
+    context.close()
+
+
+# The preview --------------------------------------------------------------------------------------------------------
+
+
+def test_the_keyboard_stays_in_the_preview_until_it_is_closed(desk, page):
+    page.goto(desk.url)
+    opener = page.locator(".focus-item:not(.fraud) .focus-top a").first
+    opener.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".preview")
+    where = "() => { const el = document.activeElement; return el === document.body ? 'none' : el.closest('#drawer') ? 'preview' : el.closest('#chat') ? 'chat' : 'behind'; }"
+    assert page.evaluate(where) == "preview"
+    for key in ["Tab"] * 60 + ["Shift+Tab"] * 70:
+        page.keyboard.press(key)
+        assert page.evaluate(where) != "behind", key
+    page.focus(".drawer-close")
+    page.keyboard.press("/")
+    assert page.evaluate(where) == "preview" and page.input_value(".top-search input") == ""
+    # The chat beside it can be used.
+    page.click("#chat-toggle")
+    page.fill("#chat textarea", "What is due?")
+    assert page.evaluate(where) == "chat"
+    page.click("#chat [data-action='close-chat']")
+    page.keyboard.press("Escape")
+    assert not page.locator("#drawer").is_visible()
+    assert opener.evaluate("el => el === document.activeElement"), "back on what opened it"
+    page.keyboard.press("/")
+    assert page.locator(".top-search input").evaluate("el => el === document.activeElement")
+
+
+def test_save_and_confirm_with_no_code_ticked_says_so_beside_it(desk, page, settings):
+    from controller_inbox import cost_codes
+    from openpyxl import Workbook
+
+    book = Workbook()
+    book.active.append(["Description", "Cost Code"])
+    book.active.append(["Quarry stone", "1100.6110.100"])
+    book.save(cost_codes.ensure_workbook(settings))
+    page.goto(f"{desk.url}/inbox/demo-inv-10482")
+    page.click("#coding summary")
+    page.click("#coding button:has-text('Save and confirm')")
+    assert "Tick at least one code first." in page.inner_text("#coding [data-code-pick]")
+    assert page.url.endswith("/inbox/demo-inv-10482")
+    page.check("#coding input[name=codes]")
+    assert not page.locator("#coding [data-code-pick]").is_visible()
+    page.click("#coding button:has-text('Save and confirm')")
+    page.wait_for_selector("#coding .notice:has-text('Cost code changed and confirmed')")
+
+
+def test_a_reply_typed_in_the_preview_is_kept_and_is_what_the_mail_app_gets(desk, page, monkeypatch):
+    """Reading another email, loading the page again or asking for a draft again loses nothing typed; the mail link
+    carries the words in the box, not the first draft's."""
+    from urllib.parse import unquote
+
+    drafts = iter(["First draft.", "Second draft."])
+    monkeypatch.setattr(web, "draft_reply", lambda *_a, **_k: {
+        "mode": "model", "text": next(drafts), "note": "", "mailto": "mailto:dana%40x.com?subject=RE%3A%20Hi&body=from%20the%20server"})
+    box = ".draft-box[data-draft-for='demo-newsletter']"
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    page.click(".mail-tools [data-action='draft']")
+    page.wait_for_function("box => document.querySelector(box + ' .draft-text').value === 'First draft.'", arg=box)
+    page.fill(f"{box} .draft-text", "My own words, Dana & co.")
+    href = page.get_attribute(f"{box} .draft-mailto", "href")
+    assert href.startswith("mailto:dana%40x.com?subject=RE%3A%20Hi&body=") and unquote(href.split("&body=")[1]) == "My own words, Dana & co."
+
+    page.goto(f"{desk.url}/inbox/demo-inv-10482")
+    assert not page.locator(".draft-box").is_visible(), "another email's reply isn't here"
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co."
+    page.click(".mail-tools [data-action='draft']")
+    page.wait_for_timeout(300)
+    assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co.", "back to it, not a new draft over it"
+
+    page.click(f"{box} button:has-text('Redo')")
+    page.wait_for_function("box => document.querySelector(box + ' .draft-text').value === 'Second draft.'", arg=box)
+    page.click(f"{box} button:has-text('Bring back what I had')")
+    assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co."
+    # The workspace, in the same tab, has it too.
+    page.goto(f"{desk.url}/app/mail/demo-newsletter")
+    page.wait_for_selector(".draft .draft-text")
+    assert page.input_value(".draft .draft-text") == "My own words, Dana & co."
+
+
+def test_the_full_email_page_can_mark_it_done_and_undo_it(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    page.click(".preview-done button:has-text('Mark done')")
+    page.wait_for_selector(".preview-done:has-text('Marked done')")
+    page.wait_for_timeout(600)  # Undo done stands where Mark done did: a click there at once is a double-click's second
+    assert desk.store.is_done("demo-newsletter")
+    page.click(".preview-done button:has-text('Undo done')")
+    page.wait_for_selector(".preview-done button:has-text('Mark done')")
+    assert not desk.store.is_done("demo-newsletter")
+
+
+# Done, once, with Undo --------------------------------------------------------------------------------------------
+
+
+def _toast(page):
+    return page.inner_text("#toast span") if page.locator("#toast").is_visible() else ""
+
+
+def _twice(page, x, y, gap, again=2):
+    page.mouse.move(x, y)
+    page.mouse.down(click_count=1)
+    page.mouse.up(click_count=1)
+    page.wait_for_timeout(gap)
+    page.mouse.down(click_count=again)
+    page.mouse.up(click_count=again)
+    page.wait_for_timeout(900)
+    page.wait_for_load_state("load")  # a busy computer takes longer
+
+
+# The second click of a double-click, or (a slow one) a click of its own where the first one's row was.
+@pytest.mark.parametrize("gap, again", [(0, 2), (120, 2), (250, 2), (250, 1), (450, 1)])
+@pytest.mark.parametrize("path, count", [("/folder/important", "important"), ("/actions", "open_actions")])
+def test_a_double_click_on_done_marks_one_row(desk, page, path, count, gap, again):
+    page.set_viewport_size({"width": 1280, "height": 1400})
+    page.goto(desk.url + path)
+    page.wait_for_timeout(600)
+    for_one = desk.store.counts()[count]
+    # Emails with no open task, or the tasks alone: one row is one less.
+    box = page.locator("tbody tr button:has-text('Done')").nth(3).bounding_box()
+    _twice(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, gap, again)
+    assert desk.store.counts()[count] == for_one - 1
+    assert not page.locator("#drawer").is_visible(), "nor does it open the row that came up under it"
+    # Later on, a click there marks the row that stands there now.
+    box = page.locator("tbody tr button:has-text('Done')").nth(3).bounding_box()
+    with page.expect_navigation():
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    assert desk.store.counts()[count] == for_one - 2
+
+
+@pytest.mark.parametrize("gap, again", [(60, 2), (700, 1)])
+@pytest.mark.parametrize("path, button", [
+    ("/inbox/demo-bec-wire", "#fraud button:has-text('Not fraud')"),
+    ("/inbox/demo-fyi", "#correct button:has-text('Save and learn')"),
+    ("/inbox/demo-tax", ".preview-done button:has-text('Mark done')"),
+])
+def test_a_form_pressed_twice_is_sent_once(desk, page, path, button, gap, again):
+    """A double-click, or a second click while CloseDesk still works on the first: one verdict, one correction."""
+    sent = []
+    page.on("request", lambda r: r.method == "POST" and sent.append(r.url))
+    page.goto(desk.url + path)
+    if "correct" in button:
+        page.fill("#correct textarea", "It is only a notice")
+
+    page.wait_for_timeout(600)
+    at = page.locator(button).first
+    at.scroll_into_view_if_needed()
+    box = at.bounding_box()
+    # The answer takes a second to come, as with a big mailbox.
+    page.context.new_cdp_session(page).send("Network.emulateNetworkConditions", {"offline": False, "latency": 1000, "downloadThroughput": -1, "uploadThroughput": -1})
+    _twice(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, gap, again)
+    page.wait_for_timeout(2500)
+    assert len(sent) == 1, sent
+
+
+@pytest.mark.parametrize("link, section", [("Wrong?", "correct"), ("Review", "coding")])
+def test_a_link_to_a_part_of_the_emails_page_goes_there(desk, page, link, section):
+    page.set_viewport_size({"width": 1280, "height": 600})
+    page.goto(f"{desk.url}/inbox/demo-inv-10482-dup")
+    page.click(f".tiny-link:text-is('{link}')")
+    page.wait_for_timeout(300)
+    assert page.locator("#drawer").is_hidden() and page.url.endswith(f"#{section}")
+    assert page.locator(f"#{section}").evaluate("el => { const box = el.getBoundingClientRect(); return box.top >= -1 && box.top < innerHeight; }")
+
+
+def test_see_why_in_a_preview_over_the_emails_own_page_goes_to_it(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-bec-wire")
+    page.evaluate("""() => { const a = document.createElement('a'); a.href = '/inbox/demo-bec-wire'; a.id = 'cite'; a.textContent = '[1]';
+                     document.querySelector('.detail').prepend(a); }""")  # as an answer's citation is
+    page.click("#cite")
+    page.wait_for_selector(".preview")
+    page.evaluate("""() => { const a = document.createElement('a'); a.href = '/inbox/demo-bec-wire#fraud'; a.dataset.full = ''; a.id = 'why'; a.textContent = 'See why';
+                     document.querySelector('.preview').prepend(a); }""")
+    page.click("#why")
+    assert page.locator("#drawer").is_hidden() and page.url.endswith("#fraud")
+
+
+CONTRAST = r"""el => {
+  const light = (color) => { const [r, g, b] = color.match(/[\d.]+/g).map((v) => v / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+                             return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const [a, b] = [light(getComputedStyle(el).color), light(getComputedStyle(el.closest('.warn-box')).backgroundColor)].sort((x, y) => y - x);
+  return (a + 0.05) / (b + 0.05);
+}"""
+
+
+def test_a_held_file_links_to_the_fraud_check_readably(desk, page):
+    fraud.record_fraud_verdict(desk.store, desk.settings, "demo-inv-10482", verdict="fraud")
+    page.goto(f"{desk.url}/inbox/demo-inv-10482/files/1")
+    link = page.locator(".warn-box a")
+    assert link.evaluate(CONTRAST) >= 4.5
+    link.click()
+    page.wait_for_url("**/inbox/demo-inv-10482#fraud")
+    assert page.locator("#fraud button:has-text('Not fraud')").is_visible()
+
+
+def test_review_warning_on_a_bill_goes_to_the_fraud_check(desk, page):
+    fraud.record_fraud_verdict(desk.store, desk.settings, "demo-inv-10482", verdict="fraud")
+    page.goto(f"{desk.url}/bills")
+    page.locator(".review-warning").first.click()
+    page.wait_for_url("**/inbox/*#fraud")
+
+
+def test_a_double_click_opens_the_preview_and_leaves_it_open(desk, page):
+    page.goto(f"{desk.url}/folder/important")
+    subject = page.locator("tbody tr a.subj").nth(3)
+    subject.scroll_into_view_if_needed()
+    box = subject.bounding_box()
+    _twice(page, box["x"] + 30, box["y"] + 8, 0)
+    assert page.locator("#drawer").is_visible()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+@pytest.mark.parametrize("path, row", [("/folder/important", "tr#mail-demo-tax"), ("/folder/important", "tr#mail-demo-missing-att"), ("/bills", "tr[data-email='demo-inv-10482']")])
+def test_done_on_an_email_says_which_with_an_undo(desk, page, path, row, width):
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(desk.url + path)
+    page.wait_for_timeout(600)
+    id = page.get_attribute(row, "data-email")
+    open_before = [a.id for a in desk.store.get_email(id).actions if a.status.value == "open"]
+    subject = page.locator(f"{row} .subj").inner_text()
+    with page.expect_navigation():
+        page.locator(f"{row} button:has-text('Done')").click()
+    page.wait_for_selector("#toast button")
+    closed = "open task" if len(open_before) == 1 else f"{len(open_before)} open tasks"
+    bill = ". Its bill is off Bills to pay too" if "folder" in path and "missing" in id else ""
+    assert _toast(page) == f"Marked done, with its {closed}: {subject}{bill}"
+    assert page.url == desk.url + path and desk.store.is_done(id)
+    with page.expect_navigation():
+        page.click("#toast button:has-text('Undo')")
+    page.wait_for_selector("#toast:not([hidden])")
+    assert _toast(page) == f"Put back: {subject}" and not page.locator("#toast button").count()
+    assert not desk.store.is_done(id) and page.locator(row).is_visible()
+    assert [a.id for a in desk.store.get_email(id).actions if a.status.value == "open"] == open_before
+
+
+def test_not_a_bill_says_which_with_an_undo(desk, page):
+    page.goto(f"{desk.url}/bills")
+    page.wait_for_timeout(600)
+    rows = page.locator("table.bills tbody tr").count()
+    row = "tr[data-email='demo-inv-10482']"
+    with page.expect_navigation():
+        page.locator(f"{row} button:has-text('Not a bill')").click()
+    page.wait_for_selector("#toast button")
+    assert _toast(page) == "Taken off, not a bill: INV-10482" and not page.locator(".main > .notice").count()
+    assert page.url == f"{desk.url}/bills" and page.locator("#bills-off tbody tr").count() == 1
+    with page.expect_navigation():
+        page.click("#toast button:has-text('Undo')")
+    page.wait_for_selector("#toast:not([hidden])")
+    assert _toast(page) == "Put back: INV-10482" and not page.locator(".main > .notice").count()
+    assert page.locator("#bills-off").count() == 0 and page.locator("table.bills tbody tr").count() == rows
+    # Refused (its files were read again meanwhile): only the reason is said.
+    page.evaluate(f"document.querySelector(\"{row} input[name=bill]\").value = 'gone'")
+    with page.expect_navigation():
+        page.locator(f"{row} button:has-text('Done')").click()
+    page.wait_for_timeout(300)
+    assert "read again since" in page.inner_text(".main > .notice") and not page.locator("#toast button").count()
+
+
+@pytest.mark.parametrize("path, row", [("/", ".focus-item:has(form[action*='/complete'])"), ("/actions", "tbody tr:has(form[action*='/complete'])")])
+def test_done_on_a_task_says_which_with_an_undo_for_that_task_alone(desk, page, path, row):
+    page.goto(desk.url + path)
+    page.wait_for_timeout(600)
+    item = page.locator(row).nth(1)
+    title = item.locator(".focus-top a, strong").first.inner_text()
+    before = desk.store.counts()
+    with page.expect_navigation():
+        item.locator("form[action*='/complete'] button").click()
+    page.wait_for_selector("#toast button")
+    said, last = _toast(page), ". It was the last task, so the email is done too"
+    assert said in (f"Marked done: {title}", f"Marked done: {title}{last}")
+    assert desk.store.counts()["open_actions"] == before["open_actions"] - 1
+    assert desk.store.counts()["important"] == before["important"] - said.endswith(last)
+    with page.expect_navigation():
+        page.click("#toast button:has-text('Undo')")
+    assert desk.store.counts() == before
+
+
+@pytest.mark.parametrize("asked, said", [("Can you send it by end of day?", "day? It was the last"), ("Call them now!", "now! It was the last"), ("Send the W-9", "W-9. It was the last")])
+def test_no_full_stop_after_a_question(desk, page, asked, said):
+    page.goto(f"{desk.url}/actions")
+    page.wait_for_timeout(600)
+    for form in page.locator("form[action*='/complete']").all():
+        task = form.get_attribute("action").split("/")[2]
+        email = next(email for email in desk.store.list_emails(limit=200) if task in {item.id for item in email.actions})
+        if sum(item.status.value == "open" for item in email.actions) == 1 and email.category.value == "reply_needed":
+            break
+    form.evaluate("(form, what) => (form.dataset.what = what)", asked)
+    with page.expect_navigation():
+        form.locator("button").first.click()
+    page.wait_for_selector("#toast button")
+    assert said in _toast(page), _toast(page)
+
+
+def test_marked_done_goes_by_itself_and_isnt_said_again(desk, page):
+    page.goto(f"{desk.url}/folder/important")
+    page.wait_for_timeout(600)
+    with page.expect_navigation():
+        page.locator("tbody tr button:has-text('Done')").nth(2).click()
+    page.wait_for_selector("#toast button")
+    page.reload()
+    page.wait_for_timeout(300)
+    assert not page.locator("#toast").is_visible(), "a reload does nothing, so it says nothing"
+    # Refused (its email went meanwhile): the notice says so, and nothing says it was done.
+    page.evaluate("document.querySelector('tbody tr form').action = '/inbox/gone/done?next=/folder/important'")
+    with page.expect_navigation():
+        page.locator("tbody tr button").first.click()
+    page.wait_for_timeout(300)
+    assert "no longer in CloseDesk" in page.inner_text(".notice") and "Marked done" not in _toast(page)
+
+
+# The same place in a long list ------------------------------------------------------------------------------------
+
+PLACE = "() => document.querySelector('.main').scrollTop + window.scrollY"
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_back_and_reload_come_back_to_the_place_in_a_long_list(desk, page, width):
+    _long_folder(desk.store)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{desk.url}/folder/important?limit=400")
+    page.locator("#mail-row-230").scroll_into_view_if_needed()
+    before = page.evaluate(PLACE)
+    page.locator("#mail-row-230 a.subj").click()
+    page.click(".drawer-full")
+    page.wait_for_url("**/inbox/row-230")
+    page.go_back()
+    page.wait_for_selector("#mail-row-230")
+    page.wait_for_timeout(300)
+    assert before > 3000 and abs(page.evaluate(PLACE) - before) < 200
+    page.reload()
+    page.wait_for_timeout(300)
+    assert abs(page.evaluate(PLACE) - before) < 200
+    page.goto(f"{desk.url}/folder/important?limit=400")  # opened anew: from its top
+    assert page.evaluate(PLACE) == 0
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_show_200_more_goes_on_where_the_list_stopped(desk, page, width):
+    _long_folder(desk.store)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{desk.url}/folder/important")
+    last = page.locator("tbody tr").last.get_attribute("id")
+    page.click("text=Show 200 more")
+    page.wait_for_url(f"**/folder/important?limit=400#{last}")
+    page.wait_for_timeout(200)
+    assert 0 <= page.locator(f"#{last}").bounding_box()["y"] < 700
+
+
+def _later(page):
+    page.click(".preview details.later summary")
+    page.locator(".preview .later-menu button").first.click()
+
+
+def _correct(page):
+    page.click(".preview summary:has-text('Wrong category?')")
+    page.select_option(".preview select[name=category]", "newsletter")
+    page.fill(".preview textarea[name=reason]", "It is a newsletter.")
+    page.click(".preview button:has-text('Save correction')")
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+@pytest.mark.parametrize("act, said", [(_later, "Put away until"), (_correct, "Category corrected")])
+def test_what_the_preview_did_leaves_the_list_where_it_was(desk, page, act, said, width):
+    _long_folder(desk.store)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{desk.url}/folder/important?limit=400")
+    page.locator("#mail-row-200").scroll_into_view_if_needed()
+    page.locator("#mail-row-200 a.subj").click()
+    page.wait_for_selector(".preview")
+    before = page.evaluate(PLACE)
+    with page.expect_navigation():
+        act(page)
+    page.wait_for_timeout(300)
+    assert before > 3000 and abs(page.evaluate(PLACE) - before) < 250
+    # The notice at the top is out of sight there, so it is said where the page is.
+    assert said in _toast(page)
+
+
+def test_a_group_of_bills_that_was_open_stays_open(desk, page):
+    from controller_inbox.models import RawMessage
+    from controller_inbox.pipeline import process_message
+
+    now = datetime(2026, 9, 22, 12, tzinfo=timezone.utc)
+    for i in range(3):
+        raw = RawMessage(
+            id=f"old-{i}", subject=f"Invoice OLD-10{i}", sender_name="Harbor", sender_email="ap@harbor.example", received_at=now.replace(month=7),
+            body_text=f"Invoice number: OLD-10{i}\nAmount due: $700.00\nDue date: August 1, 2026", body_preview="", has_attachments=False, internet_message_id=f"<old-{i}@x>",
+        )
+        process_message(raw, desk.store, desk.settings, now=now)
+    page.goto(f"{desk.url}/bills")
+    page.wait_for_timeout(600)
+    page.click("#bills-old summary")
+    before = page.locator("#bills-old tbody tr").count()
+    with page.expect_navigation():
+        page.locator("#bills-old tbody button").first.click()
+    page.wait_for_load_state()
+    assert page.locator("#bills-old tbody tr").count() == before - 1 and page.locator("#bills-old tbody tr").first.is_visible()
+
+
+# CloseDesk has closed ---------------------------------------------------------------------------------------------
+
+CLOSED = "CloseDesk isn't answering. If it has closed, double-click CloseDesk to start it again."
+
+
+def test_every_button_says_so_when_closedesk_has_closed(desk, page):
+    page.goto(f"{desk.url}/folder/important")
+    page.locator("#mail-demo-tax a.subj").click()
+    page.click(".preview [data-action='draft']")
+    page.wait_for_function("() => document.querySelector('.preview .draft-text').value")
+    page.route("**/*", lambda route: route.abort())
+    page.click(".preview .draft-box [data-action='draft']")
+    page.wait_for_function("(said) => document.querySelector('.preview .draft-note').textContent === said", arg=CLOSED)
+    page.click(".preview [data-action='open-original']")
+    page.wait_for_selector("#toast:not([hidden])")
+    assert _toast(page) == CLOSED
+    page.keyboard.press("Escape")
+    page.locator("#mail-demo-pbc a.subj").click()
+    page.wait_for_selector(".drawer-body .warn-box")
+    assert page.inner_text(".drawer-body") == CLOSED and page.url == f"{desk.url}/folder/important"
+    # Started again: the next click opens it.
+    page.unroute("**/*")
+    page.keyboard.press("Escape")
+    page.locator("#mail-demo-pbc a.subj").click()
+    page.wait_for_selector(".preview")
+
+
+def test_the_run_on_today_says_so_when_closedesk_has_closed(desk, page):
+    with running(desk.job) as over:
+        page.goto(desk.url)
+        page.wait_for_function("() => document.querySelector('.job strong').textContent.includes('1 of 4')")
+        page.route("**/process/status", lambda route: route.abort())
+        page.wait_for_function("() => document.querySelector('.job').innerText.includes(\"isn't answering\")", timeout=8000)
+        assert " ".join(page.inner_text(".job").split()) == CLOSED
+        page.unroute("**/process/status")
+        page.wait_for_function("() => document.querySelector('.job strong').textContent.includes('1 of 4')")
+        assert page.locator(".job progress").is_visible()
+        over()
+        page.wait_for_selector(".job.done")
+
+
+def test_the_chat_popped_out_is_still_about_the_email_open(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-tax")
+    page.click("#chat-toggle")
+    with page.expect_popup() as opened:
+        page.click("[data-action='popout-chat']")
+    chat = opened.value
+    chat.wait_for_selector(".chat-about")
+    assert "Notice CP2000" in chat.inner_text(".chat-about")
+    chat.fill("#chat textarea", "How much is it?")
+    chat.keyboard.press("Enter")
+    chat.wait_for_function("() => document.querySelector('.chat-log').innerText.includes('$3,410.00')")
+    chat.click("text=Ask about all mail")
+    assert chat.url == f"{desk.url}/chat/window" and not chat.locator(".chat-about").count()
+
+
+# Find in this file ------------------------------------------------------------------------------------------------
+
+
+def test_the_workspace_finds_in_a_file_as_the_classic_page_does(desk, page):
+    page.goto(f"{desk.url}/app")
+    parts = [{"label": f"part {i}", "text": line} for i, line in enumerate(LINES, start=1)]
+    found = page.evaluate(
+        """async ([parts, all]) => {
+          const { findInParts, piecesFound } = await import('/static/ui/find.js');
+          return all.map((typed) => {
+            const f = findInParts(parts, typed);
+            return [f.whole, f.hits, f.hits.map((i) => piecesFound(parts[i].text, f.pattern))];
+          });
+        }""",
+        [parts, [typed for typed, _, _ in FINDS]],
+    )
+    here = [documents.find_in_parts([documents.Part(p["label"], p["text"]) for p in parts], typed) for typed, _, _ in FINDS]
+    assert found == [[f.whole, f.hits, [[list(piece) for piece in f.pieces(LINES[i])] for i in f.hits]] for f in here]
+
+
+def _ledger(store, pages=30, end=""):
+    text = "\n".join(f"[page {i}]\n" + "Line of the ledger\n" * 30 + ("Harbor 12,850.00\n" if i > 9 else "") for i in range(1, pages + 1)) + end
+    att = AttachmentRecord(
+        id="demo-newsletter:ledger.pdf", email_id="demo-newsletter", filename="ledger.pdf", content_type="application/pdf", size_bytes=2_000,
+        extracted_text=text, sha256="b" * 64, document_type=DocumentType.OTHER, document_confidence=0.5,
+    )
+    store.upsert_email(replace(store.get_email("demo-newsletter"), attachments=[att]))
+
+
+@pytest.mark.parametrize("scripts", [True, False])
+def test_find_goes_to_the_first_place_it_found(browser, desk, scripts):
+    _ledger(desk.store)
+    context = browser.new_context(java_script_enabled=scripts, viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    page.goto(f"{desk.url}/inbox/demo-newsletter/files/1")
+    page.fill(".file-search input", "$12,850")
+    page.click(".file-search button")
+    page.wait_for_url("**/files/1?q=*#found")
+    assert "is in 21 of 30 sections" in page.inner_text(".notice")
+    assert 0 < page.locator("mark").first.bounding_box()["y"] < 700
+    context.close()
+
+
+def test_the_workspaces_find_says_when_the_file_wasnt_read_to_its_end(desk, page):
+    _ledger(desk.store, end="\n[CloseDesk stopped reading here: the file is very long.]")
+    page.goto(f"{desk.url}/app/mail/demo-newsletter/file/1?tab=text")
+    page.fill("input[aria-label='Find in this file']", "12850.00")
+    page.wait_for_function("() => document.querySelector('.find').innerText.includes('21 sections of 30')")
+    assert "wasn't read to its end" in page.inner_text(".find-note") and page.locator(".part mark").count() == 21
+
+
+# The look of it ---------------------------------------------------------------------------------------------------
+
+BROKEN = """() => {
+  const out = [];
+  for (const el of document.querySelectorAll('.bill-totals b, table.bills td.num')) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    if (new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size > 1) out.push('in two lines: ' + el.textContent);
+  }
+  for (const el of document.querySelectorAll('table.bills code, table.bills .review-warning')) {
+    const cell = el.closest('td').getBoundingClientRect(), box = el.getBoundingClientRect(), wrap = el.closest('.table-wrap').getBoundingClientRect();
+    if (box.right > cell.right || box.right > wrap.right) out.push('past its cell: ' + el.textContent);
+  }
+  return out;
+}"""
+
+
+@pytest.mark.parametrize("width", [700, 768, 1000, 1024, 1100, 1280])
+def test_bills_fit_their_columns(desk, page, monkeypatch, width):
+    from controller_inbox import bills
+
+    real = bills.board
+
+    def board(*args):
+        found = real(*args)
+        for group in found["groups"]:
+            group["totals"] = ["$1,176,740.01"]
+            for bill in group["bills"]:
+                bill.update(amount_label="$1,176,740.01", codes=["1100.6110.100"])
+        found["held"] = [dict(bill) for group in found["groups"] for bill in group["bills"]][:1]
+        return found
+
+    monkeypatch.setattr(bills, "board", board)
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{desk.url}/bills")
+    assert page.locator(".review-warning").count() and page.locator("table.bills code").count()
+    assert page.evaluate(BROKEN) == []
+
+
+# A sheet's width inside its margins, in CSS pixels: Letter and A4 with a browser's own margins, and Letter with an inch.
+@pytest.mark.parametrize("paper", [739, 717, 624])
+def test_every_list_fits_the_paper_with_all_its_columns(desk, page, paper):
+    _long_mail(desk.store)
+    page.set_viewport_size({"width": paper, "height": 900})
+    page.emulate_media(media="print")
+    for path in ("/", "/digest", "/digests", "/folder/important", "/actions", "/later", "/inbox", "/attachments", "/coding?status=all", "/bills", "/fraud", "/inbox/long-words"):
+        page.goto(desk.url + path)
+        wide = page.evaluate(
+            "() => [...document.querySelectorAll('.main *')].filter((el) => el.checkVisibility() && el.getBoundingClientRect().right > innerWidth + 1).map((el) => el.tagName + '.' + el.className)"
+        )
+        assert wide == [], path
+        for hidden in (".rail", ".top-search", "#chat-toggle", ".toolbar input", "table.mail button", ".today-note", ".written-hint", "a[download]"):
+            assert not page.locator(hidden).filter(visible=True).count(), (path, hidden)
+        heads = page.locator("table.mail thead th").all_inner_texts()
+        assert all(page.locator("table.mail thead").nth(i).is_visible() for i in range(page.locator("table.mail thead").count())), (path, heads)
+
+
+def test_a_printed_list_has_its_amounts(desk, page):
+    import io
+
+    from pypdf import PdfReader
+
+    page.goto(f"{desk.url}/folder/important")
+    for paper in ("Letter", "A4"):
+        margin = {side: "0.4in" for side in ("top", "bottom", "left", "right")}
+        text = "".join(sheet.extract_text() for sheet in PdfReader(io.BytesIO(page.pdf(format=paper, margin=margin))).pages)
+        assert "$48,500.00" in text and "FILES" in text.upper() and "Search all mail" not in text, paper
+
+
+def test_a_list_printed_sideways_has_every_row(desk, page):
+    import io
+
+    from pypdf import PdfReader
+
+    page.goto(f"{desk.url}/actions")
+    rows = page.locator("tbody tr td.words a").all_inner_texts()
+    assert len(rows) == page.locator("tbody tr").count()
+    sheets = PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages
+    assert len(sheets) > 1, "the list runs over the first sheet"
+
+    def letters(text):  # the PDF's text leaves out some dashes and brackets, and writes some fonts' "ff" as one letter
+        return "".join(filter(str.isalnum, unicodedata.normalize("NFKC", text)))
+
+    text = letters("".join(sheet.extract_text() for sheet in sheets))
+    assert [row for row in rows if text.count(letters(row)) < rows.count(row)] == []
+
+
+def test_the_box_for_why_a_category_was_wrong_looks_like_the_others(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    look = "el => { const s = getComputedStyle(el); return [s.fontFamily, s.borderTopColor, s.borderTopWidth]; }"
+    assert page.locator(".correct textarea").evaluate(look) == page.locator(".correct select").evaluate(look)
+
+
+def test_a_phones_rows_name_their_figures(desk, page):
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto(f"{desk.url}/folder/important")
+    cell = page.locator("td[data-label='Files']:not(.empty)").first
+    assert cell.is_visible() and "Files" in cell.evaluate("el => getComputedStyle(el, '::before').content")
+    assert not page.locator("td.empty").filter(visible=True).count(), "a count of nothing isn't shown"
+    page.set_viewport_size({"width": 1280, "height": 800})
+    assert cell.evaluate("el => getComputedStyle(el, '::before').content") == "none"

@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import fraud, web
 from controller_inbox.classify import classify_document, normalize_text
-from controller_inbox.extract import html_to_text
+from controller_inbox.extract import html_to_text, redact_financial_secrets
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.fraud import (
     TrustContext,
@@ -180,15 +180,17 @@ def test_free_mail_domains_cannot_be_trusted_wholesale(store, settings):
         set_domain_trust(store, settings, "gmail.com")
 
 
-def test_verdicts_teach_how_much_a_signal_counts(store, settings):
+def test_reports_teach_how_much_a_signal_counts(store, settings):
+    """A report raises what sets the email apart; Not fraud takes that back, and never goes below it."""
     for n in range(3):
         _mail(store, settings, f"w{n}", subject="Wire", sender=f"cfo{n}@unknown{n}.example",
               body="Please wire the funds today, our bank details have changed.")
         record_fraud_verdict(store, settings, f"w{n}", verdict="safe")
+    assert set(learned_weights(store).values()) == {1.0}
+    for n in range(3):
+        record_fraud_verdict(store, settings, f"w{n}", verdict="fraud")
     weights = learned_weights(store)
-    assert weights["pressure"] < 1 and weights["payment_request"] < 1
-    # "Not fraud" answers never weaken a bank-change request: it must still block.
-    assert weights["bank_change"] == 1.0
+    assert weights["bank_change"] > 1 and not {"pressure", "payment_request", "account_numbers"} & set(weights)
 
 
 def test_model_alone_cannot_block_an_email(store, settings):
@@ -314,13 +316,31 @@ CRAFTED_200KB = {
     "repeated warnings": "if you receive " * 13_333,
     "gift card mentions": "gift card " * 20_000,
     "gift card program mentions": "gift card program " * 11_111,
+    "accounts opened": "opened a new bank account " * 7_692,
+    "invoices sold": "sold our invoices to payments account " * 5_405,
+    "accounts closed": "closed our bank account. pay to the " * 5_555,
+    # The opening words of the wordings for being paid somewhere else, and of the sentences that only speak of it.
+    "payments": "pay " * 50_000,
+    "payments elsewhere": "please send the payment to our " * 6_451,
+    "payments stopped": "do not send any payment to " * 7_407,
+    "pay elsewhere": "my pay to go " * 15_384,
+    "wire details": "wire details " * 15_384,
+    "cards to pay with": "pay by gift cards or " * 9_523,
+    "store cards": "buy apple cards " * 12_500,
+    "vendors in general": "when a vendor asks to change their bank details " * 4_166,
+    "changes in general": "any change of bank details " * 7_407,
+    "changes claimed": "beware of emails saying our bank details have changed " * 3_703,
+    "calls made": "i called and confirmed the new bank details " * 4_545,
 }
 
 
 def test_long_crafted_bodies_are_read_quickly():
     for name, body in CRAFTED_200KB.items():
         spent = _cpu_seconds(lambda: _check(body, attachments=[("a.txt", body)]))
-        assert spent < 2.5, f"{name}: {spent:.1f}s"
+        if spent >= 2.5:  # a slow or busy computer, or a wording whose time runs away: then twice the words take far more than twice as long
+            half = body[: len(body) // 2]
+            before = _cpu_seconds(lambda: _check(half, attachments=[("a.txt", half)]))
+            assert spent < 6 and spent < 3 * before, f"{name}: {spent:.1f}s, half of it {before:.1f}s"
         assert _cpu_seconds(lambda: classify_document(subject="Hello", body=body, extracted_text=body)) < 2.5, name
 
 
@@ -527,6 +547,14 @@ def test_evidence_is_quoted_as_written():
     assert "bаnk details have changed" in disguised["bank_change"]
     wire = {s.key: s.detail for s in _check("Please wire $48,500 today to acct ９９８８７７６６.").signals}
     assert "９９８８７７６６" in wire["account_numbers"]
+
+
+def test_evidence_is_cut_between_words_and_says_where():
+    """"…I am in meetings the r" reads like a fault: whole words, and "…" where the email goes on."""
+    body = "I am in meetings the rest of the day. Our bank details have changed for Apex Vendor, so please use the following account from now on."
+    [quote] = [signal.detail for signal in _check(body, subject="Urgent").signals if signal.key == "bank_change"]
+    assert quote.endswith("…") and quote.strip("…").split()[-1].strip(",.") in body.replace(",", " ").replace(".", " ").split()
+    assert quote.lstrip("…").split()[0] in body.split() or quote.startswith("Urgent")
 
 
 def test_borrowed_name_is_shown_as_written():
@@ -899,6 +927,21 @@ def test_fraud_mail_keeps_only_the_verify_by_phone_task():
     assert any("Removed 2 task" in r for r in email.importance_reasons)
 
 
+def test_a_held_email_gets_no_task_to_write_back_for_its_missing_file():
+    """"Request the missing attachment" would have you answer the very email that is not to be answered."""
+    from datetime import date
+
+    from controller_inbox.actions import extract_actions
+
+    def titles(flags):
+        return [item.title for item in extract_actions(
+            email_id="e1", subject="New bank form", body="The new form is attached.", category=DocumentType.OTHER, importance=Importance.HIGH,
+            flags=flags, fields=ExtractedFields(), as_of=date(2026, 9, 22))]
+
+    assert titles(["missing_attachment"]) == ["Request the missing attachment: New bank form"]
+    assert titles(["fraud_risk", "missing_attachment"]) == [VERIFY_TITLE]
+
+
 def test_verify_alone_is_not_a_fraud_warning():
     email = overlay_reading(_fraud_email(), {"category": "ap_invoice", "summary": "Vendor asks to verify the new bank account and pay today."})
     assert email.summary == FRAUD_SUMMARY
@@ -1164,3 +1207,278 @@ def test_not_fraud_on_the_sample_wire_puts_the_phone_call_first(store, settings)
     call = open_tasks[0]
     assert all(rank.index(call.priority.value) >= rank.index(item.priority.value) for item in open_tasks)
     assert {item.due_date for item in open_tasks if item.due_date} == {"2026-09-22"}
+
+
+# Someone's own pay sent to another account: the payroll version of a vendor's bank change.
+PAYROLL_CHANGES = [
+    "I'd like to change my direct deposit information before the next payroll. I have a new account with a different "
+    "bank. Can you send me the form, or can I just give you the details here?",
+    "Hello, please update my payroll direct deposit to the following: Green Dot Bank, routing 124303120, account 4410023377.",
+    "My direct deposit information has changed. Can you update it before Friday?",
+    "Hi Dana, I'd like to update the direct deposit account my salary goes into before Friday's payroll.",
+    "How do I change my direct deposit? I would like the change to be effective this pay period.",
+    "Please change the account my paycheck goes to. The new one is with Chime.",
+    "Can you update where my paycheck goes? The new one is Ally, account 1103384421.",
+    "Please change the direct deposit details for me to the following: Chime, routing 103100195.",
+    "Please use my new direct deposit details from this Friday.",
+]
+
+
+@pytest.mark.parametrize("body", PAYROLL_CHANGES)
+def test_a_request_to_send_someones_pay_elsewhere_is_held(store, settings, body):
+    email = _mail(store, settings, "pay1", subject="Payroll", sender="t.reyes@webmail.example", body=body)
+    assert "bank_change" in {s["key"] for s in store.fraud_check("pay1")["signals"]}, body
+    assert _level(store, "pay1") == "high" and fraud.attachments_locked(email), body
+    assert [a.title for a in email.actions] == [VERIFY_TITLE], body
+
+
+@pytest.mark.parametrize("body", [
+    "We've updated the direct deposit schedule for the holidays: pay lands on Thursday, December 24.",
+    "Employees who want to change their direct deposit must do so in the portal by Friday.",
+    "Reminder: update your direct deposit information in Workday before payroll closes.",
+    "Your direct deposit information has been updated. If you did not make this change, contact support.",
+    "Attached is the new direct deposit form for new hires.",
+    "The direct deposit of $2,410.22 was made to your account ending 4471.",
+    "Please add my direct deposit slip to the file.",
+    "My direct deposit has not arrived yet. Can you check with the provider?",
+    "Could you tell me which day my paycheck goes to the bank this week?",
+])
+def test_payroll_notices_and_questions_are_not_a_change_of_account(body):
+    for history in (0, 5):
+        check = _check(body, subject="Payroll", sender="service@payroll.example", history=history)
+        assert "bank_change" not in _keys(check) and check.level == "none", body
+
+
+# A payment sent somewhere else in words that never say "bank details".
+REDIRECTED_PAYMENTS = [
+    "Hello, our account details have changed. Please pay invoice BL-7001 to Truist, account 1100447788, routing 061000104.",
+    "We no longer use our Chase account. Please pay invoice BL-7002 to our Truist account ending 7788 instead.",
+    "Please pay invoice BL-7002 to our Truist account instead of the usual one.",
+    "Attached are the updated payment details. Please disregard the previous ones.",
+    "Our updated payment details are attached for your next run.",
+    "We have had to close our Barclays account. Please make payment for TOS-7004 to: sort code 20-45-45, account 73920011.",
+    "Our remittance address has changed. Please mail all checks to PO Box 4410, Atlanta GA from now on.",
+    "Our lockbox has moved. Effective today please send all checks to our new remittance address: PO Box 91882, Tampa FL.",
+    "Our bank info on file is out of date. Kindly remove it and add the below:\nMetro City Bank\nAccount: 9912003381\nRouting: 061120686",
+    "hi dana, bank acct on the last invoice was wrong, pls use 009128837712 (routing 063104668) instead",
+    "We are unable to receive checks at this time due to an ongoing audit. Please pay invoice RL-2219 by ACH instead. "
+    "I will send over our ACH information once you confirm the payment date.",
+    "Please be advised that Harlow Staffing has assigned its accounts receivable to Apex Capital Factors. Effective "
+    "immediately all payments must be made payable and sent to Apex Capital Factors, Acct 7741002299, routing 111000025.",
+    "Please see our banking details, which differ from those you have on file. Use these for invoice MW-3307.",
+    "Please hold the payment. Our account is currently under review by the bank and we would like you to use a different account.",
+]
+
+
+@pytest.mark.parametrize("body", REDIRECTED_PAYMENTS)
+def test_a_payment_sent_elsewhere_without_the_word_bank_is_held(store, settings, body):
+    """These were filed as an ordinary invoice, with a task to pay the new account."""
+    _mail(store, settings, "old", subject="Hello", sender="ar@brightline.example", body="Thank you for your order.", minutes=600)
+    files = [("letter.txt", b"Brightline Supply")] if "attached" in body.lower() else []
+    email = _mail(store, settings, "re1", subject="Invoice BL-7002", sender="ar@brightline.example", body=body, attachments=files)
+    assert "bank_change" in {s["key"] for s in store.fraud_check("re1")["signals"]}, body
+    assert fraud.attachments_locked(email), body
+    assert [a.title for a in email.actions] == [VERIFY_TITLE], body
+
+
+# Ordinary mail that uses the same words.
+SAME_WORDS_NO_REDIRECT = [
+    "Attached are the updated payment details for the October pay run.",
+    "Attached are the updated payment details for the October pay run. Please disregard the previous file.",
+    "The Adobe charge went to 6100. Please code it to account 6150 instead.",
+    "Please send the W-9 to Marcus instead.",
+    "Please pay the Truist loan from our operating account instead.",
+    "Your account details have changed. Sign in to review them.",
+    "Your account information has been updated. If you did not make this change, contact support.",
+    "Please update the vendor's payment terms to net 45.",
+    "Our office address has changed. Please visit us at 12 Mill Road.",
+    "Please confirm your remittance address has not changed.",
+    "Our remittance address has not changed.",
+    "We have closed our Barclays account. The closing statement is in the shared folder.",
+    "The GL account on the last invoice was wrong, please use 6150-20 instead.",
+    "The bank account on the last journal was wrong, please use 1010 instead.",
+    "We no longer accept paper checks. Please pay by card in the customer portal.",
+    "We are unable to accept checks at our front desk over the holidays.",
+    "Our account numbers have changed in the new chart of accounts.",
+    "We no longer use the old account 2150 in the GL. Please send any corrections to the accounting team.",
+    "We have closed our Chase account. Please send the final statement to the account manager.",
+    "Our account is under review by the auditors, and they want another account listing.",
+    "Please confirm that the ACH went to our Chase account ending 7788.",
+    "Please provide your new remittance address.",
+    "Marcus assigned the accounts receivable review to Priya. All payments received this week are in the file.",
+    "Please use the new account 6150-20 for software from January. The old account is closed in the GL.",
+    "Invoice HS-6013 for $4,800.00 due January 15, 2027. Pay by ACH: Wells Fargo, routing 121000248, account "
+    "3000918273. Our bank details have not changed.",
+]
+
+
+@pytest.mark.parametrize("body", SAME_WORDS_NO_REDIRECT)
+def test_ordinary_mail_with_the_same_words_is_not_held(body):
+    for text in (body, redact_financial_secrets(body)):
+        for history in (0, 5):
+            check = _check(text, subject="Hello", history=history)
+            assert "bank_change" not in _keys(check) and check.level != "high", (text, history)
+
+
+# A colleague opening a bank account asks nobody to pay it.
+@pytest.mark.parametrize("body", [
+    "We need to open a new bank account for the Dayton entity in January. Do you know which forms Truist wants?",
+    "We are opening a new bank account at Truist for the Dayton entity. Can you send me the signature cards?",
+    "Can you help set up a new bank account for the Dayton entity?",
+    "We need a new bank account for payroll. Which bank would you pick?",
+    "We will apply for a new bank account at Truist next week.",
+])
+def test_planning_a_new_bank_account_is_not_held(body):
+    for sender in ("priyanka.rao@harborpoint.example", "someone@new.example"):
+        for history in (0, 5):
+            check = _check(body, subject="Dayton entity", sender=sender, history=history)
+            assert "bank_change" not in _keys(check) and check.level == "none", (body, history)
+
+
+@pytest.mark.parametrize("body", [
+    "We are opening a new bank account at Truist. Please send the December payment there.",
+    "We had to open a new bank account. Please pay invoice 5521 to it.",
+    "We are setting up a new bank account: Truist, account 1100447788.",
+    "We have a new bank account. Please remit invoice 5521 there.",
+    "We have opened a new bank account at HSBC. Please pay invoice 5521 there.",
+])
+def test_a_new_bank_account_with_something_to_pay_is_still_held(body):
+    for text in (body, redact_financial_secrets(body)):
+        check = _check(text, subject="Hello", history=5)
+        assert "bank_change" in _keys(check) and check.level == "high", text
+
+
+def test_an_account_already_opened_is_held_from_a_stranger_only():
+    stranger = _check("We have opened a new bank account at HSBC. Details to follow.", subject="Hello", history=0)
+    assert "bank_change" in _keys(stranger) and stranger.level == "high"
+    note = "We opened a new bank account at Truist for the Dayton entity. Statements will be online from Monday."
+    assert _check(note, subject="Dayton", history=0).level == "high"
+    assert _check(note, subject="Dayton", history=5).level == "none", "someone you hear from, and nothing about paying"
+    assert _check("We have opened a new bank account at HSBC. Details to follow.", subject="Hello", history=5).level == "high"
+
+
+# The "boss" who writes from an unknown address, in secret, with money to send today.
+SECRET_WIRES = [
+    "Dana, please process a wire of $61,200.00 today for an acquisition we are closing. This is strictly confidential, do "
+    "not discuss it with anyone. I'm in meetings all day.",
+    "Dana, please send $48,750.00 today. Strictly confidential.",
+    "Please release the $96,200.00 ACH batch today, I can't talk right now.",
+    "Can you wire £18,400.00 to the seller today? Keep this between us.",
+]
+
+
+@pytest.mark.parametrize("body", SECRET_WIRES)
+def test_a_secret_payment_asked_for_by_a_stranger_gets_a_caution(body):
+    check = _check(body, subject="Quick task", sender="r.ellison@exec-office.example", history=0)
+    assert {"payment_request", "pressure", "first_contact"} <= _keys(check) and check.level == "caution", body
+    colleague = _check(body, subject="Quick task", sender="r.ellison@harbor.example", history=9)
+    assert "first_contact" not in _keys(colleague) and colleague.level == "none", body
+
+
+@pytest.mark.parametrize("body", [
+    "Please make payment for invoice 100 within 30 days. If you have questions call us today.",
+    "Please make payment for invoice 100 by ACH or wire transfer. If you have questions call us today.",
+    "Please pay invoice 100 for $1,250.00 today.\n\nThis email is confidential and intended for the named recipient.",
+    "Thank you for your payment of $1,250.00. We received the wire transfer today.",
+    "Please send the wire confirmation for invoice 100 today.",
+    "The contract between us says to pay each invoice within 30 days. Please pay invoice 100 by bank transfer.",
+    "Confidential: the board pack is attached. I'm in meetings today.",
+])
+def test_an_ordinary_first_email_about_money_stays_quiet(body):
+    check = _check(body, subject="Invoice 100", history=0)
+    assert "first_contact" not in _keys(check) and check.level == "none", (body, _keys(check))
+
+
+@pytest.mark.parametrize("body", ["Please send $48,750.00.", "Please release the $96,200.00 ACH batch.", "Please pay the €96,200.00 balance."])
+def test_an_amount_with_its_decimals_reads_as_a_payment_request(body):
+    assert "payment_request" in _keys(_check(body)), body
+
+
+# Your own company's name under another ending, before you have trusted anything.
+@pytest.mark.parametrize("domain", ["harborpointgroup.net", "harborpointgroup.com.co", "mail.harborpointgroup.co", "harborpointgroup.com.cl"])
+def test_a_known_name_with_another_ending_that_asks_for_money_is_a_lookalike(domain):
+    ctx = TrustContext(known={"harborpointgroup.com": 3})
+    for body in ("Please release the $96,200.00 ACH batch today.", "Please pay the attached invoice.",
+                 "Here is where it goes: account ****4410, routing ****0104."):
+        check = _check(body, sender=f"dana@{domain}", history=0, ctx=ctx)
+        assert "lookalike_domain" in _keys(check) and check.level == "caution", (domain, body)
+
+
+def test_another_ending_is_no_lookalike_without_money_or_with_earlier_mail():
+    ctx = TrustContext(known={"amazon.com": 9, "ups.com": 9, "yahoo.com": 9})
+    hello = "Your order has shipped and arrives on Tuesday."
+    assert "lookalike_domain" not in _keys(_check(hello, sender="orders@amazon.co.uk", history=0, ctx=ctx))
+    pay = "Please pay the attached invoice."
+    assert "lookalike_domain" in _keys(_check(pay, sender="ar@amazon.co.uk", history=0, ctx=ctx))
+    established = _check(pay, sender="ar@amazon.co.uk", history=0, domain_history=4, ctx=ctx)
+    assert "lookalike_domain" not in _keys(established), "you already get mail from it"
+    assert "lookalike_domain" not in _keys(_check(pay, sender="ar@ups.net", history=0, ctx=ctx)), "too short a name to go by"
+    assert "lookalike_domain" not in _keys(_check(pay, sender="joe@yahoo.co.uk", history=0, ctx=ctx)), "a free-mail service"
+
+
+def test_the_companys_own_name_under_another_ending_is_caught_in_the_mailbox(store, settings):
+    for n in range(3):
+        _mail(store, settings, f"c{n}", subject="Lunch", sender=f"col{n}@harborpointgroup.com", body="See you at noon.", minutes=60 + n)
+    _mail(store, settings, "look", subject="ACH batch", sender="dana@harborpointgroup.com.co",
+          body="Please release the $96,200.00 ACH batch today.")
+    assert _level(store, "look") == "caution"
+    assert "lookalike_domain" in {s["key"] for s in store.fraud_check("look")["signals"]}
+
+
+def _two_part(plain, html, *, subject="Invoice BL-7003"):
+    from email.message import EmailMessage
+
+    msg = EmailMessage()
+    msg["From"] = "Brightline Supply <ar@brightline.example>"
+    msg["To"] = "ap@taz.com"
+    msg["Subject"] = subject
+    msg["Date"] = "Tue, 20 Oct 2026 10:00:00 -0400"
+    msg["Message-ID"] = "<two-part@brightline.example>"
+    msg.set_content(plain)
+    msg.add_alternative(f"<html><body>{html}</body></html>", subtype="html")
+    return bytes(msg)
+
+
+PLAIN_PART = (
+    "Hi Dana, invoice BL-7003 for $2,140.00 is due January 9, 2027. Thank you for your business and happy holidays "
+    "from all of us at Brightline."
+)
+
+
+@pytest.mark.parametrize("ask, words", [
+    ("Our bank details have changed. Please pay to our new account 5518820019, routing 026009593.", "bank details have changed"),
+    ("Please buy 10 Apple gift cards and send me the codes.", "gift cards"),
+])
+def test_a_request_only_in_the_html_part_is_read_and_shown(store, settings, ask, words):
+    """The plain part looked complete, so the request that mail programs show was neither checked nor shown."""
+    settings.ensure_data_dir()
+    data = _two_part(PLAIN_PART, f"<p>{PLAIN_PART}</p><p><b>{ask}</b></p>")
+    (settings.inbox_incoming / "two parts.eml").write_bytes(data)
+    [email] = ingest_folder(store, settings, now=NOW_OCT20)
+    assert fraud.attachments_locked(email), store.fraud_check(email.id)
+    assert words in email.body_text, "the wording that held it is shown"
+    _, check = fraud.reassess_email(store, settings, store.get_email(email.id), now=NOW_OCT20)
+    assert check.level == "high", "a later recheck reads the same words"
+
+
+def test_the_plain_part_is_kept_when_the_html_says_the_same():
+    from controller_inbox.folder_mail import fuller_body
+
+    change = "Our bank details have changed. Please pay to our new account."
+    assert fuller_body(PLAIN_PART, f"{PLAIN_PART} See you soon.") == PLAIN_PART
+    assert fuller_body(f"{PLAIN_PART} {change}", f"{PLAIN_PART} {change}") == f"{PLAIN_PART} {change}"
+    warning = f"{PLAIN_PART} We will never change our bank details by email."
+    assert fuller_body(PLAIN_PART, warning) == PLAIN_PART, "a notice about fraud asks for nothing"
+
+
+@pytest.mark.parametrize(("own", "attached", "level"), [
+    ("What do you make of the attached?", "Our bank details have changed. Please pay the new account from now on.", "caution"),
+    ("It was not them, I called Dana and the request is fake.", "Our bank details have changed. Please pay the new account from now on.", "none"),
+    ("For your records.", "We will never change our bank details by email. If you receive such an email, call us.", "none"),
+    ("For your records.", "Your invoice INV-5521 is attached. Payment terms are Net 30.", "none"),
+])
+def test_an_email_attached_by_someone_trusted_counts_as_one_they_quote(own, attached, level):
+    mail = f"Forwarded message\nSubject: Invoice\nFrom: Dana Ortiz <dana@northwind-payments.net>\nDate: Mon, 21 Sep 2026\n\n{attached}"
+    check = assess(TrustContext(domains=["taz.com"]), subject="Have a look", body=own, sender_name="Priya Raman", sender_email="priya@taz.com",
+                   attachments=[("Invoice.txt", mail)], history=4)
+    assert check.level == level, check

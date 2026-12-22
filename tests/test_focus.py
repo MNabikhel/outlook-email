@@ -33,7 +33,7 @@ def test_focus_puts_fraud_first_and_one_row_per_email(loaded, settings, as_of_no
     scores = [row["score"] for row in focus]
     assert scores == sorted(scores, reverse=True)
     assert payload["headline"].startswith(f"{payload['kpis']['need_you']} of 18 emails since Mon Sep 21 need you")
-    assert "payment-change warning" in payload["headline"]
+    assert "held as possible payment fraud" in payload["headline"]
 
 
 def test_new_mail_is_grouped_by_folder_with_summaries(loaded, settings, as_of_now):
@@ -81,11 +81,11 @@ def test_digest_history_is_kept_and_browsable(loaded, settings, as_of_now):
     client = TestClient(create_app(settings, loaded))
     page = client.get("/digests")
     assert page.status_code == 200
-    assert "2026-09-21" in page.text and "2026-09-22" in page.text
+    assert "Mon Sep 21" in page.text and "Tue Sep 22" in page.text
 
     older = client.get("/digest?date=2026-09-21")
     assert older.status_code == 200
-    assert "2026-09-22 →" in older.text
+    assert "Tue Sep 22 →" in older.text
 
     printable = client.get("/digest/2026-09-22.html")
     assert printable.status_code == 200
@@ -99,8 +99,8 @@ def test_today_page_leads_with_focus(loaded, settings):
     home = client.get("/")
     assert home.status_code == 200
     assert "Your focus today" in home.text
-    assert "need you" in home.text
-    assert "What came in since" in home.text
+    assert "13 left today." in home.text
+    assert "18 came in since Mon Sep 21: 13 need you, 5 filed." in home.text
     assert "Process new mail" in home.text
     assert home.text.index("Do not process") < home.text.index("Your focus today")
 

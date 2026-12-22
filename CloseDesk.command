@@ -37,6 +37,22 @@ finish() {
   exit "${1:-1}"
 }
 
+# This file alone (opened inside the downloaded ZIP, or moved out of its folder): said, with what to do. An older
+# CloseDesk's update, stopped half way, can have left no scripts here either: they go back from .previous, with the word
+# on which version this is, so that the update isn't taken for done.
+if [ ! -f scripts/launch.py ] && [ -f .previous/scripts/launch.py ]; then
+  mkdir -p scripts && cp -R .previous/scripts/. scripts/
+  if [ -f .previous/.git_archival.txt ]; then cp .previous/.git_archival.txt .git_archival.txt; fi
+fi
+if [ ! -f scripts/launch.py ]; then
+  echo
+  echo "CloseDesk's other files aren't beside this one."
+  echo "If you opened it inside the ZIP it was downloaded in: extract the ZIP first (on a Mac, double-click it), then open"
+  echo "CloseDesk from the extracted folder. If you moved this file, put it back in CloseDesk's folder."
+  echo
+  finish 1
+fi
+
 python_ok() {
   "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
 }
@@ -91,14 +107,25 @@ get_uv() {
 
 # --get-python: a Python for CloseDesk alone, in your user folder. Nothing is installed on the computer and no
 # rights are asked. Never done unasked.
-make_managed() {
-  get_uv || return 1
-  echo "Downloading a Python for CloseDesk into your user folder (no admin rights needed). This takes a minute..."
-  rm -rf .venv
+managed_environment() {
   # The computer's own certificates, so a company proxy's is trusted as it is by the browser.
   UV_SYSTEM_CERTS=1 UV_NATIVE_TLS=1 UV_PYTHON_PREFERENCE=only-managed \
-    "$UV" venv --quiet --seed --python 3.12 .venv >/dev/null 2>&1
-  [ -x .venv/bin/python ] && python_ok .venv/bin/python
+    "$UV" venv --quiet --seed --python 3.12 "$1" >/dev/null 2>&1
+  [ -x "$1/bin/python" ] && python_ok "$1/bin/python"
+}
+
+make_managed() {
+  local tmp made
+  get_uv || return 1
+  echo "Downloading a Python for CloseDesk into your user folder (no admin rights needed). This takes a minute..."
+  # One elsewhere first: it fetches all that is needed, so a download that fails leaves the environment there is.
+  tmp="$(mktemp -d)" || return 1
+  managed_environment "$tmp/venv"
+  made=$?
+  rm -rf "$tmp"
+  [ "$made" -eq 0 ] || return 1
+  rm -rf .venv
+  managed_environment .venv
 }
 
 # --get-python is for this script, not for CloseDesk: taken out of what is passed on.
@@ -107,14 +134,12 @@ args=()
 for arg in "$@"; do
   if [ "$arg" = "--get-python" ]; then get_python=1; else args+=("$arg"); fi
 done
-# Asked for: the environment is made again, with the downloaded Python.
-[ -n "$get_python" ] && rm -rf .venv
 
 no_python() {
   echo
   echo "CloseDesk needs Python 3.11 or newer (3.12 is the best choice), and this computer has none it can use."
   echo
-  echo "Install Python from https://www.python.org/downloads/ and open CloseDesk again."
+  echo "Install Python from https://www.python.org/downloads/release/python-31210/ and open CloseDesk again."
   if [ "$OS" = "Darwin" ]; then
     echo
     echo "Python's installer asks for an administrator on a Mac. If you don't have one, CloseDesk can download"
@@ -134,15 +159,16 @@ no_python() {
 tries=0
 while [ "$tries" -lt 3 ]; do
   tries=$((tries + 1))
-  if [ -x .venv/bin/python ] && python_ok .venv/bin/python; then
-    PY=.venv/bin/python
-  elif [ -n "$get_python" ]; then
+  if [ -n "$get_python" ]; then
+    # Asked for: the environment is made again, with the downloaded Python.
     if ! make_managed; then
       echo
       echo "The download didn't work. Check the internet connection and try again."
-      echo "Nothing was changed, except that CloseDesk will set itself up again on its next start."
+      echo "Nothing was changed."
       finish 1
     fi
+    PY=.venv/bin/python
+  elif [ -x .venv/bin/python ] && python_ok .venv/bin/python; then
     PY=.venv/bin/python
   else
     # No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
@@ -175,6 +201,10 @@ while [ "$tries" -lt 3 ]; do
     *)
       echo
       echo "CloseDesk stopped. The message above says why."
+      if [ "${#args[@]}" -eq 0 ]; then
+        echo "If opening it again doesn't help, double-click CloseDesk-Update.command in this folder: it gets the newest"
+        echo "version, and your mail and settings are kept."
+      fi
       finish "$code"
       ;;
   esac

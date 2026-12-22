@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 import pytest
@@ -12,6 +13,7 @@ from controller_inbox import cost_codes, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
+from helpers import PAGE
 from msgfactory import PDF, write_msg
 
 CODES = [
@@ -139,6 +141,25 @@ def test_without_a_printed_code_the_description_decides(settings, store):
     assert [item["code"] for item in coding["others"]] == ["1100.6110.100"]
 
 
+def test_the_reason_for_a_code_shows_whole_words(settings, store):
+    # They are compared without their endings ("papyru", "suppli"); the page showed them that way.
+    _write_codes(settings, [("Papyrus and stationery supplies", "1100.6120.100")])
+    store.upsert_email(_invoice("p", text="Papyrus sheets, stationery\nOffice supply order"))
+    cost_codes.refresh(store, settings)
+    [code] = store.cost_coding("p")["codes"]
+    assert code["evidence"] == "Matched: Papyrus, stationery, supplies"
+
+
+def test_a_reason_saved_with_cut_words_is_worked_out_again(settings, store, monkeypatch):
+    _write_codes(settings, CODES)
+    store.upsert_email(_invoice("e", text="Staples\nPrinter paper, toner and other office supplies"))
+    monkeypatch.setattr(cost_codes, "SUGGESTIONS", 1)
+    cost_codes.refresh(store, settings)
+    monkeypatch.undo()
+    assert cost_codes.refresh(store, settings) == 1
+    assert cost_codes.refresh(store, settings) == 0
+
+
 def test_a_confirmed_code_follows_the_sender_and_is_never_overwritten(settings, store):
     _write_codes(settings, CODES)
     store.upsert_email(_invoice("f1", text="Monthly licence renewal"))
@@ -230,7 +251,7 @@ def test_an_invoice_dropped_in_the_inbox_is_coded_when_processed(settings, store
         attachments=[("INV-2231.pdf", pdf, PDF)],
     )
     [email] = ingest_folder(store, settings)
-    assert cost_codes.is_ap_invoice(email)
+    assert store.bringing_invoices([email.id]) == {email.id}
     coding = store.cost_coding(email.id)
     assert [item["code"] for item in coding["codes"]] == ["1100.6420"]
     assert coding["codes"][0]["where"] == "INV-2231.pdf"
@@ -277,3 +298,118 @@ def test_quantities_and_unit_prices_are_not_unlisted_codes():
 def test_a_tax_code_column_is_not_taken_for_the_account_column():
     # "Account | Description | Tax Code": the account is the code; the tax code is not.
     assert cost_codes._header_columns(("Account", "Description", "Tax Code")) == (1, 0)
+
+
+def test_every_ap_invoice_can_be_reached_and_the_page_says_how_many(settings, store):
+    """462 invoices: the page lists 200 at a time and says so, and so does what the workspace asks for."""
+    with store.connect() as conn:
+        conn.executemany(
+            "INSERT INTO emails(id, subject, sender_name, received_at, flags, category, importance)"
+            " VALUES (?, ?, ?, '2026-09-01T00:00:00+00:00', '[]', 'ap_invoice', 'medium')",
+            ((f"inv{i:03}", f"Bill {i:03}", "Odd Lot" if i % 2 else "Even Keel") for i in range(462)),
+        )
+        conn.executemany("INSERT INTO cost_codings(email_id) VALUES (?)", ((f"inv{i:03}",) for i in range(462)))
+    client = TestClient(web.create_app(settings, store))
+
+    def listed(path):
+        page = client.get(path).text
+        return page, re.findall(r'href="/inbox/(inv\d+)"', page)
+
+    first, one = listed("/coding?status=all")
+    second, two = listed("/coding?status=all&page=2")
+    third, three = listed("/coding?status=all&page=3")
+    assert [len(set(one)), len(set(two)), len(set(three))] == [200, 200, 62] and len({*one, *two, *three}) == 462
+    assert "Showing 200 of 462" in first and 'href="/coding?status=all&amp;page=2"' in first and "Previous" not in first
+    assert "Showing 201–400 of 462" in second and 'href="/coding?status=all"' in second
+    assert "Showing 401–462 of 462" in third and "Show 200 more" not in third
+    assert listed("/coding?status=all&page=99")[1] == three, "a page past the last (its invoices were filed): the last"
+    assert listed(f"/coding?status=all&page={10**30}")[1] == three, "nor does a number too long for the database break it"
+
+    filtered, odd = listed("/coding?status=review&q=odd")
+    assert "Showing 200 of 231" in filtered and 'href="/coding?status=review&amp;q=odd&amp;page=2"' in filtered
+    assert len(set(odd)) == 200
+    assert "Showing" not in listed("/coding?q=bill+007")[0]
+
+    def api(**params):
+        return client.get("/api/coding", params=params, headers=PAGE).json()
+
+    everything, offset = [], 0
+    while offset < (sent := api(status="all", limit=200, offset=offset))["total"]:
+        everything += [row["id"] for row in sent["items"]]
+        offset += len(sent["items"])
+    assert sent["total"] == 462 and len(everything) == len(set(everything)) == 462
+    assert api(status="all", q="odd")["total"] == 231
+    assert api(status="all", offset=10**30)["items"] == [], "past the end: none, whatever the number"
+
+
+def test_the_invoice_panel_names_the_control_that_is_on_the_page(settings, store):
+    _write_codes(settings, CODES)
+    store.upsert_email(_invoice("n", text="Nothing we know"))
+    page = TestClient(web.create_app(settings, store)).get("/inbox/n").text
+    assert "Choose a code</summary>" in page and "Choose one with <b>Choose a code</b>" in page
+    assert "<b>Revise</b>" not in page
+
+
+# The job an invoice names ------------------------------------------------------------------------------------------
+
+JOBS = [
+    ("Electrical", "23092.03300.100"), ("Concrete", "23092.03100.100"),
+    ("Electrical", "24118.03300.100"), ("Plumbing", "24118.02200.100"),
+    ("Electrical", "24119.02600.100"), ("Office supplies", "1100.6110.100"),
+]
+SUB = "Summit Electrical LLC\nProgress billing\n"
+
+
+def _coded_on(settings, store, first: str, then: str, code: str = "23092.03300.100", rows=JOBS) -> dict:
+    """What the second invoice of a sub is suggested, its first one coded to ``code``."""
+    _write_codes(settings, rows)
+    store.upsert_email(_invoice("j1", text=SUB + first))
+    store.upsert_email(_invoice("j2", text=SUB + then))
+    cost_codes.refresh(store, settings)
+    cost_codes.revise(store, settings, "j1", [code])
+    return store.cost_coding("j2")
+
+
+def _codes_of(items) -> list[str]:
+    return [item["code"] for item in items]
+
+
+@pytest.mark.parametrize("names", ["Job: 24-118 Riverside Medical", "Project no. 24118", "PROJECT: 24-118"])
+def test_a_sub_on_another_job_gets_the_same_account_under_that_job(settings, store, names):
+    coding = _coded_on(settings, store, "Job 23-092", names)
+    assert _codes_of(coding["codes"]) == ["24118.03300.100"]
+    assert coding["codes"][0]["source"] == "the account you used for this vendor on 23092, under this job"
+    [last] = [item for item in coding["others"] if item["code"] == "23092.03300.100"]
+    assert last["source"] == "last used on 23092" and last["named"]
+
+
+def test_the_codes_used_on_the_job_before_come_first(settings, store):
+    _coded_on(settings, store, "Job 24-118", "Job 23-092", code="24118.02200.100")
+    cost_codes.revise(store, settings, "j2", ["23092.03300.100"])
+    store.upsert_email(_invoice("j3", text=SUB + "Job 24-118"))
+    cost_codes.refresh(store, settings)
+    coding = store.cost_coding("j3")
+    assert _codes_of(coding["codes"]) == ["24118.02200.100"] and coding["codes"][0]["source"] == cost_codes.SENDER_HISTORY
+
+
+def test_no_code_of_another_job_is_suggested_when_this_one_has_none_like_it(settings, store):
+    coding = _coded_on(settings, store, "Job 23-092", "Job 24-119", rows=[row for row in JOBS if row[1] != "24119.02600.100"] + [("Roofing", "24119.07500.100")])
+    assert coding["codes"] == [] and coding["status"] == "unmatched"
+    assert _codes_of(coding["others"]) == ["23092.03300.100"]
+
+
+def test_a_job_the_workbook_lacks_doesnt_get_the_last_jobs_code(settings, store):
+    coding = _coded_on(settings, store, "Job 23-092", "Job 25-300")
+    assert coding["codes"] == [] and _codes_of(coding["others"])[-1] == "23092.03300.100"
+
+
+def test_a_vendors_own_job_number_changes_nothing(settings, store):
+    coding = _coded_on(settings, store, "Job 44713", "Job 44790", code="1100.6110.100")
+    assert _codes_of(coding["codes"]) == ["1100.6110.100"] and coding["codes"][0]["source"] == cost_codes.SENDER_HISTORY
+
+
+@pytest.mark.parametrize("po, job", [("24-118-031", True), ("24118-44", True), ("24-1187", False)])
+def test_a_po_names_the_job_only_when_a_whole_part_of_it_does(settings, store, po, job):
+    email = _invoice("po", text=f"Summit\nPO {po}")
+    email.extracted.po_numbers = [po]
+    assert ("24118" in cost_codes.jobs_on(email)) is job

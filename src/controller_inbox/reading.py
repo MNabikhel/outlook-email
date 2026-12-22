@@ -11,24 +11,31 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
+from functools import cached_property
 
-from controller_inbox import documents
-from controller_inbox.actions import received_day
+from controller_inbox import answer_check, documents, table_lookup
+from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, FOLLOWS_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
+from controller_inbox.clock import day_words
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
+    ASKED_FOR_BY,
+    CHECK_SAID,
     DOCUMENT_LABELS,
     EVERYDAY_CATEGORIES,
+    FILED,
     FOLDERS,
+    MODEL_SAID,
     ActionItem,
     ActionStatus,
     DocumentType,
     EmailRecord,
     Importance,
+    plain_reasons,
 )
-from controller_inbox.money import fmt_money
 
 # Per attachment in the overnight packet: the section list, the opening, and what matches the email.
 PACKET_FILE_CHARS = 1500
@@ -57,15 +64,15 @@ ACTION_CATEGORIES = {
     DocumentType.EXPENSE_REPORT,
     DocumentType.PAYROLL,
     DocumentType.REMITTANCE_ADVICE,
+    DocumentType.VENDOR_STATEMENT,
     DocumentType.PAYMENT_INSTRUCTION_CHANGE,
 }
 
 INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentType.MEETING}
 
-VERIFY_TITLE = "Verify payment-instruction change by phone before doing anything"
-# Script tasks that guard a payment ("call before paying", "check this isn't a double entry"): the model's
-# reading adds its own tasks but never takes these away.
-SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule"}
+# Script tasks that guard a payment ("call before paying", "check this isn't a double entry"), or say that an email
+# couldn't be read: the model's reading adds its own tasks but never takes these away.
+SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "pay_app_rule", "not_read_rule"}
 
 FRAUD_SUMMARY = (
     "Possible payment-instruction fraud — verify by phone before anything else. "
@@ -80,12 +87,26 @@ class ReadingRefused(ValueError):
 def script_folder(category: DocumentType, importance: Importance, flags: list[str]) -> str:
     if "fraud_risk" in flags or category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
         return "important"
+    if "not_read" in flags:
+        return "important"  # what it asks isn't known: only Outlook opens it
+    if {"bank_change_caution", "gift_card_request", "call_first", "follows_held_mail"} & set(flags):
+        return "important"  # there is a call to make before any money goes
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you"} & set(flags):
+        return "important"  # whatever it is about, someone waits for the reader
+    if "worth_a_look" in flags:
+        return "important"  # the rules saw nothing to do, and its words read otherwise (worth_a_look.py)
+    if "for_information" in flags and category in ACTION_CATEGORIES:
+        return "informational"
+    if "vendor_form" in flags and category == DocumentType.TAX_DOCUMENT:
+        return "informational"
     if category == DocumentType.MEETING and importance in {Importance.CRITICAL, Importance.HIGH}:
         return "important"
     if category in INFO_CATEGORIES:
         return "informational"
     if category == DocumentType.WORKPAPER and "month_end" in flags:
         return "important"
+    if category == DocumentType.CONTRACT and "deadline" in flags:
+        return "important"  # it renews by itself unless you say no in time
     if category in REFERENCE_CATEGORIES or category == DocumentType.WORKPAPER:
         return "reference"
     if category in ACTION_CATEGORIES or importance in {Importance.CRITICAL, Importance.HIGH}:
@@ -93,14 +114,30 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
     return "informational"
 
 
-def script_summary(email: EmailRecord) -> str:
+def script_summary(email: EmailRecord, said: str | None = None) -> str:
+    """One line on the email. ``said``: what its sender wrote, where that is known better than from the text itself (an
+    email that passes on a held one)."""
     if "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
-        return "Payment instructions may have changed. Confirm by phone before any payment."
+        return held_words(email.flags).summary
+    if "carries_held_mail" in email.flags:
+        if any(item.source == "caution_rule" and item.status != ActionStatus.DONE for item in email.actions):
+            return CARRIED_SUMMARY
+        lead = lead_sentence(email.body_text if said is None else said)
+        return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
+    if "follows_held_mail" in email.flags:
+        return FOLLOWS_SUMMARY
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
+    if "not_read" in email.flags:
+        return lead_sentence(email.body_text)
+    if "gift_card_request" in email.flags:
+        return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
+    from controller_inbox import statements
+
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
-    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None)
+    # A certificate's figures are limits of cover, not an amount to show.
+    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None) and email.category != DocumentType.INSURANCE
     if email.category in {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION}:
         who = email.sender_name or email.sender_email or "an automated sender"
         return f"{label} from {who}: {email.subject}".strip()
@@ -109,18 +146,25 @@ def script_summary(email: EmailRecord) -> str:
             return lead
         return f"{label}: {lead}"
     bits = [label]
-    if email.extracted.primary_invoice:
-        bits.append(email.extracted.primary_invoice)
-    amount = email.extracted.primary_amount
+    if email.extracted.several:
+        bits = [email.extracted.invoice_label]
+    elif email.category == DocumentType.VENDOR_STATEMENT:
+        # The whole balance is not the first invoice's: it says how many there are instead.
+        if invoices := statements.listed(email):
+            bits.append(f"{invoices} {'invoice' if invoices == 1 else 'invoices'}")
+    elif email.invoice_shown:
+        bits.append(email.invoice_shown)
+    amount = None if email.amount_unclear else email.extracted.primary_amount
     if amount is not None:
-        bits.append(fmt_money(amount))
-    if email.extracted.primary_due:
-        bits.append(f"due {email.extracted.primary_due}")
+        balance = "balance " if email.category == DocumentType.VENDOR_STATEMENT and email.extracted.payable is not None else ""
+        bits.append(balance + email.extracted.primary_amount_text)
+    if email.due_day:
+        bits.append(f"{'first due' if email.extracted.several else 'due'} {day_words(email.due_day)}")
     line = " · ".join(bits)
     if email.folder == "informational":
         return f"{line}. Nothing required unless you want it."
     if email.folder == "reference":
-        return f"{line}. Filed for reference, not an overnight task."
+        return f"{line}. {FILED}"
     if "duplicate_invoice" in email.flags:
         return f"{line}. Possible duplicate — check before posting."
     if "missing_attachment" in email.flags:
@@ -133,12 +177,31 @@ _GREETING = re.compile(
     r"(?:team|all|folks|everyone|everybody)\s*[,!:.]?)\s*$",
     re.I,
 )
+# Several people greeted at once: "Hi Maya, Tom and Priya," and, on a line of its own, "Maya / Tom,".
+_A_NAME = r"[A-Z][\w.'’-]{1,20}"
+_NAMES_LINE = re.compile(
+    r"^(?:(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+)?" + _A_NAME + r"(?:\s*(?:,\s*and|,|/|&|\sand)\s*" + _A_NAME + r"){1,8}\s*[,:!\u2014\u2013-]\s*$"
+)
+_NAMES_FIRST = re.compile(
+    r"^(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+" + _A_NAME + r"(?:\s*[,/]\s*" + _A_NAME + r"){0,8}\s*(?:,\s*and|/|&|\sand)\s*" + _A_NAME + r"\s*[,:!\u2014\u2013-]+\s*"
+)
+# A few words that are the whole answer, though they are short.
+_ANSWER = re.compile(
+    r"^(?:approved|declined|denied|rejected|yes|no|not\s+yet|not\s+approved|(?:ok(?:ay)?|fine|good)\s+to\s+pay|do\s+not\s+pay|don['’]t\s+pay|agreed|confirmed|correct|done|paid|on\s+hold)[.!]?$", re.I
+)
+_THANKS = re.compile(r"^(?:many\s+)?thank(?:s|\s+you)\b(?!.*\b(?:but|however|please|still|need|can|could|would|once|if|when|will|until|except)\b)[^?]*$", re.I)
+_SIGNS_OFF = re.compile(r"^(?:best|kind|warm|regards|sincerely|cheers|thank|thanks|sent\s+from|get\s+outlook)\b", re.I)
 _FILLER = re.compile(
     r"^(?:please\s+(?:find|see)\s+(?:the\s+)?attached|(?:see|find)\s+attached|"
     r"(?:i\s+)?hope\s+(?:you|this|all)|thanks?(?:\s+you)?(?:\s+(?:so\s+much|again))?[,.!]|"
     r"thank\s+you\s+for\s+your\s+(?:email|message|note)|happy\s+(?:monday|friday))",
     re.I,
 )
+
+
+def _says_more(sentence: str) -> bool:
+    """Whether this is a sentence of its own after a thanks, not a name and a company under it."""
+    return len(sentence) >= 15 and sentence[-1] in ".!?" and bool(re.search(r"\s[a-z]{2,}", sentence)) and not _SIGNS_OFF.match(sentence) and not _FILLER.match(sentence)
 
 
 def lead_sentence(body: str, limit: int = 160) -> str:
@@ -149,25 +212,35 @@ def lead_sentence(body: str, limit: int = 160) -> str:
         text = text[: quote.start()]
     lines = [line.strip() for line in text.splitlines()]
     lines = [line for line in lines if line and not _GREETING.match(line)]
+    if lines and _NAMES_LINE.match(lines[0]) and not _ANSWER.match(re.split(r"[\s,]", lines[0])[0]):
+        lines = lines[1:]
+    if len(lines) > 1 and _ANSWER.match(lines[0]) and lines[0][-1] not in ".!":
+        lines[0] += "."
     flat = re.sub(r"\s+", " ", " ".join(lines)).strip()
+    flat = _NAMES_FIRST.sub("", flat, count=1)
     flat = re.sub(
         r"^(?:(?:hi|hello|hey|dear)(?:\s+[\w.'-]+){0,3}?|team|all|folks|everyone|everybody)\s*[,!:\u2014\u2013-]+\s*",
         "",
         flat,
         flags=re.I,
     )
-    for sentence in re.split(r"(?<=[.!?])\s+", flat):
-        sentence = sentence.strip()
+    sentences = [sentence.strip() for sentence in re.split(r"(?<=[.!?])\s+", flat)]
+    answer = f"{sentences[0]} " if _ANSWER.match(sentences[0]) else ""
+    for at, sentence in enumerate(sentences):
         if len(sentence) >= 15 and not _FILLER.match(sentence):
+            if at < 3 and _THANKS.match(sentence) and any(_says_more(later) for later in sentences[at + 1 : at + 4]):
+                continue
+            if answer:
+                sentence = answer + sentence
             sentence = sentence[0].upper() + sentence[1:]
             return sentence if len(sentence) <= limit else sentence[: limit - 1].rstrip() + "…"
     flat = flat[:limit]
     return flat[:1].upper() + flat[1:]
 
 
-def assign_script_draft(email: EmailRecord) -> EmailRecord:
+def assign_script_draft(email: EmailRecord, said: str | None = None) -> EmailRecord:
     email.folder = script_folder(email.category, email.importance, email.flags)
-    email.summary = script_summary(email)
+    email.summary = script_summary(email, said)
     if "user_trained" in email.flags:
         email.model_status = "corrected"
     else:
@@ -180,8 +253,13 @@ def assign_script_draft(email: EmailRecord) -> EmailRecord:
 def build_packet(email: EmailRecord, corrections: list[dict] | None = None) -> dict:
     sender = (email.sender_email or "").lower()
     matched = []
+    from controller_inbox.learn import subjects_alike
+    from controller_inbox.senders import many_senders
+
+    # From an address that passes on many companies' mail, only what was said of mail with this subject.
+    any_subject = not (corrections and many_senders(email))
     for row in corrections or []:
-        if (row.get("sender_email") or "").lower() == sender and sender:
+        if (row.get("sender_email") or "").lower() == sender and sender and (any_subject or subjects_alike(row.get("subject") or "", email.subject)):
             matched.append(
                 {
                     "category": row.get("corrected_category"),
@@ -239,26 +317,29 @@ def overlay_reading(
     """Apply a model reading onto a message.
 
     Fraud cannot be talked out of Important. A small model's summary that
-    quotes a dollar amount not in the message is replaced by the script
-    summary, a due date it made up is dropped, and a message with a task due
-    within a week stays in Important.
+    quotes an amount or a date not in the message is replaced by the script
+    summary, a task that does is left out, a due date it made up is dropped,
+    and a message with a task due within a week stays in Important. A deadline
+    the scripts found stays on the task list when the model's tasks leave it out.
     """
     now = now or datetime.now(timezone.utc)
     # Today where the user is: what due dates and "within a week" are measured against.
     today = received_day(now, tz)
-    script_line = email.summary
+    script_line, unread_kind = email.summary, email.category
     category = _category(parsed.get("category"), email.category)
     importance = _importance(parsed.get("importance"), email.importance)
     folder = parsed.get("folder") if parsed.get("folder") in FOLDERS else email.folder or "informational"
-    summary = _clean_sentence(parsed.get("summary") or email.summary or "")
-    why = _clean_sentence(parsed.get("why") or "Local model reading", limit=300)
+    summary = _clean_sentence(_said(parsed.get("summary")) or email.summary or "")
+    why = _clean_sentence(_said(parsed.get("why")) or "Local model reading", limit=300)
     guard_notes: list[str] = []
-    invented = ungrounded_amounts(summary, email)
-    if invented:
+    message = _Message(email, tz=tz)
+    if summary != script_line and (made_up := message.lacks(summary)):
         guard_notes.append(
-            f"Kept the script summary: the model quoted {', '.join(invented)}, which is not in the message."
+            f"Kept the script summary: the model quoted {', '.join(made_up)}, which is not in the message."
         )
         summary = script_line
+    if message.lacks(why):
+        why = "Local model reading"
 
     fraud = _is_fraud(email)
     if category == DocumentType.PAYMENT_INSTRUCTION_CHANGE and not fraud:
@@ -295,16 +376,22 @@ def overlay_reading(
     email.model_status = "bionic"
     email.category_confidence = max(email.category_confidence, 0.7)
     email.flags = [flag for flag in email.flags if flag != "needs_model"]
-    if "bionic" not in email.flags:
-        email.flags.append("bionic")
     # The day the message arrived where the user is: evening mail west of UTC is already tomorrow in UTC.
     as_of = received_day(email.received_at, tz)
-    previous_actions = list(email.actions)
+    previous_actions = tasks_before(email)
     provided = parsed.get("actions")
     if isinstance(provided, list) and provided:
-        email.actions = _with_user_tasks(
-            previous_actions, _actions_from_model(email.id, provided, as_of, now, known_dates=_known_dates(email))
+        made_up = []
+        tasks = _actions_from_model(
+            email.id, provided, as_of, now, known_dates=_known_dates(email), lacks=message.lacks, made_up=made_up,
+            found_dates={item.due_date for item in previous_actions if item.due_date},
         )
+        if made_up:
+            guard_notes.append(
+                f"Left out {len(made_up)} task(s) the model wrote with {', '.join(dict.fromkeys(sum(made_up, [])))}, which is not in the message."
+            )
+        if tasks:  # none it can use ("No action required"): the scripts' stay, as when it gives an empty list
+            email.actions = _with_user_tasks(previous_actions, tasks, keep_open=bool(made_up))
         dropped = [item for item in email.actions if item.detail.startswith(_DATE_NOTE)]
         if dropped:
             guard_notes.append(
@@ -312,17 +399,37 @@ def overlay_reading(
                 + (" with the message's own date." if all(item.due_date for item in dropped) else ".")
             )
     if fraud:
-        # Only the verify-by-phone task is safe on a suspected bank change: anything else the
-        # model suggests ("call them, then update the vendor record") could act on the new details.
-        verify = [item for item in email.actions if item.title == VERIFY_TITLE] or [
-            item for item in previous_actions if item.title == VERIFY_TITLE
+        # Only the held email's own task is safe ("verify by phone", "don't buy gift cards"): anything else the
+        # model suggests ("call them, then update the vendor record") could act on what it asks for.
+        only = {held_words(email.flags).title, VERIFY_TITLE}
+        verify = [item for item in email.actions if item.title in only] or [
+            item for item in previous_actions if item.title in only
         ]
-        dropped = [item for item in email.actions if item.title != VERIFY_TITLE]
+        dropped = [item for item in email.actions if item.title not in only]
         if dropped:
             guard_notes.append(
                 f"Removed {len(dropped)} task(s): on a possible bank-detail change the only task is to verify by phone."
+                if held_words(email.flags) is BANK_CHANGE_HELD else
+                f"Removed {len(dropped)} task(s): on a held email the only task is “{held_words(email.flags).title}”."
             )
-        email.actions = verify[:1] or [_verify_action(email.id, today, now)]
+        email.actions = verify[:1] or [_verify_action(email, today, now)]
+    elif "carries_held_mail" in email.flags:
+        # Entering or paying it waits for the held email's check, whatever its sender asks and the model repeats.
+        waiting = [item for item in email.actions if item.status == ActionStatus.OPEN and item.source not in SAFEGUARD_SOURCES
+                   and HANDING_ON_RE.search(item.title)]
+        if waiting:
+            guard_notes.append(f"Left out {len(waiting)} task(s) to enter or pay: this passes on an email held as possible payment fraud.")
+            email.actions = [item for item in email.actions if item not in waiting]
+        if script_line and any(item.source in SAFEGUARD_SOURCES and item.status == ActionStatus.OPEN for item in email.actions):
+            email.summary = script_line
+    elif "follows_held_mail" in email.flags:
+        # What its sender asks waits for the held email's check, however the model puts it.
+        email.actions = [item for item in email.actions if item.source != "bionic" or item.status != ActionStatus.OPEN]
+        email.folder = "important"
+    elif "not_read" in email.flags:
+        # The model was given only the sentence that says so.
+        email.folder, email.category = "important", unread_kind
+        email.summary = script_line
     elif email.folder != "important":
         soon = (today + timedelta(days=7)).isoformat()
         pressing = [
@@ -335,26 +442,32 @@ def overlay_reading(
             if email.importance == Importance.LOW:
                 email.importance = Importance.MEDIUM
                 email.importance_score = _score(Importance.MEDIUM, False)
-            guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {pressing[0].due_date}.")
+            guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {day_words(pressing[0].due_date)}.")
+    if not fraud and {"bank_change_caution", "gift_card_request", "follows_held_mail"} & set(email.flags) and "carries_held_mail" not in email.flags and any(
+        item.source == "caution_rule" and item.status != ActionStatus.DONE for item in email.actions
+    ):
+        email.summary = script_summary(email)  # the call to make, until it is made: not the model's line instead
     if fraud and not _warns(email.summary):
-        email.summary = FRAUD_SUMMARY
-        guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change.")
+        words = held_words(email.flags)
+        email.summary = FRAUD_SUMMARY if words is BANK_CHANGE_HELD else words.summary
+        guard_notes.append("Replaced the model's summary with a fraud warning: it did not warn about the bank change."
+                           if words is BANK_CHANGE_HELD else "Replaced the model's summary with the warning: it did not say why the email is held.")
 
-    reasons = [item for item in email.importance_reasons if not item.startswith(("Bionic:", "Guard:"))]
-    email.importance_reasons = [f"Bionic: {why}"] + [f"Guard: {note}" for note in guard_notes] + reasons
+    reasons = [item for item in plain_reasons(email.importance_reasons) if not item.startswith((MODEL_SAID, CHECK_SAID))]
+    email.importance_reasons = [MODEL_SAID + why] + [CHECK_SAID + note for note in guard_notes] + reasons
     return email
 
 
 def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None = None) -> EmailRecord:
     """Save a model reading. A message the user corrected is never overwritten (``ReadingRefused``)."""
-    email = store.get_email(email_id)
-    if email is None:
+    def read(email: EmailRecord) -> None:
+        if is_corrected(email):
+            raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
+        overlay_reading(email, parsed, tz=tz)
+
+    if (email := store.change_email(email_id, read)) is None:
         raise KeyError(email_id)
-    if is_corrected(email):
-        raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
-    overlay_reading(email, parsed, tz=tz)
-    store.upsert_email(email)
-    return store.get_email(email_id) or email
+    return email
 
 
 def is_corrected(email: EmailRecord) -> bool:
@@ -391,7 +504,14 @@ def _score(importance: Importance, fraud: bool) -> int:
 
 
 _DATE_NOTE = "Model suggested due"
-_MONEY = re.compile(r"\$\s?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(\s?[kKmM]\b)?")
+# A piece of the reply format sent back as it was given ("<one sentence>"), not filled in.
+_NOT_FILLED_IN = re.compile(r"\s*<[^<>]{1,40}>?\s*")
+
+
+def _said(value) -> str:
+    """What the model wrote in a field, "" when it only sent the reply format back."""
+    text = str(value or "")
+    return "" if _NOT_FILLED_IN.fullmatch(text) else text
 
 
 def _clean_sentence(value, *, limit: int = 240) -> str:
@@ -412,48 +532,104 @@ _WARN_HOLD = re.compile(
 def _warns(summary: str) -> bool:
     """A fraud summary must say to phone and not to pay or change anything; "verify" alone is not a warning."""
     text = summary or ""
-    return text == FRAUD_SUMMARY or bool(_WARN_PHONE.search(text) and _WARN_HOLD.search(text))
+    return text in {FRAUD_SUMMARY, *(words.summary for words in HELD_FOR.values())} or bool(_WARN_PHONE.search(text) and _WARN_HOLD.search(text))
 
 
-def _haystack(email: EmailRecord) -> str:
-    parts = [email.subject, email.body_text] + [att.extracted_text for att in email.attachments]
-    return "\n".join(part or "" for part in parts)
+_CODES = r"USD|EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF|JPY"
+_CODE_THEN_FIGURE = re.compile(rf"\b({_CODES})(?=\d)", re.I)
+_MONEY_BEFORE = re.compile(rf"(?:\b(?:{_CODES})|(?:\b(?:US|CA?|MX|AU?|NZ))?[$€£¥])\s?$", re.I)
+_MONEY_AFTER = re.compile(rf"\s?(?:(?:{_CODES}|dollars?|euros?|pounds?)\b|[€£¥])", re.I)
+_WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_NAMES_A_DAY = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?:day)?s?\b", re.I)
+_DAYS_ON = re.compile(r"\b(\d{1,3})[ -](?:\w{1,12} )?(day|week)s?\b", re.I)  # "within 10 business days", "2 weeks"
+_MONTH_ENDS = re.compile(r"\bend of\b|\b(?:month|year|quarter)[ -]?end\b|\bEO[MY]\b", re.I)
+_THE_NTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
 
 
-def ungrounded_amounts(summary: str, email: EmailRecord) -> list[str]:
-    """Dollar figures in a model summary that the message itself does not contain."""
-    known = [float(value) for value in email.extracted.amounts]
-    for att in email.attachments:
-        known += [float(value) for value in att.extracted_fields.amounts]
-    haystack = _haystack(email).replace(",", "")
-    invented = []
-    for match in _MONEY.finditer(summary or ""):
-        raw = match.group(1).replace(",", "")
-        try:
-            value = float(raw)
-        except ValueError:
-            continue
-        if match.group(2):
-            suffix = match.group(2).strip()
-            value *= 1_000_000 if suffix.lower() == "m" else 1_000
-            if any(abs(value - item) <= max(0.06 * item, 1) for item in known):
+class _Message:
+    """What an email says, in its own words and its files', for checking what the model wrote about it. Worked out when
+    first asked for, and once: a file can be long."""
+
+    def __init__(self, email: EmailRecord, *, tz: tzinfo | None = None, also: str = ""):
+        self.email, self.tz = email, tz
+        self.parts = [part for part in (email.subject, email.body_text, also, *(att.extracted_text for att in email.attachments)) if part]
+
+    @cached_property
+    def amounts(self) -> list[float]:
+        found = [*self.email.extracted.amounts, self.email.extracted.primary_amount]
+        for att in self.email.attachments:
+            found += att.extracted_fields.amounts
+        return [float(value) for value in found if value is not None]
+
+    @cached_property
+    def figures(self) -> answer_check.Grounding:
+        return answer_check.Grounding(self.parts)
+
+    @cached_property
+    def days(self) -> set[str]:
+        """Its dates as month/day ("10/12"): the ones written in it, both ways round (05/10 is October 5 where the day
+        comes first), and the days it names another way ("by Friday", "within 10 days")."""
+        found = {key for part in self.parts for key in table_lookup.date_keys(part)}
+        found |= {"/".join(reversed(key.split("/"))) for key in found}
+        stated = {*_known_dates(self.email), *(item.due_date or "" for item in self.email.actions)}
+        days = {date.fromisoformat(day) for day in stated if _iso_date(day)}
+        arrived = min(max(received_day(self.email.received_at, self.tz), date(1980, 1, 1)), date(9000, 1, 1))
+        around = [arrived + timedelta(days=n) for n in range(-7, 15)]
+        days |= {day for day in around if abs((day - arrived).days) <= 1}
+        named = {match.group(1).lower() for part in self.parts for match in _NAMES_A_DAY.finditer(part)}
+        days |= {day for day in around if _WEEKDAYS[day.weekday()] in named}
+        for part in self.parts:
+            for match in _DAYS_ON.finditer(part):
+                days.add(arrived + timedelta(days=int(match.group(1)) * (7 if match.group(2).lower() == "week" else 1)))
+        return found | {f"{day.month}/{day.day}" for day in days}
+
+    @cached_property
+    def nth(self) -> set[str]:
+        """The days of the month it names alone ("the 15th"); the last ones when it says "the end of the month"."""
+        found = {match.group(1).lstrip("0") for part in self.parts for match in _THE_NTH.finditer(part)}
+        if any(_MONTH_ENDS.search(part) for part in self.parts):
+            found |= {"28", "29", "30", "31"}
+        return found
+
+    def lacks(self, text: str) -> list[str]:
+        """The figures and dates in ``text`` that the email doesn't have, as written there ("$18,250.00", "Oct 30")."""
+        return [*self.lacks_amounts(text), *self.lacks_dates(text)]
+
+    def lacks_amounts(self, text: str) -> list[str]:
+        text = _CODE_THEN_FIGURE.sub(r"\1 ", text or "")
+        invented = []
+        for number in answer_check.numbers_in(text):
+            before, after = _MONEY_BEFORE.search(text[max(0, number.start - 6): number.start]), _MONEY_AFTER.match(text, number.end)
+            if not (number.money or before or after):  # not said to be money: a figure worth checking all the same?
+                exact = number.percent or "," in number.shown or "." in number.shown
+                if not exact or not answer_check._is_claim(text, number):
+                    continue
+            if self.figures.has(replace(number, money=True) if before or after else number):
                 continue
-            # The email itself writes it this way ("$1.2M", "$250K").
-            if re.search(rf"(?<![\d.]){re.escape(raw)}\s*{re.escape(suffix)}\b", haystack, re.I):
+            rounded = number.tolerance >= 50  # "$48k", "$1.2M"
+            if any(abs(number.value - item) <= (max(0.06 * item, 1) if rounded else number.tolerance + 1e-9) for item in self.amounts):
                 continue
-        elif any(abs(value - item) < 0.01 for item in known) or _number_in(raw, haystack):
-            continue
-        invented.append(match.group(0).strip())
-    return invented
+            invented.append(((before.group(0) if before else "") + number.shown + (after.group(0) if after else "")).strip())
+        return invented
+
+    def lacks_dates(self, text: str) -> list[str]:
+        invented = []
+        for key in dict.fromkeys(table_lookup.date_keys(text or "")):
+            month, day = key.split("/")
+            if key not in self.days and day not in self.nth:
+                invented.append(day_words(f"2000-{int(month):02d}-{int(day):02d}").split(",")[0])
+        return invented
 
 
-def _number_in(raw: str, haystack: str) -> bool:
-    """``raw`` appears as a whole number: "4850" is not in "48500", and "500" is not in "1500"."""
-    return re.search(rf"(?<![\d.]){re.escape(raw)}(?!\d)", haystack) is not None
+def ungrounded_amounts(text: str, email: EmailRecord, *, also: str = "") -> list[str]:
+    """The amounts in what the model wrote about the email (in any currency, with its mark or code before or after the
+    figure), its percentages and its other figures written with thousands or decimals, that the message itself doesn't
+    have. ``also``: other text they may come from (what the user asked a draft to say)."""
+    return _Message(email, also=also).lacks_amounts(text)
 
 
 def _known_dates(email: EmailRecord) -> set[str]:
-    dates = set(email.extracted.due_dates)
+    dates = {*email.extracted.due_dates, email.due_day or ""} - {""}
     for att in email.attachments:
         dates.update(att.extracted_fields.due_dates)
     return dates
@@ -463,35 +639,84 @@ def _task_words(title: str) -> set[str]:
     return set(re.findall(r"[a-z0-9][a-z0-9$,.\-]*[a-z0-9]|[a-z0-9]", title.lower()))
 
 
+_SMALL_WORDS = {"a", "an", "and", "the", "this", "please", "for", "from", "to", "of"}
+
+
 def _same_purpose(model: ActionItem, script: ActionItem) -> bool:
-    """The model's task is the script's under its own words: the same title, or nearly the same words with every
-    number in it (an invoice number, an amount) also in the script's title. "Pay invoice INV-7741" is not
-    "Code and enter invoice INV-7741", so a paid invoice's entry task isn't ticked by mistake."""
+    """The model's task is the script's under its own words: the same title, nearly the same words, or the script's
+    with some left out, and every number in it (an invoice number, an amount) also in the script's title. "Pay invoice
+    INV-7741" is not "Code and enter invoice INV-7741", so a paid invoice's entry task isn't ticked by mistake."""
     ours, theirs = _task_words(model.title), _task_words(script.title)
     if ours == theirs:
         return True
     numbers = {word for word in ours if any(ch.isdigit() for ch in word)}
-    return bool(ours) and numbers <= theirs and len(ours & theirs) / len(ours | theirs) >= 0.6
+    if not ours or not numbers <= theirs:
+        return False
+    # "Enter the invoice INV-7741": only with the number, as "Enter the invoice" could be any of several.
+    return len(ours & theirs) / len(ours | theirs) >= 0.6 or (bool(numbers) and len(ours - _SMALL_WORDS) > 1 and ours - _SMALL_WORDS <= theirs)
 
 
-def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem]) -> list[ActionItem]:
+def _names_numbers(named: str, title: str) -> bool:
+    """Whether ``named`` names the invoice of the task ``title`` ("Code and enter invoice INV-7001 ($100.00)")."""
+    number = next((word for word in re.sub(r"\([^()]*\)$", "", title).split() if any(ch.isdigit() for ch in word)), "")
+    return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
+
+
+def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, keep_open: bool = False) -> list[ActionItem]:
     """The model's tasks, with what the user did with the ones they had kept. A model task for the same purpose
     as an earlier one keeps its id and status (done stays done, snoozed stays snoozed), a snoozed or finished task
-    the model doesn't repeat is kept, and a payment safeguard ("Confirm the bank-detail change by phone before
-    paying") stays at the top."""
+    the model doesn't repeat is kept, so is the task to enter one of several invoices it leaves out, and a payment safeguard ("Confirm the bank-detail change by phone before
+    paying") stays at the top.
+
+    A deadline is never lost to the model's reading: an open task with a due date stays too, unless one of the model's
+    is due that day. When the model names no date for the same task, or for the same invoice, its task gets the earlier
+    one's. ``keep_open``: some of the model's tasks were left out, so nothing says it covered the others: every open
+    task stays."""
     claimed: dict[str, ActionItem] = {}
     out: list[ActionItem] = []
+
+    def stands_for(item: ActionItem, old: ActionItem) -> ActionItem:
+        claimed[old.id] = old
+        # The day the scripts read beside "due" counts over a later one the model took from elsewhere in the message.
+        due = min(day for day in (item.due_date, old.due_date) if day) if item.due_date or old.due_date else None
+        # The task to enter a bill stays known as one: the day its terms come to is read from it (``due_day``).
+        source = old.source if old.source == "invoice" else item.source
+        # So does the day its sender asks for it by, beside its own.
+        sooner = old.own_day and due == old.due_date and f"{item.detail.rstrip()} Due {day_words(old.own_day)}.{ASKED_FOR_BY}{day_words(due)}.".strip()
+        return replace(item, id=old.id, status=old.status, created_at=old.created_at, bill=old.bill, due_date=due, source=source, detail=sooner or item.detail)
+
     for item in model:
         old = next((b for b in previous if b.id not in claimed and _same_purpose(item, b)), None)
-        if old is None:
-            out.append(item)
+        out.append(item if old is None else stands_for(item, old))
+    for n, item in enumerate(out):
+        if item.due_date or item.id in claimed:
             continue
-        claimed[old.id] = old
-        out.append(replace(item, id=old.id, status=old.status, created_at=old.created_at))
+        old = next((b for b in previous if b.id not in claimed and _is_deadline(b) and b.source != "body" and _names_numbers(item.title, b.title)), None)
+        if old is not None:
+            out[n] = stands_for(item, old)
     rest = [item for item in previous if item.id not in claimed]
+    covered = {item.due_date for item in out if item.status == ActionStatus.OPEN}
+    kept = {item.id for item in rest if keep_open or (_is_deadline(item) and item.due_date not in covered)}
+    if len({item.bill for item in previous if item.bill}) > 1:  # several invoices: the ones the model names no task for
+        named = " ".join(item.title for item in out)
+        kept |= {item.id for item in rest if item.bill and not _names_numbers(named, item.title)}
+    out += [item for item in rest if item.id in kept and item.status == ActionStatus.OPEN and item.source not in SAFEGUARD_SOURCES]
     guards = [item for item in rest if item.source in SAFEGUARD_SOURCES]
     held = [item for item in rest if item.source not in SAFEGUARD_SOURCES and item.status != ActionStatus.OPEN]
     return guards + out + held
+
+
+def _is_deadline(item: ActionItem) -> bool:
+    return bool(item.due_date) and item.status == ActionStatus.OPEN and item.source not in SAFEGUARD_SOURCES
+
+
+# "No action required", "None", "N/A", "Nothing to do": the model saying there is no task, in a task's place.
+_NO_TASK = re.compile(
+    r"\W*(?:n/?a|null|(?:there\s+(?:is|are)\s+)?(?:none|nothing|no(?:\s+(?:further|immediate|specific|other|manager))?\s+"
+    r"(?:actions?|tasks?|reply|response|follow[- ]?up)(?:\s+items?)?)"
+    r"(?:\s+(?:(?:is|are)\s+)?(?:required|needed|necessary|requested|identified|to\s+do))?(?:\s+(?:at\s+this\s+time|for\s+now|from\s+you))?)\W*",
+    re.I,
+)
 
 
 def _actions_from_model(
@@ -501,7 +726,14 @@ def _actions_from_model(
     now: datetime,
     *,
     known_dates: set[str] | None = None,
+    found_dates: set[str] = frozenset(),
+    lacks: Callable[[str], list[str]] | None = None,
+    made_up: list[list[str]] | None = None,
 ) -> list[ActionItem]:
+    """The tasks the model gave that can be used. ``known_dates`` are the message's due dates and ``found_dates`` the
+    days the scripts worked out from it ("by Friday"): any other the model gives is dropped. ``lacks`` gives the
+    figures and dates in a task's words that aren't in the message: a task with one is left out, and they are added to
+    ``made_up``."""
     created = now.replace(microsecond=0).isoformat()
     items: list[ActionItem] = []
     seen: set[str] = set()
@@ -510,9 +742,16 @@ def _actions_from_model(
             continue
         title = str(raw.get("title") or "").strip()[:180]
         key = title.lower()
-        if not title or key in seen:
+        if not title or key in seen or _NO_TASK.fullmatch(title) or not _said(title):
             continue
         seen.add(key)
+        detail = str(raw.get("detail") or "")[:500]
+        if lacks is not None and (wrong := lacks(title)):
+            if made_up is not None:
+                made_up.append(wrong)
+            continue
+        if lacks is not None and lacks(detail):
+            detail = ""
         due = raw.get("due") or raw.get("due_date")
         due_text = str(due).strip() if due else None
         if due_text in {"", "null", "none", "None"}:
@@ -521,8 +760,7 @@ def _actions_from_model(
             due_text = due_text[:10]
         if due_text and not _iso_date(due_text):
             due_text = None
-        detail = str(raw.get("detail") or "")[:500]
-        if due_text and known_dates is not None and due_text not in known_dates:
+        if due_text and known_dates is not None and due_text not in known_dates and due_text not in found_dates:
             only = next(iter(known_dates)) if len(known_dates) == 1 else None
             used = f" Using {only}, the date in the message." if only else ""
             detail = f"{_DATE_NOTE} {due_text}; that date is not in the message.{used} {detail}".strip()
@@ -544,12 +782,13 @@ def _actions_from_model(
     return items
 
 
-def _verify_action(email_id: str, as_of: date, now: datetime) -> ActionItem:
+def _verify_action(email: EmailRecord, as_of: date, now: datetime) -> ActionItem:
+    words = held_words(email.flags)
     return ActionItem(
         id=str(uuid.uuid4()),
-        email_id=email_id,
-        title=VERIFY_TITLE,
-        detail="Do not update vendor master data or release a payment from this email. Call a known number on file.",
+        email_id=email.id,
+        title=words.title,
+        detail=words.detail,
         due_date=as_of.isoformat(),
         priority=Importance.CRITICAL,
         status=ActionStatus.OPEN,

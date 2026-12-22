@@ -85,7 +85,7 @@ def test_overnight_without_model_still_files_and_logs(loaded, settings, as_of_no
     assert result["waiting_on_bionic"] == 18
     assert result["folders"]["important"] >= 1
     log = open(result["log_path"], encoding="utf-8").read()
-    assert "Bionic was off" in log
+    assert "The local model was off" in log
     assert "Important" in log
 
 

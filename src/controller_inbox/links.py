@@ -30,7 +30,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from email.utils import getaddresses
 
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.fraud import attachments_locked, held_files
 from controller_inbox.models import AttachmentRecord, EmailRecord
 
 KEYS_VERSION = "6"  # changed whenever keys() files emails differently, so stored mail is filed again
@@ -195,6 +195,11 @@ def conversation_members(store, email_id: str, threading: dict | None, message_i
     return set(_conversation(store, email_id, mine)) - {email_id} if mine else set()
 
 
+def conversation_of_keys(store, values) -> set[str]:
+    """The stored emails in the conversation of one that is no longer stored, by the keys it was filed under."""
+    return set(_conversation(store, "", [(kind, value) for value in values for kind in ("thread", "msg")])) - {""}
+
+
 def sender_domain(email: EmailRecord) -> str:
     return (email.sender_email or "").rpartition("@")[2].lower()
 
@@ -204,6 +209,14 @@ def number_key(text: str | None) -> str:
     dropped ("INV-0010482" and "inv 10482" are one number)."""
     plain = re.sub(r"[^0-9A-Za-z]", "", text or "").upper()
     return re.sub(r"(?<![0-9])0+(?=\d)", "", plain)
+
+
+def one_senders(number: str | None) -> bool:
+    """Whether an invoice number is only its sender's: one of digits alone, or a short one behind "INV" or "BILL",
+    which many vendors use alike (``keys``)."""
+    key = number_key(number)
+    plain = _GENERIC_PREFIX.sub("", key)
+    return key.isdigit() or (plain.isdigit() and len(plain) < 5)
 
 
 def po_key(text: str | None) -> str:
@@ -553,18 +566,28 @@ def when(record: EmailRecord) -> datetime | None:
 
 
 def catch_up(store, settings, *, limit: int = 20_000, seconds: float | None = None) -> dict:
-    """File mail stored before links were kept: its keys from what is stored, then its conversation headers from
-    the .eml or .msg it was read from (kept in the inbox folder), a batch at a time. Runs with the run lock held, so
-    a dropped email isn't read twice over. Stops after ``seconds`` when given; the next call carries on. Returns how
+    """Mail whose scans an older version read is checked for what they say (``teach.scans_read_again``). Then mail stored
+    before links were kept is filed: its keys from what is stored, then its conversation headers from
+    the .eml or .msg it was read from (kept in the inbox folder), then its amounts' currencies, then what its bills
+    come to and when they are due as this version reads them (teach.py), a batch at a time. Runs with the run lock
+    held, so a dropped email isn't read twice over. Stops after ``seconds`` when given; the next call carries on. Returns how
     many emails each step did."""
     import time
 
+    from controller_inbox import teach
+
     deadline = time.monotonic() + seconds if seconds is not None else None
-    filed = headers = 0
+    filed = headers = currencies = figures = scans = 0
+    while scans < limit and (deadline is None or time.monotonic() < deadline) and (done := teach.scans_read_again(store, settings)):
+        scans += done
     while filed < limit and (deadline is None or time.monotonic() < deadline) and (done := store.file_link_keys(batch=500)):
         filed += done
     while headers < limit and (deadline is None or time.monotonic() < deadline) and (done := _headers_from_files(store, settings, batch=200)):
         headers += done
+    while currencies < limit and (deadline is None or time.monotonic() < deadline) and (done := store.read_currencies(batch=500)):
+        currencies += done
+    while figures < limit and (deadline is None or time.monotonic() < deadline) and (done := teach.bills_read_again(store, settings)):
+        figures += done
     return {"filed": filed, "headers": headers}
 
 
@@ -594,36 +617,41 @@ def _headers_from_files(store, settings, *, batch: int) -> int:
     return len(rows)
 
 
-def kept_file(settings, source_path: str | None):
-    """The .eml or .msg an email was read from, also when the CloseDesk folder was moved since (the path stored is
-    the old one; the file is under this copy's inbox folder now). None when it isn't there."""
+def filed_file(settings, source_path: str | None):
+    """The file an email was read from, whatever its kind, in this copy's own processed folder. The path stored is the
+    full one of the day it was filed: when the CloseDesk folder was moved, renamed or copied since, the file is under
+    this copy's inbox now (and one still at the old path is another copy's). None when it isn't there."""
     from pathlib import Path
 
     if not source_path:
         return None
-    path = Path(source_path)
-    if path.suffix.lower() not in {".eml", ".msg"}:
-        return None
-    if path.is_file():
-        return path
-    parts = [part.lower() for part in path.parts]
-    # The inbox folder is the last folder named so (a folder of the user's own may be named "Inbox" too).
-    for at in reversed([at for at, part in enumerate(parts[:-1]) if part == "inbox"]):
-        moved = Path(settings.inbox_dir).joinpath(*path.parts[at + 1 :])
-        if moved.is_file():
-            return moved
+    path, own = Path(source_path), Path(settings.inbox_processed)
+    # The processed folder is the last folder named so (a folder of the user's own may be named the same).
+    folders = [at for at, part in enumerate(path.parts[:-1]) if part.lower() == own.name.lower()]
+    for found in [*(own.joinpath(*path.parts[at + 1 :]) for at in reversed(folders)), path]:
+        try:
+            if found.is_file() and found.resolve().is_relative_to(own.resolve()):
+                return found.resolve()
+        except OSError:
+            continue
     return None
 
 
-def _file_threading(path) -> dict:
-    from email import policy
-    from email.parser import BytesParser
+def kept_file(settings, source_path: str | None):
+    """The .eml or .msg an email was read from (``filed_file``). None when it isn't there, or came in as another kind."""
+    from pathlib import Path
 
+    if not source_path or Path(source_path).suffix.lower() not in {".eml", ".msg"}:
+        return None
+    return filed_file(settings, source_path)
+
+
+def _file_threading(path) -> dict:
     from controller_inbox import folder_mail
 
     if path.suffix.lower() == ".eml":
         with path.open("rb") as handle:
-            return folder_mail.eml_threading(BytesParser(policy=policy.default).parse(handle, headersonly=True))
+            return folder_mail.eml_threading(folder_mail.parsed_mail(handle.read(500_000), headers_only=True))
     import extract_msg
 
     message = extract_msg.Message(str(path), delayAttachments=True)
@@ -681,7 +709,7 @@ def trace(store, email: EmailRecord) -> dict:
     here = next(i for i, record in enumerate(ordered) if record.id == email.id)
     start = max(0, min(here - MAX_TRACE // 2, len(ordered) - MAX_TRACE))
     steps = ordered[start : start + MAX_TRACE]
-    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps),
+    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps, set().union(*(held_files(store, record) for record in steps))),
             "new_domains": newcomers & {record.id for record in steps}}
 
 
@@ -692,11 +720,29 @@ _PAYMENT_WORDS = re.compile(
     r"(?i)\b(bank|iban|routing|aba|swift|bic|sort code|remit|wire|ach|beneficiary)\b|"
     r"\b(account|acct)\b\.?\s*(number|num|no\b|#)|\b(account|acct)\b[^|\n\d]{0,20}\d[\d\s-]{6,}"
 )
+# A bank reconciliation's own words ("Balance per bank 9/30", "Adjusted bank balance", "Bank fees") name no bank detail.
+_RECONCILING = re.compile(
+    r"\b(?:per\s+(?:the\s+)?bank(?:\s+statement)?|adjusted\s+bank|bank\s+(?:balances?|rec|recs|reconciliations?|statements?|fees?|charges?|interest|errors?))\b",
+    re.I,
+)
+# A date, or an amount written as one (with its currency or its cents), is none either. A number alone may be an
+# account's, and "20-45-12" a sort code.
+_DATE_OR_AMOUNT = re.compile(
+    r"(?<![\w/.,-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/(?:\d{4}|\d{2}))?|\d{1,2}[.-]\d{1,2}[.-]\d{4}|"
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?\s+\d{1,2}(?:,?\s+\d{4})?|"
+    r"\(?-?[$€£]\s?-?\d[\d,]*(?:\.\d+)?\)?|\(?-?\d[\d,]*\.\d{1,2}\)?)(?![\w/-]|[.,]\d)",
+    re.I,
+)
 
 
-def versions(emails: list[EmailRecord]) -> list[dict]:
+def _names_payment(text: str) -> bool:
+    return bool(_PAYMENT_WORDS.search(_RECONCILING.sub(" ", text)))
+
+
+def versions(emails: list[EmailRecord], left_out: set[str] = frozenset()) -> list[dict]:
     """For each file sent more than once with different contents along a matter, each version against the one
-    before: its name, the emails, and what changed (``changes``). A held email's files are left out."""
+    before: its name, the emails, and what changed (``changes``). A held email's files are left out, also where
+    another email passes them on (``left_out``: their ids, ``fraud.held_files``)."""
     by_stem: dict[str, list[tuple[EmailRecord, AttachmentRecord]]] = {}
     for record in sorted(emails, key=lambda r: r.received_at or ""):
         if attachments_locked(record):
@@ -704,7 +750,7 @@ def versions(emails: list[EmailRecord]) -> list[dict]:
         for att in record.attachments:
             # One sender's versions: a lookalike's "corrected copy" with new bank details is no version of the
             # vendor's invoice to show as an edit.
-            if _real_file(att) and (stem := file_stem(att.filename)):
+            if att.id not in left_out and _real_file(att) and (stem := file_stem(att.filename)):
                 seen = by_stem.setdefault(f"{_domain_of(record)}|{stem}", [])
                 if not any(other.sha256 == att.sha256 for _r, other in seen):
                     seen.append((record, att))
@@ -721,10 +767,10 @@ def _payment_lines(text: str | None) -> set:
     """What a file says about a bank, an account number or where to send money: any change in it is worth a call.
     A section's marker ("[sheet "Bank Rec" A1:C4]") is no part of it. A workbook counts cell by cell: a cell naming
     a bank detail, the cells under a heading that names one, and the cell right of a label that names one (a changed
-    amount on the same row is no new bank detail)."""
+    amount on the same row is no new bank detail). Dates and amounts are left out of what is compared."""
     if "[sheet " in (text or ""):
         cells = _cells(text)
-        names = lambda value: bool(_PAYMENT_WORDS.search(value))  # noqa: E731
+        names = _names_payment
         top = {}
         for sheet, ref in cells:
             top[sheet] = min(top.get(sheet, 1 << 30), _cell_order((sheet, ref))[1])
@@ -738,9 +784,10 @@ def _payment_lines(text: str | None) -> set:
             left = by_place.get((sheet, _column_before(column), row), "")
             if names(value) or names(heading) or (row != top[sheet] and names(header)) or names(left):
                 # A CSV's one sheet is named after its file, which differs between versions.
-                found.add(("" if one_sheet else sheet, key[1], value))
+                if said := " ".join(_DATE_OR_AMOUNT.sub(" ", value).split()):
+                    found.add(("" if one_sheet else sheet, key[1], said))
         return found
-    return {" ".join(line.split()) for line in (text or "").splitlines() if not line.startswith("[") and _PAYMENT_WORDS.search(line)}
+    return {" ".join(_DATE_OR_AMOUNT.sub(" ", line).split()) for line in (text or "").splitlines() if not line.startswith("[") and _names_payment(line)}
 
 
 def _column_before(letters: str) -> str:

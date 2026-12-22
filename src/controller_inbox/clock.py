@@ -7,8 +7,12 @@ Mail is stored in UTC. "Today", due dates, and the times on screen use the zone 
 from __future__ import annotations
 
 import os
+import plistlib
+import sys
 import time
-from datetime import datetime, timedelta, timezone
+import warnings
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -233,8 +237,61 @@ def parse_stamp(text) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
-def format_when(value: str, zone: ZoneInfo | None = None) -> str:
-    """``Sep 22 · 16:00`` in ``zone``. A stamp with no offset is UTC, which is how mail is stored."""
+def day_words(value: str | None, today: date | None = None) -> str:
+    """A date kept as 2026-12-28, as people write it: "Mon Dec 28", with its year when that isn't ``today``'s, or
+    "Dec 28, 2026" where the text is kept and read on other days. Anything that isn't a date is left as it is."""
+    try:
+        day = date.fromisoformat(value or "")
+    except ValueError:
+        return value or ""
+    if today is None:
+        return f"{day:%b} {day.day}, {day.year}"
+    said = f"{day:%a} {day:%b} {day.day}"
+    return said if day.year == today.year else f"{said}, {day.year}"
+
+
+# Where a time is written with am and pm, by the country the computer is set to; elsewhere, and in French, 24-hour.
+_AM_PM_COUNTRIES = frozenset("US CA AU NZ IN PK BD PH MY SG HK TW KR EG SA AE JO CO DO VE PR GU LK".split())
+
+
+def _am_pm_by_locale(name: str) -> bool:
+    """Whether a locale ("en_US", "de-DE.UTF-8", "" or "C" when none is set) writes times with am and pm."""
+    language, _, country = name.split(".")[0].split("@")[0].replace("-", "_").partition("_")
+    return not country or (country.rsplit("_", 1)[-1].upper() in _AM_PM_COUNTRIES and language.lower() != "fr")
+
+
+@lru_cache(maxsize=1)
+def day_of_24_hours() -> bool:
+    """Whether this computer is set to a 24-hour clock: Windows' short time, or the Mac's 24-Hour Time, else what its
+    region uses. Read once for each start; one that can't be read is am and pm."""
+    try:
+        if sys.platform == "win32":
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Control Panel\International") as key:
+                return "H" in str(winreg.QueryValueEx(key, "sShortTime")[0])
+        if sys.platform == "darwin":
+            chosen = plistlib.loads((Path.home() / "Library/Preferences/.GlobalPreferences.plist").read_bytes())
+            if chosen.get("AppleICUForce24HourTime") or chosen.get("AppleICUForce12HourTime"):
+                return bool(chosen.get("AppleICUForce24HourTime"))
+            return not _am_pm_by_locale(str(chosen.get("AppleLocale") or ""))
+        return not _am_pm_by_locale(os.environ.get("LC_ALL") or os.environ.get("LC_TIME") or os.environ.get("LANG") or "")
+    except Exception:
+        return False
+
+
+def clock_time(when: datetime) -> str:
+    """The time of ``when`` as every page and the calendar write it: "10:30am", "2pm", or "14:00" on a computer set to
+    24 hours (clockTime in static/ui/format.js writes the same)."""
+    if day_of_24_hours():
+        return f"{when:%H:%M}"
+    minutes = f":{when:%M}" if when.minute else ""
+    return f"{when.hour % 12 or 12}{minutes}{'am' if when.hour < 12 else 'pm'}"
+
+
+def format_when(value: str, zone: ZoneInfo | None = None, today: date | None = None) -> str:
+    """``Sep 22, 4pm`` in ``zone``, or ``Dec 22, 2025, 3:09pm`` when it is of another year than ``today`` (the
+    day it is there when none is given). A stamp with no offset is UTC, which is how mail is stored."""
     if not value:
         return ""
     parsed = parse_stamp(value)
@@ -242,7 +299,14 @@ def format_when(value: str, zone: ZoneInfo | None = None) -> str:
         return value
     if zone is not None:
         parsed = parsed.astimezone(zone)
-    return parsed.strftime("%b %d · %H:%M")
+    year = today.year if today is not None else datetime.now(zone or timezone.utc).year
+    return f"{parsed:%b} {parsed.day}, {'' if parsed.year == year else f'{parsed.year}, '}{clock_time(parsed)}"
+
+
+def now_words(zone: ZoneInfo) -> str:
+    """"Tue Sep 22, 2026, 10:30am": the time it is in ``zone``, on the Settings pages."""
+    now = datetime.now(zone)
+    return f"{now:%a} {now:%b} {now.day}, {now.year}, {clock_time(now)}"
 
 
 def zone_name(name: str) -> str:
@@ -319,11 +383,25 @@ def _named_zone() -> str:
     return _from_tzlocal() or _from_localtime() or _matching_offset()
 
 
+_ZONE_EVERY = 60.0  # seconds: the zone is read many times for one page
+_zone_read_at: float | None = None
+
+
 def _from_tzlocal() -> str:
-    """tzlocal reads the Windows registry, macOS, and Linux settings, with the full Windows name map."""
+    """tzlocal reads the Windows registry, macOS, and Linux settings, with the full Windows name map. It remembers what
+    it read for as long as the program runs, so it is asked to look again, for a laptop that has changed time zone."""
+    global _zone_read_at
     try:
         import tzlocal
 
+        now = time.monotonic()
+        if _zone_read_at is None or now - _zone_read_at >= _ZONE_EVERY:
+            _zone_read_at = now
+            if hasattr(time, "tzset"):  # Mac and Linux: the program's own local time too
+                time.tzset()
+            with warnings.catch_warnings():  # it warns while the two differ
+                warnings.simplefilter("ignore")
+                tzlocal.reload_localzone()
         return tzlocal.get_localzone_name() or ""
     except Exception:
         return ""

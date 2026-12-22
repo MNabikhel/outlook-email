@@ -10,7 +10,7 @@ Each sync reads the chosen folders' tables (``outlook_desktop.OutlookSession.sca
 
 Nothing is ever written to Outlook. A folder that can't be read this time removes nothing, and only a message
 Outlook says it doesn't have any more (or that is in Deleted Items or Junk) counts as deleted, so a hiccup in
-Outlook can't empty the board.
+Outlook can't empty the board. Nor does a mailbox that isn't open just now: its mail stays as it is.
 """
 
 from __future__ import annotations
@@ -19,14 +19,19 @@ import hashlib
 import json
 import logging
 import shutil
+import tempfile
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+from controller_inbox.clock import format_when
 from controller_inbox.config import Settings
-from controller_inbox.mail_identity import content_id, find_existing, same_time
+from controller_inbox.extract import redact_financial_secrets
+from controller_inbox.mail_identity import content_id, find_existing, same_time, tidy
 from controller_inbox.outlook_desktop import FolderInfo, NotInOutlook, OutlookError, Seen, trouble
 from controller_inbox.store import Store
+from controller_inbox.trouble import said as computer_trouble
 
 log = logging.getLogger(__name__)
 
@@ -39,12 +44,17 @@ FOLDER_LIST_KEY = "outlook_folder_list"
 ACCOUNT_KEY = "outlook_account"
 LAST_SYNC_KEY = "outlook_last_sync"
 LAST_RESULT_KEY = "outlook_last_result"
+# When each folder was last read to its end ({path: stamp}): what came since is read next, however long ago that was.
+READ_TO_KEY = "outlook_read_to"
 # The last sync that didn't work ({"at", "error"}), shown on Settings → Sync inbox until a sync works again.
 LAST_ERROR_KEY = "outlook_last_error"
+# The messages Outlook wouldn't hand over when last tried: named on Today and in Settings until they come in.
+MISSING_KEY = "outlook_missing"
 # Settings → Sync inbox: when the user agreed that CloseDesk reads Outlook (and the calendar, a separate yes).
 CONSENT_KEY = "outlook_consent"
 CALENDAR_KEY = "outlook_calendar"
 CALENDAR_LAST_KEY = "outlook_calendar_last"
+CALENDAR_READ_KEY = "outlook_calendar_read"  # the days it was read for (``calendar_read``)
 CALENDAR_EVERY = timedelta(minutes=60)
 
 INTERVALS = (5, 15, 30, 60)  # minutes between automatic syncs while CloseDesk is open
@@ -88,9 +98,43 @@ def calendar_on(store: Store, conn=None) -> bool:
     return consent not in NO_CONSENT and store.get_state(CALENDAR_KEY, conn=conn) == "1"
 
 
+@dataclass(frozen=True)
+class CalendarRead:
+    """What has been read of Outlook's calendar: from when to when, last at ``at``, and whether that read got all of
+    it."""
+
+    start: datetime
+    end: datetime
+    at: datetime
+    whole: bool
+
+
+def calendar_read(store: Store) -> CalendarRead | None:
+    """How far Outlook's calendar has been read; None when it isn't on or hasn't been read. On a day outside it, no
+    meeting says nothing."""
+    from controller_inbox import calendar_events
+
+    if not calendar_on(store):
+        return None
+    try:
+        said = json.loads(store.get_state(CALENDAR_READ_KEY) or "{}")
+        if said:
+            return CalendarRead(*(datetime.fromisoformat(said[key]) for key in ("start", "end", "at")), bool(said["whole"]))
+        at = datetime.fromisoformat(store.get_state(CALENDAR_LAST_KEY) or "")  # read by a version that kept only when
+    except (ValueError, KeyError, TypeError):
+        return None
+    return CalendarRead(at - calendar_events.WINDOW_BACK, at + calendar_events.WINDOW_AHEAD, at, False)
+
+
 def _connected(store: Store, conn=None) -> bool:
     """Whether the user still agrees that CloseDesk reads Outlook (Disconnect may be clicked while a sync runs)."""
     return (store.get_state(CONSENT_KEY, conn=conn) or "") not in NO_CONSENT
+
+
+def routes(store: Store, settings: Settings) -> list[str]:
+    """How Outlook is connected, [] when it isn't: "classic" (the user agreed in Settings → Sync inbox) and "graph" (the
+    Microsoft 365 sign-in an IT team sets up). What ``status``, ``watch`` and the pages' sidebar say."""
+    return [name for name, on in (("classic", decided(store) not in NO_CONSENT), ("graph", settings.graph_configured)) if on]
 
 
 def decided(store: Store) -> str:
@@ -119,7 +163,7 @@ def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays; the meetings read from its calendar go (they would only go
     stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, LAST_SYNC_KEY, LAST_ERROR_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
@@ -140,10 +184,20 @@ def last_failure(store: Store) -> dict:
     return said if isinstance(said, dict) and said.get("error") else {}
 
 
+def missing(store: Store) -> list[dict]:
+    """The messages in Outlook's synced folders that couldn't be copied when last tried, each its ``entry_id``,
+    ``folder``, ``subject``, ``received`` and why (``error``). Each is tried again with every sync."""
+    try:
+        return list(json.loads(store.get_state(MISSING_KEY) or "[]"))
+    except ValueError:
+        return []
+
+
 def set_calendar(store: Store, on: bool) -> None:
     store.set_state(CALENDAR_KEY, "1" if on else "0")
     if not on:
         store.set_state(CALENDAR_LAST_KEY, "")
+        store.set_state(CALENDAR_READ_KEY, "")
         store.forget_meetings("outlook")
 
 
@@ -164,6 +218,11 @@ def save_config(store: Store, *, auto: bool, interval: int, days: int, folders: 
 
 def folder_list(store: Store) -> list[dict]:
     """Outlook's mail folders as last read (Check Outlook, or a sync)."""
+    return [row for row in _folder_rows(store) if not row.get("gone")]
+
+
+def _folder_rows(store: Store) -> list[dict]:
+    """``folder_list``, and the picked folders renamed or deleted in Outlook since (``gone``)."""
     try:
         return list(json.loads(store.get_state(FOLDER_LIST_KEY) or "[]"))
     except ValueError:
@@ -171,13 +230,41 @@ def folder_list(store: Store) -> list[dict]:
 
 
 def remember_folders(store: Store, session) -> list[FolderInfo]:
+    """Read Outlook's folders and keep the list for Settings. The folders of a mailbox that isn't open just now stay in
+    it, marked ``away``: all of them while a mailbox is offline, else those of a mailbox with a folder picked, so saving
+    Settings meanwhile doesn't drop the pick."""
     infos = session.folders()
-    rows = [{"path": f.path, "depth": f.depth, "inbox": f.inbox, "trash": f.trash} for f in infos]
+    rows = [{"path": f.path, "depth": f.depth, "inbox": f.inbox, "trash": f.trash, "mailbox": f.mailbox} for f in infos]
+    here = {row["path"] for row in rows}
+    before = {row["path"]: row for row in _folder_rows(store)}
+    picked = config(store)["folders"]
+    closed = {path: _closed_mailbox(path, before.get(path), infos) for path in (*before, *picked) if path not in here}
+    offline = getattr(session, "left_out", False)
+    kept = {closed[path] for path in picked if closed.get(path)}
+    for path, box in closed.items():
+        row = before.get(path) or {"path": path, "depth": path.count("/"), "inbox": False, "trash": False}
+        if box and (offline or box in kept):
+            rows.append({**row, "mailbox": box, "away": True})
+        elif path in picked:
+            rows.append({**row, "mailbox": "", "gone": True})
     store.set_state(FOLDER_LIST_KEY, json.dumps(rows))
     account = session.account()
     if account:
         store.set_state(ACCOUNT_KEY, account)
     return infos
+
+
+def _closed_mailbox(path: str, row: dict | None, infos: list[FolderInfo]) -> str:
+    """The mailbox or data file a folder is in, when Outlook doesn't have it open now; "" for a folder of the default
+    mailbox, or of one that is open (a folder missing from it was renamed or deleted). ``row``: the folder as last listed,
+    which says whose it is; an earlier version's list didn't, but a second mailbox's folders begin with its name."""
+    if row is not None and "mailbox" in row:
+        box = row["mailbox"]
+    else:
+        box, inside, _ = path.partition("/")
+        if not inside or (row is not None and path.count("/") < row["depth"]) or any(f.path == box and not f.mailbox for f in infos):
+            return ""
+    return box if box and all(f.mailbox != box for f in infos) else ""
 
 
 def chosen_paths(cfg: dict, infos: list[FolderInfo]) -> list[str]:
@@ -207,7 +294,26 @@ def due(store: Store, now: datetime | None = None) -> bool:
     except ValueError:
         return True
     now = now or datetime.now(timezone.utc)
-    return now - then >= timedelta(minutes=cfg["interval"])
+    return _passed(then, now, timedelta(minutes=cfg["interval"]))
+
+
+def _passed(then: datetime, now: datetime, wait: timedelta) -> bool:
+    """Whether ``wait`` has passed since ``then``. A time still to come was stamped while the computer's clock was
+    ahead: it counts as passed, or nothing would be read until the calendar catches up with it."""
+    return not timedelta(0) <= now - then < wait
+
+
+def _read_to(store: Store) -> dict[str, datetime]:
+    """When each folder was last read to its end. An earlier version kept only the last sync: that is it for the folders
+    with mail from it."""
+    try:
+        kept = json.loads(store.get_state(READ_TO_KEY) or "null")
+        if kept is None:
+            last = store.get_state(LAST_SYNC_KEY)
+            kept = {row["folder"]: last for row in store.outlook_items().values()} if last else {}
+        return {path: datetime.fromisoformat(stamp) for path, stamp in kept.items()}
+    except (ValueError, AttributeError, TypeError):
+        return {}
 
 
 class NotConnected(RuntimeError):
@@ -228,21 +334,25 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     paths = chosen_paths(cfg, infos)
     known = {f.path for f in infos}
     since = now - timedelta(days=cfg["days"])
-    report: dict = {"new": 0, "updated": 0, "moved": 0, "removed": 0, "already": 0, "failed": [], "folders": paths, "new_ids": []}
+    report: dict = {"new": 0, "updated": 0, "moved": 0, "removed": 0, "already": 0, "failed": [], "missing": [], "folders": paths, "new_ids": []}
+    away = {row["path"]: row["mailbox"] for row in folder_list(store) if row.get("away")}
     for path in cfg["folders"]:
         if path not in known:
-            # Renamed or deleted in Outlook since it was picked: said, rather than syncing nothing in silence.
-            report["failed"].append({"folder": path, "error": f"The folder {path} isn't in Outlook any more. Pick it again in Settings → Sync inbox → Advanced."})
+            # Said, rather than syncing nothing in silence.
+            report["failed"].append({"folder": path, "error": _why_not_there(path, away.get(path, ""), getattr(session, "left_out", False))})
     if on_progress:
         on_progress("outlook", 0, 0, "Reading Outlook's folders")
 
     seen: list[Seen] = []
     read: set[str] = set()
+    read_to = _read_to(store)
     for path in paths:
         if not _connected(store):
             return report  # Disconnected while the folders were read: no more is read from Outlook
         try:
-            seen.extend(session.scan(path, since))
+            # Closed for longer than the look-back, what came meanwhile is copied too; a day more, for mail that reached
+            # Outlook late.
+            seen.extend(session.scan(path, min(since, read_to[path] - timedelta(days=1)) if path in read_to else since))
             read.add(path)
         except OutlookError as exc:
             report["failed"].append({"folder": path, "error": str(exc)[:300]})
@@ -266,10 +376,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             # Received at the same time: a move keeps that, while another message reusing the Message-ID (a scanner
             # gives every scan the same one) doesn't.
             if old is not None and old["entry_id"] not in current and _same_time(old["received_at"], item.received):
-                store.forget_outlook_item(old["entry_id"])
-                tracked.pop(old["entry_id"], None)
                 row = {**old, "entry_id": item.entry_id, "store_id": item.store_id}
-                store.save_outlook_item(row)
+                store.save_outlook_item(row, replaces=old["entry_id"])
+                tracked.pop(old["entry_id"], None)
                 tracked[item.entry_id] = row
         if row is None:
             fresh.append(item)
@@ -291,10 +400,17 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             on_progress("outlook", index, len(fresh), f"Copying from {item.folder}")
         try:
             email_id, owned, added = _copy_in(store, settings, session, item, now=now, report=report)
+        except NotInOutlook:
+            continue  # deleted since its folder was read
         except Exception as exc:
+            if computer_trouble(exc):
+                raise  # the disk is full or the database is in use: the next message would fail too, and all are copied next time
             log.warning("Couldn't copy an Outlook message from %s", item.folder, exc_info=True)
-            said = str(exc) if isinstance(exc, OutlookError) else f"A message in {item.folder} couldn't be copied ({str(exc)[:200]})."
-            report["failed"].append({"folder": item.folder, "error": said[:300]})
+            why = str(exc)[:300] if isinstance(exc, OutlookError) else f"It couldn't be read ({str(exc)[:200]})."
+            subject = redact_financial_secrets(tidy(item.subject))[:150] or "(no subject)"
+            row = {"entry_id": item.entry_id, "folder": item.folder, "subject": subject, "received": item.received.astimezone(timezone.utc).isoformat(), "error": why}
+            report["missing"].append(row)
+            report["failed"].append({"folder": item.folder, "entry_id": item.entry_id, "error": f"{missing_name(row, settings)}: {why}"})
             continue
         store.save_outlook_item(
             {
@@ -309,14 +425,15 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
                 "owned": owned,
             }
         )
-        if added:
-            report["new"] += 1
+        report[added] += 1
+        if added == "new":
             report["new_ids"].append(email_id)
-        else:
-            report["already"] += 1
 
+    # Outlook says "not found" for a message of a mailbox that isn't open (a shared mailbox gone from the profile, an
+    # archive closed or offline) as it does for a deleted one, so nothing is asked about such mail: it stays as it is.
+    open_mailboxes = {f.store_id for f in infos} | {item.store_id for item in seen}
     for row in list(tracked.values()):
-        if row["entry_id"] in current:
+        if row["entry_id"] in current or row["store_id"] not in open_mailboxes:
             continue
         if row["folder"] in known and row["folder"] not in read:
             # Its folder couldn't be read this time, or isn't synced (no longer picked, or the message was moved
@@ -343,8 +460,10 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             except Exception:
                 continue  # Outlook couldn't say: ask again next sync
             if moved is not None:
-                store.forget_outlook_item(row["entry_id"])
-                store.save_outlook_item({**row, "entry_id": moved.entry_id, "store_id": moved.store_id, "folder": moved.folder})
+                store.save_outlook_item(
+                    {**row, "entry_id": moved.entry_id, "store_id": moved.store_id, "folder": moved.folder},
+                    replaces=row["entry_id"],
+                )
                 report["moved"] += 1
                 continue
         elif where not in trash:
@@ -375,7 +494,13 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             # Shown on Settings → Sync inbox until a sync works; the last one that worked stays as it was.
             note_failure(store, report["note"], now, conn=conn)
             return report
+        # Those of a folder that wasn't read this time are still missing, as far as anyone knows.
+        still = [row for row in missing(store) if row["folder"] in paths and row["folder"] not in read]
+        store.set_state(MISSING_KEY, json.dumps([*report["missing"], *still]), conn=conn)
         store.set_state(LAST_SYNC_KEY, stamp, conn=conn)
+        # One that couldn't be read this time goes on from where it was; one no longer picked starts afresh if it is again.
+        reached = {path: at.isoformat() for path, at in read_to.items() if path in paths or path in cfg["folders"]} | dict.fromkeys(read, stamp)
+        store.set_state(READ_TO_KEY, json.dumps(reached), conn=conn)
         store.set_state(LAST_ERROR_KEY, "", conn=conn)
         # What couldn't be read is kept as a count and the first reason, for the card's "Last sync" line.
         failed = {"failed": len(report["failed"]), "problem": report["failed"][0]["error"] if report["failed"] else ""}
@@ -387,11 +512,28 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     return report
 
 
+def missing_name(row: dict, settings: Settings) -> str:
+    """A message that couldn't be copied, as the user can find it in Outlook."""
+    return f"\"{row['subject']}\" ({row['folder']}, received {format_when(row['received'], settings.tz)})"
+
+
+def _why_not_there(path: str, mailbox: str, offline: bool) -> str:
+    """Why a picked folder isn't among Outlook's folders: its mailbox isn't open, or it was renamed or deleted."""
+    if not mailbox:
+        return f"The folder {path} isn't in Outlook any more. Pick it again in Settings → Sync inbox → Advanced."
+    if offline:
+        return f"The mailbox {mailbox} couldn't be opened in Outlook just now, so {path} wasn't read. It is read next time; its mail here stays."
+    return (
+        f"The mailbox {mailbox} isn't open in Outlook, so {path} wasn't read; its mail here stays. Open the mailbox in Outlook "
+        "again, or untick the folder in Settings → Sync inbox → Advanced."
+    )
+
+
 def calendar_due(store: Store, now: datetime) -> bool:
     """The calendar is read at most once an hour: reading it takes Outlook's attention while Outlook is in use."""
     last = store.get_state(CALENDAR_LAST_KEY)
     try:
-        return not last or now - datetime.fromisoformat(last) >= CALENDAR_EVERY
+        return not last or _passed(datetime.fromisoformat(last), now, CALENDAR_EVERY)
     except ValueError:
         return True
 
@@ -422,6 +564,11 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None) -> int:
         upto = f"{date.fromisoformat(last[:10]) - timedelta(days=2)}T23:59:59+00:00" if last else ""
     else:
         upto = end.isoformat()
+    whole = upto == end.isoformat()
+    was = calendar_read(store)
+    # The days before this window stay as they were read, when that read reached this one's.
+    reached = CalendarRead(was.start if was and was.start <= start <= was.end else start,
+                           datetime.fromisoformat(upto) if upto and not whole else end if whole or getattr(found, "unreadable", 0) else now, now, whole)
     with store.transaction() as conn:
         if not calendar_on(store, conn):
             return 0
@@ -430,6 +577,8 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None) -> int:
         since = start.astimezone(timezone.utc).isoformat(timespec="seconds")
         kept = store.replace_meetings("outlook", meetings, start=since, end=upto, conn=conn)
         store.set_state(CALENDAR_LAST_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
+        said = {key: getattr(reached, key).astimezone(timezone.utc).isoformat() for key in ("start", "end", "at")}
+        store.set_state(CALENDAR_READ_KEY, json.dumps(said | {"whole": whole}), conn=conn)
     return kept
 
 
@@ -477,10 +626,11 @@ def describe(report: dict) -> str:
     return said
 
 
-def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: datetime, report: dict) -> tuple[str, bool, bool]:
+def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: datetime, report: dict) -> tuple[str, bool, str]:
     """Save a copy of the message, read it, and file it. Returns its email id, whether CloseDesk filed it from
-    Outlook (``owned``: a deletion in Outlook removes it) and whether it is new here."""
-    from controller_inbox.folder_mail import parse_msg, restore_sample, unique_attachments, write_extracted
+    Outlook (``owned``: a deletion in Outlook removes it) and whether it is "new" here, "updated" (another copy of a
+    message, with a file that wasn't here) or "already" here."""
+    from controller_inbox.folder_mail import _new_files, parse_msg, restore_sample, unique_attachments, without_quoted, write_extracted
     from controller_inbox.pipeline import process_message
 
     key = hashlib.sha256(f"{item.store_id}:{item.entry_id}".encode()).hexdigest()[:24]
@@ -495,6 +645,10 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
             # No subject of its own: the staging copy's name stands in for one, and that name is no subject (nor
             # the same for two copies), so it is left empty, as the drop folder leaves such a subject out of its ids.
             raw.subject = ""
+        if "sent" in raw.from_file:
+            # No sent time of its own: the time Outlook shows for it, not the time of this copy.
+            raw.received_at = item.received
+            raw.from_file = tuple(part for part in raw.from_file if part != "sent")
         if not raw.internet_message_id:
             # No Message-ID: named by what it says, so a copy of it in another synced folder (or the same message
             # under a new Outlook id) is the same email, and two different messages are two.
@@ -503,10 +657,20 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
         # Found as the drop folder finds it: under its id, the id a reused Message-ID gives it, or read from
         # Microsoft 365 under Microsoft's id.
         existing = find_existing(store, raw)
+        raw.attachments = without_quoted(store, existing.id if existing is not None else raw.id, raw.attachments)
         if existing is not None:
             # Already here: dropped in by hand, read from Microsoft 365, or the same message in two synced folders.
-            # Kept as it is, so the tasks and corrections on it stay.
-            return existing.id, existing.source == "outlook", False
+            # A previous sync can have stored the email but failed to file the original or record its path.
+            # Finish just that step on retry so the tasks and corrections on it stay.
+            if existing.source == "outlook" and not existing.source_path:
+                _file_copy(store, settings, staging, existing.id, retry=True)
+            # A scanner can give every scan the same Message-ID: one sent a minute later brings its own file.
+            raw.attachments = _new_files(settings, raw, existing)
+            if raw.attachments:
+                raw.id, raw.source = existing.id, existing.source
+                write_extracted(settings, raw)
+                process_message(raw, store, settings, now=now)
+            return existing.id, existing.source == "outlook", "updated" if raw.attachments else "already"
         cleared = 0
         if not store.real_mail_count():
             cleared = store.clear_sample()
@@ -520,13 +684,23 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
             if cleared:
                 restore_sample(store, settings, report, now)  # a message that couldn't be read never empties the board
             raise
-        dest = copy_path(settings, record.id)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(staging), dest)
-        store.set_source_path(record.id, str(dest))
-        return record.id, True, True
+        _file_copy(store, settings, staging, record.id)
+        return record.id, True, "new"
     finally:
         staging.unlink(missing_ok=True)
+
+
+def _file_copy(store: Store, settings: Settings, staging: Path, email_id: str, *, retry: bool = False) -> None:
+    dest = copy_path(settings, email_id)
+    # The archive may already be complete if only saving its path failed. Keep that original.
+    # Move through the destination volume so even a cross-drive copy can't leave a partial .msg there.
+    if not (retry and dest.is_file()):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=dest.parent) as folder:
+            pending = Path(folder) / "copy.part"
+            shutil.move(str(staging), pending)
+            pending.replace(dest)
+    store.set_source_path(email_id, str(dest))
 
 
 def copy_path(settings: Settings, email_id: str) -> Path:
@@ -537,6 +711,8 @@ def copy_path(settings: Settings, email_id: str) -> Path:
 def _remove(store: Store, settings: Settings, row: dict) -> bool:
     """Stop following a message deleted in Outlook, and remove CloseDesk's copy. Returns whether the copy went: one
     the user dropped in by hand stays, and so does one still in another synced folder."""
+    from controller_inbox.folder_mail import kept_folder
+
     # Forgotten and removed together: a removal that fails leaves the message followed, so the next sync tries again.
     with store.transaction() as conn:
         store.forget_outlook_item(row["entry_id"], conn=conn)
@@ -546,7 +722,10 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
             return False  # the same message is still in another synced folder
         store.delete_emails([row["email_id"]], conn=conn)
     copy_path(settings, row["email_id"]).unlink(missing_ok=True)
-    shutil.rmtree(settings.inbox_extracted / row["email_id"], ignore_errors=True)
+    shutil.rmtree(kept_folder(settings, row["email_id"]), ignore_errors=True)
+    from controller_inbox.fraud import held_email_gone
+
+    held_email_gone(store, settings, row["email_id"])
     return True
 
 

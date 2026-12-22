@@ -18,7 +18,7 @@ import httpx
 from fastapi.testclient import TestClient
 from test_context_memory import BIG, GB, SMALL, MacLMStudio, _ask, _serve
 
-from controller_inbox import local_llm, model_fit, web
+from controller_inbox import answers, local_llm, model_fit, web
 
 PAGE = {"X-CloseDesk": "1"}
 QUESTION = "What is the total in this budget?"
@@ -76,7 +76,7 @@ def test_an_answer_cut_off_by_memory_offers_the_reload_too(store, settings, mail
 
 
 def test_the_offer_is_saved_with_the_conversation():
-    log = web._AnswerLog()
+    log = answers.AnswerLog()
     log.take({"type": "step_back", "model": BIG, "loaded": 16384, "size": 8192, "text": OFFER_TEXT, "question": "q", "email_id": "7"})
     assert log.data["step_back"] == {"model": BIG, "loaded": 16384, "size": 8192, "text": OFFER_TEXT, "question": "q", "email_id": "7"}
 
@@ -388,3 +388,60 @@ def test_settings_after_the_reload_says_again_for_a_model_never_at_that_size(sto
     advice = model_fit.context_line(settings, local_llm.check_model(settings))["advice"]
     assert "loaded it back" not in advice, advice
     assert f"{BIG} ran out of memory answering with 16,384 tokens, so CloseDesk loaded it again with 8,192." in advice, advice
+
+
+# The next day ------------------------------------------------------------------------------------------------------
+
+
+def _opened_again(store, settings):
+    """CloseDesk closed and opened again: nothing it kept in memory is left, and the app starts on the same data."""
+    from controller_inbox.config import Settings
+
+    for kept in (
+        "_status_cache", "_context_raised", "_context_tried", "_context_given", "_context_before", "_context_back", "_context_stepped",
+        "_context_stepped_back", "_context_no_smaller", "_context_ran_out", "_theirs_ran_out", "_context_most",
+    ):
+        getattr(local_llm, kept).clear()
+    settings.min_context_tokens = Settings(data_dir=settings.data_dir).min_context_tokens
+    return TestClient(web.create_app(settings, store), headers=PAGE)
+
+
+def test_a_model_reloaded_smaller_isnt_raised_again_after_closedesk_is_opened_again(store, settings, mail, monkeypatch):
+    server = _closedesk_loaded(settings, monkeypatch)
+    budget = mail["Q4 budget draft"].id
+    client = _opened_again(store, settings)
+    server.loaded.clear()
+    assert local_llm.use_chat_model(settings, BIG) == ""
+    _events(store, settings, QUESTION, budget)
+    assert client.post("/chat/step-back", json={"model": BIG, "size": 8192}).status_code == 200
+    assert server.loaded[BIG] == 8192
+
+    client = _opened_again(store, settings)
+    server.calls.clear()
+    events = _events(store, settings, QUESTION, budget)
+    assert not any(event["type"] == "step_back" for event in events) and server.calls == [], events
+    assert model_fit.describe(store, settings)["context"] == 8192 and "from the next question" not in model_fit.describe(store, settings)["line"]
+    # Nor when LM Studio unloaded it overnight and CloseDesk loads it.
+    server.loaded.clear()
+    local_llm._status_cache.clear()
+    assert local_llm.use_chat_model(settings, BIG, only_if_none=True) == "" and server.loaded[BIG] == 8192
+
+    # The minimum saved again in Settings: the longer context is tried again.
+    local_llm.set_min_context(settings, 16384)
+    local_llm._status_cache.clear()
+    assert local_llm.needs_more_context(settings)
+    client = _opened_again(store, settings)
+    assert local_llm.needs_more_context(settings)
+
+
+def test_a_model_the_user_reloaded_smaller_as_told_isnt_raised_the_next_day_either(store, settings, mail, monkeypatch):
+    settings.llm = True
+    server = MacLMStudio({BIG: 16384})
+    _serve(monkeypatch, server, memory_gb=32)
+    _opened_again(store, settings)
+    _events(store, settings, QUESTION, mail["Q4 budget draft"].id)  # out of memory: Settings names the length to use
+    server.loaded[BIG] = 8192
+    _opened_again(store, settings)
+    server.calls.clear()
+    _events(store, settings, QUESTION, mail["Q4 budget draft"].id)
+    assert server.calls == [] and server.loaded[BIG] == 8192

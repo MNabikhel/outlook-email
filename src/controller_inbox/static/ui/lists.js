@@ -16,14 +16,48 @@ const mailFilters = [
 
 const focusFilters = [
   { id: "all", label: "All" },
-  { id: "late", label: "Overdue", test: (d) => d.kind === "overdue" },
-  { id: "today", label: "Due today", test: (d) => d.kind === "due_today" },
+  { id: "late", label: "Overdue", test: (d) => d.overdue },
+  { id: "today", label: "Due today", test: (d) => d.due_today },
   { id: "soon", label: "This week", test: (d) => d.kind === "due_soon" || d.kind === "due_week" },
   { id: "new", label: "New", test: (d) => d.kind === "new_task" || d.kind === "decide" },
   { id: "fraud", label: "Verify", test: (d) => d.kind === "fraud" },
 ];
 
-const mailText = (d) => `${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.category_label || ""}`.toLowerCase();
+// Letters whose mark isn't a separate accent, and the quotation marks and dashes Outlook types by itself.
+const TYPED_AS = { ł: "l", ø: "o", đ: "d", ħ: "h", ı: "i", æ: "ae", œ: "oe", ß: "ss", "’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"', "–": "-", "—": "-", "‑": "-", "⁄": "/" };
+
+/** Text as a filter compares it: without capitals, accents or curly quotes, so "muller" finds "Müller" and "O'Brien"
+    finds "O’Brien". The server's search does the same (store._fold). */
+export const folded = (text) =>
+  String(text).normalize("NFKD").toLowerCase().replace(/[\u0300-\u036f]+/g, "").replace(/[łøđħıæœß’‘ʼ“”–—‑⁄]/g, (letter) => TYPED_AS[letter]).replace(/\s+/g, " ");
+
+/** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). */
+export const typedWords = (typed) => [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)].map((m) => (m[1] || m[2]).trim()).filter(Boolean);
+
+const mailText = (d) => folded(`${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.category_label || ""}`);
+
+/** What to look for when an amount is typed: "8400", "8,400", "$8400.00" and "8,400.00" each find "$8,400.00" and
+    "8400". Any other word is looked for as typed (the server's search does the same: store.amount_spellings). */
+function spellings(word) {
+  const match = word.match(/^[$€£]?([1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{3,11})(\.\d{1,2})?$/);
+  if (!match) return [word];
+  const whole = match[1].replace(/,/g, "");
+  const cents = /^\.0+$/.test(match[2] || "") ? "" : match[2] || "";
+  return [whole + cents, whole.replace(/\B(?=(\d{3})+$)/g, ",") + cents];
+}
+
+/** Whether a row's text (``folded``) has every word typed (``typedWords``). */
+export const hasWords = (text, words) => words.every((word) => spellings(word).some((spelling) => text.includes(spelling)));
+
+/** Whether each word typed starts a word of the text (``folded``): "ridge" starts Ridgeline, and is only in the middle
+    of Stonebridge. */
+export const startsWords = (text, words) =>
+  words.every((word) =>
+    spellings(word).some((spelling) => {
+      for (let at = text.indexOf(spelling); at >= 0; at = text.indexOf(spelling, at + 1)) if (!at || !/[\p{L}\p{N}]/u.test(text[at - 1])) return true;
+      return false;
+    })
+  );
 
 const asMail = (listKey) => (d) => ({ key: d.id, emailId: d.id, kind: "mail", data: d, text: mailText(d), done: Boolean(d.done), listKey });
 
@@ -78,8 +112,22 @@ export function listSpec(key) {
       ],
       empty: status === "done" ? "No finished tasks yet." : "No open tasks. Everything is done.",
       items: (data) =>
-        data.items.map((d) => ({ key: d.id, emailId: d.email_id, kind: "task", data: d, text: `${d.title} ${d.detail} ${d.subject} ${d.sender}`.toLowerCase(), done: d.status === "done" })),
+        data.items.map((d) => ({ key: d.id, emailId: d.email_id, kind: "task", data: d, text: folded(`${d.title} ${d.detail} ${d.subject} ${d.sender}`), done: d.status === "done" })),
       title: () => "Tasks",
+    };
+  }
+  if (base === "later") {
+    return {
+      key: "later",
+      nav: "later",
+      url: "/app/later",
+      api: "/api/later",
+      kind: "mail",
+      later: true,
+      filters: mailFilters,
+      empty: "Nothing is put away. On an email, Later (l) puts it away until a day you pick.",
+      items: (data) => data.items.map(asMail("later")),
+      title: () => "Later",
     };
   }
   if (base === "fraud") {
@@ -91,13 +139,52 @@ export function listSpec(key) {
       kind: "fraud",
       filters: [
         { id: "all", label: "All" },
-        { id: "high", label: "Blocked", test: (d) => d.level === "high" },
-        { id: "caution", label: "Caution", test: (d) => d.level === "caution" },
+        { id: "high", label: "Blocked", test: (d) => d.level === "high" && !d.cleared },
+        { id: "caution", label: "Caution", test: (d) => d.level === "caution" && !d.cleared },
+        { id: "cleared", label: "Cleared", test: (d) => d.cleared },
       ],
       empty: "Nothing is flagged right now.",
       items: (data) =>
-        data.flagged.map((d) => ({ key: d.id, emailId: d.id, kind: "fraud", data: d, text: `${d.subject} ${d.sender} ${d.sender_email} ${d.signals.join(" ")}`.toLowerCase() })),
+        data.flagged.map((d) => ({ key: d.id, emailId: d.id, kind: "fraud", data: d, text: folded(`${d.subject} ${d.sender} ${d.sender_email} ${d.signals.join(" ")}`) })),
       title: () => "Fraud check",
+    };
+  }
+  if (base === "bills") {
+    // ``tile``: what it adds up to is a button of its own beside the list (pages.js billWeeks).
+    const due = (...groups) => (d) => groups.includes(d.group);
+    return {
+      key: "bills",
+      nav: "bills",
+      url: "/app/bills",
+      api: "/api/bills",
+      kind: "bill",
+      filters: [
+        { id: "all", label: "All" },
+        { id: "overdue", label: "Overdue", test: due("overdue"), tile: true },
+        { id: "this_week", label: "This week", test: due("this_week"), tile: true },
+        { id: "next_week", label: "Next week", test: due("next_week"), tile: true },
+        { id: "after", label: "After that", test: due("after"), tile: true },
+        { id: "undated", label: "No date", test: due("undated") },
+        { id: "held", label: "Do not pay", test: (d) => d.locked },
+        { id: "old", label: "Older", test: due("old") },
+        // Drawn only while there are some.
+        { id: "hold", label: "On hold", test: due("hold"), spare: true },
+        { id: "no_ok", label: "No OK yet", test: (d) => d.no_ok, spare: true },
+      ],
+      empty: "No bills to pay. An invoice a vendor sends you is listed here until you mark it done.",
+      // Held ones first, as Today shows them: they are the ones not to pay.
+      items: (data) =>
+        [
+          ...data.held.map((d) => ({ ...d, group: "held" })),
+          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "" }))),
+        ].map((d) => ({
+          key: `${d.id}#${d.key || ""}`,
+          emailId: d.id,
+          kind: "bill",
+          data: d,
+          text: folded(`${d.vendor} ${d.who} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")}`),
+        })),
+      title: () => "Bills to pay",
     };
   }
   if (base === "coding") {
@@ -117,7 +204,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "coding",
           data: d,
-          text: `${d.subject} ${d.sender} ${d.invoice} ${d.codes.map((c) => `${c.code} ${c.description}`).join(" ")}`.toLowerCase(),
+          text: folded(`${d.subject} ${d.sender} ${d.invoice} ${d.codes.map((c) => `${c.code} ${c.description}`).join(" ")}`),
         })),
       title: () => "AP coding",
     };
@@ -132,22 +219,24 @@ export function listSpec(key) {
     empty: "Nothing needs you right now.",
     items: (data) =>
       data.focus.map((d) => ({
-        key: d.action_id || d.email_id,
+        key: d.email_id, // one row an email: it keeps its place when its next task takes the ticked one's
         emailId: d.email_id,
         kind: "focus",
         data: d,
-        text: `${d.title} ${d.subject} ${d.sender} ${d.summary || ""} ${d.label}`.toLowerCase(),
+        text: folded(`${d.title} ${d.subject} ${d.sender} ${d.summary || ""} ${d.label}`),
       })),
     title: () => "Today",
   };
 }
 
-/** Mail lists come 200 at a time; ``want`` asks for more of them, a page at a time. */
-export const MAIL_PAGE = 200;
+/** Mail lists come 200 at a time and AP coding's invoices 500 (its filter looks in the ones here); ``want`` asks for
+    more of them, a page at a time. */
+export const pageOf = (spec) => (spec.kind === "coding" ? 500 : spec.kind === "mail" && !spec.later ? 200 : 0);
 
-export async function loadList(spec, signal, want = MAIL_PAGE) {
-  if (spec.kind !== "mail") return getJSON(spec.api, { signal });
-  const sep = spec.api.includes("?") ? "&" : "?";
+export async function loadList(spec, signal, want = pageOf(spec), only = "") {
+  if (!pageOf(spec)) return getJSON(spec.api, { signal });
+  // A quick filter on a list longer than the rows sent so far (``only``): the server picks its rows from all of them.
+  const sep = `${spec.api.includes("?") ? "&" : "?"}${only ? `only=${only}&` : ""}`;
   const data = await getJSON(`${spec.api}${sep}limit=${Math.min(want, 500)}`, { signal });
   const seen = new Set(data.items.map((d) => d.id));
   // The server's offset moves by the rows it sent, not the rows kept: a page of repeats mustn't ask for itself again.
@@ -172,6 +261,8 @@ const chip = (text, cls = "", iconName = "") => h("span", { class: `chip ${cls}`
 // That one isn't shown while the importance is written on each email: the row's word says "Held for fraud" (app.css).
 const heldChip = (d) =>
   d.files ? chip("Files locked", "chip-danger", "lock") : chip("Held: possible fraud", "chip-danger chip-held", "alert");
+/** An email with a payment caution, or a task of one: said wherever it is offered as work. */
+export const cautionChip = (d) => (d.caution && !d.locked ? chip("Check before paying", "chip-warn", "alert") : null);
 // The importance in words beside the colored edge, shown when Settings → Appearance asks for it (data-importance-words
 // on <html>), so ticking the box needs no list drawn again. Critical and High as the task list's tags; Medium and Low
 // the quiet grey tag. An email held as possible payment fraud has the held edge, not its importance's, and says so:
@@ -195,15 +286,18 @@ function mailRow(d) {
     h(
       "div",
       { class: "item-meta" },
-      d.locked ? heldChip(d) : d.caution ? chip("Check before paying", "chip-warn", "alert") : null,
+      d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
+      d.locked ? heldChip(d) : cautionChip(d),
       d.amount_label ? chip(d.amount_label, "chip-num") : null,
-      d.due ? chip(`Due ${d.due}`) : null,
+      d.due ? chip(`Due ${d.due_label}`) : null,
       d.files ? chip(String(d.files), "", "clip") : null,
       d.open_tasks ? chip(plural(d.open_tasks, "task"), "", "tasks") : null,
       h("span", { class: "item-cat" }, d.category_label)
     ),
   ];
 }
+
+const several = (d) => Boolean(d.action_id) && d.tasks_total > 1;
 
 function focusRow(d) {
   return [
@@ -216,12 +310,12 @@ function focusRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, d.sender, d.title !== d.subject ? ` · ${d.subject}` : ""),
-    d.more_tasks || d.files || d.locked
+    several(d) || d.files || d.locked || d.caution
       ? h(
           "div",
           { class: "item-meta" },
-          d.locked ? heldChip(d) : null,
-          d.more_tasks ? chip(`+${plural(d.more_tasks, "more task")}`) : null,
+          d.locked ? heldChip(d) : cautionChip(d),
+          several(d) ? chip(`Task ${d.tasks_done + 1} of ${d.tasks_total}`) : null,
           d.files ? chip(String(d.files), "", "clip") : null
         )
       : null,
@@ -238,6 +332,7 @@ function taskRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, `${d.sender} · ${d.subject}`),
+    d.caution ? h("div", { class: "item-meta" }, cautionChip(d)) : null,
   ];
 }
 
@@ -259,7 +354,7 @@ function fraudRow(d) {
   ];
 }
 
-const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested", unmatched: "No code found" };
+const CODING_STATE = { confirmed: "Confirmed", suggested: "Suggested", unmatched: "No code found", waiting: "Waiting for your codes" };
 
 function codingRow(d) {
   return [
@@ -279,54 +374,132 @@ function codingRow(d) {
       // Critical one's, and a confirmed code beside it read as ready to enter.
       d.locked ? heldChip(d) : null,
       d.amount_label ? chip(d.amount_label, "chip-num") : null,
-      d.codes.length ? d.codes.map((c) => h("code", { class: "cost-code", title: c.description }, c.code)) : h("span", { class: "item-cat" }, "no code")
+      d.codes.length ? d.codes.map((c) => h("code", { class: "cost-code", title: c.description }, c.code)) : d.status === "waiting" ? null : h("span", { class: "item-cat" }, "no code")
     ),
   ];
 }
 
-const ROWS = { mail: mailRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
+/** What a colleague wrote about paying a bill, in one line; ``data-said`` is the email it opens (main.js). */
+const saidLine = (one) =>
+  h(
+    "div",
+    { class: `bill-said ${one.kind}`, dataset: one.email_id ? { said: one.email_id } : null, title: one.email_id ? "Open the email at this sentence" : null },
+    one.kind === "hold" ? icon("hold", 13) : one.kind === "ok" ? icon("ok", 13) : null,
+    h("span", null, one.line)
+  );
 
-/** Can this row be marked done from the list (e, or its check button)? */
+function billRow(d) {
+  const late = d.group === "overdue" || d.group === "old";
+  return [
+    h(
+      "div",
+      { class: "item-row1" },
+      d.locked
+        ? h("span", { class: "tag tag-fraud" }, "Do not pay")
+        : h("span", { class: `tag${late ? " tag-overdue" : d.group === "this_week" ? " tag-due_week" : ""}`, title: d.due_note || null }, d.due ? `Due ${d.due_label}` : "No due date"),
+      levelTag(d),
+      d.due && !d.locked ? h("span", { class: "item-when" }, d.due_in) : null,
+      d.amount_label ? h("span", { class: `item-amount${d.counted ? "" : " uncounted"}` }, d.amount_label) : null
+    ),
+    h("div", { class: "item-subj" }, d.vendor),
+    h("div", { class: "item-snip" }, [d.pay_app, d.invoice, d.po_label, d.file || d.subject, d.who].filter(Boolean).join(" · ")),
+    [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
+    d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length
+      ? h(
+          "div",
+          { class: "item-meta" },
+          d.locked ? heldChip(d) : null,
+          d.warned ? chip(d.warned, "chip-danger", "fraud") : null,
+          d.check ? chip(d.check, "chip-warn", "alert") : null,
+          d.note ? chip(d.note, "chip-warn", "info") : null,
+          d.retainage_label ? chip(d.retainage_label) : null,
+          cautionChip(d),
+          d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
+          d.due_note ? chip(d.due_note) : null,
+          d.codes.map((code) => h("code", { class: "cost-code" }, code)),
+          d.codes_status === "suggested" ? h("span", { class: "item-cat" }, "suggested") : null
+        )
+      : null,
+  ];
+}
+
+/** Under Today's list: the open tasks and the emails in Important that aren't on it, each a click away. */
+export function alsoWaiting(more) {
+  if (!more || !(more.tasks || more.emails)) return null;
+  return h(
+    "div",
+    { class: "list-more" },
+    more.tasks ? h("a", { href: "/app/tasks", dataset: { nav: "" } }, more.tasks_said) : null,
+    more.tasks && more.emails ? h("span", { "aria-hidden": "true" }, "·") : null,
+    more.emails ? h("a", { href: "/app/folder/important", dataset: { nav: "" } }, more.emails_said) : null
+  );
+}
+
+const ROWS = { mail: mailRow, bill: billRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
+
+/** An email held as possible payment fraud that nobody has answered yet ("This is fraud" keeps it held, and it can be
+    marked done). */
+export const toReview = (d) => Boolean(d.locked && !d.done && !(d.flags || []).includes("fraud_confirmed"));
+
+// A quick action on a payment warning should open it for review. Undo remains available.
+export function needsReview(item) {
+  if (item.kind === "mail") return toReview(item.data);
+  if (item.kind === "bill") return item.data.locked && !item.done;
+  return item.kind === "focus" && !item.data.said_fraud && (item.data.locked || item.data.kind === "fraud");
+}
+
 function doneLabel(item, spec) {
   if (item.kind === "task") return item.done ? "Reopen task" : "Mark task done";
   if (item.kind === "focus") return item.data.action_id ? "Mark task done" : "Mark email done";
+  if (spec.later) return "Bring back now";
+  if (item.kind === "bill") return "Mark done";
   if (item.kind === "mail") return spec.done || item.done ? "Put back in the list" : "Mark done";
   return "";
 }
 
-export function rowEl(item, spec, { selected, open, onDone }) {
+/** The id of a row's element, for the list to point at the chosen one. */
+export const rowId = (key) => `row-${key}`.replace(/[^\w-]/g, "_");
+
+export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
   const d = item.data;
   const importance = d.importance || d.priority || "";
   const href = `/app/mail/${enc(item.emailId)}?in=${enc(spec.key)}`;
-  const label = doneLabel(item, spec);
-  const undoing = label === "Put back in the list" || label === "Reopen task";
+  const review = needsReview(item);
+  const label = review ? "Review warning" : doneLabel(item, spec);
+  const undoing = label === "Put back in the list" || label === "Reopen task" || label === "Bring back now";
+  const button = (label, shows, kind, act) =>
+    h(
+      "button",
+      {
+        type: "button",
+        class: kind,
+        // Tab stops at the chosen row's buttons only (e does the same), not at every row's on its way to the email.
+        tabindex: selected ? "0" : "-1",
+        title: act === onDone ? `${label} (e)` : label,
+        "aria-label": [label, d.title || (item.kind === "bill" && (d.pay_app || d.invoice)) || d.subject, d.sender || d.vendor].filter(Boolean).join(", "),
+        onclick: (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          // The second click of a double-click: the first has done it, and the next row may stand here by now.
+          if (event.detail > 1) return;
+          act(item);
+        },
+      },
+      shows
+    );
   const li = h(
     "li",
     {
       class: `item kind-${item.kind}${importance ? ` imp-${importance}` : ""}${d.locked || d.level === "high" ? " is-locked" : ""}${item.done ? " is-done" : ""}${selected ? " is-sel" : ""}${open ? " is-open" : ""}`,
+      id: rowId(item.key),
       dataset: { key: item.key },
       role: "option",
       "aria-selected": selected ? "true" : "false",
     },
     item.kind === "focus" ? h("span", { class: "item-rank", "aria-hidden": "true" }, String(d.rank || "")) : null,
     h("a", { class: "item-main", href, dataset: { nav: "", key: item.key }, tabindex: "-1" }, ROWS[item.kind](d)),
-    label
-      ? h(
-          "button",
-          {
-            type: "button",
-            class: `item-done${undoing ? " undo" : ""}`,
-            title: `${label} (e)`,
-            "aria-label": label,
-            onclick: (event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              onDone(item);
-            },
-          },
-          icon(undoing ? "undo" : "check", 15)
-        )
-      : null
+    label ? button(label, icon(review ? "fraud" : undoing ? "undo" : "check", 16), `item-done${review ? " review" : undoing ? " undo" : ""}`, onDone) : null,
+    item.kind === "bill" && !review ? button("Not a bill", "Not a bill", "item-off", onNotBill) : null
   );
   return li;
 }

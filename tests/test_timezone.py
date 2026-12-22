@@ -1,7 +1,7 @@
 """Times follow this computer unless Setup pins another zone."""
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
@@ -59,11 +59,14 @@ def test_the_computer_clock_and_the_chosen_zone_keep_the_same_hours():
     assert fallback and now.astimezone(ZoneInfo(fallback)).utcoffset() == now.astimezone().utcoffset()
 
 
+IN_2026 = date(2026, 12, 21)
+
+
 def test_a_utc_stamp_is_shown_in_the_chosen_zone():
-    assert format_when(STAMP, ZoneInfo("America/New_York")) == "Sep 22 · 12:00"
-    assert format_when(STAMP, ZoneInfo("America/Chicago")) == "Sep 22 · 11:00"
-    assert format_when(STAMP, ZoneInfo("America/Los_Angeles")) == "Sep 22 · 09:00"
-    assert format_when("2026-09-22T16:00:00", ZoneInfo("America/Chicago")) == "Sep 22 · 11:00"
+    assert format_when(STAMP, ZoneInfo("America/New_York"), IN_2026) == "Sep 22, 12pm"
+    assert format_when(STAMP, ZoneInfo("America/Chicago"), IN_2026) == "Sep 22, 11am"
+    assert format_when(STAMP, ZoneInfo("America/Los_Angeles"), IN_2026) == "Sep 22, 9am"
+    assert format_when("2026-09-22T16:00:00", ZoneInfo("America/Chicago"), IN_2026) == "Sep 22, 11am"
     assert format_when("", ZoneInfo("UTC")) == ""
 
 
@@ -100,7 +103,7 @@ def test_setup_shows_the_computer_zone_and_a_saved_zone_changes_the_clock(settin
     assert "This computer" in page.text
     assert "America/New_York" in page.text
     assert selected_zone(page.text) == "America/New_York"
-    assert "Sep 22 · 12:00" in client.get("/").text
+    assert format_when(STAMP, ZoneInfo("America/New_York")) in client.get("/").text
 
     saved = client.post("/settings/timezone", data={"zone": "America/Los_Angeles"}, follow_redirects=False)
     assert saved.status_code == 303
@@ -108,8 +111,8 @@ def test_setup_shows_the_computer_zone_and_a_saved_zone_changes_the_clock(settin
     follow = client.get("/settings?notice=timezone")
     assert "Saved. Times" in follow.text
     assert selected_zone(follow.text) == "America/Los_Angeles"
-    assert "Sep 22 · 09:00" in client.get("/").text
-    assert "Sep 22 · 12:00" not in client.get("/").text
+    assert format_when(STAMP, ZoneInfo("America/Los_Angeles")) in client.get("/").text
+    assert format_when(STAMP, ZoneInfo("America/New_York")) not in client.get("/").text
 
     back = client.post("/settings/timezone", data={"zone": "auto"}, follow_redirects=True)
     assert back.status_code == 200
@@ -174,7 +177,7 @@ def test_an_evening_email_belongs_to_the_local_day():
 
 def test_a_stamp_with_z_matches_the_offset_form():
     zulu = datetime(2026, 1, 15, 18, 30, tzinfo=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    assert format_when(zulu, ZoneInfo("America/New_York")) == "Jan 15 · 13:30"
+    assert format_when(zulu, ZoneInfo("America/New_York"), IN_2026) == "Jan 15, 1:30pm"
 
 
 def test_the_fallback_zone_keeps_the_computers_daylight_saving(monkeypatch):
@@ -206,3 +209,28 @@ def test_the_pop_out_chat_window_carries_the_setup_zone(settings, store):
     client = TestClient(create_app(settings, store))
     page = client.get("/chat/window").text
     assert 'data-tz="America/New_York"' in page
+
+
+def test_a_computer_that_changes_time_zone_is_followed_without_a_restart(monkeypatch, tmp_path):
+    """tzlocal remembers its first answer for as long as the program runs: after a flight, "today" and every meeting
+    stayed in the zone CloseDesk was opened in."""
+    import tzlocal
+
+    computer, remembered, asked = {"zone": "America/New_York"}, {}, []
+
+    def reload():
+        asked.append(1)
+        remembered["zone"] = computer["zone"]
+
+    monkeypatch.delenv("TZ", raising=False)
+    monkeypatch.setattr(tzlocal, "reload_localzone", reload)
+    monkeypatch.setattr(tzlocal, "get_localzone_name", lambda: remembered.setdefault("zone", computer["zone"]))
+    moment = {"now": 1000.0}
+    monkeypatch.setattr(clock.time, "monotonic", lambda: moment["now"])
+    monkeypatch.setattr(clock, "_zone_read_at", None, raising=False)
+    settings = Settings(data_dir=tmp_path / "data", inbox_dir=tmp_path / "inbox", timezone="auto", _env_file=None)
+    assert settings.tz.key == "America/New_York"
+    computer["zone"] = "America/Los_Angeles"
+    moment["now"] += 61
+    assert [settings.tz.key for _ in range(50)] == ["America/Los_Angeles"] * 50
+    assert len(asked) == 2, "asked at most once a minute: every page reads the zone many times"

@@ -442,6 +442,33 @@ def test_an_answer_stops_where_the_model_starts_repeating_its_instructions():
         list(assistant.without_echo(iter(["Your draft answer:", " the memo..."])))
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Grant has not asked about the lease in the emails here [1].",
+        "The auditor asked for the PBC list by Friday [1]. She has not asked about the fixed assets. The deadline is October 9.",
+        "Your notes: the lease ends in June, and the audit starts on October 9 [1].",
+    ],
+)
+def test_an_answer_in_words_like_the_prompts_is_kept_whole(answer):
+    for size in (len(answer), 7, 1):
+        assert "".join(assistant.without_echo(iter([answer[i : i + size] for i in range(0, len(answer), size)]))) == answer
+
+
+@pytest.mark.parametrize(
+    "echo",
+    [
+        "\n\n── File: Q4 budget.xlsx (Excel workbook; not asked about, read it with read_file)\nMore of the prompt.",
+        "\n\nYour notes:\n- The lease ends in June\n- The audit starts on October 9",
+    ],
+)
+def test_the_prompts_own_lines_are_still_cut_off_an_answer(echo):
+    answer = "The memo plans a Lisbon offsite on 12-14 November [1]."
+    text = answer + echo
+    for size in (len(text), 7, 1):
+        assert "".join(assistant.without_echo(iter([text[i : i + size] for i in range(0, len(text), size)]))) == answer
+
+
 def test_calculate_takes_one_date_from_another_as_the_days_between():
     """"2026-12-31 - 2026-10-15" is 77 days, not the sum 2026 - 12 - 31 - 2026 - 10 - 15; an accounting negative
     "(1,200)" is -1,200."""
@@ -452,6 +479,33 @@ def test_calculate_takes_one_date_from_another_as_the_days_between():
     assert "=" not in refused and "date" in refused, refused
     assert agent.calculate("(1,200) + 500") == "(1,200) + 500 = -700"
     assert agent.calculate("($1,200.00) - 300") == "($1,200.00) - 300 = -1,500"
+
+
+def test_calculate_adds_up_every_amount_of_a_long_sum():
+    """A sum was cut at 200 characters: 28 invoices came to the total of the first twenty."""
+    amounts = [1000 + n * 37.25 for n in range(28)]
+    expression = " + ".join(f"{amount:,.2f}" for amount in amounts)
+    said = agent.calculate(expression)
+    assert said.startswith(f"= {sum(amounts):,.2f}".rstrip("0").rstrip(".") + ", worked out from all 28 figures of 1,000.00 + ")
+    assert said.endswith(" … 2,005.75")
+    # Three hundred of them, and a cut in the note to the model keeps the total: it comes first.
+    many = agent.calculate(" + ".join(["1,234.50"] * 300))
+    assert many.startswith("= 370,350, worked out from all 300 figures")
+    assert "370,350" in agent.clip(many, 60)
+
+
+def test_calculate_says_so_when_a_sum_is_too_long_to_work_out():
+    for expression in ("+".join(["1234.50"] * 900), "-" * 5000 + "1", "(" * 3000 + "1" + ")" * 3000):
+        said = agent.calculate(expression)
+        assert "nothing was worked out" in said and "=" not in said, said
+    # Short enough, but nested too deep: an answer in words, not an error.
+    assert "=" not in agent.calculate("-" * 3900 + "1").split(".")[0]
+
+
+def test_the_step_shows_when_a_long_sum_goes_on(store, settings):
+    label = agent.step_label("calculate", {"expression": " + ".join(["1234.50"] * 28)}, agent.Workspace(store, settings, []))
+    assert label.endswith("+ 1234.50 + …") or label.endswith("1234.50 …") or label.endswith("+ …"), label
+    assert agent.step_label("calculate", {"expression": "2 + 2"}, agent.Workspace(store, settings, [])) == "Working out 2 + 2"
 
 
 def test_calculate_sends_cell_names_back_to_read_cells():

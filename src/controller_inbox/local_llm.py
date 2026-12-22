@@ -20,6 +20,7 @@ import re
 import socket
 import sqlite3
 import statistics
+import textwrap
 import threading
 import weakref
 import time
@@ -29,12 +30,13 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 import httpx
 
+from controller_inbox import pay_accounts
 from controller_inbox.config import Settings
-from controller_inbox.models import FOLDERS, DocumentType, Importance
-from controller_inbox.money import fmt_money
+from controller_inbox.models import FOLDERS, DocumentType, ExtractedFields, Importance
 
 if TYPE_CHECKING:
     from controller_inbox.store import Store
@@ -81,19 +83,27 @@ def _no_cookies() -> CookieJar:
     return _NoCookies()
 
 
+# An idle connection is dropped well before LM Studio's own 5-second keep-alive closes it, so a request never goes out on
+# a connection the server is closing.
+KEEP_IDLE_SECONDS = 2.0
+
+
+def _model_client(**options) -> httpx.Client:
+    """A client for the model server: every one is made here. It never goes through a proxy the computer is set to use
+    (Windows' Internet Options, HTTP_PROXY), which would be sent the text of each email in place of the server on this
+    computer: Python isn't told which addresses Windows leaves out. A failed connect is tried once more."""
+    # The limits go to the transport: httpx leaves out a client's own when it is given one.
+    transport = httpx.HTTPTransport(retries=1, limits=httpx.Limits(keepalive_expiry=KEEP_IDLE_SECONDS))
+    return httpx.Client(trust_env=False, cookies=_no_cookies(), transport=transport, **options)
+
+
 def shared_client() -> httpx.Client:
     """The client every model-server call goes through (thread-safe)."""
     global _shared
     if _shared is None:
         with _shared_lock:
             if _shared is None:
-                # An idle connection is dropped well before LM Studio's own 5-second keep-alive closes it, so a
-                # request never goes out on a connection the server is closing; a failed connect is tried once more.
-                _shared = httpx.Client(
-                    cookies=_no_cookies(),
-                    limits=httpx.Limits(keepalive_expiry=2.0),
-                    transport=httpx.HTTPTransport(retries=1),
-                )
+                _shared = _model_client()
     return _shared
 
 
@@ -104,9 +114,9 @@ def http_method(name: str):
 
 
 class HangUp:
-    """The connections to the model that one chat answer has open, to hang up on at once when the user stops it or
-    closes the page (``now``). LM Studio stops reading a prompt only once the connection closes; until then the next
-    question waits behind an answer nobody will read, and that wait is kept as the model's speed."""
+    """The connections to the model that one chat answer has open, to hang up on at once when the user stops it (``now``). LM
+    Studio stops reading a prompt only once the connection closes; until then the next question waits behind an answer
+    nobody will read, and that wait is kept as the model's speed."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -154,6 +164,13 @@ def hanging_up(handle: HangUp | None):
         yield
     finally:
         _hang_up.reset(token)
+
+
+def hung_up() -> bool:
+    """Whether the chat answer being written here was stopped (``HangUp.now``): a model call that fails then failed
+    because CloseDesk hung up on it, not because of the model."""
+    handle = _hang_up.get()
+    return handle is not None and handle.done
 
 
 class StopSlot:
@@ -206,13 +223,13 @@ def _model_http(name: str):
 
         @contextmanager
         def stream(method: str, url: str, **options):
-            with httpx.Client(cookies=_no_cookies(), transport=httpx.HTTPTransport(retries=1)) as client, client.stream(method, url, extensions=trace, **options) as response:
+            with _model_client() as client, client.stream(method, url, extensions=trace, **options) as response:
                 yield response
 
         return stream
 
     def post(url: str, **options) -> httpx.Response:
-        with httpx.Client(cookies=_no_cookies(), transport=httpx.HTTPTransport(retries=1)) as client:
+        with _model_client() as client:
             return client.post(url, extensions=trace, **options)
 
     return post
@@ -224,11 +241,18 @@ def lm_studio_root(base: str) -> str:
     return base[: -len("/v1")] if base.endswith("/v1") else base
 
 
+# The addresses that are this computer: a model server at any other is another computer, which mail text is sent to.
+THIS_COMPUTER = {"127.0.0.1", "localhost", "::1", "0.0.0.0"}
 _STATUS_TTL_SECONDS = 30.0
 # How long a server that answered stays answering when a check then times out: it is busy (loading a model, reading
 # a long prompt on a laptop), not gone.
 BUSY_GRACE_SECONDS = 600.0
-_status_cache: dict[str, tuple[float, "ModelStatus"]] = {}
+# Once a check found it too busy to answer, the status from before is used this long without asking again: a question
+# or a page asks several times, and each would wait as long for nothing.
+BUSY_KEEP_SECONDS = 12.0
+BUSY_AGAIN_SECONDS = 3.0  # and this long for a check that asks for what is so right now
+# By server and model: when it was last asked and what it said, then until when it is taken for busy (0: it isn't).
+_status_cache: dict[str, tuple[float, "ModelStatus", float]] = {}
 
 
 @dataclass
@@ -272,14 +296,30 @@ class ModelStatus:
             return False
         return self.reachable and bool(self.model)
 
+    @property
+    def elsewhere(self) -> str:
+        """The other computer the model runs on, where the text of the mail it reads is sent; "" on this one."""
+        host = urlparse(self.base_url).hostname or ""
+        return "" if self.mode == "off" or host in THIS_COMPUTER else host or self.base_url
+
+    @property
+    def where(self) -> str:
+        """Said after the model's name in Ask CloseDesk: "on this computer"."""
+        return f"on {self.elsewhere}, not this computer: mail text is sent there" if self.elsewhere else "on this computer"
+
     def describe(self) -> str:
+        """The state of the local model in a line; on another computer, that mail text goes there."""
+        said = self._state()
+        return f"{said} Mail text is sent to {self.elsewhere}, which is not this computer." if self.active and self.elsewhere else said
+
+    def _state(self) -> str:
         if self.mode == "off":
             return "The local model is turned off in CloseDesk's settings file (.env)."
         if self.active and self.lm_studio and not loaded_now(self, self.model):
             # The model used last, downloaded but unloaded (LM Studio's idle unload, a restart): not "ready".
             return f"Local model: {self.model} at {self.base_url}. It isn't loaded now: LM Studio loads it when you ask something."
         if self.active:
-            return f"Local model ready: {self.model} at {self.base_url}"
+            return f"Local model ready: {self.model} at {self.base_url}" + ("." if self.elsewhere else "")
         if self.reachable:
             return f"The server at {self.base_url} answered, but no model is loaded. Load one in LM Studio."
         return f"No local model answering at {self.base_url}. Start the LM Studio server. ({self.error})"
@@ -296,6 +336,7 @@ class ModelStatus:
             "context_length": self.context_length,
             "vision": self.vision,
             "message": self.describe(),
+            "elsewhere": self.elsewhere,
         }
 
 
@@ -307,8 +348,19 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
         return ModelStatus(mode=mode, reachable=False, base_url=base)
     key = f"{base}|{settings.llm_model}"
     cached = _status_cache.get(key)
-    if use_cache and cached and time.monotonic() - cached[0] < _STATUS_TTL_SECONDS:
+    now = time.monotonic()
+    # A check that must be fresh (``use_cache`` off) isn't repeated right after one that waited for nothing.
+    busy = cached is not None and now < cached[2] - (0 if use_cache else BUSY_KEEP_SECONDS - BUSY_AGAIN_SECONDS)
+    if cached and (busy or (use_cache and now - cached[0] < _STATUS_TTL_SECONDS)):
         return ModelStatus(**{**cached[1].__dict__, "mode": mode})
+
+    def as_before() -> ModelStatus | None:
+        """What it said before, when that is recent enough for a server that is only busy, kept for a moment."""
+        if not (cached and cached[1].reachable and time.monotonic() - cached[0] < BUSY_GRACE_SECONDS):
+            return None
+        _status_cache[key] = (*cached[:2], time.monotonic() + BUSY_KEEP_SECONDS)
+        return ModelStatus(**{**cached[1].__dict__, "mode": mode})
+
     status = ModelStatus(mode=mode, reachable=False, base_url=base)
     try:
         response = http_method("get")(base + "/models", headers=auth_headers(settings), timeout=timeout)
@@ -319,9 +371,9 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
         status.reachable = True
         status.models = ids
         listing = _lm_studio_models(settings, base, timeout)
-        if listing.busy and cached and cached[1].reachable and time.monotonic() - cached[0] < BUSY_GRACE_SECONDS:
+        if listing.busy and (before := as_before()):
             # LM Studio answered, then took too long to list its models: busy loading one or reading a long prompt.
-            return ModelStatus(**{**cached[1].__dict__, "mode": mode})
+            return before
         loaded, reasoning, contexts, reloadable, seeing = (
             listing.loaded, listing.reasoning, listing.contexts, listing.reloadable, listing.seeing
         )
@@ -382,12 +434,12 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
             if status.context_length:
                 status.server = "ollama"
     except (httpx.HTTPError, ValueError, AttributeError, TypeError) as exc:
-        if isinstance(exc, httpx.TimeoutException) and cached and cached[1].reachable and time.monotonic() - cached[0] < BUSY_GRACE_SECONDS:
+        if isinstance(exc, httpx.TimeoutException) and (before := as_before()):
             # It answered a moment ago: a model server loading a model or reading a long prompt can take longer than
-            # this check allows. It is busy, not gone, and the chat still uses it (the next check asks again).
-            return ModelStatus(**{**cached[1].__dict__, "mode": mode})
+            # this check allows. It is busy, not gone, and the chat still uses it (a later check asks again).
+            return before
         status.error = _short_error(exc)
-    _status_cache[key] = (time.monotonic(), status)
+    _status_cache[key] = (time.monotonic(), status, 0.0)
     return status
 
 
@@ -531,6 +583,16 @@ def llm_active(settings: Settings) -> bool:
     return check_model(settings).active
 
 
+def ask_again_if_silent(settings: Settings) -> None:
+    """Forget a last check that found no model answering: the next one asks the server again. For a question the user
+    just asked, maybe right after starting LM Studio's server as the last answer said to (``check_model`` keeps what it
+    found for half a minute, for the pages)."""
+    key = f"{settings.llm_base_url.rstrip('/')}|{settings.llm_model}"
+    cached = _status_cache.get(key)
+    if cached and not cached[1].active:
+        _status_cache.pop(key, None)
+
+
 def resolve_model(settings: Settings) -> str:
     """Use the configured model, or the one LM Studio currently has loaded."""
     status = check_model(settings, timeout=3, use_cache=False)
@@ -632,7 +694,7 @@ _opens_think: set[str] = set()
 # each later question gives them that room at once, and only once, rather than the usual room first and then twice it.
 _thinks_too_long: set[str] = set()
 # What CloseDesk learned of each model's thinking (the three sets above), kept in the database so the next start
-# doesn't learn it all over again: ``remember_thinking`` reads it back and keeps what is learned from then on there.
+# doesn't learn it all over again: ``remember_learned`` reads it back and keeps what is learned from then on there.
 THINKING_KEY = "model_thinking"
 _thinking_store = None
 _effort_rejected: set[str] = set()
@@ -738,11 +800,13 @@ def _learn_think_tags(model: str, reply: Reply) -> None:
         _learned(_opens_think, model, False)
 
 
-def remember_thinking(store) -> None:
-    """Read back what earlier runs learned of each model's thinking (``THINKING_KEY``), and keep what this run learns
-    in ``store`` too. What can't be read is learned again, as before."""
+def remember_learned(store) -> None:
+    """Read back what earlier runs learned of each model, its thinking (``THINKING_KEY``) and the context it ran out of
+    memory with (``CONTEXTS_KEY``), and keep what this run learns in ``store`` too. What can't be read is learned
+    again, as before."""
     global _thinking_store
     _thinking_store = store
+    _read_contexts(store)
     try:
         saved = json.loads(store.get_state(THINKING_KEY) or "{}")
     except (ValueError, sqlite3.Error):
@@ -751,6 +815,25 @@ def remember_thinking(store) -> None:
     for name, kept in _thinking_sets().items():
         found = saved.get(name)
         kept.update(model for model in (found if isinstance(found, list) else []) if isinstance(model, str) and model)
+
+
+def _read_contexts(store) -> None:
+    try:
+        saved = json.loads(store.get_state(CONTEXTS_KEY) or "{}")
+    except (ValueError, sqlite3.Error):
+        return
+    for name, kept in (("most", _context_most), ("theirs", _theirs_ran_out)):
+        found = saved.get(name) if isinstance(saved, dict) else None
+        kept.update({key: size for key, size in (found if isinstance(found, dict) else {}).items() if isinstance(size, int) and size > 0})
+
+
+def _keep_contexts() -> None:
+    if _thinking_store is None:
+        return
+    try:
+        _thinking_store.set_state(CONTEXTS_KEY, json.dumps({"most": _context_most, "theirs": _theirs_ran_out}))
+    except (sqlite3.Error, OSError):
+        pass  # it runs out once more, and is offered again
 
 
 def _thinking_sets() -> dict[str, set[str]]:
@@ -825,14 +908,26 @@ def _timeout(settings: Settings, budget: int) -> float:
     return max(settings.llm_timeout, THINKING_TIMEOUT * budget / THINKING_ROOM)
 
 
+# What a server says when its model crashed, was unloaded or is loading (LM Studio answers 400 to that too): no word on
+# what the request asked for.
+_TROUBLE_RE = re.compile(r"crash|\bunload|\breload|\bno models? (?:is |are )?loaded|\bstill loading|\bexit code\b", re.I)
+
+
+def request_refused(response: httpx.Response) -> bool:
+    """The server said no to something in the request, rather than that its model crashed, ran out of memory or isn't
+    loaded: only then is it left out of the requests that follow."""
+    return response.status_code in _REFUSES and not _TROUBLE_RE.search(response.text) and not out_of_memory(response.text)
+
+
 def _post_chat(post, url: str, payload: dict, settings: Settings, **options) -> httpx.Response:
     """POST, dropping ``reasoning_effort`` if this server build refuses it.
 
     The model is only remembered as refusing ``reasoning_effort`` when the same request
     without it goes through. When that retry fails too, something else (``response_format``,
     ``tools``) was the problem: the first answer comes back and the payload keeps its effort.
-    A busy server (500, 404) is asked once more as it was, with the effort kept: without it, a model that can turn
-    thinking off would think again with the same room. A model out of memory isn't asked again at all.
+    A busy server (500, 404), or a model that crashed or was unloaded, is asked once more as it was, with the effort
+    kept: without it, a model that can turn thinking off would think again with the same room. A model out of memory
+    (500) isn't asked again at all.
 
     A request that runs out of time carries how long it waited (``waited``, in seconds) and how many tokens it might
     write (``written``): a thinking model's call waits longer than the chat's wait, and the chat's offer of more time
@@ -854,11 +949,13 @@ def _post_chat_once(post, url: str, payload: dict, settings: Settings, **options
             # A prompt too long for the context is no shorter without the effort (or the schema): not sent again.
             _raise_for(response)
         if "reasoning_effort" in payload and response.status_code in _REFUSES:
-            effort = payload.pop("reasoning_effort")
+            effort, refused = payload["reasoning_effort"], request_refused(response)
+            if refused:
+                del payload["reasoning_effort"]
             retry = post(url, json=payload, headers=auth_headers(settings), **options)
             if retry.status_code < 400:
-                # Remembered only when the request without it goes through.
-                _effort_rejected.add(str(payload.get("model")))
+                if refused:  # remembered only when the request without it goes through
+                    _effort_rejected.add(str(payload.get("model")))
                 return retry
             payload["reasoning_effort"] = effort
         elif "reasoning_effort" in payload and response.status_code in _RETRYABLE and not out_of_memory(response.text):
@@ -878,6 +975,7 @@ class ReaderStats:
     times: list[float] = field(default_factory=list)  # seconds each email read took, in order
     too_slow: bool = False  # stopped because the model sent nothing for longer than even the longer wait allows
     memory_failed: int = 0  # of the failed, the ones that ran out of memory
+    unusable: bool = False  # stopped because the replies couldn't be used: the server itself answers
 
     def none_read(self, settings: Settings) -> str:
         """Why the model read none of the emails it was given, when it failed on each of them but on too few in a row
@@ -907,6 +1005,13 @@ class ReaderStats:
         return statistics.median(self.times) if self.times else self.average_seconds
 
 
+# What happens to the mail a stopped reading left, said with why it stopped.
+READ_NEXT_TIME = "The emails not read yet are read the next time mail is processed."
+# How many emails in a row the reading goes on after when the server answers but nothing usable comes back: a few hard
+# ones don't stop it, a model that can't do this at all does.
+UNREAD_IN_A_ROW, _IN_A_ROW = 5, "five"
+
+
 class LocalReader:
     """One reader per run. Holds the resolved model and stops on a dead server."""
 
@@ -915,7 +1020,7 @@ class LocalReader:
     ):
         self.settings = settings
         self.model = model or resolve_model(settings)
-        self.client = client or httpx.Client(timeout=settings.llm_timeout)
+        self.client = client or _model_client(timeout=settings.llm_timeout)
         # A client this reader made is closed with it (or when it is garbage-collected); a passed-in one is the caller's.
         self._closer = weakref.finalize(self, self.client.close) if client is None else None
         self.stats = ReaderStats()
@@ -926,6 +1031,7 @@ class LocalReader:
             self._max_tokens = max(self._max_tokens, THINKING_ROOM)
         self._consecutive_failures = 0
         self._memory_failures = 0  # of those, the ones that ran out of memory
+        self._unread = 0  # emails not read in a row, whatever the reason
         # The reply is streamed, so the time limit is how long the model may go without a word, not how long the whole
         # reply may take: a big model writing slowly is never cut off. A server that refuses streaming is asked for
         # the whole reply in one piece instead.
@@ -972,26 +1078,34 @@ class LocalReader:
             return None
         except httpx.HTTPError as exc:
             if not ran_out_of_memory(exc):
-                return self._failed(_short_error(exc))
+                words = said_briefly(exc)
+                return self._failed(
+                    _short_error(exc), stopped=f"the local model didn't answer for three emails in a row{f' ({words})' if words else ''}"
+                )
             offer = step_back_offer(self.settings)
             self._failed("the local model ran out of memory", memory=True)
             if offer and not self.stats.stopped_reason:
                 # A context CloseDesk gave the model: it isn't reloaded smaller without the user's yes. The rest of the
                 # run's mail is filed without the model, and Settings offers the smaller context.
-                article = "an" if str(offer["loaded"]).startswith("8") else "a"
                 self.stats.stopped_reason = (
-                    f"the local model ran out of memory with {article} {offer['loaded']:,}-token context. Settings → Local "
+                    f"the local model ran out of memory with {token_context(offer['loaded'])}. Settings → Local "
                     f"model can reload {offer['model']} with {offer['size']:,}."
                 )
             return None
         except ContextOverflow as exc:
-            return self._failed(str(exc))
+            return self._failed(
+                str(exc), stopped=f"{_IN_A_ROW} emails in a row were longer than the local model can read at once. Give it "
+                "a longer context in Settings → Local model", unusable=True,
+            )
         if parsed is None:
             if isinstance(stuck := _empty_reply(self.settings, self.model, self._max_tokens, reply), ThinksTooLong):
                 # Every email would go the same way, minutes each: the run stops, and says why once.
                 self.stats.stopped_reason = str(stuck)
-            return self._failed(reply.why_unusable())
-        self._consecutive_failures = self._memory_failures = 0
+            return self._failed(
+                reply.why_unusable(), stopped=f"the local model's answers for {_IN_A_ROW} emails in a row couldn't be used. "
+                "Another model may do better: choose one in Settings → Local model", unusable=True,
+            )
+        self._consecutive_failures = self._memory_failures = self._unread = 0
         took = time.monotonic() - started
         self.stats.read += 1
         self.stats.seconds += took
@@ -1018,10 +1132,19 @@ class LocalReader:
             write_seconds=reply.last_at - reply.first_at, counted=_cache_said(usage),
         )
 
-    def _failed(self, reason: str, *, memory: bool = False) -> None:
+    def _failed(self, reason: str, *, memory: bool = False, stopped: str = "", unusable: bool = False) -> None:
+        """One email the model didn't read: ``reason`` is for the log, ``stopped`` for the page, when it is the third
+        in a row and the reading stops. ``unusable``: the server answered, and only this email's reply was no good, or
+        the email too long: the others may well be read, so the reading goes on until ``UNREAD_IN_A_ROW``."""
         self.stats.failed += 1
         self.stats.memory_failed += 1 if memory else 0
         self.stats.last_error = reason
+        self._unread += 1
+        if unusable:
+            self._consecutive_failures = self._memory_failures = 0
+            if self._unread >= UNREAD_IN_A_ROW and not self.stats.stopped_reason:
+                self.stats.stopped_reason, self.stats.unusable = f"{stopped}. {READ_NEXT_TIME}", True
+            return None
         self._consecutive_failures += 1
         self._memory_failures = self._memory_failures + 1 if memory else 0
         if self._consecutive_failures >= 3 and not self.stats.stopped_reason:
@@ -1031,13 +1154,17 @@ class LocalReader:
                     f"the local model ran out of memory on three messages in a row. {memory_advice(self.settings)}"
                 )
             else:
-                self.stats.stopped_reason = f"three messages in a row failed ({reason})"
+                self.stats.stopped_reason = f"{stopped or 'three emails in a row failed'}. {READ_NEXT_TIME}"
         return None
 
     def _adapt(self, reply: Reply) -> bool:
-        """After a reasoning model's unusable reply: settings for one more try, if any changed."""
+        """After an unusable reply that ran out of room, or a reasoning model's: settings for one more try, if any
+        changed."""
         if reply.content and not reply.reasoning:
-            return False
+            if reply.finish != "length" or self._max_tokens >= THINKING_ROOM:
+                return False
+            self._max_tokens = THINKING_ROOM  # its reading was cut off: more room, for the rest of the run
+            return True
         if reply.reasoning:
             _learned(_reasoning_seen, self.model)
         changed = False
@@ -1045,8 +1172,8 @@ class LocalReader:
             self._effort, changed = "none", True
         if self._max_tokens < THINKING_ROOM:
             self._max_tokens, changed = THINKING_ROOM, True
-        elif reply.finish == "length" and reply.reasoning and not reply.content and self._max_tokens < 2 * THINKING_ROOM:
-            # All its room went on thinking: a model that can't turn thinking off (DeepSeek-R1 allows only ``on``)
+        elif reply.finish == "length" and self._max_tokens < 2 * THINKING_ROOM:
+            # Its room went on thinking: a model that can't turn thinking off (DeepSeek-R1 allows only ``on``)
             # thinks as long with the effort turned down, so it gets twice the room, once, for the rest of the run.
             self._max_tokens, changed = self._max_tokens * 2, True
         if self._structured and not reply.content:
@@ -1062,7 +1189,7 @@ class LocalReader:
             try:
                 return self._ask(url, user)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
-                raise ModelUnavailable(f"the local model server stopped answering ({_short_error(exc)})") from exc
+                raise ModelUnavailable(_server_gone(exc)) from exc
             except httpx.TimeoutException as exc:
                 # Nothing came for the whole wait: asked again once the reason is known, or the reading stops.
                 loads_waited += self._after_timeout(exc, loads_waited)
@@ -1072,7 +1199,7 @@ class LocalReader:
         0 when it is to be asked again with the longer wait. Raises ``ModelUnavailable`` to stop the reading."""
         root = lm_studio_root(self.settings.llm_base_url.rstrip("/"))
         if _gone(self.settings, root):
-            raise ModelUnavailable(f"the local model server stopped answering ({_short_error(exc)})") from exc
+            raise ModelUnavailable(_server_gone(exc)) from exc
         status = check_model(self.settings, use_cache=False)
         if status.lm_studio and not _is_loaded(self.settings, self.model) and loads_waited < 2:
             # LM Studio unloaded the model (idle auto-unload, a restart) and this request had it load it again: the
@@ -1101,7 +1228,7 @@ class LocalReader:
             "max_tokens": self._max_tokens,
             "messages": [
                 {"role": "system", "content": SYSTEM},
-                {"role": "user", "content": user},
+                {"role": "user", "content": pay_accounts.without_held(self.settings, user)},
             ],
         }
         if self._streams:
@@ -1117,14 +1244,14 @@ class LocalReader:
             self._effort = None
         if self._structured and response.status_code in _RETRYABLE:
             # Older LM Studio / Ollama builds reject response_format. Ask again, plain.
-            refused = response.status_code in _REFUSES
+            refused = request_refused(response)
             payload.pop("response_format", None)
             response = _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
             if refused and response.status_code < 400:
                 self._structured = False
             if self.model in _effort_rejected:
                 self._effort = None
-        if self._streams and response.status_code in _REFUSES:
+        if self._streams and request_refused(response):
             # A server that doesn't stream: the whole reply in one piece, from then on.
             payload.pop("stream", None)
             response = _post_chat(self._send, url, payload, self.settings, timeout=httpx.Timeout(self._wait(), connect=5.0))
@@ -1162,15 +1289,25 @@ class LocalReader:
 
 
 def _find_reading(reply: Reply) -> dict | None:
-    """The reading JSON from the answer, or from the reasoning when LM Studio put it there."""
-    for text in (reply.content, reply.reasoning):
+    """The reading JSON from the answer, or from the reasoning when LM Studio put it there: not from reasoning that ran
+    out of room, which is only what the model had so far."""
+    for text in (reply.content, "" if reply.finish == "length" else reply.reasoning):
         found = None
         for candidate in _json_objects(text):
-            if "category" in candidate or "folder" in candidate:
+            if ("category" in candidate or "folder" in candidate) and not _is_reply_shape(candidate):
                 found = candidate
         if found is not None:
             return found
     return None
+
+
+def _is_reply_shape(reading: dict) -> bool:
+    """The format the model was to answer in (``REPLY_SHAPE``) sent back as it was given, or partly: it says nothing
+    of the email."""
+    return any(
+        re.fullmatch(r"\s*<[^<>]*>?\s*", value) or (key != "summary" and key != "why" and "|" in value)
+        for key, value in reading.items() if isinstance(value, str)
+    )
 
 
 def _json_objects(content: str):
@@ -1201,7 +1338,7 @@ def _chat_request(
         "model": model or check_model(settings).model or settings.llm_model,
         "temperature": 0.2,
         "max_tokens": max_tokens,
-        "messages": messages,
+        "messages": pay_accounts.messages_without_held(settings, messages),
         "stream": stream,
     }
     return url, payload
@@ -1361,13 +1498,14 @@ def _empty_reply(settings: Settings, model: str, budget: int, reply: Reply) -> E
 
 def complete_text(
     settings: Settings, messages: list[dict], *, max_tokens: int = 400, temperature: float | None = None, think: bool = False,
-    limit: float | Callable[[int], float] | None = None,
+    limit: float | Callable[[int], float] | None = None, finished: dict | None = None,
 ) -> str:
     """One plain-text answer. Raises ``httpx.HTTPError`` or ``EmptyReply`` when there is none. ``temperature``:
     other than the usual 0.2, for a second, differently worded try; ``think``: see ``_chat_plan``. ``limit``: how
     long the model may take, worked out for it (``model_fit.chat_wait``), in place of the usual ``CHAT_TIMEOUT``; or
     what works that out for the tokens a try may write (``model_fit.background_wait``), since nothing comes back
-    until they are all written: a try asked again with more room to think then waits as long as that room needs."""
+    until they are all written: a try asked again with more room to think then waits as long as that room needs.
+    ``finished`` gets why the model stopped writing ("reason": "length" when it ran out of room)."""
     model, effort, budget = _chat_plan(settings, max_tokens, think=think)
     for _attempt in range(2):
         url, payload = _chat_request(settings, messages, budget, stream=False)
@@ -1386,6 +1524,8 @@ def complete_text(
         reply = _reply_from(data, opened=model in _opens_think)
         _learn_think_tags(model, reply)
         if reply.content:
+            if finished is not None:
+                finished["reason"] = reply.finish
             return reply.content
         plan = _retry_plan(settings, model, payload.get("reasoning_effort"), budget, reply)
         if plan is None:
@@ -1495,6 +1635,13 @@ def _cache_said(usage: dict) -> bool:
     return isinstance(details, dict) and isinstance(details.get("cached_tokens"), int)
 
 
+def token_context(size: int) -> str:
+    """"an 8,192-token context", "a 4,096-token context": with the article the number is read with."""
+    thousands = size // 1000
+    article = "an" if str(size).startswith("8") or thousands in (11, 18) else "a"
+    return f"{article} {size:,}-token context"
+
+
 def loaded_now(status: ModelStatus, model: str) -> bool:
     """``model`` (an instance id or key) is loaded in LM Studio now, by ``status``; True when that can't be told (not
     LM Studio)."""
@@ -1555,15 +1702,17 @@ def _stream_once(
             _usage_rejected.add(str(payload.get("model")))
             rejected = False
             without_usage = True
-        elif asks_probs and response.status_code in _REFUSES:
+        elif asks_probs and request_refused(response):
             # A server that doesn't know ``logprobs``: the reading matters, how sure it was is a nice-to-have.
             rejected = False
             without_probs = True
-        elif effort and response.status_code in _REFUSES:
+        elif effort and request_refused(response):
             rejected = True
-        elif effort and response.status_code in _RETRYABLE and not again and not out_of_memory(response.text):
-            # A busy server: asked once more as it was. Without the effort, a model that can turn thinking off would
-            # think again with the same room; a model out of memory isn't asked again at all.
+        elif effort and not again and (
+            response.status_code in _REFUSES or (response.status_code in _RETRYABLE and not out_of_memory(response.text))
+        ):
+            # A busy server, or a model that crashed: asked once more as it was. Without the effort, a model that can turn
+            # thinking off would think again with the same room; a model out of memory (500) isn't asked again at all.
             rejected, busy = False, True
         else:
             rejected = False
@@ -1776,6 +1925,11 @@ _context_ran_out: dict[str, int] = {}
 # says so and names the Context Length to reload it with there, and once it is, CloseDesk doesn't raise it back to
 # that size or more. Forgotten when the model is chosen again in Settings.
 _theirs_ran_out: dict[str, int] = {}
+# The most each model is loaded with by CloseDesk, by key: what the user had it loaded again with after it ran out of
+# memory (``step_back_context``). Kept in the database with ``_theirs_ran_out`` (``CONTEXTS_KEY``), or every start would
+# give it the longer context and run out again. Forgotten when the minimum is changed in Settings.
+_context_most: dict[str, int] = {}
+CONTEXTS_KEY = "model_contexts"
 _context_lock = threading.Lock()
 
 # Models answering a request right now (a chat answer, the overnight reading, a page read), by the name the request
@@ -1920,6 +2074,11 @@ class ToolReply:
     finish: str = ""
 
 
+def most_context(key: str) -> int:
+    """The most CloseDesk loads ``key`` with since it ran out of memory with more (``_context_most``), 0 for no limit."""
+    return _context_most.get(key, 0)
+
+
 def context_length(settings: Settings) -> int:
     """Tokens the loaded model can take (LM Studio reports it), or the Setup value, or 0 when unknown."""
     return check_model(settings).context_length or settings.chat_context_tokens
@@ -1973,8 +2132,9 @@ def needs_more_context(settings: Settings) -> bool:
     )
 
 
-def set_min_context(settings: Settings, tokens: int) -> str:
-    """Change the minimum while running; a model that couldn't be raised before is tried again at the new size.
+def set_min_context(settings: Settings, tokens: int, *, starting: bool = False) -> str:
+    """Change the minimum while running; a model that couldn't be raised before is tried again at the new size, and so
+    is one that ran out of memory before, unless it is only the saved minimum set as CloseDesk opens (``starting``).
 
     A model CloseDesk loaded or raised with more than the new minimum is reloaded with it now (one it raised, with no
     less than it had before; at Off, with what it had before). A model the user loaded at a size they chose is left as
@@ -1986,6 +2146,9 @@ def set_min_context(settings: Settings, tokens: int) -> str:
     _context_stepped_back.clear()
     _context_no_smaller.clear()
     _context_ran_out.clear()
+    if _context_most and not starting:
+        _context_most.clear()
+        _keep_contexts()
     if not _context_given:  # nothing CloseDesk sized (at the start, always): LM Studio isn't asked
         return ""
     # Another load holds the lock for as long as LM Studio takes: say so rather than wait for it.
@@ -2025,7 +2188,7 @@ def _fit_to_minimum(settings: Settings, tokens: int) -> str:
             _context_given[key] = want
             if _context_back.get(key, 0) >= want:
                 _context_back.pop(key, None)
-        said.append(f"Reloaded {key} in LM Studio with {'an' if str(want).startswith('8') else 'a'} {want:,}-token context.")
+        said.append(f"Reloaded {key} in LM Studio with {token_context(want)}.")
     return " ".join(said)
 
 
@@ -2039,7 +2202,7 @@ def _reload_at(settings: Settings, status: ModelStatus, instance: str, key: str,
     except StillLoading as exc:
         return str(exc)
     except httpx.HTTPError as exc:
-        return f"Couldn't reload {key} with a {size:,}-token context ({_short_error(exc)})."
+        return f"Couldn't reload {key} with {token_context(size)} ({_short_error(exc)})."
     try:
         _load(settings, root, key, size, timeout)
     except StillLoading as exc:
@@ -2048,7 +2211,7 @@ def _reload_at(settings: Settings, status: ModelStatus, instance: str, key: str,
         _context_given.pop(key, None)
         _context_before.pop(key, None)
         _context_back.pop(key, None)
-        return f"LM Studio couldn't load {key} again with a {size:,}-token context ({_lm_studio_said(exc)}). Load it again in LM Studio."
+        return f"LM Studio couldn't load {key} again with {token_context(size)} ({_lm_studio_said(exc)}). Load it again in LM Studio."
     finally:
         _status_cache.clear()
     return ""
@@ -2116,6 +2279,7 @@ def step_back_offer(settings: Settings) -> dict | None:
     if not (key and loaded > 0 and _context_given.get(key) == loaded):
         if key and loaded > 0:  # the user's own size: Settings says what to reload it with in LM Studio
             _theirs_ran_out[key] = loaded
+            _keep_contexts()
         return None
     size, answered = _step_back_size(key, loaded)
     if not size:
@@ -2130,8 +2294,7 @@ def step_back_text(key: str, loaded: int, size: int) -> str:
     """The offer in words: what ran out of memory, and what reloading it smaller means."""
     from controller_inbox.agent import RECOMMENDED_CONTEXT  # it imports this module
 
-    article = "an" if str(loaded).startswith("8") else "a"
-    text = f"{key} ran out of memory with {article} {loaded:,}-token context. Reload it with {size:,}?"
+    text = f"{key} ran out of memory with {token_context(loaded)}. Reload it with {size:,}?"
     if size < RECOMMENDED_CONTEXT:
         text += " Long attachments are then read a section at a time."
     return text
@@ -2151,7 +2314,8 @@ def settings_step_back(settings: Settings, status: ModelStatus) -> dict | None:
 
 def step_back_context(settings: Settings, key: str, size: int) -> str:
     """The user accepted the offer (``step_back_offer``): ``key``, which ran out of memory with the context CloseDesk
-    gave it, is loaded again with ``size`` tokens. It isn't raised again until the minimum is changed in Settings.
+    gave it, is loaded again with ``size`` tokens. It isn't raised again until the minimum is changed in Settings, nor
+    after CloseDesk is opened again.
     Returns what happened; raises ``StepBackRefused`` with what to say when the model loaded now isn't the one offered
     at the context that ran out, it is answering another request, or LM Studio couldn't load it."""
     if not _context_lock.acquire(timeout=CONTEXT_WAIT_SECONDS):
@@ -2163,8 +2327,7 @@ def step_back_context(settings: Settings, key: str, size: int) -> str:
             raise StepBackRefused(f"{key} isn't loaded in LM Studio as it was, so nothing was reloaded. Ask again to see how it answers now.")
         back, answered = _step_back_size(key, loaded)
         if not back or back != size:
-            article = "an" if str(loaded).startswith("8") else "a"
-            raise StepBackRefused(f"{key} is loaded with {article} {loaded:,}-token context now, so nothing was reloaded. Ask again to see how it answers now.")
+            raise StepBackRefused(f"{key} is loaded with {token_context(loaded)} now, so nothing was reloaded. Ask again to see how it answers now.")
         if model_busy(status.model, key):  # unloading it would cut off another answer or the overnight reading
             raise StepBackRefused(f"{key} is answering another request. Once it is done, try again.")
         _context_raised.add(status.model)
@@ -2175,6 +2338,8 @@ def step_back_context(settings: Settings, key: str, size: int) -> str:
         _context_back.pop(key, None)
         _context_ran_out.pop(key, None)
         _context_stepped[key] = loaded
+        _context_most[key] = back
+        _keep_contexts()
         before = _context_before.get(key, 0)
         if answered or back == before:
             _context_stepped_back.add(key)
@@ -2186,8 +2351,7 @@ def step_back_context(settings: Settings, key: str, size: int) -> str:
         else:
             _context_given[key] = back
         how = "back" if answered else "again"
-        article = "an" if str(back).startswith("8") else "a"
-        return f"Loaded {key} {how} with {article} {back:,}-token context: {loaded:,} didn't fit in this computer's memory."
+        return f"Loaded {key} {how} with {token_context(back)}: {loaded:,} didn't fit in this computer's memory."
     finally:
         _context_lock.release()
 
@@ -2247,7 +2411,7 @@ def _reload_with_context(settings: Settings) -> str:
     if not context_fits(settings, status):
         _context_raised.add(status.model)  # said once
         _context_tried.pop(status.model, None)
-        return f"Kept {status.key} at its {status.context_length:,}-token context: a {want:,}-token one wouldn't fit in this computer's memory."
+        return f"Kept {status.key} at its {status.context_length:,}-token context: one of {want:,} tokens wouldn't fit in this computer's memory."
     if model_busy(status.model, status.key):
         # Unloading it would cut off the overnight reading, a page read or another chat partway; tried again later.
         return f"Left {status.key} as it is for now: it is answering another request. The longer context is tried on a later question."
@@ -2292,15 +2456,14 @@ def _reload_with_context(settings: Settings) -> str:
         )
         from controller_inbox.agent import RECOMMENDED_CONTEXT  # it imports the store and the rest
 
-        article = "an" if str(want).startswith("8") else "a"
         # Whole attachments fit only with the recommended context or more; below it they are still read in sections.
         why = (
             " so whole attachments fit." if want >= RECOMMENDED_CONTEXT
             else ". Long attachments are still read a section at a time."
         )
-        return f"Reloaded {status.key} in LM Studio with {article} {want:,}-token context{most}{why}"
+        return f"Reloaded {status.key} in LM Studio with {token_context(want)}{most}{why}"
     if len(errors) == 1:
-        return f"LM Studio couldn't load {status.key} with a {want:,}-token context ({errors[0]}), so it stays at {status.context_length:,}."
+        return f"LM Studio couldn't load {status.key} with {token_context(want)} ({errors[0]}), so it stays at {status.context_length:,}."
     return f"LM Studio couldn't reload {status.key} ({errors[-1]}). Load it again in LM Studio."
 
 
@@ -2337,7 +2500,7 @@ def load_for_reading(settings: Settings, model: str, context: int) -> str:
         except StillLoading as exc:  # the shorter one isn't unloaded either: it is the one that is surely in
             return str(exc)
         except httpx.HTTPError as exc:
-            problem = f"LM Studio couldn't load {key} with a {context:,}-token context ({_short_error(exc)})."
+            problem = f"LM Studio couldn't load {key} with {token_context(context)} ({_short_error(exc)})."
             _reader_failed[model] = (time.monotonic(), problem)
             return problem
         finally:
@@ -2511,7 +2674,8 @@ def use_chat_model(settings: Settings, key: str, *, only_if_none: bool = False) 
         _context_stepped_back.discard(key)
         _context_no_smaller.pop(key, None)
         _context_ran_out.pop(key, None)
-        _theirs_ran_out.pop(key, None)
+        if _theirs_ran_out.pop(key, None):
+            _keep_contexts()
         _chat_load_failed.pop(key, None)
         remember_model(settings, key)
         return ""
@@ -2687,7 +2851,8 @@ def _facts_line(extracted: dict) -> str:
     if extracted.get("po_numbers"):
         bits.append("POs " + ", ".join(map(str, extracted["po_numbers"][:4])))
     if extracted.get("amounts"):
-        bits.append("amounts " + ", ".join(fmt_money(float(a)) for a in extracted["amounts"][:5]))
+        fields = ExtractedFields.from_dict(extracted)
+        bits.append("amounts " + ", ".join(fields.amount_text(float(a)) for a in fields.amounts[:5]))
     if extracted.get("due_dates"):
         bits.append("dates " + ", ".join(map(str, extracted["due_dates"][:4])))
     if extracted.get("account_last4"):
@@ -2825,6 +2990,20 @@ def ran_out_of_memory(exc: Exception) -> bool:
     return out_of_memory(said) or out_of_memory(getattr(exc, "said", "")) or out_of_memory(str(exc))
 
 
+def said_briefly(exc: Exception) -> str:
+    """The server's own words about a failure (LM Studio's "Model is reloading"), short enough for a line on the page:
+    "" when it said nothing, never httpx's "Server error '500 ...' for url ..."."""
+    said = _server_words(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
+    return textwrap.shorten(said, 120, placeholder="…")
+
+
+def _server_gone(exc: Exception) -> str:
+    """Why the reading of the mail stopped when the model's server is no longer there, and what to do."""
+    if isinstance(exc, httpx.ConnectError):
+        return f"LM Studio isn't answering. Start its server. {READ_NEXT_TIME}"
+    return f"LM Studio stopped answering. Check that its server is running. {READ_NEXT_TIME}"
+
+
 def failure_note(exc: Exception, settings: Settings | None = None, offer: dict | None = None) -> str:
     """Why the chat's model didn't answer (it wrote nothing), in words a person can act on. With ``settings``, the
     memory advice is fitted to the model loaded and to ``offer`` (``memory_advice``)."""
@@ -2844,6 +3023,10 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
             "The local model took too long to start answering: LM Studio may still be loading it or reading a long "
             "prompt. Ask again in a minute; on a slow computer, give it longer in Settings → Local model."
         )
-    # The server's own words (LM Studio's "Model is reloading"), not httpx's "Server error '500 ...' for url ...".
-    said = _lm_studio_said(exc) if isinstance(exc, httpx.HTTPError) else str(exc)
-    return f"The local model didn't answer ({' '.join(said.split())[:120]})."
+    if isinstance(exc, httpx.ConnectError):
+        return "LM Studio isn't answering. Start its server, then ask again."
+    if isinstance(exc, httpx.TransportError):  # the connection broke off: "peer closed connection without sending…"
+        return "LM Studio stopped answering. Check that its server is running, then ask again."
+    if said := said_briefly(exc):
+        return f"The local model didn't answer ({said})."
+    return "LM Studio had an error and didn't answer. Look at LM Studio, then ask again."

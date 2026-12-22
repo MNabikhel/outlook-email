@@ -21,7 +21,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
-from controller_inbox import agent, answer_check, assistant, local_llm, ocr, table_lookup, vision, web
+from controller_inbox import agent, answer_check, answers, assistant, local_llm, ocr, table_lookup, vision, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.local_llm import check_model
 from controller_inbox.store import shown_text
@@ -412,7 +412,7 @@ def test_the_offer_says_why_it_cant_read(scan, store, settings, monkeypatch):
     reason = vision.offer(store, settings, email, att)["reason"]
     assert "No model in LM Studio can look at pictures" in reason and "Download OvisOCR2" in reason
     settings.vision_mode = "off"
-    assert "turned off in Setup" in vision.offer(store, settings, email, att)["reason"]
+    assert "turned off in Settings" in vision.offer(store, settings, email, att)["reason"]
 
 
 # How long it takes, and asking first ---------------------------------------------------------------------------
@@ -808,6 +808,29 @@ def test_a_read_can_be_stopped_between_pages(store, settings, monkeypatch, seein
     assert result.pages == 1 and result.stopped and "Stopped as asked" in vision.result_text(result)
     client = TestClient(web.create_app(settings, store))
     assert client.post("/api/process/stop", headers=PAGE).json() == {"ok": True, "stopping": False}, "nothing running"
+
+
+@pytest.mark.parametrize("how", ["chat", "job"])
+def test_a_page_whose_read_was_stopped_is_not_counted_as_failed(store, settings, monkeypatch, seeing, how):
+    """Two failures leave a page out for good: pressing Stop twice isn't the page failing."""
+    email = _ingest_scan(store, settings, monkeypatch, pages=2)
+    att = email.attachments[0]
+    data = agent.original_file(settings, email, att).read_bytes()
+    asked = []
+    for _time in range(2):
+        handle, stop = local_llm.HangUp(), []
+
+        def hung_up_on(*_args, **_kwargs):
+            asked.append(1)
+            handle.now() if how == "chat" else stop.append(True)
+            raise RuntimeError("the connection was closed")
+
+        monkeypatch.setattr(vision, "transcribe", hung_up_on)
+        with local_llm.hanging_up(handle):
+            result = vision.read_pages(store, settings, email, att, data, [1, 2], should_stop=lambda: bool(stop))  # noqa: B023 - called now
+        assert result.stopped and not result.failed and not result.pages
+    assert len(asked) == 2, "the next page isn't tried once stopped"
+    assert vision.unread_pages(store, att, data) == [1, 2]
 
 
 def _read_stopping(store, settings, email_id, asked):
@@ -1223,7 +1246,7 @@ def test_a_model_chosen_in_setup_must_see_and_one_gone_is_said_so(scan, store, s
     settings.vision_model = "gemma-3-12b"
     email = store.get_email(scan.id)
     reason = vision.offer(store, settings, email, email.attachments[0])["reason"]
-    assert "The model chosen in Setup to read pages (gemma-3-12b) isn't in LM Studio now" in reason
+    assert "The model chosen in Settings to read pages (gemma-3-12b) isn't in LM Studio now" in reason
     # Gone in the middle of a read: the read stops, and the pages aren't counted as failed.
     result = _read(store, settings, scan.id)
     assert result.pages == 0 and result.failed == ["no model that can look at pictures is answering"]
@@ -1360,7 +1383,7 @@ def test_more_markup_a_reading_can_come_out_with():
 # The document reader by default -----------------------------------------------------------------------------------
 
 
-def test_the_document_readers_reading_is_the_page_and_ocrs_differences_raise_no_flags():
+def test_the_document_readers_reading_is_the_page_and_what_ocr_read_differently_is_flagged():
     # OCR misreads two figures and adds two from the page's notes; the reader's reading has a total that doesn't add
     # up as printed. A general model's reading wouldn't be shown (its totals hold up worse than OCR's, which has none),
     # a document reader's is.
@@ -1373,7 +1396,7 @@ def test_the_document_readers_reading_is_the_page_and_ocrs_differences_raise_no_
     page = vision.merged_page(first, reading, comparison, first_name="OCR", model=OVIS)
     assert page.startswith(f"[Read two ways, by OCR and by the vision model ({OVIS}):") and "Shown: the document reader's reading" in page
     assert "[OCR read differently: 30,256 where the reader read 30,250; 41,400 where the reader read 41,900]" in page
-    assert vision.unconfirmed("[page 1]\n" + page) == {}, "OCR's misreads don't flag the reader's figures"
+    assert vision.unconfirmed("[page 1]\n" + page) == {vision.Decimal("30250"): "OCR read 30,256", vision.Decimal("41900"): "OCR read 41,400"}
     # OCR found nothing: the reader's reading, unflagged.
     alone = vision.compare("(no text on this page)", model_page, trusted=True)
     assert vision.unconfirmed("[page 1]\n" + vision.merged_page("(no text on this page)", BALANCE, alone, first_name="OCR", model=OVIS)) == {}
@@ -1397,7 +1420,8 @@ def test_a_question_about_a_scan_waits_for_the_document_reader(scan, store, sett
     steps = [event["text"] for event in events if event["type"] == "step"]
     assert "Reading balance sheet.pdf, page 1 (1 of 1), with OvisOCR2 (the first page shows how long this computer takes)" in steps
     assert "Shown: the document reader's reading" in asked[-1] and "October 31 2026: 30,250" in asked[-1]
-    assert not [item for event in events if event["type"] == "check" for item in event["items"] if "vision model only" in item["text"]]
+    doubts = [item["text"] for event in events if event["type"] == "check" for item in event["items"] if "vision model only" in item["text"]]
+    assert doubts == ["30,250 was read from the page by the vision model only (OCR read 30,256): check it against the file."]
 
 
 def test_a_long_read_with_the_document_reader_is_still_offered(scan, store, settings, reader_server, monkeypatch):
@@ -1535,7 +1559,7 @@ def test_with_no_model_that_can_see_the_answer_says_it_used_ocr_only(scan, store
     assert used["text"].startswith("balance sheet.pdf was read with the older method (OCR only).")
     settings.vision_mode = "off"
     [used] = [event for event in assistant.answer_stream(store, settings, "What is the cash for 2026?", email_id=scan.id) if event["type"] == "reading"]
-    assert "Reading scans with a vision model is turned off in Setup." in used["text"]
+    assert "Reading scans with a vision model is turned off in Settings." in used["text"]
 
 
 def test_a_question_not_about_the_files_gets_no_reading_note(scan, store, settings, monkeypatch):
@@ -1573,7 +1597,7 @@ def test_a_page_the_reader_couldnt_read_or_that_would_take_too_long_is_named_as_
     events = list(assistant.answer_stream(store, settings, "What is the accounts receivable for 2026?", email_id=scan.id))
     used = [event for event in events if event["type"] == "reading"][-1]
     assert used["state"] == "fallback" and used["label"] == "Older method: OCR"
-    assert "OvisOCR2 couldn't read balance sheet.pdf page 1 (LM Studio stopped)." in used["text"]
+    assert "OvisOCR2 couldn't read balance sheet.pdf page 1 (LM Studio stopped answering)." in used["text"]
     store.save_page_reading("earlier-file", 1, first="x", model_text="x", model=OVIS, seconds=900, comparison="{}", sha256="s")
     events = list(assistant.answer_stream(store, settings, "What is the cash for 2026?", email_id=scan.id))
     used = [event for event in events if event["type"] == "reading"][-1]
@@ -1602,7 +1626,7 @@ def test_files_with_their_own_text_need_no_reading_note(mail, store, settings):
 
 
 def test_the_reading_an_answer_used_is_kept_with_the_conversation():
-    log = web._AnswerLog()
+    log = answers.AnswerLog()
     log.take({"type": "reading", "state": "running", "reader": "OvisOCR2", "text": "OvisOCR2 is reading x, page 1 (1 of 1)"})
     assert "reading" not in log.data, "the indicator while it reads isn't kept"
     log.take({"type": "reading", "state": "vision", "reader": "OvisOCR2", "label": "Read by OvisOCR2", "text": "This answer uses ..."})

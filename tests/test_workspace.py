@@ -38,9 +38,19 @@ def test_the_workspace_page_loads_at_every_address_with_versioned_scripts(client
 
 def test_the_classic_pages_link_to_the_workspace_and_back(client):
     assert 'href="/app"' in client.get("/").text
-    assert 'href="/app"' in client.get("/inbox").text
-    script = client.get("/static/ui/main.js").text
-    assert 'href: "/"' in script and "Classic view" in script
+    assert "Classic view" in client.get("/static/ui/main.js").text
+
+
+@pytest.mark.parametrize(("classic", "workspace"), [
+    ("/inbox", "/app/all"), ("/inbox?q=harbor+%26+co", "/app/all?q=harbor+%26+co"), ("/inbox/demo-tax", "/app/mail/demo-tax"),
+    ("/folder/important?done=1", "/app/folder/important?done=1"), ("/actions?status=done", "/app/tasks?status=done"), ("/bills", "/app/bills"),
+    ("/coding", "/app/coding"), ("/later", "/app/later"), ("/fraud", "/app/fraud"), ("/digest", "/app/digest"), ("/settings", "/app/settings"),
+    ("/digests", "/app"), ("/attachments", "/app"),
+])
+def test_the_link_to_the_workspace_opens_what_this_page_shows(client, classic, workspace):
+    """It always went to Today, and the email you were on had to be found again."""
+    page = client.get(classic).text
+    assert f'class="workspace-link" href="{workspace}"' in page
 
 
 def test_scripts_never_put_server_text_into_html_unescaped():
@@ -123,8 +133,14 @@ def _draft(page, words: str) -> str:
     return page.input_value(".draft-text")
 
 
-def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page):
+def test_next_leaves_an_email_with_two_tasks_in_the_task_list(site, page, loaded):
     # Next looked for the email's first row, so on an email with two tasks in a row it came back to itself.
+    # The sample's email with two tasks in a row is the last of the list: a less important task follows it here.
+    from controller_inbox.models import ActionItem, Importance
+
+    after = loaded.get_email("demo-newsletter")
+    after.actions.append(ActionItem("after", after.id, "Read the newsletter", "", None, Importance.LOW))
+    loaded.upsert_email(after)
     page.goto(f"{site}/app/tasks")
     page.wait_for_selector(".items li")
     rows = page.eval_on_selector_all(".items li a.item-main", "els => els.map(e => new URL(e.href).pathname)")
@@ -256,8 +272,8 @@ def test_settings_save_each_change_and_keep_one_not_saved_yet(site, page, settin
     page.wait_for_selector("#set-profile .set-status.error")
     assert "General or Finance" in page.text_content("#set-profile .set-status") and page.is_checked("#set-profile input[value=sales]")
     assert loaded.get_state("profile") == "finance"
-    # Nothing on the page links back to the classic Setup page for a setting.
-    assert page.locator('#reader a[href^="/settings"]').count() == 0
+    # Nothing on the page links back to the classic Settings page for a setting: only the way to the other view does.
+    assert page.locator('#reader a[href^="/settings"]').all_inner_texts() == ["Open the classic view"]
 
 
 def test_the_open_mail_list_shows_a_new_time_zone_saved_in_settings(site, page, settings):
@@ -501,6 +517,7 @@ def test_enter_on_a_page_box_opens_its_fix_card_and_stays_on_the_file(settings, 
         page.set_viewport_size({"width": 1440, "height": 900})
         page.goto(f"{base}/app/folder/{email.folder}")
         page.click(f".item[data-key='{email.id}'] .item-main")
+        page.click(".rd .file-more summary")
         page.click(".rd .file-actions a:has-text('Page')")
         page.wait_for_function("() => { const i = document.querySelector('.pv-sheet img'); return i && i.naturalWidth > 0; }")
         page.focus(".pv-box[aria-label='Amount']")
@@ -636,7 +653,7 @@ def test_process_new_mail_says_how_many_files_could_not_be_read(browser, serve, 
     page.click("#process-btn")
     page.wait_for_selector(".toast:has-text('Processed')", timeout=60000)
     text = page.inner_text(".toast:has-text('Processed')")
-    assert "1 file couldn't be read" in text and str(settings.inbox_failed) in text, text
+    assert "broken.msg couldn't be read: Today says what to do." in text, text
     page.context.close()
 
 
@@ -706,11 +723,11 @@ def test_today_with_no_mail_shows_how_to_get_started(browser, serve, store, sett
     base = serve()
     page = _page(browser)
     page.goto(f"{base}/app")
-    page.wait_for_selector(".get-started")
-    text = page.inner_text(".get-started")
+    page.wait_for_selector("#reader .get-started")
+    text = page.inner_text("#reader .get-started")
     assert str(settings.inbox_incoming) in text and "Nothing new since" not in page.inner_text("#reader")
-    assert page.is_visible(".get-started button:has-text('Process new mail')")
-    page.click(".get-started button:has-text('Load sample mailbox')")
+    assert page.is_visible("#reader .get-started button:has-text('Process new mail')")
+    page.click("#reader .get-started button:has-text('Load sample mailbox')")
     page.wait_for_function("() => document.querySelector('.kpis')", timeout=30000)
     assert store.counts()["emails"] > 0
     assert not page.query_selector(".get-started")
@@ -741,7 +758,7 @@ def test_the_top_bar_shows_the_date_and_the_progress_whole_at_1280(browser, serv
         route.fulfill(response=reply, body=_json.dumps(state))
 
     page.route("**/api/state", running)
-    page.evaluate("dispatchEvent(new Event('visibilitychange'))")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_selector(".top-job .job")
     page.wait_for_timeout(300)
     assert page.evaluate(CUT, ".top-job .job") is False
@@ -759,7 +776,7 @@ def test_past_digests_are_listed_in_the_workspace(browser, serve, store, setting
     page.goto(f"{base}/app/digest?date=2026-09-22")
     page.wait_for_selector(".doc-nav")
     page.click(".doc-nav a:has-text('Past digests')")
-    page.click("#past-digests a:has-text('2026-09-20')")
+    page.click("#past-digests a[href$='date=2026-09-20']")
     page.wait_for_url(f"{base}/app/digest?date=2026-09-20")
     page.context.close()
 
@@ -795,8 +812,8 @@ def test_badges_and_buttons_keep_their_contrast_in_dark_mode(browser, serve, sto
     seen = {}
     for path, selectors in checks.items():
         page.goto(f"{base}{path}")
-        page.wait_for_selector(selectors[-1])
         for selector in selectors:
+            page.wait_for_selector(selector, state="attached")  # the list and the reader are drawn one after the other
             seen[selector] = page.evaluate(CONTRAST, selector)
     # Light mode too: the High pill's white words on its amber were 2.83:1.
     assert all(ratio >= 4.5 for ratio in seen.values()), seen
@@ -864,9 +881,9 @@ def test_coming_back_to_the_tab_while_a_status_check_is_out_keeps_one_poll_loop(
     for route in held:
         route.continue_()
     page.unroute("**/api/state")
+    page.wait_for_timeout(500)  # the look asked for meanwhile goes out once the first is answered
     sent = []
     page.on("request", lambda request: sent.append(request.url) if request.url.endswith("/api/state") else None)
-    page.wait_for_timeout(300)
     page.clock.run_for(16000)
     page.wait_for_timeout(300)
     assert len(sent) == 1, f"one poll loop runs, not {len(sent)}"
@@ -976,6 +993,7 @@ def test_connecting_outlook_asks_first_and_cancel_reads_nothing(loaded, settings
         dialog = page.wait_for_selector("dialog.consent[open]")
         text = dialog.inner_text()
         assert "It only reads." in text and "deleted or sent" in text and "Read my calendar too" in text
+        assert "(the Inbox and the folders inside it)" in text, "which folders are copied is said before the yes"
         page.click("dialog.consent button:has-text('Cancel')")
         page.wait_for_selector("dialog.consent", state="detached")
         assert not outlook_sync.config(loaded)["consent"], "cancelled: nothing agreed, nothing read"
@@ -1026,7 +1044,8 @@ def test_sync_inbox_says_what_happened_on_the_card_and_keeps_advanced_open(loade
     monkeypatch.setattr(outlook_desktop, "connect", closed)
     outlook_sync.connect(loaded, calendar=False)
     outlook_sync.note_failure(loaded, "Outlook couldn't be read this time (the MAPI store is offline).")
-    page.on("dialog", lambda dialog: dialog.accept())
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.message), dialog.accept()))
     with serving(web.create_app(settings, loaded)) as base:
         page.goto(f"{base}/app/settings#set-outlook")
         banner = page.wait_for_selector("#set-outlook-banner.error")
@@ -1047,6 +1066,8 @@ def test_sync_inbox_says_what_happened_on_the_card_and_keeps_advanced_open(loade
         page.click("#set-outlook button:has-text('Disconnect')")
         gone = page.wait_for_selector('#set-outlook .src-card [data-status="outlook"].ok')
         assert gone.is_visible() and "Disconnected" in gone.inner_text(), "the card not connected says it too"
+        # The mail stays, but the meetings read from Outlook go: said before the yes, and after.
+        assert "Outlook calendar are removed" in asked[-1] and "calendar are gone" in gone.inner_text()
         page.click("#set-outlook-more > summary")
         advanced = page.inner_text("#set-outlook-more")
         assert "Ask IT" in advanced and "python -m" not in advanced and "AZURE_CLIENT_ID" not in advanced
@@ -1187,6 +1208,35 @@ def test_an_answers_meeting_citation_opens_that_meeting_on_its_day(tmp_path):
     assert 'href="/app/calendar?view=day&amp;date=2026-09-23&amp;meeting=mtg-b"' in named
     assert 'href="/app/calendar?view=day&amp;date=2026-09-23&amp;meeting=mtg-b"' in listed, "the meeting the answer lists"
     assert 'href="/app/calendar"' in none
+
+
+def test_a_meeting_over_several_days_says_its_last_day(tmp_path):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js isn't installed")
+    script = tmp_path / "times.mjs"
+    script.write_text(
+        f"import {{ meetingTime, meetingWhen }} from {json.dumps((UI / 'format.js').as_uri())};\n"
+        "globalThis.document = { documentElement: { dataset: {} } };\n"  # a page of a computer not set to 24 hours
+        "const m = (start, end) => ({ start, end, all_day: !start.includes('T') });\n"
+        "for (const [a, b] of [['2026-10-05T09:00', '2026-10-05T10:30'], ['2026-10-05T22:00', '2026-10-06T02:00'], ['2026-10-05T09:00', '2026-10-06T00:00'],\n"
+        "  ['2026-10-05T09:00', '2026-10-07T17:00'], ['2026-10-05T17:00', '2026-10-06T09:00'], ['2026-10-05', '2026-10-06'], ['2026-10-05', '2026-10-08'], ['2026-10-30', '2026-11-03']])\n"
+        "  console.log(`${meetingTime(m(a, b))} | ${meetingWhen(m(a, b))}`);\n"
+    )
+    said = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", check=True, env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout.splitlines()
+    assert said == [
+        "9am–10:30am | Monday, October 5 · 9am–10:30am",
+        "10pm–2am | Monday, October 5 · 10pm–2am",  # one that merely passes midnight stays short
+        "9am–12am | Monday, October 5 · 9am–12am",
+        "Mon, Oct 5, 9am – Wed, Oct 7, 5pm | Monday, October 5, 9am – Wednesday, October 7, 5pm",
+        "Mon, Oct 5, 5pm – Tue, Oct 6, 9am | Monday, October 5, 5pm – Tuesday, October 6, 9am",
+        "All day | Monday, October 5 · all day",
+        "All day, Mon, Oct 5 – Wed, Oct 7 | Monday, October 5 – Wednesday, October 7 · all day",
+        "All day, Fri, Oct 30 – Mon, Nov 2 | Friday, October 30 – Monday, November 2 · all day",
+    ]
 
 
 # The calendar and Settings: what the end-to-end review found ------------------------------------------------

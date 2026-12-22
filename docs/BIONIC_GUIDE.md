@@ -52,7 +52,7 @@ What CloseDesk does so a small model holds up:
 - If the server stops answering, the run stops asking instead of waiting on every remaining message.
 - Each attachment in the packet is its section list, its opening, and the sections that match the email, not just the first lines. Files on an email flagged as possible fraud are left out.
 
-For **Ask CloseDesk**, the context window matters more: it sends the question's email with the matching parts of its files, sized to the window LM Studio reports. The default 4,096 tokens works a section at a time. For whole workbooks and long PDFs, CloseDesk reloads LM Studio's model with 16,384 tokens; the **Minimum context** slider in **Setup** changes that and shows, as you slide, how many pages and cells fit and the memory it needs. Other servers: set **Context Length** there. **Setup** shows the size CloseDesk sees. Models with tool calling (Qwen 2.5/3, Llama 3.1+, Mistral) can also look things up themselves — read a sheet, trace a formula, open another email — and write notes they check the answer against. Models without it still get the file passages.
+For **Ask CloseDesk**, the context window matters more: it sends the question's email with the matching parts of its files, sized to the window LM Studio reports. The default 4,096 tokens works a section at a time. For whole workbooks and long PDFs, CloseDesk reloads LM Studio's model with 16,384 tokens; the **Minimum context** slider in **Settings** changes that and shows, as you slide, how many pages and cells fit and the memory it needs. Other servers: set **Context Length** there. **Settings** shows the size CloseDesk sees. Models with tool calling (Qwen 2.5/3, Llama 3.1+, Mistral) can also look things up themselves — read a sheet, trace a formula, open another email — and write notes they check the answer against. Models without it still get the file passages.
 
 Leave the server running. Overnight has nothing to call if the server is asleep.
 
@@ -188,7 +188,7 @@ That part is optional. The drop folder is enough. When you want Graph as well, r
 These are the pieces beyond "classify and summarize," because a long inbox fails when everything looks the same.
 
 - **Three folders plus the digest and the action list.** Important is the pile you work. Informational is the pile you can skip. Reference is the nearby folder for "keep this, don't do it tonight," so statements and purchase orders do not sit on top of invoices.
-- **A visible queue.** Rows say Waiting on Bionic until the model has read them. You can see in the morning whether the night finished.
+- **A visible queue.** Rows say **Script draft** until the model has read them. You can see in the morning whether the night finished.
 - **One-line summaries** on the list, so you are not opening every message to find out what it is.
 - **An overnight log** at `data/overnight/YYYY-MM-DD.md`.
 - **A batch cap** so one huge night does not run until noon. Raise `CONTROLLER_INBOX_OVERNIGHT_BATCH` if the laptop and the model can take more.

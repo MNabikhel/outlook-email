@@ -6,6 +6,8 @@ On a start it checks, in order:
 - that every package pyproject.toml asks for is installed and new enough (an update can add or raise one);
 - that the environment runs this folder's code, not that of a folder it was copied or moved from;
 - the optional add-ons (the OCR reader, the second table reader), tried once per Python and kept where they install.
+Before that, an update that was stopped half way is undone (``undo_stopped_update``), and a start while another window
+sets the folder up waits for that one (``only_one_sets_up``).
 
 Then it starts CloseDesk. Two exit codes ask the launcher to do what a running Python can't do to itself:
 ``REBUILD`` (remove ``.venv`` and run this again), and CloseDesk's own ``UPDATE`` (Settings' Update button: run this
@@ -45,6 +47,8 @@ if sys.version_info < (3, 11):  # before anything newer is imported
     sys.stderr.write("CloseDesk needs Python 3.11 or newer; this is Python %d.%d.\n" % sys.version_info[:2])
     sys.exit(1)
 
+import errno
+import filecmp
 import hashlib
 import importlib.util
 import json
@@ -52,7 +56,10 @@ import os
 import platform
 import re
 import shutil
+import signal
+import stat
 import subprocess
+import sysconfig
 import tempfile
 import threading
 import time
@@ -85,6 +92,19 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 APP_LOGS = sys.platform in ("win32", "darwin")
 APP_LOG_LIMIT = 2_000_000  # a log grown past this starts afresh (the one before is kept as .old)
 INSTALLING = "CloseDesk is installing what it needs. This takes a minute or two; it opens by itself when it is done."
+# Another start sets the folder up now (it holds SETUP_LOCK): this one waits for it, looking this often.
+SETUP_LOCK = ".closedesk-setup.lock"
+SETUP_EVERY = 0.5
+SETTING_UP_ELSEWHERE = "CloseDesk is being set up in another window just now. This one goes on by itself once that is done."
+CANT_WRITE = (
+    "CloseDesk can't write in its folder ({folder}). Move the whole CloseDesk folder to one of your own, such as "
+    "Documents or your home folder, and open it again from there."
+)
+SEPARATOR_SHOWN = {":": "a slash (/)" if sys.platform == "darwin" else "a colon (:)", ";": "a semicolon (;)"}
+SEPARATOR_IN_NAME = (
+    "CloseDesk can't be set up in a folder with {sign} in its name, or inside one: {folder}. Rename that folder "
+    "without it, then open CloseDesk again."
+)
 UPDATING_NOW = "CloseDesk is being updated just now. Open it again in a minute or two, once the update is done."
 # Update now, from CloseDesk a launcher started, while another update runs in the folder (CloseDesk-Update, double-clicked
 # meanwhile): that one is waited for, looked at this often, and then the launcher opens CloseDesk again.
@@ -99,7 +119,8 @@ REOPEN_ENV = "CLOSEDESK_REOPEN"
 # The window's process ended with an error before it could say anything itself (a part of Python that won't load, say).
 CANT_OPEN = (
     "CloseDesk couldn't open. What went wrong is written in {log}. Double-click {launcher} in CloseDesk's folder to "
-    "open it in your browser instead: its window shows what goes wrong."
+    "open it in your browser instead: its window shows what goes wrong. If that doesn't open it either, double-click "
+    "CloseDesk-Update there: it gets the newest version, and your mail and settings are kept."
 )
 # How the window's process ends when it has said why it can't open itself (a message box of its own): not said again.
 # (app_window.SAID)
@@ -145,6 +166,14 @@ BRANCH = "main"
 # What an update never touches: the mail, the settings and the environment. (Anything else the new version
 # doesn't have, such as a folder you made, is left alone too.)
 KEPT = {"data", "inbox", ".env", ".venv", "AP cost codes", ".previous", ".git"}
+# The files an update replaces are kept in here until the next one. While they are being replaced, a file in it says so
+# (UNFINISHED): found by a later start, that update was stopped half way, and what is kept goes back.
+PREVIOUS = ".previous"
+UNFINISHED = ".closedesk-unfinished"
+# The file that says which version this is: replaced last, once all the rest is that version.
+VERSION_FILE = ".git_archival.txt"
+# Windows: a file an antivirus or OneDrive looks at is let go within moments, so it is tried again after these.
+HELD_WAITS = (0.2, 0.5, 1.0, 2.0, 4.0) if WINDOWS else ()
 # An update says it is under way (its program, since when, its download folder) in this file in CloseDesk's folder, from
 # its start to the end of the check after it: the CloseDesk app doesn't open meanwhile. One older than this is stale.
 UPDATING_MARK = ".closedesk-updating"
@@ -168,6 +197,11 @@ UPDATED_UNDER = (
     "CloseDesk-Update had already updated CloseDesk's folder while CloseDesk was open, so nothing is downloaded again: "
     "CloseDesk opens as the new version now."
 )
+# The CloseDesk window's own part, where it didn't install: tried again from the shortcut once in this long, for this long
+# at most (without the internet, or behind a proxy that never answers, each opening waited for it with nothing on screen).
+WINDOW_AGAIN = 24 * 3600
+WINDOW_AGAIN_LONGEST = 60
+WINDOW_TRIED_KEY = "window_tried"
 # The longest a download of the update may take, and how slow it may be for how long: a connection that stays open
 # and sends nothing (a proxy holding it) ends instead of keeping the update, and the window, waiting.
 DOWNLOAD_LONGEST = 15 * 60
@@ -531,17 +565,22 @@ def find_uv() -> str:
     return shutil.which("uv") or ""
 
 
-def _run(cmd: list[str], *, quiet: bool = True) -> bool:
-    """Run a set-up command. Its output goes to the set-up log (shown when a step fails), not the window."""
+def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None) -> bool:
+    """Run a set-up command. Its output goes to the set-up log (shown when a step fails), not the window. ``until``
+    (time.monotonic): stopped then, as one that failed."""
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8", errors="replace") as log:
             log.write(f"\n$ {' '.join(cmd)}\n")
             log.flush()
             done = subprocess.run(
-                cmd, cwd=ROOT, stdout=log if quiet else None, stderr=subprocess.STDOUT if quiet else None, **_quiet()
+                cmd, cwd=ROOT, stdout=log if quiet else None, stderr=subprocess.STDOUT if quiet else None, **_quiet(),
+                timeout=None if until is None else max(1.0, until - time.monotonic()),
             )
         return done.returncode == 0
+    except subprocess.TimeoutExpired:
+        say(f"{cmd[0]} took too long: it was stopped.")
+        return False
     except OSError as exc:
         say(f"Couldn't run {cmd[0]}: {exc}")
         return False
@@ -564,16 +603,17 @@ def _console_python(executable: str | None = None) -> str:
     return executable
 
 
-def install(*what: str) -> bool:
+def install(*what: str, longest: float | None = None) -> bool:
     """Install into this environment: with ``uv`` when the launcher has it (much faster, and it keeps what it
-    downloaded for the next set-up), else with pip."""
+    downloaded for the next set-up), else with pip. ``longest``: given up on after that many seconds."""
+    until = None if longest is None else time.monotonic() + longest
     python = _console_python()
     uv = find_uv()
-    if uv and _run([uv, "pip", "install", "--python", python, *what]):
+    if uv and _run([uv, "pip", "install", "--python", python, *what], until=until):
         return True
-    if importlib.util.find_spec("pip") is None and not _run([python, "-m", "ensurepip", "--upgrade"]):
+    if importlib.util.find_spec("pip") is None and not _run([python, "-m", "ensurepip", "--upgrade"], until=until):
         return False
-    return _run([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *what])
+    return _run([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *what], until=until)
 
 
 def runs_this_folder() -> bool:
@@ -588,6 +628,37 @@ def runs_this_folder() -> bool:
     try:
         return Path(spec.origin).resolve().is_relative_to((ROOT / "src").resolve())
     except OSError:
+        return False
+
+
+def point_at_this_folder() -> bool:
+    """Point the environment at this folder's code, without a download. Installed from a folder, a package is one line
+    in the environment that names the folder (setuptools' ``__editable__`` .pth file): installing it again to change
+    that line fetches setuptools each time, which fails without the internet. The line says where src is from the file
+    itself, so it stays right wherever the folder goes next (and holds no name an older Python would misread). False:
+    there is no such line, or it didn't do."""
+    try:
+        site = Path(sysconfig.get_path("purelib"))
+        src = os.path.join(*[os.pardir] * (len(site.relative_to(sys.prefix).parts) + 1), "src")
+        pointers = sorted(site.glob("__editable__.controller_inbox-*.pth"))
+        for pointer in pointers:
+            # A new file in its place: uv shares one file between its cache and the environments it makes.
+            new = pointer.with_name(pointer.name + ".new")
+            new.write_text(src + "\n", encoding="utf-8")
+            os.replace(new, pointer)
+        if not pointers:
+            return False
+        # Asked of a new Python: this one read the line when it started.
+        look = (
+            "import importlib.util, pathlib, sys; spec = importlib.util.find_spec('controller_inbox'); "
+            "raise SystemExit(not (spec and spec.origin and pathlib.Path(spec.origin).resolve().is_relative_to(pathlib.Path(sys.argv[1]).resolve())))"
+        )
+        done = subprocess.run(
+            [_console_python(), "-c", look, str(ROOT / "src")], cwd=ROOT, capture_output=True, timeout=120,
+            **{"stdin": subprocess.DEVNULL, **_quiet()},
+        )
+        return done.returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
 
@@ -630,21 +701,27 @@ def ensure_packages() -> int:
     _new_environment = first
     wrong = [found for found in map(check_deps.problem, project["project"]["dependencies"]) if found]
     here = runs_this_folder()
-    installed = False
+    installed = noticed = False
+    moved = "This folder is new to its set-up (moved, renamed or replaced): putting that right..."
+    if not here and not wrong:
+        say(moved)
+        here = point_at_this_folder()
     if wrong or not here:
         installed = True
         if app_mode() and not _after_update:
             # Nothing else is on screen until the window opens. (The check after the window's update: the window says
             # CloseDesk is updating already.)
             notice(INSTALLING)
+            noticed = True
         if first:
             say("Installing what CloseDesk needs. This takes a minute or two.")
-        elif not here:
-            say("This folder is new to its set-up (moved, renamed or replaced): putting that right...")
-        else:
-            say("Installing what this update needs...")
+        elif wrong:
+            say("Installing what this update needs..." if here else moved)
         if not install("-e", "."):
-            if not os.environ.get("CLOSEDESK_REBUILT"):
+            # Made again only where a package is missing or too old: something in the environment may be in the way. With
+            # all it needs there, a download that failed is no reason to remove it: without the internet, nothing could
+            # take its place.
+            if wrong and not os.environ.get("CLOSEDESK_REBUILT"):
                 return REBUILD
             say()
             say(_log_tail())
@@ -652,10 +729,15 @@ def ensure_packages() -> int:
             say("CloseDesk couldn't install what it needs. The lines above say why; the whole log is in")
             say(f"  {LOG}")
             say("Most often the internet connection (or a company proxy) stopped a download: try again when it is back.")
-            say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
+            if sys.version_info[:2] > (3, 12):
+                say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
             return 1
     extras = project["project"].get("optional-dependencies", {})
     tried = dict(state.get("extras") or {})
+    try:
+        window_tried = float(state.get(WINDOW_TRIED_KEY) or 0)
+    except (TypeError, ValueError):
+        window_tried = 0.0
     for extra in check_deps.LAUNCHER_EXTRAS:
         wanted = _applies(extras.get(extra, []))
         if not wanted:
@@ -664,13 +746,25 @@ def ensure_packages() -> int:
         if check_deps.extra_installed(extras.get(extra, [])):
             if any(check_deps.problem(req) for req in wanted):
                 install(*wanted)
-        elif tried.get(extra) != key or (extra == "window" and app_mode()):
+        else:
             # Optional: installed where it can be, tried once where it can't (an older Mac has no build of it). The
-            # window's is tried at each start of the app until it installs: without it the app is the browser.
-            install(*wanted)
+            # window's is tried again from the app, once a day, until it installs: without it the app is the browser.
+            new = tried.get(extra) != key
+            again = extra == "window" and app_mode() and not 0 <= time.time() - window_tried < WINDOW_AGAIN
+            if new or again:
+                if app_mode() and not _after_update and not noticed:
+                    notice(INSTALLING)
+                    noticed = True
+                if new:
+                    install(*wanted)
+                else:
+                    install(*wanted, longest=WINDOW_AGAIN_LONGEST)
+                if extra == "window" and app_mode():
+                    window_tried = time.time()
         tried[extra] = key
     write_state({
         "extras": tried,
+        **({WINDOW_TRIED_KEY: window_tried} if window_tried else {}),
         "python": ".".join(map(str, sys.version_info[:3])),
         # As it was set up, kept: a start as the other kind (CloseDesk.app from the Dock) runs as this (run_as_set_up).
         MACHINE_KEY: set_up_for() or platform.machine(),
@@ -680,9 +774,111 @@ def ensure_packages() -> int:
     return 0
 
 
+_setup_lock = None
+
+
+def _lock(handle) -> None:
+    """Hold ``handle``'s file until it is closed; refused at once (OSError) while another program holds it."""
+    try:
+        import msvcrt
+    except ImportError:
+        import fcntl
+
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    else:
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+
+
+def only_one_sets_up(argv: list[str]) -> int | None:
+    """Two starts at once (a second double-click while the first still installs) never set the folder up together: one
+    holds ``SETUP_LOCK``, which the system lets go of when its program ends, however it ends. None: this one holds it (or
+    the folder's disk has no such locks), until ``_hand_over``. Else the other was waited for, and this launch.py was run
+    again: what the other installed is there for a Python started since."""
+    global _setup_lock
+    if _setup_lock is not None:
+        return None
+    waited = False
+    while True:
+        try:
+            handle = open(ROOT / SETUP_LOCK, "a+b")  # noqa: SIM115 (held)
+        except OSError:
+            return None  # can't be written: said where it matters
+        try:
+            _lock(handle)
+        except OSError as exc:
+            handle.close()
+            if exc.errno not in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK):
+                return None
+            if not waited:
+                (notice if app_mode() else say)(SETTING_UP_ELSEWHERE)
+            waited = True
+            time.sleep(SETUP_EVERY)
+            continue
+        _setup_lock = handle
+        return _start_again(argv) if waited else None
+
+
+def _start_again(argv: list[str]) -> int:
+    """This launch.py, as the folder has it now, in this one's place."""
+    if _after_update:
+        os.environ[AFTER_UPDATE_ENV] = "1"  # still the check after the update, which the update's mark doesn't stop
+    return _hand_over([sys.executable, str(Path(__file__).resolve()), *argv])
+
+
+def _let_others_set_up() -> None:
+    global _setup_lock
+    if _setup_lock is not None:
+        _setup_lock.close()  # which lets go of it
+        _setup_lock = None
+
+
+def cant_write() -> bool:
+    """Whether CloseDesk's folder refuses new files (Program Files, a read-only share, another person's folder)."""
+    probe = ROOT / ".closedesk-write-test"
+    try:
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+    except OSError as exc:
+        return exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+    return False
+
+
+def _folder_named_with(sign: str) -> str:
+    """The folder in CloseDesk's path (CloseDesk's own, or one it is in) with ``sign`` in its name, as Finder shows it."""
+    parts = ROOT.parts[1:] if ROOT.anchor else ROOT.parts
+    name = next((part for part in reversed(parts) if sign in part), ROOT.name)
+    return name.replace(":", "/") if sys.platform == "darwin" else name
+
+
+def _made_just_now() -> bool:
+    """Whether another start made the environment while this one was on its way here (it found none), and it runs."""
+    try:
+        if not 0 <= time.time() - (VENV / "pyvenv.cfg").stat().st_mtime < 600:
+            return False
+        done = subprocess.run(
+            [str(venv_python()), "-c", "import os, sys; raise SystemExit(not os.path.samefile(sys.prefix, sys.argv[1]))", str(VENV)],
+            capture_output=True, timeout=60, **{"stdin": subprocess.DEVNULL, **_quiet()},
+        )
+        return done.returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def create_environment(args: list[str]) -> int:
     """Running on a Python outside ``.venv`` (the computer's): make the environment with it, then carry on inside it."""
     version = sys.version_info[:2]
+    here = [str(venv_python()), str(Path(__file__).resolve()), *args]
+    why = ""
+    if os.pathsep in str(ROOT):  # Python makes no environment there
+        why = SEPARATOR_IN_NAME.format(sign=SEPARATOR_SHOWN.get(os.pathsep, os.pathsep), folder=_folder_named_with(os.pathsep))
+    elif cant_write():
+        why = CANT_WRITE.format(folder=ROOT)
+    if why:
+        (tell if app_mode() else say)(why)
+        return 1
+    if _made_just_now():
+        return _hand_over(here)
     if os.environ.get("CLOSEDESK_AGAIN"):
         say("Setting CloseDesk up again: the Python it was set up with is gone or was changed.")
     else:
@@ -695,20 +891,32 @@ def create_environment(args: list[str]) -> int:
         shutil.rmtree(VENV, ignore_errors=True)
         say((made.stdout + made.stderr).strip()[-800:])
         say(f"Python {version[0]}.{version[1]} couldn't make CloseDesk's environment. The lines above say why.")
-        say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
+        if sys.platform.startswith("linux"):
+            say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
         return 1
-    return _hand_over([str(venv_python()), str(Path(__file__).resolve()), *args])
+    return _hand_over(here)
 
 
 def _hand_over(cmd: list[str]) -> int:
     """Run ``cmd`` in this one's place (its exit code is this one's), as the environment was set up (``_as_set_up``)."""
     cmd = _as_set_up(cmd)
     _flush()
+    _let_others_set_up()
     if WINDOWS:  # no exec that waits on Windows
+        # Ctrl+C reaches the program too, which ends by itself (what it was writing is saved): this one only waits for it.
+        # Stopped by Ctrl+C itself, it would end the program at once.
+        before = None
+        try:
+            before = signal.signal(signal.SIGINT, lambda *_: None)
+        except ValueError:  # not the main thread
+            pass
         try:
             return subprocess.call(cmd, cwd=ROOT, **_quiet(), **_output())
         except KeyboardInterrupt:
             return 130
+        finally:
+            if before is not None:
+                signal.signal(signal.SIGINT, before)
     os.chdir(ROOT)
     if app_mode() and _app_log is not None:
         # What runs next writes where this one did: the log.
@@ -799,9 +1007,224 @@ def stopped_as() -> str:
     return commit if commit and 0 <= time.time() - at < STOPPED_FRESH else ""
 
 
+def forget_stopped() -> None:
+    """``STOPPED_NOTE`` is for the one update that follows the stop: CloseDesk-Update, double-clicked after it because the
+    new version doesn't open, looks for a newer one."""
+    try:
+        (VENV / STOPPED_NOTE).unlink()
+    except OSError:
+        pass
+
+
+def _real_folder(path: Path) -> bool:
+    return path.is_dir() and not path.is_symlink()
+
+
+def _move(source: Path, target: Path) -> None:
+    """Rename, or fail with everything where it was. (shutil.move copies a folder that can't be renamed and then deletes
+    it file by file up to the one that is open: half of CloseDesk was gone.)"""
+    for wait in HELD_WAITS:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            time.sleep(wait)
+    os.replace(source, target)
+
+
+def _put_file(new: Path, target: Path, kept: Path) -> None:
+    """``new`` in ``target``'s place in one step, so there is a file at each moment; the one it replaces copied to
+    ``kept`` first."""
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        part = kept.with_name(kept.name + ".part")
+        shutil.copyfile(target, part)
+        with part.open("rb+") as handle:
+            os.fsync(handle.fileno())
+        if not WINDOWS:  # still opened by a double-click, should this stop here. (Windows' "read-only" isn't passed on.)
+            shutil.copymode(target, part)
+            shutil.copymode(target, new)
+        os.replace(part, kept)
+    _over(new, target)
+
+
+def _over(source: Path, target: Path) -> None:
+    if WINDOWS and target.exists() and not target.stat().st_mode & stat.S_IWRITE:
+        os.chmod(target, stat.S_IWRITE)  # Windows replaces no file marked read-only
+    _move(source, target)
+
+
+def _file_back(kept: Path, target: Path) -> None:
+    """The file ``kept`` in its own place again. One that was never replaced (it was open) is left as it is there."""
+    if not (target.is_file() and filecmp.cmp(kept, target, shallow=False)):
+        _over(kept, target)
+
+
+def _put_in_place(new: Path, previous: Path, added: list[Path]) -> None:
+    """Every item of ``new`` into CloseDesk's folder, what it replaces into ``previous``. A folder goes as a whole; the
+    scripts file by file, so that the launcher finds scripts/launch.py whenever this stops. ``added``: what is new here."""
+    items = [item for item in new.iterdir() if item.name not in KEPT]
+    for item in sorted(items, key=lambda item: (item.name == VERSION_FILE, item.name == "scripts", item.name)):
+        target, kept = ROOT / item.name, previous / item.name
+        there = target.exists() or target.is_symlink()
+        if item.name == "scripts" and _real_folder(item) and _real_folder(target):
+            for file in sorted(path for path in item.rglob("*") if path.is_file()):
+                part = file.relative_to(item)
+                if not (target / part).exists():
+                    added.append(target / part)
+                (target / part).parent.mkdir(parents=True, exist_ok=True)
+                _put_file(file, target / part, kept / part)
+            wanted = {path.relative_to(target).as_posix() for path in added if path.is_relative_to(target)}
+            for file in sorted(path for path in target.rglob("*") if path.is_file() and "__pycache__" not in path.parts):
+                part = file.relative_to(target)
+                if not (kept / part).exists() and part.as_posix() not in wanted:  # not in the new version
+                    (kept / part).parent.mkdir(parents=True, exist_ok=True)
+                    _move(file, kept / part)
+        elif _real_folder(item) or _real_folder(target):
+            if there:
+                _move(target, kept)
+            else:
+                added.append(target)
+            _move(item, target)
+        else:
+            if not there:
+                added.append(target)
+            _put_file(item, target, kept)
+
+
+def _put_back(previous: Path, aside: Path, added: tuple[Path, ...] | list[Path] = ()) -> dict[str, OSError]:
+    """CloseDesk's files as they were before an update: what is in ``previous`` goes back, and what the update put there
+    goes to ``aside``. Stopped or refused half way, it can be done again: a file leaves ``previous`` only for its own
+    place. What couldn't go back yet, and why; none: the update is undone, and ``previous`` is gone."""
+    failed: dict[str, OSError] = {}
+    aside.mkdir(parents=True, exist_ok=True)
+    for path in added:
+        try:
+            if path.exists() or path.is_symlink():
+                _move(path, aside / f"added-{len(list(aside.iterdir()))}")
+        except OSError:
+            pass  # a file more than before does no harm
+    for kept in sorted(previous.iterdir()):
+        if kept.name == UNFINISHED or kept.name.endswith(".part"):
+            continue
+        target = ROOT / kept.name
+        try:
+            if kept.name == "scripts" and _real_folder(kept) and _real_folder(target):
+                for file in sorted(path for path in kept.rglob("*") if path.is_file() and not path.name.endswith(".part")):
+                    place = target / file.relative_to(kept)
+                    place.parent.mkdir(parents=True, exist_ok=True)
+                    _file_back(file, place)
+            elif _real_folder(kept) or _real_folder(target):
+                if target.exists() or target.is_symlink():
+                    _move(target, aside / kept.name)
+                _move(kept, target)
+            else:
+                _file_back(kept, target)
+        except OSError as exc:
+            failed[kept.name] = exc
+    if not failed:
+        try:
+            (previous / UNFINISHED).unlink(missing_ok=True)
+        except OSError as exc:
+            return {previous.name: exc}
+        shutil.rmtree(previous, ignore_errors=True)
+    return failed
+
+
+def _held(exc: OSError) -> str:
+    """The file in CloseDesk's folder that is open in another program, which refused ``exc``: "docs/guide.pptx", or the
+    folder it is in when the file can't be told. "" when it was refused for something else."""
+    if not WINDOWS or not isinstance(exc, PermissionError):
+        return ""  # a Mac and Linux move an open file as any other
+    for name in filter(None, (exc.filename, exc.filename2)):
+        path = Path(name)
+        if path.is_relative_to(ROOT) and not path.relative_to(ROOT).parts[0].startswith((".update-", PREVIOUS)):
+            break
+    else:
+        return ""
+    if path.is_dir():
+        for file in sorted(path.rglob("*"), key=lambda file: (file.name.startswith("~$"), str(file))):
+            if file.is_file():
+                try:
+                    os.replace(file, file)  # onto itself: nothing changes, and Windows refuses it for a file that is open
+                except OSError:
+                    return str(file.relative_to(ROOT))
+    return str(path.relative_to(ROOT))
+
+
+def _why_not_in_place(exc: OSError) -> str:
+    held = _held(exc)
+    if not held:
+        return f"The update couldn't be put in place ({exc}). Close any other CloseDesk window, then try again."
+    if (ROOT / held).is_dir():
+        held = f"something in the {held} folder"
+    return (f"The update couldn't be put in place: {held} is open in another program, or Windows doesn't let it be changed. "
+            "Close it there, then update again.")
+
+
+NOT_ALL_BACK = (
+    "Not everything of the version before could be put back yet: {names}. Close the programs that have CloseDesk's files "
+    "open, then open CloseDesk again: it puts the rest back by itself."
+)
+
+
+def _stopped_update() -> Path | None:
+    """Where an update that was stopped half way keeps the files it replaced (the computer switched off, its window
+    closed); None: there is none."""
+    for folder in sorted(ROOT.glob(PREVIOUS + "*")):
+        if (folder / UNFINISHED).is_file():
+            return folder
+    # An older CloseDesk's update says nothing in there: with its src moved away and no new one, it was stopped too.
+    folder = ROOT / PREVIOUS
+    if (folder / "src" / "controller_inbox").is_dir() and not (ROOT / "src" / "controller_inbox").is_dir():
+        return folder
+    return None
+
+
+def undo_stopped_update(argv: list[str]) -> int | None:
+    """An update that was stopped half way: CloseDesk's files are put back as they were before it, and that version's
+    launch.py runs in this one's place. None: carry on here (there is none, or only something CloseDesk opens without
+    couldn't go back yet)."""
+    folder = _stopped_update()
+    if folder is None:
+        return None
+    say("The last update was stopped before it was done: putting CloseDesk back as it was before it...")
+    try:
+        with tempfile.TemporaryDirectory(prefix=".update-", dir=ROOT, ignore_cleanup_errors=True) as tmp:
+            failed = _put_back(folder, Path(tmp) / "aside")
+    except OSError as exc:
+        failed = {"src": exc}
+    if failed:
+        words = NOT_ALL_BACK.format(names=", ".join(_held(exc) or f"{name} ({exc})" for name, exc in failed.items()))
+        if {"src", "scripts", "pyproject.toml"} & set(failed) or "--update" in argv:
+            (tell if app_mode() else say)(words)
+            return 1
+        say(words)
+        return None
+    say("CloseDesk is the version it was before that update. To have the newest one, update it again.")
+    return _start_again(argv)
+
+
+def _room_for_previous() -> Path:
+    """An empty folder for the files an update replaces: ``.previous``, or one beside it when something in the one from
+    before can't be deleted yet (a file that is open). What older ones left goes when it can."""
+    for old in ROOT.glob(PREVIOUS + "*"):
+        if _real_folder(old):
+            shutil.rmtree(old, ignore_errors=True)
+    for number in range(1, 100):
+        folder = ROOT / (PREVIOUS if number == 1 else f"{PREVIOUS}-{number}")
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            continue
+    raise OSError(f"the {PREVIOUS} folders can't be deleted")
+
+
 def update(stopped: str = "") -> int:
     """Replace CloseDesk's own files with the newest ones, keeping the mail, the settings and the environment.
-    The files replaced are kept in ``.previous`` until the next update. ``stopped``: the version CloseDesk was when
+    The files replaced are kept in ``.previous`` until the next update. One that can't be put in place, a file of the
+    folder being open in another program say, leaves CloseDesk as it was. ``stopped``: the version CloseDesk was when
     it stopped for this update; the folder already another one (CloseDesk-Update put it there meanwhile) is opened
     as it is."""
     if (ROOT / ".git").exists() and not os.environ.get("CLOSEDESK_UPDATE_URL"):
@@ -811,13 +1234,16 @@ def update(stopped: str = "") -> int:
     if stopped and there and there.lower() != stopped.lower():
         say(UPDATED_UNDER)
         return 0
+    if cant_write():
+        say(CANT_WRITE.format(folder=ROOT))
+        return 1
     url = os.environ.get("CLOSEDESK_UPDATE_URL") or f"https://github.com/{REPO}/archive/refs/heads/{BRANCH}.zip"
     say("Looking for the newest CloseDesk...")
     try:
         (VENV / NEWEST_NOTE).unlink()
     except OSError:
         pass
-    with tempfile.TemporaryDirectory(prefix=".update-", dir=ROOT) as tmp:
+    with tempfile.TemporaryDirectory(prefix=".update-", dir=ROOT, ignore_cleanup_errors=True) as tmp:
         _mark_update(folder=Path(tmp).name)  # removed with what the update leaves, if it is stopped
         archive = Path(tmp) / "closedesk.zip"
         if not _fetch(url, archive):
@@ -861,30 +1287,21 @@ def update(stopped: str = "") -> int:
             except OSError:
                 pass
             return 0
-        previous = ROOT / ".previous"
-        shutil.rmtree(previous, ignore_errors=True)
-        previous.mkdir()
-        moved: list[str] = []
+        added: list[Path] = []
+        previous = None
         try:
-            for item in sorted(new.iterdir()):
-                if item.name in KEPT:
-                    continue
-                target = ROOT / item.name
-                if target.exists() or target.is_symlink():
-                    shutil.move(str(target), str(previous / item.name))
-                    moved.append(item.name)
-                shutil.move(str(item), str(target))
-        except OSError as exc:
-            # Put back what was moved, so a half-done update never stays.
-            for done in moved:
-                target = ROOT / done
-                if target.is_dir() and not target.is_symlink():
-                    shutil.rmtree(target, ignore_errors=True)
-                elif target.exists():
-                    target.unlink()
-                shutil.move(str(previous / done), str(target))
-            say(f"The update couldn't be put in place ({exc}). CloseDesk is as it was.")
-            say("Close any other CloseDesk window, then try again.")
+            previous = _room_for_previous()
+            (previous / UNFINISHED).write_text("CloseDesk is being updated: the files in here are the version before.\n", encoding="utf-8")
+            _put_in_place(new, previous, added)
+            _move(previous / UNFINISHED, Path(tmp) / UNFINISHED)
+        except (OSError, KeyboardInterrupt) as exc:
+            why = _why_not_in_place(exc) if isinstance(exc, OSError) else ""  # before the files move again
+            failed = _put_back(previous, Path(tmp) / "aside", added) if previous is not None else {}
+            if why:
+                say(why)
+            say("CloseDesk is as it was." if not failed else NOT_ALL_BACK.format(names=", ".join(_held(e) or n for n, e in failed.items())))
+            if isinstance(exc, KeyboardInterrupt):
+                raise
             return 1
     if os.name != "nt":
         for script in ("CloseDesk.command", "CloseDesk-Update.command", "scripts/overnight.sh", "scripts/install.sh"):
@@ -892,7 +1309,7 @@ def update(stopped: str = "") -> int:
                 (ROOT / script).chmod(0o755)
             except OSError:
                 pass
-    say("CloseDesk was updated. Your mail and settings are as they were; the files it replaced are in .previous.")
+    say(f"CloseDesk was updated. Your mail and settings are as they were; the files it replaced are in {previous.name}.")
     return 0
 
 
@@ -1069,6 +1486,10 @@ def app(args: list[str]) -> int:
         # folder half replaced.
         tell(UPDATING_NOW)
         return 0
+    for step in (only_one_sets_up, undo_stopped_update):
+        started = step(["--app", *args])
+        if started is not None:
+            return started
     if not in_venv():
         return create_environment(["--app", *args])
     started = run_as_set_up(["--app", *args])
@@ -1154,8 +1575,14 @@ def main(argv: list[str]) -> int:
                 say(UPDATING_NOW)
                 return UPDATE_UNDER_WAY
             if wait_for_other_update(stopped):
+                forget_stopped()
                 return 0
+        for step in (only_one_sets_up, undo_stopped_update):  # before the mark, which the run after either would heed
+            started = step(["--update", *args])
+            if started is not None:
+                return started
         _mark_update()
+        forget_stopped()
         try:
             code = update(stopped)
             if code:
@@ -1174,6 +1601,10 @@ def main(argv: list[str]) -> int:
         # run from a folder being replaced. Said in the launcher's window, which stays open on it.
         say(UPDATING_NOW)
         return UPDATE_UNDER_WAY
+    for step in (only_one_sets_up, undo_stopped_update):
+        started = step(args)
+        if started is not None:
+            return started
     if not in_venv():
         return create_environment(args)
     started = run_as_set_up(args)
@@ -1197,4 +1628,8 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:  # Ctrl+C while it sets up or updates: the next start does what is left
+        say("\nStopped.")
+        sys.exit(130)

@@ -59,6 +59,77 @@ def test_a_sheet_cut_short_says_so_in_the_query_and_the_lookup():
         assert "501 more rows" in answer
 
 
+def _wide_book(sheets: dict[str, int], *, columns: int = 14) -> bytes:
+    """A workbook with 10 on every row, under sheets so wide that a few hundred rows are most of what is kept."""
+    wb = Workbook()
+    wb.remove(wb.active)
+    for name, rows in sheets.items():
+        ws = wb.create_sheet(name)
+        ws.append(["Vendor", *(f"Description of the line number {c}" for c in range(columns - 2)), "Amount"])
+        for n in range(rows):
+            ws.append([f"{name} vendor {n}", *(f"{name} line {n} text {c}" for c in range(columns - 2)), 10])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def test_a_workbook_too_long_to_keep_whole_keeps_every_sheet_and_says_what_is_missing():
+    # Cut in the middle of a sheet, its total read as exact, and the sheets after it were gone.
+    text = documents.extract_document("AP by month.xlsx", XLSX, _wide_book({"July": 400, "August": 400, "September": 400, "October": 400, "Summary": 3}))
+    assert len(text) <= documents.MAX_TEXT
+    found = {table.where.split('"')[1]: table for table in table_lookup.tables_in(text)}
+    assert list(found) == ["July", "August", "September", "October", "Summary"]
+    for name, rows in {"July": 400, "August": 400, "September": 400, "October": 400, "Summary": 3}.items():
+        assert found[name].body and len(found[name].body) + found[name].left_out == rows, name
+    # The first sheet that fits is whole, and so is a short one at the end.
+    assert not found["July"].left_out and not found["Summary"].left_out and found["October"].left_out
+    whole = table_lookup.lookup(text, "What is the total Amount for July?")
+    assert whole.startswith(table_lookup.WORKED_HEAD) and "4,000" in whole
+    part = table_lookup.lookup(text, "What is the total Amount for October?")
+    assert f"{found['October'].left_out} more rows" in part and not part.startswith(table_lookup.WORKED_HEAD)
+
+
+def test_a_sheet_cut_twice_counts_every_row_left_out(monkeypatch):
+    text = documents.xlsx_text(_wide_book({"AP": 1200, "GL": 1200}))
+    cut = documents.cap(text)
+    assert len(text) > documents.MAX_TEXT >= len(cut)
+    for table in table_lookup.tables_in(cut):
+        assert len(table.body) + table.left_out == 1200
+        # Where to go on from, for the rest of the sheet: the first row that isn't there.
+        assert f"rows {len(table.body) + 2}–" in cut
+    # Cut again, to less: still every row counted.
+    monkeypatch.setattr(documents, "MAX_TEXT", 200_000)
+    again = documents.cap(cut)
+    assert len(again) <= 200_000
+    assert [len(table.body) + table.left_out for table in table_lookup.tables_in(again)] == [1200, 1200]
+
+
+def test_a_table_the_reading_of_a_long_file_stopped_in_is_not_the_whole_table():
+    rows = "\n".join(f"Vendor: Vendor {n} | Amount: 10.00" for n in range(20_000))
+    for text in (documents.cap(f"[page 1]\n{rows}"), documents.cap(rows), f"[page 300]\n{rows}\n\n[CloseDesk read the first 300 of 412 pages.]"):
+        [table] = table_lookup.tables_in(text)
+        assert table.cut and not table.left_out
+        answer = table_lookup.answer(text, "What is the total amount?")
+        assert answer.read == len(table.body) and not answer.left and not answer.exact
+        assert "stopped reading" in answer.head and "not the whole table" in answer.head
+        assert all("only" in point for point, _value in answer.points)
+        tables = _tables(text, "What is the total amount?")
+        assert "reading it stopped there" in tables.schema()
+    # A short file is read whole.
+    [table] = table_lookup.tables_in("[page 1]\nVendor: A | Amount: 10.00\nVendor: B | Amount: 10.00")
+    assert not table.cut and not table.missing
+
+
+def test_the_line_saying_where_reading_stopped_stays_after_account_numbers_are_masked():
+    from controller_inbox.pipeline import attachment_text
+
+    # Masking makes such a line longer: the text was cut again after it, through the line that says it was cut.
+    text = attachment_text("export.csv", "text/csv", ("Vendor,Note\n" + "\n".join(f"V{n},routing number 021000021 " + "x" * 700 for n in range(990))).encode())
+    assert len(text) <= documents.MAX_TEXT
+    [table] = table_lookup.tables_in(text)
+    assert table.missing
+
+
 # Header rows -----------------------------------------------------------------------------------
 
 
@@ -370,7 +441,7 @@ def test_a_zero_padded_format_keeps_its_zeros():
 # What reaches the query ------------------------------------------------------------------------
 
 
-def test_tables_past_the_ones_loaded_are_named_in_the_schema():
+def test_more_sheets_alike_than_are_loaded_are_one_list_with_each_rows_sheet():
     wb = Workbook()
     wb.remove(wb.active)
     for month in ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"):
@@ -381,8 +452,9 @@ def test_tables_past_the_ones_loaded_are_named_in_the_schema():
     out = io.BytesIO()
     wb.save(out)
     text = documents.extract_document("E.xlsx", XLSX, out.getvalue())
-    schema = _tables(text, "What was the total travel spend for the year?", "E.xlsx").schema()
-    assert "not loaded" in schema and '"Jul 2026"' in schema and '"Dec 2026"' in schema
+    tables = _tables(text, "What was the total travel spend for the year?", "E.xlsx")
+    assert "12 sheets as one list" in tables.schema() and "Jul 2026" in tables.schema() and "Dec 2026" in tables.schema()
+    assert tables.run("SELECT SUM(amount) FROM t1 WHERE category = 'Travel'")[1] == [(18000.0,)]
 
 
 def test_a_variance_worked_out_as_actual_less_budget_is_the_worked_out_column():

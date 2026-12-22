@@ -1,0 +1,18 @@
+{# Mail CloseDesk knows it couldn't read (services.not_read), named so it can be opened where it is, until it comes in. #}
+{% for row in not_read %}
+<section class="panel not-read">
+  <h2>{{ row.title }}</h2>
+  <p>{{ row.text }}</p>
+  {% if row['items'] %}
+  <ul>
+    {% for item in row['items'] %}
+    <li><strong>{{ item.title }}</strong> <small>{{ item.text }}</small></li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  {% if row.files_to %}
+  <form method="post" action="/files-not-read/ok" class="not-read-do"><input type="hidden" name="to" value="{{ row.files_to }}"/>
+    <button type="button" class="ghost" data-action="open-failed">Open the folder</button> <button type="submit">OK</button></form>
+  {% endif %}
+</section>
+{% endfor %}

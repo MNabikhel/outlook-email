@@ -38,7 +38,7 @@ MAX_ATTENDEES = 60  # listed per meeting
 MAX_PERSON = 200  # characters of a name or an address
 MAX_STEPS = 50_000  # occurrences of one rule looked at, from its first: a daily meeting from 1890 reaches today
 MAX_ICS_BYTES = 1_000_000  # of an invitation read: Outlook's for a year of a busy meeting is a few hundred kilobytes
-MAX_EVENTS = 200  # meetings (VEVENTs) read from one file
+MAX_EVENTS = 2000  # meetings (VEVENTs) read from one file: a year of filing deadlines, or of a busy calendar
 MAX_ROWS = 2000  # occurrences built from one email's invitations (store.MAX_INVITE_ROWS keeps as many)
 ICS_SECONDS = 3.0  # spent expanding one file's repeating meetings; those left are kept as their first occurrence
 # Methods whose file holds no meeting of its own: an attendee's answer, a proposed new time and the organizer's
@@ -98,6 +98,8 @@ def from_ics(
         return []
     zones = _vtimezones(lines, text)
     events = _blocks(lines, "VEVENT", limit=MAX_EVENTS)
+    for event in events:
+        _as_all_day(event, zones)
     now = now or datetime.now(timezone.utc)
     deadline = monotonic() + ICS_SECONDS if deadline is None else deadline
     overrides: dict[tuple[str, str], tuple[dict, str]] = {}
@@ -129,6 +131,37 @@ def from_ics(
             meeting.recurring = True  # one occurrence of a repeating meeting
             out.append(meeting)
     return out[:limit]
+
+
+_MIDNIGHT = re.compile(r"(\d{8})T0000(?:00)?Z?")
+
+
+def _as_all_day(event: dict, zones: dict) -> None:
+    """An all-day event as Outlook and Exchange write it: midnight to midnight in the organizer's time zone, with
+    X-MICROSOFT-CDO-ALLDAYEVENT saying what it is. Its dates are written as such (as other calendars do), so it is that
+    day for someone in another time zone too. One marked so that has hours keeps them."""
+    if event.get("X-MICROSOFT-CDO-ALLDAYEVENT", ("", {}, ""))[2].strip().upper() != "TRUE":
+        return
+    ends = [event[name][2].strip() for name in ("DTSTART", "DTEND") if name in event]
+    if "DTSTART" not in event or not all(_MIDNIGHT.fullmatch(value) for value in ends):
+        return
+    start = _when(event["DTSTART"], zones)
+    dates = {}
+    for name in ("DTSTART", "DTEND", "RECURRENCE-ID", "EXDATE", "RDATE"):
+        dates[name] = [
+            (name, {"VALUE": "DATE"}, ",".join(day.group(1) if (day := _MIDNIGHT.fullmatch(piece.strip())) else piece.strip() for piece in value.split(",")))
+            for _name, _params, value in event["_all"].get(name, [])
+        ]
+    for name, written in dates.items():
+        if written:
+            event[name], event["_all"][name] = written[0], written
+    # The last day a repeating one is on is written in UTC: in the organizer's time zone it is the day meant.
+    if "RRULE" in event and start is not None and (until := re.search(r"UNTIL=(\d{8}T\d{6})Z", event["RRULE"][2], re.I)):
+        try:
+            last = datetime.strptime(until.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc).astimezone(start[0].tzinfo)
+        except (ValueError, OverflowError):
+            return
+        event["RRULE"] = (*event["RRULE"][:2], event["RRULE"][2].replace(until.group(0), f"UNTIL={last:%Y%m%d}"))
 
 
 def _occurrences(
@@ -395,6 +428,15 @@ def _split_value(line: str) -> tuple[str, str]:
         elif char == ":" and not quoted:
             return line[:index], line[index + 1 :]
     return line, ""
+
+
+def left_out(att, saved: int) -> str:
+    """What a calendar file's card says when one of the limits here kept some of its dates off the calendar; "" for one
+    whose dates are all on it. ``saved``: how many dates the email put there."""
+    listed = len(re.findall(r"(?im)^BEGIN:VEVENT\s*$", att.extracted_text or ""))
+    if listed > MAX_EVENTS or (listed and att.size_bytes > MAX_ICS_BYTES) or (listed and saved >= MAX_ROWS and saved != listed):
+        return "This calendar file is very long: not all of its dates are on the calendar. Open the file to see them all."
+    return ""
 
 
 def _blocks(lines: list[tuple[str, dict, str]], kind: str, *, limit: int | None = None) -> list[dict]:
@@ -861,7 +903,7 @@ def refresh_invites(store, settings, *, now: datetime | None = None, limit: int 
         found = None
         if email is not None and not attachments_locked(email):
             try:
-                found = _kept_invitations(email, settings, now)
+                found = _kept_invitations(store, email, settings, now)
             except Exception:  # read again next time; the meetings stay as they were
                 found = None
         if found is None:
@@ -879,10 +921,11 @@ def refresh_invites(store, settings, *, now: datetime | None = None, limit: int 
     return done
 
 
-def follow_hold(store, settings, email, *, now: datetime | None = None) -> None:
+def follow_hold(store, settings, email, *, now: datetime | None = None, again: bool = False) -> None:
     """An email's meetings after a fraud verdict or check changed it: held, its invitation's meetings become only
     which meetings it named (``store.hold_invites``); cleared, an invitation kept only as that is read again from
-    what was kept of the email, and its meetings are saved."""
+    what was kept of the email, and its meetings are saved. ``again``: they are read again in any case, because an
+    email this one passes on is held now, or no longer."""
     from controller_inbox.fraud import attachments_locked
 
     if email is None:
@@ -890,11 +933,11 @@ def follow_hold(store, settings, email, *, now: datetime | None = None) -> None:
     if attachments_locked(email):
         store.hold_invites(email.id)
         return
-    if not store.held_markers(email.id):
+    if not again and not store.held_markers(email.id):
         return
     now = now or datetime.now(timezone.utc)
     try:
-        found = _kept_invitations(email, settings, now)
+        found = _kept_invitations(store, email, settings, now)
     except Exception:  # read again at the next verdict; the markers stay
         return
     if found is None:
@@ -907,6 +950,7 @@ def follow_hold(store, settings, email, *, now: datetime | None = None) -> None:
                            expanded=now.astimezone(timezone.utc).isoformat(timespec="seconds"), conn=conn)
 
 
+ALL_DAY_KEY = "invites_all_day"  # whether the all-day events kept by the hour were read again
 CATCH_UP_KEY = "invites_catch_up"  # how far reading the invitations of mail stored before meetings were kept got
 # The start's reading of new mail and the linking of stored mail beside it both catch up: one at a time, the second
 # finding it done.
@@ -918,10 +962,33 @@ def catch_up_invites(store, settings, *, now: datetime | None = None, batch: int
     kept of the email (as ``refresh_invites`` reads them), ``batch`` emails at a time, resuming where it stopped. Mail
     with an invitation (an .ics file, or a meeting request it was read from) and no meeting saved is read; held mail
     keeps only which meeting it named. Returns how many emails were looked at."""
-    if store.get_state(CATCH_UP_KEY) == "done":
+    if store.get_state(CATCH_UP_KEY) == "done" and store.get_state(ALL_DAY_KEY) == "done":
         return 0
     with _catching_up:
-        return _catch_up_invites(store, settings, now=now, batch=batch, limit=limit)
+        looked = _catch_up_invites(store, settings, now=now, batch=batch, limit=limit) if store.get_state(CATCH_UP_KEY) != "done" else 0
+        _all_day_again(store, settings, now or datetime.now(timezone.utc))
+        return looked
+
+
+def _all_day_again(store, settings, now: datetime) -> None:
+    """Once: the all-day events Outlook wrote that a version before kept as midnight to midnight, read again."""
+    from controller_inbox.fraud import attachments_locked
+
+    if store.get_state(ALL_DAY_KEY) == "done":
+        return
+    for email_id in store.all_day_as_hours():
+        email = store.get_email(email_id)
+        try:
+            found = _caught_up(store, email, settings, now) if email is not None and not attachments_locked(email) else None
+        except Exception:  # an invitation that can't be read again stays as it is
+            found = None
+        if not found or not any(meeting.all_day for meeting in found):
+            continue
+        with store.transaction() as conn:
+            current = store.get_email(email_id, conn=conn)
+            if current is not None and not attachments_locked(current):
+                store.save_invites(email_id, found, sender=current.sender_email, received=current.received_at, expanded=_utc(now), conn=conn)
+    store.set_state(ALL_DAY_KEY, "done")
 
 
 def _catch_up_invites(store, settings, *, now: datetime | None, batch: int, limit: int) -> int:
@@ -945,7 +1012,7 @@ def _catch_up_invites(store, settings, *, now: datetime | None, batch: int, limi
         for _rowid, email_id in rows:
             email = store.get_email(email_id)
             try:
-                found = _caught_up(email, settings, now) if email is not None else None
+                found = _caught_up(store, email, settings, now) if email is not None else None
             except Exception:  # an invitation that can't be read again adds nothing
                 found = None
             if found:
@@ -962,11 +1029,11 @@ def _catch_up_invites(store, settings, *, now: datetime | None, batch: int, limi
     return looked
 
 
-def _caught_up(email, settings, now: datetime) -> list[Meeting] | None:
+def _caught_up(store, email, settings, now: datetime) -> list[Meeting] | None:
     """An old email's meetings, as ``_kept_invitations`` reads them around ``now``, with the occurrences before that
     window that it named around when it arrived: a repeating meeting that ended months before the update is on the
     calendar for the weeks it was, as a one-off meeting from those weeks is."""
-    found = _kept_invitations(email, settings, now)
+    found = _kept_invitations(store, email, settings, now)
     try:
         received = _aware(datetime.fromisoformat(email.received_at))
     except (TypeError, ValueError):
@@ -976,7 +1043,7 @@ def _caught_up(email, settings, now: datetime) -> list[Meeting] | None:
         return found
     have = {meeting.id for meeting in found}
     before = _utc(low)
-    earlier = [m for m in _kept_invitations(email, settings, received) or [] if m.start < before and m.id not in have]
+    earlier = [m for m in _kept_invitations(store, email, settings, received) or [] if m.start < before and m.id not in have]
     return found + earlier
 
 
@@ -1008,17 +1075,24 @@ def _refile_invitation(store, settings, email_id: str, now: datetime) -> None:
         return
 
 
-def _kept_invitations(email, settings, now: datetime) -> list[Meeting] | None:
-    """The meetings an email's invitations name, read again from what was kept of it; None when none could be."""
+def _kept_invitations(store, email, settings, now: datetime) -> list[Meeting] | None:
+    """The meetings an email's invitations name, read again from what was kept of it; None when none could be. Not those
+    of a held email's invitation that this one passes on."""
     from controller_inbox import links
     from controller_inbox.agent import is_invitation
-    from controller_inbox.folder_mail import _kept_file, safe_filename
+    from controller_inbox.fraud import held_files
+    from controller_inbox.folder_mail import _kept_file, kept_folder, safe_filename
 
     found: list[Meeting] = []
     read = False
     deadline = monotonic() + ICS_SECONDS
-    for att in email.attachments:
-        if not is_invitation(att) or len(found) >= MAX_ROWS:
+    invitations = [att for att in email.attachments if is_invitation(att)]
+    held = held_files(store, email) if invitations else set()
+    for att in invitations:
+        if att.id in held:
+            read = True
+            continue
+        if len(found) >= MAX_ROWS:
             continue
         text = att.extracted_text or ""
         # The text stored is read when it is the whole file: an older version kept only its first 2000 characters,
@@ -1026,7 +1100,7 @@ def _kept_invitations(email, settings, now: datetime) -> list[Meeting] | None:
         if _whole_calendar(text):
             data: bytes | str | None = text
         else:
-            data = _kept_file(settings.inbox_extracted / email.id / safe_filename(att.filename), att.sha256) if att.sha256 else None
+            data = _kept_file(kept_folder(settings, email.id) / safe_filename(att.filename), att.sha256) if att.sha256 else None
         if data is None:
             continue
         read = True
@@ -1057,8 +1131,9 @@ def with_cautions(store, meetings: list[dict]) -> list[dict]:
     """``meetings`` (as the store gives them), each invitation's with ``caution`` set when it is to be doubted: another
     sender sent an invitation with the same meeting's id (a lookalike's "update" is a meeting of its own, and looks
     like the real one), its email carries a payment caution, or its sender's domain is new to the conversation it
-    came in. "" for the others. Changed in place, and returned."""
-    from controller_inbox import links
+    came in. "" for the others. ``off_calendar`` says of an invitation that Outlook's calendar, read since it came,
+    doesn't have its meeting. Changed in place, and returned."""
+    from controller_inbox import links, outlook_sync
     from controller_inbox.store import _meeting_of
 
     invites = [m for m in meetings if m.get("source") == "invite" and m.get("email_id")]
@@ -1072,9 +1147,15 @@ def with_cautions(store, meetings: list[dict]) -> list[dict]:
     emails = store.get_emails(list(dict.fromkeys(m["email_id"] for m in invites))) if invites else {}
     newcomer: dict[str, bool] = {}
     walked: dict = {}  # the conversations looked at, shared by their invitations
+    read = outlook_sync.calendar_read(store) if invites else None
     for meeting in meetings:
-        meeting["caution"] = ""
+        meeting["caution"], meeting["off_calendar"] = "", False
     for meeting in invites:
+        # (An invitation is shown only while Outlook's calendar doesn't have its meeting: ``store._shown_meetings``.)
+        meeting["off_calendar"] = bool(
+            read and read.whole and not meeting["cancelled"] and _utc(read.start) <= meeting["start"] <= _utc(read.end)
+            and (meeting.get("received") or "9") <= read.at.isoformat()
+        )
         email = emails.get(meeting["email_id"])
         why = ""
         if len(senders[meeting["uid"]]) > 1:
@@ -1138,6 +1219,7 @@ def shown(meeting: dict, tz) -> dict:
         "busy": meeting.get("busy") or "",
         "sender": meeting.get("sender") or "",  # who emailed the invitation: its organizer is what the file says
         "caution": meeting.get("caution") or "",  # with_cautions
+        "off_calendar": bool(meeting.get("off_calendar")),  # with_cautions
     }
 
 
@@ -1158,10 +1240,25 @@ def _title_words(text: str) -> list[str]:
     return list(dict.fromkeys(w.strip("'-").lower() for w in _TITLE_WORD.findall(text or "")))
 
 
-def related_mail(store, meeting: dict, *, limit: int = 8) -> list:
+def _name_words(person: str) -> frozenset[str]:
+    """A person's name however it is written ("Dana Ortiz <dana@taz.com>", "Ortiz, Dana"); none for a first name
+    alone, which many have."""
+    words = frozenset(re.findall(r"[^\W\d_]{2,}", re.sub(r"<[^>]*>|\([^)]*\)|\S+@\S+", " ", person).lower()))
+    return words if len(words) > 1 else frozenset()
+
+
+def _days_before(when: datetime, count: int = 2) -> datetime:
+    """``count`` working days before a moment: Thursday for a meeting on Monday."""
+    while count:
+        when -= timedelta(days=1)
+        count -= when.weekday() < 5
+    return when
+
+
+def related_mail(store, meeting: dict, *, limit: int = 8, own: set[str] | frozenset[str] = frozenset()) -> list:
     """The mail about a meeting: the invitation it came on, then mail within two weeks of it that names its title's
-    distinctive words or comes from its organizer or attendees, newest first. Held mail is listed, marked, as
-    anywhere else."""
+    distinctive words, then what its organizer and attendees wrote in the two working days before it, newest first.
+    ``own``: the user's own addresses, whose mail isn't its people's. Held mail is listed, marked, as anywhere else."""
     found = []
     if meeting.get("email_id") and (invite := store.get_email(meeting["email_id"])) is not None:
         found.append(invite)
@@ -1171,7 +1268,10 @@ def related_mail(store, meeting: dict, *, limit: int = 8) -> list:
     when = datetime.fromisoformat(meeting["start"]) if "T" in meeting["start"] else datetime.combine(date.fromisoformat(meeting["start"][:10]), time(), tzinfo=timezone.utc)
     when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
     # Searched within the two weeks either side in the query itself: the best matches of all time may all be old.
-    low, high = (when - timedelta(days=14)).isoformat(), (when + timedelta(days=14)).isoformat()
+    try:
+        low, high = (when - timedelta(days=14)).isoformat(), (when + timedelta(days=14)).isoformat()
+    except OverflowError:  # on the first or last dates there are: no mail is from around then
+        return found
     candidates = store.search_ranked(words, limit=limit * 3, received_from=low, received_before=high) if words else []
     for email in candidates:
         try:
@@ -1188,8 +1288,20 @@ def related_mail(store, meeting: dict, *, limit: int = 8) -> list:
         if (named >= min(2, len(words)) or (named and from_people)) and email.id not in {e.id for e in found}:
             found.append(email)
         if len(found) >= limit:
-            break
-    return found
+            return found
+    # "Agenda for tomorrow", from whoever called "Weekly sync", names nothing of it. Outlook's calendar gives its people
+    # by name alone.
+    addresses -= {address.lower() for address in own}
+    names = {words for person in [meeting.get("organizer") or "", *meeting.get("attendees", [])] if (words := _name_words(person))}
+    have = {email.id for email in found}
+    until = when + timedelta(days=1) if meeting.get("all_day") else when
+    ids = [
+        email_id
+        for email_id, address, name in store.senders_between(_utc(_days_before(when)), _utc(until))
+        if email_id not in have and address.lower() not in own and (address.lower() in addresses or _name_words(name) in names)
+    ][: limit - len(found)]
+    emails = store.get_emails(ids)
+    return found + [emails[email_id] for email_id in ids if email_id in emails]
 
 
 # How the chat's lines mark an item Outlook shows as free ("Payday reminder"): not a meeting that keeps the user busy.
@@ -1240,6 +1352,7 @@ def listing(meetings: list[dict]) -> str:
             parts.append(meeting["caution"].replace(CAUTION, CAUTION.upper(), 1))
         if meeting["source"] == "invite":
             # Not the user's own calendar: what an emailed invitation says, from whoever sent it.
-            parts.append(f"from an invitation emailed by {meeting.get('sender') or 'someone'}")
+            parts.append(f"from an invitation emailed by {meeting.get('sender') or 'someone'}"
+                         + (", not on the Outlook calendar" if meeting.get("off_calendar") else ""))
         lines.append(" · ".join(parts))
     return "\n".join(lines)

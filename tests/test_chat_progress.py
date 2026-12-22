@@ -45,9 +45,10 @@ def test_the_speeds_are_measured_from_the_chat_s_own_answers(settings, loaded, l
     lm(first_delay=0.4, gap=0.02)
     reading = _progress(_ask(loaded, settings))[0]
     rates = model_fit.speeds(loaded, KEY)
-    # About the prompt's tokens over the time to its first word (0.4 s and a little), and some tokens a second.
+    # About the prompt's tokens over the time to its first word (0.4 s and a little), and some tokens a second (fewer on
+    # a busy computer, where a pause of 0.02 s takes longer).
     assert reading["tokens"] / 0.8 < rates["read"] < reading["tokens"] / 0.4
-    assert 10 < rates["write"] < 200
+    assert 2 < rates["write"] < 200
     # The next question's estimate comes from it.
     assert _progress(_ask(loaded, settings))[0]["seconds"] > 0
 

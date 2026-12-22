@@ -96,6 +96,7 @@ const PATHS = {
   tasks: "M9 11l3 3 8-8M20 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11",
   fraud: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10zM12 8v4M12 16h.01",
   coding: "M4 9h16M4 15h16M10 3L8 21M16 3l-2 18",
+  bills: "M5 2v20l2.5-1.8L10 22l2-1.8L14 22l2.5-1.8L19 22V2l-2.5 1.8L14 2l-2 1.8L10 2 7.5 3.8zM9 8h6M9 12h6M9 16h3",
   digest: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8M8 9h2",
   settings: "M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6",
   chat: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
@@ -109,6 +110,7 @@ const PATHS = {
   route: "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a9 9 0 0 1-9 9",
   folder: "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z",
   info: `${ring(12, 12, 10)}M12 16v-4M12 8h.01`,
+  later: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
   calendar: "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM16 2v4M8 2v4M3 10h18",
   file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
   table: "M3 3h18v18H3zM3 9h18M3 15h18M9 3v18",
@@ -133,6 +135,7 @@ const PATHS = {
   sun: `${ring(12, 12, 4)}M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4`,
   moon: "M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z",
   play: "M6 4l14 8-14 8z",
+  hold: `${ring(12, 12, 9)}M10 9v6M14 9v6`,
   ok: `${ring(12, 12, 9)}M8 12l3 3 5-6`,
   eye: `M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z${ring(12, 12, 3)}`,
   circle: ring(12, 12, 8),
@@ -176,6 +179,9 @@ export function toast(message, { action = "", onAction = null, ms = 4000, tone =
       h("button", { type: "button", class: "toast-action", onclick: () => { close(); onAction(); } }, action)
     );
   }
+  // One message at a time: this one takes the last one's place. What went wrong stays its time, and so does an Undo until
+  // the next thing that can be undone.
+  for (const old of [...box.children]) if (!old.classList.contains("error") && (action || !old.querySelector(".toast-action"))) old.remove();
   item.append(h("button", { type: "button", class: "toast-close", "aria-label": "Dismiss", onclick: close }, icon("x", 14)));
   box.append(item);
   while (box.children.length > 3) box.firstElementChild.remove();

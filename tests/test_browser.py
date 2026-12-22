@@ -108,6 +108,7 @@ def test_asking_from_an_email_page_shows_the_answer_and_keeps_the_conversation(s
 
     # A new page has the saved conversation to load first: Summarize answers after it.
     page.goto(f"{site}/inbox/{budget.id}")
+    page.locator("details:has([data-action='ask-file']) > summary").first.click()  # it is under More
     page.click(".detail [data-action='ask-file'][data-mode='summary']")
     page.wait_for_function(ANSWERED, arg=4, timeout=20000)
     messages = _chat_messages(page)

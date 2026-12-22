@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
 import socket
-import time
+import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -37,12 +40,15 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "STATE", root / ".venv" / "closedesk-setup.json")
     monkeypatch.setattr(module, "LOG", root / ".venv" / "closedesk-setup.log")
     monkeypatch.setattr(module, "runs_this_folder", lambda: True)
+    # The real one rewrites a line in the environment it runs in: here, the one running the tests.
+    module.really_point_at_this_folder = module.point_at_this_folder
+    monkeypatch.setattr(module, "point_at_this_folder", lambda: False)
     for name in ("CLOSEDESK_MANAGED_TRIED", "CLOSEDESK_PYTHON", "CLOSEDESK_REBUILT", "CLOSEDESK_UPDATE_URL"):
         monkeypatch.delenv(name, raising=False)
     module.installs = []
     module.install_works = True
 
-    def install(*what):
+    def install(*what, longest=None):
         module.installs.append(what)
         return module.install_works
 
@@ -79,13 +85,121 @@ def test_a_package_an_update_added_is_installed_before_starting(launch):
     assert launch.installs == [("-e", ".")]
 
 
-def test_a_folder_that_was_moved_or_replaced_is_installed_again(launch, monkeypatch):
-    """The environment would otherwise run the code of the folder it was set up in (or none, once that is gone)."""
+def test_a_folder_that_was_moved_or_replaced_is_pointed_at_or_else_installed_again(launch, monkeypatch, capsys):
+    """The environment would otherwise run the code of the folder it was set up in (or none, once that is gone).
+    Pointing it at this folder takes no download; only an environment without that pointer is installed again."""
     launch.ensure_packages()
     launch.installs.clear()
     monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: True)
+    assert launch.ensure_packages() == 0
+    assert launch.installs == [] and "moved, renamed or replaced" in capsys.readouterr().out
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: False)
     assert launch.ensure_packages() == 0
     assert launch.installs == [("-e", ".")]
+
+
+NO_INTERNET = {name: "http://127.0.0.1:9" for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")}
+
+
+def _a_set_up_folder(tmp_path) -> Path:
+    """A CloseDesk folder as a set-up leaves it: an environment of its own, whose one pointer names the folder's src."""
+    folder = tmp_path / "Close Desk"
+    (folder / "scripts").mkdir(parents=True)
+    for name in ("launch.py", "check_deps.py"):
+        shutil.copy(ROOT / "scripts" / name, folder / "scripts" / name)
+    (folder / "pyproject.toml").write_text('[project]\nname = "controller-inbox"\ndependencies = []\n', encoding="utf-8")
+    (folder / "src" / "controller_inbox").mkdir(parents=True)
+    (folder / "src" / "controller_inbox" / "__init__.py").write_text("", encoding="utf-8")
+    (folder / "src" / "controller_inbox" / "__main__.py").write_text("print('ran', ascii(__file__))\n", encoding="utf-8")
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder / ".venv")], check=True)
+    site = subprocess.run(
+        [str(_python_in(folder)), "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    (Path(site) / "__editable__.controller_inbox-0.1.0.pth").write_text(f"{folder / 'src'}\n", encoding="utf-8")
+    (folder / ".venv" / "closedesk-setup.json").write_text('{"extras": {}}', encoding="utf-8")
+    return folder
+
+
+def _python_in(folder: Path) -> Path:
+    return folder / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+
+
+def _check(folder: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, **NO_INTERNET, "PIP_NO_CACHE_DIR": "1", "UV_OFFLINE": "1"}
+    env.pop("PYTHONPATH", None)
+    return subprocess.run(
+        [str(_python_in(folder)), str(folder / "scripts" / "launch.py"), "--check"], cwd=folder, env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=300,
+    )
+
+
+def test_a_folder_renamed_or_moved_without_the_internet_still_opens(tmp_path):
+    """It fetched its build tools again to say where the folder is, and without the internet the working set-up was
+    deleted. Everything it needs is there: it is pointed at the folder's new place."""
+    folder = _a_set_up_folder(tmp_path)
+    done = _check(folder)
+    assert done.returncode == 0 and "moved, renamed" not in done.stdout, done.stdout + done.stderr
+    renamed = tmp_path / "Bürö → Close Desk"  # a name an older Windows code page can't write
+    folder.rename(renamed)
+    done = _check(renamed)
+    assert done.returncode == 0 and "moved, renamed or replaced" in done.stdout, done.stdout + done.stderr
+    assert (renamed / ".venv" / "closedesk-setup.json").exists()
+    # The pointer is from the environment to the folder it is in, so another move changes nothing.
+    again = tmp_path / "elsewhere" / "Close Desk"
+    again.parent.mkdir()
+    renamed.rename(again)
+    done = _check(again)
+    assert done.returncode == 0 and "moved, renamed" not in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("arguments", [["--get-python"], ["--get-python", "--check"]])
+def test_asking_for_a_python_without_the_internet_leaves_the_set_up_as_it_was(tmp_path, arguments):
+    """The launchers removed the environment before the download that was to replace it."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv").mkdir(parents=True)
+    (folder / ".venv" / "mine.txt").write_text("the set-up there is", encoding="utf-8")
+    windows = sys.platform == "win32"
+    launcher = "CloseDesk.bat" if windows else "CloseDesk.command"
+    shutil.copy(ROOT / launcher, folder / launcher)
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("raise SystemExit('nothing to start')\n", encoding="utf-8")
+    without_uv = [d for d in os.environ["PATH"].split(os.pathsep) if d and not any((Path(d) / n).exists() for n in ("uv", "uv.exe"))]
+    env = {**os.environ, **NO_INTERNET, "PATH": os.pathsep.join(without_uv), "CLOSEDESK_UV_URL": "http://127.0.0.1:9/none",
+           "HOME": str(tmp_path / "home"), "XDG_DATA_HOME": str(tmp_path / "home"), "LOCALAPPDATA": str(tmp_path / "home")}
+    (tmp_path / "home").mkdir()
+    command = ["cmd", "/c", str(folder / launcher)] if windows else ["bash", str(folder / launcher)]
+    done = subprocess.run([*command, *arguments], cwd=folder, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, errors="replace", timeout=300)
+    assert done.returncode == 1 and "The download didn't work" in done.stdout and "Nothing was changed." in done.stdout, done.stdout
+    assert (folder / ".venv" / "mine.txt").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in uv is a shell script")
+def test_a_python_download_that_stops_half_way_leaves_the_set_up_as_it_was(tmp_path):
+    """uv is there, and the Python it fetches doesn't arrive; then it does, and the environment is made with it."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv").mkdir(parents=True)
+    (folder / ".venv" / "mine.txt").write_text("the set-up there is", encoding="utf-8")
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("import sys; print('ran by', sys.prefix)\n", encoding="utf-8")
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+
+    def start():
+        return subprocess.run(["bash", str(folder / "CloseDesk.command"), "--get-python"], cwd=folder, text=True, capture_output=True,
+                              env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}, stdin=subprocess.DEVNULL, timeout=300)
+
+    done = start()
+    assert done.returncode == 1 and "Nothing was changed." in done.stdout, done.stdout
+    assert (folder / ".venv" / "mine.txt").exists()
+    (tools / "uv").write_text(f'#!/bin/sh\nfor last; do :; done\nexec "{sys.executable}" -m venv --without-pip "$last"\n', encoding="utf-8")
+    done = start()
+    assert done.returncode == 0 and f"ran by {folder / '.venv'}" in done.stdout, done.stdout + done.stderr
+    assert not (folder / ".venv" / "mine.txt").exists()
 
 
 def test_runs_this_folder_only_when_the_installed_code_is_this_folders(launch, monkeypatch, tmp_path):
@@ -112,13 +226,36 @@ def test_the_environment_is_made_with_the_python_that_runs_this_whatever_its_ver
 
 
 def test_an_install_that_fails_has_the_environment_made_again_once_then_says_why(launch, monkeypatch, capsys):
-    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    """Made again only where a package is missing or too old: something in the environment may be in the way."""
+    text = (launch.ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    (launch.ROOT / "pyproject.toml").write_text(text.replace('"fastapi>=0.1"', '"surely-new-package>=1"'), encoding="utf-8")
     launch.install_works = False
     assert launch.ensure_packages() == launch.REBUILD
     monkeypatch.setenv("CLOSEDESK_REBUILT", "1")
     assert launch.ensure_packages() == 1
     out = capsys.readouterr().out
-    assert "couldn't install what it needs" in out and "Python 3.12 is the safe choice" in out
+    assert "couldn't install what it needs" in out and "try again when it is back" in out
+
+
+def test_a_set_up_with_every_package_in_place_is_never_made_again(launch, monkeypatch, capsys):
+    """A download that failed says nothing about the environment: with all it needs there, it is left as it is."""
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: False)
+    launch.install_works = False
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "couldn't install what it needs" in out and "try again when it is back" in out
+
+
+@pytest.mark.parametrize(("running", "said"), [((3, 11, 9), False), ((3, 12, 3), False), ((3, 14, 0), True)])
+def test_another_python_is_only_suggested_where_it_could_help(launch, monkeypatch, capsys, running, said):
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "point_at_this_folder", lambda: False)
+    monkeypatch.setattr(launch.sys, "version_info", running)
+    monkeypatch.setenv("CLOSEDESK_REBUILT", "1")
+    launch.install_works = False
+    assert launch.ensure_packages() == 1
+    assert ("Python 3.12 is the safe choice" in capsys.readouterr().out) is said
 
 
 def test_nothing_in_the_start_up_downloads_a_python():
@@ -221,20 +358,316 @@ def test_a_download_that_isnt_closedesk_changes_nothing(launch, monkeypatch, tmp
     assert (launch.ROOT / "data" / "closedesk.db").read_text() == "my mail"
 
 
-def test_an_update_that_cant_be_put_in_place_leaves_closedesk_as_it_was(launch, monkeypatch, tmp_path):
+FULL = {
+    "outlook-email-main/docs/guide.pptx": "the new guide", "outlook-email-main/scripts/check_deps.py": "# new\n",
+    "outlook-email-main/scripts/new.py": "# new\n", "outlook-email-main/new-folder/file.txt": "new",
+}
+
+
+def _whole_folder(launch) -> dict[str, str]:
+    """An older CloseDesk with a file or two in each folder: what each file holds."""
+    _installed(launch)
+    for name, text in {"docs/a.md": "a", "docs/guide.pptx": "the old guide", "docs/z.md": "z", "scripts/launch.py": "# old\n",
+                       "scripts/check_deps.py": "# old\n", "scripts/gone.py": "# old\n", "CloseDesk.command": "# old\n"}.items():
+        (launch.ROOT / name).parent.mkdir(exist_ok=True)
+        (launch.ROOT / name).write_text(text, encoding="utf-8")
+    return _files(launch)
+
+
+def _files(launch) -> dict[str, str]:
+    files = (path for path in launch.ROOT.rglob("*") if path.is_file())
+    return {path.relative_to(launch.ROOT).as_posix(): path.read_text(encoding="utf-8") for path in files
+            if path.name not in (launch.SETUP_LOCK, launch.UPDATING_MARK)}
+
+
+def _hold(launch, monkeypatch, name: str) -> list[str]:
+    """``name`` of CloseDesk's folder is open in another program, as Windows treats it: neither it nor a folder it is in
+    can be renamed, replaced or deleted. The list is emptied to close it."""
+    open_files = [str(launch.ROOT / name)]
+
+    def refusing(real):
+        def do(path, *more, **options):
+            for held in open_files:
+                if any(held == str(one) or held.startswith(str(one) + os.sep) for one in (path, *more[:1])):
+                    raise PermissionError(13, "The process cannot access the file", str(path), None, *map(str, more[:1]))
+            return real(path, *more, **options)
+        return do
+
+    monkeypatch.setattr(launch, "WINDOWS", True)
+    for call in ("rename", "replace"):
+        monkeypatch.setattr(os, call, refusing(getattr(os, call)))
+    really_unlink = os.unlink
+
+    def unlink(path, *more, **options):
+        this = os.stat(path, follow_symlinks=False, **options)  # rmtree names a file within its open folder
+        if any(os.path.exists(held) and os.path.samestat(this, os.stat(held)) for held in open_files):
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return really_unlink(path, *more, **options)
+
+    monkeypatch.setattr(os, "unlink", unlink)
+    return open_files
+
+
+@pytest.mark.parametrize("held", ["docs/guide.pptx", "src/controller_inbox/__init__.py", "scripts/launch.py", "scripts/gone.py", "pyproject.toml"])
+def test_an_update_that_meets_an_open_file_changes_nothing_and_names_it(launch, monkeypatch, tmp_path, capsys, held):
+    """A folder with an open file in it was copied, then deleted up to that file: docs, src or the scripts were half
+    gone, "CloseDesk is as it was" was said, and CloseDesk didn't open again."""
+    before = _whole_folder(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+    open_files = _hold(launch, monkeypatch, held)
+    assert launch.update() == 1
+    assert _files(launch) == before
+    out = capsys.readouterr().out
+    assert str(Path(held)) in out and "Close it there" in out and "CloseDesk is as it was." in out, out
+    open_files.clear()  # closed: the update goes in
+    assert launch.update() == 0
+    after = _files(launch)
+    assert after["docs/guide.pptx"] == "the new guide" and after["scripts/new.py"] == "# new\n" and "docs/a.md" not in after
+    assert "scripts/gone.py" not in after and after[".previous/scripts/gone.py"] == "# old\n"
+    assert after[".previous/scripts/launch.py"] == "# old\n" and after["scripts/launch.py"] == "# the new launcher\n"
+    assert after["data/closedesk.db"] == "my mail" and not any("unfinished" in name for name in after)
+
+
+class _SwitchedOff(BaseException):
+    """The computer is switched off: nothing after this runs."""
+
+
+def test_an_update_stopped_at_any_moment_is_undone_by_the_next_start(launch, monkeypatch, tmp_path, capsys):
+    """Stopped between two files, CloseDesk had no src or no scripts, counted as the newest version already, and neither
+    a start nor CloseDesk-Update put it right."""
+    before = _whole_folder(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+    (launch.ROOT / "CloseDesk.command").chmod(0o755)
+    handed: list = []
+    monkeypatch.setattr(launch, "_hand_over", lambda cmd: handed.append(cmd) or 0)
+    real = os.replace
+    stopped = 0
+    for moment in range(100):
+        for when in ("before", "after"):
+            left = [moment]
+
+            def replace(source, target):
+                if left[0] == 0 and when == "before":
+                    raise _SwitchedOff
+                real(source, target)
+                if left[0] == 0:
+                    raise _SwitchedOff
+                left[0] -= 1
+
+            monkeypatch.setattr(os, "replace", replace)
+            try:
+                launch.update()
+            except _SwitchedOff:
+                stopped += 1
+            else:
+                break
+            finally:
+                monkeypatch.setattr(os, "replace", real)
+            assert (launch.ROOT / "scripts" / "launch.py").is_file()
+            assert os.access(launch.ROOT / "CloseDesk.command", os.X_OK), "a double-click still opens it"
+            # The next start is stopped half way too, and the one after it does what is left.
+            monkeypatch.setattr(os, "replace", replace)
+            left[0] = 2
+            try:
+                launch.undo_stopped_update([])
+            except _SwitchedOff:
+                pass
+            monkeypatch.setattr(os, "replace", real)
+            launch.undo_stopped_update([])
+            now = {name: text for name, text in _files(launch).items() if name in before or name.startswith(("src/", ".previous"))}
+            if launch.installed_commit() == "a" * 40:
+                assert now == before, (moment, when)
+                assert handed.pop()[1].endswith("launch.py")
+            else:  # stopped once all was in place
+                assert when == "after"
+            handed.clear()
+        else:
+            continue
+        break
+    assert stopped > 10
+    assert launch.installed_commit() == "b" * 40, "not stopped, it is done"
+    assert launch.undo_stopped_update([]) is None and handed == []
+
+
+def test_files_marked_read_only_are_updated_too(launch, monkeypatch, tmp_path):
+    before = _whole_folder(launch)
+    for name in ("CloseDesk.command", "scripts/launch.py", "docs/a.md"):
+        (launch.ROOT / name).chmod(0o444)  # Windows replaces no such file
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+    assert launch.update() == 0
+    after = _files(launch)
+    assert after["CloseDesk.command"] == "#!/bin/bash\n# new\n" and after["scripts/launch.py"] == "# the new launcher\n"
+    assert after[".previous/CloseDesk.command"] == before["CloseDesk.command"]
+
+
+def test_an_older_closedesks_stopped_update_is_undone_too(launch, monkeypatch, capsys):
+    """An older CloseDesk's update left no word that it wasn't done: src is in .previous, and there is no other."""
+    before = _whole_folder(launch)
+    previous = launch.ROOT / ".previous"
+    previous.mkdir()
+    for name in (".git_archival.txt", "docs", "src"):
+        shutil.move(launch.ROOT / name, previous / name)
+    (launch.ROOT / ".git_archival.txt").write_text(f"commit: {'b' * 40}\n", encoding="utf-8")
+    monkeypatch.setattr(launch, "_hand_over", lambda cmd: 0)
+    assert launch.undo_stopped_update([]) == 0
+    assert _files(launch) == before
+
+
+def test_a_file_that_wont_go_back_yet_is_named_and_goes_back_later(launch, monkeypatch, tmp_path, capsys):
+    before = _whole_folder(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+    real = launch._put_file
+
+    def put(new, target, kept):  # the new src is opened, then another file can't be put in place
+        if target.name == "launch.py":
+            put.open_files = _hold(launch, monkeypatch, "src/controller_inbox/__init__.py")
+            raise PermissionError(13, "refused", str(target))
+        return real(new, target, kept)
+
+    monkeypatch.setattr(launch, "_put_file", put)
+    assert launch.update() == 1
+    out = capsys.readouterr().out
+    assert "CloseDesk is as it was" not in out and "__init__.py" in out and "open CloseDesk again" in out, out
+    monkeypatch.setattr(launch, "_hand_over", lambda cmd: 0)
+    assert launch.undo_stopped_update([]) == 1, "not opened as half of each version"
+    put.open_files.clear()
+    assert launch.undo_stopped_update([]) == 0
+    assert {name: text for name, text in _files(launch).items() if name in before} == before
+
+
+def test_an_update_goes_ahead_when_a_file_of_the_one_before_cant_be_deleted(launch, monkeypatch, tmp_path):
+    _whole_folder(launch)
+    (launch.ROOT / ".previous" / "docs").mkdir(parents=True)
+    (launch.ROOT / ".previous" / "docs" / "held.pptx").write_text("two versions ago", encoding="utf-8")
+    open_files = _hold(launch, monkeypatch, ".previous/docs/held.pptx")
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+    assert launch.update() == 0
+    assert launch.installed_commit() == "b" * 40
+    assert (launch.ROOT / ".previous-2" / "docs" / "guide.pptx").read_text() == "the old guide"
+    open_files.clear()
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, commit="c" * 40, extra=FULL).as_uri())
+    assert launch.update() == 0
+    assert [path.name for path in launch.ROOT.glob(".previous*")] == [".previous"], "cleared once it can be"
+
+
+# A folder CloseDesk can't be set up in, and two starts at once ---------------------------------------------------
+
+
+def _refuse_writing(launch, monkeypatch) -> None:
+    real = Path.write_text
+
+    def write_text(path, *more, **options):
+        if launch.ROOT in path.parents:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *more, **options)
+
+    monkeypatch.setattr(Path, "write_text", write_text)
+
+
+@pytest.mark.parametrize("args", [[], ["--update"]], ids=["first start", "update"])
+def test_a_folder_that_cant_be_written_says_to_move_it(launch, monkeypatch, tmp_path, capsys, args):
     _installed(launch)
     monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path).as_uri())
-    real = launch.shutil.move
+    monkeypatch.setattr(launch, "in_venv", lambda: False)
+    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **k: pytest.fail("nothing is tried"))
+    _refuse_writing(launch, monkeypatch)
+    assert launch.main(list(args)) == 1
+    out = capsys.readouterr().out
+    assert "can't write in its folder" in out and "Documents" in out and "Debian" not in out, out
+    assert (launch.ROOT / ".venv").is_dir()
 
-    def move(source, target):
-        if Path(source).name == "src" and ".update-" in str(source):
-            raise PermissionError("the file is in use")
-        return real(source, target)
 
-    monkeypatch.setattr(launch.shutil, "move", move)
-    assert launch.update() == 1
-    assert (launch.ROOT / "src" / "controller_inbox" / "__init__.py").read_text() == "OLD = True\n"
-    assert (launch.ROOT / "pyproject.toml").read_text().startswith("[project]") and "fastapi" in (launch.ROOT / "pyproject.toml").read_text()
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no colon in a folder's name")
+def test_a_folder_python_makes_no_environment_in_says_to_rename_it(launch, monkeypatch, capsys):
+    root = launch.ROOT.parent / "Clients 10:2026" / "CloseDesk"
+    root.mkdir(parents=True)
+    monkeypatch.setattr(launch, "ROOT", root)
+    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **k: pytest.fail("nothing is tried"))
+    assert launch.create_environment([]) == 1
+    out = capsys.readouterr().out
+    assert "Rename that folder" in out and "Clients 10" in out and "Debian" not in out and "First run" not in out, out
+
+
+@pytest.mark.parametrize(("platform", "said"), [("linux", True), ("darwin", False), ("win32", False)])
+def test_the_debian_package_is_only_named_on_linux(launch, monkeypatch, capsys, platform, said):
+    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no ensurepip"))
+    monkeypatch.setattr(launch.sys, "platform", platform)
+    assert launch.create_environment([]) == 1
+    out = capsys.readouterr().out
+    assert "no ensurepip" in out and ("python3-venv" in out) is said
+
+
+def test_a_second_start_while_the_first_sets_up_waits_and_installs_nothing_beside_it(tmp_path):
+    """Both installed at once, and one then said that CloseDesk can't start, with everything in order."""
+    folder = _a_set_up_folder(tmp_path)
+    (folder / ".venv" / "closedesk-setup.json").unlink()
+    text = (folder / "scripts" / "launch.py").read_text(encoding="utf-8")
+    log = folder / "installs.txt"
+    assert "def runs_this_folder() -> bool:" in text
+    # An install that takes a while, as the first one does.
+    (folder / "scripts" / "launch.py").write_text(text.replace('if __name__ == "__main__":', f"""
+def install(*what, longest=None):
+    with open({str(log)!r}, "a") as out:
+        out.write("starts\\n")
+    time.sleep(3)
+    (VENV / "installed").write_text("")
+    with open({str(log)!r}, "a") as out:
+        out.write("ends\\n")
+    return True
+
+
+def runs_this_folder():
+    return (VENV / "installed").exists()
+
+
+def point_at_this_folder():
+    return False
+
+
+if __name__ == "__main__":""", 1), encoding="utf-8")
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    env.pop("PYTHONPATH", None)
+    cmd = [str(_python_in(folder)), str(folder / "scripts" / "launch.py"), "--check"]
+    starts = []
+    for _ in range(2):
+        starts.append(subprocess.Popen(cmd, cwd=folder, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True))
+        time.sleep(1)
+    said = [start.communicate(timeout=60)[0] for start in starts]
+    assert [start.returncode for start in starts] == [0, 0], said
+    assert log.read_text().split() == ["starts", "ends"], said
+    assert "being set up in another window" in said[1] and "being set up" not in said[0], said
+    assert "moved, renamed" not in said[1], said
+
+
+def test_an_environment_another_start_just_made_is_used_not_made_again(launch, monkeypatch):
+    shutil.rmtree(launch.VENV)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(launch.VENV)], check=True)
+    mark = launch.VENV / "the first start's.txt"
+    mark.write_text("", encoding="utf-8")
+    handed: list = []
+    monkeypatch.setattr(launch, "_hand_over", lambda cmd: handed.append(cmd) or 0)
+    assert launch.create_environment(["--check"]) == 0
+    assert mark.exists() and handed[0][0] == str(launch.venv_python()) and handed[0][-1] == "--check"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Ctrl+C sent as a signal")
+def test_ctrl_c_during_the_set_up_says_stopped_and_no_traceback(tmp_path):
+    import signal
+
+    folder = _a_set_up_folder(tmp_path)
+    launch_py = folder / "scripts" / "launch.py"
+    launch_py.write_text(launch_py.read_text(encoding="utf-8").replace('if __name__ == "__main__":', """
+def ensure_packages():
+    say("installing")
+    time.sleep(30)
+
+
+if __name__ == "__main__":""", 1), encoding="utf-8")
+    start = subprocess.Popen([str(_python_in(folder)), str(launch_py)], cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    assert start.stdout.readline().strip() == "installing"
+    start.send_signal(signal.SIGINT)
+    said = start.communicate(timeout=30)[0]
+    assert start.returncode == 130 and "Stopped." in said and "Traceback" not in said, said
 
 
 # Which version this is ----------------------------------------------------------------------------------------
@@ -589,13 +1022,48 @@ def test_run_without_the_dashboard_still_reads_before_it_ends(settings, store, m
     assert cli._run(settings, store, args) == 0 and calls == [1]
 
 
-def test_a_reading_already_under_way_at_the_start_is_said_in_the_window_not_as_an_error_on_the_page(capsys):
+def test_opened_again_while_the_closed_one_still_ends_the_new_mail_is_read_once_it_has(monkeypatch, capsys):
+    # A CloseDesk just closed holds the run's lock until it ends, 15 seconds at worst: opened again meanwhile, CloseDesk
+    # skipped reading the new mail, left it in the drop folder and said nothing.
+    from controller_inbox.overnight import RunBusy
+
+    monkeypatch.setattr(cli, "BUSY_LOOK", 0.01)
+    monkeypatch.setattr(cli, "_print_overnight", lambda result: None)
+    tries, shown = [], []
+
+    def read(_progress):
+        tries.append(1)
+        if len(tries) < 4:
+            raise RunBusy()
+        return {"headline": "Read 3 new files."}
+
+    result = cli._read_behind(read, lambda *_a: None, lambda stage, *_a: shown.append(stage))
+    assert result == {"headline": "Read 3 new files."} and shown == ["waiting"] * 3
+    assert "skipped" not in capsys.readouterr().out
+
+
+def test_waiting_for_another_run_ends_when_closedesk_is_to_stop(monkeypatch):
+    from controller_inbox.overnight import RunBusy
+
+    monkeypatch.setattr(cli, "BUSY_LOOK", 0.01)
+    tries: list = []
+
+    def busy(_progress):
+        tries.append(1)
+        raise RunBusy()
+
+    result = cli._read_behind(busy, lambda *_a: None, lambda *_a: None, lambda: len(tries) == 3)
+    assert result["quiet"] is True and len(tries) == 3
+
+
+def test_a_reading_already_under_way_at_the_start_is_said_in_the_window_not_as_an_error_on_the_page(capsys, monkeypatch):
     # The overnight schedule (or another run) holds the lock as CloseDesk opens: nothing the user did.
     from controller_inbox.overnight import RunBusy
 
     def busy(_progress):
         raise RunBusy()
 
+    monkeypatch.setattr(cli, "BUSY_WAIT", 0)
     result = cli._read_behind(busy, lambda *_a: None, lambda *_a: None)
     assert result == {"kind": "outlook", "quiet": True, "message": str(RunBusy())}
     assert "already processing mail" in capsys.readouterr().out
@@ -633,3 +1101,38 @@ def test_closedesk_bat_gives_back_the_update_s_exit_code():
     for block in blocks:
         lines = [line.strip() for line in block.splitlines() if line.strip() and not line.strip().startswith("rem")]
         assert lines[-2:] == ["setlocal EnableDelayedExpansion", "exit /b !CODE!"], lines
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the .bat files are run by tests/launcher_smoke.py")
+@pytest.mark.parametrize("name", ["CloseDesk.command", "CloseDesk-Update.command"])
+def test_a_launcher_opened_inside_the_zip_says_to_extract_it(tmp_path, name):
+    shutil.copy(ROOT / name, tmp_path / name)
+    done = subprocess.run(["bash", str(tmp_path / name)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "extract the ZIP first" in done.stdout and "can't open file" not in done.stderr, done
+    assert [path.name for path in tmp_path.iterdir()] == [name]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the .bat files are run by tests/launcher_smoke.py")
+def test_the_launcher_puts_back_the_scripts_an_older_update_took_away(tmp_path):
+    """Stopped there, every double-click said "can't open file 'scripts/launch.py'"."""
+    folder = _a_set_up_folder(tmp_path)
+    shutil.copy(ROOT / "CloseDesk.command", folder / "CloseDesk.command")
+    (folder / ".git_archival.txt").write_text(f"commit: {'b' * 40}\n", encoding="utf-8")
+    (folder / ".previous").mkdir()
+    (folder / ".previous" / ".git_archival.txt").write_text(f"commit: {'a' * 40}\n", encoding="utf-8")
+    (folder / "scripts").rename(folder / ".previous" / "scripts")
+    env = {name: value for name, value in os.environ.items() if name != "PYTHONPATH"}
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command"), "--check"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and "ran" in done.stdout, done
+    assert "a" * 40 in (folder / ".git_archival.txt").read_text(), "still to be updated"
+
+
+def test_the_batch_files_are_ascii_and_never_let_windows_download_a_python_unasked():
+    for name in ("CloseDesk.bat", "CloseDesk-Update.bat"):
+        data = (ROOT / name).read_bytes()
+        data.decode("ascii")  # cmd reads it in the computer's own code page
+        assert data.count(b"\n") == data.count(b"\r\n"), f"{name} needs Windows' line ends"
+        assert "Extract All" in data.decode("ascii")
+    text = (ROOT / "CloseDesk.bat").read_text(encoding="ascii")
+    # Python's install manager installs one when "python" or "py" is run and it has none.
+    assert text.index('set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"') < text.index("call :try")

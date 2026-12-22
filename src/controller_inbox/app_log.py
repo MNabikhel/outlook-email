@@ -29,7 +29,8 @@ SMOKE_ENV = "CLOSEDESK_APP_SMOKE"
 SAID = 4
 CANT_OPEN = (
     "CloseDesk couldn't open. What went wrong is written in {log}. Double-click {launcher} in CloseDesk's folder to "
-    "open it in your browser instead: its window shows what goes wrong."
+    "open it in your browser instead: its window shows what goes wrong. If that doesn't open it either, double-click "
+    "CloseDesk-Update there: it gets the newest version, and your mail and settings are kept."
 )
 
 

@@ -20,29 +20,40 @@ rem is how Windows names a mapped drive such as H: to CloseDesk's shortcut and w
 rem letter meanwhile. Every way out of this file gives the letter back (popd).
 pushd "%~dp0"
 
+rem Opened inside the downloaded ZIP, this file is alone: File Explorer takes only it out. An older CloseDesk's update,
+rem stopped half way, can have left no scripts here either: they go back from .previous, with the word on which version
+rem this is, so that the update isn't taken for done.
+if exist "scripts\launch.py" goto :have_files
+if not exist ".previous\scripts\launch.py" goto :no_files
+xcopy ".previous\scripts" "scripts" /e /i /q /y /h /r >nul 2>&1
+if exist ".previous\.git_archival.txt" copy /y ".previous\.git_archival.txt" ".git_archival.txt" >nul 2>&1
+if not exist "scripts\launch.py" goto :no_files
+:have_files
+
 rem Where --get-python keeps the one tool it downloads (uv, which fetches Python): in your own folder.
 set "TOOLS=%LOCALAPPDATA%\CloseDesk"
 set "UV="
 set "PY="
 set /a TRIES=0
+rem Windows' Python install manager downloads a Python by itself when asked to run one and it has none: not unasked here.
+set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"
 
 rem --get-python is for this file, not for CloseDesk: it comes first on the line when used. Asked for, the
 rem environment is made again, with the downloaded Python.
 set "GETPY="
 if /i "%~1"=="--get-python" set "GETPY=1"
-if defined GETPY if exist ".venv" rmdir /s /q ".venv"
 
 :again
 set /a TRIES+=1
 if %TRIES% GTR 3 goto :gave_up
 set "PY="
+if defined GETPY goto :get_python
 if exist ".venv\Scripts\python.exe" call :try ".venv\Scripts\python.exe"
 if defined PY goto :start
 
 rem No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
 if exist ".venv" set "CLOSEDESK_AGAIN=1"
 if exist ".venv" rmdir /s /q ".venv"
-if defined GETPY goto :get_python
 call :find_python
 if defined PY goto :start
 goto :no_python
@@ -52,7 +63,7 @@ call :managed
 if defined PY goto :start
 echo.
 echo The download didn't work. Check the internet connection and try again.
-echo Nothing was changed, except that CloseDesk will set itself up again on its next start.
+echo Nothing was changed.
 pause
 popd
 exit /b 1
@@ -186,11 +197,18 @@ set "PY="
 call :get_uv
 if not defined UV exit /b 0
 echo Downloading a Python for CloseDesk into your user folder, no admin rights needed. This takes a minute...
-if exist ".venv" rmdir /s /q ".venv"
 rem The computer's own certificates, so a company proxy's is trusted as it is by the browser.
 set "UV_SYSTEM_CERTS=1"
 set "UV_NATIVE_TLS=1"
 set "UV_PYTHON_PREFERENCE=only-managed"
+rem One elsewhere first: it fetches all that is needed, so a download that fails leaves the environment there is.
+set "TMPENV=%TEMP%\closedesk-env-%RANDOM%"
+"%UV%" venv --quiet --seed --python 3.12 "%TMPENV%" >nul 2>&1
+if exist "%TMPENV%\Scripts\python.exe" call :try "%TMPENV%\Scripts\python.exe"
+if exist "%TMPENV%" rmdir /s /q "%TMPENV%"
+if not defined PY exit /b 0
+set "PY="
+if exist ".venv" rmdir /s /q ".venv"
 "%UV%" venv --quiet --seed --python 3.12 .venv >nul 2>&1
 set "UV_PYTHON_PREFERENCE="
 if exist ".venv\Scripts\python.exe" call :try ".venv\Scripts\python.exe"
@@ -200,13 +218,23 @@ exit /b 0
 echo.
 echo CloseDesk needs Python 3.11 or newer (3.12 is the best choice), and this computer has none it can use.
 echo.
-echo Install Python from https://www.python.org/downloads/ and tick "Add python.exe to PATH".
+echo Install Python from https://www.python.org/downloads/release/python-31210/ and tick "Add python.exe to PATH".
 echo "Install for me only" needs no admin rights. Then double-click CloseDesk again.
 echo.
 echo If you can't install it, CloseDesk can download a copy for itself into your own folder instead,
 echo with nothing installed on the computer. Run this in a Command Prompt:
 echo.
 echo   "%~f0" --get-python
+pause
+popd
+exit /b 1
+
+:no_files
+echo.
+echo CloseDesk's other files aren't beside this one.
+echo If you opened it inside the ZIP it was downloaded in: right-click the ZIP, choose Extract All, then open CloseDesk
+echo from the extracted folder. If you moved this file, put it back in CloseDesk's folder.
+echo.
 pause
 popd
 exit /b 1
@@ -221,6 +249,10 @@ exit /b 1
 :fail
 echo.
 echo CloseDesk stopped. The message above says why.
+if not "%~1"=="" goto :fail_end
+echo If opening it again doesn't help, double-click CloseDesk-Update.bat in this folder: it gets the newest version,
+echo and your mail and settings are kept.
+:fail_end
 pause
 popd
 exit /b 1

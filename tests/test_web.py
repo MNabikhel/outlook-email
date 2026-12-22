@@ -2,26 +2,29 @@ from __future__ import annotations
 
 import copy
 import csv
+import html
 import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import format_datetime
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import quote
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from controller_inbox import assistant, cli, services, web
+from controller_inbox import assistant, cli, fraud, services, web
 from controller_inbox.cli import load_sample
 from controller_inbox.config import Settings
 from controller_inbox.demo import make_pdf
@@ -127,14 +130,19 @@ def test_empty_state_and_reload(store, settings):
 def test_folder_done_and_preview_correction(store, settings, as_of_now):
     ingest_demo(store, settings, now=as_of_now)
     client = TestClient(create_app(settings, store))
-    email = store.list_emails(folder="important", limit=1)[0]
+    rows = store.list_emails(folder="important", limit=-1)
+    email = next(row for row in rows if not fraud.attachments_locked(row))
+    held = next(row for row in rows if fraud.attachments_locked(row))
     before = store.counts()["important"]
 
     page = client.get("/folder/important")
     assert f"/inbox/{email.id}/done?next=" in page.text
+    assert f"/inbox/{held.id}/done?" not in page.text and f'href="/inbox/{held.id}#fraud">Review warning' in page.text
 
+    tasks = len(email.actions)
+    said = f"/folder/important?closed={tasks}" + ("&bills=1" if services.bills_leaving(store, settings, email.id, as_of_now.date()) else "")  # what was done with it
     done = client.post(f"/inbox/{email.id}/done", params={"next": "/folder/important"}, follow_redirects=False)
-    assert done.status_code == 303 and done.headers["location"] == "/folder/important"
+    assert done.status_code == 303 and done.headers["location"] == said
     assert store.is_done(email.id)
     assert f'data-email="{email.id}"' not in client.get("/folder/important").text
     assert "Show 1 done" in client.get("/folder/important").text
@@ -543,7 +551,7 @@ def test_flag_filter_finds_old_mail_past_the_limit(loaded: Store):
     base = loaded.list_emails(limit=1)[0]
     for i in range(210):
         email = copy.deepcopy(base)
-        email.id, email.flags, email.attachments, email.actions = f"new-{i}", [], [], []
+        email.id, email.read_as, email.flags, email.attachments, email.actions = f"new-{i}", b"", [], [], []
         email.received_at = f"2030-01-01T00:{i // 60:02d}:{i % 60:02d}+00:00"
         loaded.upsert_email(email)
     assert {e.id for e in loaded.list_emails(flag="fraud_risk")} == {e.id for e in fraud}
@@ -596,19 +604,15 @@ def test_clear_sample_removes_every_trace_of_sample_mail(loaded: Store):
         assert conn.execute("SELECT COUNT(*) FROM fraud_log WHERE email_id = ?", (email.id,)).fetchone()[0] == 0
 
 
-# A browser that goes away mid-answer: the answer so far is saved, and the model stops writing it.
-def test_an_answer_the_browser_left_is_saved_and_the_model_stops(settings: Settings, loaded: Store, monkeypatch):
-    stopped = threading.Event()
+# A browser that goes away mid-answer: the answer is written to its end, and its conversation has it.
+def test_an_answer_the_browser_left_is_written_to_its_end(settings: Settings, loaded: Store, monkeypatch):
     written: list[int] = []
 
     def slow_model(*_args, **_kwargs):
-        try:
-            for i in range(300):
-                written.append(i)
-                yield f"part{i} "
-                time.sleep(0.02)
-        finally:
-            stopped.set()
+        for i in range(60):
+            written.append(i)
+            yield f"part{i} "
+            time.sleep(0.02)
 
     monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
     monkeypatch.setattr(assistant, "needs_more_context", lambda _s: False)
@@ -621,18 +625,13 @@ def test_an_answer_the_browser_left_is_saved_and_the_model_stops(settings: Setti
             while deltas < 3:
                 deltas += json.loads(next(lines))["type"] == "delta"
         # Leaving the block drops the connection, as closing the tab does.
-        assert stopped.wait(10), "the model stops when the browser goes away"
-        deadline = time.monotonic() + 10
+        assert len(written) < 60, "it was left while it was being written"
+        deadline = time.monotonic() + 20
         while len(loaded.chat_turns(chat_id)) < 2 and time.monotonic() < deadline:
             time.sleep(0.05)
-    assert len(written) < 300
     asked, answer = loaded.chat_turns(chat_id)
     assert asked["text"] == "What needs a reply?" and answer["role"] == "assistant"
-    # The three parts the browser had (the answer kept is trimmed, so no space after the third when the model stopped
-    # straight after it; on a quicker or slower machine it may have written more first).
-    assert answer["text"].startswith("part0 part1 part2")
-    assert answer["text"].endswith("(Stopped: the page closed before the answer finished.)")
-    assert answer["failed"], "an answer cut short isn't learned from"
+    assert answer["text"].split() == [f"part{i}" for i in range(60)] and not answer.get("failed")
 
 
 # The actions export keeps a spreadsheet from running a subject or sender as a formula.
@@ -650,11 +649,56 @@ def test_actions_export_writes_formulas_as_text(settings: Settings, store: Store
     ingest_folder(store, settings)
 
     response = TestClient(create_app(settings, store)).get("/export/actions.csv")
-    rows = list(csv.DictReader(io.StringIO(response.text)))
+    # With the mark that says it is UTF-8: without it Excel shows "—" and "é" as other characters.
+    assert response.content.startswith(b"\xef\xbb\xbf")
+    rows = list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
     assert rows and response.headers["content-type"].startswith("text/csv")
     assert {row["subject"] for row in rows} == {"'" + subject}
     assert {row["sender"] for row in rows} == {"'+cmd@vendor.example"}
     assert all(row["title"][:1] not in {"=", "+", "-", "@"} for row in rows)
+
+
+@pytest.fixture
+def _windows_text_files(monkeypatch):
+    """Text files written as Windows writes them ("\\n" becomes "\\r\\n"), whatever this computer is."""
+    import _pyio
+
+    monkeypatch.setattr(os, "linesep", "\r\n")
+    monkeypatch.setattr(io, "open", _pyio.open)
+
+
+def test_the_export_command_writes_a_file_excel_reads(settings, loaded, tmp_path, monkeypatch, capsys, _windows_text_files):
+    """On Windows every row was followed by a blank one, and "—" came out as other characters."""
+    monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
+    out = tmp_path / "actions.csv"
+    assert cli.main(["export", "--output", str(out)]) == 0
+    written = out.read_bytes()
+    assert written == TestClient(create_app(settings, loaded)).get("/export/actions.csv").content
+    assert written.startswith(b"\xef\xbb\xbf") and b"\r\r\n" not in written and written.count(b"\r\n") == written.count(b"\n") > 3
+    assert f"Wrote {out}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("where", ["no such folder/actions.csv", "."])
+def test_an_export_that_cant_be_written_says_so(settings, loaded, tmp_path, monkeypatch, capsys, where):
+    monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
+    assert cli.main(["export", "--output", str(tmp_path / where)]) == 1
+    said = capsys.readouterr().out
+    assert "Couldn't write" in said and "open in Excel" in said and "Wrote" not in said
+    assert not (tmp_path / "no such folder").exists()
+
+
+@pytest.mark.parametrize("command", [["export"], ["fraud-log", "--csv"]])
+def test_csv_sent_to_a_file_by_the_shell_has_no_blank_rows(settings, loaded, tmp_path, monkeypatch, command):
+    monkeypatch.setenv("CONTROLLER_INBOX_DATA_DIR", str(settings.data_dir))
+    monkeypatch.setenv("CONTROLLER_INBOX_INBOX_DIR", str(settings.inbox_dir))
+    out = tmp_path / "out.csv"
+    with open(out, "w", encoding="utf-8", newline="\r\n") as stdout:  # as Windows opens it for "> out.csv"
+        monkeypatch.setattr(sys, "stdout", stdout)
+        assert cli.main(command) == 0
+    written = out.read_bytes()
+    assert written.count(b"\r\n") >= 1 and b"\r\r\n" not in written and not written.startswith(b"\xef\xbb\xbf")
 
 
 # A chat answer gets ready in a worker thread, so other pages answer meanwhile.
@@ -704,7 +748,7 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     app_ny, store_ny = _zoned_app(tmp_path / "ny", "America/New_York")
     app_la, _ = _zoned_app(tmp_path / "la", "America/Los_Angeles")
     client_ny, client_la = TestClient(app_ny), TestClient(app_la)
-    assert "Sep 22 · 09:00" in client_la.get("/").text
+    assert ", 9am" in client_la.get("/").text
 
     real_get_state = store_ny.get_state
     interleaved = []
@@ -717,6 +761,189 @@ def test_each_app_formats_times_in_its_own_zone_even_when_another_renders_mid_pa
     store_ny.get_state = get_state_with_other_render
     page = client_ny.get("/").text
     assert interleaved == [200]
-    assert "Sep 22 · 12:00" in page
-    assert "Sep 22 · 09:00" not in page
+    assert ", 12pm" in page
+    assert ", 9am" not in page
     assert 'data-tz="America/New_York"' in page
+
+
+# The classic pages: refusals, notices, places and paging ---------------------------------------------------
+
+# What a browser sends for a page it opens or a form it submits; a page's own script sends */*.
+BROWSER = {"accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", "origin": "http://testserver"}
+
+
+@pytest.mark.parametrize(
+    "path, status, said",
+    [
+        ("/digest?date=2020-01-01", 404, "No digest saved for 2020-01-01"),
+        ("/digest/2020-01-01.html", 404, "No digest saved for 2020-01-01"),
+        ("/folder/archive", 404, "Unknown folder"),
+        ("/inbox/no-such-email", 404, "This email isn&#39;t here any more"),
+        ("/inbox/no-such-email/files/1", 404, "This email isn&#39;t here any more"),
+        ("/inbox/demo-inv-10482/files/99", 404, "No such file on this email"),
+        ("/no-such-page", 404, "There is no page at this address"),
+        ("/process", 405, "for a button"),
+        ("/inbox?limit=many", 422, "couldn&#39;t be read"),
+    ],
+)
+def test_a_page_that_isnt_there_says_so_on_a_page_with_the_menu(client, loaded, path, status, said):
+    page = client.get(path, headers=BROWSER)
+    assert page.status_code == status
+    assert page.headers["content-type"].startswith("text/html")
+    assert said in page.text and 'id="rail-nav"' in page.text and "{&#34;detail" not in page.text
+    # A script (the pages' own, or the workspace's) still gets the reason as JSON.
+    assert client.get(path).json()["detail"]
+
+
+def test_the_api_answers_in_json_whoever_asks(client):
+    reply = client.get("/api/digest?date=2020-01-01", headers={**PAGE, **BROWSER})
+    assert reply.status_code == 404 and reply.json()["detail"] == "No digest saved for 2020-01-01"
+
+
+def test_a_page_that_isnt_there_offers_the_way_back(client):
+    page = client.get("/inbox/no-such-email", headers={**BROWSER, "referer": "http://testserver/actions?status=all&notice=x"}).text
+    assert 'href="/actions?status=all"' in page
+    elsewhere = client.get("/inbox/no-such-email", headers={**BROWSER, "referer": "http://elsewhere.example/actions"}).text
+    assert "elsewhere.example" not in elsewhere and 'href="/"' in elsewhere
+
+
+@pytest.mark.parametrize(
+    "path, data, back, notice",
+    [
+        ("/inbox/demo-inv-10482/coding/revise", {"next": "/inbox/demo-inv-10482"}, "/inbox/demo-inv-10482?notice={}#coding", "coding-none"),
+        ("/inbox/demo-inv-10482/coding/revise", {"next": "/coding?status=all"}, "/coding?status=all&notice={}#coding", "coding-none"),
+        ("/inbox/demo-inv-10482/coding/revise", {"codes": "0000.0000"}, "/inbox/demo-inv-10482?notice={}#coding", "coding-unlisted"),
+        ("/inbox/demo-newsletter/correct", {"category": "internal_fyi", "reason": "   "}, "/inbox/demo-newsletter?notice={}#correct", "correct-why"),
+        ("/inbox/demo-newsletter/correct", {"category": "internal_fyi"}, "/inbox/demo-newsletter?notice={}#correct", "correct-why"),
+        ("/inbox/demo-newsletter/correct", {"category": "internal_fyi", "reason": " ", "next": "/inbox"}, "/inbox?notice={}#correct", "correct-why"),
+        ("/actions/no-such-task/complete?next=/actions%3Fstatus%3Dall", {}, "/actions?status=all&notice={}", "task-gone"),
+        ("/actions/no-such-task/reopen", {}, "/actions?status=done&notice={}", "task-gone"),
+        ("/inbox/no-such-email/done?next=/folder/important", {}, "/folder/important?notice={}", "mail-gone"),
+        ("/inbox/no-such-email/later", {"until": "2026-09-28", "next": "/"}, "/?notice={}", "mail-gone"),
+        ("/inbox/no-such-email/coding/confirm", {"next": "/coding"}, "/coding?notice={}#coding", "mail-gone"),
+        ("/inbox/no-such-email/correct", {"category": "internal_fyi", "reason": "Not this.", "next": "/"}, "/?notice={}#correct", "mail-gone"),
+    ],
+)
+def test_a_refused_form_goes_back_to_its_page_and_says_why(client, loaded, path, data, back, notice):
+    refused = client.post(path, data=data, headers=BROWSER, follow_redirects=False)
+    assert refused.status_code == 303, refused.text
+    assert refused.headers["location"] == back.format(notice)
+    page = client.get(refused.headers["location"], headers=BROWSER)
+    assert page.status_code == 200 and html.escape(web.NOTICES[notice], quote=True).replace("&#x27;", "&#39;") in page.text
+
+
+def test_a_form_refused_with_nowhere_to_go_back_to_is_a_page_too(client):
+    refused = client.post("/settings/timezone", data={"zone": "Mars/Olympus"}, headers=BROWSER, follow_redirects=False)
+    assert refused.status_code == 400 and "Unknown time zone" in refused.text and 'id="rail-nav"' in refused.text
+
+
+def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
+    """The page a form goes back to: its own address, without the notice of the action before."""
+    task = loaded.list_actions(status="open")[0][0].id
+    gone = client.post(f"/actions/{task}/complete", params={"next": "/actions?notice=corrected&status=all"}, follow_redirects=False)
+    # The held email's only task: what the page now says of it, and not the notice from before.
+    assert gone.headers["location"] == "/actions?status=all&last=held"
+    done = client.post("/inbox/demo-newsletter/done", params={"next": "/?notice=corrected"}, follow_redirects=False)
+    assert done.headers["location"] == "/?closed=0"
+    fixed = client.post(
+        "/inbox/demo-newsletter/correct",
+        data={"category": "internal_fyi", "reason": "Internal weekly note.", "next": "/inbox?q=notice&notice=busy"},
+        follow_redirects=False,
+    )
+    assert fixed.headers["location"] == "/inbox?q=notice&notice=corrected"
+    assert 'name="next" value="/actions"' in client.get("/inbox/demo-newsletter/preview?next=/actions%3Fnotice%3Dcorrected").text
+
+
+def test_done_in_a_folder_and_on_the_action_items_goes_back_to_the_same_list(client, loaded):
+    """The same rows and tab, at the row beside the one dealt with."""
+    rows = loaded.list_emails(folder="important", order="score")
+    held = [fraud.attachments_locked(row) for row in rows]
+    n = held.index(False)  # a held one has "Review warning" in place of Done
+    first, second = rows[n].id, rows[n + 1].id
+    page = client.get("/folder/important?limit=400&notice=busy").text
+    back = f"/folder/important?limit=400#mail-{second}"
+    assert f'action="/inbox/{first}/done?next={quote(back)}"' in page and f'id="mail-{second}"' in page
+    assert not held[-1]
+    last, before = rows[-1].id, rows[-2].id
+    assert f'action="/inbox/{last}/done?next={quote(f"/folder/important?limit=400#mail-{before}")}"' in page
+
+    tasks = client.get("/actions?status=all").text
+    task = loaded.list_actions(status=None)[0][0].id
+    assert f'action="/actions/{task}/complete?next={quote(f"/actions?status=all#task-{task}")}"' in tasks and f'id="task-{task}"' in tasks
+    client.post(f"/actions/{task}/complete")
+    assert f'action="/actions/{task}/reopen?next={quote(f"/actions?status=all#task-{task}")}"' in client.get("/actions?status=all").text
+
+
+def test_the_overdue_number_is_the_same_on_every_tab(settings, loaded):
+    client = TestClient(create_app(settings, loaded))
+    late, due_today = [action.id for action, _email in loaded.list_actions(status="open")[:2]]
+    with loaded.connect() as conn:
+        conn.execute("UPDATE action_items SET due_date = '2026-12-01'")
+        conn.execute("UPDATE action_items SET due_date = '2026-09-21' WHERE id = ?", (late,))
+        conn.execute("UPDATE action_items SET due_date = '2026-09-22' WHERE id = ?", (due_today,))  # the sample's day
+    for status in ("open", "all", "done", "nonsense"):
+        assert "1 overdue" in client.get(f"/actions?status={status}").text, status
+    client.post(f"/actions/{late}/complete")
+    assert "0 overdue" in client.get("/actions?status=done").text
+
+
+def test_the_full_email_page_marks_done_and_undoes_it(client, loaded):
+    page = client.get("/inbox/demo-newsletter").text
+    form = '<form method="post" action="/inbox/demo-newsletter/done?next=/inbox/demo-newsletter">'
+    undo = '<form method="post" action="/inbox/demo-newsletter/done?undo=1&next=/inbox/demo-newsletter">'
+    assert form in page and undo not in page
+    done = client.post("/inbox/demo-newsletter/done?next=/inbox/demo-newsletter")
+    assert undo in done.text and form not in done.text and "Marked done" in done.text
+    assert form in client.post("/inbox/demo-newsletter/done?undo=1&next=/inbox/demo-newsletter").text
+
+
+def _digests(store, count, first=date(2026, 1, 1)):
+    for i in range(count):
+        day = first + timedelta(days=i)
+        build_digest(store, as_of=day, generated_at=datetime.combine(day, datetime.min.time(), timezone.utc))
+
+
+def test_every_past_digest_is_listed_and_steps_to_the_ones_beside_it(settings, store):
+    _digests(store, 151)  # Jan 1 to May 31
+    client = TestClient(create_app(settings, store))
+    old = client.get("/digest?date=2026-01-02").text
+    assert 'href="/digest?date=2026-01-01"' in old and 'href="/digest?date=2026-01-03"' in old
+    seen, path = [], "/digests"
+    while path:
+        page = client.get(path).text
+        assert "of 151" in page
+        seen += re.findall(r'class="subj" href="/digest\?date=([\d-]+)"', page)
+        more = re.search(r'<a href="(/digests\?page=\d+)">Show 100 more</a>', page)
+        path = more and more.group(1)
+    assert len(seen) == 151 and seen == sorted(set(seen), reverse=True)
+
+
+def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loaded):
+    base = loaded.get_email("demo-newsletter")
+    for i in range(230):
+        email = copy.deepcopy(base)
+        email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
+        loaded.upsert_email(email)
+        loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
+    client = TestClient(create_app(settings, loaded))
+    total = len(loaded.flagged(limit=1000))
+    assert total >= 230
+    first = client.get("/fraud").text
+    counts = loaded.flagged_counts()
+    assert counts["all"] == total and counts["caution"] >= 230
+    assert f"{counts['held']} held, {counts['caution']} with a caution" in first and f"Showing 200 of {total}" in first
+    second = client.get("/fraud?page=2").text
+    listed = set(re.findall(r'data-email="([^"]+)"', first)) | set(re.findall(r'data-email="([^"]+)"', second))
+    assert len(listed) == total and "Previous 200" in second
+    assert len(client.get("/api/fraud", headers=PAGE).json()["flagged"]) == total
+
+
+def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
+    client = TestClient(create_app(settings, loaded))
+    assert "Sep 22, 2026" not in client.get("/inbox").text  # the sample's day: its own year isn't written
+    with loaded.connect() as conn:
+        conn.execute("UPDATE emails SET received_at = '2025-12-22T20:09:00+00:00' WHERE id = 'demo-newsletter'")
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox").text
+    assert "Dec 22, 2025, 3:09pm" in client.get("/inbox/demo-newsletter").text
+    detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
+    assert detail["when_full"] == "Dec 22, 2025, 3:09pm"

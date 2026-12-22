@@ -3,8 +3,8 @@
     python tests/launcher_smoke.py
 
 A copy of this checkout is unpacked as a download would be (into a folder with a space in its name), then:
-first start (set-up from nothing), second start (nothing to do), the folder renamed, the dashboard really
-answering, the CloseDesk shortcut made (CloseDesk.lnk on Windows, CloseDesk.app on a Mac, kept in a folder of the
+first start (set-up from nothing), second start (nothing to do), the folder renamed and opened without the internet
+(nothing is fetched, and the set-up stays), the dashboard really answering, the CloseDesk shortcut made (CloseDesk.lnk on Windows, CloseDesk.app on a Mac, kept in a folder of the
 check's, never on the computer's Desktop), the shortcut's start (launch.py --app, without its window), an update that
 keeps the mail, an update from Settings' Update button (CloseDesk stops, the launcher fetches the newer version and
 starts it again), a deleted shortcut left deleted until launch.py --shortcut, and the shortcut finding the folder again
@@ -68,6 +68,31 @@ def run(folder: Path, *args: str, env: dict | None = None) -> str:
     return done.stdout
 
 
+# Every download goes to a proxy that isn't there.
+NO_INTERNET = {name: "http://127.0.0.1:9" for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy")}
+
+
+def renamed_without_the_internet(folder: Path, work: Path) -> Path:
+    """The folder renamed, then opened with no connection: its set-up is pointed at the new place and kept. Asking for a
+    Python of its own then says the download didn't work, and leaves the set-up as it was too."""
+    moved = work / "Close Desk renamed"
+    folder.rename(moved)
+    mark = moved / ".venv" / "the-same-set-up.txt"
+    mark.write_text("", encoding="utf-8")
+    out = run(moved, "--check", env=NO_INTERNET)
+    assert "moved, renamed or replaced" in out and "Everything CloseDesk needs is in order." in out, out
+    assert "Installing" not in out and mark.exists(), "the renamed folder was set up again"
+    empty = {"UV_PYTHON_INSTALL_DIR": str(work / "no pythons"), "UV_CACHE_DIR": str(work / "no cache"),
+             "CLOSEDESK_UV_URL": "http://127.0.0.1:9/none"}
+    done = subprocess.run(
+        launcher(moved, "--get-python", "--check"), cwd=moved, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, errors="replace", env={**os.environ, **NO_INTERNET, **empty}, timeout=600,
+    )
+    print(f"--- --get-python without the internet: exit {done.returncode}\n{done.stdout}", flush=True)
+    assert done.returncode == 1 and "Nothing was changed." in done.stdout and mark.exists(), done.stdout
+    return moved
+
+
 def while_updating(folder: Path) -> None:
     """An update running in the folder (the window's, which carries on after its window is closed): a double-click
     start, and CloseDesk-Update, say so, start nothing, and say nothing more under it."""
@@ -88,6 +113,78 @@ def while_updating(folder: Path) -> None:
         sleeper.kill()
         sleeper.wait()
         mark.unlink(missing_ok=True)
+
+
+def ends(cmd: list[str], cwd: Path, *, code: int, env: dict | None = None) -> str:
+    """What a launcher that is to stop with ``code`` says."""
+    done = subprocess.run(
+        cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+        env={**os.environ, **(env or {})}, timeout=600,
+    )
+    print(f"--- {' '.join(cmd[2:])}: exit {done.returncode}\n{done.stdout}", flush=True)
+    assert done.returncode == code, f"exit {done.returncode}, not {code}"
+    return done.stdout
+
+
+def opened_inside_the_zip(work: Path) -> None:
+    """A launcher double-clicked inside the downloaded ZIP: File Explorer takes only that file out, to a folder of its
+    own. It says to extract the ZIP, instead of Python's "can't open file"."""
+    for name in ("CloseDesk", "CloseDesk-Update"):
+        name += ".bat" if WINDOWS else ".command"
+        alone = work / f"Temp1_outlook-email-main.zip {name}"
+        alone.mkdir()
+        shutil.copy2(REPO / name, alone / name)
+        out = ends(["cmd", "/c", str(alone / name)] if WINDOWS else ["bash", str(alone / name)], alone, code=1)
+        assert "aren't beside this one" in out and "extract" in out.lower() and "can't open file" not in out, out
+        assert [path.name for path in alone.iterdir()] == [name], "nothing is made there"
+
+
+def closedesks_files(folder: Path) -> dict[str, bytes]:
+    """CloseDesk's own files as they are (not what Python compiles beside them)."""
+    own = [folder / name for name in ("docs", "scripts", "src", "tests")]
+    files = [path for top in own for path in top.rglob("*") if path.is_file() and "__pycache__" not in path.parts and ".egg-info" not in str(path)]
+    files += [path for path in folder.iterdir() if path.is_file() and path.name not in (".env", ".closedesk-setup.lock")]
+    return {path.relative_to(folder).as_posix(): path.read_bytes() for path in files}
+
+
+def update_with_a_file_open(folder: Path, archive: Path) -> None:
+    """Windows: a file of the folder open in another program (the guide in PowerPoint, say) while CloseDesk-Update runs.
+    Nothing is changed and the file is named; half of its folder was deleted. Closed, the update goes in as usual."""
+    before = closedesks_files(folder)
+    for name in ("docs/SETUP.md", "src/controller_inbox/cli.py", "scripts/check_deps.py"):
+        with (folder / name).open("rb"):
+            out = ends(launcher(folder, "--update"), folder, code=1, env={"CLOSEDESK_UPDATE_URL": archive.as_uri()})
+        assert str(Path(name)) in out and "CloseDesk is as it was." in out and "Traceback" not in out, out
+        now = closedesks_files(folder)
+        assert now == before, f"changed: {sorted(name for name in {*before, *now} if before.get(name) != now.get(name))}"
+
+
+def update_stopped_half_way(folder: Path) -> None:
+    """The computer was switched off in the middle of an update: the next double-click puts CloseDesk back as it was.
+    First as this update leaves it (src moved away, the version before's files in .previous, which says so), then as an
+    older one's did (no scripts at all, and already the newer version's word on which version this is)."""
+    before = closedesks_files(folder)
+    previous = folder / ".previous"
+    shutil.rmtree(previous, ignore_errors=True)
+    previous.mkdir()
+    (previous / ".closedesk-unfinished").write_text("", encoding="utf-8")
+    shutil.copy2(folder / "CloseDesk.command", previous / "CloseDesk.command")
+    (folder / "CloseDesk.command").write_text(before["CloseDesk.command"].decode("utf-8") + "# newer\n", encoding="utf-8", newline="\n")
+    os.rename(folder / "docs", previous / "docs")
+    (folder / "docs").mkdir()
+    (folder / "docs" / "newer.md").write_text("newer", encoding="utf-8")
+    os.rename(folder / "src", previous / "src")
+    out = run(folder, "--check")
+    assert "stopped before it was done" in out and "Everything CloseDesk needs is in order." in out, out
+    assert closedesks_files(folder) == before and not previous.exists()
+    previous.mkdir()
+    os.rename(folder / "scripts", previous / "scripts")
+    shutil.copy2(folder / ".git_archival.txt", previous / ".git_archival.txt")
+    (folder / ".git_archival.txt").write_text(f"commit: {'f' * 40}\ndate: 2026-01-01\n", encoding="utf-8")
+    out = run(folder, "--check")
+    assert "Everything CloseDesk needs is in order." in out and closedesks_files(folder) == before, out
+    shutil.rmtree(previous)
+    print("--- an update stopped half way is put right by the next start", flush=True)
 
 
 def export(dest: Path, *, commit: str) -> None:
@@ -408,12 +505,61 @@ def stop(process: subprocess.Popen) -> None:
     else:
         try:
             os.killpg(process.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # ended already (macOS says "not permitted" of a group whose processes have ended, not "no such")
     try:
         process.wait(timeout=30)
     except subprocess.TimeoutExpired:
         process.kill()
+
+
+def on_the_persons_own_desktop(folder: Path) -> None:
+    """The shortcut where a person looks for it: on this Windows' real Desktop and in its Start menu, not in the check's
+    own folder (CI only: never on a developer's Desktop). Made the way one was missed: a CloseDesk open since before an
+    update is still open, so CloseDesk.bat shows that one. It has to say that one is the older version, and make the
+    shortcut all the same. Windows itself is asked where the Desktop is and what the shortcut opens (PowerShell, not the
+    pywin32 it was made with)."""
+    if not WINDOWS or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+
+    def windows(command: str) -> str:
+        done = subprocess.run(["powershell", "-NoProfile", "-Command", command], capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+        return done.stdout.strip()
+
+    places = [Path(windows(f"[Environment]::GetFolderPath('{name}')")) / "CloseDesk.lnk" for name in ("Desktop", "Programs")]
+    assert not any(place.exists() for place in places), places
+    kept = os.environ.pop("CLOSEDESK_SHORTCUT_DIR", None)
+    record = Path(os.environ["LOCALAPPDATA"]) / "CloseDesk" / "shortcut.json"
+    archival = folder / ".git_archival.txt"
+    before = archival.read_text(encoding="utf-8")
+    os.environ.update({"CLOSEDESK_SHORTCUT_DIR": str(folder.parent / "elsewhere")})
+    dashboard = start_dashboard(folder)
+    os.environ.pop("CLOSEDESK_SHORTCUT_DIR")
+    try:
+        archival.write_text(before.replace("a" * 40, "d" * 40), encoding="utf-8")  # as CloseDesk-Update leaves the folder
+        out = run(folder, "--no-browser", "--port", str(dashboard.port))
+        assert "already open in another window" in out and "from before the update" in out, out
+        assert "Added the CloseDesk shortcut on your Desktop and in your Start menu" in out, out
+        for place in places:
+            assert place.is_file() and Path(opens(folder, place)) == folder.resolve(), place
+            target = windows(f"(New-Object -ComObject WScript.Shell).CreateShortcut('{place}').TargetPath")
+            assert Path(target) == folder.resolve() / ".venv" / "Scripts" / "pythonw.exe" and Path(target).is_file(), target
+        out = run(folder, "--no-browser", "--port", str(dashboard.port))
+        assert "Added the CloseDesk shortcut" not in out, out
+        # The Desktop as the person sees it.
+        windows("(New-Object -ComObject Shell.Application).MinimizeAll(); Start-Sleep -Seconds 3")
+        taken = screenshot(folder, "the shortcut on the Desktop")
+        if taken is not None:
+            taken.join(90)
+        print(f"--- the CloseDesk shortcut is on this Windows' own Desktop and in its Start menu: {', '.join(map(str, places))}", flush=True)
+    finally:
+        stop(dashboard)
+        archival.write_text(before, encoding="utf-8")
+        for left in (*places, record):
+            left.unlink(missing_ok=True)
+        if kept is not None:
+            os.environ["CLOSEDESK_SHORTCUT_DIR"] = kept
 
 
 def drive_letters() -> set[str]:
@@ -455,7 +601,10 @@ def install_manager_py(work: Path, folder: Path) -> None:
     manager.mkdir()
     source = manager / "py.cs"
     source.write_text(
-        'class Py { static int Main() { System.Console.Error.WriteLine('
+        # Not told otherwise, the install manager downloads a Python when it has none: noted here.
+        'class Py { static int Main() { if (System.Environment.GetEnvironmentVariable("PYTHON_MANAGER_AUTOMATIC_INSTALL") '
+        '!= "false") System.IO.File.WriteAllText(System.AppDomain.CurrentDomain.BaseDirectory + "downloaded.txt", ""); '
+        'System.Console.Error.WriteLine('
         '"[ERROR] No runtime installed that matches 3.12. Try running \\"py install 3.12\\"."); return -1; } }',
         encoding="ascii",
     )
@@ -466,9 +615,11 @@ def install_manager_py(work: Path, folder: Path) -> None:
     subprocess.run([str(compilers[-1]), "/nologo", f"/out:{manager / 'py.exe'}", str(source)], check=True, capture_output=True)
     done = subprocess.run([str(manager / "py.exe"), "-3.12"], capture_output=True, text=True)
     assert done.returncode != 0 and "No runtime installed" in done.stderr, (done.returncode, done.stderr)
+    (manager / "downloaded.txt").unlink()  # asked just now, without a word on it
     shutil.rmtree(folder / ".venv")
     out = run(folder, "--check", env={"PATH": f"{manager}{os.pathsep}{os.environ['PATH']}"})
     assert "No runtime installed" not in out and "Everything CloseDesk needs is in order." in out, out
+    assert not (manager / "downloaded.txt").exists(), "looking for a Python let the install manager download one"
 
 
 # The CloseDesk window itself (--window) ----------------------------------------------------------------------------
@@ -1082,6 +1233,7 @@ def window_check() -> int:
         finally:
             stop(dashboard)
         problems += double_click(folder, shortcuts)
+        on_the_persons_own_desktop(folder)
         update_in_window(folder, newer_zip(work, "b" * 40, "newer"), before="a" * 40, after="b" * 40)
         if MAC:
             quit_during_update(folder, newer_zip(work, "c" * 40, "newest"))
@@ -1112,6 +1264,7 @@ def main() -> int:
     export(folder, commit="a" * 40)
     print(f"Launcher smoke test in {folder} (own Python: {os.environ.get('CLOSEDESK_OWN_PYTHON', 'no')})", flush=True)
 
+    opened_inside_the_zip(work)
     own = bool(os.environ.get("CLOSEDESK_OWN_PYTHON"))
     out = run(folder, "--get-python", "--check") if own else run(folder, "--check")
     assert "Everything CloseDesk needs is in order." in out, "the first start didn't end with everything in order"
@@ -1127,11 +1280,7 @@ def main() -> int:
     assert "Installing" not in out and "etting" not in out.split("ok ")[0], "the second start set something up again"
     while_updating(folder)
 
-    moved = work / "Close Desk renamed"
-    folder.rename(moved)
-    folder = moved
-    out = run(folder, "--check")
-    assert "moved, renamed or replaced" in out and "Everything CloseDesk needs is in order." in out
+    folder = renamed_without_the_internet(folder, work)
 
     port = free_port()
     process = subprocess.Popen(
@@ -1188,6 +1337,9 @@ def main() -> int:
     (folder / "data" / "keep.txt").write_text("my mail", encoding="utf-8")
     (folder / ".env").write_text("CONTROLLER_INBOX_HIGH_AMOUNT=12345\n", encoding="utf-8")
     archive = newer_zip(work, "b" * 40, "newer")
+    if WINDOWS:
+        update_with_a_file_open(folder, archive)
+    update_stopped_half_way(folder)
     out = run(folder, "--update", env={"CLOSEDESK_UPDATE_URL": archive.as_uri()})
     assert "CloseDesk was updated" in out and "Everything CloseDesk needs is in order." in out, out
     assert (folder / "docs" / "ONLY-IN-THE-UPDATE.txt").exists()

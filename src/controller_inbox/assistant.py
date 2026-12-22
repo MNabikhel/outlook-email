@@ -15,12 +15,14 @@ conversation, and "Ask about this meeting" lists the mail about that meeting.
 
 from __future__ import annotations
 
+import contextlib
+import functools
 import json
 import logging
 import re
 import time
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -28,9 +30,15 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, chats, documents, memo, model_fit, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, memo, model_fit, pay_accounts, payment_questions, semantic, table_lookup, vision
+from controller_inbox.asked import MONTH as _MONTH
+from controller_inbox.asked import WEEKDAY as _WEEKDAY
+from controller_inbox.asked import named_day as _named_day
+from controller_inbox.classify import own_words
+from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.config import Settings
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.extract import extraction_failed
+from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -38,6 +46,7 @@ from controller_inbox.local_llm import (
     Thought,
     ToolsUnsupported,
     WasThinking,
+    ask_again_if_silent,
     chat_with_tools,
     chat_load_size,
     check_model,
@@ -48,6 +57,7 @@ from controller_inbox.local_llm import (
     ensure_context,
     step_back_offer,
     failure_note,
+    hung_up,
     memory_advice,
     ran_out_of_memory,
     llm_active,
@@ -56,9 +66,10 @@ from controller_inbox.local_llm import (
     reader_load_problem,
     reply_budget,
     stream_text,
+    token_context,
     use_chat_model,
 )
-from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, DocumentType, EmailRecord, Importance
+from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, AttachmentRecord, DocumentType, EmailRecord, Importance
 from controller_inbox.money import fmt_money
 from controller_inbox.reading import ungrounded_amounts
 from controller_inbox.store import Store
@@ -66,7 +77,7 @@ from controller_inbox.store import Store
 log = logging.getLogger(__name__)
 
 MAX_SOURCES = 6
-MAX_QUESTION = 1000
+MAX_QUESTION = 4000  # characters, with an email or a list pasted into it; static/ui/waiting.js says it too
 TOOL_ROOM = 6000  # characters the first file-reading prompt leaves free for tool results
 MIN_FILE_ROOM = 800
 # File text beside a query that worked the answer out (prompt characters, about 4,000 tokens): enough for its
@@ -81,7 +92,7 @@ _STOP = documents.STOP_WORDS | set(
     now off once only other out over own same she should so some such than then these they those through too under
     until up very were while whom would yours anything something everything find get give got let lets list anyone
     inbox need needs know see say said thanks thank hi hello hey look looking one want wants mean means ask asks
-    asking happen happened going think new last recent latest gotten
+    asking happen happened going think new last recent latest gotten many much send sends sent sending
     """.split()
 )
 _TODAY = re.compile(
@@ -185,12 +196,6 @@ def _stays_on(store: Store, current: EmailRecord, question: str, *, about_today:
     return [current, *_nearest(current, conversation)]
 
 
-# A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
-_MONTH = (
-    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
-    r"nov(?:ember)?|dec(?:ember)?)\.?(?![a-z])"
-)
-_WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 # A day or period a calendar question can name.
 _A_DAY = (
     rf"(?:today|tonight|tomorrow|yesterday|{_WEEKDAY}|(?:this|next|last) (?:week(?:end)?|month)|this (?:afternoon|morning)|"
@@ -211,135 +216,8 @@ _BOOKED = re.compile(
     re.I,
 )
 _NOT_MEETINGS = re.compile(r"\b(?:due|pa(?:y|id)\w*|wires?|invoices?|deadlines?|tasks?)\b", re.I)
-# "What meetings did I have", "what was on my calendar": a date gone by is this year's, a weekday the last one.
-_PAST = re.compile(r"\b(?:did|was|were|had|yesterday|last)\b", re.I)
-
-_MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
-_DATE_PATTERNS = (
-    re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b"),  # 2026-12-01
-    re.compile(rf"\b{_MONTH}\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", re.I),  # Nov 23, December 1st
-    re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{_MONTH}", re.I),  # 23 November, the 23rd of November
-    re.compile(r"\b(\d{1,2})/(\d{1,2})\b"),  # 12/1
-    re.compile(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I),  # the 23rd
-)
-
-
-def _named_day(question: str, today: date) -> date | None:
-    """The date a question names ("Nov 23", "December 1st", "23 November", "12/1", "the 23rd", "2026-12-01"); None
-    when it names none. Without a year it is the nearest one: this year's (or this month's) when it is still to
-    come, gone by within the calendar's week back, or asked of in the past tense ("what did I have on Sep 21?");
-    else the next one ("the 31st" asked in September is October 31). A weekday beside a date ("Monday Nov 23") is
-    that date."""
-    past = bool(_PAST.search(question or ""))
-
-    def nearest(candidates: list[date]) -> date | None:
-        gone = [found for found in candidates if found <= today]
-        coming = [found for found in candidates if found >= today]
-        if gone and (past or (today - max(gone)).days <= CALENDAR_DAYS_BACK):
-            return max(gone)
-        return min(coming) if coming else None
-
-    def dated(month: int, day: int) -> date | None:
-        candidates = []
-        for year in range(today.year - 1, today.year + 5):
-            try:
-                candidates.append(date(year, month, day))
-            except ValueError:
-                continue
-        return nearest(candidates)
-
-    text = question or ""
-    for index, pattern in enumerate(_DATE_PATTERNS):
-        match = pattern.search(text)
-        if not match:
-            continue
-        try:
-            if index == 0:
-                return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
-            if index == 1:
-                return dated(_MONTH_NAMES.index(match.group(1).lower()[:3]) + 1, int(match.group(2)))
-            if index == 2:
-                return dated(_MONTH_NAMES.index(match.group(2).lower()[:3]) + 1, int(match.group(1)))
-            if index == 3:
-                first, second = int(match.group(1)), int(match.group(2))
-                # Month first, as Outlook in the US writes it, unless that can't be a month ("23/11").
-                month, day = (second, first) if first > 12 else (first, second)
-                return dated(month, day)
-            day = int(match.group(1))
-            candidates = []
-            for step in range(-1, 13):  # last month, this month, and the months after it that have that day
-                year, month = today.year + (today.month - 1 + step) // 12, (today.month - 1 + step) % 12 + 1
-                try:
-                    candidates.append(date(year, month, day))
-                except ValueError:
-                    continue
-            return nearest(candidates)
-        except ValueError:
-            return None
-    return None
-
-
-CALENDAR_DAYS_BACK = 7
+CALENDAR_DAYS_BACK = asked.DAYS_BACK
 CALENDAR_DAYS_AHEAD = 21
-_DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
-_MONTHS_ALL = "january february march april may june july august september october november december".split()
-
-
-def _period(question: str, today: date) -> tuple[list[date], str] | None:
-    """The days a calendar question asks about, and how to say them: a date it names, today, tomorrow, the day after
-    tomorrow, yesterday, a weekday (the coming one, a week on after "next" when it is today, the last one in the past
-    tense), this, next or last week, this weekend, this or next month, or a month by name ("in October"). None when it
-    names none."""
-    lower = " ".join((question or "").lower().split())
-    past = bool(_PAST.search(lower))
-
-    def one(day: date) -> tuple[list[date], str]:
-        return [day], f"on {day:%A %B} {day.day}"
-
-    def span(first: date, last: date, said: str) -> tuple[list[date], str]:
-        return [first + timedelta(days=i) for i in range((last - first).days + 1)], said
-
-    def month_end(first: date) -> date:
-        return date(first.year + first.month // 12, first.month % 12 + 1, 1) - timedelta(days=1)
-
-    if (named := _named_day(question, today)) is not None:
-        return one(named)  # a date beats a weekday word ("Monday Nov 23" is November 23)
-    if re.search(r"\bday after tomorrow\b", lower):
-        return one(today + timedelta(days=2))
-    if re.search(r"\btomorrow\b", lower):
-        return one(today + timedelta(days=1))
-    if re.search(r"\byesterday\b", lower):
-        return one(today - timedelta(days=1))
-    if re.search(r"\b(?:today|tonight|this (?:morning|afternoon|evening))\b", lower):
-        return one(today)
-    monday = today - timedelta(days=today.weekday())
-    if re.search(r"\bnext weekend\b", lower):
-        return span(monday + timedelta(days=12), monday + timedelta(days=13), "next weekend")
-    if re.search(r"\bweekend\b", lower):
-        return span(monday + timedelta(days=5), monday + timedelta(days=6), "this weekend")
-    if re.search(r"\blast week\b", lower):
-        return span(monday - timedelta(days=7), monday - timedelta(days=1), "last week")
-    if re.search(r"\bnext week\b", lower):
-        return span(monday + timedelta(days=7), monday + timedelta(days=13), "next week")
-    if re.search(r"\b(?:this|the) week\b", lower):
-        return span(monday, today, "this week") if past else span(today, monday + timedelta(days=6), "this week")
-    if re.search(r"\bnext month\b", lower):
-        first = month_end(today) + timedelta(days=1)
-        return span(first, month_end(first), "next month")
-    if re.search(r"\b(?:this|the) month\b", lower):
-        return span(today.replace(day=1), today, "this month") if past else span(today, month_end(today), "this month")
-    if month := re.search(rf"\b(?:in|during|for|through|throughout)\s+{_MONTH}", lower):
-        number = _MONTH_NAMES.index(month.group(1)[:3]) + 1
-        year = today.year + (1 if number < today.month and not past else 0)
-        first = date(year, number, 1)
-        return span(first, month_end(first), f"in {_MONTHS_ALL[number - 1].capitalize()}")
-    if (named := next((i for i, name in enumerate(_DAY_NAMES) if re.search(rf"\b{name}s?\b", lower)), None)) is not None:
-        last = bool(re.search(rf"\blast {_DAY_NAMES[named]}\b", lower))
-        if past or last:
-            return one(today - timedelta(days=(today.weekday() - named) % 7 or (7 if last else 0)))
-        ahead = (named - today.weekday()) % 7 or (7 if re.search(rf"\bnext {_DAY_NAMES[named]}\b", lower) else 0)
-        return one(today + timedelta(days=ahead))
-    return None
 
 
 # A line of the calendar's listing starts "2026-09-23 09:30–09:45", or "2026-09-29 09:00 to 2026-10-01 17:00" for a
@@ -387,10 +265,11 @@ def _listed_days(row: str) -> tuple[str, str]:
     return (match.group(1), match.group(2) or match.group(1)) if match else (row[:10], row[:10])
 
 
-def _meetings_for(question: str, listing: str, today: str, ref: str = "") -> str:
+def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: tuple[date | None, date | None] = (None, None)) -> str:
     """The answer to "am I free Friday?" without a model: how many meetings there are on the days a question names
-    (``_period``), or in the next seven days, then the calendar's lines for them. A meeting over several days is on
-    each of them; one cancelled or shown as free isn't counted. ``ref`` cites the calendar ("[1]")."""
+    (``asked.days``), or in the next seven days, then the calendar's lines for them. A meeting over several days is on
+    each of them; one cancelled or shown as free isn't counted. ``ref`` cites the calendar ("[1]"). ``read``: the first
+    and last day CloseDesk has of the Outlook calendar; on a day outside them it says it can't tell, not "nothing"."""
     from controller_inbox.calendar_events import SHOWN_FREE
 
     rows = [line for line in listing.splitlines()[1:] if line.strip()]
@@ -398,21 +277,67 @@ def _meetings_for(question: str, listing: str, today: str, ref: str = "") -> str
         day = date.fromisoformat(today) if today else date.today()
     except ValueError:
         day = date.today()
-    days, when = _period(question, day) or ([day + timedelta(days=i) for i in range(7)], "in the next seven days")
-    first, last = days[0].isoformat(), days[-1].isoformat()
-    chosen = [row for row in rows if _listed_days(row)[0] <= last and _listed_days(row)[1] >= first]
-    if not chosen:
-        return f"Nothing on your calendar {when}{ref}."
-    cancelled = sum(1 for row in chosen if "CANCELLED" in row)
-    free = sum(1 for row in chosen if "CANCELLED" not in row and f" · {SHOWN_FREE}" in row)
-    on = len(chosen) - cancelled - free
-    if not on:
+    asked_for = asked.days(question, day)
+    parts = asked_for.parts if asked_for else ((day, day + timedelta(days=6), "in the next seven days"),)
+
+    def on_days(row: str, first: date, last: date) -> bool:
+        return _listed_days(row)[0] <= last.isoformat() and _listed_days(row)[1] >= first.isoformat()
+
+    chosen = [row for row in rows if any(on_days(row, first, last) for first, last, _said in parts)]
+    cancelled = {row for row in chosen if "CANCELLED" in row}
+    free = {row for row in chosen if row not in cancelled and f" · {SHOWN_FREE}" in row}
+    on = sum(1 for row in chosen if row not in cancelled and row not in free)
+    busy, clear, unknown = [], [], []
+    for first, last, said in parts:
+        edges = _outside(first, last, read)
+        if any(on_days(row, first, last) for row in chosen if row not in cancelled and row not in free):
+            busy.append(said)
+        elif edges != "all":
+            clear.append(said + (f" up to {_long_day(read[1], day)}" if edges == "after" else f" from {_long_day(read[0], day)}" if edges == "before" else ""))
+        if edges:
+            unknown.append((first, last, said, edges))
+    lines = []
+    if on:
+        also = f" ({len(free)} more shown as free)" if free else ""
+        nothing = f", and nothing {asked.said_together(clear, 'or')}" if clear else ""
+        lines.append(f"You have {on} meeting{'' if on == 1 else 's'} {asked.said_together(busy)}{ref}{also}{nothing}:")
+    elif chosen:
         why = "cancelled or shown as free" if free and cancelled else "shown as free" if free else "cancelled"
-        lead = f"Nothing on your calendar {when}{ref}: what is there is {why}."
+        lines.append(f"Nothing on your calendar {asked.said_together(clear or [said for *_days, said in parts], 'or')}{ref}: what is there is {why}.")
+    elif clear:
+        lines.append(f"Nothing on your calendar {asked.said_together(clear, 'or')}{ref}.")
+    lines += [f"- {_readable_day(row)}" for row in chosen]
+    if unknown:
+        lines.append(f"{_not_read(unknown, read)}{'' if lines else ref}.")
+    return "\n".join(lines) if chosen else " ".join(lines)
+
+
+def _long_day(day: date, today: date) -> str:
+    """"March 20", with its year when that isn't this one's."""
+    return f"{day:%B} {day.day}{'' if day.year == today.year else f', {day.year}'}"
+
+
+def _outside(first: date, last: date, read: tuple[date | None, date | None]) -> str:
+    """Whether days are "all" outside those read of the Outlook calendar, partly "after" or "before" them, or not ("")."""
+    low, high = read
+    if (high and first > high) or (low and last < low):
+        return "all"
+    return "after" if high and last > high else "before" if low and first < low else ""
+
+
+def _not_read(unknown: list[tuple[date, date, str, str]], read: tuple[date | None, date | None]) -> str:
+    """"CloseDesk reads your Outlook calendar only up to March 20, 2027, so it can't say about April 15"."""
+    late = [part for part in unknown if part[3] == "after" or (part[3] == "all" and read[1] and part[0] > read[1])]
+    limit = " and ".join(
+        ([f"from {read[0]:%B} {read[0].day}, {read[0].year}"] if len(late) < len(unknown) else [])
+        + ([f"up to {read[1]:%B} {read[1].day}, {read[1].year}"] if late else [])
+    )
+    whole = [part for part in unknown if part[3] == "all"]
+    if whole:
+        about = asked.said_together([re.sub(r"^(?:on|in) ", "", part[2]) for part in whole], "or")
     else:
-        also = f" ({free} more shown as free)" if free else ""
-        lead = f"You have {on} meeting{'' if on == 1 else 's'} {when}{ref}{also}:"
-    return "\n".join([lead, *(f"- {_readable_day(row)}" for row in chosen)])
+        about = "the days after" if len(late) == len(unknown) else "the days before" if not late else "the days outside those"
+    return f"CloseDesk reads your Outlook calendar only {limit}, so it can't say about {about}"
 
 
 def asks_about_meetings(question: str) -> bool:
@@ -435,39 +360,78 @@ class CalendarSource(EmailRecord):
     """The calendar as a source, with its meetings (id, day, subject) so a citation opens the one it names."""
 
     meetings: list[dict] = field(default_factory=list)
+    brought_by: list[str] = field(default_factory=list)  # the emails whose invitations they are
+    # The first and last day CloseDesk has of the Outlook calendar, when it reads it.
+    read: tuple[date | None, date | None] = (None, None)
 
 
 def calendar_source(store: Store, settings: Settings, today: str = "", question: str = "") -> EmailRecord | None:
     """The calendar as one numbered source for the chat, as lines the model reads (times in the app's time zone):
     the meetings on the days the ``question`` names ("tomorrow", "Friday", "December 15", "next week"), else from
     today to three weeks on. Only those days, so a full calendar can't push the day asked about out of the prompt.
-    None when there are no meetings in the calendar's weeks, nor on the days asked about."""
+    None when there are no meetings in the calendar's weeks, nor on the days asked about. Days the Outlook calendar
+    hasn't been read for are said to be, not to be free."""
     from controller_inbox import calendar_events
 
     try:
         day = date.fromisoformat(today) if today else datetime.now(settings.tz).date()
     except ValueError:
         day = datetime.now(settings.tz).date()
-    period = _period(question, day) if question else None
-    if period is not None and not (day - timedelta(days=366) <= period[0][0] and period[0][-1] <= day + timedelta(days=366)):
-        period = None
-    days, when = period or ([day, day + timedelta(days=CALENDAR_DAYS_AHEAD)], "")
-    first, last = days[0], days[-1]
-    meetings = [calendar_events.shown(meeting, settings.tz)
-                for meeting in _meetings_between(store, *calendar_events.utc_range(first, last, settings.tz))]
-    if not meetings:
+    named = asked.days(question, day) if question else None
+    if named is not None and not all(day - _LONGEST_ASKED <= first and last <= day + _LONGEST_ASKED for first, last, _said in named.parts):
+        named = None
+    parts = named.parts if named else ((day, day + timedelta(days=CALENDAR_DAYS_AHEAD), ""),)
+    read = _days_read(store, settings)
+    meetings: list[dict] = []
+    spans = []
+    for first, last, when in parts:
+        found = [calendar_events.shown(meeting, settings.tz)
+                 for meeting in _meetings_between(store, *calendar_events.utc_range(first, last, settings.tz))]
+        have = {meeting["id"] for meeting in meetings}
+        meetings += [meeting for meeting in found if meeting["id"] not in have]
+        if first == last:
+            span = f"on {first:%A %B} {first.day}, {first.year}"
+        else:
+            span = f"from {first:%A %B} {first.day} to {last:%A %B} {last.day}, {last.year}" + (f" ({when})" if when else "")
+        # Nothing on the days asked about is said, when the calendar has meetings around them: the user is free then.
+        edges = _outside(first, last, read)
+        spans.append(span + ("" if found else ": not known" if edges == "all" else ": none on the days read" if edges else ": none"))
+    unknown = [(*part, edges) for part in parts if named and (edges := _outside(part[0], part[1], read))]
+    if not meetings and not unknown:
         around = calendar_events.utc_range(day - timedelta(days=CALENDAR_DAYS_BACK), day + timedelta(days=CALENDAR_DAYS_AHEAD), settings.tz)
-        if period is None or not _meetings_between(store, *around):
+        if named is None or not _meetings_between(store, *around):
             return None
+    meetings.sort(key=lambda meeting: meeting["start"])
     zone = getattr(settings.tz, "key", str(settings.tz))
     lines = "\n".join(_calendar_times(line) for line in calendar_events.listing(meetings).splitlines())
-    if first == last:
-        span = f"Meetings on {first:%A %B} {first.day}, {first.year}"
-    else:
-        span = f"Meetings from {first:%A %B} {first.day} to {last:%A %B} {last.day}, {last.year}" + (f" ({when})" if when else "")
-    # Nothing on the days asked about is said, when the calendar has meetings around them: the user is free then.
-    body = f"{span}{'' if meetings else ': none'}; today is {day:%A %B} {day.day}. Times are {zone}.\n" + lines
-    return _calendar_record(body, meetings)
+    limit = f" {_not_read(unknown, read)}." if unknown else ""
+    body = f"Meetings {'; '.join(spans)}; today is {day:%A %B} {day.day}. Times are {zone}.{limit}\n" + lines
+    record = _calendar_record(body, meetings)
+    record.read = read
+    return record
+
+
+# A day further off than this is no day a question about the calendar means.
+_LONGEST_ASKED = timedelta(days=3660)
+
+
+def _days_read(store: Store, settings: Settings) -> tuple[date | None, date | None]:
+    """The first and the last whole day CloseDesk has of the Outlook calendar; (None, None) when it isn't read."""
+    from controller_inbox import outlook_sync
+
+    if (read := outlook_sync.calendar_read(store)) is None:
+        return None, None
+    return read.start.astimezone(settings.tz).date() + timedelta(days=1), read.end.astimezone(settings.tz).date() - timedelta(days=1)
+
+
+def _calendar_empty(store: Store) -> str:
+    """The answer to a question about a calendar with no meetings in the weeks around today."""
+    from controller_inbox import outlook_sync
+
+    if outlook_sync.calendar_on(store):
+        return "There are no meetings in your calendar in the weeks around today."
+    return ("There are no meetings in CloseDesk's calendar. It has only the invitations in your mail until you turn on "
+            "your Outlook calendar, in Settings → Sync inbox.")
 
 
 def _meetings_between(store: Store, start: str, end: str) -> list[dict]:
@@ -484,6 +448,7 @@ def _calendar_record(body: str, meetings: list[dict]) -> CalendarSource:
     them) the ones a citation can open."""
     return CalendarSource(
         meetings=[{"id": m["id"], "day": m["start"][:10], "subject": m["subject"]} for m in meetings],
+        brought_by=[str(m["email_id"]) for m in meetings if m.get("email_id")],
         id="calendar",
         subject="Your calendar",
         sender_name="Calendar",
@@ -550,7 +515,7 @@ def meeting_sources(
     store: Store, settings: Settings, meeting: dict, email_id: str | None = None, report: dict | None = None
 ) -> list[EmailRecord]:
     """The sources for a question about one meeting: the meeting itself (as a calendar source), and the mail about
-    it (its invitation, then mail near its date naming its title or from its people). The open email leads.
+    it (its invitation, then mail near its date naming its title, or its people's from just before). The open email leads.
     ``report`` gets how many emails about it are held as possible payment fraud ("held")."""
     from controller_inbox import calendar_events
 
@@ -559,7 +524,7 @@ def meeting_sources(
     lines = "\n".join(_calendar_times(line) for line in calendar_events.listing([shown]).splitlines())
     calendar = _calendar_record(f"The meeting asked about. Times are {zone}.\n" + lines, [shown])
     # Held mail about a meeting (a lookalike's "updated dial-in") is no source: it never reaches the model.
-    about = calendar_events.related_mail(store, meeting, limit=MAX_SOURCES)
+    about = calendar_events.related_mail(store, meeting, limit=MAX_SOURCES, own={settings.mailbox.lower()})
     mail = [email for email in about if not attachments_locked(email)]
     if report is not None:
         report["held"] = len(about) - len(mail)
@@ -572,18 +537,22 @@ def meeting_sources(
 # Help with CloseDesk itself: the things it names, not "how do I" alone ("How do I approve it?" is about the email).
 _HELP = re.compile(
     r"\b(closedesk|lm studio|ollama|bionic|local model|the model|install\w*|set ?up (?:the )?(?:app|model|server|outlook)|"
-    r"export\w* (?:my |the )?(?:mail|e-?mails?|messages?|from outlook)|drop folder|inbox/incoming|outlook profile|launcher|"
+    r"export\w* (?:my |the )?(?:mail|e-?mails?|messages?|from outlook)|drop folder|inbox/incoming|sync inbox|"
+    r"(?:connect|link|sync)\w* (?:[\w']+ ){0,3}outlook|(?:updat\w+|upgrad\w+|back(?:ing)? ?up) (?:my |the )?closedesk|outlook profile|launcher|"
     r"start (?:the )?server|process new mail)\b",
     re.I,
 )
 # The words a help question asks with, left out with what it names: "how do I set up LM Studio?" searches nothing.
 _HOW = re.compile(r"\b(how (?:do|can|should) (?:i|we)|how to|set ?up|setting up|start|run|use|get|work|works)\b", re.I)
 
+# "Which bills are due next week?": the invoices to pay, as Bills to pay lists them.
+_BILLS_ASKED = re.compile(r"\b(?i:invoices?|bills)\b|\bbill\b")
+
 _INTENTS = [
     (re.compile(r"\b(repl(?:y|ies)|respond|answer|get back)\b", re.I), [DocumentType.REPLY_NEEDED]),
     (re.compile(r"\b(approv\w*|sign[- ]?off)\b", re.I), [DocumentType.APPROVAL_REQUEST, DocumentType.EXPENSE_REPORT]),
     (re.compile(r"\b(meetings?|invite\w*|calendar)\b", re.I), [DocumentType.MEETING]),
-    (re.compile(r"\binvoices?\b", re.I), [DocumentType.AP_INVOICE]),
+    (re.compile(r"\b(?:invoices?|bills)\b", re.I), [DocumentType.AP_INVOICE]),  # "bill" alone is also a name
     (
         re.compile(r"\b(fraud|scam|phish\w*|suspicious|bank details?|wire change)\b", re.I),
         [DocumentType.PAYMENT_INSTRUCTION_CHANGE],
@@ -661,14 +630,19 @@ ANSWER_FROM_READING = (
 HELP_TEXT = (
     "Quick help:\n"
     "- **Add mail:** in Outlook, drag emails into the `inbox/incoming` folder, then click **Process new mail**.\n"
+    "- **Classic Outlook on Windows:** Settings → Sync inbox → **Connect to Outlook**, and CloseDesk copies your mail "
+    "by itself. It only reads Outlook.\n"
     "- **Local model (optional):** open LM Studio, load a small instruct model, and start its server "
-    "(Developer tab → Start). CloseDesk finds it on its own; Setup shows the status.\n"
+    "(Developer tab → Start). CloseDesk finds it on its own; Settings shows the status.\n"
     "- **No model?** Everything still works: mail is sorted, summarized, and the digest is written.\n"
-    "- **Inbox type:** Setup → *What kind of inbox is this?* (General or Finance).\n"
+    "- **Inbox type:** Settings → *What kind of inbox is this?* (General or Finance).\n"
+    "- **Backup:** Settings → Backups → **Back up now**.\n"
+    "- **Update:** CloseDesk asks as it opens when a newer version is out; Settings → *This copy* shows which one you have.\n"
     "Ask me things like *what's urgent today*, *emails from Maya*, or *invoice 10482*."
 )
 
-FRAUD_WARNING = "One of these emails asks to change payment details. Verify by phone before doing anything."
+FRAUD_WARNING = "One of these emails is held as possible payment fraud. Verify by phone before doing anything."
+CAUTION_WARNING = "Check before paying: one of these emails has a payment caution. Call its sender on a number you already have, not one from the email."
 
 DRAFT_SYSTEM = (
     "You write short, polite email replies for a busy professional. Plain text only, no subject line. "
@@ -677,6 +651,8 @@ DRAFT_SYSTEM = (
     "End with 'Best,' on its own line and '[Your name]' on the next."
 )
 
+CALL_FIRST_NOTE = "Call first, on a number you already have: this email has a payment caution, so the draft confirms nothing."
+
 FRAUD_REPLY = (
     "Don't reply to this thread, and don't send or update any payment details from it.\n\n"
     "Call the sender on a phone number you already have on file (not one from this email) and confirm the "
@@ -684,9 +660,29 @@ FRAUD_REPLY = (
 )
 
 
+MAX_TERMS = 10  # words of a question the mail is searched for
+# "Haven't", "isnt": no word to search for, nor is the "haven" or "didn" before the apostrophe.
+_NOT_A_WORD = re.compile(r"\b\w+n['’]t\b|\b(?:have|has|had|is|are|was|were|does|did|do|would|could|should|wo|ca)nt\b", re.I)
+
+
 def keywords(text: str) -> list[str]:
-    """The words to search the mail for: a word as the passage search and past answers read it."""
-    return documents.terms(text, stop=_STOP)[:10]
+    """The words to search the mail for: a word as the passage search and past answers read it. Of a long question,
+    the ones that say most: a code or a figure ("PO-5521", wherever it stands), a name, then the other words of the
+    sentence that asks, before those of a text pasted with it."""
+    text = _NOT_A_WORD.sub(" ", text)
+    found = documents.terms(text, stop=_STOP)
+    if len(found) <= MAX_TERMS:
+        return found
+    sentences = [part for part in re.split(r"(?<=[.?!])\s+|\n+", text) if part.strip()]
+    asking = [part for part in sentences if part.rstrip().endswith("?")] or [sentences[0], sentences[-1]]
+    asked_words = set(documents.terms("\n".join(asking), stop=_STOP))
+
+    def place(term: str) -> int:
+        kind = 0 if any(ch.isdigit() for ch in term) else 1 if _distinctive(term, text) else 2
+        return kind if term in asked_words else kind + 3
+
+    kept = set(sorted(found, key=place)[:MAX_TERMS])
+    return [term for term in found if term in kept]
 
 
 def is_fraud(email: EmailRecord) -> bool:
@@ -709,14 +705,18 @@ def pick_sources(
     question about how the open email came about, the ids of its conversation, oldest first ("thread").
 
     With an email open, a question stays on it unless it asks about other mail: on the email alone when it points
-    there or the email answers it, on the email and its conversation when their words do.
+    there or the email answers it, on the email and its conversation when their words do. When all mail was looked at
+    for what falls due or has an amount, ``report`` gets the words ("terms") and the kinds of mail ("kinds") it names.
     """
-    about_today = bool(_TODAY.search(question) or _MY_DAY.search(question))
+    deadline, limit, ordered = _names_deadline(question), amount_window(question), bool(bill_order(question)[0])
+    about_today = bool(_TODAY.search(question) or _MY_DAY.search(question) or deadline)
     picked: dict[str, EmailRecord] = {}
     current = store.get_email(email_id) if email_id else None
     if current is not None:
         picked[current.id] = current
-        named = _named_terms(question)
+    # "What's due by Friday?", "bills over $5,000": every email there is, whichever is open.
+    if current is not None and not ((deadline or limit or ordered) and not _names_mail(question) and not on_screen_question(question)):
+        named = _named_terms(asked.without_amount(asked.without_due(question)))
         if _HISTORY.search(question):
             matter, thread, held = _matter(store, current)
             # Not "what is the history of the CP2000 notice?" asked on an invoice: the mail that names it is searched.
@@ -732,7 +732,7 @@ def pick_sources(
         # but here the rest of the question is about the open email.
         today = about_today and not _due_here(current, question) and not _points_here(current, question)
         here = not _ELSEWHERE.search(question) and (answered_here(current, question) or (about_today and not today))
-        if on_screen_question(question) or (here and not today):
+        if on_screen_question(question) or (here and not today) or (_HOW_MUCH_DUE.match(question) and _points_here(current, question)):
             if not _missing(named, [current]):
                 return [current], False, set()
             # "Did Purchasing issue a PO for this?": the email, then the mail that names what it doesn't.
@@ -742,24 +742,49 @@ def pick_sources(
             return stay, False, set()
         about_today = today
     # "What's urgent today?", "summarize my day": the focus list answers them, not mail with the word "day" in it.
-    # "What is due next week?": the period is no search word (``due_mail`` answers it).
-    stripped = _TODAY.sub(" ", _MY_DAY.sub(" ", _DUE_WHEN.sub(" ", question))) if about_today else question
-    by_kind: list[EmailRecord] = []
+    # "What is due next week?", "bills over $5,000": the days and the amount are no search words (``_list_of`` reads them).
+    stripped = _TODAY.sub(" ", _MY_DAY.sub(" ", asked.without_due(question) if deadline else question)) if about_today else question
+    stripped = asked.without_amount(stripped) if limit else stripped
+    stripped = _RIGHT_NOW.sub(" ", asked.without_order(stripped)) if ordered else stripped
+    kinds: list[DocumentType] = []
     for pattern, categories in _INTENTS:
         if pattern.search(question):
             stripped = pattern.sub(" ", stripped)
-            for category in categories:
-                by_kind += store.list_emails(category=category.value, order="score", limit=4)
+            kinds += [category for category in categories if category not in kinds]
     # "How do I set up LM Studio?" is a help question, but "the payroll export" is a search.
     terms = keywords(_HOW.sub(" ", _HELP.sub(" ", stripped)) if _HELP.search(stripped) else stripped)
     if terms:
         terms = keywords(stripped)
+    if report is not None and (deadline or limit or ordered):
+        report.update(terms=[term for term in terms if term not in _SAYS_NOTHING], kinds=kinds)
     by_search, by_meaning, how = semantic.find_mail(store, settings, stripped, terms, limit=MAX_SOURCES)
     if terms and report is not None:
         report.update(how=how, meaning_hits=len(by_meaning))
-    # The emails the question's own words find come first; the top emails of the kind it names ("invoice",
-    # "reply") fill what room is left. They are the matches only when the words found none.
-    found = list({email.id: email for email in [*by_search, *by_kind]}.values())[:MAX_SOURCES]
+    # "Which bills have not been paid?" names nothing but the kind: the emails of that kind are its matches, not one
+    # that has the word "paid". "Harbor Steel's invoices" are the emails of that kind with its words, then any other mail
+    # with them. The top emails of the kind fill what room is left; without words that found any, they are the matches.
+    said = [term for term in terms if term not in _SAYS_NOTHING | _HOW_IT_STANDS]
+    of_kind = store.search_ranked(said, limit=MAX_SOURCES, categories=[kind.value for kind in kinds]) if kinds and said else []
+    absent = said if kinds and not of_kind and not by_search else []  # no email has them: the kind alone is what is left
+    said = [] if absent else said
+    by_kind = [
+        email for kind in kinds
+        for email in store.list_emails(category=kind.value, order="score", limit=4 if said else MAX_SOURCES)
+    ]
+    if kinds and not said:
+        by_kind.sort(key=lambda email: -email.importance_score)
+        matches = by_kind or by_search
+    else:
+        matches = [*(email for email in of_kind if _has_words(email, said)), *by_search, *of_kind] or by_kind
+    found = list({email.id: email for email in [*matches, *by_search, *by_kind]}.values())[:MAX_SOURCES]
+    hits = {email.id for email in matches} & {email.id for email in found}
+    if absent and report is not None and (deadline or limit):
+        report["count"] = Count(0, asked=False, absent=tuple(_as_typed(term, question) for term in absent))
+    if hits and report is not None and not (about_today or deadline or limit):
+        count = count_mail(store, question, [term for term in terms if term not in absent], kinds, listed=len(hits))
+        count.absent = tuple(_as_typed(term, question) for term in absent)
+        if count.said or count.full or count.bills or count.absent:  # something to say beside the list
+            report["count"] = count
     for email in found:
         picked.setdefault(email.id, email)
     if about_today or not terms:
@@ -769,8 +794,124 @@ def pick_sources(
                 if email is not None:
                     picked[email.id] = email
     cap = MAX_SOURCES + (1 if email_id in picked else 0)
-    hits = by_search if by_search else found
-    return list(picked.values())[:cap], about_today, {email.id for email in hits}
+    return list(picked.values())[:cap], about_today, hits
+
+
+# How a kind of mail stands ("the unpaid invoices", "invoices received this month"), not which mail it is.
+_HOW_IT_STANDS = {
+    "waiting", "wait", "received", "receive", "arrived", "came", "month", "year", "quarter", "pending", "approved", "unapproved", "current",
+    "currently", "number", "count", "every", "show", "entered", "posted", "processed", "supplier", "yet", "enter", "post", "process", "missing", "system",
+    "recorded", "booked", "keyed", "logged", "coded", "uncoded", "settled", "unprocessed", "unentered", "unposted", "remaining", "exist",
+}
+# Of those, the ones a list of every email of the kind says nothing about.
+_NOT_LOOKED_AT = {
+    "paid", "unpaid", "open", "outstanding", "owed", "total", "waiting", "received", "arrived", "came", "month", "year", "quarter", "pending",
+    "approved", "unapproved", "entered", "posted", "processed", "done", "complete", "completed", "finish", "enter", "post", "process", "missing",
+    "recorded", "booked", "keyed", "logged", "coded", "uncoded", "settled", "unprocessed", "unentered", "unposted", "remaining",
+}
+# "How many emails did Maya send?", "how many unpaid invoices are there?", not "how many days until it is due?".
+_HOW_MANY = re.compile(
+    r"\b(?:how many|number of|count(?: of| up)?)\s+(?:[\w'’-]+\s+){0,3}?(?:e-?mails?|mails?|messages?|invoices?|bills|approvals?|invit\w+)\b", re.I
+)
+_FROM_SOMEONE = re.compile(r"\b(?:from|sent|sends?|sender|e-?mailed|wrote|writes?)\b", re.I)
+
+
+@dataclass
+class Count:
+    """How many emails match a question, for an answer that lists the first few of them."""
+
+    listed: int  # the matches given
+    asked: bool  # the question asks how many
+    full: bool = False  # as many are listed as there is room for
+    total: int | None = None  # None: not known
+    which: tuple[str, str] = ("", "")  # what the emails counted are, of one and of more: "is from “Maya”", "are from “Maya”"
+    left: tuple[str, ...] = ()  # words of the question about how they stand ("paid"), which no search looks at
+    bills: bool = False
+    absent: tuple[str, ...] = ()  # words of the question no email has: those listed are only of the kind it names
+
+    @property
+    def said(self) -> str:
+        """"25 emails are from “Maya”", or "" when they weren't counted."""
+        return f"{self.total:,} {'email' if self.total == 1 else 'emails'} {self.which[self.total != 1]}" if self.total else ""
+
+    @property
+    def partly(self) -> bool:
+        """Not all the emails that match are given, or it isn't known that they are."""
+        return self.total > self.listed if self.total else self.full
+
+    @property
+    def none_has(self) -> str:
+        """"No email has “zeppelin”", when the kind alone gave the list; or ""."""
+        return f"No email has {_joined([f'“{word}”' for word in self.absent], 'or')}" if self.absent else ""
+
+    def lines(self) -> list[str]:
+        """What an answer without the model says under the emails it lists."""
+        lines = []
+        if self.partly:
+            best = f"the {self.listed} that fit best are listed" if self.listed > 1 else "the one that fits best is listed"
+            if self.said and not self.asked:
+                lines.append(f"{self.said}; {best}.")
+            elif self.asked and not self.said:
+                lines.append(f"How many there are in all isn't known: only {best}.")
+            else:
+                lines.append(f"Only {best}.")
+        if self.left and self.bills and set(self.left) & {"paid", "unpaid", "open", "outstanding"}:
+            lines.append("CloseDesk can't see from the mail what has been paid: **Bills to pay**, in the left menu, has the bills not marked done.")
+        elif self.left:
+            words = _joined([f"“{word}”" for word in self.left], "and")
+            lines.append(f"These are the emails of that kind: {words} {'is' if len(self.left) == 1 else 'are'}n't looked at without the local model.")
+        return lines
+
+    def told(self) -> str:
+        """The same for the model, which would otherwise count the emails it is given."""
+        if self.absent:
+            return f"{self.none_has}: the emails given are only of the kind the question names."
+        if self.said and (self.partly or self.asked):
+            few = f" Only {self.listed} of them {'is' if self.listed == 1 else 'are'} given here." if self.partly else ""
+            return f"CloseDesk's own count: {self.said}.{few} Take how many there are from this line, not from the emails given."
+        return "Only the emails that fit best are given here, and there may be more: don't give their number as how many there are." if self.partly else ""
+
+
+def count_mail(
+    store: Store, question: str, terms: list[str], kinds: list[DocumentType], *, listed: int, most: int = MAX_SOURCES, held: bool | None = None
+) -> Count:
+    """How many emails there are of what the question asks for: from the person it names, of the kind it names, or with
+    all its words. Counted when it asks how many, or when more may match than the ``listed`` ones (``most`` at once).
+    Not when many words are asked: few emails have them all, and those listed only come closest. ``held``: as for
+    ``Store.count_mentions``."""
+    count = Count(listed, asked=bool(_HOW_MANY.search(question)), full=listed >= most, bills=DocumentType.AP_INVOICE in kinds)
+    said = [term for term in terms if term not in _SAYS_NOTHING | _HOW_IT_STANDS]
+    if kinds and not said:
+        count.left = tuple(_as_typed(term, question) for term in terms if term in _NOT_LOOKED_AT) + (("PO",) if re.search(r"\bPOs?\b", question) else ())
+    if not kinds and not said or not (count.asked or count.full) or len(said) > 4:
+        return count
+    words = _joined([f"“{_as_typed(term, question)}”" for term in said], "and")
+    values = [kind.value for kind in kinds]
+    if kinds:
+        labels = _joined([f"“{DOCUMENT_LABELS[kind]}”" for kind in kinds], "or")
+        with_words = (f", with the {'word' if len(said) == 1 else 'words'} {words}") if said else ""
+        count.total = store.count_mentions(said, categories=values, held=held)
+        count.which = (f"is labelled {labels}{with_words}", f"are labelled {labels}{with_words}")
+        return count
+    if _FROM_SOMEONE.search(question) and (total := store.count_mentions(said, sender=True, held=held)):
+        count.total, count.which = total, (f"is from {words}", f"are from {words}")
+    else:
+        count.total, count.which = store.count_mentions(said, held=held), (f"mentions {words}", f"mention {words}")
+    return count
+
+
+def _joined(parts: list[str], last: str) -> str:
+    return f"{', '.join(parts[:-1])} {last} {parts[-1]}" if len(parts) > 1 else "".join(parts)
+
+
+def _as_typed(term: str, question: str) -> str:
+    """A search word as the question has it: "Maya" for "maya"."""
+    match = re.search(rf"(?<![A-Za-z0-9]){re.escape(term)}[A-Za-z]{{0,2}}(?![A-Za-z0-9])", question, re.I)
+    return match[0] if match else term
+
+
+def _has_words(email: EmailRecord, terms: list[str]) -> bool:
+    return len(_found_in(email, terms)) == len(terms)
 
 
 _FILE_WORDS = re.compile(
@@ -826,6 +967,57 @@ def answered_here(email: EmailRecord, question: str) -> bool:
     return len(found) >= 2 and bool(named) and all(term in found for term in named)
 
 
+def _about_added(files: EmailRecord, question: str) -> bool:
+    """"What is overdue on this statement?" after files were added to the chat: about those files alone, not about mail
+    too. Not when it names someone or something they don't have, or asks about other mail."""
+    if _ELSEWHERE.search(question) or _missing(_named_terms(asked.without_amount(asked.without_due(question))), [files]):
+        return False
+    pointed = _ON_SCREEN.search(question) or agent.asks_summary(question)
+    if agent.named_files(files.attachments, question) or asked.on_a_document(question) or (pointed and on_screen_question(question)):
+        return True
+    # "What is the total amount?", "which vendor is owed most?": nothing that says which mail, and the files' tables answer.
+    if _TODAY.search(question) or _MY_DAY.search(question) or _HELP.search(question) or amount_window(question) or _MAIL_NAMED.search(question):
+        return False
+    if _named_terms(question):  # "what do we owe Ridge Paving?": its mail too
+        return False
+    return any(table_lookup.answer(att.extracted_text or "", question) for att in files.attachments)
+
+
+# "What does this file say?", "summarize the workbook", "what is late on this statement?": a file, not an email.
+_A_FILE = re.compile(
+    r"\b(?:this|that|the|these|those|my|our)\s+(?:[\w-]+\s+){0,2}?(?:files?|documents?|docs?|workbooks?|spreadsheets?|sheets?|excel|csv|pdfs?|attachments?)\b|"
+    r"\b(?:this|these)\s+(?:statements?|aging|ageing|reports?|lists?|registers?|ledgers?|tables?)\b",
+    re.I,
+)
+
+
+def _means_added(files: EmailRecord, question: str) -> bool:
+    """A question that says "this file" or names one, in a chat files were added to: about those, though the last
+    answer had an email in it too."""
+    return bool(_A_FILE.search(question) or agent.named_files(files.attachments, question)) and _about_added(files, question)
+
+
+# A question that names mail, whatever was added to the chat: "how much did we approve?", "which invoices are open?".
+_MAIL_NAMED = re.compile("|".join([r"\b(?:e-?mails?|messages?|mail)\b", *(pattern.pattern for pattern, _kinds in _INTENTS)]), re.I)
+
+
+def _in_added(files: EmailRecord, question: str) -> bool:
+    """Whether files added to the chat have what a question about the mail asks for: every name and code in it, and
+    half of its words at least. Not only because they are there."""
+    terms = [term for term in keywords(question) if term not in _SAYS_NOTHING | _HOW_IT_STANDS] or keywords(question)
+    found = _found_in(files, terms)
+    return bool(found) and len(found) * 2 >= len(terms) and not _missing(_named_terms(question), [files])
+
+
+def _not_in_added(files: EmailRecord, question: str, ref: str) -> str:
+    """"Is INV-10482 on this list?" when the files added to the chat don't have it, or ""."""
+    missing = _missing(_named_terms(question), [files]) if _ON_SCREEN.search(question) or asked.on_a_document(question) else []
+    if not missing or not any((att.extracted_text or "").strip() for att in files.attachments):
+        return ""
+    words = _joined([f"“{_as_typed(term, question)}”" for term in missing], "and")
+    return f"{words} {'isn' if len(missing) == 1 else 'aren'}'t in the {'file' if len(files.attachments) == 1 else 'files'} you added {ref}."
+
+
 def asks_for_help(question: str, found: set[str], screen: EmailRecord | None) -> bool:
     """"How do I set up the local model?": help with CloseDesk. Not when the mail answers it: the search found
     emails with its words, or the email on screen has them ("the Clearwater vendor setup form") or the question
@@ -849,9 +1041,11 @@ def _points_here(email: EmailRecord, question: str) -> bool:
     """"What is the first item on the PBC list?", "when is the response due?": the question's words, past those that
     can ask about today ("first", "due", "tasks", "behind"), are in the open email. Not "what's due today?" or "what
     should I do first?", which ask about the whole inbox."""
+    if _HOW_MUCH_DUE.match(question) and (_due_on(email) is not None or email.extracted.primary_amount is not None or attachments_locked(email)):
+        return True
     if _MY_DAY.search(question) or _INBOX_WIDE.search(question):
         return False
-    rest = _TODAY.sub(" ", question)
+    rest = _TODAY.sub(" ", asked.without_due(question))
     terms = keywords(rest)
     if not terms:
         return False
@@ -865,6 +1059,16 @@ def _points_here(email: EmailRecord, question: str) -> bool:
     return len(found) == len(terms) or answered_here(email, rest) or bool(named)
 
 
+# "How much is due?", "how much is due and when?", "what do we owe them?", and nothing more: with an invoice open, that
+# invoice's. "What's due?" and "how much is due this week?" ask about all of them.
+_HOW_MUCH_DUE = re.compile(
+    r"\W*(?:(?:so|and|ok|okay|then|but)\W+)*(?:when\s+and\s+)?"
+    r"(?:how\s+much(?:\s+money)?(?:\s+(?:is|are|was))?|(?:what|which)(?:['’]?s|\s+(?:is|was))?(?:\s+the)?\s+(?:(?:total|full|exact|open|remaining|outstanding)\s+)?(?:amount|total|balance|sum)(?:\s+is)?|what(?:\s+is|(?=\s+do\b)))"
+    r"\s+(?:(?:still\s+)?(?<!what\sis\s)(?:due|payable)|(?:still\s+)?(?:owed|owing|outstanding)|do\s+(?:we|i)\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay))"
+    r"(?:\s+(?:them|him|her|here|now|right\s+now|still|in\s+total|total|exactly))*"
+    r"(?:\W+(?:and\s+)?(?:by\s+)?(?:when|what\s+(?:day|date))(?:\s+is\s+it\s+due)?)?\W*$",
+    re.I,
+)
 _WHEN_DUE = re.compile(r"\bwhen(?:['’]s| is| are| was| were)?\b[^?.!]*\bdue\b", re.I)
 
 
@@ -874,7 +1078,8 @@ def _due_here(email: EmailRecord, question: str) -> bool:
     if _MY_DAY.search(question) or {match.group(0).lower() for match in _TODAY.finditer(question)} != {"due"}:
         return False
     # A day or a month ("due on Friday", "due in March") names when, not which document.
-    named = [term for term in keywords(question) if _distinctive(term, question) and term not in _DAYS + _MONTHS]
+    rest = asked.without_due(question)
+    named = [term for term in keywords(rest) if _distinctive(term, rest) and term not in _DAYS + _MONTHS]
     return bool(named) and len(_found_in(email, named)) == len(named)
 
 
@@ -883,8 +1088,8 @@ _DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 
 
 def _found_in(email: EmailRecord, terms: list[str]) -> list[str]:
-    """The terms in this email or its files; a month also as a sheet heads it ("August" as "Aug" or "Aug-26")."""
-    pieces = (email.subject, email.body_text or "", *(att.extracted_text or "" for att in email.attachments))
+    """The terms in this email, its files or their names; a month also as a sheet heads it ("August" as "Aug" or "Aug-26")."""
+    pieces = (email.subject, email.body_text or "", *(att.filename for att in email.attachments), *(att.extracted_text or "" for att in email.attachments))
     text = _FOUND_TEXT.get_or(pieces, lambda: _spaced(" ".join(pieces)))
     return [term for term in terms if _has_term(text, term) or (term in _MONTHS and re.search(rf"\b{term[:3]}t?\b", text))]
 
@@ -925,6 +1130,74 @@ def on_screen_question(question: str) -> bool:
     return pointed or not keywords(text)
 
 
+# What a question about the last answer's emails calls them. "This", "that" and "those" only where they stand for an
+# email ("who sent that?", "is this one paid?"): not "anything that needs a reply" nor "this week".
+_MAIL_NOUN = (
+    r"(?:e-?mails?|messages?|invoices?|bills?|notices?|letters?|statements?|contracts?|agreements?|reports?|memos?|requests?|approvals?|"
+    r"attachments?|files?|pdfs?|documents?|workbooks?|spreadsheets?|lists?|receipts?|payments?|orders?|remittances?|registers?|quotes?)"
+)
+_THEM = re.compile(
+    r"\b(?:it|its|it['’]s|they|them|their|theirs|they['’]re|he|him|his|she|her|hers|both|neither)\b|"
+    rf"\bof\s+(?:this|that|these|those)\b(?!\s+(?:week|month|quarter|year)\b)|\bwhich\s+ones\b|\bthe\s+(?:overdue|late|largest|biggest|smallest)\s+ones?\b|"
+    rf"\b(?:this|that|these|those)(?=\s*(?:[?.!,;]|$)|\s+(?:ones?|two|three|four|{_MAIL_NOUN})\b)|"
+    r"^\W*(?:(?:and|so|but|ok|okay)\W+)?(?:(?:who|when|why|where|how|what)\s+)?(?:is|was|are|were|has|have|did|does)\s+(?:this|that|these|those)\b"
+    r"(?!\s+(?:week|month|morning|afternoon|evening|quarter|year|weekend)\b)",
+    re.I,
+)
+_NTH = re.compile(rf"\bthe\s+(first|second|third|fourth|fifth|last|1st|2nd|3rd|4th|5th)\s+(?:one|{_MAIL_NOUN})\b", re.I)
+_PLACE = {"first": 0, "1st": 0, "second": 1, "2nd": 1, "third": 2, "3rd": 2, "fourth": 3, "4th": 3, "fifth": 4, "5th": 4, "last": -1}
+_THE_MAIL = re.compile(rf"\bthe\s+({_MAIL_NOUN})\b", re.I)
+# "What is the amount?", "who is the sender?": what every email has, so nothing to search for.
+_OF_THEM = re.compile(
+    r"\bthe\s+(?:total\s+)?(?:amounts?|totals?|balances?|senders?|vendors?|suppliers?|due\s+dates?|deadlines?|dates?|subjects?|terms|currency|"
+    r"(?:invoice|po|account|reference)\s+numbers?)\b",
+    re.I,
+)
+# "When?", "how much?", "who from?": a question with nothing in it but the asking.
+_BARE = re.compile(
+    r"^\W*(?:(?:and|so|but|ok|okay)\W+)*(?:by when|from whom|from who|who|when|why|where|how much|how many|which ones?)"
+    r"(?:\s+(?:exactly|from|sent|due|in total|total|again|though|then))?\W*$",
+    re.I,
+)
+# "Anything from Priya about it?", "which invoices did they send?": a look through all mail.
+_ALL_MAIL = re.compile(
+    r"\b(?:anything|something|everything)\s+(?:from|new)\b|"
+    r"\b(?:any|all|which|what|more|find|show|list)\s+(?:(?:me|the|my|our|new|unread|open|unpaid)\s+)*(?:e-?mails|mail|messages|invoices|bills|statements|payments|letters|notices|reports)\b",
+    re.I,
+)
+
+
+def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
+    """The emails of the last answer (``before``, in its order) a question goes on about: "when is it due?", "who sent
+    them?", "the second one", "how much?". None when it asks about something else: it names someone or something
+    those emails don't have, looks through all mail, or asks about the calendar, the day or CloseDesk itself."""
+    if not before or _HELP.search(question) or _ALL_MAIL.search(question) or asks_about_meetings(question):
+        return []
+    of_those = _SOME_OF.search(question) is not None
+    if _ELSEWHERE.search(re.sub(r"\balso\b|\bother\s+than\b" if of_those else r"\balso\b", " ", question, flags=re.I)):
+        return []
+    rest = asked.without_amount(asked.without_due(question))
+    if of_those and _BUT_NOT.search(rest) and (_BUT_NOT.search(past := _past_the_day(question)) or not _named_terms(past)):
+        return before  # "which of those are not from Harbor?", when none is
+    if _missing(_named_terms(rest), before) and not all(attachments_locked(email) for email in before):
+        return []
+    if (nth := _NTH.search(question)) and len(before) > 1:
+        place = _PLACE[nth[1].lower()]
+        return [before[place]] if place < len(before) else []
+    if _THEM.search(question) or _BARE.search(question):
+        return before
+    if re.search(r"\bof\s+the\s+(?:bills|invoices)\b", question, re.I) and any(email.extracted.primary_invoice for email in before):
+        return before
+    # "When is the invoice due?", "what is the total?": the last answer's, when that is all it says.
+    if _names_deadline(question) and not _WHEN_DUE.search(question):
+        return []
+    named = [term for match in _THE_MAIL.finditer(question) for term in keywords(match[1])]
+    left = [term for term in _names_mail(_OF_THEM.sub(" ", _THE_MAIL.sub(" ", question))) if term not in {"number", "date"}]
+    if left or not (named or _OF_THEM.search(question) or _THE_MAIL.search(question)):
+        return []
+    return before if not _missing(named, before) else []
+
+
 MESSAGE_CHARS = 20  # role and separators per message, as the server lays the chat out
 HISTORY_TURNS = 6
 HISTORY_TURN_CHARS = 400
@@ -945,13 +1218,15 @@ def build_messages(
     tail: str = "",
     bodies: bool = True,
     tz=None,
+    cut: dict[str, bool] | None = None,
 ) -> list[dict]:
     """System prompt, recent turns, and one user message: the emails (with file passages), then the question.
 
     ``budget`` is for everything sent: the system prompt (and tool guide), earlier turns, each email's
     header, summary, tasks and file list, the file text, notes, ``tail`` and the question. Email bodies get
     what is left (none with ``bodies=False``, which callers use to measure the rest). ``tz``: the app's time zone, for
-    when each email came."""
+    when each email came. ``cut`` is told of each email whether part of its text was left out for room, unless an
+    earlier prompt had it whole."""
     files = files or {}
     numbers = {email.id: index for index, email in enumerate(sources, start=1)}
     system = SYSTEM + (TOOLS_GUIDE if tools else "")
@@ -994,14 +1269,17 @@ def build_messages(
         # Too tight for every email's summary and tasks: keep them for the email the question is about only.
         brief = {email.id: not lead(email) for email in sources}
     fixed += heads()
-    room = max(0, budget - fixed - len(sources) * len("\nText:  …")) if bodies else 0
-    per = room // max(1, len(sources) + 2)
-    for email in sources:
-        limit = per * 3 if lead(email) else per
+    room = max(0, budget - fixed - len(sources) * len("\nText: " + _LEFT_OUT)) if bodies else 0
+    texts = [_flat_body(email) for email in sources]
+    sizes = [size(body) for body in texts]
+    shares = _shares(sizes, [3 if lead(email) else 1 for email in sources], room)
+    words = keywords(question) if bodies else []
+    for email, body, whole, share in zip(sources, texts, sizes, shares, strict=True):
         # The body's share is in budget characters; a body full of figures gets fewer of its own.
-        body = re.sub(r"\s+", " ", email.body_text or "").strip()  # as _source_block shows it
-        limit = int(limit * len(body) / max(1, size(body))) if body else limit
-        block = _source_block(numbers[email.id], email, limit, on_screen=email.id == current_id, brief=brief[email.id], tz=tz)
+        limit = len(body) if share >= whole else int(share * len(body) / max(1, whole))
+        block = _source_block(numbers[email.id], email, limit, on_screen=email.id == current_id, brief=brief[email.id], tz=tz, words=words)
+        if cut is not None and bodies and body and email.source not in {"chat", "calendar"} and not attachments_locked(email):
+            cut[email.id] = cut.get(email.id, True) and limit < len(body)
         lines.append(block + fenced.get(email.id, ""))
     if notes:
         lines += ["", notes]
@@ -1031,7 +1309,63 @@ def prompt_chars(messages: list[dict]) -> int:
     return sum(agent.prompt_size(str(m.get("content") or "")) + MESSAGE_CHARS for m in messages)
 
 
-def _source_block(number: int, email: EmailRecord, limit: int, *, on_screen: bool, brief: bool = False, tz=None) -> str:
+def _flat_body(email: EmailRecord) -> str:
+    """An email's text on one line, as the prompt gives it."""
+    return re.sub(r"\s+", " ", email.body_text or "").strip()
+
+
+def _shares(sizes: list[int], weights: list[int], room: int) -> list[int]:
+    """``room`` shared out by weight, none given more than it needs: what a short email leaves goes to the longer ones."""
+    shares, weight = [0] * len(sizes), sum(weights)
+    for i in sorted(range(len(sizes)), key=lambda i: sizes[i] / weights[i]):
+        shares[i] = min(sizes[i], room * weights[i] // weight)
+        room, weight = room - shares[i], weight - weights[i]
+    return shares
+
+
+LEAD_BODY = 2_000  # characters of the email a question is about that go in the prompt before its files take the rest
+
+
+def _kept_for_text(ws: agent.Workspace, room: int) -> int:
+    """How much of ``room`` the text of the email the question is about keeps, before its files get theirs: all of a
+    short one, but never more than half of a room too small for both."""
+    primary = ws.primary()
+    if primary is None or primary.source == "chat" or attachments_locked(primary):
+        return 0
+    whole = agent.prompt_size(_flat_body(primary)) + 100  # with the marks around it
+    return min(whole, LEAD_BODY, max(room // 2, room - MIN_FILE_ROOM), max(0, room))
+
+
+_LEFT_OUT = "(left out for room; not read)"
+
+
+def _fitted(body: str, limit: int, words: list[str]) -> str:
+    """The start of a text too long for its room and, when the question's words come later in it, the stretch with the
+    most of them."""
+    aside = limit * 2 // 5
+    if words and aside >= 200:
+        low, start = body.lower(), limit - aside
+        found = [word for word in words if word in low[:start]]
+        best, at, after = 0, 0, 0
+        for hit in re.finditer("|".join(map(re.escape, words)), low[start:]):
+            if hit.start() < after:
+                continue
+            after = hit.start() + aside // 4
+            # A little before the word, and more of what follows it.
+            here = max(start, min(start + hit.start() - aside // 4, len(body) - aside))
+            score = sum(1 if word in found else 2 for word in words if word in low[here : here + aside])
+            if score > best:
+                best, at = score, here
+        if best:
+            before = body[:start].rsplit(" ", 1)[0] + " … " if at > start else body[:at]
+            stretch = body[at : at + aside]
+            return before + (stretch.partition(" ")[2] if at > start else stretch) + (" …" if at + aside < len(body) else "")
+    return body[:limit].rsplit(" ", 1)[0] + " …"
+
+
+def _source_block(
+    number: int, email: EmailRecord, limit: int, *, on_screen: bool, brief: bool = False, tz=None, words: list[str] | None = None
+) -> str:
     if email.source == "chat":
         return f"[{number}] Files the user added to this chat (not an email)\n" + agent.files_line(email)
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
@@ -1049,21 +1383,26 @@ def _source_block(number: int, email: EmailRecord, limit: int, *, on_screen: boo
     if open_tasks and not brief:
         bits.append(
             "Open tasks: "
-            + "; ".join(a.title + (f" (due {a.due_date})" if a.due_date else "") for a in open_tasks)
+            + "; ".join(a.title + (f" (due {day_words(a.due_date)})" if a.due_date else "") for a in open_tasks)
         )
     if is_fraud(email):
         bits.append("Warning: payment-detail change — verify by phone.")
+    elif note := caution_for_model(email):
+        bits.append(note)
     if taught := _taught_line(email):
         bits.append(taught)
     files = agent.files_line(email)
     if files:
         bits.append(files)
-    body = re.sub(r"\s+", " ", email.body_text or "").strip()
+    body = _flat_body(email)
     if body and len(body) <= limit:
         bits.append("Text: " + body)
+    elif body and limit >= 40 and email.source == "calendar":
+        bits.append("Text: " + body[:limit].rsplit(" ", 1)[0] + " … (later meetings left out for room)")
     elif body and limit >= 40:
-        cut = " … (later meetings left out for room)" if email.source == "calendar" else " …"
-        bits.append("Text: " + body[:limit].rsplit(" ", 1)[0] + cut)
+        bits.append("Text: " + _fitted(body, limit, words or []))
+    elif body:
+        bits.append("Text: " + _LEFT_OUT)
     return "\n".join(bits)
 
 
@@ -1099,6 +1438,9 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None) -
             "subject": email.subject,
             "sender": email.sender_name or email.sender_email,
             "fraud": is_fraud(email),
+            "caution": doubted(email),
+            # The model was given it without the held mail it quotes or passes on (``chats._turn_cites_locked_mail``).
+            **({"held_left_out": True} if left_out_held(email) else {}),
             "chat": email.source == "chat",
             "calendar": email.source == "calendar",
             **({"meetings": email.meetings} if isinstance(email, CalendarSource) else {}),
@@ -1109,7 +1451,7 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None) -
                     "text": bool((att.extracted_text or "").strip()),
                     "view": settings is not None
                     and Path(att.filename).suffix.lower() in agent.VIEWABLE
-                    and agent.original_file(settings, email, att) is not None,
+                    and agent.has_original(settings, email, att),
                 }
                 for number, att in enumerate(email.attachments, start=1)
             ],
@@ -1118,47 +1460,125 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None) -
     ]
 
 
-# "Due this week", "due next week", "overdue": the days a lookup's matches must fall due in.
-_DUE_WHEN = re.compile(
-    r"\b(?:(?:due|payable)\s+(?:by\s+|on\s+|within\s+)?(?P<when>today|tomorrow|this\s+week|next\s+week|this\s+month)"
-    r"|(?P<late>overdue|past\s+due|late))\b",
-    re.IGNORECASE,
-)
+# What is left of "do we have any bills we must pay that are due this week?" says nothing about which.
+_ONLY_PAYING = {"pay", "paid", "payable", "vendor", "owe", "owed", "outstanding", "open", "unpaid", "many", "total"}
+_SAYS_NOTHING = _ONLY_PAYING | {
+    "item", "thing", "stuff", "task", "date", "work", "job", "left", "come", "coming", "upcoming", "fall", "falling", "still", "finish", "complete",
+    "completed", "done", "submit", "file", "send", "handle", "approve", "sign", "amount", "worth", "deadline", "due",
+}
+_RIGHT_NOW = re.compile(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of\s+(?:now|today))\b", re.I)
+MAX_DUE = 12  # emails a "what's due next week?" answer lists
 
 
-def due_window(question: str, today: str) -> tuple[date, date, str] | None:
-    """The first and last day (inclusive) a question's "due this week" asks about, and how to say it; None when
-    it names no such period or there is no today."""
-    match = _DUE_WHEN.search(question or "")
+def _names_mail(question: str) -> list[str]:
+    """The words of a question that say which mail it means, past the days, the amount and the kind it asks for:
+    "Harbor" in "Harbor bills over $5,000 due by Friday", none in "what bills are due by Friday?"."""
+    rest = _TODAY.sub(" ", _MY_DAY.sub(" ", _RIGHT_NOW.sub(" ", asked.without_order(asked.without_amount(asked.without_due(question))))))
+    for pattern in (_BILLS_ASKED, _OWED_ASKED, _PAYMENTS_ASKED, *(pattern for pattern, _kinds in _INTENTS)):
+        rest = pattern.sub(" ", rest)
+    return [term for term in keywords(rest) if term not in _SAYS_NOTHING]
+
+
+def _read_on(question: str, earlier: list[tuple[str, list[str]]]) -> tuple[str, list[str] | None]:
+    """"And Friday?" after "which bills are due tomorrow?" as "which bills are due Friday?" (``asked.goes_on``), with the
+    emails that earlier question went on about; the question as it is, and None, when it isn't one of those.
+    ``earlier``: the conversation's questions so far, each with the emails of the answer before it."""
+    whole, about = "", []
+    for text, before in [*earlier[-8:], (question, [])]:
+        text = _with_due(text.strip())
+        listing = bool(_BILLS_ASKED.search(whole)) or bills_asked.asks_who_is_owed(whole) or asks_about_meetings(whole) or asked.names_came(whole)
+        if bills_asked.asks_who_is_owed(whole):  # "and the least?"
+            text = re.sub(r"\bthe\s+(most|least)\b", lambda match: "the largest" if match[1].lower() == "most" else "the smallest", text, flags=re.I) if len(text) < 60 else text
+        if read := asked.goes_on(whole, text, listing=listing):
+            whole = read
+        else:
+            whole, about = text, before
+    return (whole, about) if whole != question else (question, None)
+
+
+def _of_the_last(store: Store, settings: Settings, question: str, before: list[EmailRecord], today: str) -> Listed | None:
+    """The bills of the last answer (``before``) that fall due when a question about them asks, or whose amount is what it
+    asks: "which of those are overdue?". None when it asks for neither, or when they aren't all in Bills to pay."""
+    window, limit, order = due_window(question, today), amount_window(question), asked.order(question)
+    if not today or (window is None and limit is None and not order[0]):
+        return None
+    listed = _bills_listed(store, settings, window, limit, [], today, order=order, among=[email.id for email in before])
+    if listed.among != len(before):
+        return None
+    fit = {email.id for email in _some_of(question, before)[0]}
+    if len(fit) < len(before):  # "not overdue and not from Summit": both count
+        listed.fits = True
+        listed.bills, listed.not_compared = ([bill for bill in rows if bill["id"] in fit] for rows in (listed.bills or [], listed.not_compared))
+        listed.emails = [email for email in listed.emails if email.id in fit]
+        listed.others = [one for one in listed.others if one in fit]
+    return listed
+
+
+def _names_deadline(question: str) -> bool:
+    """A question about what falls due on some day or is overdue. "What do I need to do by Friday?" is one too, but
+    not "what does Maya need by Friday?": her mail answers that."""
+    named = asked.names_due(question)
+    return named == "due" or (named == "meant" and not _names_mail(question))
+
+
+def due_window(question: str, today: str) -> asked.Due | None:
+    """The days a question asks what falls due in ("due by Friday", "overdue"), and how to say it; None when it names
+    none or there is no today."""
     try:
         day = date.fromisoformat(today)
     except ValueError:
         return None
-    if not match:
+    return asked.due(question, day) if _names_deadline(question) else None
+
+
+# "Which accounts are over $5,000?": a file's own rows, not mail with an amount.
+_ROWS_ASKED = re.compile(r"\b(?:accounts?|lines?|rows?|entries|entry|transactions?|cells?|items?|columns?|variances?|budgets?|cost codes?)\b", re.I)
+_AMOUNTS_OF = re.compile(
+    r"\b(?:what|which|any|anything|everything|all|e-?mails?|mail|messages?|payments?|wires?|expenses?|reports?|receipts?|purchase orders?|pos?|"
+    r"statements?|remittances?|requests?|approvals?|refunds?|charges?|vendors?|notices?|orders?|is|are)\b",
+    re.I,
+)
+
+
+def amount_window(question: str) -> asked.Amount | None:
+    """What a question asks the amount of a bill or an email to be ("over $5,000"); None when it names no limit, or
+    puts it on a document's own rows."""
+    limit = asked.amount(question)
+    if limit is None or asked.on_a_document(question):
         return None
-    if match.group("late"):
-        return date.min, day - timedelta(days=1), "overdue"
-    when = re.sub(r"\s+", " ", match.group("when").lower())
-    sunday = day + timedelta(days=6 - day.weekday())
-    if when == "today":
-        return day, day, "due today"
-    if when == "tomorrow":
-        return day + timedelta(days=1), day + timedelta(days=1), "due tomorrow"
-    if when == "this week":
-        return day, sunday, "due this week"
-    if when == "next week":
-        return sunday + timedelta(days=1), sunday + timedelta(days=7), "due next week"
-    nxt = date(day.year + day.month // 12, day.month % 12 + 1, 1)
-    return day, nxt - timedelta(days=1), "due this month"
+    if _BILLS_ASKED.search(question):
+        return limit
+    return limit if _AMOUNTS_OF.search(question) and not _ROWS_ASKED.search(question) else None
 
 
-MAX_DUE = 12  # emails a "what's due next week?" answer lists
+def bill_order(question: str) -> tuple[str, int]:
+    """"largest" or "smallest", and how many, when a question asks that of the bills to pay ("what's our biggest bill?",
+    "the 3 largest payments due this month"); ("", 0) otherwise."""
+    if asked.on_a_document(question) or not (_BILLS_ASKED.search(question) or re.search(r"\bpayments?\b[^?.!]*\bdue\b|\bowe\b|\b(?:have|need)\s+to\s+pay\b", question, re.I)):
+        return "", 0
+    return asked.order(question)
 
 
-def _due_dates(email: EmailRecord) -> list[date]:
-    """The days an email falls due: the date printed on it, and its open tasks'."""
+def _with_due(question: str) -> str:
+    """"What's our biggest bill this month?" and "What do we owe Harbor this week?" as "… due this month?"; "what did I
+    miss?" with its day (``asked.missed``)."""
+    question = asked.missed(question)
+    if not (bill_order(question)[0] or re.search(r"\b(?:do|will)\s+we\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay)\b", question, re.I)) or asked.names_due(question):
+        return question
+    return re.sub(r"\b(?:(?:in|for)\s+)?((?:this|next)\s+(?:week|month|quarter|year)|tomorrow|today)\b", r"due \1", question, count=1, flags=re.I)
+
+
+def _said(window: asked.Due | None, limit: asked.Amount | None) -> str:
+    """"over $5,000 and due by Friday September 25"."""
+    return " and ".join(part.said for part in (limit, window) if part is not None)
+
+
+def _due_dates(email: EmailRecord, window: asked.Due | None = None) -> list[date]:
+    """The days an email falls due: the date printed on it, and its open tasks'. For what is overdue, a bill its sender
+    asks for sooner goes by its own day."""
+    late = window is not None and window.said.endswith("overdue")
     found = []
-    for value in [email.extracted.primary_due, *(a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
+    for value in [email.due_day, *((late and a.own_day) or a.due_date for a in email.actions if a.status == ActionStatus.OPEN)]:
         try:
             found.append(date.fromisoformat(str(value)[:10]))
         except ValueError:
@@ -1166,40 +1586,455 @@ def _due_dates(email: EmailRecord) -> list[date]:
     return sorted(set(found))
 
 
-def due_mail(store: Store, window: tuple[date, date, str]) -> list[EmailRecord]:
+def _days_in(email: EmailRecord, window: asked.Due) -> list[date]:
+    """The days the email falls due that are in ``window``; none when one of them is overdue and what isn't is asked for."""
+    days = _due_dates(email, window)
+    return [day for day in days if window.holds(day)] if not window.other or all(window.holds(day) for day in days) else []
+
+
+def due_mail(store: Store, window: asked.Due) -> list[EmailRecord]:
     """The emails with an open task that fall due in ``window`` (on the date printed on them or a task's), soonest
-    first: at most MAX_DUE."""
-    first, last, _said = window
-    emails = [store.get_email(email_id) for email_id in dict.fromkeys(email.id for _action, email in store.list_actions(status="open"))]
+    first."""
+    emails = store.get_emails(list(dict.fromkeys(email.id for _action, email in store.list_actions(status="open"))))
     dated = []
-    for email in emails:
-        if email is not None and (days := [day for day in _due_dates(email) if first <= day <= last]):
+    for email in emails.values():
+        if days := _days_in(email, window):
             dated.append((days[0], email.received_at or "", email))
-    return [email for _day, _received, email in sorted(dated, key=lambda item: item[:2])][:MAX_DUE]
+    return [email for _day, _received, email in sorted(dated, key=lambda item: item[:2])]
 
 
-def _due_answer(note: str, sources: list[EmailRecord], window: tuple[date, date, str], numbers: dict, current_id: str | None) -> str:
-    """What falls due in a period, with no model: each email and the day, soonest first."""
-    first, last, said = window
-    due = [email for email in sources if email.id != current_id]
-    if not due:
-        return f"{note} Nothing is {said}."
-    lines = [f"{note} {'This is' if len(due) == 1 else 'These are'} {said}:"]
-    for email in due:
-        day = next(day for day in _due_dates(email) if first <= day <= last)
-        tasks = [a.title.rstrip(".") for a in email.actions if a.status == ActionStatus.OPEN and a.due_date and str(a.due_date)[:10] == day.isoformat()]
-        what = f" — {tasks[0]}" if tasks else ""
-        lines.append(f"- {day:%a %b} {day.day} · **{email.subject}** · {_who(email)}{what} [{numbers[email.id]}]")
-    if any(is_fraud(email) for email in due):
-        lines.append(FRAUD_WARNING)
-    if len(due) == MAX_DUE:
-        lines.append(f"The first {MAX_DUE} are listed: ask about a shorter period for the rest.")
+def _amount_fits(email: EmailRecord, limit: asked.Amount) -> bool:
+    amount = email.extracted.primary_amount
+    return limit.compares(email.extracted.currency_of(amount)) and limit.holds(amount)
+
+
+def _is_about(email: EmailRecord, terms: list[str]) -> bool:
+    """Every one of ``terms`` is in the email, its files or who it is from. Held mail by its subject and sender alone."""
+    if attachments_locked(email):
+        text = _spaced(f"{email.subject} {email.sender_name} {email.sender_email}")
+        return all(_has_term(text, term) for term in terms)
+    sender = _spaced(f"{email.sender_name} {email.sender_email} {email.summary or ''}")
+    found = set(_found_in(email, terms))
+    return all(term in found or _has_term(sender, term) for term in terms)
+
+
+@dataclass
+class Listed:
+    """The mail that falls due in the days a question names (``window``), or whose amount is what it asks (``limit``):
+    ``emails``, in the answer's order. For bills, ``bills`` is their rows in Bills to pay (bills.py), so the two always
+    agree, ``not_compared`` the ones due then whose amount can't be held against the limit (none was read, or it is in
+    another currency), and ``others`` the emails with an invoice that fits which Bills to pay hasn't."""
+
+    window: asked.Due | None
+    limit: asked.Amount | None
+    emails: list[EmailRecord]
+    bills: list[dict[str, Any]] | None = None
+    not_compared: list[dict[str, Any]] = field(default_factory=list)
+    others: list[str] = field(default_factory=list)
+    overdue: int = 0  # asked "by" a day: how many more are overdue already
+    held: int = 0  # emails held as possible payment fraud whose amount fits: counted, never listed
+    who: str = ""  # whose bills or mail it asks for, as typed: "Harbor Steel"
+    order: str = ""  # "largest" or "smallest", when it asks for those: the bills by amount, not by day
+    few: int = 0  # how many of those it asks for
+    known: bool = False  # Bills to pay has a bill of ``who``'s, whether it fits or not
+    among: int = 0  # asked of the last answer's bills ("which of those are overdue?"): how many it had
+    fits: bool = False  # with ``among``: it also asks from whom or of what kind, and only those are here
+    late: str = ""  # with ``order`` or ``among``, ``said`` when bills overdue already are among ``bills``: "due this month or already overdue"
+
+    @property
+    def said(self) -> str:
+        return _said(self.window, self.limit)
+
+
+# "Payments over $5,000", "expenses above $500": the kinds of mail those words name.
+_PAYMENTS_ASKED = re.compile(r"\b(?:payments?|wires?|expenses?|expense reports?|purchase orders?|POs?|(?:bank |vendor )?statements?|e-?mails?|mail)\b", re.I)
+_AMOUNT_KINDS = [
+    (re.compile(r"\b(?:payments?|wires?)\b", re.I), {DocumentType.WIRE_ACH_REQUEST, DocumentType.REMITTANCE_ADVICE, DocumentType.PAYROLL, DocumentType.AP_INVOICE}),
+    (re.compile(r"\bexpenses?\b", re.I), {DocumentType.EXPENSE_REPORT}),
+    (re.compile(r"\b(?:purchase orders?|POs?)\b", re.I), {DocumentType.PURCHASE_ORDER}),
+    (re.compile(r"\bstatements?\b", re.I), {DocumentType.BANK_STATEMENT, DocumentType.VENDOR_STATEMENT}),
+]
+# "How much do we owe by Friday?", "what do we have to pay this week?": the bills due then.
+_OWED_ASKED = re.compile(r"\bhow much\b[^?.!]*\b(?:owe|due|pay|payable)\b|\b(?:we|i)\s+(?:still\s+)?owe\b|\b(?:have|need)\s+to\s+pay\b|\b(?:total|amount)\s+due\b", re.I)
+
+
+def _about_bills(question: str, window: asked.Due | None) -> bool:
+    return bool(_BILLS_ASKED.search(question) or (window is not None and _OWED_ASKED.search(question)))
+
+
+def _bills_due(question: str, today: str) -> asked.Due | None:
+    """The days of a question about every bill due in them ("what bills are due this week?"), not one that names a
+    vendor or a number."""
+    window = due_window(question, today)
+    return window if window is not None and _about_bills(question, window) and not _names_mail(question) else None
+
+
+# A look at what came in that asks what to do about it, or for the meetings of a day: the focus list and the calendar answer.
+_NOT_JUST_CAME = re.compile(r"\b(?:urgent|important|priorit\w*|focus|summar\w*|needs?(?!\s+(?:an?\s+|my\s+)?(?:repl|answer|approv|sign))|should|first)\b", re.I)
+_CAME_SAYS_NOTHING = {"new", "unread", "read", "mail", "email", "message", "anything", "everything", "something", "stuff", "since", "list", "got", "get", "today", "yesterday"}
+_NAMED_KINDS = {DocumentType.AP_INVOICE: ("a bill", "bills")}
+MOST_CAME = 200  # of the mail with the words asked for, this many are counted
+
+
+@dataclass
+class CameIn:
+    """The mail that came in on the days a question names (``when``): ``emails``, the newest first, the first of
+    ``total``. ``what``: the kind and the words asked for, as the answer says them; ``every``: how much mail of any
+    kind came then, when none of what was asked for did. ``among``: asked of the last answer's emails, how many it had."""
+
+    when: asked.Came
+    emails: list[EmailRecord]
+    total: int
+    what: str = ""
+    every: int = 0
+    among: int = 0
+    limit: asked.Amount | None = None
+    order: str = ""  # "largest" or "smallest" first, by the amount each email names
+    unread: bool = False  # it asks for the ones not read yet, which isn't looked at
+    day_not_said: bool = False  # "what did I miss?": answered for yesterday
+
+    def lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
+        said = self._lines(note, numbers, tz, for_model=for_model)
+        return f"{said}\nFor other days, name them: *what did I miss since Monday?*" if self.day_not_said else said
+
+    def _lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
+        what, said = self.what, f"{self.limit.said} and arrived {self.when.said}" if self.limit else f"arrived {self.when.said}"
+        said = f"{'is' if self.total <= 1 else 'are'} {said}" if self.limit else said
+        if not self.emails:
+            lines = [f"{note} None of the {self.among} emails in the last answer {said}." if self.among else f"{note} No email{what} {said}."]
+            if self.every and what:
+                lines.append(f"{self.every} other email{'' if self.every == 1 else 's'} did: ask *what came in {self.when.said.removeprefix('in ')}?* to see {'it' if self.every == 1 else 'them'}.")
+            return "\n".join(lines)
+        many = f"{self.total}{' or more' if self.total >= MOST_CAME and self.total > len(self.emails) and what else ''} email{'' if self.total == 1 else 's'}"
+        lines = [f"{note} {f'Of the {self.among} emails in the last answer, {self.total}' if self.among else f'{many}{what}'} {said}{f', the {self.order} first' if self.order and self.total > 1 else ''}:"]
+        for email in self.emails:
+            held = attachments_locked(email)
+            text = "held as possible payment fraud: verify by phone before doing anything" if held else "" if for_model else email.summary or ""
+            lines.append(f"- {_when(email, tz)} · **{email.subject}** · {_who(email)}{f' — {text}' if text else ''} [{numbers[email.id]}]")
+        if self.total > len(self.emails):
+            lines.append(f"The {self.order or 'newest'} {len(self.emails)} are listed.")
+        if self.unread:
+            lines.append("Which of them you have read isn't looked at.")
+        return "\n".join(lines)
+
+
+def _came_in(store: Store, settings: Settings, question: str, today: str, among: list[EmailRecord] | None = None, opened: EmailRecord | None = None) -> CameIn | None:
+    """The mail that came in on the days a question asks about ("what bills came in last week?"), of the kind and with
+    the names it has, newest first; None when it asks for no such mail. ``among``: of these emails alone. ``opened``:
+    the open email, whose sender "did they send anything last week?" asks about."""
+    if not today or _NOT_JUST_CAME.search(question) or asks_about_meetings(question) or _HELP.search(question):
+        return None
+    when = asked.came(question, date.fromisoformat(today))
+    if when is None:
+        return None
+    limit, order, theirs = amount_window(question), asked.order(question)[0], {}
+    rest = asked.without_order(asked.without_amount(when.rest))
+    kinds: list[DocumentType] = []
+    for pattern, categories in _INTENTS:
+        if pattern.search(rest):
+            rest = pattern.sub(" ", rest)
+            kinds += categories
+    sent = asked.THEY_SENT.search(question) or _FROM_SOMEONE.search(question)
+    terms = [term for term in keywords(rest) if term not in _SAYS_NOTHING | _HOW_IT_STANDS | _CAME_SAYS_NOTHING]
+
+    def stamps(first: date, last: date) -> dict[str, str]:
+        ends = datetime.combine(max(first, date(1970, 1, 1)), datetime.min.time(), tzinfo=settings.tz), datetime.combine(last + timedelta(days=1), datetime.min.time(), tzinfo=settings.tz)
+        return dict(zip(("received_from", "received_before"), (end.astimezone(timezone.utc).isoformat() for end in ends)))
+
+    windows = [stamps(*span) for span in when.spans]
+    they = opened.sender_email.lower() if opened is not None and sent and not terms and asked.THEY.search(question) else ""
+    found: dict[str, EmailRecord] = {}
+    total = None
+    if among is not None:
+        then = {email.id for email in among for window in windows
+                if email.received_at and window["received_from"] <= parse_stamp(email.received_at).astimezone(timezone.utc).isoformat() < window["received_before"]}
+        found = {email.id: email for email in among if email.id in then}
+        terms, kinds = [], []
+    elif terms:
+        for window in windows:
+            found |= {email.id: email for email in store.search_ranked(terms, limit=MOST_CAME, **window) if _is_about(email, terms)}
+        if sent and (theirs := {one: email for one, email in found.items()
+                                if all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)}):
+            found = theirs
+    elif they or kinds or limit is not None or order or len(windows) > 1:
+        for window in windows:
+            found |= {email.id: email for email in store.list_emails(limit=-1, brief=True, **window)}
+    else:
+        total = sum(store.count_emails(**window) for window in windows)
+        for window in windows:
+            found |= {email.id: email for email in store.list_emails(limit=MAX_DUE, **window)}
+    if they:
+        found = {one: email for one, email in found.items() if (email.sender_email or "").lower() == they}
+    if kinds:
+        bills = store.bringing_invoices(list(found)) if DocumentType.AP_INVOICE in kinds else set()
+        found = {one: email for one, email in found.items() if email.category in kinds or one in bills}
+    if limit is not None or order:
+        found = {one: email for one, email in found.items() if not attachments_locked(email) and (limit is None or _amount_fits(email, limit))}
+    rows = sorted(found.values(), key=lambda email: email.received_at or "", reverse=True)
+    if order:
+        rows.sort(key=lambda email: (email.extracted.primary_amount is None, (email.extracted.primary_amount or 0) * (1 if order == "smallest" else -1)))
+    by_id = store.get_emails([email.id for email in rows[:MAX_DUE]])
+    what = f" with {_joined([_NAMED_KINDS[kind][0] if kind in _NAMED_KINDS else f'the label “{DOCUMENT_LABELS[kind]}”' for kind in kinds], 'or')}" if kinds else ""
+    if they:
+        what += f" from {opened.sender_name or opened.sender_email}"
+    if terms:
+        words = " ".join(_as_typed(term, question) for term in terms)
+        what += f" from {words}" if sent and (theirs or (not found and _distinctive(terms[0], question))) else f"{' and' if what else ' with'} “{words}”"
+    return CameIn(when, [by_id[email.id] for email in rows[:MAX_DUE] if email.id in by_id], len(rows) if total is None else total, what=what,
+                  every=0 if rows else sum(store.count_emails(**window) for window in windows), among=len(among) if among is not None else 0, limit=limit, order=order,
+                  unread=re.search(r"\bunread\b", question, re.I) is not None)
+
+
+def _list_of(store: Store, settings: Settings, question: str, searched: dict[str, Any], today: str) -> Listed | None:
+    """The mail that falls due when a question asks, or whose amount is what it asks, in all mail: of the kind and with
+    the names the question has (``pick_sources``'s report). None when it asks for neither, or when it names a kind or
+    someone and none of it fits: the search's matches answer that."""
+    window, limit, order = due_window(question, today), amount_window(question), bill_order(question)
+    if window is None and limit is None and not order[0]:
+        return None
+    if order[0] or _about_bills(question, window):
+        names = _names_mail(question)
+        found = _bills_listed(store, settings, window, limit, names, today, order=order)
+        found.who = " ".join(_as_typed(name, question) for name in names)
+        # "No Harbor Steel bill is over $5,000", when there is a bill of theirs at all.
+        return found if found.emails or not names or found.known else None
+    terms, kinds = list(searched.get("terms", [])), set(searched.get("kinds", []))
+    held = 0
+    if window is not None:
+        emails = [email for email in due_mail(store, window) if limit is None or (not attachments_locked(email) and _amount_fits(email, limit))]
+    else:
+        for pattern, categories in _AMOUNT_KINDS:
+            if pattern.search(question):
+                kinds |= categories
+                terms = [term for term in terms if not pattern.search(term)]
+        rows = [row for row in store.amounts_read() if limit.compares(row["currency"]) and limit.holds(row["amount"])]
+        held = sum(1 for row in rows if row["held"]) if not terms and not kinds else 0
+        rows = sorted((row for row in rows if not row["held"]), key=lambda row: (-row["amount"], row["received_at"] or ""))
+        by_id = store.get_emails([row["id"] for row in rows])
+        emails = [by_id[row["id"]] for row in rows if row["id"] in by_id]
+
+    def wanted(email: EmailRecord) -> bool:
+        return (not kinds or email.category in kinds) and _is_about(email, terms)
+
+    emails = [email for email in emails if wanted(email)]
+    overdue = 0
+    if window is not None and window.up_to and limit is None:
+        ids = {email.id for email in emails}
+        overdue = sum(1 for email in due_mail(store, asked.due("overdue", date.fromisoformat(today))) if email.id not in ids and wanted(email))
+    if not emails and not overdue and (terms or kinds):
+        return None
+    return Listed(window, limit, emails[: MAX_DUE + 1], overdue=overdue, held=held, who=" ".join(_as_typed(term, question) for term in terms))
+
+
+def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, limit: asked.Amount | None, terms: list[str], today: str, *, order: tuple[str, int] = ("", 0), among: list[str] | None = None) -> Listed:
+    """The bills due in ``window`` with an amount in ``limit``, soonest first or in the ``order`` asked for, as Bills to
+    pay lists them (bills.py), from the vendor ``terms`` name when they name one. ``among``: of these emails' bills alone."""
+    from controller_inbox import bills
+    from controller_inbox.store import invoice_key
+
+    board = bills.board(store, settings, date.fromisoformat(today) if today else datetime.now(settings.tz).date())
+    rows = [bill for group in board["groups"] for bill in group["bills"]]
+    if among is not None:
+        rows = [bill for bill in rows if bill["id"] in set(among)]
+    if terms:
+        named = {email.id for email in store.get_emails([bill["id"] for bill in rows]).values() if _is_about(email, terms)}
+        rows = [bill for bill in rows if bill["id"] in named]
+
+    def compared(bill: dict[str, Any]) -> bool:
+        return limit is None or (bill["amount"] is not None and limit.compares(bill["currency"]))
+
+    then = [bill for bill in rows if window is None or (window.holds(date.fromisoformat(bill["due"])) if bill["due"] else window.other)]
+    overdue: list[dict[str, Any]] = []
+    if window is not None and window.up_to:
+        late, ids = asked.due("overdue", date.fromisoformat(today)), {bill["id"] for bill in then}
+        overdue = [bill for bill in rows if bill["group"] == "overdue" and bill["counted"] and bill["id"] not in ids
+                   and late.holds(date.fromisoformat(bill["due"])) and (limit is None or (compared(bill) and limit.holds(bill["amount"])))]
+    if order[0] or among is not None:  # "our biggest bill due this month": one that fell due on the 3rd and isn't paid is not left out of it
+        then = then + overdue
+    fit = [bill for bill in then if compared(bill) and (limit is None or limit.holds(bill["amount"]))]
+    not_compared = [bill for bill in then if not compared(bill) and bill["counted"]]
+
+    def place(bill: dict[str, Any]) -> tuple:
+        if not order[0]:
+            return not bills.is_owed(bill), bill["due"] or "9999"
+        # One currency after the other: €900 is no more nor less than $1,000. One with no amount that could be read is last.
+        amount = bill["amount"]
+        return not bills.is_owed(bill), amount is None, bill["currency"] or "", (amount or 0) * (1 if order[0] == "smallest" else -1)
+
+    found = Listed(window, limit, [], bills=_copies_once(sorted(fit, key=place)), not_compared=not_compared, order=order[0], few=order[1], known=bool(terms and rows), among=len(rows) if among is not None else 0)
+    if limit is not None and among is None:
+        found.held = sum(1 for bill in board["held"] if limit.compares(bill["currency"]) and limit.holds(bill["amount"])) if not terms else 0
+        # An invoice in a wire request, say, has no line in Bills to pay: the question asked for it all the same.
+        known = {invoice_key(bill["invoice"]) for bill in [*(bill for group in board["groups"] for bill in group["bills"]), *board["held"]] if bill["invoice"]}
+        read = store.amounts_read()
+        known |= {invoice_key(row["invoice"]) for row in read if row["done"] and row["invoice"]}
+        outside = {DocumentType.REMITTANCE_ADVICE, DocumentType.VENDOR_STATEMENT, DocumentType.BANK_STATEMENT, DocumentType.CREDIT_MEMO, DocumentType.NEWSLETTER}
+        for row in sorted(read, key=lambda row: row["received_at"] or ""):
+            key = invoice_key(row["invoice"]) if row["invoice"] else ""
+            if not key or key in known or row["held"] or row["done"] or DocumentType(row["category"]) in outside:
+                continue
+            if limit.compares(row["currency"]) and limit.holds(row["amount"]):
+                known.add(key)
+                found.others.append(row["id"])
+        others = store.get_emails(found.others)
+        found.others = [one for one in found.others if one in others and _is_about(others[one], terms)
+                        and (window is None or any(window.holds(day) for day in _due_dates(others[one], window)))]
+    if not order[0] and among is None:
+        found.overdue = len(overdue)
+    elif overdue:
+        found.late = f"{found.said} or already overdue"
+    wanted = list(dict.fromkeys([bill["id"] for bill in (*found.bills[:MAX_DUE], *not_compared[:MAX_UNCOMPARED])] + found.others[:MAX_UNCOMPARED]))
+    by_id = store.get_emails(wanted)
+    found.emails = [by_id[one] for one in wanted if one in by_id]
+    return found
+
+
+MAX_UNCOMPARED = 5  # bills whose amount couldn't be compared, and invoices outside Bills to pay, an answer names
+
+
+def _copies_once(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Another copy of a bill that is in ``rows`` is said on that bill's line, not on one of its own."""
+    from controller_inbox.store import invoice_key
+
+    def same(bill: dict[str, Any]) -> tuple:
+        return invoice_key(bill["invoice"]) if bill["invoice"] else bill["id"], bill["amount"], bill["currency"]
+
+    counted = {same(bill) for bill in rows if bill["counted"]}
+    copies = [bill for bill in rows if not bill["counted"] and bill["note"].startswith("Another copy") and same(bill) in counted]
+    kept = []
+    for bill in rows:
+        if any(bill is copy for copy in copies):
+            continue
+        more = sum(1 for copy in copies if same(copy) == same(bill)) if bill["counted"] else 0
+        said = f"{more} more {'copy' if more == 1 else 'copies'} of it came, counted once" if more else ""
+        kept.append({**bill, "note": "; ".join(part for part in (bill["note"], said) if part)})
+    return kept
+
+
+def _bill_line(bill: dict[str, Any], numbers: dict, why: str = "") -> str:
+    what = " ".join(part for part in (bill["pay_app"], bill["invoice"], bill["amount_label"]) if part)
+    why = "; ".join(part for part in (bill["due_note"], bill["note"], bill["check"], bills_warned(bill), *(said["line"].rstrip(".") for said in (bill["hold"], bill["ok"], bill["credit"]) if said), why) if part)
+    ref = f" [{numbers[bill['id']]}]" if bill["id"] in numbers else ""
+    day = f"{day_words(bill['due'], date.fromisoformat(bill['due']))} · " if bill["due"] else "No due date · "
+    return f"- {day}**{bill['vendor']}**" + (f" · {what}" if what else "") + (f" ({why})" if why else "") + ref
+
+
+def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers: dict, *, for_model: bool = False) -> str:
+    """The bills a question asks for, with no model: what Bills to pay shows for each, soonest first, and what they add
+    up to."""
+    from controller_inbox import bills
+
+    said = listed.said
+    # Told apart as the page does: what it adds up, then the copies, what says nothing is due, and the long past due.
+    rows = [bill for bill in listed.bills or [] if bills.is_owed(bill)]
+    rest = [bill for bill in listed.bills or [] if not bills.is_owed(bill)]
+    said = listed.late or said or ("in the last answer" if listed.among else "in Bills to pay")
+    if rows:
+        head = "This bill is" if len(rows) == 1 else f"These {len(rows)} bills are"
+        if listed.among and (listed.said or listed.late):
+            fit = ("fits and " if len(rows) == 1 else "fit and ") if listed.fits else ""
+            head = f"Of the {listed.among} bills in the last answer, {f'this one {fit}is' if len(rows) == 1 else f'these {len(rows)} {fit}are'}"
+        elif listed.fits:
+            head, said = f"Of the {listed.among} bills in the last answer, {'this one' if len(rows) == 1 else f'these {len(rows)}'}", "fits" if len(rows) == 1 else "fit"
+        every, rows = len(rows), rows[: listed.few or len(rows)]
+        if len(rows) < every:
+            head = f"The {f'{len(rows)} ' if len(rows) > 1 else ''}{listed.order} of the {every} bills that are"
+        first = f", the {listed.order} first" if listed.order and len(rows) == every > 1 else ""
+        lines = [f"{note} {head} {said}{first}:"]
+        lines += [_bill_line(bill, numbers, "overdue" if listed.late and bill["group"] == "overdue" else "") for bill in rows[:MAX_DUE]]
+        if len(rows) > MAX_DUE:
+            lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
+        if listed.order and len({bill["currency"] for bill in rows if bill["amount"] is not None}) > 1:
+            lines.append("Amounts in different currencies aren't compared: each currency has its own order.")
+        if listed.order and (unread := sum(1 for bill in rows if bill["amount"] is None)):
+            lines.append(f"The amount of {unread} of them couldn't be read, so {'it is' if unread == 1 else 'they are'} last.")
+        if len(rows) > 1 and (totals := bills.totals(rows)):
+            lines.append(f"They add up to {' and '.join(totals)}.")
+    else:
+        whose = f"{listed.who} bill" if listed.who else "bill"
+        none = f"none of the {listed.among} bills in the last answer" if listed.among > 1 else "the bill in the last answer is not" if listed.among else f"no {whose}"
+        none = f"{none} {said}" if listed.among == 1 else f"{none} {'fits and ' if listed.fits else ''}is {said}"
+        lines = [f"{note} {none[:1].upper()}{none[1:]}." if not rest else f"{note} Apart from what isn't counted, {none}."]
+    if rest:
+        room = max(MAX_UNCOMPARED, MAX_DUE - len(rows))
+        lines.append("Not counted, as in Bills to pay:")
+        long_ago = f"due more than {bills.OLD_DAYS} days ago, most likely paid already"
+        lines += [_bill_line(bill, numbers, long_ago if bill["group"] == "old" and bill["counted"] else "") for bill in rest[:room]]
+        if (more := len(rest) - room) > 0:
+            lines.append(f"- and {more} more")
+    if listed.not_compared:
+        lines.append("Not compared with that amount:")
+        lines += [_bill_line(bill, numbers, "no amount could be read" if bill["amount"] is None else "in another currency") for bill in listed.not_compared[:MAX_UNCOMPARED]]
+        if (more := len(listed.not_compared) - MAX_UNCOMPARED) > 0:
+            lines.append(f"- and {more} more")
+    by_id = {email.id: email for email in sources}
+    if others := [by_id[one] for one in listed.others if one in by_id and by_id[one].extracted.primary_invoice]:
+        lines.append(f"{'This email has' if len(others) == 1 else 'These emails have'} an invoice {listed.said} that is not in Bills to pay:")
+        for email in others:
+            fields = email.extracted
+            lines.append(f"- **{email.subject}** · {_who(email)} · {fields.primary_invoice} {fields.primary_amount_text} [{numbers[email.id]}]")
+    if listed.among >= MAX_DUE:
+        lines.append("Only the bills the last answer listed were looked at: ask for all of it at once (*bills over $5,000 that are overdue*) to have every bill looked at.")
+    if not for_model:
+        lines += _also(listed)
+        lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
     return "\n".join(lines)
+
+
+def _also(listed: Listed) -> list[str]:
+    """What an answer about a day or an amount leaves out, said under it: what is overdue already, and held mail."""
+    lines = []
+    if n := listed.overdue:
+        which = "what is overdue?" if listed.bills is None else f"which {listed.who + ' ' if listed.who else ''}bills are overdue?"
+        lines.append(f"{n}{' more' if listed.emails else ''} {'is' if n == 1 else 'are'} already overdue: ask *{which}* to see {'it' if n == 1 else 'them'}.")
+    if n := listed.held:
+        lines.append(f"{n} email{' held as possible payment fraud is' if n == 1 else 's held as possible payment fraud are'} left out: verify by phone before paying anything.")
+    return lines
+
+
+def bills_warned(bill: dict[str, Any]) -> str:
+    from controller_inbox import bills
+
+    return bills.WARNED if bill["warned"] else ""
+
+
+def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers: dict, current_id: str | None = None, *, for_model: bool = False) -> str:
+    """The mail that falls due when a question asks, or whose amount is what it asks, with no model: each email with its
+    day or its amount, soonest or largest first."""
+    if listed.bills is not None:
+        return _bills_answer(note, listed, sources, numbers, for_model=for_model)
+    wanted = {email.id for email in listed.emails}
+    emails = [email for email in sources if email.id in wanted and email.id != current_id]
+    if not emails:
+        return "\n".join([f"{note} Nothing {f'with “{listed.who}” ' if listed.who else ''}is {listed.said}.", *([] if for_model else _also(listed))])
+    lines = [f"{note} {'This is' if len(emails) == 1 else 'These are'} {listed.said}:"]
+    for email in emails[:MAX_DUE]:
+        what = ""
+        head = f"**{email.subject}** · {_who(email)}"
+        if listed.limit is not None:
+            head += f" · {email.extracted.primary_amount_text}"
+        if listed.window is not None:
+            day = next((day for day in _due_dates(email, listed.window) if listed.window.holds(day)), None)
+            if day is None:  # the model is given the email without what it quotes of a held one, that day with it
+                continue
+            head = f"{day:%a %b} {day.day} · {head}"
+            tasks = [a.title.rstrip(".") for a in email.actions if a.status == ActionStatus.OPEN and a.due_date and day.isoformat() in (str(a.due_date)[:10], a.own_day)]
+            what = f" — {tasks[0]}" if tasks else ""
+        elif email.summary and not for_model:
+            what = f" — {email.summary}"
+        if for_model and attachments_locked(email):
+            what = " — held as possible payment fraud: verify by phone"
+        lines.append(f"- {head}{what} [{numbers[email.id]}]")
+    if len(emails) > MAX_DUE:
+        lines.append(f"The first {MAX_DUE} are listed: ask about " + ("a shorter period" if listed.window is not None else "a larger amount") + " for the rest.")
+    if any(is_fraud(email) for email in emails):
+        lines.append(FRAUD_WARNING)
+    return "\n".join([*lines, *([] if for_model else _also(listed))])
 
 
 def _due_on(email: EmailRecord) -> date | None:
     """When the email falls due: the date printed on it (an invoice's due date), else its earliest open task's."""
-    dates = [email.extracted.primary_due] if email.extracted.primary_due else sorted(
+    dates = [email.due_day] if email.due_day else sorted(
         a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date
     )[:1]
     try:
@@ -1224,28 +2059,63 @@ def offline_answer(
     held: int = 0,
     conversation: list[str] | None = None,
     unlinked: bool = False,
-    due: tuple[date, date, str] | None = None,
+    listed: Listed | None = None,
+    follows: bool = False,
+    added: bool = False,
+    calendar_empty: str = "",
+    count: Count | None = None,
+    more: str = "",
+    stands: bills_asked.Stands | None = None,
+    standing: dict[str, str] | None = None,
+    came: CameIn | None = None,
+    owed: bills_asked.Owed | None = None,
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
 
     ``tz``: the app's time zone, for when each email came and when a meeting is. ``thread``: the open email's
     conversation, oldest first, for a question about how it came about. ``conversation``: the ids of the emails of
     its conversation among ``sources``, for a question their words answer. ``unlinked``: the open email has no mail
-    linked to it. ``due``: the period (``due_window``) a question asks what falls due in, whose mail ``sources`` is. ``meeting``: the meeting asked about (as ``calendar_events.shown`` gives it), whose mail
-    ``sources`` are."""
-    found = found or set()
+    linked to it. ``listed``: the mail that falls due when the question asks, or whose amount is what it asks, which
+    ``sources`` is then. ``meeting``: the meeting asked about (as ``calendar_events.shown`` gives it), whose mail
+    ``sources`` are. ``follows``: a question about the last answer's emails, ``found``. ``added``: a question about the
+    files added to the chat, ``sources``' only entry. ``more``: what still needs the
+    reader beside the focus list. ``calendar_empty``: what to say to a question for a calendar with no meetings.
+    ``count``: how many emails match, when only the first of them are ``found``. ``stands``: what Bills to pay says, for a
+    question about holds, OKs, retainage or pay apps that don't match. ``standing``: how the bills of these emails stand
+    there, by email. ``came``: the mail that came in on the days asked about, which ``sources`` is then. ``owed``: what each vendor
+    is owed, when it asks whom."""
+    found, standing = found or set(), standing or {}
     current = next((email for email in sources if email.id == current_id), None)
     numbers = {email.id: index for index, email in enumerate(sources, start=1)}
+    files = current if current is not None and current.source == "chat" and not added else None
+    if files is not None and listed is None:
+        # Files added to the chat are no email on screen: a question they don't answer is answered as without them.
+        without = {"about_today": about_today, "focus": focus, "found": found, "model_failed": model_failed, "today": today, "tz": tz,
+                   "meeting": meeting, "held": held, "follows": follows, "calendar_empty": calendar_empty, "count": count, "more": more, "stands": stands, "standing": standing, "came": came, "owed": owed}
+        said = offline_answer(question, sources, **without)
+        return "\n".join(part for part in (said, _not_in_added(files, question, f"[{numbers[files.id]}]")) if part)
     if asks_for_help(question, found, current):
         return HELP_TEXT
     note = "Here's a straight lookup instead." if model_failed else "The local model isn't running, so this is a straight lookup."
     if meeting is not None:
         return _meeting_answer(note, question, sources, meeting, numbers, tz, held=held)
+    if came is not None:
+        return came.lines(note, numbers, tz)
+    if stands is not None:
+        return bills_asked.answer(note, stands, numbers)
+    if owed is not None:
+        return bills_asked.owed_answer(note, owed, numbers)
     calendar = next((email for email in sources if email.source == "calendar"), None)
     if calendar is not None:
-        return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]")
-    if due is not None:
-        return _due_answer(note, sources, due, numbers, current_id)
+        return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]", getattr(calendar, "read", (None, None)))
+    if added and current is not None:
+        return _added_answer(note, question, current, numbers, today, tz)
+    if listed is not None:
+        aside = "" if current is None or current.source != "chat" else (
+            "\nThis looks at your mail, not at the files you added: ask *what is overdue on this statement?*, for one, to look there.")
+        return _listed_answer(note, listed, sources, numbers, current_id) + aside
+    if follows:
+        return _follow_up_answer(note, question, [email for email in sources if email.id in found], numbers, today, tz)
     if current is not None and not found and not about_today:
         if thread and (len(sources) > 1 or held):
             return _history_answer(note, sources, current, thread, numbers, tz, held=held)
@@ -1253,6 +2123,8 @@ def offline_answer(
         lines = [f"{note} The email on screen [{numbers[current.id]}]:", f"**{current.subject}** from {_who(current)}."]
         if current.summary:
             lines.append(current.summary)
+        if current.id in standing:
+            lines.append(f"On Bills to pay: {standing[current.id]}")
         if tasks:
             lines.append("Open tasks: " + "; ".join(t.rstrip(".") for t in tasks[:3]) + ".")
         if is_fraud(current):
@@ -1262,10 +2134,12 @@ def offline_answer(
             lines += [f"- {line}" for line in said]
         if not agent.attachments_locked(current):
             for att in current.attachments:
-                rows = table_lookup.lookup(att.extracted_text or "", question)
+                rows = table_lookup.answer(att.extracted_text or "", question)
                 if rows:
-                    lines.append(f"From the table in {att.filename}:")
-                    lines += rows.splitlines()[1:]
+                    lines.append(_from_table(att.filename, rows))
+                    lines += table_lookup.render(rows).splitlines()[1:]
+                elif past := _past_the_rows_read(att, question):
+                    lines.append(past)
         matches = agent.file_matches(current, question, tz=tz)
         if matches:
             lines.append("In the files:")
@@ -1290,39 +2164,264 @@ def offline_answer(
     if not found and not about_today and not keywords(question):
         return (
             "Hi! I can find mail and walk you through today. Try *what's urgent today*, a person's name, "
-            "or an invoice number. Start LM Studio's server and I'll write full answers."
+            "or an invoice number." + ("" if model_failed else " Start LM Studio's server and I'll write full answers.")
         )
+    if calendar_empty and not found:
+        return calendar_empty
+    if about_today and not focus and not found:
+        return f"{note} Nothing new needs you. {more}" if more else f"{note} Nothing needs you right now."
     if about_today and focus and not found:
         lines = [f"{note} Your focus list:"]
-        for row in focus[:6]:
+        for row in focus:
             ref = f" [{numbers[row['email_id']]}]" if row["email_id"] in numbers else ""
             lines.append(f"{row['rank']}. **{row['label']}** — {row['title']}{ref}")
+        if more:
+            lines += ["", more]
         return "\n".join(lines)
     if found:
-        window = due_window(question, today)
-        if window is not None:
-            # "Due this week" keeps the matches that fall due then; one with no due date isn't.
-            first, last, said = window
-            found = {email.id for email in sources if email.id in found and (due := _due_on(email)) and first <= due <= last}
+        window, limit = due_window(question, today), amount_window(question)
+        narrowed = window is not None or limit is not None
+        if narrowed and count is not None and count.absent:
+            return f"{note} {count.none_has}, so nothing of theirs is {_said(window, limit)}."
+        if narrowed:
+            # "Due this week" keeps the matches that fall due then; one with no due date isn't. "Over $5,000", the ones
+            # whose amount is; held mail's is not looked at.
+            matched = [email for email in sources if email.id in found]
+            found = {email.id for email in sources if email.id in found and (window is None or ((due := _due_on(email)) and window.holds(due)))
+                     and (limit is None or (not attachments_locked(email) and _amount_fits(email, limit)))}
+            in_files = _rows_with_dues(matched, question, numbers, tz) if window is not None else []
             if not found:
-                return f"{note} None of the emails that match is {said}."
-        lines = [f"{note} These emails match:" if window is None else f"{note} These emails match and are {window[2]}:"]
+                none = f"{note} None of the emails that match is {_said(window, limit)}"
+                return "\n".join([f"{none}, but a file names what you asked about, with its own columns or dates for it:", *in_files]) if in_files else f"{none}."
+        lines = [f"{note} These emails match and are {_said(window, limit)}:" if narrowed else f"{note} These emails match:"]
+        if count is not None and count.asked and count.said:
+            lines[0] = f"{note} {count.said}:" if not count.partly else f"{note} {count.said}. These emails match:"
+        elif count is not None and count.absent and not narrowed:
+            lines[0] = f"{note} {count.none_has}. These are only of the kind you asked for:"
         for index, email in enumerate(sources, start=1):
-            if email.id not in found and (email.id != current_id or window is not None):
+            if email.id not in found:
                 continue
             summary = f" — {email.summary}" if email.summary else ""
-            due = sorted(a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date)
-            when = f" · task due {due[0]}" if due else ""
+            due = sorted(a.own_day or a.due_date for a in email.actions if a.status == ActionStatus.OPEN and a.due_date)
+            when = f" · task due {day_words(due[0])}" if due else ""
+            stood = f" — **{standing[email.id]}**" if email.id in standing else ""
             lines.append(
-                f"- **{email.subject}** · {email.sender_name or email.sender_email}{when}{summary} [{index}]"
+                f"- **{email.subject}** · {email.sender_name or email.sender_email}{when}{summary}{stood} [{index}]"
             )
             if email.attachments and not agent.attachments_locked(email):
                 lines += [f"  - {line}" for line in agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]]
+                lines += [f"  - {past}" for att in email.attachments if (past := _past_the_rows_read(att, question))]
+        if current is not None and current.id not in found and not narrowed and _ON_SCREEN.search(question):
+            # "Did Purchasing issue a PO for this?": asked of the open email too, which isn't one of the matches.
+            lines.append(f"The email on screen is **{current.subject}** · {_who(current)} [{numbers[current.id]}]")
+        if narrowed and in_files:
+            lines += ["A file names what you asked about too, with its own columns or dates for it:", *in_files]
+        if count is not None and not narrowed:
+            lines += count.lines()
         return "\n".join(lines)
-    return (
-        "I couldn't find emails about that. Try a person's name, a company, or an invoice number.\n"
-        "Start LM Studio's server for written answers; Setup shows the model status."
-    )
+    # A model that failed runs: the note above the answer says what went wrong.
+    start = "" if model_failed else "\nStart LM Studio's server for written answers; Settings shows the model status."
+    return f"I couldn't find emails about that. Try a person's name, a company, or an invoice number.{start}"
+
+
+# A file's own lines about what is due: a due date, "past due", "31-60" days in an aging.
+_DUE_LINE = re.compile(r"\b(?:over|past[ -]?)?due\b|\blate\b|\b(?:0|1)\s?[-–]\s?30\b|\b31\s?[-–]\s?60\b|\b61\s?[-–]\s?90\b|\b(?:over|>)\s?(?:30|60|90)\b|\b90\s?\+", re.I)
+_ASKS_LATE = re.compile(r"\b(?:late|past[ -]?due|overdue|owing|delinquent|behind)\b", re.I)
+_CELL_REF = re.compile(r"\b[A-Z]{1,3}\d+ \(([^)]*)\): ")
+MAX_DUE_LINES = 10
+
+
+def _due_lines(att: AttachmentRecord) -> list[str]:
+    """The lines of a file that say when something is due or how late it is, as it has them. A table on a page has its
+    headings on a line of their own: the rows under them follow it."""
+    lines = [" ".join(line.split()) for line in (att.extracted_text or "").splitlines()]
+    lines = [line for line in lines if line and not documents.LAYOUT_MARK_RE.match(line) and not re.match(r"A1: |\(\d[\d,]* rows? with data\)", line)]
+    hits = [index for index, line in enumerate(lines) if _DUE_LINE.search(line)]
+    if len(hits) == 1:
+        hits = [index for index in range(hits[0], len(lines)) if index == hits[0] or re.search(r"\d", lines[index])]
+    return [_CELL_REF.sub(r"\1: ", lines[index]).replace(" | ", " · ") for index in hits]
+
+
+def _rows_with_dues(emails: list[EmailRecord], question: str, numbers: dict, tz) -> list[str]:
+    """The lines of these emails' files that name who the question asks about, in files that say what is due or how late
+    it is: "Bayview" in an aging. An email with no due date of its own says nothing of them. None from held mail."""
+    names = _names_mail(question)
+    lines = []
+    for email in emails if names else []:
+        if attachments_locked(email):
+            continue
+        for att in email.attachments:
+            text = att.extracted_text or ""
+            if _DUE_LINE.search(text) and all(_has_term(_spaced(text), name) for name in names):
+                said = agent.file_matches(replace(email, attachments=[att]), " ".join(names), limit=1, outline=False, tz=tz)[:1]
+                lines += [f"- **{email.subject}** · {_who(email)}: {line} [{numbers[email.id]}]" for line in said]
+    return lines
+
+
+def _added_answer(note: str, question: str, files: EmailRecord, numbers: dict, today: str, tz) -> str:
+    """The answer about the files added to the chat, with no model: their own lines on the question."""
+    ref = f"[{numbers[files.id]}]"
+    asked_of = agent.named_files(files.attachments, question) or files.attachments
+    lines = [f"{note} From the {'file' if len(asked_of) == 1 else 'files'} you added {ref}:"]
+    late = _ASKS_LATE.search(question)
+    about_due = bool(late or re.search(r"\bdue\b", question, re.I))
+    late_said = False
+    for att in asked_of:
+        said: list[str] = []
+        if not (att.extracted_text or "").strip():
+            said = ["no text could be read from it"]
+        elif extraction_failed(att.extracted_text):
+            said = [chats.DAMAGED[0].lower() + chats.DAMAGED[1:]]
+        elif about_due and (due := _due_lines(att)):
+            late_said = True
+            said = [line if len(line) <= 240 else line[:240].rsplit(" ", 1)[0] + " …" for line in due[:MAX_DUE_LINES]]
+            if len(due) > MAX_DUE_LINES:
+                said.append(f"and {len(due) - MAX_DUE_LINES} more lines, in the file itself")
+        elif not about_due and (rows := table_lookup.answer(att.extracted_text or "", question)):
+            lines += [_from_table(att.filename, rows), *table_lookup.render(rows).splitlines()[1:]]
+            continue
+        elif past := _past_the_rows_read(att, question):
+            said = [past]
+        else:
+            # "Summarize the workbook": how the file starts, not the line that has the word "workbook".
+            lines += [f"- {line}" for line in agent.file_matches(replace(files, attachments=[att]), _A_FILE.sub(" ", question), tz=tz)]
+            continue
+        lines += [f"In {att.filename}:", *(f"- {line}" for line in said)]
+    if about_due:
+        day = f"on {day_words(today, date.fromisoformat(today))}" if today else "today"
+        what = f"What is late {day}" if late else "What falls due then"
+        lines.append(f"{what} can't be worked out without the local model" + (": these are the file's own lines about it." if late_said else "."))
+    elif not (agent.named_files(files.attachments, question) or asked.on_a_document(question) or _ON_SCREEN.search(question) or agent.asks_summary(question)):
+        lines.append(f"This looks at the {'file' if len(asked_of) == 1 else 'files'} you added, not at your mail.")
+    return "\n".join(lines)
+
+
+# "Which of those are from Summit?", "are any of them invoices?": some of the last answer's emails, not all of them.
+_SOME_OF = re.compile(
+    r"\b(?:which|what|who|any|how\s+many|one|some|all|everything|every\s+one|each)\s+(?:ones?\s+)?of\s+(?:them|these|those|the\s+(?:bills|invoices|e-?mails|messages))\b|\bwhich\s+ones\b|"
+    r"^\W*(?:(?:and|so|but|just|only)\s+)*(?:which|the\s+ones)\s+(?:(?:that|which)\s+)?(?=(?:(?:are|is|were|was|do|did)\s+)?not\b|(?:are|is|were|was|do|did)n['’]?t\b)", re.I)
+_BUT_NOT = re.compile(r"\b(?:not|neither|except(?:\s+for)?|excluding|other\s+than|apart\s+from|besides)\b|\b(?:is|are|was|were|do|does|did)n['’]?t\b", re.I)
+# What an email doesn't say of itself, so which "are not" can't be told: "not paid", "don't have a PO", "not important".
+_NOT_TOLD = re.compile(
+    r"\b(?:i|we|you|without|no|paid|approved|answered|replied|responded|signed|entered|read|unread|new|important|urgent|mine|ours|sure|have|has|done|finished|processed|coded|posted|recorded|settled|handled)\b|\b(?:ha(?:ve|s|d)|ca|wo|could|would|should)n['’]?t\b", re.I)
+
+
+def _past_the_day(question: str) -> str:
+    """The question less the day and the amount it names, and the "not" that goes with them: "not overdue and not from
+    Summit" as "and not from Summit"."""
+    rest = asked.without_amount(asked.without_due(question))
+    return rest if rest == question else re.sub(r"(?:\bnot|n['’]t)\b(?=\s*(?:(?:yet|already|currently)\s*)?(?:and\b|but\b|[,?.!]|$))", " ", rest, flags=re.I)
+
+
+def _some_of(question: str, emails: list[EmailRecord]) -> tuple[list[EmailRecord], bool]:
+    """The ones of the last answer's emails that are from whom, of the kind or about what a question asks of them, or are
+    not ("which of those are not from Summit?"), and whether that could be told; all of them when it doesn't ask for
+    some, or when it can't."""
+    some = _SOME_OF.search(question)
+    if some is None:
+        return emails, False
+    rest = re.sub(r"\ba\s+bill\b", "bills", _past_the_day(f"{question[: some.start()]} {question[some.end():]}"), flags=re.I)
+    rest = re.sub(r"\b(?:some|any)(?:one|body)\b", " ", rest, flags=re.I)
+
+    def those(words: str, *, out: bool = False) -> list[EmailRecord] | None:
+        """The ones ``words`` say; None when they say nothing. ``out``: they are to be left out."""
+        kinds = {kind for pattern, categories in _INTENTS if pattern.search(words) for kind in categories}
+        terms = [term for term in _names_mail(words) if term not in {"mention", "regarding", "concerning"}]
+        if not kinds and not terms:
+            return None
+        of_kind = [email for email in emails if not kinds or email.category in kinds]
+        theirs = [email for email in of_kind if terms and all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)]
+        if theirs and (_FROM_SOMEONE.search(words) or (out and not re.search(r"\b(?:about|mention\w*|regarding|concerning)\b", words, re.I))):
+            return theirs
+        # Not from someone who sent none of them: no email is left out for only naming them.
+        if out and terms and _FROM_SOMEONE.search(words):
+            return []
+        about = [email for email in of_kind if _is_about(email, terms)]
+        # "Not duplicates", "not in English": a word none of them has says nothing of which are.
+        return about if about or kinds or not out or re.search(r"\b(?:about|mention\w*|regarding|concerning)\b", words, re.I) else None
+
+    if (first := _BUT_NOT.search(rest)) is None:
+        if _NOT_TOLD.search(rest) and re.search(r"\b(?:without|no)\b|n['’]t\b", rest, re.I):
+            return emails, False
+        return those(rest) or emails, False
+    if _NOT_TOLD.search(rest):
+        return emails, False
+    kept = those(rest[: first.start()])
+    told = kept is not None
+    kept = emails if kept is None else kept
+    for part in _BUT_NOT.split(rest[first.start():])[1:]:
+        # "Not from Summit or Harbor": from neither. "Not from Summit but a bill": what comes after is asked for again.
+        no, _but, yes = re.split(r"(\bbut\b)", part, maxsplit=1, flags=re.I) if re.search(r"\bbut\b", part, re.I) else (part, "", "")
+        names = re.split(r"\s*,\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+", no)
+        start = "from " if _FROM_SOMEONE.search(names[0]) else ""
+        away = [found for name in names if name.strip() and (found := those(name if not start or _FROM_SOMEONE.search(name) else start + name, out=True)) is not None]
+        if not away:
+            if any(name.strip(" ?.!") for name in names):
+                return emails, False
+            continue
+        told = True
+        gone = {email.id for found in away for email in found}
+        wanted = those(yes)
+        kept = [email for email in kept if email.id not in gone and (wanted is None or email in wanted)]
+    return kept, told
+
+
+def _follow_up_answer(note: str, question: str, emails: list[EmailRecord], numbers: dict, today: str, tz) -> str:
+    """The answer to a follow-up with no model: who sent each of the last answer's emails, when it came, when it falls
+    due and what it is about, then its own words on the question. The rest of a held one isn't shown."""
+    window, limit = due_window(question, today), amount_window(question)
+    if window is not None or limit is not None:  # "are any of them due this week?"
+        emails = [email for email in emails if not attachments_locked(email) and (window is None or bool(_days_in(email, window)) or (window.other and not _due_dates(email, window)))
+                  and (limit is None or _amount_fits(email, limit))]
+        if not emails:
+            return f"{note} None of the last answer's emails is {_said(window, limit)}."
+    of = f" that {'is' if len(emails) == 1 else 'are'} {_said(window, limit)}" if window is not None or limit is not None else ""
+    every, (emails, told) = len(emails), _some_of(question, emails)
+    if not emails:
+        return f"{note} None of the {every} emails in the last answer{of} fits." if every > 1 else f"{note} The email of the last answer{of} doesn't fit."
+    lines = [f"{note} The {'email' if len(emails) == 1 else 'emails'} of the last answer{of}:"]
+    if len(emails) < every:
+        lines = [f"{note} Of the {every} emails in the last answer{of}, {'this one fits' if len(emails) == 1 else f'these {len(emails)} fit'}:"]
+    elif told and every > 1:
+        lines = [f"{note} All {every} emails in the last answer{of} fit:"]
+    for email in emails:
+        head = f"- **{email.subject}** · from {_who(email)} · came {_when(email, tz)}"
+        if attachments_locked(email):
+            lines.append(f"{head} — held as possible payment fraud: verify by phone before acting on it [{numbers[email.id]}]")
+            continue
+        due = _due_on(email)
+        due_said = f" · due {day_words(due.isoformat(), due)}" if due else ""
+        lines.append(f"{head}{due_said}" + (f" — {email.summary}" if email.summary else "") + f" [{numbers[email.id]}]")
+        said = body_lines(email, question, limit=1) + agent.file_matches(email, question, limit=1, outline=False, tz=tz)[:2]
+        lines += [f"  - {line}" for line in said]
+    return "\n".join(lines)
+
+
+def _from_table(name: str, found: table_lookup.Answer) -> str:
+    """The line over what a file's table says, in an answer with no model. Over a table that wasn't read to its end,
+    it says so: a total under it is not the whole sheet's."""
+    if not found.read:
+        return f"From the table in {name}:"
+    missing = f"{found.left:,} more rows were not read" if found.left else "the file is too long to read to its end"
+    return f"From the first {found.read:,} rows of the table in {name} ({missing}, so this is not the whole table):"
+
+
+# A year or a date in a question: it says when, not which row.
+_WHEN_ASKED = re.compile(r"(?:19|20)\d\d|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}")
+
+
+def _past_the_rows_read(att: AttachmentRecord, question: str) -> str:
+    """The line for a number or code the question names ("INV-1200") that isn't in a file whose table was only read in
+    part: it may be in the rows that weren't. "" otherwise."""
+    text = (att.extracted_text or "").lower()
+    typed = [word.strip("-./,") for word in re.findall(r"[A-Za-z0-9][\w,./-]*", question)]
+    named = [word for word in typed if re.search(r"\d{3}", word) and not _WHEN_ASKED.fullmatch(word)]
+    absent = next((word for word in named if word.lower() not in text and word.lower().replace(",", "") not in text), "")
+    cut = next((table for table in table_lookup.tables_in(att.extracted_text or "") if table.missing), None) if absent else None
+    if cut is None:
+        return ""
+    rows = f"its first {len(cut.body):,} rows" + (f", and {cut.left_out:,} more were not" if cut.left_out else "")
+    return f"The table in {att.filename} was read only in part ({rows}): {absent} isn't in what was read, so check the file itself."
 
 
 def _who(email: EmailRecord) -> str:
@@ -1436,7 +2535,7 @@ def _meeting_answer(note: str, question: str, sources: list[EmailRecord], meetin
         lines.append(f"{_held_line(held, 'about it')} Verify by phone before acting on any change to it.")
     if not mail:
         if not held:
-            lines.append("No mail about it turned up: nothing near its date names it or comes from its people.")
+            lines.append("No mail about it turned up: nothing near its date names it, and its people wrote nothing in the two working days before.")
         return "\n".join(lines)
     lines.append("Mail about it:")
     for email in mail:
@@ -1452,6 +2551,38 @@ def _meeting_answer(note: str, question: str, sources: list[EmailRecord], meetin
     return "\n".join(lines)
 
 
+def warned_when_cited(stream):
+    """Gives the warning about held mail (``FRAUD_WARNING``) once the answer names it, when it wasn't given with the
+    sources: a ``warning`` event goes before the words that cite an email the sources mark as possible fraud. The same
+    for one with a caution (``CAUTION_WARNING``), unless the stronger one was given."""
+
+    @functools.wraps(stream)
+    def warned(*args, **kwargs) -> Iterator[dict[str, Any]]:
+        held: set[int] = set()
+        doubtful: set[int] = set()
+        said, given = "", ""
+        with contextlib.closing(stream(*args, **kwargs)) as events:
+            for event in events:
+                if event["type"] == "sources":  # a second time, when the model looked further
+                    if given == FRAUD_WARNING and event.get("warning"):
+                        event = event | {"warning": given}
+                    given = event.get("warning") or given
+                    held = {card["n"] for card in event["sources"] if card["fraud"]}
+                    doubtful = {card["n"] for card in event["sources"] if card.get("caution")}
+                elif (held or doubtful) and given != FRAUD_WARNING and event["type"] in ("delta", "revise"):
+                    # A number can come in pieces ("[", "3", "]"): looked for with the end of what came before.
+                    said = said[-40:] + str(event.get("text") or "")
+                    named = chats.cited(said)
+                    warning = FRAUD_WARNING if held & named else CAUTION_WARNING if doubtful & named and not given else ""
+                    if warning:
+                        given = warning
+                        yield {"type": "warning", "text": warning}
+                yield event
+
+    return warned
+
+
+@warned_when_cited
 def answer_stream(
     store: Store,
     settings: Settings,
@@ -1463,31 +2594,93 @@ def answer_stream(
     today: str = "",
     uploads: EmailRecord | None = None,
     past: str = "",
+    before: list[str] | None = None,
+    drew_on: list[str] | None = None,
+    more: str = "",
+    earlier: list[tuple[str, list[str]]] | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Events for the chat box: ``sources``, then ``delta`` pieces, then ``done``.
 
     ``uploads``: the files added to the conversation, as a stand-in email. They lead unless the question is
-    about the email on screen (it points there, or only that email has its words). ``past``: what earlier conversations found, as background for the model.
+    about the email on screen (it points there, or only that email has its words). ``past``: what earlier conversations
+    found, as background for the model. ``before``: the ids of the emails the conversation's last answer was about, in
+    its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone. ``more``:
+    what still needs the reader and isn't on the focus list, in words (``digest.more_said``).
+    ``drew_on``: the emails ``history`` and ``past`` were written from, kept with this answer too. ``earlier``: the
+    conversation's questions so far, each with the emails of the answer before it, for one that goes on from them ("and
+    Friday?").
     """
-    question = (question or "").strip()[:MAX_QUESTION]
+    question = (question or "").strip()
+    if len(question) > MAX_QUESTION:
+        # What is asked comes before or after the text pasted with it: both ends are kept, and what is left out is said.
+        half = MAX_QUESTION // 2 - 20
+        yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
+        question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
+    typed = question
+    question = _with_due(question)
+    if earlier and (read := _read_on(question, earlier))[1] is not None:
+        question, before = read
+        yield {"type": "step", "text": f"Read as: {question}"}
     focus = focus or []
     searched: dict[str, Any] = {}
     asked_about = email_id  # as the page sent it: the offer of more time asks again about the same email
     meeting = asked_meeting(store, settings, question, today, email_id)
-    if meeting is not None:
+    carried = store.get_emails(before[:MAX_DUE]) if before and not email_id and meeting is None else {}
+    follows = follows_up(question, [carried[one] for one in before or [] if one in carried])
+    if follows and uploads is not None and _means_added(uploads, question):
+        follows = []
+    stands = None
+    if meeting is None and today:
+        # "What is on hold?", "who approved SE-2201?", "how much retainage are we holding?": as Bills to pay has it.
+        stands = bills_asked.look(
+            store, settings, question, date.fromisoformat(today), about=[email.id for email in follows],
+            on_screen=store.get_email(email_id) if email_id else None, window=due_window(question, today), limit=amount_window(question),
+        )
+    came = None
+    if meeting is None and stands is None and not (email_id and on_screen_question(question)):
+        came = _came_in(store, settings, question, today, follows or None, store.get_email(email_id) if email_id else None)
+        # "What did I miss?" says which day it was read as, and how to ask for others.
+        if came is not None and "yesterday" in asked.missed(typed) and "yesterday" not in typed.lower():
+            came.day_not_said = True
+    owed = bills_asked.who_is_owed(store, settings, question, date.fromisoformat(today)) if today and meeting is None and stands is None and came is None and not follows else None
+    if owed is not None:
+        # "Who do we owe the most?": the bills of every vendor in Bills to pay, whichever email is open.
+        brought = store.get_emails(owed.ids)
+        sources = [brought[one] for one in owed.ids if one in brought]
+        about_today, found = False, {email.id for email in sources}
+    elif came is not None:
+        # "What bills came in last week?": the mail of those days, not mail with the word "week" in it.
+        sources, about_today, found, follows = list(came.emails), False, {email.id for email in came.emails}, []
+        searched["came"] = came
+    elif stands is not None:
+        brought = store.get_emails(stands.ids)
+        fits = [brought[one] for one in stands.ids if one in brought and one != email_id]
+        opened = store.get_email(email_id) if email_id else None
+        first = [opened] if opened is not None and not attachments_locked(opened) else []
+        sources, about_today, found, follows = first + fits, False, {email.id for email in fits}, []
+    elif follows:
+        # "When is it due?" after "how much do we owe Northwind?": that answer's emails, not the focus list's top.
+        if (listed := _of_the_last(store, settings, question, follows, today)) is not None:
+            searched["listed"] = listed
+        sources = list(follows) if listed is None else list(listed.emails)
+        about_today, found = False, {email.id for email in sources}
+    elif meeting is not None:
         # "Ask about this meeting": the meeting and the mail about it, not every email that shares a word with its
         # day and time.
         sources, about_today = meeting_sources(store, settings, meeting, email_id, report=searched), False
         found = {email.id for email in sources}
     else:
         sources, about_today, found = pick_sources(store, question, email_id=email_id, focus=focus, settings=settings, report=searched)
-        if about_today and not found and (window := due_window(question, today)) is not None:
-            # "What is due next week?", "anything overdue?": every email that falls due then, not the focus list's top.
+        if "terms" in searched and (listed := _list_of(store, settings, question, searched, today)) is not None:
+            # "What is due by Friday?", "which bills are over $5,000?": every email that falls due then or fits, not the
+            # focus list's top nor the first few matches.
             current_first = sources[:1] if email_id and sources and sources[0].id == email_id else []
-            due = [email for email in due_mail(store, window) if email not in current_first]
-            sources, found = current_first + due, {email.id for email in due}
-            searched["due"] = window
-    if meeting is None and _about_calendar(question, email_id) and (calendar := calendar_source(store, settings, today, question)) is not None:
+            fits = [email for email in listed.emails if email.id != email_id or not current_first]
+            sources, found = current_first + fits, {email.id for email in fits}
+            searched["listed"] = listed
+    for_calendar = meeting is None and _about_calendar(question, email_id)
+    calendar = calendar_source(store, settings, today, question) if for_calendar else None
+    if calendar is not None:
         # "What meetings do I have tomorrow?": the calendar answers it, beside the mail it may name.
         current_first = sources[:1] if email_id and sources and sources[0].id == email_id else []
         sources = current_first + [calendar] + [email for email in sources if email not in current_first][: MAX_SOURCES - 1]
@@ -1498,20 +2691,31 @@ def answer_stream(
         about_screen = screen is not None and not agent.named_files(uploads.attachments, question) and (
             on_screen_question(question) or (answered_here(screen, question) and not answered_here(uploads, question))
         )
-        if not about_screen:
+        if follows:
+            sources = sources + [uploads]
+        elif not about_screen and _about_added(uploads, question):
+            sources, email_id, about_today, searched = [uploads], uploads.id, False, {"added": True}
+            found = set()
+        elif not about_screen:
             sources, email_id = [uploads] + sources, uploads.id
         else:
             sources = sources[:1] + [uploads] + sources[1:]
-        found = found | {uploads.id}
+        if _in_added(uploads, question):
+            found = found | {uploads.id}
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
     held_open = next((email for email in sources if email.id == email_id and attachments_locked(email)), None)
+    if held_open is not None and not on_screen_question(question) and (came is not None or owed is not None or searched.get("listed") is not None):
+        # "What came in last week?", "bills over $5,000": of all mail. The open email is in the list by its header, or not at all.
+        sources, email_id, held_open = [email for email in sources if email.id in found], None, None
+    if follows and all(attachments_locked(email) for email in follows):
+        held_open = follows[0]
     # Only a question about the held email itself gets the fixed answer: one about the calendar, today or other mail
     # is answered as usual, with the held email in it by its header alone.
     mail = [email for email in sources if email.source != "calendar"]
-    elsewhere = bool(_ELSEWHERE.search(question)) or about_today or asks_about_meetings(question)
-    if held_open is not None and (len(mail) == 1 or on_screen_question(question) or not elsewhere):
+    elsewhere = bool(_ELSEWHERE.search(question)) or stands is not None or about_today or asks_about_meetings(question)
+    if held_open is not None and (follows or len(mail) == 1 or on_screen_question(question) or not elsewhere):
         yield {"type": "sources", "sources": source_cards([held_open], settings), "mode": "lookup", "warning": FRAUD_WARNING}
         yield {"type": "delta", "text": held_answer(store, held_open)}
         yield {"type": "done"}
@@ -1521,10 +2725,37 @@ def answer_stream(
         yield {"type": "delta", "text": HELP_TEXT}
         yield {"type": "done"}
         return
+    ask_again_if_silent(settings)
     use_model = llm_active(settings)
-    event: dict[str, Any] = {"type": "sources", "sources": source_cards(sources, settings), "mode": "model" if use_model else "lookup"}
-    if any(is_fraud(email) for email in sources) or searched.get("held"):
+    # Any other answer about a bill says how it stands, too: on hold, with an OK, or with figures that don't match.
+    standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
+    shown = [as_model_reads(store, email) for email in sources] if use_model else sources
+    event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings), "mode": "model" if use_model else "lookup"}
+    # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
+    # from): said above the answer. Among the rest of what was looked at, only once the answer names it
+    # (``warned_when_cited``).
+    asked_for = found | {email_id} | ({row.get("email_id") for row in focus} if about_today and use_model else set())
+    if searched.get("held") or any(is_fraud(email) for email in sources if email.id in asked_for):
         event["warning"] = FRAUD_WARNING
+    elif any(doubted(email) for email in sources if email.id in asked_for):
+        event["warning"] = CAUTION_WARNING
+    if use_model:
+        # Emails the prompt says something of that are no numbered source: one of them held later, the answer is not
+        # given back to the model (``chats._turn_cites_locked_mail``). Not one held now: nothing it says is in the prompt.
+        listed = searched.get("listed")
+        beside = [
+            *(drew_on or []),
+            *(str(row.get("email_id") or "") for row in (focus if about_today else [])),
+            *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
+            *(email.id for email in (listed.emails if listed is not None else [])),
+            *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
+            *(stands.drew_on if stands is not None else []),
+            *(owed.drew_on if owed is not None else []),
+            *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
+        ]
+        beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
+        held = held_among(store, beside)
+        event["drew_on"] = [one for one in beside if one not in held]
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
@@ -1538,13 +2769,20 @@ def answer_stream(
     lookup = {
         "about_today": about_today, "focus": focus, "found": found, "current_id": email_id, "today": today, "tz": settings.tz,
         "thread": searched.get("thread"), "meeting": _shown(meeting, settings) if meeting is not None else None, "held": searched.get("held", 0),
-        "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False), "due": searched.get("due"),
+        "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False),
+        "listed": searched.get("listed"), "follows": bool(follows), "added": searched.get("added", False),
+        "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
+        "count": searched.get("count") if searched.get("listed") is None and calendar is None else None,
+        "more": more if about_today else "",
+        "stands": stands, "came": came, "owed": owed,
+        "standing": {one: bills_asked.said_of(rows) for one, rows in standing.items()},
     }
     if not use_model:
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
         yield {"type": "done"}
         return
     numbers = {email.id: number for number, email in enumerate(sources, start=1)}
+    own: list[str] = []  # what CloseDesk counted or added up itself, which the answer may rest on
     if len(steps := [step for step in searched.get("thread") or [] if step in numbers]) > 1:
         # "What happened so far?": the open email is [1] whatever its place, so the model is told the order.
         by_id = {email.id: email for email in sources}
@@ -1555,11 +2793,38 @@ def answer_stream(
         # Held mail is no source, so the model is told only that it is there.
         past = "\n\n".join(part for part in (_held_line(held, "about this meeting" if meeting is not None else "of this conversation")
                                                   + " Tell the user, and to verify by phone before acting on it.", past) if part)
-    ws = agent.Workspace(store, settings, list(sources), question=question, current_id=email_id, past=past)
+    if (listed := searched.get("listed")) is not None:
+        # The same rows as Bills to pay, or the same days as the Today page, so that the model neither misses one nor
+        # works a due day or a total out for itself.
+        head = "CloseDesk's Bills to pay page:" if listed.bills is not None else "CloseDesk's own list:"
+        own.append(_listed_answer(head, listed, shown, numbers, for_model=True))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if came is not None:
+        own.append(came.lines("CloseDesk's own list:", numbers, settings.tz, for_model=True))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if stands is not None:
+        own.append(bills_asked.answer("CloseDesk's Bills to pay page:", stands, numbers, for_model=True))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if owed is not None:
+        own.append(bills_asked.owed_answer("CloseDesk's Bills to pay page:", owed, numbers, for_model=True))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if lookup["standing"]:
+        own.append("\n".join(["CloseDesk's Bills to pay page says:", *(f"- {said} [{numbers[one]}]" for one, said in lookup["standing"].items())]))
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if lookup["more"]:
+        own.append(f"Not on the focus list: {more}")
+        past = "\n\n".join(part for part in (own[-1], past) if part)
+    if lookup["calendar_empty"]:
+        past = "\n\n".join(part for part in (lookup["calendar_empty"], past) if part)
+    if lookup["count"] is not None and (told := lookup["count"].told()):
+        past = "\n\n".join(part for part in (told, past) if part)
+        own.append(told)
+    ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past, told=own, drew_on=set(event["drew_on"]))
+    focus = rows_as_model_reads(store, focus)
     # How long the model answering may take, worked out for it or set by the user (model_fit): every call waits that.
     wait = model_fit.chat_wait(store, settings)
     ws.wait = wait.seconds
-    ws.call["model"] = wait.model
+    ws.call.update(model=wait.model, waits=model_fit.minutes_said(wait.seconds))
     # A model LM Studio unloaded while idle is loaded again by the first call: that load isn't timed as reading, and
     # the first call's line says it loads rather than give an estimate of the reading alone. Asked of LM Studio now,
     # not from the last few seconds' check: a question just after LM Studio loaded the model (or unloaded it) would
@@ -1573,6 +2838,14 @@ def answer_stream(
     if current is not None and _should_read_files(ws, question, focus if about_today else None):
         outcome: dict[str, Any] = {}
         offer = yield from _vision_first(store, settings, ws, current, question, outcome)
+        held_now = store.get_email(current.id) if outcome.get("ran") else None
+        if held_now is not None and attachments_locked(held_now):
+            # What was just read on its pages has it held as possible payment fraud: the model is given none of it.
+            yield {"type": "reading", "state": "done"}
+            yield {"type": "sources", "sources": source_cards([held_now], settings), "mode": "lookup", "warning": FRAUD_WARNING}
+            yield {"type": "delta", "text": held_answer(store, held_now)}
+            yield {"type": "done"}
+            return
         if outcome.get("ran") and state["loaded"]:
             # LM Studio loaded the page reader: with room for one model only, it may have unloaded this one for it.
             state["loaded"] = loaded_now(check_model(settings, use_cache=False), wait.model)
@@ -1599,27 +2872,36 @@ def answer_stream(
     if not state["loaded"] and (size := chat_load_size(settings, wait.model)):
         # LM Studio unloaded the model: loaded now with the context CloseDesk asks for, as before mail is read, rather
         # than by the first call with LM Studio's own default and again with the longer one on the next question.
-        article = "an" if str(size).startswith("8") else "a"
-        how = f"{article} {size:,}-token context"
+        how = token_context(size)
         yield {"type": "progress", "state": "reading", "text": f"Loading {wait.model} in LM Studio with {how}", "tokens": 0, "seconds": None, "about": ""}
-        if problem := use_chat_model(settings, wait.model, only_if_none=True):
+        problem = use_chat_model(settings, wait.model, only_if_none=True)
+        now = check_model(settings, use_cache=False) if problem else None
+        if now is not None and now.active and now.key != wait.model and loaded_now(now, now.model):
+            # Another model was loaded meanwhile (the user's choice in Settings): it answers, with its own wait.
+            _wait_again(store, settings, ws, state)
+            how, wait = f"{now.key} was loaded in LM Studio meanwhile, so it answers", state["wait"]
+        elif problem:
             yield {"type": "mode", "mode": "lookup", "note": f"CloseDesk couldn't load {wait.model} in LM Studio to answer. {problem}"
                    if not problem.startswith("LM Studio couldn't load") else problem}
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
             yield {"type": "done"}
             return
+        else:
+            how = f"Loaded {wait.model} in LM Studio with {how}"
         state["loaded"] = True
         ws.call["loading"] = False
-        yield {"type": "step", "text": f"Loaded {wait.model} in LM Studio with {how}"}
+        yield {"type": "step", "text": how}
     try:
         if needs_more_context(settings):
             if context_fits(settings):  # otherwise it is left as it is, and the step below says so
-                yield {"type": "step", "text": f"Reloading the model in LM Studio with a {context_target(settings):,}-token context (once)"}
+                yield {"type": "step", "text": f"Reloading the model in LM Studio with {token_context(context_target(settings))} (once)"}
             if reloaded := ensure_context(settings):
                 yield {"type": "step", "text": reloaded}
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
         yield from _model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today)
     except Exception as exc:  # any model failure falls back to the lookup answer
+        if hung_up():  # the user stopped the answer: the call failed for that, and nobody reads what would follow
+            return
         # Out of time (not out of memory: then the memory advice stands): the chat offers the model more time, with
         # how long it likely needs, under the answer.
         more_time = _more_time(state, settings, exc, question, asked_about)
@@ -1661,8 +2943,16 @@ def answer_stream(
                 state["text"] += added
                 yield {"type": "delta", "text": added}
                 yield {"type": "step", "text": f"Added {len(missing)} figure{'s' if len(missing) != 1 else ''} the answer left out"}
+            count = lookup["count"]
+            if count is not None and count.asked and count.total and not re.search(
+                rf"(?<![\d,.]){count.total:,}(?![\d,]|\.\d)", re.sub(r"\[\d+(?:, ?\d+)*\]", "", state["text"])
+            ):
+                # Asked how many, a model counts the emails it was given: the count itself is added.
+                added = f"\n\nCloseDesk's own count: {count.said}."
+                state["text"] += added
+                yield {"type": "delta", "text": added}
             yield from _checked(ws, state["text"], history=history, today=today, focus=state.get("focus"))
-    advice = agent.context_advice(context_length(settings), ws.left_out, model_server(settings))
+    advice = agent.context_advice(context_length(settings), ws.left_out, model_server(settings), _cut_emails(ws, state["text"]) if state["wrote"] else [])
     if advice:
         yield {"type": "context", "text": advice}
     if offer:
@@ -1723,7 +3013,7 @@ def _vision_first(
         return None
     files = named or files
     if not files:
-        return None
+        return _given_up(store, settings, current, question, reader, outcome)
     pages = sum(len(todo) for *_rest, todo in files)
     seconds = vision.estimate(store, settings, pages)
     if vision.reads_by_default(settings) and (
@@ -1770,11 +3060,13 @@ def _vision_first(
                     outcome["failed"] = f"{reader} couldn't read {att.filename} page {page} ({why})"
                     yield {"type": "step", "text": f"{reader} couldn't read {att.filename} page {page} ({why}); the answer uses what was read."}
                     break
+                if one.held:
+                    return None
             if stopped:
                 break
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
         if fresh is not None:
-            ws.sources[:] = [fresh if email.id == current.id else email for email in ws.sources]
+            ws.sources[:] = [as_model_reads(store, fresh) if email.id == current.id else email for email in ws.sources]
         if not left and stopped != "failed":
             left = beyond  # a file longer than one read takes: the rest is offered
         if not left:
@@ -1795,12 +3087,14 @@ def _vision_first(
             if one.failed:
                 why = re.sub(r"^page \d+: ", "", one.failed[0])
                 outcome["failed"] = f"{reader} couldn't read {att.filename} ({why})"
+            if one.held or one.down:
+                break
         fresh = chats.chat_mail(store, chats.chat_id_of(current.id)) if chats.chat_id_of(current.id) else store.get_email(current.id)
         if fresh is not None:
-            ws.sources[:] = [fresh if email.id == current.id else email for email in ws.sources]
+            ws.sources[:] = [as_model_reads(store, fresh) if email.id == current.id else email for email in ws.sources]
         return None
     position, att, _data, todo = files[0]
-    single = vision.estimate(store, settings, len(todo))
+    single = vision.estimate(store, settings, min(len(todo), vision.MAX_PAGES))
     if settings.vision_mode == "ask":
         how = "waits for you to ask"
     elif single is not None:
@@ -1813,6 +3107,27 @@ def _vision_first(
         "estimate": round(single) if single is not None else None, "question": question,
         "text": f"{att.filename} has {len(todo)} page{'s' if len(todo) != 1 else ''} the vision model could read too, "
         f"beside {'OCR' if vision.looks_scanned(att) else 'the PDF text'}. {vision.offer_text(len(todo), single)}",
+    }
+
+
+def _given_up(store: Store, settings: Settings, current: EmailRecord, question: str, reader: str, outcome: dict) -> dict[str, Any] | None:
+    """The offer to read again the pages the reader failed on more than once, which it no longer tries by itself: said,
+    or the answer would leave them out without a word."""
+    try:
+        files = vision.files_to_read(store, settings, current, doubtful=False, retry_failed=True)
+    except Exception:
+        return None
+    files = [item for item in files if item[1].filename.lower() in question.lower()] or files
+    if not files:
+        return None
+    position, att, _data, todo = files[0]
+    count = f"{len(todo)} page{'s' if len(todo) != 1 else ''}"
+    single = vision.estimate(store, settings, min(len(todo), vision.MAX_PAGES))
+    outcome["offered"] = f"{reader} couldn't read {count} of {att.filename} before, so it no longer tries by itself"
+    return {
+        "type": "vision", "email_id": current.id, "n": position, "file": att.filename, "pages": len(todo),
+        "estimate": round(single) if single is not None else None, "question": question,
+        "text": f"{reader} couldn't read {count} of {att.filename} before. {vision.offer_text(len(todo), single)}",
     }
 
 
@@ -1937,6 +3252,7 @@ def _model_answer(ws: agent.Workspace, question: str, state: dict, *, history, f
                     budget=_budget(settings, tools=False) // shrink,
                     notes=ws.past,
                     tz=settings.tz,
+                    cut=ws.cut,
                 )
                 yield from _stream(settings, messages, state)
             return
@@ -1949,6 +3265,14 @@ def _model_answer(ws: agent.Workspace, question: str, state: dict, *, history, f
                 # Emails the tools found before the overflow keep their numbers in the next prompt: the answer may cite them.
                 yield {"type": "sources", "sources": source_cards(ws.sources, settings), "mode": "model"}
             yield {"type": "step", "text": "That was more than the model can take at once; trying again with less text."}
+
+
+def _cut_emails(ws: agent.Workspace, answer: str) -> list[str]:
+    """The emails whose text was cut to fit every prompt, as the notice under the answer names them: the one the
+    question is about and those the answer cites, or all of them when it cites none."""
+    cited = {int(number) for group in re.findall(r"\[(\d+(?:, ?\d+)*)\]", answer) for number in group.split(",")}
+    named = [email for n, email in enumerate(ws.sources, start=1) if ws.cut.get(email.id) and (not cited or n in cited or email.id == ws.current_id)]
+    return [f"the email “{email.subject or '(no subject)'}”" for email in named[:3]] + ([f"{len(named) - 3} more"] if len(named) > 3 else [])
 
 
 def model_server(settings: Settings) -> str:
@@ -1967,10 +3291,12 @@ def _lone_close(text: str) -> bool:
 
 class _Begun:
     """Passed on (by ``_Recorded``, through ``without_echo``) when the model's first words come, before the echo check
-    lets any through: the chat says it is writing from then, not once the first 120 characters are past the check."""
+    lets any through: the chat says it is writing from then, not once the first 120 characters are past the check. Again
+    every few seconds while more words come: a slow model that writes isn't said to have paused."""
 
 
 _BEGUN = _Begun()
+STILL_WRITING_SECONDS = 5.0
 
 
 class _Recorded:
@@ -1986,14 +3312,14 @@ class _Recorded:
         self.whole = False  # read to its end, not stopped at an echo
 
     def __iter__(self) -> Iterator[str]:
-        begun = False
+        begun = 0.0  # when the chat was last told that it writes
         for piece in self.pieces:
             if isinstance(piece, WasThinking):  # what came so far was reasoning: kept as sent, up to its "</think>"
                 self.text += "</think>"
-                begun = False
+                begun = 0.0
             if isinstance(piece, str):  # not the model's reasoning, passed on to be shown: its reply
-                if piece and not begun:
-                    begun = True
+                if piece and (not begun or time.monotonic() - begun >= STILL_WRITING_SECONDS):
+                    begun = time.monotonic()
                     yield _BEGUN
                 self.text += piece
             yield piece
@@ -2062,7 +3388,7 @@ def _wait_again(store: Store, settings: Settings, ws: agent.Workspace, state: di
     context takes a longer prompt, and the wait was worked out from the one it had)."""
     wait = model_fit.chat_wait(store, settings)
     ws.wait, state["wait"] = wait.seconds, wait
-    ws.call["model"] = wait.model
+    ws.call.update(model=wait.model, waits=model_fit.minutes_said(wait.seconds))
 
 
 def _waited(wait: model_fit.Wait, settings: Settings, exc: Exception) -> float:
@@ -2107,7 +3433,8 @@ def _reading_text(ws: agent.Workspace, about_files: bool) -> str:
 
 def _reading_progress(store: Store | None, call: dict, *, written: int = 0) -> dict[str, Any]:
     """The chat's line while the model reads the prompt: what it reads and, once this model's speed has been
-    measured here, about how long that takes (the page fills a bar on it, and says when it takes longer). A call that
+    measured here, about how long that takes (the page fills a bar on it, and says when it takes longer), and how long
+    CloseDesk waits for the model ("waits"), for the page to say when it goes silent. A call that
     isn't streamed (``written``: the most it may write, thinking included) says nothing more until the reply is
     written too, so its estimate is for both."""
     tokens = int(call.get("tokens") or 0)
@@ -2115,7 +3442,7 @@ def _reading_progress(store: Store | None, call: dict, *, written: int = 0) -> d
     reading = call.get("reading") or "Reading"
     if call.pop("loading", False):  # the first call loads the model, for as long as LM Studio takes: no estimate
         text = f"Loading the model in LM Studio, then {reading[:1].lower()}{reading[1:]}"
-        return {"type": "progress", "state": "reading", "text": text, "tokens": tokens, "seconds": None, "about": ""}
+        return {"type": "progress", "state": "reading", "text": text, "tokens": tokens, "seconds": None, "about": "", "waits": call.get("waits", "")}
     if written:
         seconds = model_fit.estimate_call(store, model, tokens=tokens, written=written)
     else:
@@ -2124,7 +3451,8 @@ def _reading_progress(store: Store | None, call: dict, *, written: int = 0) -> d
         seconds = max(seconds, model_fit.at_least(store, model, tokens=tokens))
     return {
         "type": "progress", "state": "reading", "text": reading, "tokens": tokens,
-        "seconds": round(seconds, 1) if seconds else None, "about": model_fit.about(seconds),
+        # The words never promise less than 5 seconds: neither does the time after which it is said to take longer.
+        "seconds": max(5.0, round(seconds, 1)) if seconds else None, "about": model_fit.about(seconds), "waits": call.get("waits", ""),
     }
 
 
@@ -2152,6 +3480,11 @@ def _record_speed(state: dict, messages: list[dict], finished: dict) -> None:
         written=finished.get("written", 0), write_seconds=finished.get("write_seconds", 0.0),
         counted=bool(finished.get("prompt_counted")),
     )
+
+
+# Under an answer the model ran out of room for partway: the user is told, rather than given half of one as if it were
+# whole.
+CUT_OFF = "\n\n(The answer was cut off here: the model ran out of room. Ask about one part at a time for the rest.)"
 
 
 def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[dict[str, Any]]:
@@ -2227,10 +3560,8 @@ def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[d
             state["wrote"] = wrote
             raise EmptyReply("the model wrote only its reasoning")
     if finished.get("reason") == "length" and len(state["text"]) > before and (not echoed or _lone_close(raw.text)):
-        # The model ran out of room partway: the user is told, rather than given half an answer as if it were whole.
-        cut = "\n\n(The answer was cut off here: the model ran out of room. Ask about one part at a time for the rest.)"
-        state["text"] += cut
-        event = {"type": "delta", "text": cut}
+        state["text"] += CUT_OFF
+        event = {"type": "delta", "text": CUT_OFF}
         if not _lone_close(raw.text) and not finished.get("thought"):
             # Nothing set reasoning apart: a model whose template opens <think> itself may have been cut off while it
             # still reasoned. Once it is known to (``local_llm._opens_think``), this isn't sent back as its answer.
@@ -2284,11 +3615,11 @@ _CITED = re.compile(r"\[\d+\]")
 
 def _read_material(ws: agent.Workspace, *, history, today: str, focus: list[dict] | None = None) -> dict[str, Any]:
     """What was read, for checking an answer against: the question, the focus list, each email's header, summary,
-    tasks and text, what the tools returned, the queries worked out over the tables, and the files. Not what the
+    tasks and text, what the tools returned, what CloseDesk counted or worked out over the tables, and the files. Not what the
     model wrote itself: its answers in this or earlier conversations, and the notes it made (now or on earlier
     questions) are not something it read, and a figure it made up then is still made up. Of the conversation, only
     what the user said counts."""
-    material = [ws.question, today, *ws.evidence, *ws.worked.values(), *ws.picked]
+    material = [ws.question, today, *ws.told, *ws.evidence, *ws.worked.values(), *ws.picked]
     if ws.shown:
         # What CloseDesk adds from the table when the answer leaves it out.
         material += [f"{point}: {value}" for point, value in ws.points]
@@ -2303,6 +3634,9 @@ def _read_material(ws: agent.Workspace, *, history, today: str, focus: list[dict
             # An invitation is shown to the model as the meeting it holds, in the app's time zone.
             material += [agent.invitation_text(att, getattr(ws.settings, "tz", None)) for att in email.attachments if agent.is_invitation(att)]
         material.append(_source_block(0, email, len(email.body_text or "") + 1, on_screen=False, tz=getattr(ws.settings, "tz", None)))
+    # A held email's account number reached the model as its last four digits: an answer that gives those read them.
+    read = [*material, *(text for _name, text in files)]
+    material += [cut for text, cut in zip(read, pay_accounts.texts_without_held(ws.settings, read)) if cut != text]
     return {"material": material, "files": files}
 
 
@@ -2312,7 +3646,7 @@ _ECHO_RE = re.compile(
         r"\s+".join(re.escape(word) for word in text.split()[:6])
         for text in (
             VERIFY, ANSWER_FROM_READING, TOOLS_GUIDE, SYSTEM,
-            "What you read with tools:", "Your draft answer:", "Your notes:", "Notes from earlier reading",
+            "What you read with tools:", "Your draft answer:", "Notes from earlier reading",
         )
     )
     + r"|(?:^|\n)[^\n]*· \d+ sections? · [\d,]+ characters"
@@ -2321,7 +3655,11 @@ _ECHO_RE = re.compile(
     # copied after the answer. Not an answer that says what day it is ("Today is 2026-10-06, so ...", or
     # "\nToday is 2026-10-08. It is 7 days overdue.").
     + r"|(?:^|\n)Today is \d{4}-\d\d-\d\d\.[ \t]*\n\s*(?:Focus list|Emails:|\[\d+\] \d{4}-\d\d-\d\d · )"
-    + r"|(?:(?<=[.!?]\s)|(?<=\n)|^)(?:[^.!?\n]|[.!?](?!\s))*\bnot asked about\b",
+    # The prompt's own words only: "Your notes:" with the list under it, its line for a file it didn't show, and that
+    # said as a sentence. "Grant has not asked about the lease" is an answer.
+    + r"|\bYour notes:[ \t]*\n\s*- "
+    + r"|(?:^|\n)[^\n]*; not asked about, read it with\b"
+    + r"|(?:(?<=[.!?]\s)|(?<=\n)|^)(?:[^.!?\n]|[.!?](?!\s))*\bis also attached, but (?:it )?is not asked about\b",
     re.IGNORECASE,
 )
 # The header line left on its own at the end of the answer, or just before an echo that was cut off.
@@ -2382,7 +3720,8 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
 
     yield from agent.query_tables(ws, question, query_call)
     plain = _budget(settings, tools=False) // shrink
-    room = int((plain - prompt_chars(build_messages(question, ws.sources, budget=plain, bodies=False, **base))) * 0.85)
+    left = plain - prompt_chars(build_messages(question, ws.sources, budget=plain, bodies=False, **base))
+    room = min(int(left * 0.85), left - _kept_for_text(ws, left))
     if primary is not None and ws.worked.get(primary.id):
         # The query worked the answer out from the tables: the model writes it from that and the file text.
         files = agent.file_context(ws, question, max(MIN_FILE_ROOM, min(WORKED_FILE_ROOM, room)))
@@ -2394,17 +3733,22 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         for read in ws.reads:
             yield {"type": "step", "text": read}
         ws.reads.clear()
-        yield from _stream(settings, build_messages(question, ws.sources, budget=plain, files=files, **base), state)
+        yield from _stream(settings, build_messages(question, ws.sources, budget=plain, files=files, cut=ws.cut, **base), state)
         return
     budget = _budget(settings, tools=True) // shrink
     # The first prompt leaves room for what the tools return; the file text gets most of the rest.
-    target = budget - min(budget // 3, TOOL_ROOM)
+    spare = min(budget // 3, TOOL_ROOM)
+    target = budget - spare
     overhead = prompt_chars(build_messages(question, ws.sources, budget=target, tools=True, bodies=False, **base))
-    files = agent.file_context(ws, question, max(MIN_FILE_ROOM, int((target - overhead) * 0.75)))
+    left = target - overhead
+    files = agent.file_context(ws, question, max(MIN_FILE_ROOM, min(int(left * 0.75), left - _kept_for_text(ws, left))))
+    # On a short context the email's own text comes before half of that room for the tools.
+    taken = overhead + sum(agent.prompt_size(block) + 40 for block in files.values())
+    target = max(target, min(budget - spare // 2, taken + _kept_for_text(ws, budget - taken)))
     for read in ws.reads:
         yield {"type": "step", "text": read}
     ws.reads.clear()
-    messages = build_messages(question, ws.sources, budget=target, files=files, tools=True, **base)
+    messages = build_messages(question, ws.sources, budget=target, files=files, tools=True, cut=ws.cut, **base)
     if points:
         # The reply's extra room is only what the context leaves beside this prompt and the tool schema: on a
         # 4,096-token context the two together come to most of it.
@@ -2413,13 +3757,14 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         budget = _budget(settings, tools=True) // shrink
     known = len(ws.sources)
     draft = ""
+    finished: dict[str, Any] = {}
     try:
-        draft = yield from _tool_loop(ws, messages, budget)
+        draft = yield from _tool_loop(ws, messages, budget, finished)
     except ToolsUnsupported:
         messages = build_messages(question, ws.sources, budget=budget, files=files, **base)
         _calling(ws.call, messages)
         yield _reading_progress(ws.store, ws.call, written=reply_budget(settings, settings.chat_max_tokens))
-        draft = complete_text(settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None)
+        draft = complete_text(settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None, finished=finished)
     except EmptyReply:
         # A turn with no answer (a thinking model out of room) after the tools have read something: answer
         # from what was read below, rather than drop it all for the lookup answer.
@@ -2431,20 +3776,22 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
     if len(ws.sources) > known:
         yield {"type": "sources", "sources": source_cards(ws.sources, settings), "mode": "model"}
     draft = _TODAY_LINE.sub("", _ECHO_RE.split(draft, maxsplit=1)[0].rstrip()).rstrip()
+    # The draft as it is shown when nothing rewrites it.
+    whole = draft + (CUT_OFF if draft and finished.get("reason") == "length" else "")
     if not ws.read_files and not ws.evidence:
         if draft:
             state["wrote"] = True
-            state["text"] += draft
-            yield {"type": "delta", "text": draft}
+            state["text"] += whole
+            yield {"type": "delta", "text": whole}
             return
-        yield from _stream(settings, build_messages(question, ws.sources, budget=budget, **base), state)
+        yield from _stream(settings, build_messages(question, ws.sources, budget=budget, cut=ws.cut, **base), state)
         return
     if draft and not ws.notes and _grounded(ws, draft, history=history, today=today):
         # Every figure in it is in what was read: a second pass over the whole prompt would only cost time.
         yield {"type": "step", "text": "Checked the answer's figures against what was read"}
         state["wrote"] = True
-        state["text"] += draft
-        yield {"type": "delta", "text": draft}
+        state["text"] += whole
+        yield {"type": "delta", "text": whole}
         return
 
     check_budget = _budget(settings, tools=False) // shrink
@@ -2458,11 +3805,12 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
     # What is left after the prompt, notes and draft is shared by what the tools returned and the file text.
     overhead = prompt_chars(build_messages(question, ws.sources, budget=check_budget, tail="\n\n".join(parts), bodies=False, **base))
     avail = max(0, check_budget - overhead - 200)
+    avail -= _kept_for_text(ws, avail)
     found = agent.evidence_text(ws, int(avail * 0.5))
     if found:
         parts.insert(0, "What you read with tools:\n" + found)
     files = agent.file_context(ws, question, max(MIN_FILE_ROOM // 2, avail - agent.prompt_size(found) - 40))
-    messages = build_messages(question, ws.sources, budget=check_budget, files=files, tail="\n\n".join(parts), **base)
+    messages = build_messages(question, ws.sources, budget=check_budget, files=files, tail="\n\n".join(parts), cut=ws.cut, **base)
     yield {"type": "step", "text": "Checking the answer against what I read"}
     before = len(state["text"])
     try:
@@ -2472,13 +3820,13 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         if not draft or state["text"][before:]:
             raise
         state["wrote"] = True
-        state["text"] += draft
-        yield {"type": "delta", "text": draft}
+        state["text"] += whole
+        yield {"type": "delta", "text": whole}
         return
     except httpx.HTTPError as exc:
         # The model server stopped partway through the check pass: the finished draft is the answer, not half a
-        # sentence of its check, and the user is told it wasn't read over again.
-        if not draft:
+        # sentence of its check, and the user is told it wasn't read over again. (Not when the user stopped it.)
+        if not draft or hung_up():
             raise
         if state["text"][before:]:
             state["text"] = state["text"][:before]
@@ -2489,7 +3837,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
             # smaller, or every later question about files would run out of memory in the same place.
             why = "ran out of memory"
             state["ran_out"] = True
-        added = draft + f"\n\n(The local model {why} while checking this answer, so it wasn't read over a second time.)"
+        added = whole + f"\n\n(The local model {why} while checking this answer, so it wasn't read over a second time.)"
         state["wrote"] = True
         state["text"] += added
         yield {"type": "delta", "text": added}
@@ -2500,7 +3848,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
     )
     kept = _keep_stated_figures(state["text"][before:], draft, file_text)
     if kept != state["text"][before:]:
-        state["text"] = state["text"][:before] + kept
+        state["text"] = state["text"][:before] + (whole if kept == draft else kept)
         yield {"type": "revise", "text": state["text"]}
 
 
@@ -2537,8 +3885,9 @@ def _whole_files(ws: agent.Workspace, question: str, room: int) -> dict[str, str
     return None
 
 
-def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int):
-    """Let the model call tools until it answers. Returns its draft answer ("" if it ran out of steps or room)."""
+def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished: dict | None = None):
+    """Let the model call tools until it answers. Returns its draft answer ("" if it ran out of steps or room);
+    ``finished`` gets why it stopped writing it ("reason": "length" when it was cut off)."""
     used = prompt_chars(messages)
     asked: set[str] = set()  # the calls already run: a small model can ask for the same one again and again
     for _step in range(agent.MAX_STEPS):
@@ -2546,6 +3895,8 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int):
         yield _reading_progress(ws.store, ws.call, written=reply_budget(ws.settings, ws.settings.chat_max_tokens))
         reply = chat_with_tools(ws.settings, messages, agent.TOOLS, max_tokens=ws.settings.chat_max_tokens, limit=ws.wait or None)
         if not reply.calls:
+            if finished is not None:
+                finished["reason"] = reply.finish
             return reply.content
         problems = [agent.argument_problem(call["name"], call["arguments"]) for call in reply.calls]
         for call in reply.calls:
@@ -2584,35 +3935,95 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int):
     return ""
 
 
-def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "") -> dict[str, Any]:
-    """A reply to copy or open in the mail app. Payment-change emails get safety advice instead."""
-    if is_fraud(email):
+DRAFT_TOKENS = 640  # room for a longer reply than most, so it is rarely cut off
+
+
+def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "", store: Store | None = None, today: date | None = None) -> dict[str, Any]:
+    """A reply to copy or open in the mail app. Payment-change emails get safety advice instead. With ``store``, a
+    reply quoting held mail is read without the quote (``fraud.as_model_reads``), as the chat reads it, and one that asks
+    when it is paid gets a reply that starts from what is known (payment_questions.py)."""
+    if is_fraud(email) or "follows_held_mail" in email.flags:
         return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
+    if store is not None:
+        box = payment_questions.known(store, settings, email, today or datetime.now(settings.tz).date())
+        email = as_model_reads(store, email)
+        if box is not None:
+            return _payment_reply(settings, store, email, box, instructions.strip()[:300])
     note = ""
     text = ""
     mode = "template"
+    # One with a caution is told nothing but that it came, until the call is made: not "it's in the queue" or "Approved".
+    careful = doubted(email) or "carries_held_mail" in email.flags
+    ask_again_if_silent(settings)
     if llm_active(settings):
         body = re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()[:2500]
         ask = f"Email from {email.sender_name or email.sender_email}\nSubject: {email.subject}\n\n{body}\n\n"
         if instructions.strip():
             ask += f"The reply should: {instructions.strip()[:300]}\n"
+        if careful:
+            ask += "This email is still to be checked by phone. Say only that we have it and will come back to them: nothing is confirmed, received, approved, scheduled or paid.\n"
         ask += "Write the reply."
+        messages = [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}]
+        finished: dict = {}
         try:
-            text = complete_text(
-                settings,
-                [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}],
-                max_tokens=320,
-            )
+            text = _write_draft(settings, store, messages, finished)
             mode = "model"
+            if finished.get("reason") == "length":
+                note = "The draft was cut off at the end: finish it before you send it."
         except Exception as exc:  # any model failure falls back to the template
-            note = f"The local model didn't answer ({str(exc)[:100]}), so this is a starter template."
-        if text and ungrounded_amounts(text, email):
+            why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
+            note = f"This is a starter template. {why}"
+        if text and ungrounded_amounts(text, email, also=instructions):
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
     if not text:
-        text = template_reply(email)
+        text = template_reply(email, careful=careful)
         mode = "template"
         note = note or "Starter template. Start a local model for a written draft."
+    return _reply(email, text, mode, f"{CALL_FIRST_NOTE} {note}".strip() if careful else note)
+
+
+def _write_draft(settings: Settings, store: Store | None, messages: list[dict[str, Any]], finished: dict) -> str:
+    """The model's draft. ``finished`` says how it ended ("length": cut off)."""
+    status = check_model(settings)
+
+    def wait_for(room: int) -> float:
+        # Nothing comes back until the whole draft is written: as long as this model needs, or the user's own wait.
+        return model_fit.background_wait(
+            store, settings, status.model, status, tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, written=room
+        ).seconds
+
+    return complete_text(settings, messages, max_tokens=DRAFT_TOKENS, limit=wait_for, finished=finished)
+
+
+def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: dict[str, Any], instructions: str) -> dict[str, Any]:
+    """The reply to "where is our payment?", from what is known (payment_questions.py). A model is asked only to work in
+    what you typed, and is given that, the email and the plain reply: never the box, which has what stays inside."""
+    plain, note = payment_questions.draft(box, _first_name(email.sender_name, email.sender_email))
+    if not instructions:
+        return _reply(email, plain, "facts", note)
+    ask_again_if_silent(settings)
+    if not llm_active(settings):
+        return _reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
+    theirs = f"Subject: {email.subject}\n\n{own_words(email.body_text or '')[:2500]}"
+    ask = (
+        f"Email from {email.sender_name or email.sender_email}\n{theirs}\n\nThe reply so far:\n\n{plain}\n\n"
+        f"Change it so that it also says: {instructions}\nKeep every other sentence, number, date and [blank]. Write the whole reply."
+    )
+    finished: dict = {}
+    try:
+        text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
+    except Exception as exc:  # any model failure leaves the plain reply
+        why = failure_note(exc, settings).replace("Ask again", "Press Redo").replace("ask again", "press Redo")
+        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+    if finished.get("reason") == "length":
+        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")
+    if not text or not payment_questions.keeps_the_facts(text, plain, instructions):
+        return _reply(email, plain, "facts", f"{note} The model changed or added a fact, so this is the reply without what you asked for.")
+    return _reply(email, text, "facts", f"Written by your local model. {note}")
+
+
+def _reply(email: EmailRecord, text: str, mode: str, note: str) -> dict[str, Any]:
     if _automated(email):
         note = "This came from an automated sender; replies usually go nowhere. " + note
     subject = email.subject if email.subject.lower().startswith("re:") else f"Re: {email.subject}"
@@ -2620,8 +4031,9 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     return {"mode": mode, "text": text, "mailto": mailto, "note": note}
 
 
-def template_reply(email: EmailRecord) -> str:
-    first = _first_name(email.sender_name)
+def template_reply(email: EmailRecord, *, careful: bool = False) -> str:
+    """A plain reply for this kind of email; ``careful``: one that confirms nothing."""
+    first = _first_name(email.sender_name, email.sender_email)
     invoice = email.extracted.primary_invoice
     middle = {
         DocumentType.REPLY_NEEDED: "Thanks for your note. I'll get back to you on this by [day].",
@@ -2633,6 +4045,8 @@ def template_reply(email: EmailRecord) -> str:
         DocumentType.AUDIT_REQUEST: "Thanks — we're pulling these together and will share them by [date].",
         DocumentType.EXPENSE_REPORT: "Thanks — I'll review the report and get back to you by [day].",
     }.get(email.category, "Thanks for your email. [Your reply here]")
+    if careful:
+        middle = "Thanks. We have your email and will come back to you."
     return f"Hi {first},\n\n{middle}\n\nBest,\n[Your name]"
 
 
@@ -2652,7 +4066,28 @@ def _automated(email: EmailRecord) -> bool:
 _NAME_SUFFIXES = {"inc", "llc", "ltd", "co", "corp", "gmbh", "plc", "jr", "sr"}
 
 
-def _first_name(name: str) -> str:
+# Addresses a company shares ("ar@", "billing@", "no-reply@"): the name on them is the company's.
+_SHARED_MAILBOX = re.compile(
+    r"(?:ap|ar|accounts?|accounting|accountspayable|accountsreceivable|billing|ebill\w*|bills?|invoic\w*|orders?|sales|service|support|help\w*|info|office|admin|contact|hello|"
+    r"mail|messages?|messaging|notifications?|notify|alerts?|statements?|receipts?|payments?|payroll|remit\w*|team|customer\w*|collections?|credit|no[._-]?reply|do[._-]?not[._-]?reply)"
+    r"(?:[._+-].*)?",
+    re.IGNORECASE,
+)
+
+
+def _company_address(first: str, others: list[str], address: str) -> bool:
+    """Whether an email comes from a company rather than a person: the domain starts with its first word ("Delta Fluid
+    Power" at deltafluid.com), or it is a mailbox people share. "Sam Pruitt" at pruittelectric.com is a person."""
+    box, _, domain = (address or "").lower().partition("@")
+    known = re.sub(r"[^a-z0-9]", "", domain.rpartition(".")[0])
+    if any(len(part) > 1 and part.lower() in box for part in [first, *others]):
+        return False  # "kristin@", "elena.marsh", "spruitt"
+    if len(first) > 2 and known.startswith(first.lower()):
+        return True
+    return bool(_SHARED_MAILBOX.fullmatch(box)) and not any(len(part) > 2 and part.lower() in known for part in others)
+
+
+def _first_name(name: str, address: str = "") -> str:
     token = (name or "").replace(",", " ").split()
     if not token:
         return "there"
@@ -2663,5 +4098,7 @@ def _first_name(name: str) -> str:
     if comma and len(last.split()) == 1 and after and after[0].strip(".").lower() not in _NAME_SUFFIXES:
         first = after[0]
     if not first.isalpha() or {t.lower() for t in token} & _COMPANY_WORDS or first.lower() == "the":
+        return "there"
+    if _company_address(first, [part for part in token if part != first], address):
         return "there"
     return first.capitalize()

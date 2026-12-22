@@ -3,8 +3,9 @@
 Small local models copy most figures correctly but get arithmetic and page numbers wrong
 now and then. After the answer is written:
 
-- a number that isn't in the emails, files, tool results or question is flagged, and when
-  the sentence says it was worked out from the figures beside it, it is recomputed and
+- a number that isn't in the emails, files, tool results or question is flagged, unless it works
+  out from figures that are (the budget and actual on the lines above it, a list or a table column);
+  when the sentence says it was worked out from the figures beside it, it is recomputed and
   corrected. A number that is in that material is never changed;
 - "page N" or a cell like Summary!B12 or "cell B12" is corrected when the figures in that
   sentence are not on the cited page or in the cited cell but on one other page or cell.
@@ -17,11 +18,10 @@ from __future__ import annotations
 import bisect
 import itertools
 import re
-from dataclasses import dataclass, field
-from itertools import permutations
+from dataclasses import dataclass, field, replace
 from typing import Any
 
-from controller_inbox import memo
+from controller_inbox import memo, totals
 from controller_inbox.documents import PAGE_MARKER_RE
 
 # "€1.234,56" is European style: dots group the thousands and a comma marks the decimals.
@@ -49,9 +49,25 @@ _WORKED_OUT_BEFORE = re.compile(
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _MONTH_AFTER = re.compile(r"^(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b", re.I)
 _MONTH_BEFORE = re.compile(r"\b" + _MONTH + r"\s+$", re.I)
+_DAY_NEXT = re.compile(r"/\d{1,2}(?![\d/%.,]\d|[\d/%])")
+_DAY_BEFORE = re.compile(r"(?<![\d/])(?:1[3-9]|2\d|3[01])/$")
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z-]{5,}")
 # 2026-10-05, 11/14/2026, 14.11.2026
 _DATE = re.compile(r"(?<![\d.,/])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}([/.])\d{1,2}\1(?:\d{4}|\d{2}))(?![\d]|[.,/]\d)")
+# When something is or came, in what was read: such a date, or a clock time ("14:45", "2pm"). Its day, year and minutes
+# are no money and no percentage.
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_MONTH_NAME = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)\b\.?"
+)
+_WHEN = re.compile(
+    _DATE.pattern + rf"|\b{_MONTH_NAME}\s+(?:{_DAY}(?:,?\s+(?:19|20)\d\d)?|(?:19|20)\d\d)(?![\d%]|[.,/]\d|\s?%)"
+    rf"|(?<![\w.,$€£]){_DAY}\s+(?:of\s+)?{_MONTH_NAME}(?:,?\s+(?:19|20)\d\d(?![\d,.]\d))?"
+    r"|(?<![\d:.,])\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?!\d|[.,]\d)"
+    r"|(?<![\w.,$€£])\d{1,2}\s?[ap]\.?m\b",
+    re.I,
+)
 _RELATIVE = 0.15
 
 
@@ -95,6 +111,14 @@ def check_items(checks: list) -> list[dict[str, Any]]:
     return items
 
 
+_DOUBTED = re.compile(r"^(.+?) (?:isn't in the emails or files I read|leaves out|isn't what the rows above it add up to)\b")
+
+
+def doubted(checks: list[str]) -> set[str]:
+    """The figures the checks don't stand behind, as the answer writes them: not found, or a total that isn't one."""
+    return {match[1] for check in checks if (match := _DOUBTED.match(check))}
+
+
 def numbers_in(text: str) -> list[Number]:
     found = []
     for match in NUMBER_RE.finditer(text):
@@ -125,23 +149,30 @@ def _plain_digits(num: str) -> str:
 
 
 class Grounding:
-    """Every number in the material the model was given, for quick "is this figure there?" checks."""
+    """Every number in the material the model was given, for quick "is this figure there?" checks. A percentage or an
+    amount of money is not there for being the day in a date or the minutes of a time ("22%" on September 22)."""
 
     def __init__(self, texts: list[str]):
         values: set[float] = set()
+        undated: set[float] = set()
         for text in texts:
-            values |= _values_in(text or "")
+            every, outside_dates = _values_in(text or "")
+            values |= every
+            undated |= outside_dates
         self.values = sorted(values)
+        self.undated = sorted(undated)
 
     def has(self, number: Number) -> bool:
+        values = self.undated if number.percent or number.money else self.values
         low, high = number.value - number.tolerance, number.value + number.tolerance
-        if self._any(low, high):
+        if self._any(values, low, high):
             return True
-        return number.percent and self._any(low / 100, high / 100)
+        return number.percent and self._any(values, low / 100, high / 100)
 
-    def _any(self, low: float, high: float) -> bool:
-        index = bisect.bisect_left(self.values, low - 1e-9)
-        return index < len(self.values) and self.values[index] <= high + 1e-9
+    @staticmethod
+    def _any(values: list[float], low: float, high: float) -> bool:
+        index = bisect.bisect_left(values, low - 1e-9)
+        return index < len(values) and values[index] <= high + 1e-9
 
 
 # The figures of a long text (a file, what a tool read), by the text: an answer is checked against the same files
@@ -149,10 +180,22 @@ class Grounding:
 _VALUES = memo.LRU(256)
 
 
-def _values_in(text: str) -> frozenset[float]:
-    if len(text) < 1_000:
-        return frozenset(number.value for number in numbers_in(text))
-    return _VALUES.get_or(text, lambda: frozenset(number.value for number in numbers_in(text)))
+def _values_in(text: str) -> tuple[frozenset[float], frozenset[float]]:
+    """Every figure in ``text``, and those that are no part of a date or a time."""
+    return _read_values(text) if len(text) < 1_000 else _VALUES.get_or(text, lambda: _read_values(text))
+
+
+def _read_values(text: str) -> tuple[frozenset[float], frozenset[float]]:
+    every, undated = set(), set()
+    whens = iter(_WHEN.finditer(text))
+    when = next(whens, None)
+    for number in numbers_in(text):
+        every.add(number.value)
+        while when is not None and when.end() <= number.start:
+            when = next(whens, None)
+        if when is None or not when.start() <= number.start < when.end():
+            undated.add(number.value)
+    return frozenset(every), frozenset(undated)
 
 
 def _is_claim(text: str, number: Number) -> bool:
@@ -161,6 +204,8 @@ def _is_claim(text: str, number: Number) -> bool:
         return False
     if any(m.start() <= number.start and number.end <= m.end() for m in _DATE.finditer(text, max(0, number.start - 10), number.end + 11)):
         return False  # a piece of a date such as 2026-10-05 or 11/14/2026, not a figure
+    if number.value <= 12 and not number.percent and (_DAY_NEXT.match(text, number.end) or _DAY_BEFORE.search(text, 0, number.start)):
+        return False  # the month in "10/15", which the mail may write "October 15": its day is looked for
     if number.value <= 31 and not (number.money or number.percent) and (
         _MONTH_AFTER.search(text[number.end: number.end + 16]) or _MONTH_BEFORE.search(text[max(0, number.start - 12): number.start])
     ):
@@ -206,71 +251,198 @@ def _changes_from(x: Number, y: Number, direction: str | None) -> bool:
     return direction is None or (y.value > x.value if direction == "fall" else y.value < x.value)
 
 
-def _worked_out(target: Number, operands: list[Number], direction: str | None = None) -> tuple[float, str] | None:
-    """The one sum, difference or percentage of the sentence's own figures that ``target`` was meant to be, if clear."""
+def _worked_out(target: Number, x: Number, y: Number, direction: str | None = None) -> tuple[float, str] | None:
+    """The one sum, difference or percentage of the sentence's two other figures that ``target`` was meant to be, if
+    clear."""
     near: dict[float, str] = {}
-    exact = False
-    pairs = list(permutations(operands[:6], 2))
-    for x, y in pairs:
+    for x, y in ((x, y), (y, x)):
         candidates = [(x.value + y.value, f"{x.shown} + {y.shown}"), (x.value - y.value, f"{x.shown} − {y.shown}")]
-        if y.value:
-            if target.percent:
-                candidates.append((100 * x.value / y.value, f"{x.shown} ÷ {y.shown}"))
+        if y.value and target.percent:
+            candidates.append((100 * x.value / y.value, f"{x.shown} ÷ {y.shown}"))
             # A fall is written as a positive percentage ("fell 10%"): its size is what is compared. Which figure it
             # is measured from depends on which way it went; with no word for that, it isn't rewritten.
             change = abs(100 * (x.value - y.value) / y.value)
-            if target.percent and direction is None and abs(change - target.value) <= _RELATIVE * max(target.value, 1e-9):
+            if direction is None and abs(change - target.value) <= _RELATIVE * max(target.value, 1e-9):
                 return None
-            if target.percent and _changes_from(x, y, direction):
+            if _changes_from(x, y, direction):
                 candidates.append((change, f"({x.shown} − {y.shown}) ÷ {y.shown}"))
         for value, how in candidates:
             if value <= 0 and target.value > 0:
                 continue
-            if abs(value - target.value) <= target.tolerance + 1e-9:
-                exact = True
-            elif abs(value - target.value) <= _RELATIVE * max(abs(target.value), 1e-9):
+            if _is(target, value):
+                return None
+            if abs(value - target.value) <= _RELATIVE * max(abs(target.value), 1e-9):
                 near.setdefault(round(value, 6), how)
-    if exact or len(near) != 1:
-        return None
-    value, how = next(iter(near.items()))
-    return value, how
+    return next(iter(near.items())) if len(near) == 1 else None
+
+
+def _is(target: Number, value: float) -> bool:
+    """Whether ``target`` is ``value``, as closely as it is written."""
+    return abs(value - target.value) <= target.tolerance + 1e-9
+
+
+def _amount_like(number: Number) -> bool:
+    return not number.percent and (number.money or "," in number.shown or "." in number.shown)
+
+
+def _beside(target: Number, others: list[Number]) -> list[Number]:
+    """The sentence's other figures ``target`` may have been worked out from: amounts for an amount or a percentage,
+    without a count beside them ("the 12 invoices total $9,300")."""
+    amounts = [n for n in others if not n.percent] or others
+    if len(amounts) > 2 and (_amount_like(target) or target.percent):
+        amounts = [n for n in amounts if _amount_like(n)]
+    return amounts
+
+
+@dataclass
+class _Said:
+    """A figure of the answer worth checking: where it is, the sentence or line it is in, and what was found."""
+
+    number: Number
+    at: int  # where it starts in the answer
+    line: int  # which sentence or line it is in
+    chunk: str
+    known: bool = False  # it is in what was read, or it works out from figures that are
+    fix: tuple[float, str] | None = None  # what it should have been, and how that was worked out
+    warning: str = ""
 
 
 def check_numbers(answer: str, grounding: Grounding) -> Review:
-    text = answer
-    checks: list[str] = []
-    for sentence in reversed(list(_sentences(answer))):
-        start, chunk = sentence
-        numbers = [n for n in numbers_in(chunk) if _is_claim(chunk, n)]
-        grounded = [n for n in numbers if grounding.has(n)]
-        for number in reversed(numbers):
-            # A figure that is in what the model read is never rewritten, even beside words like "total":
-            # "$10,800 total from $9,000 and $1,750" may leave out a fee the file adds.
-            if number in grounded:
-                continue
-            # Only a figure the sentence says was worked out ("an increase of", "rose", "total") is recomputed.
-            worked_out = bool(_WORKED_OUT_BEFORE.search(chunk[max(0, number.start - 30): number.start]))
-            others = [n for n in grounded if n is not number]
-            if worked_out and _sum_of_some(number, others):
-                # "$5,800 ($500 + $2,500 + $2,800)": a total of more than two figures, worked out right.
-                continue
-            direction = _direction(chunk)
-            fix = _worked_out(number, others, direction) if worked_out else None
-            if fix is None:
-                fix = _list_total(answer, start + number.start, number, grounding)
-                if fix == "matches":
-                    continue
-            if fix is not None:
-                value, how = fix
-                right = _format_like(value, number)
-                if right != number.shown:
-                    at = start + number.start
-                    text = text[:at] + right + text[start + number.end:]
-                    checks.insert(0, f"Corrected {number.shown} to {right} ({how}).")
-                    continue
-            if number not in grounded and not any(_derivable(number, grounded, direction)):
-                checks.insert(0, f"{number.shown} isn't in the emails or files I read; check it before relying on it.")
-    return Review(text=text, checks=checks)
+    said: list[_Said] = []
+    for line, (start, chunk) in enumerate(_sentences(answer)):
+        for number in numbers_in(chunk):
+            if _is_claim(chunk, number):
+                said.append(_Said(number, start + number.start, line, chunk, known=grounding.has(number)))
+    # Figures that work out from the ones read: a total of those can be right too, so it is looked at again after.
+    worked: list[Number] = []
+
+    def known(number: Number) -> bool:
+        return grounding.has(number) or any(_same(number, other) for other in worked)
+
+    # A figure that is in what the model read is never rewritten, even beside words like "total":
+    # "$10,800 total from $9,000 and $1,750" may leave out a fee the file adds.
+    open_ = [one for one in said if not one.known]
+    for _round in range(3):
+        before = len(open_)
+        for one in open_:
+            _look_at(one, said, answer, known)
+            if one.known:
+                worked.append(one.number)
+            elif one.fix:
+                worked.append(replace(one.number, value=one.fix[0]))
+        open_ = [one for one in open_ if not (one.known or one.fix or one.warning)]
+        if not open_ or len(open_) == before:
+            break
+    text, checks = answer, []
+    for one in said:
+        if one.fix:
+            right = _format_like(one.fix[0], one.number)
+            if right != one.number.shown:
+                checks.append(f"Corrected {one.number.shown} to {right} ({one.fix[1]}).")
+        elif one.warning:
+            checks.append(one.warning)
+        elif not one.known and not any(_same(one.number, other) for other in worked):
+            checks.append(f"{one.number.shown} isn't in the emails or files I read; check it before relying on it.")
+    for one in reversed(said):
+        if one.fix:
+            text = text[: one.at] + _format_like(one.fix[0], one.number) + text[one.at + len(one.number.shown):]
+    # A figure the answer gives three times is said once.
+    return Review(text=text, checks=list(dict.fromkeys(checks)))
+
+
+def _same(one: Number, other: Number) -> bool:
+    return one.percent == other.percent and abs(one.value - other.value) <= max(one.tolerance, other.tolerance) + 1e-9
+
+
+def _look_at(one: _Said, said: list[_Said], answer: str, known) -> None:
+    """Whether a figure that isn't in what was read works out from figures that are: from its own sentence, the list
+    or table it totals, or the lines around it. It is corrected only where the sentence or the list leaves no doubt
+    what it is the sum, difference or percentage of; one that leaves a line out of its total is said."""
+    number, chunk = one.number, one.chunk
+    here = [other.number for other in said if other.line == one.line and other is not one]
+    grounded = [n for n in here if known(n)]
+    before = chunk[max(0, number.start - 30): number.start]
+    # Only a figure the sentence says was worked out ("an increase of", "rose", "total") is recomputed.
+    worked_out = bool(_WORKED_OUT_BEFORE.search(before))
+    addends, plus = _addends(chunk, number, here)
+    if len(addends) > 2 and all(known(n) for n in addends) and (plus or worked_out):
+        # "$9,300 ($5,000 + $4,200 + $100)", "a total of $9,300: $5,000, $4,200 and $100".
+        _against_sum(one, addends, "the amounts beside it", near=True)
+        if one.known or one.fix or one.warning:
+            return
+    direction = _direction(chunk)
+    if worked_out:
+        if _sum_of_some(number, grounded):
+            # "The three open invoices total $5,800, with $500, $2,500 and $2,800 due": more than two figures.
+            one.known = True
+            return
+        beside = _beside(number, here)
+        # From two figures only when the sentence has no third: a total of three is not the sum of two of them.
+        if len(beside) == 2 and all(known(n) for n in beside):
+            one.fix = _worked_out(number, beside[0], beside[1], direction)
+    if one.fix is None:
+        _list_total(one, answer, known)
+    if one.fix is None and not one.warning and not one.known:
+        _table_total(one, answer, known)
+    if one.fix is None and not one.warning:
+        one.known = one.known or _derivable(number, grounded, direction) or _works_out_nearby(one, said, answer, known)
+
+
+def _addends(chunk: str, target: Number, others: list[Number]) -> tuple[list[Number], bool]:
+    """The figures the sentence writes ``target`` as the total of, and whether it writes them with plus signs: "$9,300
+    ($5,000 + $4,200 + $100)", "a total of $9,300: $5,000 for steel, $4,200 for freight and $100 for the permit"."""
+    after = [n for n in others if n.start > target.start]
+    if after:
+        between = chunk[target.end: after[0].start]
+        opened = re.match(r"[^\d(:=;]{0,24}([(:=])", between)
+        if opened:
+            end = chunk.find(")", target.end) if opened[1] == "(" else -1
+            listed = [n for n in after if _amount_like(n) or not _amount_like(target)]
+            if end >= 0:
+                listed = [n for n in listed if n.start < end]
+            return listed, len(listed) > 1 and _joined_by_plus(chunk, listed)
+    # "$5,000 + $4,200 + $100 = $9,300"
+    first = [n for n in others if n.end <= target.start]
+    if len(first) > 1 and "=" in chunk[first[-1].end: target.start] and _joined_by_plus(chunk, first):
+        return first, True
+    return [], False
+
+
+def _joined_by_plus(chunk: str, figures: list[Number]) -> bool:
+    return all(chunk[x.end: y.start].count("+") == 1 for x, y in zip(figures, figures[1:]))
+
+
+def _against_sum(one: _Said, amounts: list[Number], where: str, *, near: bool = False, signed: list[float] | None = None) -> None:
+    """What a total is, held against all the ``amounts`` it is given for: right, the sum of all but some of them (the
+    commonest slip in adding up, so it is said), or another sum, corrected. With ``near``, corrected only when close."""
+    values = signed if signed is not None else [n.value for n in amounts]
+    total = sum(values)
+    if _is(one.number, total):
+        one.known = True
+    elif left := _left_out(one.number, values):
+        one.warning = _leaves_out(one.number, [amounts[index].shown for index in left], where, total)
+    elif not near or abs(total - one.number.value) <= _RELATIVE * abs(one.number.value):
+        how = " + ".join(n.shown for n in amounts) if near and len(amounts) <= 4 else f"the sum of the {len(amounts)} amounts {'listed above it' if not near else 'beside it'}"
+        one.fix = (total, how)
+
+
+def _leaves_out(number: Number, left: list[str], where: str, total: float | None = None) -> str:
+    named = " and ".join([", ".join(left[:-1]), left[-1]] if len(left) > 1 else left) if len(left) <= 3 else f"{len(left)} of {where}"
+    of = f": {where} add up to {_format_like(total, number)}. Check" if total is not None else f" of {where}; check"
+    return f"{number.shown} leaves out {named}{of} it before relying on it."
+
+
+def _left_out(target: Number, values: list[float]) -> tuple[int, ...]:
+    """Which of ``values`` a total leaves out, the fewest that explain it; () when leaving some out doesn't."""
+    if not _amount_like(target):
+        return ()  # small counts add up to anything
+    missing = sum(values) - target.value
+    most = len(values) - 1 if len(values) <= _MAX_ITEMS else 3 if len(values) <= 30 else 1
+    for size in range(1, most + 1):
+        for chosen in itertools.combinations(range(len(values)), size):
+            if abs(sum(values[index] for index in chosen) - missing) <= target.tolerance + 1e-9:
+                return chosen
+    return ()
 
 
 # A line of an answer that starts "Total", whatever follows; a table's total row is totals.py's.
@@ -281,7 +453,7 @@ _PLAIN_TOTAL = re.compile(
     r"^[\s*_#>|-]*(?:grand\s+)?total(?:\s+(?:due|owed|outstanding|amount|payable|balance|cost|costs|spend|value)){0,2}\W*$", re.I
 )
 _ITEM_LINE = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
-_MAX_ITEMS = 8
+_MAX_ITEMS = 8  # up to here every choice of a list's lines is tried
 _CREDIT_SIGN = re.compile(r"[-−(][$€£]?$")
 # A line that may take away from the total though it has no minus ("Less payment received 10/2: $300.00"). A line
 # that merely names a payment ("Payment to Harbor Steel LLC: $48,500.00") adds up like any other.
@@ -290,76 +462,202 @@ _CREDIT_WORD = re.compile(
 )
 
 
-def _list_total(answer: str, at: int, target: Number, grounding: Grounding):
+def _line_of(answer: str, at: int) -> tuple[int, int]:
+    """Where the line holding ``at`` starts and ends."""
+    end = answer.find("\n", at)
+    return answer.rfind("\n", 0, at) + 1, len(answer) if end < 0 else end
+
+
+def _figures_of(text: str, target: Number) -> list[tuple[float, Number]]:
+    """The figures of a list's line or a table's cell that a total like ``target`` adds up, each with its sign. A credit
+    is listed as "-$300.00" or "($300.00)": it takes away from the total. A dash with a space after it separates the
+    name from the amount ("Harbor Steel LLC - $48,500.00")."""
+    found = []
+    for n in numbers_in(text):
+        counted = n.money if target.money else _amount_like(n) if _amount_like(target) else n.percent == target.percent
+        if counted and not any(when.start() <= n.start < when.end() for when in _WHEN.finditer(text)):
+            found.append((-n.value if _CREDIT_SIGN.search(text[: n.start]) else n.value, n))
+    return found
+
+
+def _list_total(one: _Said, answer: str, known) -> None:
     """A "Total" line under a list of amounts: its total is the sum of the amounts listed above it.
 
-    Returns "matches" when the figure is the sum of some of them (the model may have meant only those),
-    the sum of all of them with how it was worked out when it is none of those sums, and None when there is
-    no such list, or one of its amounts wasn't in what was read, or it isn't clear which sum the total is (the
-    figure is then flagged, not rewritten)."""
-    line_start = answer.rfind("\n", 0, at) + 1
-    label = answer[line_start:at]
+    It is right when it is the sum of all of them. The sum of only some is said to leave the others out, unless its
+    label may mean a part ("Total due this week"). Any other sum is corrected, where it is clear which sum the total
+    is; else it is left to be flagged, as when one of the amounts wasn't in what was read."""
+    target = one.number
+    line_start, _end = _line_of(answer, one.at)
+    label = answer[line_start: one.at]
     # Only the line's first figure is its total ("Total: $63,330.00, leaving $36,670.00 of the budget").
     if not _TOTAL_LINE.match(label) or numbers_in(label):
-        return None
+        return
     lines = answer[:line_start].split("\n")[:-1]
     while lines and not lines[-1].strip():
         lines.pop()
-    rows: list[list[float]] = []
-    credits = False
+    rows: list[list[tuple[float, Number]]] = []
+    credits: list[bool] = []
     while lines and _ITEM_LINE.match(lines[-1]):
         line = lines.pop()
         body = line[_ITEM_LINE.match(line).end():]
-        figures = [n for n in numbers_in(body) if (n.money if target.money else ("," in n.shown or "." in n.shown))]
-        if not figures or not grounding.has(figures[0]):
-            return None
-        # A credit is listed as "-$300.00" or "($300.00)": it takes away from the total. A dash with a space after
-        # it separates the name from the amount ("Harbor Steel LLC - $48,500.00").
-        sign = -1 if _CREDIT_SIGN.search(body[: figures[0].start]) else 1
-        credits = credits or (sign > 0 and bool(_CREDIT_WORD.search(body[: figures[0].start])))
-        rows.insert(0, [sign * figure.value for figure in figures])
-    if not 2 <= len(rows) <= _MAX_ITEMS:
-        return None
+        figures = _figures_of(body, target)
+        if not figures or not known(figures[0][1]):
+            return
+        credits.insert(0, figures[0][0] > 0 and bool(_CREDIT_WORD.search(body[: figures[0][1].start])))
+        rows.insert(0, figures)
+    if len(rows) < 2:
+        return
     # A line with two figures ("Ads: $1,000 → $1,500") leaves open which of them the total adds up: each column is tried.
     width = max(len(row) for row in rows)
-    for column in range(width):
-        values = [row[column] for row in rows if len(row) > column]
-        for mask in range(1, 2 ** len(values)):
-            if abs(sum(v for i, v in enumerate(values) if mask >> i & 1) - target.value) <= target.tolerance + 1e-9:
-                return "matches"
-    if width > 1 or not _PLAIN_TOTAL.match(label):
-        return None
-    if credits:
+    columns = [[row[column] for row in rows if len(row) > column] for column in range(width)]
+    if any(_is(target, sum(value for value, _n in column)) for column in columns):
+        one.known = True
+        return
+    if any(credits):
         # A payment or credit listed without a minus: the total may take it away. It is right when some lines added
         # and the others taken away make it; otherwise it is flagged, never rewritten to the gross sum.
-        values = [row[0] for row in rows]
-        for signs in itertools.product((1, -1), repeat=len(values)):
-            if abs(sum(sign * value for sign, value in zip(signs, values)) - target.value) <= target.tolerance + 1e-9:
-                return "matches"
-        return None
-    values = [row[0] for row in rows]
-    return sum(values), f"the sum of the {len(values)} amounts listed above it"
+        choices = [(1, -1) if credit or len(rows) <= _MAX_ITEMS else (1,) for credit in credits]
+        if sum(credits) <= _MAX_ITEMS and any(
+            _is(target, sum(sign * row[0][0] for sign, row in zip(signs, rows))) for signs in itertools.product(*choices)
+        ):
+            one.known = True
+            return
+    lefts = [(column, left) for column in columns if len(column) > 1 and (left := _left_out(target, [value for value, _n in column]))]
+    if lefts:
+        column, left = min(lefts, key=lambda found: len(found[1]))
+        if not _PLAIN_TOTAL.match(label):
+            one.known = True
+            return
+        total = None if any(credits) else sum(value for value, _n in column)
+        one.warning = _leaves_out(target, [column[index][1].shown for index in left], f"the {len(column)} amounts listed above it", total)
+    elif width == 1 and _PLAIN_TOTAL.match(label) and not any(credits):
+        _against_sum(one, [row[0][1] for row in rows], "", signed=[row[0][0] for row in rows])
+
+
+def _cells(line: str) -> list[str]:
+    return line.strip().removeprefix("|").removesuffix("|").split("|")
+
+
+_RULE_LINE = re.compile(r"^[\s|:-]+$")
+
+
+def _table_total(one: _Said, answer: str, known) -> None:
+    """A figure on the total row of a table the answer draws: the sum of its column. One that isn't is said, with what
+    the rows add up to."""
+    start, end = _line_of(answer, one.at)
+    if not answer[start:end].lstrip().startswith("|"):
+        return
+    column = answer.count("|", start, one.at) - 1
+    name = _cells(answer[start:end])[0].strip(" *_")
+    if column < 1 or not totals.is_total_label(name):
+        return
+    values = []
+    for line in reversed(answer[:start].split("\n")[:-1]):
+        if _RULE_LINE.match(line) or not line.lstrip().startswith("|"):
+            break  # the headings are above the rule
+        cells = _cells(line)
+        if totals.is_total_label(cells[0].strip(" *_")):
+            continue
+        figures = _figures_of(cells[column], one.number) if column < len(cells) else []
+        if figures and not known(figures[0][1]):
+            return
+        values += [figure[0] for figure in figures[:1]]
+    if len(values) < 2:
+        return
+    if _is(one.number, sum(values)) or _is(one.number, -sum(values)):
+        one.known = True
+    elif totals.is_total_word(name) and _amount_like(one.number):
+        total = _format_like(abs(sum(values)), one.number)
+        one.warning = f"{one.number.shown} isn't what the rows above it add up to ({total}); check it before relying on it."
 
 
 def _sum_of_some(target: Number, operands: list[Number]) -> bool:
-    """Whether ``target`` is the sum of three or more of ``operands`` (the first eight)."""
-    values = [n.value for n in operands[:8]]
-    return any(
-        abs(sum(v for i, v in enumerate(values) if mask >> i & 1) - target.value) <= target.tolerance + 1e-9
-        for mask in range(1, 2 ** len(values))
-        if bin(mask).count("1") >= 3
-    )
+    """Whether ``target`` is the sum of all of ``operands``, or of three or more of the first eight."""
+    if len(operands) >= 3 and _is(target, sum(n.value for n in operands)):
+        return True
+    values = [n.value for n in operands[:_MAX_ITEMS]]
+    return any(_is(target, sum(chosen)) for size in range(3, len(values)) for chosen in itertools.combinations(values, size))
 
 
-def _derivable(target: Number, operands: list[Number], direction: str | None = None):
-    for x, y in permutations(operands[:6], 2):
-        change = abs(100 * (x.value - y.value) / y.value) if y.value and _changes_from(x, y, direction) else None
-        for value in (x.value + y.value, x.value - y.value, 100 * x.value / y.value if y.value else None, change):
-            if value is not None and abs(value - target.value) <= target.tolerance + 1e-9:
-                yield True
-                return
-    if len(operands) >= 3 and abs(sum(n.value for n in operands) - target.value) <= target.tolerance + 1e-9:
-        yield True
+def _derivable(target: Number, operands: list[Number], direction: str | None = None) -> bool:
+    """Whether ``target`` is the sum, difference or percentage of two of ``operands``, or the sum of them all."""
+    pairs = itertools.permutations(operands[:6], 2)
+    return any(_made_of(target, x, y, direction) for x, y in pairs) or _sum_of_some(target, operands)
+
+
+def _made_of(target: Number, x: Number, y: Number, direction: str | None) -> bool:
+    values = [x.value + y.value, x.value - y.value]
+    if y.value:
+        values.append(100 * x.value / y.value)
+        if _changes_from(x, y, direction):
+            values.append(abs(100 * (x.value - y.value) / y.value))
+    return any(_is(target, value) for value in values)
+
+
+# A sentence that gives a figure worked out from others: "Over by: $31,500", "that is 37.5% more", "together $9,300".
+_ADDS = re.compile(r"\b(?:total(?:s|led|ed|ling|ing)?|sum|add(?:s|ed)?|altogether|combined|together|both|comes? to|came to|plus|in all)\b", re.I)
+_COMPARES = re.compile(
+    r"\b(?:over|under|above|below|more|less|higher|lower|short|differ\w*|chang\w*|increas\w*|decreas\w*|variance|gap|ris(?:e|es|en|ing)|"
+    r"rose|fell|fall\w*|drop\w*|grew|grow\w*|up|down|left|leaves|leaving|remain\w*|balance|net|sav\w+|margin|minus|reduc\w*|overrun|overspend|excess)\b",
+    re.I,
+)
+_NEAR_BEFORE, _NEAR_AFTER = 4, 2
+
+
+def _works_out_nearby(one: _Said, said: list[_Said], answer: str, known) -> bool:
+    """Whether a figure its sentence says was worked out is the difference, the sum or the percentage of figures on the
+    lines around it ("- Budget: $84,000", "- Actual: $115,500", "- Over by: $31,500 (37.5%)"), or the sum of the list
+    or the sentence beside it. Only the nearest figures: among many, some two would make almost any number."""
+    target = one.number
+    adds, compares = bool(_ADDS.search(one.chunk)), bool(_COMPARES.search(one.chunk))
+    if not (adds or compares or (target.percent and one.chunk[: target.start].rstrip()[-1:] == "(")):
+        return False
+    index = said.index(one)
+
+    def near(others: list[_Said], most: int) -> list[Number]:
+        picked = []
+        for other in others:
+            if len(picked) == most:
+                break
+            n = other.number
+            if known(n) and not n.percent and (_amount_like(n) or not (_amount_like(target) or target.percent)) and not any(_same(n, p) for p in picked):
+                picked.append(n)
+        return picked
+
+    around = near(said[index - 1:: -1] if index else [], _NEAR_BEFORE)[::-1] + near(said[index + 1:], _NEAR_AFTER)
+    pairs = list(zip(around, around[1:])) if target.percent else list(itertools.combinations(around, 2))
+    direction = _direction(one.chunk)
+    if any(_made_of(target, x, y, direction) or _made_of(target, y, x, direction) for x, y in pairs):
+        return True
+    if not adds or target.percent:
+        return False
+    # "They come to $9,300 in all." after a sentence with the amounts, or over or under a list of them.
+    before = [other.number for other in said if other.line == one.line - 1 and not other.number.percent]
+    if len(before) > 1 and all(known(n) for n in before) and _is(target, sum(n.value for n in before)):
+        return True
+    start, end = _line_of(answer, one.at)
+    return any(_list_makes(target, lines, known) for lines in (reversed(answer[:start].split("\n")[:-1]), answer[end + 1:].split("\n")))
+
+
+def _list_makes(target: Number, lines, known) -> bool:
+    """Whether the amounts of the list ``lines`` start with (past empty lines), or one column of them, add up to
+    ``target``."""
+    rows = []
+    for line in lines:
+        item = _ITEM_LINE.match(line)
+        if not line.strip() and not rows:
+            continue
+        if not item:
+            break
+        if figures := _figures_of(line[item.end():], target):
+            rows.append(figures)
+    if len(rows) < 2:
+        return False
+    for column in range(max(len(row) for row in rows)):
+        cells = [row[column] for row in rows if len(row) > column]
+        if len(cells) > 1 and all(known(n) for _value, n in cells) and _is(target, sum(value for value, _n in cells)):
+            return True
+    return False
 
 
 def _sentences(text: str):
@@ -464,30 +762,61 @@ def _fix_page(chunk: str, paged: list[tuple[str, dict[int, str]]], others: list[
         re.compile(rf"(?<![\d.,]){re.escape(f)}{'0*' if '.' in f else r'(?:[.]0+)?'}(?!\d|[.,]\d)") for f in figures
     ]
     words = {w.lower() for w in _WORD_RE.findall(plain)} - {name.lower()}
-    if not figures and len(words) < 3:
-        return None
+    if not figures:
+        right = _page_with_wording(plain, pages)
+        return _moved(chunk, cited[0], name, page, right) if right is not None and right != page else None
 
     def score(body: str) -> tuple[int, int]:
         lowered = body.lower()
         return sum(bool(p.search(body)) for p in patterns), sum(w in lowered for w in words)
 
-    scores = {number: score(body) for number, body in pages.items()}
+    # Not a contents page: the page numbers it lists are in many a sentence ("30 days notice").
+    scores = {number: score(body) for number, body in pages.items() if not _is_contents(body)}
+    if not scores:
+        return None
     best = max(scores.values())
     leaders = [number for number, value in scores.items() if value == best]
     here = scores.get(page, (0, 0))
     if len(leaders) != 1 or leaders[0] == page:
         return None
-    if figures and best[0] < len(figures):
+    if best[0] < len(figures) or here[0] >= len(figures):
+        # No page has every figure; or the cited page has, and is a right citation even if another page repeats them.
         return None
-    if figures and here[0] >= len(figures):
-        # The cited page has every figure: it is a right citation, even if another page repeats them.
-        return None
-    if here[0] >= best[0] and best[1] < here[1] + 2:
-        return None
-    right = leaders[0]
-    word = cited[0]["word"]
-    new = chunk[: cited[0].start()] + f"{word} {right}" + chunk[cited[0].end():]
+    return _moved(chunk, cited[0], name, page, leaders[0])
+
+
+def _moved(chunk: str, cited: re.Match, name: str, page: int, right: int) -> tuple[str, str]:
+    new = chunk[: cited.start()] + f"{cited['word']} {right}" + chunk[cited.end():]
     return new, f"Corrected the page for {name}: that is on page {right}, not page {page}."
+
+
+_WORDING = 6  # words in a row that say a page's text was copied, not told in other words
+
+
+def _page_with_wording(plain: str, pages: dict[int, str]) -> int | None:
+    """The one page a sentence with no figure copies its wording from. Words it only shares with a page don't tell
+    which page it means: "termination for convenience" is on the contents page too."""
+    said = _in_words(plain)
+    runs = [f" {' '.join(said[at: at + _WORDING])} " for at in range(len(said) - _WORDING + 1)]
+    if not runs:
+        return None
+    holders = []
+    for number, body in pages.items():
+        text = f" {' '.join(_in_words(body))} "
+        if any(run in text for run in runs):
+            holders.append(number)
+    return holders[0] if len(holders) == 1 and not _is_contents(pages[holders[0]]) else None
+
+
+def _in_words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", text.lower())
+
+
+def _is_contents(body: str) -> bool:
+    """A contents page: headed so, or lines of titles with dots up to a page number."""
+    lines = [line.strip() for line in body.splitlines()]
+    led = sum(1 for line in lines if re.search(r"(?:\.\s?){3}\d{1,3}$", line))
+    return led >= 3 or any(re.fullmatch(r"(?:table of )?contents", line, re.I) for line in lines[:12])
 
 
 # "pages 1-2", "pages 2 to 3", "pages 1, 2": a range or list of pages, which a one-page correction would break.
@@ -556,12 +885,16 @@ def _seen_once(answer: str, files: list[tuple[str, str]]) -> list[str]:
     not, so the answer says to check it against the page."""
     if not any("[Read two ways" in body for _name, body in files):
         return []
-    from controller_inbox.vision import unconfirmed
+    from controller_inbox.vision import dates, unconfirmed, unconfirmed_dates
 
-    doubtful = {}
+    doubtful, days = {}, {}
     for _name, body in files:
         doubtful.update(unconfirmed(body))
+        days.update(unconfirmed_dates(body))
     checks, said = [], set()
+    for day, written in dates(answer).items():
+        if day in days:
+            checks.append(f"{written[0]} was read from the page by the vision model only ({days[day]}): check it against the file.")
     for number in numbers_in(answer):
         for value, other in doubtful.items():
             if abs(abs(float(value)) - number.value) <= number.tolerance + 1e-9 and value not in said:

@@ -413,3 +413,12 @@ def test_a_workbook_named_as_an_invoice_is_still_an_invoice(store, settings):
     said = classify_document(subject="Invoice INV-4410", body="Our invoice is attached.", filename="book.xlsx",
                              extracted_text="Invoice INV-4410 amount due 1,200.00", content_type=XLSX)
     assert named.document_type == DocumentType.AP_INVOICE and said.document_type == DocumentType.AP_INVOICE
+
+
+def test_only_a_pdf_or_a_picture_without_text_is_a_scan():
+    def kind(filename: str, content_type: str = "application/octet-stream") -> DocumentType:
+        return classify_document(subject="Files", body="See attached.", filename=filename, sender="maya@taz.com", extracted_text="",
+                                 content_type=content_type, has_text=False).document_type
+
+    assert kind("scan001.pdf", "application/pdf") == kind("receipt.heic") == kind("receipt.png") == DocumentType.IMAGE_SCAN
+    assert kind("setup.exe") == kind("notes.txt", "text/plain") == DocumentType.OTHER

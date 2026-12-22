@@ -32,8 +32,8 @@ from pathlib import Path
 
 from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked
-from controller_inbox.models import AttachmentRecord, EmailRecord
+from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, carries_held_mail, caution_for_model, drew_on_held, left_out_held
+from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.store import Store
 
 MAX_STEPS = 6
@@ -122,7 +122,7 @@ TOOLS = [
                 "type": "object",
                 "properties": {
                     "email": {"type": "string", "description": "The email's number, like 1"},
-                    "file": {"type": "string", "description": "File name or its number in the file list"},
+                    "file": {"type": "string", "description": "File name or its number in the file list, or \"email text\" for a long email's own text"},
                     "part": {"type": "string", "description": "For example: page 3, slide 2, Budget, sheet \"Q3\" rows 41–80"},
                 },
                 "required": ["email", "file"],
@@ -133,7 +133,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "find_in_file",
-            "description": "Find the sections of an email's files that mention some words. Leave file empty to look in all of them.",
+            "description": "Find the sections of an email and its files that mention some words. Leave file empty to look in all of them.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -348,19 +348,21 @@ _RAISE_CONTEXT = {
 }
 
 
-def context_advice(context_tokens: int, left_out: list[str], server: str = "lm_studio") -> str:
-    if not left_out:
+def context_advice(context_tokens: int, left_out: list[str], server: str = "lm_studio", emails: list[str] = ()) -> str:
+    """The notice under an answer that rests on parts of files (``left_out``) or of emails' own text (``emails``)."""
+    if not left_out and not emails:
         return ""
-    named = [item for item in left_out if not item.startswith("the ")]
+    named = [item for item in left_out if not item.startswith("the ")] + list(emails)
     what = ", ".join(dict.fromkeys(named or left_out))
     if (context_tokens or DEFAULT_CONTEXT) < RECOMMENDED_CONTEXT:
         known = f"{context_tokens:,}-token" if context_tokens else "small (probably 4,096-token)"
         raise_it = _RAISE_CONTEXT.get(server, _RAISE_CONTEXT[""])
         return f"Your model has a {known} context window, so I only read parts of {what}. For whole documents, {raise_it}, then ask again."
     several = len(dict.fromkeys(named)) > 1 or not named
+    more = "Ask about a page or sheet to read more." if len(named) > len(emails) or not named else "Ask about one part of it to read more."
     return (
         f"{what[0].upper()}{what[1:]} {'are' if several else 'is'} long, so I read only part of {'them' if several else 'it'}. "
-        "Ask about a page or sheet to read more."
+        + more
     )
 
 
@@ -374,11 +376,17 @@ class Workspace:
     notes: list[str] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
     left_out: list[str] = field(default_factory=list)
+    # Of each email in the prompts, by id: whether part of its text was left out of all of them.
+    cut: dict[str, bool] = field(default_factory=dict)
     reads: list[str] = field(default_factory=list)
     past: str = ""
+    # What CloseDesk itself counted or listed for the question (part of ``past``): an answer may rest on it.
+    told: list[str] = field(default_factory=list)
     read_files: bool = False
     last_email: str = ""
     opened: set[str] = field(default_factory=set)
+    # The emails whose words are in the prompt some other way: the focus list's, those earlier answers were written from.
+    drew_on: set[str] = field(default_factory=set)
     # The query worked out over each email's tables for the question, by email id ("" when none fits).
     worked: dict[str, str] = field(default_factory=dict)
     # What the question asks of the open file's tables, one point each with the value the table gives (see
@@ -414,6 +422,12 @@ class Workspace:
         # Held mail is never read, so it is never among them.
         self.opened |= {email.id for email in self.sources if not attachments_locked(email)}
 
+    def read_from(self) -> set[str]:
+        """Every email the model has read so far, in full or in part: what it writes now may say what they say. Not one
+        it was given without the held mail in it."""
+        without = {email.id for email in self.sources if left_out_held(email)}
+        return {one for one in (self.opened | self.drew_on) - without if one != "calendar" and not one.startswith("chat-")}
+
     def number(self, email: EmailRecord) -> int:
         for index, item in enumerate(self.sources, start=1):
             if item.id == email.id:
@@ -429,9 +443,8 @@ class Workspace:
             index = int(text) - 1
             return self.sources[index] if 0 <= index < len(self.sources) else None
         email = self.store.get_email(str(ref).strip())
-        if email is not None:
-            self.number(email)
-        return email
+        # The copy the model may read, as ``number`` keeps it: never a reply with the held mail it quotes.
+        return self.sources[self.number(email) - 1] if email is not None else None
 
     def primary(self) -> EmailRecord | None:
         """The email the question is about: the one on screen, else the best match."""
@@ -462,16 +475,9 @@ class Workspace:
         return max(inside, key=lambda att: len(Path(att.filename).stem)) if inside else None
 
     def original(self, email: EmailRecord, att: AttachmentRecord) -> bytes | None:
-        path = original_file(self.settings, email, att)
-        if path is not None:
-            return path.read_bytes()
-        # A file that came in a zip is read from the zip kept for the email.
-        from controller_inbox.folder_mail import _zipped_files
-
-        folder = (self.settings.inbox_extracted / email.id).resolve()
-        if not att.sha256 or not folder.is_relative_to(self.settings.inbox_extracted.resolve()) or not folder.is_dir():
+        if att.extracted_text == HELD_FILE:  # a held email's file, passed on by a colleague's
             return None
-        return _zipped_files(folder).get(att.sha256)
+        return original_data(self.settings, email, att)
 
 
 # Originals the browser shows itself, so a citation can open the file (a PDF at the cited page).
@@ -482,15 +488,65 @@ def original_file(settings: Settings, email: EmailRecord, att: AttachmentRecord)
     """The attachment as it arrived, from inbox/extracted/<email id>/ (never outside it). Only when the file there
     holds its bytes: a file that came in a zip ("budget.xlsx" in "older.zip") isn't kept on its own, and the
     file with its name is another attachment ("budget.xlsx" beside the zip)."""
-    from controller_inbox.folder_mail import safe_filename
+    from controller_inbox.folder_mail import kept_folder, safe_filename
 
-    root = settings.inbox_extracted.resolve()
+    root = kept_folder(settings).resolve()
     path = (root / email.id / safe_filename(att.filename)).resolve()
     if not path.is_relative_to(root) or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
         return None
     if att.sha256 and _file_sha256(path) != att.sha256:
         return None
     return path
+
+
+def has_original(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> bool:
+    """Whether the attachment can be had as it arrived: kept on its own, or inside a zip kept for the email."""
+    return original_file(settings, email, att) is not None or att.sha256 in _zipped_hashes(_kept_zips(settings, email, att))
+
+
+def original_data(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> bytes | None:
+    """The attachment's bytes as they arrived, or None when they weren't kept. A file that came in a zip isn't kept
+    on its own: it is taken out of the zip kept for the email."""
+    path = original_file(settings, email, att)
+    if path is not None:
+        return path.read_bytes()
+    zips = _kept_zips(settings, email, att)
+    if att.sha256 not in _zipped_hashes(zips):
+        return None
+    try:
+        return _UNZIPPED.get_or(att.sha256, lambda: _unzipped(zips)[att.sha256])
+    except (OSError, KeyError):
+        return None
+
+
+# Which files each email's zips hold (by SHA-256), as the pages ask on every render, and the files taken out last.
+_ZIPPED = memo.LRU(256)
+_UNZIPPED = memo.LRU(4)
+
+
+def _kept_zips(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> tuple:
+    """The zips kept for the email, as (path, size, modification time), for a file that may have come in one."""
+    from controller_inbox.folder_mail import kept_folder
+
+    root = kept_folder(settings).resolve()
+    folder = (root / email.id).resolve()
+    if not att.sha256 or not folder.is_relative_to(root) or not folder.is_dir():
+        return ()
+    stats = ((path, path.stat()) for path in sorted(folder.iterdir()) if path.suffix.lower() == ".zip" and path.is_file())
+    return tuple((str(path), stat.st_size, stat.st_mtime_ns) for path, stat in stats)
+
+
+def _zipped_hashes(zips: tuple) -> frozenset[str]:
+    try:
+        return _ZIPPED.get_or(zips, lambda: frozenset(_unzipped(zips))) if zips else frozenset()
+    except OSError:
+        return frozenset()  # another program has it open: not kept, so the next look tries again
+
+
+def _unzipped(zips: tuple) -> dict[str, bytes]:
+    from controller_inbox.folder_mail import _zipped_files
+
+    return _zipped_files(Path(zips[0][0]).parent)
 
 
 # A file's hash by (path, size, mtime): the pages ask for every attachment's original on every render.
@@ -667,7 +723,7 @@ def _email_files(ws: Workspace, email: EmailRecord, question: str, room: int, *,
         if found and found.points and not ws.points:
             ws.points = list(found.points)
         plan = answer_plan(found.points) if found is not None and found.points and ws.points == found.points else ""
-        if worked and rows.startswith(table_lookup.WORKED_HEAD):
+        if worked and rows.startswith((table_lookup.WORKED_HEAD, table_lookup.SHEETS_HEAD)):
             # Two workings of one question would leave the model to pick a figure; the query read it as asked. What
             # the question asks for is still listed.
             rows = ""
@@ -846,7 +902,8 @@ def _work_out_tables_note(text: str) -> tuple[str, str]:
         piece = f'"{label}" {len(table.body)} rows'
         if 1 < len(groups) <= 8 and len(groups) < len(table.body):
             piece += " (" + ", ".join(f"{name}: {n}" for name, n in groups.items()) + ")"
-        counts.append(piece)
+        # A sheet read in part has more rows than were counted.
+        counts.append(piece + (f" read, not all of them: {table.missing}" if table.missing else ""))
     lines = ["Tables (rows counted, totals and subtotals left out): " + "; ".join(counts)] if counts else []
     checked = len(mismatched) + matched
     if mismatched:
@@ -943,7 +1000,7 @@ def overnight_summary(store: Store, att: AttachmentRecord) -> str:
     summary = store.file_summary(att.id, summary_key(att))
     if summary:
         checks = answer_check.review(summary, material=[], files=[(att.filename, text)]).checks
-        if any(" isn't in the emails or files I read" in check for check in checks):
+        if answer_check.doubted(checks):
             return ""
     return summary
 
@@ -996,11 +1053,13 @@ def earlier_findings(ws: Workspace, email: EmailRecord, limit: int = 5) -> str:
     """Notes from earlier questions on this email that share a word with this one (others only distract).
 
     None for an email now flagged as possible payment fraud: notes made before it was flagged may quote
-    its files, which the model must not be given."""
-    if attachments_locked(email):
+    its files, which the model must not be given. Nor for one that quotes it or passes its files on, nor a note
+    written after reading such an email."""
+    if attachments_locked(email) or carries_held_mail(ws.store, ws.store.get_email(email.id) or email):
         return ""
     asked = set(documents.terms(ws.question, stop=_STOP))
-    rows = [row for row in ws.store.findings(email.id, limit=20) if asked & set(documents.terms(row["text"], stop=_STOP))][:limit]
+    rows = [row for row in ws.store.findings(email.id, limit=20) if asked & set(documents.terms(row["text"], stop=_STOP))]
+    rows = [row for row in rows if not drew_on_held(ws.store, row["drew_on"])][:limit]
     if not rows:
         return ""
     return NOTES_HEAD + "\n" + "\n".join(f"- {row['text']}" for row in reversed(rows))
@@ -1044,8 +1103,11 @@ def _snippet(text: str, words: list[str], width: int = 180) -> str:
     """The lines of ``text`` with the question's words (or its first lines), up to ``width`` characters: text to
     read, not the page's layout labels ("[notes]")."""
     rows = [" ".join(line.split()) for line in text.splitlines() if line.strip() and not documents.LAYOUT_MARK_RE.match(line)]
-    hits = [row for row in rows if any(word in row.lower() for word in words)]
-    picked = hits or rows
+    hits = [(sum(word in row.lower() for word in words), row) for row in rows]
+    # "Bayview over 90 days": the row that names Bayview, not the headings that only say "Over 90".
+    most = max((count for count, _row in hits), default=0)
+    first = next((count for count, _row in hits if count), 0)
+    picked = [row for count, row in hits if count and (first == most or count == most)] or rows
     if not picked:
         return ""
     if len(picked[0]) > width:
@@ -1083,7 +1145,8 @@ def meeting_when(meeting: dict) -> str:
         return ""
     day = f"{start:%A %B} {start.day}"
     if meeting.get("all_day"):
-        return f"{day}, all day"
+        last = end - timedelta(days=1) if end is not None else start  # it ends the morning after its last day
+        return f"{day} to {last:%A %B} {last.day}, all day" if last > start else f"{day}, all day"
 
     def clock(value: datetime) -> str:
         return f"{value:%I:%M %p}".lstrip("0")
@@ -1177,6 +1240,8 @@ def step_label(name: str, args, ws: Workspace) -> str:
     email = ws.email(args.get("email")) if args.get("email") or name not in {"search_mail", "note", "calculate"} else None
     file = ws.file(email, args.get("file")) if email is not None and args.get("file") else None
     fname = file.filename if file else str(args.get("file") or "the files")
+    if file is None and email is not None and args.get("file") and _own_text(email, args["file"]):
+        fname = EMAIL_TEXT
     if name == "search_mail":
         return f"Searching mail for “{args.get('query', '')}”"
     if name == "open_email":
@@ -1192,7 +1257,8 @@ def step_label(name: str, args, ws: Workspace) -> str:
     if name == "compare_columns":
         return f"Comparing {_sheet_ref(args)}{args.get('from', '')} → {args.get('to', '')} in {fname}"
     if name == "calculate":
-        return f"Working out {str(args.get('expression', ''))[:80]}"
+        asked = " ".join(str(args.get("expression", "")).split())
+        return "Working out " + (asked if len(asked) <= 80 else asked[:80].rsplit(" ", 1)[0] + " …")
     return name.replace("_", " ")
 
 
@@ -1233,6 +1299,8 @@ def _dispatch(ws: Workspace, name: str, args: dict) -> str:
     if name == "find_in_file":
         return _find_in_file(ws, email, str(args.get("query") or ""), args.get("file"))
     att = ws.file(email, args.get("file"))
+    if att is None and name == "read_file" and (own := _own_text(email, args.get("file"))) is not None:
+        return _fraud_note(email) + _read_file(own, str(args.get("part") or ""))
     if att is None:
         return f"No file like {args.get('file')!r} on [{ws.number(email)}]. " + (files_line(email) or "It has no files.")
     ws.read_files = True
@@ -1269,13 +1337,17 @@ def _books(ws: Workspace, att: AttachmentRecord, data: bytes) -> documents.Books
     return held.get_or(key, lambda: documents.Books(data))
 
 
+MAX_SEARCHED = 5  # emails one search gives
+
+
 def _search_mail(ws: Workspace, query: str) -> str:
-    from controller_inbox.assistant import keywords
+    from controller_inbox.assistant import count_mail, keywords
 
     terms = keywords(query)
     if not terms:
         return "Give a name, company, invoice number or file name to search for."
-    found, by_meaning, _how = semantic.find_mail(ws.store, ws.settings, query, terms, limit=5)
+    found, by_meaning, _how = semantic.find_mail(ws.store, ws.settings, query, terms, limit=MAX_SEARCHED)
+    full = len(found) == MAX_SEARCHED
     if not found:
         return f"No emails mention {query!r}."
     from controller_inbox.assistant import is_fraud
@@ -1284,33 +1356,69 @@ def _search_mail(ws: Workspace, query: str) -> str:
     found = [email for email in found if not attachments_locked(email)]
     if not found:
         return f"No emails mention {query!r}" + (f" (and {len(held)} held as possible payment fraud, which aren't shown)." if held else ".")
-    lines = [f"Emails matching {query!r}:"]
+    # Said at the top: a model counts what it is given.
+    count = count_mail(ws.store, query, terms, [], listed=len(found), most=len(found) if full else MAX_SEARCHED, held=False)
+    if count.said and count.partly:
+        few = f" ({count.said}; the {len(found)} that fit best are given here)"
+    else:
+        few = f" (only the {len(found)} that fit best; there may be more)" if full else ""
+    lines = [f"Emails matching {query!r}{few}:"]
     for email in found:
         n = ws.number(email)
-        files = ", ".join(att.filename for att in email.attachments[:5])
+        files = ", ".join(att.filename for att in ws.sources[n - 1].attachments[:5])  # as the model may read it
         lines.append(
             f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} · “{email.subject}”"
             + (f" · files: {files}" if files else "")
             + (" · related in meaning, not by the same words" if email.id in by_meaning else "")
-            + (" · Warning: payment-detail change — verify by phone." if is_fraud(email) else "")
+            + (" · Warning: payment-detail change — verify by phone." if is_fraud(email) else f" · {note}" if (note := caution_for_model(email)) else "")
         )
     if held:
         lines.append(f"({len(held)} more held as possible payment fraud aren't shown.)")
     return "\n".join(lines)
 
 
-def _open_email(ws: Workspace, email: EmailRecord) -> str:
-    n = ws.number(email)
-    body = re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()
-    lines = [
-        f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} <{email.sender_email}> · “{email.subject}”",
-        body[:2500] + (" …" if len(body) > 2500 else ""),
-    ]
+EMAIL_TEXT = "the email's text"
+_NAMES_OWN_TEXT = re.compile(r"(?:the\s+)?(?:e-?mail|message|body)(?:'s)?(?:\s+(?:text|body))?", re.I)
+
+
+def _own_text(email: EmailRecord, name="") -> AttachmentRecord | None:
+    """An email's own text, to be read and searched part by part as a file is, when ``name`` calls for it ("email
+    text"). None when it has none, and for the stand-ins for the calendar and a chat's added files."""
+    body = _body(email)
+    if not body or email.source in {"calendar", "chat"} or (name and not _NAMES_OWN_TEXT.fullmatch(str(name).strip().strip("\"'"))):
+        return None
+    return AttachmentRecord(
+        id="", email_id=email.id, filename=EMAIL_TEXT, content_type="text/plain", size_bytes=0, sha256="",
+        extracted_text=body, document_type=DocumentType.OTHER, document_confidence=0.0,
+    )
+
+
+def _body(email: EmailRecord) -> str:
+    return re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()
+
+
+def _fraud_note(email: EmailRecord) -> str:
+    """The warning over the text of an email that asks to change payment details, wherever the model reads it."""
     from controller_inbox.assistant import is_fraud
 
     if is_fraud(email):
+        return "Warning: payment-detail change — verify by phone.\n"
+    return f"{note}\n" if (note := caution_for_model(email)) else ""
+
+
+def _open_email(ws: Workspace, email: EmailRecord) -> str:
+    n = ws.number(email)
+    body = _body(email)
+    ws.cut[email.id] = ws.cut.get(email.id, True) and len(body) > OPENED
+    more = (
+        f" …\n[The email goes on: this is {OPENED:,} of its {len(body):,} characters. read_file with file \"email text\" and part "
+        "\"part 2\" reads on, and find_in_file looks through all of it.]"
+    )
+    lines = [
+        f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} <{email.sender_email}> · “{email.subject}”",
         # Marked as it is in the prompt's own list of emails: an email the model opens itself is no safer.
-        lines.insert(1, "Warning: payment-detail change — verify by phone.")
+        _fraud_note(email) + body[:OPENED] + (more if len(body) > OPENED else ""),
+    ]
     if email.attachments:
         lines.append(files_line(email))
         if not attachments_locked(email):
@@ -1401,26 +1509,56 @@ def _read_file(att: AttachmentRecord, label: str) -> str:
 
 
 def _find_in_file(ws: Workspace, email: EmailRecord, query: str, file) -> str:
-    targets = [ws.file(email, file)] if file else email.attachments
-    targets = [att for att in targets if att is not None and (att.extracted_text or "").strip()]
+    named = [ws.file(email, file) or _own_text(email, file)] if file else [*email.attachments, _own_text(email)]
+    targets = [att for att in named if att is not None and (att.extracted_text or "").strip()]
     if not targets:
         return "No readable file to search. " + (files_line(email) or "")
     ws.read_files = True
-    hits = []
     words = documents.terms(query, stop=_STOP)
+    # Each file's matching sections, best first: by how many of the words they have, for the files with the most first.
+    matches: dict[int, list[list[tuple[str, str, str]]]] = {}
     for att in targets:
         if is_invitation(att):
             said = invitation_text(att, _zone(ws))
-            if any(word in said.lower() for word in words):
-                hits.append(f"{att.filename} · [the meeting]\n{said}")
-            continue
-        for part in documents.search_parts(att.extracted_text, query, limit=3, stop=_STOP):
-            hits.append(f"{att.filename} · [{part.label}]\n{part.text}")
-    if not hits and not words:
+            parts = [documents.Part("the meeting", said)] if any(word in said.lower() for word in words) else []
+        else:
+            parts = documents.search_parts(att.extracted_text, query, limit=None, stop=_STOP)
+        held: dict[int, list[tuple[str, str, str]]] = {}
+        for part in parts:
+            body = f"{part.text}\n{part.label}".lower()
+            held.setdefault(sum(word in body for word in words), []).append((att.filename, part.label, part.text))
+        for count, found in held.items():
+            matches.setdefault(count, []).append(found)
+    if not matches and not words:
         return f"{query!r} is too short or too common to search for: give a name, a figure or a longer word, or read_file for the outline."
-    if not hits:
-        return f"None of the files mention {query!r}. Try other words, or read_file for the outline."
-    return "\n\n".join(hits[:4])
+    if not matches:
+        where = "None of the files mention" if file else "Neither the email nor its files mention" if email.attachments else "The email doesn't mention"
+        return f"{where} {query!r}. Try other words, or read_file for the outline."
+    # The files in turn, so one with many matches doesn't hide the others.
+    turns = [hit for count in sorted(matches, reverse=True) for turn in zip_longest(*matches[count]) for hit in turn if hit is not None]
+    best = sum(len(found) for found in matches[max(matches)])
+    shown = "\n\n".join(f"{name} · [{label}]\n{text}" for name, label, text in turns[:MAX_FOUND])
+    warned = _fraud_note(email) if any(name == EMAIL_TEXT for name, _label, _text in turns[:MAX_FOUND]) else ""
+    if best <= MAX_FOUND < len(turns):
+        return f"{warned}{shown}\n\n({len(turns) - MAX_FOUND} more sections have fewer of these words.)"
+    return warned + _not_shown(turns[:best]) + shown
+
+
+# The part of an email the model opens at once, and the sections of its files one search gives.
+OPENED = 2_500
+MAX_FOUND = 4
+
+
+def _not_shown(turns: list[tuple[str, str, str]]) -> str:
+    """What a search leaves out, ahead of what it gives, which can be cut to fit: how many sections match and where."""
+    if len(turns) <= MAX_FOUND:
+        return ""
+    rest: dict[str, list[str]] = {}
+    for name, label, _text in turns[MAX_FOUND:]:
+        rest.setdefault(name, []).append(label)
+    where = [f"{name}: " + ", ".join(labels[:6]) + (f" and {len(labels) - 6} more" if len(labels) > 6 else "") for name, labels in rest.items()]
+    also = "; ".join(where[:6]) + (f"; and {len(where) - 6} more files" if len(where) > 6 else "")
+    return f"{len(turns)} sections match; only the closest {MAX_FOUND} are given here. The others are in {also}. Read them with read_file, or search for more words.\n\n"
 
 
 def _note(ws: Workspace, text: str, ref) -> str:
@@ -1439,7 +1577,7 @@ def _note(ws: Workspace, text: str, ref) -> str:
     ws.notes.append(text)
     if email is not None and email.source not in {"calendar"}:  # the calendar stand-in is no email to keep notes on
         at = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
-        ws.store.add_finding(email.id, text, question=ws.question, at=at)
+        ws.store.add_finding(email.id, text, question=ws.question, at=at, drew_on=ws.read_from())
     return "Noted."
 
 
@@ -1452,14 +1590,25 @@ _DATE_FORMATS = ("%Y-%m-%d", "%d %B %Y", "%d %b %Y", "%B %d, %Y", "%b %d, %Y", "
 _DATE_STEP = re.compile(r"^(.+?)\s*([+-])\s*(\d{1,5})\s*(day|week|month|year)s?$", re.I)
 _MINUS = re.compile(r"^(.+?)\s+[-–]\s+(.+)$")
 _BETWEEN = re.compile(r"^(?:(?:number of\s+)?days?\s+)?(?:between|from)\s+(.+?)\s+(?:and|to|until)\s+(.+)$", re.I)
+MAX_EXPRESSION = 4_000  # characters: some three hundred amounts to add up
+_LONG_EXPRESSION = 120  # from here the result comes first, with only the ends of what was worked out beside it
 CALC_HELP = "Write numbers with + - * / ( ) and %, or dates like 2026-12-31 - 90 days, or days between 2026-10-02 and 2026-12-31."
+
+
+_TOO_LONG = (
+    f"That is too long to work out at once (over {MAX_EXPRESSION:,} characters), so nothing was worked out. "
+    "Add the figures up in parts, each figure once, then add up the parts."
+)
 
 
 def calculate(expression: str) -> str:
     """Arithmetic and date offsets a small model shouldn't do in its head."""
-    text = " ".join(expression.split())[:200].rstrip("=? ")
+    text = " ".join(expression.split()).rstrip("=? ")
     if not text:
         return CALC_HELP
+    if len(text) > MAX_EXPRESSION:
+        # Never the total of a part of it.
+        return _TOO_LONG
     step = _DATE_STEP.match(text)
     if step and _parse_date(step.group(1)):
         start = _parse_date(step.group(1))
@@ -1498,7 +1647,13 @@ def calculate(expression: str) -> str:
         value = _evaluate(ast.parse(cleaned, mode="eval").body)
     except (SyntaxError, ValueError, TypeError, ZeroDivisionError, OverflowError) as exc:
         return f"Couldn't work that out ({type(exc).__name__}). {CALC_HELP}"
-    return f"{text} = {_number(value)}"
+    except (RecursionError, MemoryError):
+        return _TOO_LONG
+    if len(text) <= _LONG_EXPRESSION:
+        return f"{text} = {_number(value)}"
+    figures = [match.span() for match in re.finditer(r"\d[\d,.]*", text)]
+    start, end = text[: figures[min(3, len(figures) - 1)][1]], text[figures[-1][0]:]
+    return f"= {_number(value)}, worked out from all {len(figures)} figures of {start} … {end}"
 
 
 def _parse_date(text: str) -> date | None:
@@ -1515,19 +1670,30 @@ def _evaluate(node):
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
         return node.value
     if isinstance(node, ast.BinOp) and type(node.op) in _OPS:
-        left, right = _evaluate(node.left), _evaluate(node.right)
-        # A power is worked out only when its result stays a figure a schedule could hold: (9**12)**12 nested a
-        # few times would keep the computer busy for minutes. Bounded by the result's size, so compound growth over
-        # many periods (1.05**30, a mortgage's (1+r)**360) is worked out.
-        if isinstance(node.op, ast.Pow) and left and right * math.log10(abs(left)) > 15:
-            raise ValueError("exponent too large")
-        value = _OPS[type(node.op)](left, right)
-        if isinstance(value, complex):  # (-2)**0.5
-            raise ValueError("no real result")
+        # A sum of three hundred amounts is nested three hundred deep on its left: walked down, not called for each.
+        steps = []
+        while isinstance(node, ast.BinOp) and type(node.op) in _OPS:
+            steps.append(node)
+            node = node.left
+        value = _evaluate(node)
+        for step in reversed(steps):
+            value = _operate(step.op, value, _evaluate(step.right))
         return value
     if isinstance(node, ast.UnaryOp) and type(node.op) in _OPS:
         return _OPS[type(node.op)](_evaluate(node.operand))
     raise ValueError("only numbers and + - * / ( ) are allowed")
+
+
+def _operate(op, left, right):
+    # A power is worked out only when its result stays a figure a schedule could hold: (9**12)**12 nested a
+    # few times would keep the computer busy for minutes. Bounded by the result's size, so compound growth over
+    # many periods (1.05**30, a mortgage's (1+r)**360) is worked out.
+    if isinstance(op, ast.Pow) and left and right * math.log10(abs(left)) > 15:
+        raise ValueError("exponent too large")
+    value = _OPS[type(op)](left, right)
+    if isinstance(value, complex):  # (-2)**0.5
+        raise ValueError("no real result")
+    return value
 
 
 def _number(value: float) -> str:
