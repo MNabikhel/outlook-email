@@ -186,17 +186,20 @@ def test_the_search_tool_says_how_many_match(busy, settings):
 
 
 # Which emails match ----------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("question", ["which bills have not been paid?", "invoices waiting to be paid", "invoices received this month", "total of all invoices"])
+@pytest.mark.parametrize("question", ["which bills have not been paid?", "invoices waiting to be paid", "invoices received this month"])
 def test_a_question_about_the_invoices_lists_them(loaded, settings, question):
     said, _events = ask(loaded, settings, question)
     assert "INV-10482" in said and "Harbor Packaging" in said, said
     assert "remittance" not in said.lower() and "offer letter" not in said and "Close calendar" not in said and "ER-2291" not in said, said
     if "paid" in question:
         assert said.splitlines()[-1].startswith("CloseDesk can't see from the mail what has been paid: **Bills to pay**"), said
-    elif "this month" in question:  # looked at: the mail of those days
+    else:  # looked at: the mail of those days
         assert "emails with a bill arrived this month:" in said, said
-    else:
-        assert "looked at without the local model." in said.splitlines()[-1], said
+
+
+def test_the_total_of_all_invoices_is_a_sum(loaded, settings):
+    said, _events = ask(loaded, settings, "total of all invoices")
+    assert "You owe $14,830.00 in all, on 2 bills" in said and "**Northwind Supplies** · $12,850.00" in said and "**Harbor Packaging** · $1,980.00" in said, said
 
 
 def test_a_vendors_invoices_come_before_its_other_mail_and_before_other_invoices(store, settings):

@@ -1030,6 +1030,29 @@ def _not_in_added(files: EmailRecord, question: str, ref: str) -> str:
     return f"{words} {'isn' if len(missing) == 1 else 'aren'}'t in the {'file' if len(files.attachments) == 1 else 'files'} you added {ref}."
 
 
+# "Mark it done", "pay Summit", "delete this email": told as an order. Not "pay app 4", "pay run", "send me the bills" nor "mark Reyes".
+_TO_ACT = re.compile(
+    r"^\W*(?:(?:please|pls|ok|okay|now|then|and|so|just|go\s+ahead\s+and|(?:can|could|will|would)\s+you(?:\s+please)?|i\s+(?:want|need)\s+you\s+to)\W+)*(?:"
+    r"mark\s+(?:it|this|that|them|these|those|all|the|every\w*|[\w-]*\d[\w-]*)\b|"
+    r"pay\s+(?!(?:me\s+)?(?:app\w*|runs?|dates?|days?|stubs?|slips?|periods?|rolls?|rates?|terms|status|when|schedules?|requests?|online|by|for|due|on|in|or|and|this|next|today|tomorrow|soon\w*|first|early|late)\b)\w|"
+    r"(?:delete|archive|forward|e-?mail)\s+(?:it|this|that|them|these|those|all|the)\b|"
+    r"approve\s+(?!or\b|and\b)\w|send\s+(?:(?:an?|the|this|that|it|them)\s+)(?:e-?mail|mail|message|reply|payment|money|wire|to\b))",
+    re.I,
+)
+CHANGES_NOTHING = (
+    "The chat only reads and answers, so nothing was changed, sent or paid.\n"
+    "- **To mark a bill or an email done:** use **Mark done** on the email, or the bill's own button in Bills to pay.\n"
+    "- **To pay:** pay in your accounting system or at your bank, then mark the bill done here.\n"
+    "- **To send, forward or delete mail:** do it in Outlook. CloseDesk only reads Outlook.\n"
+    "Before you pay, you can ask me *is it on hold?* or *does it have an OK?*"
+)
+
+
+def asks_to_act(question: str) -> bool:
+    """Whether what is typed tells the chat to do something it can't: pay, send, delete, approve or mark done."""
+    return len(question) < 200 and _TO_ACT.match(question) is not None
+
+
 def asks_for_help(question: str, found: set[str], screen: EmailRecord | None) -> bool:
     """"How do I set up the local model?": help with CloseDesk. Not when the mail answers it: the search found
     emails with its words, or the email on screen has them ("the Clearwater vendor setup form") or the question
@@ -1150,7 +1173,7 @@ _MAIL_NOUN = (
 )
 _THEM = re.compile(
     r"\b(?:it|its|it['’]s|they|them|their|theirs|they['’]re|he|him|his|she|her|hers|both|neither)\b|"
-    rf"\bof\s+(?:this|that|these|those)\b(?!\s+(?:week|month|quarter|year)\b)|\bwhich\s+ones\b|\bthe\s+(?:overdue|late|largest|biggest|smallest)\s+ones?\b|"
+    rf"\bof\s+(?:this|that|these|those)\b(?!\s+(?:week|month|quarter|year)\b)|\bwhich\s+ones?\b|\bthe\s+(?:overdue|late|largest|biggest|smallest)\s+ones?\b|"
     rf"\b(?:this|that|these|those)(?=\s*(?:[?.!,;]|$)|\s+(?:ones?|two|three|four|{_MAIL_NOUN})\b)|"
     r"^\W*(?:(?:and|so|but|ok|okay)\W+)?(?:(?:who|when|why|where|how|what)\s+)?(?:is|was|are|were|has|have|did|does)\s+(?:this|that|these|those)\b"
     r"(?!\s+(?:week|month|morning|afternoon|evening|quarter|year|weekend)\b)",
@@ -1583,6 +1606,7 @@ def bill_order(question: str) -> tuple[str, int]:
     return asked.order(question)
 
 
+_PAYING_OUT = re.compile(r"\bhow\s+much\s+(?:(?:are|am)\s+(?:i|we)\s+(?:paying|sending)|(?:will|should|must)\s+(?:i|we)\s+(?:pay|be\s+paying))(?:\s+out)?\b", re.I)
 _CASH_NEEDED = re.compile(r"\bhow\s+much\s+(?:cash|money)\s+(?:do|will|would)\s+(?:i|we)\s+need\s+(?:to\s+have\s+)?(?:for|by|on)\b(?=\s+(?:the\s+)?(?:end|next|this|tomorrow|today|bills|\d|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))", re.I)
 
 
@@ -1591,6 +1615,7 @@ def _with_due(question: str) -> str:
     miss?" with its day (``asked.missed``), shorthand written out (``asked.spelled_out``), and "how much cash do I need by
     Friday?" as what is to be paid by then."""
     question = asked.missed(asked.spelled_out(question))
+    question = _PAYING_OUT.sub("how much do we have to pay", question)
     question = _CASH_NEEDED.sub("how much do we have to pay by", question)
     if not (bill_order(question)[0] or re.search(r"\b(?:do|will)\s+we\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay)\b", question, re.I)) or asked.names_due(question):
         return question
@@ -1669,6 +1694,8 @@ class Listed:
     among: int = 0  # asked of the last answer's bills ("which of those are overdue?"): how many it had
     fits: bool = False  # with ``among``: it also asks from whom or of what kind, and only those are here
     overdue_sums: str = ""  # what those add up to
+    together: bool = False  # with ``owes``: it names several, so their sum is asked for too
+    none_from: list[str] = field(default_factory=list)  # of those, the ones with no bill
     owes: bool = False  # it asks what one vendor is owed: ``bills_asked.owes_answer`` says it
     statement: tuple[str, str] = ("", "")  # with ``owes``, the email with their newest statement, and the day it came
     late: str = ""  # with ``order`` or ``among``, ``said`` when bills overdue already are among ``bills``: "due this month or already overdue"
@@ -1687,7 +1714,7 @@ _AMOUNT_KINDS = [
     (re.compile(r"\bstatements?\b", re.I), {DocumentType.BANK_STATEMENT, DocumentType.VENDOR_STATEMENT}),
 ]
 # "How much do we owe by Friday?", "what do we have to pay this week?": the bills due then.
-_OWED_ASKED = re.compile(r"\bhow much\b[^?.!]*\b(?:owe|due|pay|payable)\b|\b(?:we|i)\s+(?:still\s+)?owe\b|\b(?:have|need)\s+to\s+pay\b|\b(?:total|amount)\s+due\b", re.I)
+_OWED_ASKED = re.compile(r"\bhow much\b[^?.!]*\b(?:owe|due|pay|payable|overdue|late)\b|\btotal\s+(?:amount\s+|that\s+is\s+)?(?:overdue|past[ -]due)\b|\b(?:we|i)\s+(?:still\s+)?owe\b|\b(?:have|need)\s+to\s+pay\b|\b(?:total|amount)\s+due\b", re.I)
 
 
 def _about_bills(question: str, window: asked.Due | None) -> bool:
@@ -1707,6 +1734,9 @@ _NOT_JUST_CAME = re.compile(r"\b(?:urgent|important|priorit\w*|focus|summar\w*|n
 _FILES_CAME = re.compile(r"\b(?:what|which|any|all|the|new)\s+(?:new\s+)?(?:files?|attachments?|documents?)\b|\bwith\s+(?:an?\s+|any\s+)?(?:files?|attachments?)\b|^\W*(?:files|attachments)\b", re.I)
 _CAME_SAYS_NOTHING = {"file", "attachment", "document", "new", "unread", "read", "mail", "email", "message", "anything", "everything", "something", "stuff", "since", "list", "got", "get", "today", "yesterday"}
 _NAMED_KINDS = {DocumentType.AP_INVOICE: ("a bill", "bills")}
+_NEWEST_FROM = re.compile(
+    r"\b(?:(?:what|when)\s+(?:was|is)\s+)?(?:the\s+|our\s+)?(?:last|latest|newest|most\s+recent)(?:\s+(?:e-?mails?|mails?|messages?|thing|news|note))?(?:\s+(?:(?:we|i)\s+)?(?:got|had|received|hear[d]?|came))?\s+from\b|"
+    r"\bwhen\s+did\s+(?:we|i)\s+last\s+(?:hear|get\s+(?:an?\s+)?(?:e-?mail|mail|message|anything))\s+from\b", re.I)
 MOST_CAME = 200  # of the mail with the words asked for, this many are counted
 
 
@@ -1764,6 +1794,9 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
     if not today or _NOT_JUST_CAME.search(question) or asks_about_meetings(question) or _HELP.search(question):
         return None
     when = asked.came(question, date.fromisoformat(today))
+    newest = when is None and among is None and _NEWEST_FROM.search(question)
+    if newest:  # "last email from Summit": all of theirs, the newest first
+        when = asked.Came(((date.min, date.fromisoformat(today)),), "so far, the newest first", _NEWEST_FROM.sub(r" from ", question))
     if when is None:
         return None
     limit, order, theirs = amount_window(question), asked.order(question)[0], {}
@@ -1810,6 +1843,8 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         found = {one: email for one, email in found.items() if email.category in kinds or one in bills}
     if with_files:
         found = {one: email for one, email in found.items() if email.has_attachments}
+    if newest and (not terms or not found or not theirs):
+        return None
     if limit is not None or order:
         found = {one: email for one, email in found.items() if not attachments_locked(email) and (limit is None or _amount_fits(email, limit))}
     rows = sorted(found.values(), key=lambda email: email.received_at or "", reverse=True)
@@ -2754,6 +2789,9 @@ def answer_stream(
     theirs = None
     if day and meeting is None and stands is None and came is None and owed is None and not follows and not (email_id and on_screen_question(question)):
         theirs = bills_asked.owed_to(store, settings, question, day)
+    if day and email_id and not follows and uploads is None and meeting is None and stands is None and (opened := store.get_email(email_id)) is not None and (
+            named := bills_asked.of_the_sender(store, settings, question, opened, day)):
+        theirs, came, owed = bills_asked.owed_to(store, settings, named, day), None, None  # "how much do we owe them?": its sender
     if theirs is not None:
         # "How much do we owe Summit?": their bills in Bills to pay, added up, whichever email is open.
         searched["listed"] = theirs
@@ -2833,6 +2871,11 @@ def answer_stream(
     if held_open is not None and (follows or len(mail) == 1 or on_screen_question(question) or not elsewhere):
         yield {"type": "sources", "sources": source_cards([held_open], settings), "mode": "lookup", "warning": FRAUD_WARNING}
         yield {"type": "delta", "text": held_answer(store, held_open)}
+        yield {"type": "done"}
+        return
+    if uploads is None and asks_to_act(typed):
+        yield {"type": "sources", "sources": [], "mode": "help"}
+        yield {"type": "delta", "text": CHANGES_NOTHING}
         yield {"type": "done"}
         return
     if asks_for_help(question, found, next((email for email in sources if email.id == email_id), None)):

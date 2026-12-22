@@ -49,7 +49,7 @@ _BUT_FROM = re.compile(
     _I,
 )
 _OK = re.compile(
-    r"\b(?:ok(?:ay)?|good|cleared|approved|fine|safe)\s+to\s+(?:be\s+)?pa(?:y|id)\b|\b(?:ok(?:ay)?['’]?e?d)\b|\b(?:an?|any|whose|the)\s+ok(?:ay)?\b|\b(?:said|gave|says)\s+(?:it['’]?s\s+)?(?:the\s+)?ok(?:ay)?\b|"
+    r"\b(?:ok(?:ay)?|good|cleared|approved|fine|safe)\s+to\s+(?:be\s+)?pa(?:y|id)\b|\b(?:ok(?:ay)?['’]?e?d)\b|\b(?:an?|any|whose|the)\s+ok(?:ay)?\b|\bapproved\s+(?:bills|invoices)\b|\b(?:said|gave|says)\s+(?:it['’]?s\s+)?(?:the\s+)?ok(?:ay)?\b|"
     r"\b(?:who|has|have|did|was|were|is|are|which|what)\b[^?.!\n]{0,80}\bapproved?\b|(?<!what\s)(?<!\bbills\s)\bcan\s+(?:i|we)\s+pay\b",
     _I,
 )
@@ -65,7 +65,7 @@ _SAID = set(
     """hold holds holding held ok okay okayed ok'd ok’d oked okd okays approve approves approved approval unapproved good cleared clear fine safe pay pays paid paying payment
     retainage withheld withholding subcontractor subcontractors sub subs match matche matches matched mismatch mismatche mismatches add adds agree tie wrong right correct incorrect
     duplicate duplicated copy copie twice double billed error mistake problem off figure number total put say said gave give why reason currently still already yet everyone anybody somebody someone nobody colleague any
-    contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
+    subs contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
 )
 MOST = 12  # bills an answer lists
 
@@ -247,6 +247,8 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
     rows, one = stands.rows, len(stands.rows) == 1
     those = "This bill" if one else f"These {len(rows)} bills"
     fell = "".join(f" and {said}" for said in (stands.said, stands.but) if said)
+    # "has an OK and is due this week", "is on hold and due this week"
+    also_is = "".join(f" and {'is' if one or not rows else 'are'} {said}" for said in (stands.said, stands.but) if said)
     lines: list[str] = []
 
     def listed(head: str, some: list[dict[str, Any]]) -> None:
@@ -277,9 +279,9 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
             "copy": (f"{'This may be a copy' if one else f'These {len(rows)} may be copies'} of a bill that came before{fell}:", f"No bill in Bills to pay was found to be a copy of another{fell}."),
             "hold": (f"{those} {'is' if one else 'are'} on hold{fell}:", f"No bill is on hold{fell}."),
             "not_hold": (f"{those} {'is' if one else 'are'} not on hold{fell}:", f"No bill to pay was found that is not on hold{fell}."),
-            "ok": (f"{those} {'has' if one else 'have'} an OK{fell}:", f"No bill has an OK{fell}, in your mail or noted by you."),
-            "no_ok": (f"{those} {'has' if one else 'have'} no OK yet{fell}:", f"No bill is still without an OK{fell}."),
-            "check": (f"{'This pay app has' if one else f'These {len(rows)} pay apps have'} figures that don't match{fell}:", f"No pay app has figures known not to match{fell}."),
+            "ok": (f"{those} {'has' if one else 'have'} an OK{also_is}:", f"No bill has an OK{also_is}, in your mail or noted by you."),
+            "no_ok": (f"{those} {'has' if one else 'have'} no OK yet{also_is}:", f"No bill is still without an OK{fell}."),
+            "check": (f"{'This pay app has' if one else f'These {len(rows)} pay apps have'} figures that don't match{also_is}:", f"No pay app has figures known not to match{fell}."),
         }[stands.kind]
         lines.append(f"{note} {some if rows else none}")
         lines += [_bill_line(row, numbers) for row in rows[:MOST]]
@@ -326,7 +328,7 @@ _A_MESSAGE = re.compile(r"\b(?:thanks|e-?mails?|mail|messages?|orders?|statement
 _LEAST = re.compile(r"\bthe\s+least\b", _I)
 _OWED_SAYS = set("""owe owed owing pay paid payable payment money cash dollar amount total balance bill invoice vendor supplier sub subcontractor creditor company business people
     each every per least still currently open unpaid outstanding due breakdown break list show rank have
-    first most anyone anybody anything everything together altogether overall figure number sum add added everyone all current currently account""".split())
+    first most anyone anybody anything everything together altogether overall figure number sum add added everyone all current currently account subs""".split())
 # "Did we pay Lakeside?", "is TC-20418 paid?", not "what is there to be paid?" nor "what do we have to pay?".
 _PAID = re.compile(r"\bdid\b[^?.!\n]{0,60}\bpay\b|\b(?:ha(?:ve|s|d)|is|was|were|are|got|get|when)\b(?![^?.!\n]{0,60}\b(?:to\s+)?be\s+paid\b)[^?.!\n]{0,60}\bpaid\b", _I)
 
@@ -520,6 +522,17 @@ def _asked_terms(question: str) -> list[str]:
     return [term for term in _names_mail(_IN_ALL_WORDS.sub(" ", _NOT.sub(" ", question))) if term not in _OWED_SAYS and term not in _SAID]
 
 
+def _each_named(question: str) -> list[tuple[str, list[str]]]:
+    """The names a question lists, each as typed and with its words: "Lakeside and Metro Waste"."""
+    from controller_inbox.assistant import _as_typed
+
+    out = []
+    for part in re.split(r"\s*(?:,|&|\+|\b(?:and|or|plus)\b)\s*", question, flags=_I):
+        if terms := _asked_terms(part):
+            out.append((" ".join(_as_typed(term, question) for term in terms), terms))
+    return out
+
+
 _IN_ALL_WORDS = re.compile(r"\b(?:altogether|overall|in\s+(?:all|total)|(?:right\s+)?now|as\s+of\s+today|today)\b", _I)
 
 
@@ -543,6 +556,22 @@ def _every_bill(store: Store, settings: Settings, today: date) -> list[dict[str,
     return [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]]
 
 
+_OF_THE_SENDER = re.compile(r"\bowe\s+(?:to\s+)?(?:them|him|her|these\s+(?:guys|people|folks)|th(?:is|ese|at)\s+(?:vendor|supplier|company|sub(?:contractor)?|contractor|sender)s?)\b", _I)
+
+
+def of_the_sender(store: Store, settings: Settings, question: str, opened: EmailRecord, today: date) -> str:
+    """"How much do we owe them?" with an email open, as a question about its sender by name; "" when it asks something
+    else, the email is held (its sender may not be who it says) or Bills to pay has no one vendor with that address."""
+    from controller_inbox.fraud import attachments_locked
+
+    if not _OF_THE_SENDER.search(question) or _asked_terms(question) or attachments_locked(opened):
+        return ""
+    address = opened.sender_email.lower()
+    names = {row["vendor"] for row in _every_bill(store, settings, today) if row["id"] == opened.id or (address and str(row.get("vendor_email") or "").lower() == address)}
+    names = {name for name in names if not name.startswith("Vendor not read")}
+    return _OF_THE_SENDER.sub(f"owe {names.pop()}", question) if len(names) == 1 else ""
+
+
 def owed_to(store: Store, settings: Settings, question: str, today: date):
     """What the vendor (or on the invoice) a question names is owed, as Bills to pay has it, as an answer's list
     (``assistant.Listed``); None when it asks something else, or Bills to pay has no bill of theirs."""
@@ -554,13 +583,18 @@ def owed_to(store: Store, settings: Settings, question: str, today: date):
     terms, rows = _asked_terms(question), _every_bill(store, settings, today)
     numbers = {invoice_key(term) for term in terms if any(ch.isdigit() for ch in term)}
     by_number = [row for row in rows if row["invoice"] and invoice_key(row["invoice"]) in numbers]
-    found = by_number or of_vendor(rows, terms)
+    found, none = by_number or of_vendor(rows, terms), []
+    names = [] if found else _each_named(question)
+    if len(names) > 1:  # "Lakeside and Metro Waste": the bills of each
+        of_each = [(name, of_vendor(rows, words)) for name, words in names]
+        ids = {(row["id"], row["key"]) for _name, theirs in of_each for row in theirs}
+        found, none = [row for row in rows if (row["id"], row["key"]) in ids], [name for name, theirs in of_each if not theirs]
     if not found:
         return None
     found = _copies_once(sorted(found, key=lambda row: (not bills.is_owed(row), row["due"] or "9999")))
-    out = Listed(None, None, [], bills=found, who=" ".join(_as_typed(term, question) for term in terms), owes=True)
+    out = Listed(None, None, [], bills=found, who=" ".join(_as_typed(term, question) for term in terms), owes=True, together=len(names) > 1 or len(numbers) > 1, none_from=none)
     wanted = list(dict.fromkeys(row["id"] for row in found[:MAX_DUE]))
-    if not by_number:
+    if not by_number and not out.together:
         # What they say themselves: the newest statement of theirs, which may have a bill the mail hasn't.
         said = next((email for email in store.list_emails(category=DocumentType.VENDOR_STATEMENT.value, held=False, limit=200, brief=True)
                      if email.extracted.primary_amount is not None and not attachments_locked(email)
@@ -585,7 +619,7 @@ def none_of_theirs(store: Store, settings: Settings, question: str, today: date)
     if not owes_one(question) or not _WE_OWE.search(question) or any(ch.isdigit() for term in terms for ch in term):
         return ""
     rows = _every_bill(store, settings, today)
-    if of_vendor(rows, terms) or any(_is_about(email, terms) for email in store.get_emails(list({row["id"] for row in rows})).values()):
+    if of_vendor(rows, terms) or any(of_vendor(rows, words) for _name, words in _each_named(question)) or any(_is_about(email, terms) for email in store.get_emails(list({row["id"] for row in rows})).values()):
         return ""  # "for the Riverside job?": no vendor, but bills name it
     # "Harbour" for Harbor Steel: said, not taken for it.
     first = {word: row["vendor"] for row in rows if not row["vendor"].startswith("Vendor not read") for word in _spaced_words(row["vendor"])}
@@ -609,8 +643,9 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
         what = " and ".join(sums) or "an amount that couldn't be read"
         owed.append(f"**{theirs[0]['vendor']}** {what} on {_many(theirs)}" + (f" (the amount of {unread} couldn't be read)" if unread and sums else ""))
     if owed:
-        several = f"{len(owed)} vendors fit “{listed.who}”. " if len(owed) > 1 else ""
-        lines = [f"{note} {several}You owe {', and '.join(owed)}, as Bills to pay has it:", *(_bill_line(row, numbers, "overdue" if row["group"] == "overdue" else "") for row in rows[:MAX_DUE])]
+        several = f"{len(owed)} vendors fit “{listed.who}”. " if len(owed) > 1 and not listed.together else ""
+        in_all = f", {' and '.join(bills.totals(rows))} in all" if len(owed) > 1 and listed.together else ""
+        lines = [f"{note} {several}You owe {', and '.join(owed)}{in_all}, as Bills to pay has it:", *(_bill_line(row, numbers, "overdue" if row["group"] == "overdue" else "") for row in rows[:MAX_DUE])]
         if len(rows) > MAX_DUE:
             lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
         if rest:
@@ -623,6 +658,8 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
     lines += [_bill_line(row, numbers, "due long ago, most likely paid already" if row["group"] == "old" and row["counted"] else "") for row in rest[:MAX_DUE]]
     if len(rest) > MAX_DUE:
         lines.append(f"- and {len(rest) - MAX_DUE} more")
+    if listed.none_from:
+        lines.append(f"Bills to pay has no bill from {' or '.join(f'“{name}”' for name in listed.none_from)} that isn't marked done.")
     statement = next((email for email in sources if email.id == listed.statement[0]), None)
     if statement is not None and statement.id in numbers:
         came = f", which came {listed.statement[1]}," if listed.statement[1] else ""

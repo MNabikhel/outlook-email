@@ -70,6 +70,27 @@ def talk(filled, monkeypatch):
     return Talk(TestClient(web.create_app(*filled)))
 
 
+@pytest.fixture
+def model(monkeypatch):
+    """A model that answers with ``model.says``, and keeps what it was sent."""
+
+    class Says:
+        says = ""
+        prompts: list[str] = []
+
+    def stream(_settings, messages, **_kwargs):
+        Says.prompts.append("\n".join(str(message["content"]) for message in messages))
+        yield Says.says
+
+    Says.prompts = []
+    monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
+    monkeypatch.setattr(assistant, "stream_text", stream)
+    monkeypatch.setattr(assistant, "needs_more_context", lambda _s: False)
+    monkeypatch.setattr(assistant, "complete_text", lambda *_a, **_k: "SQL: NONE")
+    monkeypatch.setattr(assistant, "chat_with_tools", lambda *_a, **_k: (_ for _ in ()).throw(assistant.ToolsUnsupported("no tools")))
+    return Says
+
+
 # One vendor --------------------------------------------------------------------------------------------------------
 
 
@@ -245,28 +266,73 @@ def test_help_alone_is_help(talk):
     assert talk("help").startswith("Quick help") and talk("Help me").startswith("Quick help")
 
 
+@pytest.mark.parametrize("opened, question, own", [
+    ("S2", "how much do we owe them?", "**Summit Electrical** $101,200.00 on 2 bills"),
+    ("S1", "what do we still owe this vendor", "**Summit Electrical** $101,200.00 on 2 bills"),
+    ("L2", "how much do we owe them in total?", "**Lakeside Tooling** $2,310.00 on 1 bill"),
+])
+def test_them_is_the_sender_of_the_open_email(talk, opened, question, own):
+    assert own in talk(question, opened)
+
+
+def test_the_sender_of_a_held_email_is_not_taken_for_the_vendor(talk):
+    said = talk("how much do we owe them?", "BANK")
+    assert "You owe" not in said and "hone" in said, said
+
+
+def test_two_vendors_named_together(talk):
+    said = talk("how much do we owe Lakeside and Tri-County?")
+    assert "**Lakeside Tooling** $2,310.00 on 1 bill" in said and "**Tri-County Concrete** $18,400.00 on 1 bill" in said, said
+    assert "$20,710.00 in all" in said and "vendors fit" not in said and "has no bill" not in said, said
+    assert "$71,100.00 in all" not in said
+    said = talk("how much do we owe on TC-20418 and SE-2201?")
+    assert "$70,900.00 in all" in said and set(talk.ids) == {"T1", "S1"}, said
+    said = talk("what do we owe Lakeside and Bayview?")
+    assert "$2,310.00" in said and "no bill from “Bayview”" in said, said
+
+
+@pytest.mark.parametrize("question", ["how much is overdue in total", "total overdue", "how much are we late on"])
+def test_how_much_is_overdue_is_of_bills(talk, question):
+    said = talk(question)
+    assert talk.ids == ["S1"] and "$52,500.00" in said and "Code and enter" not in said, said
+
+
+def test_what_goes_out_in_a_week(talk):
+    assert "$12,640.00" in talk("how much are we paying out next week?") and "H1" in talk.ids
+    assert "$122,320.00 in all" in talk("how much do we owe our subs")
+
+
+def test_the_late_one_of_the_last_answer(talk):
+    talk("how much do we owe Summit?")
+    talk("which one is late?")
+    assert talk.ids == ["S1"]
+
+
+def test_the_words_around_an_ok_and_a_day(talk):
+    assert "No bill has an OK and is due this week" in talk("which approved bills are due this week")
+    assert "No bill has an OK" in talk("total approved bills")
+
+
+@pytest.mark.parametrize("question, first", [("when did we last hear from Harbor?", "STMT"), ("last email from summit", "S2"), ("latest from lakeside", "L2"), ("most recent message from Harbor Steel", "STMT")])
+def test_the_last_email_from_someone_is_the_newest_with_its_day(talk, question, first):
+    said = talk(question)
+    assert talk.ids[0] == first and "newest first" in said and "Dec" in said.splitlines()[1], said
+
+
+@pytest.mark.parametrize("typed", ["mark it done", "pay summit", "please pay SE-2201", "pay it", "pay the summit bill", "delete this email", "send an email to Summit", "can you approve the harbor bill", "forward it to Mike"])
+def test_the_chat_says_it_changes_nothing(talk, model, typed):
+    model.says = "Done! I have paid it."
+    talk("how much do we owe Summit?")
+    said = talk(typed)
+    assert "nothing was changed" in said and "Done!" not in said, said
+
+
+@pytest.mark.parametrize("typed", ["pay app 4", "pay run for friday", "send me the summit bills", "approved bills", "mark reyes emails", "pay date for the payroll", "pay by friday?", "pay this week", "what do I have to pay"])
+def test_a_question_that_starts_like_an_order_is_a_question(typed):
+    assert not assistant.asks_to_act(typed)
+
+
 # With a model ------------------------------------------------------------------------------------------------------
-
-
-@pytest.fixture
-def model(monkeypatch):
-    """A model that answers with ``model.says``, and keeps what it was sent."""
-
-    class Says:
-        says = ""
-        prompts: list[str] = []
-
-    def stream(_settings, messages, **_kwargs):
-        Says.prompts.append("\n".join(str(message["content"]) for message in messages))
-        yield Says.says
-
-    Says.prompts = []
-    monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
-    monkeypatch.setattr(assistant, "stream_text", stream)
-    monkeypatch.setattr(assistant, "needs_more_context", lambda _s: False)
-    monkeypatch.setattr(assistant, "complete_text", lambda *_a, **_k: "SQL: NONE")
-    monkeypatch.setattr(assistant, "chat_with_tools", lambda *_a, **_k: (_ for _ in ()).throw(assistant.ToolsUnsupported("no tools")))
-    return Says
 
 
 @pytest.mark.parametrize("question, own", [
