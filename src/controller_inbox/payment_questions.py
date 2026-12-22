@@ -509,16 +509,41 @@ def draft(box: dict[str, Any], hello: str) -> tuple[str, str]:
     return letter(*said), " ".join(dict.fromkeys([blanks, *look]))
 
 
-_DAY_WORDS = re.compile(r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|\b(?:today|tomorrow|tonight)\b|\b(?:this|next)\s+(?:week|month)\b|\b(?:january|february|march|april|june|july|august|september|october|november|december)\b", re.IGNORECASE)
+# What a reply may say of paying, of what is here, and of when, only when you typed it: each word by how it starts.
+_CLAIMS = re.compile(
+    r"\b(approv|authori[sz]|sign(?=ed|ing\s+off)|ok(?:ay)?(?=ed\b|\s+to\b)|accept|agree|confirm|paid|pay|remit|remittance|settl|check(?!ing\b)|cheque|wire|ach\b|transfer|deposit|fund|money|cash|refund|credit|"
+    r"mail(?=ed|ing)|in\s+the\s+mail|post(?=ed)|sent|send|went\s+out|gone\s+out|go(?:es|ing)?\s+out|on\s+(?:its|the)\s+way|en\s+route|cut\b|print|issu|process|schedul|releas|queue|clear(?=ed|s|ing)|run\b|batch|"
+    r"hold|held|disput|reject|declin|short|wrong|incorrect|invoice|bill|owe|owing|balance|amount|due|overdue|late(?=\s+fee)|receiv|record|system|complet|done|finali|"
+    r"soon|short(?=ly)|immediate|today|tonight|tomorrow|yesterday|already|recent|early|earlier|(?:mon|tues|wednes|thurs|fri|satur|sun)day|day|week|month|quarter|year|"
+    r"jan(?:uary)?\b|feb(?:ruary)?\b|mar(?:ch)?\b|apr(?:il)?\b|may(?=\s+\d)|june?\b|july?\b|aug(?:ust)?\b|sept?(?:ember)?\b|oct(?:ober)?\b|nov(?:ember)?\b|dec(?:ember)?\b)",
+    re.IGNORECASE,
+)
+_NOT = re.compile(r"\b(?:not|no|never|nor|without|cannot|unable|nothing|until|unless|if|whether|before)\b|n't\b", re.IGNORECASE)
 
 
-def keeps_the_facts(text: str, plain: str, *sources: str) -> bool:
-    """Whether a model's version of the reply says no more than it was given: every figure and day in it is in
-    ``plain`` or the ``sources``, and every number of the plain one is still there."""
+def _claims(text: str) -> set[tuple[str, bool]]:
+    """What a text says of these, each with whether it says so or says it isn't (yet) so."""
+    found = set()
+    for part in re.split(r"[.!?;\n]|,\s|\b(?:and|but)\b", text):
+        found |= {(match.group(1).lower(), bool(_NOT.search(part))) for match in _CLAIMS.finditer(part)}
+    return found
+
+
+def keeps_the_facts(text: str, plain: str, instructions: str) -> bool:
+    """Whether a model's version of the reply only adds what you typed: every line of ``plain`` is in it word for word,
+    blanks too, and what it adds says nothing of approval, payment, checks, figures or days that you didn't."""
+
+    def straight(part: str) -> str:
+        return " ".join(part.replace("\u2019", "'").replace("*", "").split()).lower()
+
+    added, lines = straight(text), [straight(line) for line in plain.splitlines()[1:]]  # the first is the greeting
+    for line in sorted((line for line in lines if line and line != "best," and not line.startswith("[your name")), key=len, reverse=True):
+        if line not in added:
+            return False
+        added = added.replace(line, " . ", 1)
+    typed = straight(instructions)
 
     def figures(part: str) -> set[str]:
         return set(re.findall(r"\d+(?:[.,]\d+)*", part.replace(",", "")))
 
-    given = "\n".join([plain, *sources])
-    days = {match.group(0).lower() for match in _DAY_WORDS.finditer(given)}
-    return figures(text) <= figures(given) and figures(plain) <= figures(text) and {match.group(0).lower() for match in _DAY_WORDS.finditer(text)} <= days
+    return figures(added) <= figures(typed) and _claims(added) <= _claims(typed)
