@@ -2010,8 +2010,16 @@ function showCheck(said = "") {
   if (said) toast(said);
   const box = $("#rd-fraud", reader);
   if (!box) return;
-  box.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  bringUp(box);
   takeKeys(box);
+}
+
+/** Scrolled to the top of what shows it: in the reading pane, under the button bar, which stays there and is one to
+    three rows tall. */
+function bringUp(target) {
+  const bar = $(".rd-bar", reader);
+  if (bar && reader.contains(target)) target.style.scrollMarginTop = `${bar.offsetHeight + 8}px`;
+  target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
 }
 
 /** The keys go on from here: a part of the page that isn't a control itself, or a closed part's line, opened. */
@@ -2548,7 +2556,7 @@ document.addEventListener("click", (event) => {
     if (target) {
       event.preventDefault();
       if (target.tagName === "DETAILS") target.open = true;
-      target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+      bringUp(target);
       // The keys go on from there; on a page of its own (Settings, the digest) there is no list to skip to.
       takeKeys(target === listPane && !target.offsetParent ? reader : target);
     }

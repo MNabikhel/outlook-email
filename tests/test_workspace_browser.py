@@ -300,3 +300,20 @@ def test_a_model_that_fits_better_is_suggested_and_loaded_only_on_a_click(settin
         tip.locator("button", has_text=f"Keep {small}").click()
         page.wait_for_selector("#set-model-tip", state="detached")
         assert server.loaded == [small] and "won't suggest another model" in page.inner_text("#set-chat-model")
+
+
+@pytest.mark.parametrize("way", ["button", "link"])
+def test_review_warning_shows_the_verdict_under_the_button_bar(site, page, way):
+    """The bar stays at the top and is one to three rows tall: the fraud check's heading lands under it, not behind it."""
+    page.set_viewport_size(PHONE)
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(f"{site}/app/mail/demo-bec-wire")
+    page.wait_for_selector("#rd-fraud")
+    if way == "button":
+        page.locator(".rd-bar").get_by_role("button", name="Review warning").click()
+    else:
+        page.click("a.rd-alert-link")
+    page.wait_for_function("() => document.querySelector('.reader-pane').scrollTop > 0")
+    bar = page.locator(".rd-bar").bounding_box()
+    heading = page.locator("#rd-fraud .rd-h").first.bounding_box()
+    assert heading["y"] >= bar["y"] + bar["height"], (bar, heading)
