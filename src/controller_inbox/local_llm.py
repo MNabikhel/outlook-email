@@ -672,6 +672,11 @@ class EmptyReply(RuntimeError):
     """The server answered 200 but wrote no answer, usually because the model only reasoned."""
 
 
+class CutShort(httpx.HTTPError):
+    """A streamed reply whose connection closed before the server said it was finished (no "[DONE]", no
+    finish_reason): what came is only part of it."""
+
+
 class ThinksTooLong(EmptyReply):
     """A model that can't be told not to think used all its room thinking, even with twice the usual room."""
 
@@ -1793,6 +1798,7 @@ def _stream_pieces(
     thinking = ThinkFilter(opened=opened, lone=thoughts)
     held: list[str] = []  # read as reasoning because the template opened the tag: the answer if it never closes
     sent = ""  # the content as sent, think tags and all
+    done = False
     for line in response.iter_lines():
         line = line.strip()
         if line.startswith("error:"):
@@ -1801,6 +1807,7 @@ def _stream_pieces(
             continue
         chunk = line[5:].strip()
         if chunk == "[DONE]":
+            done = True
             break
         try:
             data = json.loads(chunk)
@@ -1848,7 +1855,9 @@ def _stream_pieces(
     rest = thinking.flush()
     tagged = thinking.take_thought()
     reply.lone_close = not opened and _THINK_CLOSE in sent and _THINK_OPEN not in sent.split(_THINK_CLOSE, 1)[0]
-    if opened and not thinking.closed and reply.finish != "length":
+    # Either mark of the end will do. A connection shut by the user's Stop isn't the server's doing.
+    cut = not done and not reply.finish and not hung_up()
+    if opened and not thinking.closed and reply.finish != "length" and not cut:
         # Read as reasoning, but it never closed the tag and ended as usual: this time it didn't think, and that was
         # the answer (shown in the Thinking box as it came, then as the answer).
         reply.unclosed = True
@@ -1858,6 +1867,8 @@ def _stream_pieces(
         yield Thought(tagged)
     if rest:
         yield rest
+    if cut:
+        raise CutShort("the connection to the model closed before the reply was finished")
 
 
 def _stream_error(error) -> None:
@@ -3011,6 +3022,8 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
     if ran_out_of_memory(exc):
         advice = memory_advice(settings, offer) if settings is not None else MEMORY_ADVICE
         return "The local model ran out of memory before it could answer. " + advice
+    if isinstance(exc, CutShort):
+        return "The connection to the local model closed before its reply was finished. Ask again."
     if isinstance(exc, ThinksTooLong):
         return f"The local model didn't answer. {exc}."
     if isinstance(exc, httpx.TimeoutException) and getattr(exc, "reply_started", ""):

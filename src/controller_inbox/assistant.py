@@ -51,6 +51,7 @@ from controller_inbox.local_llm import (
     chat_load_size,
     check_model,
     complete_text,
+    CutShort,
     context_length,
     context_fits,
     context_target,
@@ -3203,6 +3204,8 @@ def answer_stream(
             state["step_back"] = step_back_offer(settings)
         if state["wrote"]:
             why = f" {memory_advice(settings, offer=state.get('step_back'))}" if ran_out_of_memory(exc) else ""
+            if isinstance(exc, CutShort):
+                why = " The connection to it closed, so the answer is cut off here. Ask again."
             yield {"type": "delta", "text": f"\n\n(The local model stopped answering partway.{why})"}
         else:
             note = failure_note(exc, settings, offer=state.get("step_back"))
@@ -3973,11 +3976,23 @@ _TODAY_LINE = when_used(r"\n+Today is \d{4}-\d\d-\d\d\.[ \t]*$", re.IGNORECASE)
 _HOLD = 120
 
 
+def _until_cut(pieces: Iterator[str]) -> Iterator[Any]:
+    """``pieces``, with a ``CutShort`` passed on as the last of them rather than raised past what is held back."""
+    try:
+        yield from pieces
+    except CutShort as exc:
+        yield exc
+
+
 def without_echo(pieces: Iterator[str]) -> Iterator[str]:
     """Pass the answer through as it streams, and stop where the model starts repeating its instructions."""
     pending = ""
     sent = False
-    for piece in pieces:
+    for piece in _until_cut(pieces):
+        if isinstance(piece, CutShort):
+            if pending:
+                yield pending  # all that came is shown, then the chat says it was cut off
+            raise piece
         if isinstance(piece, WasThinking):  # what was held back was reasoning too: the answer starts again after it
             pending, sent = "", False
         if not isinstance(piece, str):  # the reasoning goes on to the chat as it comes; only the answer is checked
