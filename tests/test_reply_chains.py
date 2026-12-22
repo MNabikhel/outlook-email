@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import base64
 import time
-from datetime import timedelta
+from datetime import date, timedelta
 from email.message import EmailMessage
 from email.utils import format_datetime
 
@@ -206,7 +206,7 @@ def test_an_invoice_number_keeps_its_own_letters(text, number):
 def test_a_po_number_keeps_its_own_letters():
     from controller_inbox.extract import extract_fields
 
-    assert extract_fields("PO NX-4410 approved").po_numbers == ["NX-4410"] and extract_fields("PO No. 4500123").po_numbers == ["4500123"]
+    assert extract_fields("PO NX-4410 approved", as_of=date(2026, 9, 22)).po_numbers == ["NX-4410"] and extract_fields("PO No. 4500123", as_of=date(2026, 9, 22)).po_numbers == ["4500123"]
 
 
 # Guards against: once the separators before a number took no letters, a label word after a separator was no
