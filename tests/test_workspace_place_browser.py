@@ -578,3 +578,12 @@ def test_bill_amounts_fit_a_narrow_window_with_larger_text(site, page, loaded, s
         return range.getBoundingClientRect().right > Math.min(box.right, innerWidth) - 1;
     }).map((el) => el.textContent)""")
     assert past == []
+
+
+def test_not_a_bill_is_reached_with_the_keys_on_the_row_chosen_with_the_arrows(site, page):
+    _ready(page, f"{site}/app/bills")
+    page.locator("#list .items").focus()
+    page.keyboard.press("ArrowDown")
+    off = page.locator("#list .item.is-sel .item-off")
+    assert off.get_attribute("tabindex") == "0"
+    assert page.locator("#list .item:not(.is-sel) .item-off[tabindex='0']").count() == 0

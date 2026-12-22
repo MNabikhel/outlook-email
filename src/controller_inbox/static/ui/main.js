@@ -722,8 +722,7 @@ function updateSelection(scroll = true) {
   const choose = (li, on) => {
     li.classList.toggle("is-sel", on);
     li.setAttribute("aria-selected", String(on));
-    const button = $(".item-done", li);
-    if (button) button.tabIndex = on ? 0 : -1;
+    for (const button of li.querySelectorAll(".item-done, .item-off")) button.tabIndex = on ? 0 : -1;
   };
   for (const li of ul.querySelectorAll(".is-sel")) if (li !== chosen) choose(li, false);
   if (chosen) choose(chosen, true);
