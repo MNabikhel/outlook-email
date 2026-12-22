@@ -451,7 +451,7 @@ def register_workspace(
         today = board_date()
         return {
             "meeting": calendar_events.shown(meeting, settings.tz),
-            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting)],
+            "related": [mail_card(email, settings.tz, today) for email in calendar_events.related_mail(store, meeting, own={settings.mailbox.lower()})],
         }
 
     @api.get("/mail")
