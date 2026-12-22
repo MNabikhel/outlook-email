@@ -392,6 +392,18 @@ function billRow(d) {
   ];
 }
 
+/** Under Today's list: the open tasks and the emails in Important that aren't on it, each a click away. */
+export function alsoWaiting(more) {
+  if (!more || !(more.tasks || more.emails)) return null;
+  return h(
+    "div",
+    { class: "list-more" },
+    more.tasks ? h("a", { href: "/app/tasks", dataset: { nav: "" } }, more.tasks_said) : null,
+    more.tasks && more.emails ? h("span", { "aria-hidden": "true" }, "·") : null,
+    more.emails ? h("a", { href: "/app/folder/important", dataset: { nav: "" } }, more.emails_said) : null
+  );
+}
+
 const ROWS = { mail: mailRow, bill: billRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
 
 // A quick action on a payment warning should open it for review. Undo remains available.

@@ -72,6 +72,7 @@ class FolderInfo:
     depth: int
     inbox: bool = False  # the default mailbox's Inbox
     trash: bool = False  # Deleted Items or Junk Email
+    mailbox: str = ""  # the second mailbox or data file it is in, as its path begins; "" for the default mailbox
 
 
 @dataclass
@@ -153,6 +154,11 @@ class OutlookSession:
         self._by_path: dict[str, object] = {}
         self._left_out = False  # a mailbox couldn't be opened, so the folder list isn't all of Outlook's
 
+    @property
+    def left_out(self) -> bool:
+        """Whether a mailbox couldn't be opened (offline, say), so the folders listed aren't all of Outlook's."""
+        return self._left_out
+
     def account(self) -> str:
         try:
             return str(self.ns.GetDefaultFolder(_INBOX).Parent.Name)
@@ -224,7 +230,7 @@ class OutlookSession:
                 in_bin = entry in bins or (bool(prefix) and english_bin) or any(path.startswith(b + "/") for b in binned)
                 if in_bin and not any(path.startswith(b + "/") for b in binned):
                     binned.append(path)
-                found.append(FolderInfo(path, store_id, entry, depth, entry == inbox_id, in_bin))
+                found.append(FolderInfo(path, store_id, entry, depth, entry == inbox_id, in_bin, prefix))
                 self._by_path[path] = folder
         self._folders = found
         return found

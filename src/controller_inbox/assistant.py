@@ -1288,7 +1288,7 @@ def _bills_listed(store: Store, settings: Settings, window: asked.Due | None, li
     then = [bill for bill in rows if window is None or (bill["due"] and window.holds(date.fromisoformat(bill["due"])))]
     fit = [bill for bill in then if compared(bill) and (limit is None or limit.holds(bill["amount"]))]
     not_compared = [bill for bill in then if not compared(bill) and bill["counted"]]
-    found = Listed(window, limit, [], bills=_copies_once(sorted(fit, key=lambda bill: bill["due"] or "9999")), not_compared=not_compared)
+    found = Listed(window, limit, [], bills=_copies_once(sorted(fit, key=lambda bill: (not bills.is_owed(bill), bill["due"] or "9999"))), not_compared=not_compared)
     if limit is not None:
         found.held = sum(1 for bill in board["held"] if limit.compares(bill["currency"]) and limit.holds(bill["amount"])) if not terms else 0
         # An invoice in a wire request, say, has no line in Bills to pay: the question asked for it all the same.
@@ -1352,18 +1352,26 @@ def _bills_answer(note: str, listed: Listed, sources: list[EmailRecord], numbers
     up to."""
     from controller_inbox import bills
 
-    rows, said = listed.bills or [], listed.said
+    said = listed.said
+    # Told apart as the page does: what it adds up, then the copies, what says nothing is due, and the long past due.
+    rows = [bill for bill in listed.bills or [] if bills.is_owed(bill)]
+    rest = [bill for bill in listed.bills or [] if not bills.is_owed(bill)]
     if rows:
         lines = [f"{note} {'This bill is' if len(rows) == 1 else f'These {len(rows)} bills are'} {said}:"]
         lines += [_bill_line(bill, numbers) for bill in rows[:MAX_DUE]]
         if len(rows) > MAX_DUE:
             lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
-        owed = [bill for bill in rows if bill["group"] != "old"]
-        if len(rows) > 1 and (totals := bills.totals(owed)):
-            old = "" if len(owed) == len(rows) else f", not counting what was due more than {bills.OLD_DAYS} days ago"
-            lines.append(f"They add up to {' and '.join(totals)}{old}.")
+        if len(rows) > 1 and (totals := bills.totals(rows)):
+            lines.append(f"They add up to {' and '.join(totals)}.")
     else:
         lines = [f"{note} No bill is {said}."]
+    if rest:
+        room = max(MAX_UNCOMPARED, MAX_DUE - len(rows))
+        lines.append("Not counted, as in Bills to pay:")
+        long_ago = f"due more than {bills.OLD_DAYS} days ago, most likely paid already"
+        lines += [_bill_line(bill, numbers, long_ago if bill["group"] == "old" and bill["counted"] else "") for bill in rest[:room]]
+        if (more := len(rest) - room) > 0:
+            lines.append(f"- and {more} more")
     if listed.not_compared:
         lines.append("Not compared with that amount:")
         lines += [_bill_line(bill, numbers, "no amount could be read" if bill["amount"] is None else "in another currency") for bill in listed.not_compared[:MAX_UNCOMPARED]]
@@ -1463,6 +1471,7 @@ def offline_answer(
     follows: bool = False,
     added: bool = False,
     calendar_empty: str = "",
+    more: str = "",
 ) -> str:
     """The answer with no model: the emails, lines and file passages that match, as a list.
 
@@ -1472,7 +1481,8 @@ def offline_answer(
     linked to it. ``listed``: the mail that falls due when the question asks, or whose amount is what it asks, which
     ``sources`` is then. ``meeting``: the meeting asked about (as ``calendar_events.shown`` gives it), whose mail
     ``sources`` are. ``follows``: a question about the last answer's emails, ``found``. ``added``: a question about the
-    files added to the chat, ``sources``' only entry. ``calendar_empty``: what to say to a question for a calendar with
+    files added to the chat, ``sources``' only entry. ``more``: what
+    still needs the reader beside the focus list. ``calendar_empty``: what to say to a question for a calendar with
     no meetings."""
     found = found or set()
     current = next((email for email in sources if email.id == current_id), None)
@@ -1544,12 +1554,14 @@ def offline_answer(
     if calendar_empty and not found:
         return calendar_empty
     if about_today and not focus and not found:
-        return f"{note} Nothing needs you right now."
+        return f"{note} Nothing new needs you. {more}" if more else f"{note} Nothing needs you right now."
     if about_today and focus and not found:
         lines = [f"{note} Your focus list:"]
-        for row in focus[:6]:
+        for row in focus:
             ref = f" [{numbers[row['email_id']]}]" if row["email_id"] in numbers else ""
             lines.append(f"{row['rank']}. **{row['label']}** — {row['title']}{ref}")
+        if more:
+            lines += ["", more]
         return "\n".join(lines)
     if found:
         window, limit = due_window(question, today), amount_window(question)
@@ -1846,13 +1858,15 @@ def answer_stream(
     uploads: EmailRecord | None = None,
     past: str = "",
     before: list[str] | None = None,
+    more: str = "",
 ) -> Iterator[dict[str, Any]]:
     """Events for the chat box: ``sources``, then ``delta`` pieces, then ``done``.
 
     ``uploads``: the files added to the conversation, as a stand-in email. They lead unless the question is
     about the email on screen (it points there, or only that email has its words). ``past``: what earlier conversations
     found, as background for the model. ``before``: the ids of the emails the conversation's last answer was about, in
-    its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone.
+    its order (``chats.last_cited``): with no email open, a follow-up ("when is it due?") is about those alone. ``more``:
+    what still needs the reader and isn't on the focus list, in words (``digest.more_said``).
     """
     question = (question or "").strip()[:MAX_QUESTION]
     focus = focus or []
@@ -1947,6 +1961,7 @@ def answer_stream(
         "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False),
         "listed": searched.get("listed"), "follows": bool(follows), "added": searched.get("added", False),
         "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
+        "more": more if about_today else "",
     }
     if not use_model:
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
@@ -1968,6 +1983,8 @@ def answer_stream(
         # works a due day or a total out for itself.
         head = "CloseDesk's Bills to pay page:" if listed.bills is not None else "CloseDesk's own list:"
         past = "\n\n".join(part for part in (_listed_answer(head, listed, shown, numbers, for_model=True), past) if part)
+    if lookup["more"]:
+        past = "\n\n".join(part for part in (f"Not on the focus list: {more}", past) if part)
     if lookup["calendar_empty"]:
         past = "\n\n".join(part for part in (lookup["calendar_empty"], past) if part)
     ws = agent.Workspace(store, settings, list(shown), question=question, current_id=email_id, past=past)

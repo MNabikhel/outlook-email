@@ -54,7 +54,7 @@ More detail: [how it works, in slides](docs/CloseDesk-how-it-works.pptx) and the
 2. Open CloseDesk with its shortcut (the window), or double-click `CloseDesk.bat` (Windows) or `CloseDesk.command` (Mac/Linux) for the browser. The first run creates `.venv` and installs everything; later runs check it and install whatever an update added.
 3. The dashboard opens on **Today**:
    - **Do not process — verify by phone** when someone asks to change payment details;
-   - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions), one row per email, with **Done** buttons;
+   - **Your focus today** — a ranked list (fraud, overdue, due today, due soon, new decisions, and requests still waiting for an answer), one row per email, with **Done** buttons, and under it how many more tasks and emails wait, with a link to them;
    - **What came in since yesterday** — *Needs you*, *Worth knowing*, *Filed for reference*, each with a one-line summary;
    - **Coming up** in the next 7 days.
 4. **Past digests** keeps every day (also written to `data/digests/YYYY-MM-DD.{md,html,json}`).
@@ -67,7 +67,7 @@ pip install -e ".[dev]"
 python -m controller_inbox run
 ```
 
-The digest covers mail since the start of the previous working day (Friday, on a Monday). Open tasks and unverified payment-change warnings carry over until you mark them done.
+The digest covers mail since the start of the previous working day (Friday, on a Monday). After days away it goes back to the first mail that came in while CloseDesk was closed, up to a month. Open tasks and unverified payment-change warnings carry over until you mark them done: a request with no due date stays on the focus list for three weeks (*Waiting since Mon Sep 14*), and what is older, or past the list's seven rows, is counted under it. A page left open overnight moves to the new day by itself (a classic page in use says that the day has changed instead).
 
 ## The workspace (/app)
 
@@ -93,7 +93,7 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 - **Read only.** CloseDesk lists Outlook's folders, reads each folder's list of messages, and saves a `.msg` copy of each new one into `inbox/processed/outlook/`. It never moves, marks read, flags, categorizes, changes or deletes anything in Outlook (`tests/test_outlook_desktop.py` checks the code for any such call).
 - **What it follows.** Each sync copies new mail from the folders you pick (the Inbox by default, with subfolders if you like) received in the last 7, 30, 90 or 365 days. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; your corrections and the fraud log are kept. Mail moved to a folder that isn't synced stays.
 - **When.** **Sync automatically** syncs when CloseDesk starts and every 5, 15, 30 or 60 minutes while it's open; between starts it waits for Outlook to be open rather than starting Outlook in the background. With it off, **Sync now** syncs whenever you click it. **Process new mail** also syncs when automatic sync is on.
-- **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported.
+- **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported. The mail of a shared mailbox or archive that isn't open in Outlook just now stays as it is, with what you marked done, and its folder stays picked.
 - If Outlook asks whether to allow a program to access it, choose **Allow**. Outlook starts in the background if it isn't open. The New Outlook has no such interface: use the drop folder there.
 
 ## Laptop drop folder
@@ -295,7 +295,7 @@ CloseDesk makes `AP cost codes/AP cost codes.xlsx` next to the `inbox` folder (`
 * otherwise the code you last confirmed for that sender;
 * otherwise a description whose words are on the invoice.
 
-The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review, and *Search all mail* finds an invoice by its code or description.
+The email page shows the code with **Confirm**, or **Revise** to pick other codes (several for a split invoice). A code-shaped number on the invoice that isn't in the workbook is pointed out. The **AP coding** page lists invoices waiting for review (one you marked done, or not a bill, is under All only), and *Search all mail* finds an invoice by its code or description.
 
 ## Sample mailbox
 
@@ -409,8 +409,8 @@ CONTROLLER_INBOX_MAILBOX=controller@yourco.com
 The digest is the thing to read with coffee. It opens with one sentence — for example *"4 of 13 emails since Mon Sep 21 need you. 1 email held as possible payment fraud."* — and then:
 
 - **Do not process — verify by phone** for payment-instruction changes (carried over until the verify task is done)
-- **Your focus today**: up to seven items, ranked — fraud, overdue, due today, due in the next few days, new decisions — one row per email with its one-line summary
-- **What came in** since the previous working day, grouped into *Needs you*, *Worth knowing*, and *Filed for reference*
+- **Your focus today**: up to seven items, ranked — fraud, overdue, due today, due in the next few days, new decisions, requests still waiting for an answer — one row per email with its one-line summary, and how many more open tasks and emails to look at there are
+- **What came in** since the previous working day (after days away, since the first mail that came in while CloseDesk was closed), grouped into *Needs you*, *Worth knowing*, and *Filed for reference*
 - **Coming up** in the next 7 days
 - **Invoices & payments** when there are any: invoices to enter and cash to apply (the finance profile adds a month-end countdown and close / bank-rec items)
 
@@ -494,6 +494,8 @@ src/controller_inbox/
   appearance.py     How the pages look: the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
+  sort_again.py     Sort my mail again: after an update, the mail an older version read is read as this one reads it,
+                    from what is stored, keeping what you did with it (asked once on Today; a button in Settings)
   backups.py        A copy of the database once a day (the newest 7, in data/backups), Settings → Backups → Back up now,
                     and putting a copy back when the database is damaged
   version.py        Which version this copy is: its date-based number (2026.11.16) and commit, and the one an open

@@ -35,6 +35,7 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass, field
+from functools import lru_cache
 
 from controller_inbox import tables, totals
 
@@ -108,6 +109,17 @@ class PageText:
     text: str
     tables: list[Table]
     unreadable: bool = False
+
+
+@lru_cache(maxsize=1)
+def know_euro_width() -> None:
+    """The width of "€" in the fonts every PDF reader has built in (Helvetica, Arial, Times, Courier). pdfminer's list
+    of them is older than the sign: it came out with no width, was dropped, and the amount read as dollars."""
+    from pdfminer.fontmetrics import FONT_METRICS
+
+    for name, (_font, widths) in FONT_METRICS.items():
+        if "A" in widths:  # not the symbol fonts
+            widths.setdefault("€", 600 if name.startswith("Courier") else 500 if name.startswith("Times") else 556)
 
 
 def glyphs_of(layout) -> list[Glyph]:

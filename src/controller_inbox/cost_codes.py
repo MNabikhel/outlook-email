@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.models import EmailRecord
 
 WORKBOOK = "AP cost codes.xlsx"
 HEADERS = ("Description", "Cost Code")
@@ -95,12 +95,6 @@ def code_key(code: str) -> str:
 
 def _segments(code: str) -> list[str]:
     return [part for part in re.split(r"[\s.,·]+", str(code).strip()) if part]
-
-
-def is_ap_invoice(email: EmailRecord) -> bool:
-    return email.category == DocumentType.AP_INVOICE or any(
-        att.document_type == DocumentType.AP_INVOICE for att in email.attachments
-    )
 
 
 # The workbook -------------------------------------------------------------------------------
@@ -485,13 +479,14 @@ def refresh(store, settings, *, email_ids: list[str] | None = None, force: bool 
         # seen as it is by then.
         codings = store.cost_codings_for(batch)
         emails = store.get_emails(batch)
+        invoices = store.bringing_invoices(batch)
         for email_id in batch:
             current = codings.get(email_id)
             if current and current["status"] == "confirmed":
                 continue
             email = emails.get(email_id)
             # One that passes on a held invoice has nothing to code until that is checked.
-            if email is None or not is_ap_invoice(email) or attachments_locked(email) or "carries_held_mail" in email.flags:
+            if email is None or email_id not in invoices or attachments_locked(email) or "carries_held_mail" in email.flags:
                 if current:
                     store.delete_cost_coding(email_id)
                     codings.pop(email_id, None)

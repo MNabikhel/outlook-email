@@ -10,7 +10,7 @@ Each sync reads the chosen folders' tables (``outlook_desktop.OutlookSession.sca
 
 Nothing is ever written to Outlook. A folder that can't be read this time removes nothing, and only a message
 Outlook says it doesn't have any more (or that is in Deleted Items or Junk) counts as deleted, so a hiccup in
-Outlook can't empty the board.
+Outlook can't empty the board. Nor does a mailbox that isn't open just now: its mail stays as it is.
 """
 
 from __future__ import annotations
@@ -171,6 +171,11 @@ def save_config(store: Store, *, auto: bool, interval: int, days: int, folders: 
 
 def folder_list(store: Store) -> list[dict]:
     """Outlook's mail folders as last read (Check Outlook, or a sync)."""
+    return [row for row in _folder_rows(store) if not row.get("gone")]
+
+
+def _folder_rows(store: Store) -> list[dict]:
+    """``folder_list``, and the picked folders renamed or deleted in Outlook since (``gone``)."""
     try:
         return list(json.loads(store.get_state(FOLDER_LIST_KEY) or "[]"))
     except ValueError:
@@ -178,13 +183,41 @@ def folder_list(store: Store) -> list[dict]:
 
 
 def remember_folders(store: Store, session) -> list[FolderInfo]:
+    """Read Outlook's folders and keep the list for Settings. The folders of a mailbox that isn't open just now stay in
+    it, marked ``away``: all of them while a mailbox is offline, else those of a mailbox with a folder picked, so saving
+    Settings meanwhile doesn't drop the pick."""
     infos = session.folders()
-    rows = [{"path": f.path, "depth": f.depth, "inbox": f.inbox, "trash": f.trash} for f in infos]
+    rows = [{"path": f.path, "depth": f.depth, "inbox": f.inbox, "trash": f.trash, "mailbox": f.mailbox} for f in infos]
+    here = {row["path"] for row in rows}
+    before = {row["path"]: row for row in _folder_rows(store)}
+    picked = config(store)["folders"]
+    closed = {path: _closed_mailbox(path, before.get(path), infos) for path in (*before, *picked) if path not in here}
+    offline = getattr(session, "left_out", False)
+    kept = {closed[path] for path in picked if closed.get(path)}
+    for path, box in closed.items():
+        row = before.get(path) or {"path": path, "depth": path.count("/"), "inbox": False, "trash": False}
+        if box and (offline or box in kept):
+            rows.append({**row, "mailbox": box, "away": True})
+        elif path in picked:
+            rows.append({**row, "mailbox": "", "gone": True})
     store.set_state(FOLDER_LIST_KEY, json.dumps(rows))
     account = session.account()
     if account:
         store.set_state(ACCOUNT_KEY, account)
     return infos
+
+
+def _closed_mailbox(path: str, row: dict | None, infos: list[FolderInfo]) -> str:
+    """The mailbox or data file a folder is in, when Outlook doesn't have it open now; "" for a folder of the default
+    mailbox, or of one that is open (a folder missing from it was renamed or deleted). ``row``: the folder as last listed,
+    which says whose it is; an earlier version's list didn't, but a second mailbox's folders begin with its name."""
+    if row is not None and "mailbox" in row:
+        box = row["mailbox"]
+    else:
+        box, inside, _ = path.partition("/")
+        if not inside or (row is not None and path.count("/") < row["depth"]) or any(f.path == box and not f.mailbox for f in infos):
+            return ""
+    return box if box and all(f.mailbox != box for f in infos) else ""
 
 
 def chosen_paths(cfg: dict, infos: list[FolderInfo]) -> list[str]:
@@ -236,10 +269,11 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     known = {f.path for f in infos}
     since = now - timedelta(days=cfg["days"])
     report: dict = {"new": 0, "updated": 0, "moved": 0, "removed": 0, "already": 0, "failed": [], "folders": paths, "new_ids": []}
+    away = {row["path"]: row["mailbox"] for row in folder_list(store) if row.get("away")}
     for path in cfg["folders"]:
         if path not in known:
-            # Renamed or deleted in Outlook since it was picked: said, rather than syncing nothing in silence.
-            report["failed"].append({"folder": path, "error": f"The folder {path} isn't in Outlook any more. Pick it again in Settings → Sync inbox → Advanced."})
+            # Said, rather than syncing nothing in silence.
+            report["failed"].append({"folder": path, "error": _why_not_there(path, away.get(path, ""), getattr(session, "left_out", False))})
     if on_progress:
         on_progress("outlook", 0, 0, "Reading Outlook's folders")
 
@@ -321,8 +355,11 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         else:
             report["already"] += 1
 
+    # Outlook says "not found" for a message of a mailbox that isn't open (a shared mailbox gone from the profile, an
+    # archive closed or offline) as it does for a deleted one, so nothing is asked about such mail: it stays as it is.
+    open_mailboxes = {f.store_id for f in infos} | {item.store_id for item in seen}
     for row in list(tracked.values()):
-        if row["entry_id"] in current:
+        if row["entry_id"] in current or row["store_id"] not in open_mailboxes:
             continue
         if row["folder"] in known and row["folder"] not in read:
             # Its folder couldn't be read this time, or isn't synced (no longer picked, or the message was moved
@@ -393,6 +430,18 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             conn=conn,
         )
     return report
+
+
+def _why_not_there(path: str, mailbox: str, offline: bool) -> str:
+    """Why a picked folder isn't among Outlook's folders: its mailbox isn't open, or it was renamed or deleted."""
+    if not mailbox:
+        return f"The folder {path} isn't in Outlook any more. Pick it again in Settings → Sync inbox → Advanced."
+    if offline:
+        return f"The mailbox {mailbox} couldn't be opened in Outlook just now, so {path} wasn't read. It is read next time; its mail here stays."
+    return (
+        f"The mailbox {mailbox} isn't open in Outlook, so {path} wasn't read; its mail here stays. Open the mailbox in Outlook "
+        "again, or untick the folder in Settings → Sync inbox → Advanced."
+    )
 
 
 def calendar_due(store: Store, now: datetime) -> bool:
