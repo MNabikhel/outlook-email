@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 import msgfactory
 import pytest
+from fastapi.testclient import TestClient
 
 from controller_inbox import folder_mail, links, sealed, tnef
 from controller_inbox.demo import make_pdf
@@ -17,6 +18,7 @@ from controller_inbox.folder_mail import collect_batches, ingest_folder
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import ingest_mailbox
 from controller_inbox.reading import overlay_reading
+from controller_inbox.web import create_app
 
 NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
 INVOICE = make_pdf([["Northwind Supply", "Invoice INV-7741", "Total due $4,210.00"]])
@@ -141,6 +143,12 @@ def test_an_encrypted_email_says_so_and_needs_the_person(store, settings):
     # The local model is given the same sentence, and may not file the email as needing nothing.
     read = overlay_reading(email, {"category": "other", "folder": "informational", "importance": "low", "summary": "Nothing to do.", "actions": []}, now=NOW)
     assert asks_to_open_it(read)
+
+
+def test_the_fraud_check_doesnt_vouch_for_an_email_it_couldnt_read(store, settings):
+    email = drop(store, settings, (SMIME % "enveloped-data").encode() + base64.encodebytes(ENCRYPTED))
+    page = TestClient(create_app(settings, store)).get(f"/inbox/{email.id}").text
+    assert "not checked: it couldn&#39;t be read" in page.replace("couldn't", "couldn&#39;t") and "nothing suspicious" not in page
 
 
 def test_an_email_encrypted_with_pgp_says_so(store, settings):

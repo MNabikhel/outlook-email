@@ -149,6 +149,8 @@ class ExtractedFields:
     as_read: dict[str, list] = field(default_factory=dict)
     # The amounts that aren't in dollars, by the figure: {"1234.56": "EUR"}. One that isn't here is written with "$".
     currencies: dict[str, str] = field(default_factory=dict)
+    # A subcontractor's pay application, as its form was read (payapp.py); empty for anything else.
+    pay_app: dict[str, Any] = field(default_factory=dict)
 
     def currency_of(self, amount: float | None) -> str:
         """"EUR", "GBP" or "CAD" for an amount the mail prints in it; "" for dollars, or when it doesn't say. A total
@@ -193,7 +195,10 @@ class ExtractedFields:
     @property
     def invoice_label(self) -> str:
         """The invoice it is about, as it is shown beside the amount: its number, or "3 invoices"."""
-        return f"{self.several} invoices" if self.several else self.primary_invoice or ""
+        if self.several:
+            return f"{self.several} {'bills' if self.pay_app else 'invoices'}"
+        number = self.pay_app.get("n")
+        return self.primary_invoice or (f"Pay app {number}" if number else "Pay app" if self.pay_app else "")
 
     @property
     def primary_due(self) -> str | None:
@@ -242,6 +247,7 @@ class ExtractedFields:
                 if key in TAUGHT_LISTS
             },
             currencies={**other.currencies, **self.currencies},
+            pay_app=self.pay_app or other.pay_app,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -276,6 +282,8 @@ class AttachmentRecord:
     document_confidence: float
     extracted_fields: ExtractedFields = field(default_factory=ExtractedFields)
     classification_reasons: list[str] = field(default_factory=list)
+    # Its text as it was shown when it was loaded: handed back like that, it is no new reading of the file.
+    as_loaded: str | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass
@@ -351,7 +359,7 @@ class EmailRecord:
     # and the tasks that were done with it when it was marked done, not ticked one by one (``actions.tasks_before``).
     away: bool = field(default=False, compare=False, repr=False)
     done_with: tuple = field(default=(), compare=False, repr=False)
-    # A mark of how it was filed when it was loaded (``Store.upsert_email``, ``unless_changed``).
+    # A mark of how it was filed when it was loaded (``Store.upsert_email``); none on one that was just read.
     read_as: bytes = field(default=b"", compare=False, repr=False)
 
     @property

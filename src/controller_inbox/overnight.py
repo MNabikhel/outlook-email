@@ -9,24 +9,25 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice, statements
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, model_choice, statements, trouble
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.file_summaries import summarize_files
-from controller_inbox.folder_mail import ingest_folder, reread_attachments
+from controller_inbox.folder_mail import ingest_folder, list_rereads, reread_attachments
 from controller_inbox.local_llm import LocalReader, check_model, llm_active, stoppable
 from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
-from controller_inbox.fraud import as_model_reads, attachments_locked
+from controller_inbox.fraud import as_model_reads, attachments_locked, finish_rechecks, rechecks_waiting
 from controller_inbox.reading import build_packet, overlay_reading
 from controller_inbox.semantic import index_mail
-from controller_inbox.services import board_day
+from controller_inbox.services import board_day, refresh_digest
 from controller_inbox.store import Store
 from controller_inbox.vision import Result, read_waiting
 
@@ -60,6 +61,9 @@ def run_lock(settings: Settings) -> Iterator[bool]:
             return
         try:
             yield True
+        except sqlite3.DatabaseError as exc:
+            backups.note_damage(settings, exc)  # whatever ran, the next start then offers a copy
+            raise
         finally:
             _unlock(handle)
     finally:
@@ -196,11 +200,11 @@ def _read_waiting(
         # on it, or another reader may have saved one. The reading is saved onto the email as it is now, and
         # only while it is still the draft the model read; otherwise it waits for the next run.
         current = store.get_email(email.id)
-        if current is None or current.model_status != "script_draft" or build_packet(as_model_reads(store, current), corrections) != packet:
+        if current is None or attachments_locked(current) or current.model_status != "script_draft" or build_packet(as_model_reads(store, current), corrections) != packet:
             continue
         overlay_reading(current, parsed, now=now, tz=settings.tz)
         try:
-            store.upsert_email(current, unless_changed=True)
+            store.upsert_email(current)
         except Changed:
             continue
         result["read_ids"].append(email.id)
@@ -253,6 +257,7 @@ def run_overnight(
     with run_lock(settings) as locked:
         if not locked:
             raise RunBusy()
+        checked_again(store, settings, now, on_progress)
         result = _run_overnight(
             store, settings, now=now, limit=limit, sync_graph=sync_graph, sync_outlook=sync_outlook, reader=reader,
             on_progress=on_progress, vision_minutes=vision_minutes, should_stop=should_stop, start_outlook=start_outlook,
@@ -275,6 +280,7 @@ def outlook_run(
             raise RunBusy()
         from controller_inbox import outlook_sync
 
+        checked_again(store, settings, now, on_progress)
         report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
         # CloseDesk left open overnight makes the day's copy here. Before the model reads: that can take long.
         backups.daily(store, settings)
@@ -308,6 +314,17 @@ def outlook_run(
         if reading.get("load"):
             result["model_load"] = model_choice.load_said(reading["load"], stopped=stopped)
         return result
+
+
+def checked_again(store: Store, settings: Settings, now: datetime | None = None, on_progress: Progress | None = None) -> None:
+    """Finish checking a sender's or domain's mail for fraud again after a verdict on them, when CloseDesk was closed
+    before it was done. A failure here stops nothing: what is left is tried again at the next run."""
+    try:
+        if rechecks_waiting(store):
+            finish_rechecks(store, settings, now=now, on_progress=(lambda i, n, whose: on_progress("rechecking", i, n, whose)) if on_progress else None)
+            refresh_digest(store, settings)
+    except Exception:
+        log.warning("Checking mail for fraud again stopped; the next run carries on", exc_info=True)
 
 
 OUTLOOK_NOTE_KEY = "outlook_last_note"
@@ -352,7 +369,8 @@ def _sync_outlook(
         note = str(exc)  # written to be read as it is
     except Exception as exc:  # the drop folder and the digest still happen
         log.warning("Syncing Outlook failed", exc_info=True)
-        note = outlook_desktop.trouble("Outlook couldn't be read this time", exc)
+        backups.note_damage(settings, exc)
+        note = trouble.said(exc, settings.data_dir) or outlook_desktop.trouble("Outlook couldn't be read this time", exc)
     # Settings → Sync inbox says so until a sync works again; unless the user disconnected while it ran (connecting
     # again starts afresh).
     if outlook_sync.config(store)["consent"]:
@@ -387,11 +405,9 @@ def _run_overnight(
 ) -> dict:
     now = now or datetime.now(timezone.utc)
     settings.ensure_data_dir()
-    # Files kept from before a new reader version are read again first, so the mail read below (with this version)
-    # isn't read twice.
-    reread = reread_attachments(
-        store, settings, on_progress=(lambda i, n, name: on_progress("rereading", i, n, name)) if on_progress else None
-    )
+    # Which files are to be read again for a new reader version: listed first, so the mail read below (with this version)
+    # isn't read twice, and read again after it, so new mail doesn't wait for them.
+    list_rereads(store, settings)
     # Mail stored before emails were linked is filed under its keys: a few seconds here, so the dashboard isn't kept
     # waiting, and the rest in the background (cli._link_stored_mail) or the next run. A failure here stops nothing.
     try:
@@ -422,6 +438,10 @@ def _run_overnight(
     except Exception:  # the rest of the run still happens
         log.warning("Reading invitations again failed", exc_info=True)
 
+    reread = reread_attachments(
+        store, settings, now=now, should_stop=should_stop,
+        on_progress=(lambda i, n, name: on_progress("rereading", i, n, name)) if on_progress else None,
+    )
     if before_reading:
         before_reading()
     reading = read_queue(store, settings, limit=limit, now=now, reader=reader, on_progress=on_progress)
@@ -532,6 +552,13 @@ def _run_overnight(
 GRAPH_NOTE_KEY = "graph_last_note"
 
 
+def graph_since(store: Store, settings: Settings, now: datetime) -> datetime:
+    """When Microsoft 365 was last read, to read what came since. A time still to come was stamped while the computer's
+    clock was ahead: asked for what came after it, Microsoft 365 would have nothing new until then."""
+    last = parse_stamp(store.get_state("last_sync_at"))
+    return last if last and last <= now else now - timedelta(hours=settings.lookback_hours)
+
+
 def _sync_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, str]:
     count, note = _read_graph(store, settings, now)
     store.set_state(GRAPH_NOTE_KEY, note)  # shown on Today and in Settings until a read works
@@ -544,13 +571,13 @@ def _read_graph(store: Store, settings: Settings, now: datetime) -> tuple[int, s
         from controller_inbox.pipeline import ingest_mailbox
 
         mailbox = _graph_mailbox(settings)
-        last = store.get_state("last_sync_at")
-        after = parse_stamp(last) or now - timedelta(hours=settings.lookback_hours)
+        after = graph_since(store, settings, now)
         records = ingest_mailbox(mailbox, store, settings, received_after=after, now=now)
         return len(records), ""
     except Exception as exc:
         log.warning("Couldn't read Microsoft 365 mail", exc_info=True)
-        return 0, str(exc)[:300]
+        backups.note_damage(settings, exc)
+        return 0, trouble.said(exc, settings.data_dir) or str(exc)[:300]
 
 
 def _log(summary: dict, *, store: Store) -> str:

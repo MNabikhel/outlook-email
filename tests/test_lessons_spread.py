@@ -312,3 +312,17 @@ def test_the_model_is_told_of_a_correction_only_for_mail_like_it(store, mail, co
     other, same = mail("o", "Your monthly activity", QB, "Here is it."), mail("s", "New in QuickBooks: 7 tips", QB, "Tips.")
     told = [build_packet(email, store.list_corrections())["saved_corrections_for_sender"] for email in (other, same)]
     assert told[0] == [] and len(told[1]) == 1
+
+
+def test_an_earlier_correction_counts_again_when_the_later_one_was_wrong(store, settings, mail, correct):
+    from controller_inbox import services
+
+    plain = "Please see the updated schedule for the Reno job."
+    mail("a", "Schedule", "dana@v.com", plain)
+    correct("a", "newsletter")
+    correct("a", "payment_instruction_change")
+    assert fraud.attachments_locked(mail("b", "Schedule 2", "dana@v.com", plain))
+    services.fraud_verdict(store, settings, "a", "safe")
+    assert mail("c", "Schedule 3", "dana@v.com", plain).category == DocumentType.NEWSLETTER
+    learn.forget(store, settings, store.list_corrections()[0]["id"])
+    assert store.list_corrections() == [], "nor does the one before it teach then"

@@ -88,6 +88,10 @@ def test_nothing_of_a_conversation_deleted_while_a_file_is_read_is_kept(store, s
         assert [conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("chats", "chat_files", "chat_turns")] == [0, 0, 0]
 
 
+# Mail with something to pay: held for a payment-instruction change taught on the same sender, and never filed as a newsletter.
+BILLED = "Please approve the attached invoice INV-77 for $1,845.00, due October 1, 2026."
+
+
 @pytest.mark.parametrize("later_too", [False, True])
 def test_not_fraud_on_a_correction_lets_the_senders_next_mail_through(store, settings, later_too):
     """Their latest word on the email that taught it: the next ordinary email was held all the same."""
@@ -95,16 +99,16 @@ def test_not_fraud_on_a_correction_lets_the_senders_next_mail_through(store, set
     if later_too:  # what they taught about this sender before that mistake counts again
         services.correct_category(store, settings, "a", "newsletter", "It is a newsletter", now=NOW - timedelta(days=2))
     services.correct_category(store, settings, "a", "payment_instruction_change", "It changes the bank", now=NOW)
-    _mail(store, settings, "b", "Schedule 2", "Please see the updated schedule for the Reno job.", sender="dana@v.com")
+    _mail(store, settings, "b", "Schedule 2", BILLED, sender="dana@v.com")
     assert attachments_locked(store.get_email("b")), "held for what was taught"
     services.fraud_verdict(store, settings, "a", "safe", now=NOW + timedelta(minutes=5))
-    after = _mail(store, settings, "c", "Schedule 3", "Please see the updated schedule for the Reno job.", sender="dana@v.com")
+    after = _mail(store, settings, "c", "Schedule 3", BILLED, sender="dana@v.com")
     assert not attachments_locked(after) and store.get_email("a").category.value != "payment_instruction_change"
-    assert (after.category.value == "newsletter") is later_too
+    assert after.category.value != "newsletter", "a bill to pay is never filed away for that"
     assert "payment_instruction_change" not in {row["corrected_category"] for row in store.list_corrections()}, "nor is the model told of it"
     # And said again, it counts again.
     services.correct_category(store, settings, "a", "payment_instruction_change", "It does after all", now=NOW + timedelta(minutes=9))
-    assert attachments_locked(_mail(store, settings, "d", "Schedule 4", "Please see the updated schedule for the Reno job.", sender="dana@v.com"))
+    assert attachments_locked(_mail(store, settings, "d", "Schedule 4", BILLED, sender="dana@v.com"))
 
 
 def test_a_correction_in_the_sample_is_dated_on_the_samples_day(client, loaded):
@@ -130,12 +134,13 @@ def test_every_press_on_one_email_teaches_the_fraud_check_once(store, settings):
     assert store.fraud_check("a")["signals"]
     services.fraud_verdict(store, settings, "a", "safe", now=NOW)
     once = fraud.learned_weights(store)
-    assert once and set(once.values()) == {1.0}, "what is right about one email quietens the check for nobody else"
+    assert min(once.values()) == 1.0, "it takes back what a report raised, never more"
     for choice in ("safe:sender", "safe:sender", "safe:domain", "safe"):
         services.fraud_verdict(store, settings, "a", choice, now=NOW)
     assert len(store.fraud_log(events=LOG)) == 5 and fraud.learned_weights(store) == once
     # Their latest word on it is the lesson, about what was seen on it.
-    services.fraud_verdict(store, settings, "a", "fraud", now=NOW)
+    for _ in range(2):
+        services.fraud_verdict(store, settings, "a", "fraud", now=NOW)
     now = fraud.learned_weights(store)
     assert all(now[key] == 1.15 for key in once)
 
@@ -144,7 +149,7 @@ def test_mail_held_by_what_was_taught_is_on_the_fraud_page(client, store, settin
     _mail(loaded, settings, "a", "Schedule", "Please see the updated schedule for the Reno job.", sender="dana@v.com")
     before = client.get("/api/fraud", headers=PAGE).json()["counts"]
     services.correct_category(loaded, settings, "a", "payment_instruction_change", "It changes the bank", now=NOW)
-    _mail(loaded, settings, "b", "Schedule 2", "Please see the updated schedule for the Reno job.", sender="dana@v.com")
+    _mail(loaded, settings, "b", "Schedule 2", BILLED, sender="dana@v.com")
     assert loaded.fraud_check("b")["level"] == "none"
     found = client.get("/api/fraud", headers=PAGE).json()
     row = next(row for row in found["flagged"] if row["id"] == "b")

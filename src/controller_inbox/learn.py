@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
 
-from controller_inbox import invoices, senders
+from controller_inbox import invoices, payapp, senders
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day, tasks_before
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
@@ -192,6 +192,10 @@ def lessons_view(store: Store, *, limit: int = 200) -> list[dict]:
     ]
 
 
+def _read_afresh(email: EmailRecord) -> None:
+    email.model_status = "script_draft"  # the reading it had was made under the correction
+
+
 def forget(store: Store, settings: Settings, correction_id: str) -> int:
     """Take back what a correction teaches. The email you corrected stays as you filed it; the others it filed are filed
     again as they read. Returns how many those were."""
@@ -217,9 +221,7 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
         if email is None:
             continue
         was_held = fraud.attachments_locked(email)
-        # The reading it had was made under the correction.
-        email.model_status = "script_draft"
-        email = fraud.refile_checked(store, settings, email, ctx=ctx)
+        email = fraud.refile_checked(store, settings, email, ctx=ctx, change=_read_afresh)
         if fraud.attachments_locked(email) != was_held:
             turned.append(email_id)
     if filed:
@@ -232,6 +234,9 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
 def apply_learned(classification: Classification, correction: dict, *, own: bool = False) -> Classification:
     """``own``: the correction is of this email itself."""
     corrected = DocumentType(correction["corrected_category"])
+    if corrected != classification.document_type:
+        # "Nothing to do" and "a W-9 to file" were said of the kind it was taken for.
+        classification.flags = [flag for flag in classification.flags if flag not in {"for_information", "vendor_form"}]
     reason = (correction.get("reason") or "").strip()
     if (
         "fraud_risk" in classification.flags
@@ -300,7 +305,10 @@ def record_correction(
     }
     store.add_correction(row)
     export_training(store, settings)
+    from controller_inbox import calendar_events, cost_codes, fraud, pipeline
+
     logged: set[str] = set()
+    held = fraud.attachments_locked(email)
     while True:
         try:
             email, recheck, was_held = _file_corrected(store, settings, email, row, now=now, logged=logged)
@@ -308,19 +316,19 @@ def record_correction(
             email = store.get_email(email_id)
             if email is None:
                 raise KeyError(email_id) from None
+            if corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE and fraud.attachments_locked(email) and not held:
+                return row  # held since you said so: only what you say about that lets it go, and then it is filed as this
             continue
         break
 
-    from controller_inbox import calendar_events, cost_codes, fraud, pipeline
-
-    if recheck is not None:
-        fraud.save_check(store, email, recheck, now=now)
-        if fraud.attachments_locked(email) != was_held:
-            pipeline.follow_hold_change(store, settings, email, now=now)
-            fraud.recheck_passed_on(store, settings, [email.id], now=now)
+    email = store.get_email(email_id) or email
+    if recheck is not None and fraud.attachments_locked(email) != was_held:
+        pipeline.follow_hold_change(store, settings, email, now=now)
+        fraud.recheck_passed_on(store, settings, [email.id], now=now)
     calendar_events.follow_hold(store, settings, email, now=now)  # held or cleared by the correction: its meetings follow
 
     cost_codes.refresh(store, settings, email_ids=[email.id])
+    payapp.settle(store, settings, store.get_email(email.id) or email, now=now)
     return row
 
 
@@ -441,7 +449,10 @@ def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: d
 
     assign_script_draft(email, said)
     email.model_status = "corrected"
-    store.upsert_email(email, unless_changed=True)
+    with store.transaction() as conn:
+        store.upsert_email(email, conn=conn)
+        if recheck is not None:
+            fraud.save_check(store, email, recheck, now=now, conn=conn)
     return email, recheck, was_held
 
 

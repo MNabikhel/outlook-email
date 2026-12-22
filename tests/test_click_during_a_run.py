@@ -172,9 +172,9 @@ def test_a_task_ticked_or_opened_while_its_email_is_read_stays_so(store, setting
     email = _mail(store, settings, "a")
     task = email.actions[0]
     if status == "open":
-        services.set_task_status(store, task.id, "done")
+        services.set_task_status(store, settings, task.id, "done", NOW.date())
         email = store.get_email("a")
-    services.set_task_status(store, task.id, status)
+    services.set_task_status(store, settings, task.id, status, NOW.date())
     store.upsert_email(email)  # as it was read before the click
     assert next(item for item in store.get_email("a").actions if item.id == task.id).status.value == status
 
@@ -194,12 +194,12 @@ def test_a_save_that_would_undo_a_click_is_refused_and_changes_nothing(store, se
     services.fraud_verdict(store, settings, "a", "fraud", now=NOW)
     now = store.get_email("a")
     with pytest.raises(Changed):
-        store.upsert_email(email, unless_changed=True)
+        store.upsert_email(email)
     assert store.get_email("a") == now
     now.flags.append("x")
-    store.upsert_email(now, unless_changed=True)
+    store.upsert_email(now)
     now.flags.append("y")
-    store.upsert_email(now, unless_changed=True)  # saved by its own hand since: not a change by another
+    store.upsert_email(now)  # saved by its own hand since: not a change by another
     assert store.get_email("a").flags[-2:] == ["x", "y"]
 
 

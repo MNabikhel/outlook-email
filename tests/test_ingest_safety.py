@@ -113,7 +113,7 @@ def test_sample_loader_never_erases_real_mail(store, settings):
     client = TestClient(create_app(settings, store))
     response = client.post("/demo/reload", follow_redirects=True)
     assert response.status_code == 200
-    assert "would erase your own mail" in response.text
+    assert "your own mail is here, and the sample would replace it" in response.text
     assert [e.subject for e in store.list_emails()] == ["Board pack"]
     settings_page = client.get("/settings")
     assert "Load sample mailbox</button>" not in settings_page.text
@@ -167,7 +167,7 @@ def test_done_redirect_stays_inside_the_dashboard(loaded, settings):
     client = TestClient(create_app(settings, loaded))
     action = loaded.get_email("demo-bec-wire").actions[0]
     response = client.post(f"/actions/{action.id}/complete?next=https://evil.example/", follow_redirects=False)
-    assert response.headers["location"] == "/actions"
+    assert response.headers["location"].split("?")[0] == "/actions" and "evil" not in response.headers["location"]
 
 
 

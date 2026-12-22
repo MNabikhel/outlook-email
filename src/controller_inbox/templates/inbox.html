@@ -91,6 +91,8 @@
           <form method="post" action="/inbox/{{ email.id }}/done?undo=1&next={{ back | urlencode }}">
             <button class="tiny ghost" type="submit">Undo</button>
           </form>
+          {% elif email is held and 'fraud_confirmed' not in email.flags %}
+          <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
           {% else %}
           <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
             <button class="tiny" type="submit" title="Mark as read and remove it from this list">Done</button>

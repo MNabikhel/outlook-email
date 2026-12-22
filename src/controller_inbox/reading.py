@@ -29,7 +29,6 @@ from controller_inbox.models import (
     MODEL_SAID,
     ActionItem,
     ActionStatus,
-    Changed,
     DocumentType,
     EmailRecord,
     Importance,
@@ -71,7 +70,7 @@ INFO_CATEGORIES = {DocumentType.NEWSLETTER, DocumentType.INTERNAL_FYI, DocumentT
 
 # Script tasks that guard a payment ("call before paying", "check this isn't a double entry"), or say that an email
 # couldn't be read: the model's reading adds its own tasks but never takes these away.
-SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "not_read_rule"}
+SAFEGUARD_SOURCES = {"caution_rule", "duplicate_rule", "pay_app_rule", "not_read_rule"}
 
 FRAUD_SUMMARY = (
     "Possible payment-instruction fraud — verify by phone before anything else. "
@@ -90,6 +89,12 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"  # what it asks isn't known: only Outlook opens it
     if {"bank_change_caution", "gift_card_request"} & set(flags):
         return "important"  # there is a call to make before any money goes
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by"} & set(flags):
+        return "important"  # whatever it is about, someone waits for the reader
+    if "for_information" in flags and category in ACTION_CATEGORIES:
+        return "informational"
+    if "vendor_form" in flags and category == DocumentType.TAX_DOCUMENT:
+        return "informational"
     if category == DocumentType.MEETING and importance in {Importance.CRITICAL, Importance.HIGH}:
         return "important"
     if category in INFO_CATEGORIES:
@@ -123,7 +128,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
-    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None)
+    # A certificate's figures are limits of cover, not an amount to show.
+    has_facts = bool(email.extracted.primary_invoice or email.extracted.primary_amount is not None) and email.category != DocumentType.INSURANCE
     if email.category in {DocumentType.NEWSLETTER, DocumentType.NOTIFICATION}:
         who = email.sender_name or email.sender_email or "an automated sender"
         return f"{label} from {who}: {email.subject}".strip()
@@ -133,9 +139,9 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return f"{label}: {lead}"
     bits = [label]
     if email.extracted.several:
-        bits = [f"{email.extracted.several} invoices"]
-    elif email.extracted.primary_invoice:
-        bits.append(email.extracted.primary_invoice)
+        bits = [email.extracted.invoice_label]
+    elif email.extracted.invoice_label:
+        bits.append(email.extracted.invoice_label)
     amount = email.extracted.primary_amount
     if amount is not None:
         bits.append(email.extracted.primary_amount_text)
@@ -404,18 +410,14 @@ def overlay_reading(
 
 def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None = None) -> EmailRecord:
     """Save a model reading. A message the user corrected is never overwritten (``ReadingRefused``)."""
-    while True:
-        email = store.get_email(email_id)
-        if email is None:
-            raise KeyError(email_id)
+    def read(email: EmailRecord) -> None:
         if is_corrected(email):
             raise ReadingRefused(f"Message {email_id} was corrected by you; the model reading was not saved.")
         overlay_reading(email, parsed, tz=tz)
-        try:
-            store.upsert_email(email, unless_changed=True)
-        except Changed:  # corrected or given a verdict this moment: on the email as it is now
-            continue
-        return store.get_email(email_id) or email
+
+    if (email := store.change_email(email_id, read)) is None:
+        raise KeyError(email_id)
+    return email
 
 
 def is_corrected(email: EmailRecord) -> bool:

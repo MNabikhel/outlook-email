@@ -2,12 +2,13 @@
 
 - By itself, once a day (``daily``): when CloseDesk starts, or at the end of the day's first run. The copy is made with
   SQLite's own backup, which gives one moment of the database while CloseDesk works on it, and is checked before it
-  counts. The newest ``KEEP`` stay in ``backups`` in the data folder. A copy that fails (the disk is full, say) stops
-  nothing and removes nothing.
+  counts. The newest ``KEEP`` stay in ``backups`` in the data folder, and one from before most of the mail was gone
+  (``_push_out``). A copy that fails (the disk is full, say) stops nothing and removes nothing.
 - Settings → Backups → Back up now (``make_zip``): one zip to keep somewhere else, with the settings and the AP cost
   codes.
 - A damaged database (``check``): the self-check names the newest copy in order, and the double-click launcher asks
-  whether to put it back (``ask``, ``put_back``). The damaged one is kept beside it, never deleted.
+  whether to put it back (``ask``, ``put_back``). The damaged one is kept beside it, never deleted. A database that is
+  gone or empty while a copy holds mail (``Gone``) is asked about the same way, before a new one is begun.
 
 Everything stays on this computer. A copy holds what the database holds: mail held as possible payment fraud is held in
 it too, and deleting the data folder deletes the copies with it.
@@ -26,7 +27,7 @@ import threading
 import time
 import zipfile
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
 
@@ -62,6 +63,10 @@ class Damaged(sqlite3.DatabaseError):
     """The database can be opened, and SQLite's own check finds it isn't in order."""
 
 
+class Gone(Damaged):
+    """There is no database, or nothing at all in it, while a copy still holds mail."""
+
+
 class NoRoom(OSError):
     """There isn't room for a copy on the disk."""
 
@@ -71,12 +76,14 @@ def folder(settings: Settings) -> Path:
 
 
 def copies(settings: Settings) -> list[Path]:
-    """The daily copies, newest first."""
+    """The daily copies, newest first. One dated past tomorrow was made while the computer's clock was ahead: when is
+    not known, so it counts as the oldest, and goes first (tomorrow's can be real: the time zone may have changed)."""
     try:
         found = [path for path in folder(settings).iterdir() if _day(path) and path.is_file()]
     except OSError:
         return []
-    return sorted(found, key=lambda path: path.name, reverse=True)
+    latest = datetime.now(settings.tz).date() + timedelta(days=1)
+    return sorted(found, key=lambda path: (_day(path) <= latest, path.name), reverse=True)
 
 
 def _day(path: Path) -> date | None:
@@ -116,10 +123,15 @@ def check(path: Path) -> None:
 
 
 def opens(settings: Settings) -> None:
-    """A quick look, for a start: raises when the database can't be opened at all."""
-    if settings.db_path.is_file():
-        with closing(sqlite3.connect(settings.db_path, timeout=30)) as conn:
-            conn.execute("SELECT COUNT(*) FROM sqlite_master").fetchone()
+    """A quick look, for a start: raises when the database can't be opened at all, and ``Gone`` when it isn't there or
+    nothing is in it although a copy holds mail. Asked before ``Store`` opens it, which would begin a new one."""
+    path = settings.db_path
+    begun = False
+    if path.is_file():
+        with closing(sqlite3.connect(path, timeout=30)) as conn:
+            begun = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'emails'").fetchone() is not None
+    if not begun and newest_good(settings) is not None:
+        raise Gone(f"{path.name} is empty" if path.is_file() else f"{path.name} isn't there")
 
 
 def look(settings: Settings) -> None:
@@ -139,6 +151,21 @@ def look_if_noted(settings: Settings) -> None:
         look(settings)
 
 
+def note_damage(settings: Settings, exc: BaseException) -> None:
+    """While CloseDesk runs: when ``exc`` says the database is damaged, leave the note, so the next start looks at the
+    whole of it and offers a copy. Nothing is written to the database."""
+    if is_damage(exc) and not (folder(settings) / _NOTE).is_file():
+        _leave_note(settings)
+
+
+def damage_said() -> str:
+    """What to say, anywhere in CloseDesk, when the database turns out to be damaged."""
+    return (
+        f"CloseDesk's database is damaged. Close CloseDesk and open it with {launcher()} in its folder: it asks whether to "
+        "put back a copy from before."
+    )
+
+
 def _leave_note(settings: Settings) -> None:
     try:
         folder(settings).mkdir(parents=True, exist_ok=True)
@@ -152,14 +179,31 @@ def _leave_note(settings: Settings) -> None:
 
 
 def newest_good(settings: Settings) -> Path | None:
-    """The newest daily copy that is in order, or None."""
+    """The newest daily copy that is in order and holds mail, or None."""
     for path in copies(settings):
         try:
-            check(path)
+            _check_copy(path)
             return path
         except (sqlite3.Error, OSError):
             log.warning("The copy %s isn't in order", path, exc_info=True)
     return None
+
+
+def _check_copy(path: Path) -> None:
+    """``check`` a copy, which also has mail in it: none is made without, and SQLite finds nothing wrong with an empty
+    file (left by a power cut, say)."""
+    check(path)
+    if not _mail_in(path):
+        raise Damaged("there is no mail in it")
+
+
+def _mail_in(path: Path) -> int:
+    """How many emails a copy holds; 0 when that can't be read."""
+    try:
+        with closing(sqlite3.connect(path, timeout=30)) as conn:
+            return conn.execute("SELECT COUNT(*) FROM emails").fetchone()[0]
+    except sqlite3.Error:
+        return 0
 
 
 # Making a copy ----------------------------------------------------------------------------------------------
@@ -180,8 +224,7 @@ def daily(store: Store, settings: Settings) -> Path | None:
                 return None
             _tidy(settings)
             made = _copy(settings, today)
-            for old in [path for path in copies(settings) if path != made][KEEP - 1:]:
-                old.unlink(missing_ok=True)
+            _push_out(settings, made)
             _failed_at.pop(key, None)
             _remember(store, "")
             return made
@@ -200,14 +243,33 @@ def fresh(store: Store, settings: Settings) -> Path:
         try:
             _tidy(settings)
             made = _copy(settings, folder(settings) / f"closedesk-{datetime.now(settings.tz):%Y-%m-%d}.db")
-            for old in [path for path in copies(settings) if path != made][KEEP - 1:]:
-                old.unlink(missing_ok=True)
+            _push_out(settings, made)
             _failed_at.pop(str(settings.db_path), None)
             _remember(store, "")
             return made
         except Exception as exc:
             log.warning("The copy of the database wasn't made", exc_info=True)
             raise RuntimeError(_failed(store, settings, exc)) from exc
+
+
+# A copy with this many times the mail of today's is from before most of it was gone.
+MUCH_MORE = 4
+
+
+def _push_out(settings: Settings, made: Path) -> None:
+    """Remove the copies beyond the newest ``KEEP``, but for one: when most of the mail is gone from today's (begun again
+    with an empty board, say), the newest from before stays until CloseDesk holds about as much again."""
+    others = [path for path in copies(settings) if path != made]
+    kept, old = others[: KEEP - 1], others[KEEP - 1 :]
+    if not old:
+        return
+    much = MUCH_MORE * max(1, _mail_in(made))
+    stays = None
+    if not any(_mail_in(path) >= much for path in kept):
+        stays = next((path for path in old if _mail_in(path) >= much), None)
+    for path in old:
+        if path != stays:
+            path.unlink(missing_ok=True)
 
 
 def make_zip(store: Store, settings: Settings) -> tuple[Path, str]:
@@ -305,12 +367,19 @@ def _copy(settings: Settings, target: Path, *, times: int = 1) -> Path:
             from_.backup(to)  # in one step: one moment of the database, while CloseDesk goes on reading and writing
             to.execute("PRAGMA journal_mode = DELETE")  # the copy is this one file, with nothing beside it
         check(part)
+        _to_disk(part)
         os.replace(part, target)
     finally:
         part.unlink(missing_ok=True)
         for suffix in ("-wal", "-shm", "-journal"):
             _side(part, suffix).unlink(missing_ok=True)
     return target
+
+
+def _to_disk(path: Path) -> None:
+    """Have the computer write the file out before it gets its name: a power cut then can't leave it empty."""
+    with open(path, "r+b") as handle:
+        os.fsync(handle.fileno())
 
 
 def _part(target: Path) -> Path:
@@ -380,8 +449,11 @@ def describe(store: Store, settings: Settings) -> dict:
 # Putting a copy back ----------------------------------------------------------------------------------------
 
 SINCE = (
-    "What came in or was done since that copy was made isn't in it. Mail from Outlook comes back with the next sync. Files "
-    "you dropped in are kept in inbox/processed, by day: drop those into inbox/incoming again."
+    "What came in or was done since that copy was made isn't in it. Mail that is still in the Outlook folders CloseDesk "
+    "reads comes back with the next sync. The rest is kept as files, to drop into inbox/incoming again: mail you have since "
+    "moved or deleted in Outlook is in inbox/processed/outlook, what you dropped in is in inbox/processed, by day (drop in "
+    "the day's whole folder, so each message keeps its files), and what couldn't be read is in inbox/failed. Mail that is "
+    "in CloseDesk already isn't added twice."
 )
 
 
@@ -394,17 +466,24 @@ def by_hand(settings: Settings, copy: Path) -> str:
     )
 
 
-def ask(settings: Settings, copy: Path, *, answer: Callable[[str], str] = input) -> bool:
-    """In the launcher's window: whether to put ``copy`` back, and do it on a yes. Returns whether it was."""
+def ask(settings: Settings, copy: Path, *, answer: Callable[[str], str] = input, gone: bool = False) -> bool:
+    """In the launcher's window: whether to put ``copy`` back, and do it on a yes. Returns whether it was. ``gone``: the
+    database isn't damaged but empty or not there, and CloseDesk begins with an empty board without a yes."""
     print(f"\nCloseDesk has a copy of its database from {said_day(copy)}, and that one is in order.")
     print(SINCE)
-    print("The damaged database is kept too, under another name, in the same folder.\n")
+    if not gone:
+        print("The damaged database is kept too, under another name, in the same folder.")
+    print()
     try:
-        said = answer("Put the copy back? Type Y and press Enter. (Just Enter leaves everything as it is.) ")
+        said = answer(f"Put the copy back? Type Y and press Enter. (Just Enter {'starts with an empty board' if gone else 'leaves everything as it is'}.) ")
     except (EOFError, KeyboardInterrupt):
-        said = ""
+        said, gone_on = "", False  # closed, not answered: asked again at the next start
+    else:
+        gone_on = gone
     if said.strip().lower() not in {"y", "yes"}:
-        print("\nNothing was changed.")
+        if gone_on:
+            Store(settings.db_path)  # begun, so it isn't asked again
+        print("\nNothing was put back. The copies stay where they are." if gone else "\nNothing was changed.")
         return False
     try:
         aside = put_back(settings, copy)
@@ -413,7 +492,8 @@ def ask(settings: Settings, copy: Path, *, answer: Callable[[str], str] = input)
         print(f"Close every CloseDesk window and open {launcher()} again. {by_hand(settings, copy)}")
         return False
     print(f"\nDone: CloseDesk uses the copy from {said_day(copy)} now.")
-    print(f"The damaged database is kept as {aside.resolve()}. Delete it once everything looks right.")
+    if not gone:
+        print(f"The damaged database is kept as {aside.resolve()}. Delete it once everything looks right.")
     return True
 
 
@@ -431,7 +511,8 @@ def put_back(settings: Settings, copy: Path) -> Path:
             raise OSError("CloseDesk is reading mail in another window")
         try:
             shutil.copyfile(copy, ready)  # the copy itself stays with the others
-            check(ready)
+            _check_copy(ready)
+            _to_disk(ready)
             for suffix in ("", "-wal", "-shm"):
                 if _side(database, suffix).exists():
                     _side(database, suffix).rename(_side(aside, suffix))

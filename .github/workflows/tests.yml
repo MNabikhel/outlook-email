@@ -66,8 +66,8 @@ jobs:
       - name: Install
         run: pip install -e ".[dev,ocr,tables]"
       - name: Test
-        # The browser tests run in their own job below.
-        run: pytest -q -m "not browser" --durations=25
+        # On every core, a file at a time. The browser tests run in their own job below.
+        run: pytest -q -m "not browser" -n auto --dist loadfile --durations=25
 
   # The launchers themselves, run as a person runs them: set-up from nothing, a second start, a renamed folder,
   # the dashboard answering, an update. Once with the machine's Python (nothing may be downloaded), once with
@@ -180,4 +180,4 @@ jobs:
           pip install -e ".[dev,ocr,tables,browser]"
           python -m playwright install --with-deps chromium
       - name: Test
-        run: pytest -q -m browser
+        run: pytest -q -m browser -n 2 --dist loadfile
