@@ -37,7 +37,13 @@ _NOT_HOLD = re.compile(
 )
 _NO_OK = re.compile(
     rf"\b(?:no|without(?: an?)?|needs? an|need an|missing an?|waiting (?:for|on) an)\s+ok(?:ay)?\b(?!\s+to\s+(?!pay))|\b{_A_BILL}\b[^?.!\n]{{0,40}}(?:\bnot\b|n['’]t\b)[^?.!\n]{{0,20}}\b(?:approved|ok(?:ay)?(?:['’]?e?d)?)\b|"
-    rf"\bunapproved\s+{_A_BILL}\b",
+    rf"\bunapproved\s+{_A_BILL}\b|^\W*(?:and\s+)?(?:what|which|anything|everything|all)\b[^?.!\n]{{0,40}}(?:\bnot\b|n['’]t\b)[^?.!\n]{{0,20}}\b(?:approved|ok(?:ay)?['’]?e?d)\b",
+    _I,
+)
+# "Which bills are not from Summit?", "all bills except Summit and Harbor's": whose are left out.
+_BUT_FROM = re.compile(
+    rf"\b{_A_BILL}\b[^?.!\n]{{0,60}}?(?P<out>(?:\bnot|n['’]t)\s+(?:from|sent\s+by)\s+|\b(?:except|excluding|besides|other\s+than|apart\s+from|but\s+not|leaving\s+out|not\s+counting)\s+(?:(?:for|from|the|those|ones|bills|invoices)\s+){{0,4}})"
+    r"(?P<who>[^?!\n]{2,80})",
     _I,
 )
 _OK = re.compile(
@@ -72,11 +78,12 @@ class Stands:
     """What Bills to pay says of the bills a question asks about: ``rows``, the page's own, or for retainage its rows by
     contract. ``named``: it asks about these bills alone, however they stand."""
 
-    kind: str  # "hold", "not_hold", "ok", "no_ok", "check" or "retainage"
+    kind: str  # "hold", "not_hold", "ok", "no_ok", "check", "retainage", or "but": it only leaves vendors out
     rows: list[dict[str, Any]]
     named: bool
     board: dict[str, Any]
     said: str = ""  # "due this week", when it asks only for those
+    but: str = ""  # "not from Summit"
     checks: dict[str, list[str]] = field(default_factory=dict)  # by email, what comparing its pay app says
 
     @property
@@ -138,14 +145,32 @@ def _named(store: Store, rows: list[dict[str, Any]], question: str) -> tuple[lis
     return rows, bool(terms or app)
 
 
+def _left_out(question: str) -> tuple[str, list[list[str]], str]:
+    """The question without the vendors it leaves out, the words of each of them, and how to say it."""
+    from controller_inbox import asked
+    from controller_inbox.assistant import _names_mail
+
+    if not (match := _BUT_FROM.search(question)) or _NOT_HOLD.search(question[match.start("out") :][:60]):
+        return question, [], ""
+    who = asked.without_amount(asked.without_due(match["who"]))
+    who = re.split(r"\s+(?:that|which|are|is|have|has|on hold|over|under|due|with|without)\b", who, maxsplit=1, flags=_I)[0].strip(" .,?!")
+    names = [(name.strip(), terms) for name in re.split(r"\s*,\s*(?:(?:or|and|nor)\s+)?|\s+(?:or|and|nor)\s+", who) if (terms := [term for term in _names_mail(name) if term not in _SAID])]
+    if not names:
+        return question, [], ""
+    rest = question[: match.start("out")] + " " + question[match.start("who") :].replace(who, " ", 1)
+    said = " or ".join(re.sub(r"['’]s?$", "", name) for name, _terms in names)
+    return rest, [terms for _name, terms in names], f"not from {said}"
+
+
 def look(store: Store, settings: Settings, question: str, today: date, *, about: list[str] | None = None, on_screen: EmailRecord | None = None, window=None, limit=None) -> Stands | None:
     """What Bills to pay says for a question about holds, OKs, retainage or pay apps that don't match; None when it
     asks none of it, or about something the page doesn't have (the mail is searched for that). ``about``: the emails
     of the last answer, when the question goes on about them; ``on_screen``: the email that is open."""
-    kind = kind_of(question)
+    question, away, but = _left_out(question)
+    kind = kind_of(question) or ("but" if away and not about else "")
     if not kind:
         return None
-    from controller_inbox.assistant import _found_in, on_screen_question
+    from controller_inbox.assistant import _found_in, _has_term, _spaced, on_screen_question
     from controller_inbox.fraud import attachments_locked
 
     if on_screen is not None and attachments_locked(on_screen):
@@ -165,6 +190,8 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
         rows = [row for row in rows if row["id"] in ids or any(one["email_id"] in ids for one in row.get("said", []))]
         if not rows:
             return None
+    if away:
+        rows = [row for row in rows if not any(all(_has_term(_spaced(f"{row.get('vendor') or ''} {row.get('who') or ''}"), term) for term in terms) for terms in away)]
     found = _named(store, rows, question) if not (about and points) else (rows, True)
     if found is None:
         return None
@@ -184,12 +211,14 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
     fits = {
         "hold": lambda row: bool(row["hold"]), "ok": lambda row: bool(row["ok"]), "check": lambda row: bool(row["check"]),
         "no_ok": lambda row: bills.is_owed(row) and not row["ok"] and not row["hold"], "not_hold": lambda row: bills.is_owed(row) and not row["hold"],
+        "but": lambda row: bills.is_owed(row) or bool(row["hold"]),
     }[kind]
     wanted = [row for row in rows if fits(row) and not (kind == "ok" and row["hold"] and _NOT_HOLD.search(question))]
     if asks_which and (wanted or not named):
         rows, named = wanted, False
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
     out.said = " and ".join(part.said for part in (limit, window) if part is not None)
+    out.but = but
     if kind == "check" and named:
         for email in store.get_emails(out.ids).values():
             cards = payapp.view(store, settings, email)
@@ -205,7 +234,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
 
     rows, one = stands.rows, len(stands.rows) == 1
     those = "This bill" if one else f"These {len(rows)} bills"
-    fell = f" and {stands.said}" if stands.said else ""
+    fell = "".join(f" and {said}" for said in (stands.said, stands.but) if said)
     lines: list[str] = []
 
     def listed(head: str, some: list[dict[str, Any]]) -> None:
@@ -232,6 +261,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
                 listed(f"{note if not lines else ''} No OK was found in your mail, or noted by you, for {'this bill' if len(rest) == 1 else 'these bills'}:".strip(), rest)
     else:
         some, none = {
+            "but": (f"{those} {'is' if one else 'are'} {fell[5:]}:", f"No bill to pay is {fell[5:]}."),
             "hold": (f"{those} {'is' if one else 'are'} on hold{fell}:", f"No bill is on hold{fell}."),
             "not_hold": (f"{those} {'is' if one else 'are'} not on hold{fell}:", f"No bill to pay was found that is not on hold{fell}."),
             "ok": (f"{those} {'has' if one else 'have'} an OK{fell}:", f"No bill has an OK{fell}, in your mail or noted by you."),
@@ -242,8 +272,10 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         lines += [_bill_line(row, numbers) for row in rows[:MOST]]
         if len(rows) > MOST:
             lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
-        if len(rows) > 1 and (sums := bills.totals(rows)):
-            lines.append(f"They add up to {' and '.join(sums)}.")
+        waits = sum(bool(row["hold"]) for row in rows) if stands.kind == "but" else 0
+        added = [row for row in rows if not row["hold"]] if waits else rows
+        if len(added) > 1 and (sums := bills.totals(added)):
+            lines.append(f"{f'Without the {waits} on hold, they' if waits else 'They'} add up to {' and '.join(sums)}.")
     if stands.kind == "hold" and not stands.named:
         if asks := len(stands.board["asks"]):
             lines.append(f"{'A colleague' if asks == 1 else f'{asks} emails from colleagues'} also asked to hold a payment, and it isn't clear which bill is meant: choose it on Bills to pay.")
