@@ -95,7 +95,7 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 **Settings → Sync inbox**, in the workspace, copies mail straight from classic Outlook on this computer, through Outlook's own programming interface: no Microsoft 365 app, no IT approval, nothing leaves the computer.
 
 - **Read only.** CloseDesk lists Outlook's folders, reads each folder's list of messages, and saves a `.msg` copy of each new one into `inbox/processed/outlook/`. It never moves, marks read, flags, categorizes, changes or deletes anything in Outlook (`tests/test_outlook_desktop.py` checks the code for any such call).
-- **What it follows.** Each sync copies new mail from the folders you pick (the Inbox and the folders inside it by default) received in the last 7, 30, 90 or 365 days. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; what you taught CloseDesk on it (a correction, a field, a fix on a page, a cost code) and the fraud log are kept. Mail moved to a folder that isn't synced stays.
+- **What it follows.** Each sync copies new mail from the folders you pick (the Inbox and the folders inside it by default) received in the last 7, 30, 90 or 365 days, and after CloseDesk was closed for longer than that, everything since a folder was last read. Read/unread, flags and moves between folders follow Outlook. Mail you delete in Outlook (in Deleted Items, Junk, or gone for good) is removed from CloseDesk; what you taught CloseDesk on it (a correction, a field, a fix on a page, a cost code) and the fraud log are kept. Mail moved to a folder that isn't synced stays.
 - **When.** **Sync automatically** syncs when CloseDesk starts and every 5, 15, 30 or 60 minutes while it's open; between starts it waits for Outlook to be open rather than starting Outlook in the background. With it off, **Sync now** syncs whenever you click it. **Process new mail** also syncs when automatic sync is on.
 - **Safe on a bad day.** A folder Outlook can't read this time removes nothing. A message counts as deleted only when it's in Deleted Items or Junk (in any language), or Outlook no longer has it anywhere: one archived or moved to another folder, even where Outlook gives it a new id, is found by its Message-ID and kept. A folder you picked that was renamed or deleted in Outlook is reported. The mail of a shared mailbox or archive that isn't open in Outlook just now stays as it is, with what you marked done, and its folder stays picked.
 - **Nothing left out unsaid.** A message Outlook wouldn't give is tried again at each sync, and until one works it is named on **Today** (its subject, folder and when it came) with the reason, so you can open it in Outlook.
@@ -359,7 +359,7 @@ For any inbox:
 For invoices, banking, payroll, and close (the finance profile adds the month-end view; the fraud and invoice checks run in every profile):
 
 - **Payment-instruction / BEC trap.** “Our bank details have changed, please wire today” is treated as critical. The only task is *verify by phone*; any other task the model suggests is removed, and the summary says to phone and not to pay.
-- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF).
+- **Duplicate invoice detection** on invoice number (the classic double-entry from a resent PDF). The email says which other one has the number and what differs, with **Same bill: close this copy** and **Different bills**, which is remembered.
 - **Missing attachment** when the body says “please see attached” and nothing arrived.
 - **Month-end countdown** and extra weight on recs, payroll, and workpapers in the last week of the month. A bank statement or workpaper that comes in the first ten days of a month is due five working days later: it belongs to the month being closed.
 - **Cash application** vs **AP invoice** vs **outgoing wire**, so remittances and bills are not one pile.
@@ -485,7 +485,9 @@ src/controller_inbox/
                     it, the task to check one that doesn't match, and the retainage held
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
+  same_bill.py      Two emails with one invoice number: which, what differs, and what you said of them
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
+  asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
@@ -538,6 +540,8 @@ src/controller_inbox/
                     CloseDesk started as (what it says and compares, whatever CloseDesk-Update puts in its folder); and
                     whose it is (its folder's and user's fingerprints, in /health): only your own is shown instead of a
                     second started
+  under_way.py      What CloseDesk is doing that closing it would cut off (mail, an answer, a backup), in one sentence:
+                    closing the window asks with it, and Update now waits with it
   updates.py        Whether a newer CloseDesk is out (asked of GitHub as it opens and once a day), the question the
                     first page asks about it, and Settings' Update button
   app_window.py     The CloseDesk window (`launch.py --app`, pywebview): starts CloseDesk and shows it, stops it when

@@ -11,7 +11,7 @@ import { getJSON, postJSON, unanswered } from "./api.js";
 
 const AGAIN_MS = 1000; // while GitHub is still being asked
 const TRIES = 30; // the asking waits a few seconds at most: past this, CloseDesk opens as normal
-const BUSY_MS = 2000; // while the mail being processed holds the update back
+const BUSY_MS = 2000; // while what is under way holds the update back
 const SLOW_MS = 5 * 60 * 1000;
 export const SLOW = "CloseDesk hasn't opened again yet. Its window says what it is doing; if it has closed, double-click CloseDesk.";
 // updates.OTHER_HERE, for a reply from an older CloseDesk that doesn't carry it.
@@ -151,9 +151,9 @@ function show(view, updating) {
       // Nothing answered (api.js says so with status 0; a bare fetch, with none): CloseDesk has stopped for an update
       // another tab or window asked for.
       if (unanswered(error) && view.elsewhere_message) return updatingElsewhere();
-      const busy = error.status === 409 && error.message === view.busy_message;
+      const busy = error.status === 409 && Boolean(view.busy_end) && error.message.endsWith(view.busy_end);
       say(error.message, busy ? "wait" : "error");
-      if (busy) waitForTheMail();
+      if (busy) waitUntilDone();
       else now.disabled = false;
     }
   }
@@ -184,8 +184,8 @@ function show(view, updating) {
     }
   }
 
-  // Refused while mail is being processed: offered again once that is done.
-  async function waitForTheMail() {
+  // Refused while something is under way (mail being processed, an answer, a backup): offered again once that is done.
+  async function waitUntilDone() {
     while (dialog.isConnected) {
       await pause(BUSY_MS);
       let found;
@@ -201,6 +201,7 @@ function show(view, updating) {
         say(view.done_message, "ok");
         return;
       }
+      if (line.textContent !== found.busy_message) say(found.busy_message, "wait"); // something else holds it back now
     }
   }
 
@@ -228,11 +229,11 @@ function show(view, updating) {
   // chat or the search), and that key must not update CloseDesk.
   later.focus();
   if (now && view.held) {
-    // Update now was refused while mail was processed (here, or on the page before this one loaded again).
+    // Update now was refused while something was under way (here, or on the page before this one loaded again).
     if (view.busy) {
       now.disabled = true;
       say(view.busy_message, "wait");
-      waitForTheMail();
+      waitUntilDone();
     } else {
       say(view.done_message, "ok");
     }

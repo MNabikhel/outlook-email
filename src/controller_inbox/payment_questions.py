@@ -17,32 +17,24 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import bills, fraud, links, mail_words, pay_word
+from controller_inbox import asked_numbers, bills, fraud, links, mail_words, pay_word, payapp
+from controller_inbox.asked_numbers import Named, same_number
 from controller_inbox.classify import AUTOMATED_SENDERS, own_words
 from controller_inbox.config import Settings
-from controller_inbox.extract import extract_fields
 from controller_inbox.later import day_label
 from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.money import fmt_money
-from controller_inbox.store import Store, invoice_key
+from controller_inbox.store import Store
 
 MOST_LINES = 6
+MOST_NUMBERS = 40  # of those an email names, this many are looked up
+NO_NUMBER = "An invoice with no number"
 MOST_EMAILS = 40  # of the emails that name one invoice, the newest this many are read
 UNREAD_DAYS = 180  # a file of theirs that couldn't be read counts for this long as where an invoice may be
 
 # What an email that asks can be filed as. One you filed as something else yourself is what you say it is.
 _ASKING_KINDS = {DocumentType.REPLY_NEEDED, DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT, DocumentType.OTHER, DocumentType.IMAGE_SCAN}
 
-_PLAIN_PREFIX = re.compile(r"^(?:invoice|inv|in|bill|no|nr)(?=\d)")
-_INVOICES_WORD = re.compile(r"(?<![^\W_])(?:invoices?|invs?\.?|bills?)(?![^\W_])", re.IGNORECASE)
-# Between two numbers of a list, and before its first: "invoices nos. 55120 ($2,310.00), 55163 and 55170".
-_BETWEEN = re.compile(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|[,;&+#:]|(?:and|or|nos?|numbers?|for)\b\.?)", re.IGNORECASE)
-_NUMBER = re.compile(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_/][A-Z0-9]*\d[A-Z0-9]*)*(?![\w%]|[.,/]\d)", re.IGNORECASE)
-_COUNTED = re.compile(r"\s{0,9}(?:(?:calendar\s+|business\s+)?days?|weeks?|months?|hours?|hrs|units?|pcs|pieces|pages?|copies|cy|lbs?|tons?|am|pm|x)\b", re.IGNORECASE)
-_MONTH_BEFORE = re.compile(r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*$", re.IGNORECASE)
-# A number with no "invoice" before it: "Following up on RC-2212", "Harbor 55120".
-_LOOSE = re.compile(r"(?<![\w$€£.,/-])(?:[A-Za-z]{1,6}[-#]?\d{2,10}(?:-\d+)*|\d{4,12}(?:-\d+)*)(?![\w%]|[.,/]\d)")
-_SUM_NEXT = re.compile(r"[^\d$€£\n]{0,20}([$€£])\s?(\d[\d,]*(?:\.\d\d)?)(?![\d.,]*\d)")
 _REMINDS = re.compile(r"\b(?:past\s+due|overdue|reminder|(?:second|third|final|2nd|3rd)\s+notice)\b", re.IGNORECASE)
 
 
@@ -68,76 +60,25 @@ def _colleague(email, home: str) -> bool:
     return bool(home) and fraud.domain_of(email.sender_email or "") == home
 
 
-def same_number(number: str | None) -> str:
-    """An invoice number as two people may write it: "INV-55120" and "55120" are one."""
-    return _PLAIN_PREFIX.sub("", invoice_key(number) or "")
-
-
-def _listed(text: str) -> list[str]:
-    """The numbers after "invoice" or "invoices": every one of "invoices 55120 ($2,310.00) and 55163". Not a year, a
-    date, or what is counted ("invoices 30 days past due")."""
-    found = []
-    for word in _INVOICES_WORD.finditer(text):
-        at, end = word.end(), min(len(text), word.end() + 400)
-        while at < end:
-            if between := _BETWEEN.match(text, at, end):
-                at = between.end()
-                continue
-            number = _NUMBER.match(text, at, end)
-            if number is None or _COUNTED.match(text, number.end()):
-                break
-            written = number.group(0)
-            if sum(ch.isdigit() for ch in written) >= (2 if written[0].isalpha() else 3) and not re.fullmatch(r"(?:19|20)\d\d(?:[-/]\d\d?[-/]\d\d?)?|\d{1,2}[-/]\d{1,2}[-/]\d{2,4}", written):
-                found.append(written)
-            at = number.end()
-    return found
-
-
 def names_one_we_have(store: Store, settings: Settings, email, own: str) -> bool:
-    """Whether one of several invoices an email asks about ("invoices 55120 and 55163") has an email of its own, from
-    the same company or, when a colleague asks, any."""
+    """Whether one of the invoices an email asks about, however it lists them, has an email of its own, from the same
+    company or, when a colleague asks, any."""
     from controller_inbox.pipeline import _brings_it
 
-    numbers = _listed(f"{email.subject}\n{own}")[:MOST_LINES]
+    numbers = asked_numbers.every_number(asked_numbers.read(f"{email.subject}\n{own}"))[:MOST_NUMBERS]
     ids = {i for found in store.mail_naming({number: number for number in numbers}).values() for i in found} - {email.id} if numbers else set()
     colleague = bool(ids) and _colleague(email, pay_word.home(store, settings))
     return any(_brings_it(head) and (colleague or _same_side(head, email)) for head in store.email_heads(sorted(ids)))
 
 
-def named(email: EmailRecord) -> list[tuple[str, bool, tuple[str, float] | None]]:
-    """The invoices an email's own words name, in their order: the number as written, whether it surely is one (one with
-    no "invoice" before it and no amount after it counts only when CloseDesk has that invoice), and the amount written
-    right after it. When its own words name none, those in what it quotes."""
-
-    def read(text: str, *, loose: bool) -> list[tuple[str, bool, tuple[str, float] | None]]:
-        fields = extract_fields(text, as_of=date.today())
-        credit = same_number(fields.credit_number)
-        orders = {links.po_key(number) for number in fields.po_numbers}
-        sure = {same_number(number): number for number in [*fields.invoice_numbers, *_listed(text)]}
-        maybe: dict[str, str] = {}
-        for match in _LOOSE.finditer(text) if loose else ():
-            number = match.group(0)
-            if links.po_key(number) in orders or _COUNTED.match(text, match.end()) or _MONTH_BEFORE.search(text[max(0, match.start() - 12) : match.start()]):
-                continue
-            if re.search(r"\b(?:po|p\.o\.|job|project|account|acct|order|contract|ext|phone|fax|check|ck|co)\b[\s.#:]{0,4}(?:no\.?|number)?[\s#:]{0,3}$", text[max(0, match.start() - 24) : match.start()], re.IGNORECASE):
-                continue
-            (sure if number[0].isalpha() and _SUM_NEXT.match(text, match.end()) else maybe).setdefault(same_number(number), number)
-        out = []
-        for key, number in [*sure.items(), *((key, number) for key, number in maybe.items() if key not in sure)]:
-            if key and key != credit:
-                says = None
-                places = [match.end() for match in re.finditer(rf"(?<![A-Za-z0-9]){re.escape(number)}(?![A-Za-z0-9])", text, re.IGNORECASE)]
-                for beside in (_SUM_NEXT.match(text, place) for place in places):
-                    if beside:
-                        says = (beside.group(1), float(beside.group(2).replace(",", "")))
-                        break
-                out.append((places[0] if places else len(text), number, key in sure, says))
-        return [item[1:] for item in sorted(out, key=lambda item: item[0])]
-
-    own = mail_words.unwrap(f"{email.subject}\n{own_words(email.body_text or '')}")
-    found = read(own, loose=True)
-    if not any(sure for _number, sure, _says in found) and not fraud.left_out_held(email):
-        found += [item for item in read(email.body_text or "", loose=False) if same_number(item[0]) not in {same_number(one[0]) for one in found}]
+def named(email: EmailRecord) -> list[Named]:
+    """The invoices an email's own words name, in their order (asked_numbers.py). When its own words surely name none,
+    those in what it quotes too."""
+    own = f"{email.subject}\n{own_words(email.body_text or '')}"
+    found = asked_numbers.read(own)
+    if not any(one.sure for one in found) and not fraud.left_out_held(email):
+        there = {same_number(one.number) for one in found}
+        found += [one for one in asked_numbers.read(email.body_text or "", loose=False) if same_number(one.number) not in there]
     return found
 
 
@@ -158,6 +99,7 @@ class _Asked:
         self._cards: dict[str, EmailRecord] = {}
         self._from_them: list[str] | None = None
         self._holds: dict[tuple[str, str], dict[str, Any]] | None = None
+        self._pay_apps: list[payapp.PayApp] | None = None
 
     def cards(self, ids: list[str]) -> list[EmailRecord]:
         """These emails without what they carry of held mail, the first received first."""
@@ -175,6 +117,19 @@ class _Asked:
             return ""
         whose = said["who"] if said["by"] == "mail" else "you"
         return f"{whose}, {said['day_label']}" + (f": {said['words']}" if whose == "you" and said["words"] else "")
+
+    def pay_apps(self) -> list[payapp.PayApp]:
+        """Every pay app in the mail (payapp.known), looked up once."""
+        if self._pay_apps is None:
+            self._pay_apps = payapp.known(self.store, self.settings, near=self.near)
+        return self._pay_apps
+
+    def replaced(self, bill: dict[str, Any]) -> bool:
+        """Whether a bill is a pay app that a newer one took the place of."""
+        if not bill["pay_app"]:
+            return False
+        mine = next((one for one in self.pay_apps() if (one.email_id, one.key) == (bill["id"], bill["key"])), None)
+        return mine is not None and payapp.replaced_by(mine, self.pay_apps()) is not None
 
     def from_them(self) -> list[str]:
         """The other emails from their side."""
@@ -250,23 +205,18 @@ def known(store: Store, settings: Settings, email: EmailRecord, today: date) -> 
     if not asks(email, colleague=_colleague(email, home)):
         return None
     asked = _Asked(store, settings, email, today, home)
-    numbers = named(asked.email)
-    ids = store.mail_naming({same_number(number): number for number, _sure, _says in numbers[:40]})
+    numbers = named(asked.email)[:MOST_NUMBERS]
     on_bills = set(store.unpaid_invoice_ids())
-    found = []
-    for number, sure, says in numbers[:40]:
-        line = _line(asked, number, says, [i for i in ids.get(same_number(number), []) if i != email.id], on_bills)
-        if sure or line["state"] in ("bill", "done", "off", "held"):
-            found.append(line)
+    found = _lines(asked, numbers, on_bills)
     lines, more, head = found[:MOST_LINES], max(0, len(found) - MOST_LINES), ""
     if not found and email.category == DocumentType.VENDOR_STATEMENT:
         return None  # what it lists is checked against the mail in a box of its own (statements.py)
     if not found and not asked.colleague:
         theirs = [i for i in asked.from_them() if i in on_bills]
         rows = [(card, bill) for card in asked.cards(theirs) if not fraud.attachments_locked(card) and _brings(card)
-                for bill in bills.of_one(store, settings, card, today, near=asked.near) if not bill["mark"]]
+                for bill in bills.of_one(store, settings, card, today, near=asked.near) if not bill["mark"] and not asked.replaced(bill)]
         rows.sort(key=lambda row: (row[1]["due"] or "9999", row[1]["received_at"] or ""))
-        lines, more = [_said(asked, card, bill, bill["invoice"] or "An invoice with no number", None, on_bills, "") for card, bill in rows[:MOST_LINES]], max(0, len(rows) - MOST_LINES)
+        lines, more = [_said(asked, card, bill, bill["invoice"] or bill["pay_app"] or NO_NUMBER, None, on_bills, "") for card, bill in rows[:MOST_LINES]], max(0, len(rows) - MOST_LINES)
         head = "They named no invoice. On your bills from them:" if lines else "They named no invoice, and none they sent is on your bills."
     foot = []
     if any(line["state"] in ("none", "named", "look") for line in lines) and (first := store.first_received()):
@@ -279,6 +229,39 @@ def known(store: Store, settings: Settings, email: EmailRecord, today: date) -> 
         "colleague": asked.colleague,
         "foot": " ".join([*foot, "CloseDesk can't see what has been paid."]),
     }
+
+
+def _lines(asked: _Asked, numbers: list[Named], on_bills: set[str]) -> list[dict[str, Any]]:
+    """A line for each invoice they name. One that only may be an invoice's number has one when it is here; joined
+    numbers have one each, unless they are one that is here."""
+    ids = asked.store.mail_naming({same_number(number): number for number in asked_numbers.every_number(numbers)[: 2 * MOST_NUMBERS]})
+
+    def line(one: Named) -> dict[str, Any]:
+        return _line(asked, one.number, one.says, [i for i in ids.get(same_number(one.number), []) if i != asked.email.id], on_bills)
+
+    found = []
+    for one in numbers:
+        if one.app:
+            found.append(_app_line(asked, one, on_bills))
+            continue
+        whole = line(one)
+        here = whole["state"] in _HERE
+        apart = [line(asked_numbers.alone(one, number)) for number in one.pieces] if one.pieces and not here else []
+        some = any(part["state"] in _HERE for part in apart)
+        if one.joined == "unsure" and some:
+            found.append(_blank(one.number, "look", f"it can't be told whether this is one invoice or several: {' and '.join(one.pieces)} {'is' if len(one.pieces) == 1 else 'may be'} here. Look there first",
+                                next(part["id"] for part in apart if part["state"] in _HERE)))
+        elif one.joined == "list" and apart and one.sure or one.joined == "range" and some:
+            between = [part for part in (line(asked_numbers.alone(one, number)) for number in one.between)]
+            for part in between:
+                if part["state"] not in _HERE:
+                    part.update(state="look", text=f"{part['text']}. They wrote {one.number}: check whether they mean it too")
+            found += [*apart[:1], *between, *apart[1:]]
+        elif one.sure or here:
+            found.append(whole)
+        else:
+            found += [part for part in apart if part["state"] in _HERE]
+    return list({row["number"]: row for row in found}.values())
 
 
 def _careful(asked: _Asked, lines: list[dict[str, Any]]) -> str:
@@ -307,6 +290,10 @@ def _heard_from(asked: _Asked) -> bool:
     return any(not mail_words.asks_when_paid(card.subject, own_words(card.body_text or "")) for card in asked.cards(ids[:MOST_EMAILS]))
 
 
+# The states of a line whose invoice came, or is on held mail: enough for a number that only may be an invoice's.
+_HERE = ("bill", "done", "off", "held")
+
+
 def _blank(number: str, state: str, text: str, email_id: str = "") -> dict[str, Any]:
     return {"number": number, "amount": "", "state": state, "text": text, "id": email_id, "theirs": False, "came": "", "due": "", "vendor": "", "check": "", "hold": "", "notes": []}
 
@@ -333,9 +320,7 @@ def _line(asked: _Asked, number: str, says: tuple[str, float] | None, ids: list[
     verify = "Another email about it is held as possible payment fraud: verify by phone"
     if theirs:
         # Not marked done before done, the first received before its copies.
-        card, bill = min(theirs, key=lambda pair: (pair[1]["mark"] != "", pair[0].received_at or ""))
-        done = next((other["marked_at"] for _card, other in theirs if other["mark"] == "done"), "")
-        line = _said(asked, card, bill, number, says, on_bills, done if not bill["mark"] else "")
+        card, line = _here(asked, theirs, number, says, on_bills)
         if held:
             line["text"] += f". {verify}"
             line["check"] = "held"
@@ -363,16 +348,68 @@ def _line(asked: _Asked, number: str, says: tuple[str, float] | None, ids: list[
                 return _blank(number, "look", f"the number is in “{card.subject}” ({asked.day(card.received_at)}), which CloseDesk didn't read as this invoice. Look there first", card.id)
             if (card.received_at or "") < (email.received_at or ""):
                 before.append(card)
-        since = (asked.today - timedelta(days=UNREAD_DAYS)).isoformat()
-        for unread in store.unread_files(asked.from_them(), since):
-            if links._real_file(unread):
-                return _blank(number, "look", f"not found, but CloseDesk couldn't read {unread.filename.rsplit(' › ', 1)[-1]} from their {asked.day(unread.received_at)} email. Look there first", unread.email_id)
+        if unread := _unread(asked, number):
+            return unread
     if before:
         card = max(before, key=lambda card: card.received_at or "")
         whose = "their" if not asked.colleague and _same_side(card, email) else f"{card.sender_name or card.sender_email}'s"
         what = "statement" if card.category == DocumentType.VENDOR_STATEMENT else "email"
         return _blank(number, "named", f"not in your mail, only named in {whose} {asked.day(card.received_at)} {what}{say}", card.id)
     return _blank(number, "none", f"not in your mail{say}", email.id)
+
+
+def _unread(asked: _Asked, number: str) -> dict[str, Any] | None:
+    """The line of an invoice that isn't here when a file of theirs couldn't be read: it may be in that."""
+    since = (asked.today - timedelta(days=UNREAD_DAYS)).isoformat()
+    for unread in asked.store.unread_files(asked.from_them(), since):
+        if links._real_file(unread):
+            return _blank(number, "look", f"not found, but CloseDesk couldn't read {unread.filename.rsplit(' › ', 1)[-1]} from their {asked.day(unread.received_at)} email. Look there first", unread.email_id)
+    return None
+
+
+def _app_line(asked: _Asked, one: Named, on_bills: set[str]) -> dict[str, Any]:
+    """What is known about a pay app they name by its number: from their side, or, when a colleague asks, anybody's."""
+    store, theirs, unsure = asked.store, [], []
+    mine = None if asked.colleague else set(asked.from_them())
+    here = [app for app in asked.pay_apps() if payapp.replaced_by(app, asked.pay_apps()) is None]
+    for card in asked.cards(list(dict.fromkeys(app.email_id for app in here if app.n in (one.app, None) and (mine is None or app.email_id in mine)))[:MOST_EMAILS]):
+        keys = {app.key: app.n for app in here if app.email_id == card.id}
+        for bill in bills.of_one(store, asked.settings, card, asked.today, near=asked.near):
+            if bill["key"] in keys and keys[bill["key"]] in (one.app, None):
+                (theirs if keys[bill["key"]] else unsure).append((card, bill))
+    if theirs:
+        return _here(asked, theirs, one.number, one.says, on_bills)[1]
+    if unsure and not asked.colleague:
+        card, _bill = unsure[-1]
+        return _blank(one.number, "look", f"a pay app with no number read came in {asked.day(card.received_at)}. Check whether it is this one", card.id)
+    return (None if asked.colleague else _unread(asked, one.number)) or _blank(one.number, "none", "not in your mail" + (f". They say {_sum(one.says)}" if one.says else ""), asked.email.id)
+
+
+def _here(asked: _Asked, rows: list[tuple[EmailRecord, dict[str, Any]]], number: str, says: tuple[str, float] | None, on_bills: set[str]) -> tuple[EmailRecord, dict[str, Any]]:
+    """The email that brought an invoice, of those that did, and its line: one not marked done before a done one, the
+    first received before its copies. Of two that differ (a corrected invoice, two vendors' same number) both are told,
+    and which one holds isn't guessed."""
+    copies = asked.store.closed_copies()  # closing another copy isn't doing the bill, and says which one holds
+    card, bill = min(rows, key=lambda pair: (pair[1]["mark"] != "", pair[0].id in copies, pair[0].received_at or ""))
+    rows = [pair for pair in rows if pair[1] is bill or pair[0].id not in copies]
+    done = next((other["marked_at"] for _card, other in rows if other["mark"] == "done"), "")
+    others = [(theirs, other) for theirs, other in rows if other is not bill and other["mark"] != "not_bill" and _differs(bill, other)]
+    if says and any(other["amount"] is not None and abs(says[1] - other["amount"]) <= 0.005 for _card, other in others):
+        says = None  # it is one of those told
+    line = _said(asked, card, bill, number, says, on_bills, done if not bill["mark"] else "")
+    if others:
+        last, other = max(others, key=lambda pair: pair[0].received_at or "")
+        what = ", ".join(part for part in (other["vendor"] if other["_from"] != bill["_from"] else "", other["amount_label"], f"due {_day(date.fromisoformat(other['due']), asked.today)}" if other["due"] else "") if part)
+        count = "Another" if len(others) == 1 else f"{len(others)} more came, the last"
+        line["text"] += f". {count}{' came' if len(others) == 1 else ''} in {asked.day(last.received_at)}: {what or 'no amount read'}. Check which one holds"
+        line["check"] = "several"
+    return card, line
+
+
+def _differs(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two bills with one number ask for different things. A day only worked out from when it came differs by itself."""
+    return (one["amount"], one["currency"]) != (other["amount"], other["currency"]) or one["_from"] != other["_from"] or bool(
+        one["due"] and other["due"] and one["due"] != other["due"] and not one["due_note"] and not other["due_note"])
 
 
 def _said(asked: _Asked, card: EmailRecord, bill: dict[str, Any], number: str, says: tuple[str, float] | None, on_bills: set[str], copy_done: str) -> dict[str, Any]:
@@ -447,7 +484,8 @@ def draft(box: dict[str, Any], hello: str) -> tuple[str, str]:
     said, look = [], []
     for line in box["lines"]:
         number, state = line["number"], line["state"]
-        if state in ("held", "look", "other", "off") or line["check"] == "held":
+        number = number[:1].lower() + number[1:] if number == NO_NUMBER or number.startswith("Pay app") else number
+        if state in ("held", "look", "other", "off") or line["check"] in ("held", "several"):
             said.append(f"We're checking {number} and will get back to you by [day].")
             look.append(f"Look at {number} in What you know first.")
         elif state in ("none", "named"):

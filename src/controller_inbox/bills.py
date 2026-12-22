@@ -79,9 +79,9 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     emails = store.get_emails([email_id for email_id in store.unpaid_invoice_ids() if only is None or email_id in only])
     # Held mail that names an invoice is shown too, whatever it is filed as: "our bank details changed" about a bill
     # here is the reason not to pay it as that email says.
-    warnings = [email for email in store.list_emails(held=True, done=False, limit=200) if email.extracted.primary_invoice and email.id not in emails]
+    warnings = [email for email in store.list_emails(held=True, done=False, limit=-1, brief=True) if email.extracted.primary_invoice and email.id not in emails]
     # Marking a held email done doesn't make it safe: what it says of a bill here is still not to be followed.
-    put_aside = [email for email in store.list_emails(held=True, done=True, limit=200) if email.extracted.primary_invoice]
+    put_aside = [email for email in store.list_emails(held=True, done=True, limit=-1, brief=True) if email.extracted.primary_invoice]
     away = store.later_days()
     coded = store.cost_codings_for(list(emails))
     marks = store.bill_marks(list(emails))
@@ -203,7 +203,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         day = None
     fields = invoice.fields
     app = invoice.pay_app
-    settled = invoice.amount is not None and invoice.amount <= 0 if app else bool(_NOTHING_DUE.search(invoice.text))
+    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text)
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
     vendor, via, source = (sender, "", "") if locked else _vendor(email, invoice, settings)
@@ -290,6 +290,12 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_conversation": email.conversation_id,
         "_copy_of": None,
     }
+
+
+def _nothing_due(text: str) -> bool:
+    """Whether an invoice says nothing is due. Most have no "0.00" anywhere, and searching pages of terms for the words
+    in front of it took most of the page's time."""
+    return ("0.00" in text or "0,00" in text) and bool(_NOTHING_DUE.search(text))
 
 
 def _po_said(orders: list[str]) -> str:
@@ -409,6 +415,8 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         same.sort(key=lambda bill: (bill["group"] == "old", bill["received_at"] or ""))
         anyones = not links.one_senders(same[0]["invoice"])
 
+        apart = {bill["id"]: store.different_bills(bill["id"]) for bill in same} if len(same) > 1 else {}
+
         def alike(bill: dict[str, Any], place: str, sha256: str) -> bool:
             return anyones or bill["_from"] == place or bool(sha256 and sha256 == bill["_sha256"])
 
@@ -417,7 +425,8 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             if not bill["counted"]:
                 continue
             what = (bill["amount"], bill["currency"])
-            theirs = [other for other in kept if alike(bill, other["_from"], other["_sha256"]) or other["vendor"].casefold() == bill["vendor"].casefold()]
+            others = [other for other in kept if other["id"] not in apart.get(bill["id"], ())]  # not those you said are another bill
+            theirs = [other for other in others if alike(bill, other["_from"], other["_sha256"]) or other["vendor"].casefold() == bill["vendor"].casefold()]
             if first := next((other for other in theirs if (other["amount"], other["currency"]) == what), None):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, "Another copy, counted once", (first["id"], first["key"])
                 continue
@@ -425,7 +434,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
                 bill["note"] = "Same invoice number as another bill, with a different amount"
-            elif bill["amount"] is not None and any((other["amount"], other["currency"]) == what for other in kept):
+            elif bill["amount"] is not None and any((other["amount"], other["currency"]) == what for other in others):
                 bill["note"] = "Another sender has a bill with this number and amount: check it isn't the same one"
             kept.append(bill)
         for bill in same:

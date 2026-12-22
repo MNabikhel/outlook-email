@@ -261,7 +261,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         sender_name=raw.sender_name,
         sender_email=raw.sender_email,
         received_at=raw.received_at.astimezone(timezone.utc).isoformat(),
-        body_text=body_text[:50_000],
+        body_text=_kept_body(body_text),
         body_preview=clean.body_preview[:500],
         has_attachments=has_files,
         outlook_importance=raw.outlook_importance,
@@ -676,6 +676,17 @@ def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawM
     return process_message(copy, store, settings, now=now)
 
 
+# Characters of an email's own text that are kept, as of a file's (documents.MAX_TEXT). The fraud check reads all of it when
+# the email comes, and what is kept each time it is checked again.
+MAX_BODY = 400_000
+
+
+def _kept_body(text: str) -> str:
+    if len(text) <= MAX_BODY:
+        return text
+    return f"{text[:MAX_BODY]}\n\n[This email goes on: CloseDesk keeps its first {MAX_BODY:,} characters. Open it in Outlook to read the rest.]"
+
+
 def invites(raw: RawMessage, email_id: str, now: datetime) -> list:
     """The meetings an email's invitations name: its .ics files, and the meeting of an Outlook meeting request, at
     most ``calendar_events.MAX_ROWS``, read within ``calendar_events.ICS_SECONDS`` for them all."""
@@ -929,6 +940,9 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     Everything else counts, as two copies of an invoice always did. Held or cautioned mail is never let off. Mail held as
     possible fraud is no duplicate of anything else: it is held, and flagged itself."""
     found = [other for other in holders if other != me.id]
+    if found:  # not those you said bring another bill (same_bill.py)
+        apart = store.different_bills(me.id)
+        found = [other for other in found if other not in apart]
     if not found:
         return []
     heads = {head.id: head for head in store.email_heads(found)}
@@ -1199,15 +1213,20 @@ def _refile_holders(store: Store, settings: Settings, email: EmailRecord, holder
 def possible_duplicate(store: Store, email: EmailRecord, *, fraud: str) -> bool:
     """Whether a stored email's invoice number is on another email too, as ``rescore_stored`` judges it, under the
     fraud level it is about to be filed under."""
+    return bool(repeats(store, email, fraud=fraud))
+
+
+def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
+    """The other emails a stored one may be a copy of (``possible_duplicate``)."""
     heads = store.email_heads([email.id])
     if not email.extracted.primary_invoice or not heads:
-        return False
+        return []
     from controller_inbox.links import conversation_members
 
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     me = heads[0]
     me.flags = []
-    return bool(_repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud))
+    return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud)
 
 
 def follow_hold_change(store: Store, settings: Settings, email: EmailRecord, *, now: datetime | None = None) -> None:

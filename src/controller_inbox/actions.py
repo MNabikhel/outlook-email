@@ -222,10 +222,10 @@ def extract_actions(
             "caution_rule",
         )
 
-    if "duplicate_invoice" in flags and fields.primary_invoice:
+    if "duplicate_invoice" in flags and fields.primary_invoice and not held:  # a held email is checked by phone, not as a copy
         add(
             f"Review possible duplicate invoice {fields.primary_invoice}",
-            "This invoice number was already seen on another message. Confirm it is not a double-entry.",
+            "Another email has this invoice number. The top of this email says which, and what differs.",
             as_of.isoformat(),
             Importance.HIGH,
             "duplicate_rule",

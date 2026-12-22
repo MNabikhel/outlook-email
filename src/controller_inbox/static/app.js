@@ -1328,15 +1328,15 @@
     return when.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: displayZone });
   }
 
-  async function showHistory() {
+  async function showHistory(limit = 100) {
     const query = historySearch.value.trim();
-    const response = await fetch(`/chats?q=${encodeURIComponent(query)}`).catch(() => null);
+    const response = await fetch(`/chats?q=${encodeURIComponent(query)}&limit=${limit}`).catch(() => null);
     if (!response || !response.ok) {
       const why = response ? `Past conversations couldn't be loaded (the server said ${response.status}).` : NOT_ANSWERING;
       historyList.innerHTML = `<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`;
       return;
     }
-    const saved = (await response.json()).chats;
+    const { chats: saved, total } = await response.json();
     if (!saved.length) {
       historyList.innerHTML = `<li class="chat-history-empty">${query ? "No conversation mentions that." : "Your conversations will show up here."}</li>`;
       return;
@@ -1361,6 +1361,12 @@
         );
       })
       .join("");
+    if (total > saved.length) {
+      historyList.insertAdjacentHTML(
+        "beforeend",
+        `<li class="chat-history-empty">The newest ${saved.length} of ${total}. <button type="button" class="tiny ghost" data-chat-more="${limit}">Show more</button></li>`
+      );
+    }
   }
 
   function toggleHistory() {
@@ -1634,13 +1640,19 @@
     let searchTimer = null;
     historySearch.addEventListener("input", () => {
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(showHistory, 200);
+      searchTimer = setTimeout(() => showHistory(), 200);
     });
     chat.addEventListener("click", (event) => {
       const open = event.target.closest("[data-chat-open]");
       if (open) {
         closeHistory();
         return loadChat(open.dataset.chatOpen);
+      }
+      const more = event.target.closest("[data-chat-more]");
+      if (more) {
+        const had = Number(more.dataset.chatMore);
+        // The first conversation it brings has the focus, as the button pressed is gone.
+        return showHistory(had + 100).then(() => historyList.querySelectorAll("[data-chat-open]")[had]?.focus());
       }
       const remove = event.target.closest("[data-chat-delete]");
       if (remove) return deleteChat(remove.dataset.chatDelete);

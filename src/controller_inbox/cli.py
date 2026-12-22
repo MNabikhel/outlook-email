@@ -590,7 +590,7 @@ def _run(settings: Settings, store: Store, args) -> int:
         _open_browser_soon(url)
     # The dashboard opens first; the new mail is read behind it, its progress on the page's top bar (a local model
     # can take a minute an email: it read all of it before the page opened).
-    return _serve(settings, store, host=host, port=port, startup=lambda job_progress: _read_behind(read_new_mail, progress, job_progress))
+    return _serve(settings, store, host=host, port=port, startup=lambda job_progress, stopping: _read_behind(read_new_mail, progress, job_progress, stopping))
 
 
 def _shortcut_beside_an_open_one() -> None:
@@ -608,7 +608,7 @@ def _shortcut_beside_an_open_one() -> None:
 
 # What the launcher window calls each step of a run (shorter than the pages' web_api.STAGES for some).
 _STEPS = {
-    "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "rereading": "Re-reading file",
+    "waiting": "Waiting for the run before to end", "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "rereading": "Re-reading file",
     "reading": "Model reading", "summarizing": "Summarizing attachments", "vision": "Reading scans with the vision model",
     "indexing": "Indexing for search", "rechecking": "Checking for fraud again", "linking": "Looking for related mail", "digest": "Writing digest",
 }
@@ -621,19 +621,35 @@ def _progress_line(stage: str, done: int, total: int, note: str) -> str:
     return f"  {_STEPS.get(stage, stage)}{suffix}" + (f": {note[:100]}" if note else "")
 
 
-def _read_behind(read_new_mail, say, show) -> dict:
+# How long the start's reading waits for another run to end, and how often it looks. A CloseDesk just closed can take 15
+# seconds to end, its run with it: opened again meanwhile, the new mail wasn't read, and nothing said so.
+BUSY_WAIT, BUSY_LOOK = 60.0, 2.0
+
+
+def _read_behind(read_new_mail, say, show, stopping=lambda: False) -> dict:
     """The start's reading of new mail, as the page's background job: its progress on the page (``show``) and in this
-    window (``say``), and what it did in this window when done."""
+    window (``say``), and what it did in this window when done. ``stopping``: whether it was asked to stop."""
     from controller_inbox.overnight import RunBusy
 
     def both(stage: str, done: int, total: int, note: str) -> None:
         show(stage, done, total, note)
         say(stage, done, total, note)
 
+    def once_free() -> dict:
+        until = time.monotonic() + BUSY_WAIT
+        while True:
+            try:
+                return read_new_mail(both)
+            except RunBusy:
+                if stopping() or time.monotonic() >= until:
+                    raise
+                both("waiting", 0, 0, "")
+                time.sleep(BUSY_LOOK)
+
     try:
-        result = read_new_mail(both)
+        result = once_free()
     except RunBusy as exc:
-        # The overnight schedule (or another run) is reading now: nothing the user did, so the page says nothing.
+        # The overnight schedule (or another run) is reading, and goes on: nothing the user did, so the page says nothing.
         print(exc, flush=True)
         return {"kind": "outlook", "quiet": True, "message": str(exc)}
     except Exception as exc:
@@ -841,7 +857,7 @@ def _graph_mailbox(settings: Settings, *, interactive: bool = False):
 
 def _serve(settings: Settings, store: Store, host: str | None, port: int | None, *, startup=None) -> int:
     """Run the dashboard. ``startup``: work for the page's background job as it opens (``run``'s reading of new
-    mail), given the job's progress function. Returns 0, or ``updates.UPDATE_AND_RESTART`` when Settings' Update
+    mail), given the job's progress function and whether it was asked to stop. Returns 0, or ``updates.UPDATE_AND_RESTART`` when Settings' Update
     button stopped it."""
     from controller_inbox.web import allowed_hosts, create_app, is_loopback
 
@@ -861,7 +877,8 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
         return 0  # before this one starts reading the new mail beside it
     if startup is not None:
         # Before the automatic sync's first check, so the two don't both start: it waits while this runs.
-        app.state.job.start(startup, about={"kind": "startup", "auto": True})
+        job = app.state.job
+        job.start(lambda progress: startup(progress, lambda: job.stopping), about={"kind": "startup", "auto": True})
     # Automatic Outlook sync while the dashboard is open (Settings → Sync inbox).
     app.state.start_outlook_sync()
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the

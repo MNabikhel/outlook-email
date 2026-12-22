@@ -121,3 +121,64 @@ def test_a_long_text_takes_no_long_time(text):
     started = time.perf_counter()
     read(text)
     assert time.perf_counter() - started < 5
+
+
+def _table(*rows: str, total: str) -> str:
+    """A statement's table as its text has it: the first row is the headings."""
+    heads = rows[0].split(" | ")
+    return "\n".join(["[table]", rows[0], *(" | ".join(f"{head}: {value or '(empty)'}" for head, value in zip(heads, row.split(" | "))) for row in rows[1:]), f"Total Due: ${total}"])
+
+
+@pytest.mark.parametrize("head, words", [
+    ("Terms", "Due on receipt"), ("Terms", "1.5% interest after 30 days"), ("Job Site", "1200 CR 214"), ("Description", "Check valves 4 in"),
+    ("Description", "Return air grilles"), ("Description", "Service charge - elevator"), ("Description", "1200 CR 214"),
+])
+def test_words_about_an_invoice_dont_make_it_a_payment(head, words):
+    found = read(_table(f"Invoice | Date | {head} | Balance", "88121 | 11/03/2026 | Net 30 | 1,204.80", f"88140 | 12/10/2026 | {words} | 640.00", total="1,844.80"))
+    assert [(line.number, line.kind, str(line.amount)) for line in found.lines] == [("88121", "invoice", "1204.80"), ("88140", "invoice", "640.00")]
+    assert found.named == {"88121", "88140"}
+
+
+def test_payments_credits_and_finance_charges_stay_what_they_are():
+    found = read(_table("Date | Type | Invoice | Description | Amount", "11/03/2026 | Invoice | 88121 | Return air grilles | 1,204.80", "11/20/2026 | Payment |  | Check 1041 | -200.00",
+                        "11/21/2026 | Credit | CM-9 | Valves | -100.00", "12/01/2026 | Finance charge | FC-12 | November | 12.00", total="916.80"))
+    assert [line.kind for line in found.lines] == ["invoice", "payment", "credit", "charge"]
+
+
+def test_a_part_after_a_point_is_of_the_number():
+    found = read(_table("Invoice | Date | Balance", "1041.1 | 11/02/2026 | 4,200.00", "1041.2 | 11/12/2026 | 900.00", total="5,100.00"))
+    assert [(line.number, str(line.amount)) for line in found.lines] == [("1041.1", "4200.00"), ("1041.2", "900.00")]
+    assert [line.number for line in read("11/02/2026 Invoice 1041.1 $4,200.00\n11/12/2026 Invoice 1041.2 $900.00\nTotal due $5,100.00").lines] == ["1041.1", "1041.2"]
+    # Two digits after the point could be cents: read right or not at all.
+    assert _open(_table("Invoice | Date | Balance", "1041.11 | 11/02/2026 | 4,200.00", "1041.12 | 11/12/2026 | 900.00", total="5,100.00")) == {}
+
+
+@pytest.mark.parametrize("text", [
+    _table("Invoice | Due Date | Invoice Date | Balance", "88121 | 12/03/2026 | 11/03/2026 | 1,204.80", "88140 | 11/20/2026 | 10/05/2026 | 640.00", total="1,844.80"),
+    _table("Invoice | Due Date | Date | Balance", "88121 | 12/03/2026 | 11/03/2026 | 1,204.80", "88140 | 11/20/2026 | 10/05/2026 | 640.00", total="1,844.80"),
+    "Invoice 88121 12/03/2026 11/03/2026 1,204.80\nInvoice 88140 11/20/2026 10/05/2026 640.00\nTotal due $1,844.80",
+])
+def test_the_due_date_is_not_the_invoices_date(text):
+    assert [line.date for line in read(text).lines] == [(2026, 11, 3), (2026, 10, 5)]
+
+
+def test_only_a_due_date_gives_no_invoice_date():
+    assert [line.date for line in read(_table("Invoice | Due Date | Balance", "88121 | 12/03/2026 | 1,204.80", total="1,204.80")).lines] == [None]
+
+
+@pytest.mark.parametrize("heads", ["Date | Type | Reference | Due Date | Amount | Balance", "Date | Type | Ref No. | Due Date | Amount | Open Balance", "Date | Type | Num | Due Date | Amount | Open Balance"])
+def test_the_number_of_a_row_that_says_it_is_an_invoice_can_be_under_reference(heads):
+    last = "640.00" if "Open" in heads else "1,844.80"
+    found = read(_table(heads, "11/03/2026 | Invoice | 88121 | 12/03/2026 | 1,204.80 | 1,204.80", f"11/10/2026 | Invoice | 88140 | 12/10/2026 | 640.00 | {last}", total="1,844.80"))
+    assert [(line.number, str(line.amount)) for line in found.lines] == [("88121", "1204.80"), ("88140", "640.00")]
+
+
+FORWARD = ("Date | Description | Charges | Credits | Balance", "11/01/2026 | Balance Forward |  |  | 3,000.00", "11/02/2026 | Payment - thank you |  | 3,000.00 | 0.00",
+           "11/02/2026 | Invoice 1041 | 4,200.00 |  | 4,200.00", "11/12/2026 | Invoice 1052 | 900.00 |  | 5,100.00")
+
+
+def test_a_balance_forward_paid_off_on_the_statement_is_no_longer_owed():
+    found = read(_table(*FORWARD, total="5,100.00"))
+    assert not found.why and _open(_table(*FORWARD, total="5,100.00")) == {"1041": Decimal("4200.00"), "1052": Decimal("900.00")}
+    part = [row.replace("3,000.00 | 0.00", "2,000.00 | 1,000.00") for row in FORWARD]
+    assert read(_table(*part, total="6,100.00")).why == "forward"
