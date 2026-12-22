@@ -452,7 +452,7 @@ function coding(d, ctx) {
     h(
       "div",
       { class: "row-actions" },
-      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({}) }, "check") : null,
+      c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({ shown: c.codes.map((item) => item.code) }) }, "check") : null,
       picker
     )
   );

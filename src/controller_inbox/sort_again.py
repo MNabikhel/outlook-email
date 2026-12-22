@@ -283,7 +283,6 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
             if changed:
                 done.before.setdefault(email_id, Was.of(stored))
                 store.upsert_email(email, conn=conn)
-                store.quiet_new_tasks(email_id, [item.id for item in stored.actions], conn=conn)
                 for replaced in store.replaced_invitations(email_id, conn=conn):  # as when it was read first
                     store.drop_open_tasks(replaced, source="meeting", conn=conn)
                 same_invoice = judged.numbers.changed(email_id, conn)
@@ -335,14 +334,12 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
         att.document_type, att.document_confidence, att.classification_reasons = kind.document_type, kind.confidence, kind.reasons
         att.extracted_fields = teach.file_read_again(store, email, att, sent)
     email.extracted = teach.email_read_again(email, sent)
-    away = {item.id for item in email.actions if item.status == ActionStatus.SNOOZED}
-    for item in email.actions:  # one put away with its email goes like an open one when it isn't asked for any more
-        item.status = ActionStatus.OPEN if item.id in away else item.status
     check = fraud.assess_email(store, ctx, email)
     pipeline.score_again(store, settings, email, check, now=now, as_of=received_day(stored.created_at, settings.tz, fallback=today),
                          kinds=kinds, numbers=numbers)
-    for item in email.actions:
-        item.status = ActionStatus.SNOOZED if item.id in away else item.status
+    was = {item.id: item.status for item in stored.actions}
+    for item in email.actions:  # put away or done with its email, as it was: ``Store.upsert_email`` says so of a new one
+        item.status = was.get(item.id, item.status)
     held = fraud.attachments_locked(email)
     if fraud.attachments_locked(stored) and not held:
         return stored, None  # only you let it go

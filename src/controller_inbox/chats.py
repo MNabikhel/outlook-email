@@ -87,7 +87,10 @@ def add_file(store: Store, settings: Settings, chat_id: str, filename: str, cont
         "sha256": hashlib.sha256(data).hexdigest(),
         "text": text,
     }
-    store.add_chat_file(chat_id, row)
+    if not store.add_chat_file(chat_id, row):
+        # Deleted while the file was being read: nothing of it stays.
+        delete(store, settings, chat_id)
+        raise ValueError(f"This conversation was deleted, so {name} wasn't added.")
     return row
 
 

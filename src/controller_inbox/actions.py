@@ -15,6 +15,7 @@ from controller_inbox.models import (
     ActionItem,
     ActionStatus,
     DocumentType,
+    EmailRecord,
     ExtractedFields,
     Importance,
 )
@@ -386,6 +387,19 @@ def extract_actions(
         add(f"Accept or decline: {subject}", "Meeting invitation waiting on your answer.", due, Importance.MEDIUM, "meeting")
 
     return items
+
+
+def tasks_before(email: EmailRecord) -> list[ActionItem]:
+    """An email's tasks as the user left them, for reading or filing it again. On an email put away until later
+    (later.py) the open ones are only quiet until it is back, and on one marked done they were done with it, not one by
+    one: a new reading that doesn't ask for one replaces it, as on any other email, or it would come back beside the
+    task that took its place. (``Store.upsert_email`` saves them quiet, or done, again.)"""
+    return [
+        replace(item, status=ActionStatus.OPEN)
+        if (item.status == ActionStatus.SNOOZED and email.away) or (item.status == ActionStatus.DONE and item.id in email.done_with)
+        else item
+        for item in email.actions
+    ]
 
 
 def statement_task(subject: str) -> tuple[str, str]:
