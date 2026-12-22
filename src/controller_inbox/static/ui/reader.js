@@ -5,6 +5,7 @@ import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } fro
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
+import { toReview } from "./lists.js";
 import { findInParts, piecesFound } from "./find.js";
 
 const enc = encodeURIComponent;
@@ -16,6 +17,10 @@ function btn(label, attrs = {}, iconName = "") {
   const { class: cls = "", ...rest } = attrs;
   return h("button", { type: "button", ...rest, class: `btn ${cls}` }, iconName ? icon(iconName, 15) : null, h("span", null, label));
 }
+
+/** A click handler that leaves out the second click of a double-click: the first has done it, and what is under the
+    mouse by then is another email's button, or the one that undoes it. */
+const once = (act) => (event) => (event.detail > 1 ? undefined : act(event));
 
 /* ---------- Header and toolbar ---------- */
 
@@ -41,7 +46,14 @@ function toolbar(d, ctx) {
     h("button", { type: "button", class: "icon-btn", title: "Next (j)", "aria-label": "Next email", onclick: () => ctx.step(1) }, icon("down"))
   );
   showPosition(place, ctx);
-  const doneBtn = btn(d.done ? "Undo done" : "Done", { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list" : "Mark done (e)", onclick: () => ctx.emailDone(d, !d.done) }, d.done ? "undo" : "check");
+  // Held as possible payment fraud: its warning first, as on its row. Done once it is answered (Not fraud, or This is fraud).
+  const doneBtn = toReview(d)
+    ? btn("Review warning", { class: "btn-danger-quiet", title: "Go to the fraud check (e)", dataset: { keep: "done" }, onclick: () => ctx.review() }, "fraud")
+    : btn(
+        d.done ? "Undo done" : "Done",
+        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once(() => ctx.emailDone(d, !d.done)) },
+        d.done ? "undo" : "check"
+      );
   return h(
     "div",
     { class: "rd-bar" },
@@ -222,7 +234,8 @@ function tasks(d, ctx) {
               "aria-checked": done ? "true" : "false",
               "aria-label": done ? `Reopen: ${task.title}` : `Mark done: ${task.title}`,
               title: done ? "Reopen" : "Mark done",
-              onclick: () => ctx.taskStatus(task, done ? "open" : "done", d),
+              dataset: { keep: `task ${task.id}` },
+              onclick: once(() => ctx.taskStatus(task, done ? "open" : "done", d)),
             },
             icon("check", 13)
           ),
@@ -793,14 +806,14 @@ function correction(d, ctx) {
     { class: "rd-sec rd-fold", open: left.open ? true : null, ontoggle: note, oninput: note },
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
-    h("div", { class: "correct-form" }, select, reason, btn("Save and learn", { class: "btn-sm btn-primary", onclick: save }))
+    h("div", { class: "correct-form" }, select, reason, btn("Save and learn", { class: "btn-sm btn-primary", onclick: once(save) }))
   );
   return fold;
 }
 
 /* ---------- Actions that talk to the server ---------- */
 
-async function openOriginal(d) {
+export async function openOriginal(d) {
   try {
     const data = await postJSON(`${mailPath(d.id)}/open`);
     toast(data.message || "Opening…");
@@ -954,7 +967,7 @@ function newReply(id, name, left) {
   return box;
 }
 
-function draftReply(d, root) {
+export function draftReply(d, root) {
   const box = replyBox(d, { open: true });
   if (!box.isConnected) $(".rd-head", root).after(box);
   const text = $(".draft-text", box);
@@ -970,6 +983,60 @@ function askVendor(d, root) {
   if (!box.isConnected) $(".rd-head", root).after(box);
   box.write({ about: "statement" });
   box.scrollIntoView({ block: "center" });
+}
+
+/* ---------- A pay application ---------- */
+
+// Its lines as the form was read, each a click from its place on the page, and what re-adding them and last month's
+// pay app say (payapp.py): the server writes the words, so the classic page says the same.
+const CHECK_LOOK = { wrong: ["chip-warn", "alert"], look: ["", "info"], ok: ["chip-ok", "check"], none: ["faint", "info"] };
+
+function payApp(d, ctx) {
+  return (d.pay_apps || []).map((app) => {
+    const file = d.attachments.find((one) => one.n === app.file) || {};
+    const tab = file.preview && app.page ? "page" : file.tables && !app.page ? "tables" : "text";
+    // The page and the line it is opened for: pageView scrolls to its box and marks it, once.
+    const go = (key) => () => {
+      if (tab !== "page") return;
+      keep(d.id, `page-${app.file}`, app.page > 1 ? app.page : null);
+      keep(d.id, `box-${app.file}`, key);
+    };
+    const link = (key, words, attrs) => h("a", { href: ctx.fileUrl(app.file, tab), dataset: { nav: "" }, onclick: go(key), ...attrs }, words);
+    return section(
+      app.title,
+      { class: "pay-app", aside: app.period ? h("span", { class: "rd-h-aside" }, app.period) : null },
+      app.several ? h("p", { class: "muted small" }, app.name) : null,
+      app.said ? h("p", { class: "pay-said" }, app.said) : null,
+      app.trouble ? h("p", { class: "note" }, app.trouble) : null,
+      app.lines.length
+        ? h(
+            "table",
+            { class: "pay-lines" },
+            h(
+              "tbody",
+              null,
+              app.lines.map((line) =>
+                h("tr", { class: line.key === "due" ? "is-due" : null }, h("td", { class: "pay-no" }, line.line), h("th", { scope: "row" }, line.label), h("td", { class: "num" }, link(line.key, line.value, { title: "Show where it is on the page" })))
+              )
+            )
+          )
+        : null,
+      app.checks.length
+        ? h(
+            "ul",
+            { class: "pay-checks" },
+            app.checks.map((check) => {
+              const [look, sign] = CHECK_LOOK[check.level];
+              const at = check.email_id ? check.text.indexOf(check.named) : -1;
+              const words = at < 0 ? check.text : [check.text.slice(0, at), h("a", { href: `/app/mail/${encodeURIComponent(check.email_id)}`, dataset: { nav: "" } }, check.named), check.text.slice(at + check.named.length)];
+              return h("li", { class: `is-${check.level}` }, h("span", { class: `chip ${look}`, "aria-hidden": "true" }, icon(sign, 12)), h("span", null, words, check.note ? h("small", null, check.note) : null));
+            })
+          )
+        : null,
+      app.notes.map((note) => h("p", { class: "muted small" }, note)),
+      app.trouble ? h("p", null, link(null, "Open the page", { class: "btn btn-sm" })) : null
+    );
+  });
 }
 
 /* ---------- The email ---------- */
@@ -990,6 +1057,7 @@ export function emailView(d, ctx) {
         replyBox(d),
         alertBox(d),
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
+        payApp(d, ctx),
         knownBox(d),
         payingCard(d, ctx),
         facts(d, ctx),
@@ -1352,7 +1420,7 @@ let stopOpenDrawing = null;
 window.addEventListener(
   "keydown",
   (event) => {
-    if (event.key !== "Escape" || isTyping(event.target)) return;
+    if (event.key !== "Escape" || isTyping(event.target, { text: true })) return;
     if (stopOpenDrawing && stopOpenDrawing()) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1896,6 +1964,13 @@ function pageView(data, ctx) {
       )
     );
     keys.hidden = !fields.length;
+    // Opened from a figure of the email's pay app card: its box, once.
+    const wanted = kept(email.id, `box-${file.n}`);
+    if (wanted) {
+      keep(email.id, `box-${file.n}`, null);
+      const line = fields.find((field) => field.key === wanted);
+      if (line && line.region !== null) reveal(line.region);
+    }
 
     const told = [];
     if (view.source === "text") told.push("Read from the file's own text (exact): each box is exactly what the file says.");

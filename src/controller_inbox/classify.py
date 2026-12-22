@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 
-from controller_inbox import mail_words
+from controller_inbox import mail_words, payapp
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 from controller_inbox.sealed import not_opened
@@ -1485,7 +1485,7 @@ def classify_document(
     own_domains: frozenset[str] | set[str] = frozenset(),
 ) -> Classification:
     """``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``. ``empty``: the file has no
-    bytes. ``own_domains``: the user's own mail domains, to tell their company's invoice from one to pay."""
+    bytes. ``own_domains``: the user's own mail domains, to tell their company's invoice or pay application from one to pay."""
     if empty and not extracted_text.strip():
         # Its name says what it was meant to be ("statement.pdf"), but there is nothing in it to work on.
         return Classification(DocumentType.OTHER, 0.2, ["empty file"], importance=Importance.LOW, importance_score=20)
@@ -1497,6 +1497,11 @@ def classify_document(
         extracted_text=extracted_text,
         payment_rule=payment_rule,
     )
+    if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores and (app := payapp.read(extracted_text)):
+        # A bill in its own form, as a workbook too, whatever other words are on it.
+        if payapp.is_ours(app, own_domains):
+            return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
+        return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
     if DocumentType.AP_INVOICE in scores and only_mentions_an_invoice(subject, body, own_file=True):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):

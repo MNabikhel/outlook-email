@@ -48,6 +48,14 @@ class Invoice:
     due_note: str = ""
     # The email's other files that look like invoices and couldn't be read as one.
     unread: tuple[str, ...] = ()
+    # An invoice that came with a pay application of another amount: which one ("pay app 4"). Most likely a supplier's
+    # bill sent to back it up, so it is listed and not added up.
+    came_with: str = ""
+
+    @property
+    def pay_app(self) -> dict:
+        """The pay application it is (payapp.py), or empty."""
+        return self.file.extracted_fields.pay_app if self.file is not None else {}
 
     @property
     def amount_text(self) -> str:
@@ -66,8 +74,9 @@ def own_amount(fields: ExtractedFields, text: str) -> float | None:
     """What an invoice comes to: the total you showed on it, or the one it prints as such. With no total labelled, its
     largest figure when that is its only one, or is printed again, or is what the others (or two of them, a subtotal
     and its tax) add up to. None when it can't be told."""
-    if fields.taught.get("total") or fields.payable is not None:
-        return fields.primary_amount
+    if fields.taught.get("total") or fields.payable is not None or fields.pay_app:
+        # A pay application whose payment due couldn't be read has none: its largest figure is the contract.
+        return fields.primary_amount if fields.taught.get("total") else fields.payable
     figures = [amount for amount in fields.amounts if amount not in fields.not_owed]
     if not figures:
         return None
@@ -206,7 +215,7 @@ def of(files: Files, fields: ExtractedFields, body: str, received: date) -> list
         return [_dated(replace(one, unread=unread if n == 0 else ()), [one.fields.primary_due, *asked[:1]], [one.text, body], received) for n, one in enumerate(found)]
     one = found[0]
     own = {invoice_key(number) for number in one.fields.invoice_numbers}
-    number = fields.primary_invoice or one.number
+    number = one.number or fields.primary_invoice or "" if one.pay_app else fields.primary_invoice or one.number
     if own and invoice_key(number) not in own:
         number = one.number
     amount = one.amount
@@ -266,6 +275,8 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
         every += _parts(att, received)
     if not every:
         return [], ()
+    if any(one.pay_app for one in every):
+        return _with_pay_apps(every)
 
     def rank(one: Invoice) -> tuple:
         return (one.fields.payable is not None, one.amount is not None, not is_data_file(one.file.filename, one.file.content_type), one.amount or 0)
@@ -299,11 +310,46 @@ def in_file(att: AttachmentRecord, received: date) -> list[Invoice]:
     return _parts(att, received)
 
 
+def _one_pay_app(one: Invoice, other: Invoice) -> bool:
+    """Whether two files are the same pay application, as far as each could be read."""
+    mine, theirs = one.pay_app, other.pay_app
+    pairs = [(mine.get("n"), theirs.get("n")), (one.amount, other.amount), (mine["lines"].get("original"), theirs["lines"].get("original"))]
+    return all(None in pair or pair[0] == pair[1] for pair in pairs)
+
+
+def _with_pay_apps(every: list[Invoice]) -> tuple[list[Invoice], tuple[str, ...]]:
+    """The bills of an email that brings a pay application: each pay app once (the PDF and its workbook are one). An
+    invoice for the same amount is the cover of it, whose number and day due it takes; any other invoice came with it."""
+    from controller_inbox import payapp
+
+    apps: list[Invoice] = []
+    for one in sorted((one for one in every if one.pay_app), key=lambda one: (one.amount is None, one.pay_app.get("read") != "all")):
+        if not any(_one_pay_app(one, other) for other in apps):
+            apps.append(one)
+    rest: list[Invoice] = []
+    for one in every:
+        if one.pay_app:
+            continue
+        of = next((n for n, app in enumerate(apps) if app.amount is not None and app.amount == one.amount), None)
+        if of is None:
+            rest.append(replace(one, came_with=payapp.label(apps[0].pay_app)))
+        elif not apps[of].number:
+            due = apps[of].fields.due_dates or one.fields.due_dates
+            apps[of] = replace(apps[of], number=one.number, fields=replace(apps[of].fields, due_dates=due), text=f"{apps[of].text}\n{one.text}")
+    others: dict[str, Invoice] = {}
+    for one in rest:  # as elsewhere, two files with one number are one invoice
+        if one.number or one.amount is not None:
+            others.setdefault(invoice_key(one.number) or one.key, one)
+    order = [one.key for one in every]
+    unread = [one.file_name for one in rest if not one.number and one.amount is None]
+    return [*sorted(apps, key=lambda one: order.index(one.key)), *others.values()], tuple(dict.fromkeys(unread))
+
+
 def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
     """The invoices in one file: one, or one for each when its pages are several invoices."""
     fields, text = att.extracted_fields, att.extracted_text or ""
     key = att.sha256 or att.id
-    if len(set(fields.invoice_numbers)) > 1 and "\n[page 2]" in text:
+    if len(set(fields.invoice_numbers)) > 1 and "\n[page 2]" in text and not fields.pay_app:
         pages = _by_page(text, received)
         if len(pages) > 1:
             shown = {name: entry for name, entry in fields.taught.items() if entry.get("by") == "you" and entry.get("value")}
@@ -370,6 +416,8 @@ def sum_up(fields: ExtractedFields, files: Files, received: date | None = None) 
     and their sum. A figure of another file (a contract, a job's costs to date) is never the invoice's; when the invoice
     doesn't say what it comes to, and nor does the email, no amount is given."""
     found, _unread = _in_files(files, received or date.today())
+    found = [one for one in found if not one.came_with]
+    fields = replace(fields, pay_app=found[0].pay_app if found else {})
     if len(found) > 1:
         amounts = [one.amount for one in found]
         same = len({one.fields.currency_of(one.amount) for one in found}) == 1
@@ -383,6 +431,16 @@ def sum_up(fields: ExtractedFields, files: Files, received: date | None = None) 
     if not found:
         return fields
     one = found[0]
+    if one.pay_app:
+        # Its number is the cover invoice's, or one the email gives: not those of the invoices sent to back it up, nor
+        # the 4 of "pay app 4".
+        theirs = {invoice_key(number) for att, _kind in files for number in att.extracted_fields.invoice_numbers}
+        numbers = [one.number] if one.number else [number for number in fields.invoice_numbers if invoice_key(number) not in theirs and not re.fullmatch(r"\D{0,8}\d{1,3}", number)]
+        amount = one.amount if one.amount is not None or fields.payable_in_file else fields.payable
+        return replace(
+            fields, invoice_numbers=fields.invoice_numbers if "invoice_number" in fields.taught else numbers,
+            payable=amount, payable_in_file=one.amount is not None, amount_unsure=amount is None,
+        )
     own = [invoice_key(number) for number in one.fields.invoice_numbers]
     if own and fields.invoice_numbers and invoice_key(fields.invoice_numbers[0]) not in own and "invoice_number" not in fields.taught:
         # The email names another first ("your question about INV-99"): the invoice it brings is the one it goes by.

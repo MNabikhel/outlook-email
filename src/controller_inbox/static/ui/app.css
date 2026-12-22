@@ -493,14 +493,14 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .list-search-wrap:focus-within { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
 .list-search { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: 13px; color: var(--text); }
 .list-search::-webkit-search-cancel-button { cursor: pointer; }
-.filters { display: flex; gap: 5px; margin-top: 8px; flex-wrap: wrap; }
-@media (min-height: 521px) {
-  .filters:has(> :nth-child(6)) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-}
-/* Keep room for mail when the window is short, including a phone on its side. */
-@media (max-height: 520px) {
-  .filters { flex-wrap: nowrap; overflow-x: auto; }
-}
+/* One line, at the filters' own widths, that scrolls sideways when they don't all fit: the mail starts right under it. */
+.filters { display: flex; gap: 5px; overflow-x: auto; scrollbar-width: thin; padding: 4px; margin: 4px -4px -4px; }
+.filters:not(:has(> :not([hidden]))) { display: none; }
+.fchip[hidden] { display: none; }
+/* What each week's bills add up to is shown (beside the list, or above it on a phone), each a button that narrows the
+   list to that week: not offered again here. */
+.ws:not(.reading) .fchip.in-tiles:not(.on) { display: none; }
+.ws:not(.reading) .filters:has(.in-tiles):not(:has(.fchip:is(.on, :not([hidden], .in-tiles)):not([data-filter="all"]))) { display: none; }
 .fchip {
   flex: none;
   padding: 2px 8px;
@@ -674,6 +674,22 @@ a.fchip:hover { text-decoration: none; }
 .rd-facts dt { color: var(--muted); font-size: 12.5px; }
 .rd-facts dd { margin: 0; font-weight: 550; min-width: 0; overflow-wrap: anywhere; }
 .rd-facts dd.num { font-variant-numeric: tabular-nums; }
+/* A pay application: its lines as on the form, and what checking them says. */
+.pay-app > p { margin: 0 0 8px; }
+.pay-app > p:last-child { margin-bottom: 0; }
+.pay-said { font-weight: 600; }
+.pay-lines { border-collapse: collapse; width: 100%; max-width: 480px; }
+.pay-lines th, .pay-lines td { padding: 3px 0; text-align: left; vertical-align: baseline; font-weight: 500; }
+.pay-lines .pay-no { width: 24px; color: var(--muted); }
+.pay-lines td.num { padding-left: 12px; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pay-lines .is-due > * { border-top: 1px solid var(--border); padding-top: 5px; font-weight: 700; }
+.pay-checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.pay-checks li { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; align-items: start; }
+.pay-checks small { display: block; color: var(--muted); }
+.pay-checks .is-wrong > span:last-child { font-weight: 600; }
+.pay-checks .is-wrong small { font-weight: 400; }
+.pay-checks .is-none { color: var(--muted); }
+.pay-app > .pay-checks + p { margin-top: 8px; }
 .rd-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .rd-tasks li { display: flex; gap: 10px; align-items: flex-start; padding: 7px 0; border-top: 1px solid var(--border); }
 .rd-tasks li:first-child { border-top: 0; padding-top: 0; }
@@ -1513,6 +1529,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .pal-item.on .ic { color: var(--accent); }
 .pal-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pal-hint { font-size: 12px; color: var(--faint); white-space: nowrap; max-width: 40%; overflow: hidden; text-overflow: ellipsis; }
+.pal-keys { flex: none; }
 .pal-empty { padding: 14px 10px; color: var(--muted); }
 .pal-foot { display: flex; gap: 14px; padding: 8px 14px; border-top: 1px solid var(--border); font-size: 11.5px; color: var(--faint); flex: none; }
 .pal-foot kbd { margin-right: 2px; }
@@ -1896,10 +1913,11 @@ dialog.update-ask progress { width: 100%; }
 .list-brief .bill-week { padding: 8px 10px; }
 .bills-total { margin: 0; font-size: 16px; font-weight: 650; }
 .list-brief > p.small { margin: 0; }
-.taken-off summary { cursor: pointer; font-weight: 600; }
-.taken-off .plain-list { margin-top: 8px; }
+.taken-off summary, .retainage summary { cursor: pointer; font-weight: 600; }
+.taken-off .plain-list, .retainage .plain-list { margin-top: 8px; }
 .taken-off .plain-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 1px 10px; }
-.taken-off li small { overflow-wrap: anywhere; }
+.taken-off li small, .retainage li small { overflow-wrap: anywhere; }
+.retainage li small { display: block; color: var(--muted); }
 .taken-off li .btn { grid-column: 2; grid-row: 1 / span 2; }
 
 /* ---------- On paper ----------

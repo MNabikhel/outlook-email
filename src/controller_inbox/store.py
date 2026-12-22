@@ -1424,7 +1424,8 @@ class Store:
         """List messages.
 
         ``order`` is ``newest`` (default), ``oldest``, ``score`` (most important
-        first), or ``queue`` (the order the local model should read: Important
+        first), ``starts`` (with ``q``: those whose subject or sender has a word that starts as each word typed first,
+        so "ridge" gives Ridgeline before Stonebridge), or ``queue`` (the order the local model should read: Important
         first, then by score, oldest first within a tie). ``offset`` skips that
         many for the next page; ``count_emails`` gives the total. ``held=False`` leaves out mail held as possible
         payment fraud (``held=True`` gives only that). ``only`` keeps one quick filter's mail (``QUICK_FILTERS``).
@@ -1441,6 +1442,10 @@ class Store:
             "queue": "CASE folder WHEN 'important' THEN 0 WHEN 'informational' THEN 1 ELSE 2 END, "
             "importance_score DESC, received_at ASC",
         }.get(order, "received_at DESC")
+        words = search_words(q or "")[:8] if order == "starts" else []
+        if words:
+            order_sql = f"({' AND '.join([_STARTS_WORD] * len(words))}) DESC, {order_sql}"
+            params.extend(pattern + _like_escape(word) + "%" for word in words for pattern in _BEFORE_A_WORD)
         sql = f"SELECT * FROM emails WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
         params.extend([limit, max(0, offset)])
         with self.connect() as conn:
@@ -2096,6 +2101,16 @@ class Store:
                 SELECT id FROM emails WHERE COALESCE(done_at, '') = '' AND {_BRINGS_INVOICE}
                 ORDER BY received_at DESC LIMIT ?
                 """,
+                (limit,),
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def pay_app_emails(self, *, limit: int = 2000) -> list[str]:
+        """The emails with a file read as a pay application (payapp.py), newest first."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT emails.id, emails.received_at FROM attachments a JOIN emails ON emails.id = a.email_id "
+                """WHERE a.document_type = 'ap_invoice' AND a.extracted_fields LIKE '%"pay_app": {"%' ORDER BY emails.received_at DESC LIMIT ?""",
                 (limit,),
             ).fetchall()
         return [row[0] for row in rows]
@@ -4084,6 +4099,12 @@ _FILE_SEARCHED = (
     f" AND (a.sha256 IN ({_HELD_FILES}) OR a.filename LIKE '% › %' OR a.extracted_text LIKE 'Forwarded message%'))"
 )
 
+# Whether a word of the subject, the sender's name or address starts as typed: after a space, an address's @, a bracket,
+# a quotation mark or a hyphen.
+_BEFORE_A_WORD = ("% ", "%@", "%(", '%"', "%-", "%/")
+_STARTS_WORD = (
+    "(" + " OR ".join([f"fold(' ' || COALESCE(subject, '') || ' ' || COALESCE(sender_name, '') || ' ' || COALESCE(sender_email, '')) {_LIKE}"] * len(_BEFORE_A_WORD)) + ")"
+)
 _MATCH_ANY = (
     f"(fold(subject) {_LIKE} OR fold(sender_email) {_LIKE} OR fold(sender_name) {_LIKE} OR fold(summary) {_LIKE}"
     f" OR fold(body_text) {_LIKE}"

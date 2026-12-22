@@ -31,7 +31,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payment_questions,
+    agent, appearance, backups, bills, calendar_events, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, updates, version, vision,
 )
 from controller_inbox.local_llm import check_model
@@ -447,10 +447,11 @@ def register_workspace(
     @api.get("/mail")
     def mail(
         folder: str = "", q: str = "", importance: str = "", category: str = "", flag: str = "", done: int = 0, limit: int = 200, offset: int = 0,
-        only: str = "",
+        only: str = "", order: str = "",
     ):
         # ``total`` is how many match; the page asks again with ``offset`` for the next ones. ``only``: one of the
         # page's quick filters, for a list longer than the page has been sent (``filters`` in the reply counts each).
+        # ``order=starts``: what the Ctrl+K box finds, with the words that start as typed first.
         limit = max(1, min(limit, 500))
         offset = max(0, offset)
         today = board_date()
@@ -471,7 +472,7 @@ def register_workspace(
         if q:
             cost_codes.refresh_if_changed(store, settings)
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
-        emails = store.list_emails(**filters, limit=limit, offset=offset)
+        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset)
         done_ids = store.done_ids() if emails else set()
         away = store.later_days() if emails else {}
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
@@ -605,6 +606,7 @@ def register_workspace(
                 }
                 for action in email.actions
             ],
+            "pay_apps": payapp.view(store, settings, email),
             "attachments": files,
             # Held as possible fraud, or with a held email's files in it: no way to open it in a mail app, where
             # its links and files would work.
@@ -879,7 +881,12 @@ def register_workspace(
             on_page = page_details.page_tables(boxes, found["source"], att.extracted_text or "", p, model_text, seen)
             on_page = fixes.tables(boxes, on_page, own, learnt, hidden=hidden)
             details = page_details.key_details(boxes, found["source"], model_text, extracted)
-            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"])
+            app, lines = att.extracted_fields.pay_app, []
+            if app and app.get("page") == p and app["lines"]:
+                # A pay application's lines say what its subtotal and total would only confuse.
+                lines = page_details.pay_app_rows(boxes, app, att.extracted_fields.currency_of(app["lines"].get("due")))
+                details = [row for row in details if row["label"] not in ("Subtotal", "Tax", "Total due")]
+            details = page_details.with_taught(details, boxes, [fix for fix in own if fix["kind"] == "field"]) + lines
         except Exception:
             # Tables and details only help to read the page; the page and its boxes still show without them.
             log.exception("Couldn't find the tables and key details on page %s of %s", p, att.filename)
