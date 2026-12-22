@@ -121,7 +121,7 @@ def test_one_vendor_left_out_of_what_is_due(talk):  # noqa: F811
 @pytest.mark.parametrize("question", ["who hasn't sent a bill this month", "which subs havent sent their invoice", "any vendors who didn't send a bill?"])
 def test_who_sent_nothing_cannot_be_told(talk, model, question):  # noqa: F811
     said = talk(question)
-    assert said.startswith("CloseDesk can't tell what hasn't come") and not talk.ids
+    assert said.startswith("CloseDesk can't tell what hasn't come") and "**Month-end**" in said and not talk.ids
 
 
 @pytest.mark.parametrize("question", ["How much did we spend with Summit this year?", "what was the last payment to Summit?"])

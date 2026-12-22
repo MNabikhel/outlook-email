@@ -753,8 +753,8 @@ def asks_if_paid(question: str) -> bool:
 
 _NOT_SENT = re.compile(
     rf"\b(?:who|anyone|anybody|everyone|{_VENDORS})\b[^?.!\n]{{0,30}}\b(?:(?:has|have|had|did)(?:n['’]?t|\s+not)\s+(?:yet\s+)?(?:sen[dt]|billed|invoiced|bill|invoice|submit(?:ted)?)|still\s+(?:needs?|has|have)\s+to\s+(?:send|bill|invoice|submit))\b", _I)
-NOT_COME = ("CloseDesk can't tell what hasn't come: it only sees the mail that did. Ask *what bills came in this month?* and compare it with your vendor list, "
-            "or look at **Bills to pay**, in the left menu, for the bills it has.")
+NOT_COME = ("CloseDesk can't tell what hasn't come for sure: it only sees the mail that did. **Month-end**, in the left menu, lists the vendors who bill every month "
+            "and whose bill isn't in your mail yet. Pick the month at the top of that page.")
 
 
 def asks_what_did_not_come(question: str) -> bool:
