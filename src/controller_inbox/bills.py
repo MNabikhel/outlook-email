@@ -367,6 +367,10 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(IS_CREDIT)
     if voided:
         notes.append(IS_CANCELLED)
+    # A charge said to have been taken, with a number to ring about it: listed, so it isn't hidden, and not added up.
+    ring = "call_this_number" in email.flags
+    if ring:
+        notes.append("Don't pay from this: check your card or bank statement, and don't call its number")
     # Of several invoices in one email, each has the PO it prints itself: the email's may be another's.
     orders = fields.po_numbers or ([] if email.extracted.several else email.extracted.po_numbers)
     if invoice.unread:
@@ -436,7 +440,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Another email about this invoice is held as possible payment fraud (new bank details, say).
         "warned": False,
         # Whether it is in the totals, and why not (or what to look at) in a few words.
-        "counted": not settled and not credited and not voided and not invoice.came_with,
+        "counted": not settled and not credited and not voided and not invoice.came_with and not ring,
         "note": ". ".join(notes),
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
         # What comes off for paying early (discounts.py), when it can still be had.

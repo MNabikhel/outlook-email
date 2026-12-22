@@ -4,8 +4,13 @@ address said to be running out, and the company's address answered outside: each
 from __future__ import annotations
 
 import pytest
+from fastapi.testclient import TestClient
 
+from controller_inbox import bills
+from controller_inbox.assistant import draft_reply
 from controller_inbox.fraud import TrustContext, assess
+from controller_inbox.web import create_app
+from test_fraud import NOW, _mail
 
 US = "larchmontglass.example"
 
@@ -77,3 +82,31 @@ def test_other_wordings_of_the_tricks(key, body):
 def test_store_vouchers_with_codes_to_send_are_gift_cards():
     body = "Could you pick up eight store vouchers, scratch the back and send me photos of the codes? Keep it between us."
     assert "gift_cards" in {item.key for item in _check(body, sender="gwen@gmail.com").signals}
+
+
+@pytest.mark.parametrize(("sender", "reply_to", "body"), [
+    ("billing@netguard.example", "", TRICKS["call_this_number"][0]),
+    ("customs@gp.example", "", TRICKS["release_fee"][1]),
+    (f"people@{US}", "hr-desk@payroll-verify.example", "Please re-enter your bank routing numbers for payroll by Friday."),
+])
+def test_nothing_asks_you_to_answer_or_do_what_the_trick_asks(store, settings, sender, reply_to, body):
+    settings.mailbox = f"pilar@{US}"
+    email = _mail(store, settings, "t1", subject="Notice", sender=sender, body=body, reply_to=reply_to)
+    assert [task.source for task in email.actions] == ["caution_rule"]
+    draft = draft_reply(settings, email, store=store)
+    assert draft["mailto"] == "" and draft["text"].startswith("Don't reply")
+    page = TestClient(create_app(settings, store)).get("/inbox/t1").text + TestClient(create_app(settings, store)).get("/inbox").text
+    for chip in (">call this number<", ">release fee<", ">own reply outside<", ">Call first<"):
+        assert chip not in page
+
+
+def test_a_charge_to_ring_about_is_no_bill_to_add_up(store, settings):
+    body = ("Invoice SW-881. Total due: $512.00. Payment received: your plan has been charged. If you did not authorise this, "
+            "call our cancellation desk on +1 (888) 555-0142.")
+    email = _mail(store, settings, "c9", subject="Invoice SW-881", sender="billing@secureware.example", body=body,
+                  attachments=[("SW-881.txt", b"SecureWare\nINVOICE SW-881\nTotal due: $512.00")])
+    assert "call_this_number" in email.flags
+    found = bills.board(store, settings, NOW.date())
+    rows = [bill for group in found["groups"] for bill in group["bills"]]
+    assert rows and not any(bill["counted"] for bill in rows) and not found["totals"]
+    assert "Don't pay" in rows[0]["note"]

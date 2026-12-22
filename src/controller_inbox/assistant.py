@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, vision
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, vision, trick_shapes
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -664,6 +664,11 @@ FRAUD_REPLY = (
     "request is real. If it isn't, forward the email to IT or security as phishing."
 )
 
+
+NO_REPLY_TEXT = (
+    "Don't reply to this email, and don't use a number or a link in it.\n\n"
+    "Check another way: your own card or bank statement, the company's own site, or the person on a number you already have."
+)
 
 MAX_TERMS = 10  # words of a question the mail is searched for
 # "Haven't", "isnt": no word to search for, nor is the "haven" or "didn" before the apostrophe.
@@ -3126,23 +3131,23 @@ def answer_stream(
         event["warning"] = FRAUD_WARNING
     elif any(doubted(email) for email in sources if email.id in asked_for):
         event["warning"] = CAUTION_WARNING
-    if use_model:
-        # Emails the prompt says something of that are no numbered source: one of them held later, the answer is not
-        # given back to the model (``chats._turn_cites_locked_mail``). Not one held now: nothing it says is in the prompt.
-        listed = searched.get("listed")
-        beside = [
-            *(drew_on or []),
-            *(str(row.get("email_id") or "") for row in (focus if about_today else [])),
-            *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
-            *(email.id for email in (listed.emails if listed is not None else [])),
-            *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
-            *(stands.drew_on if stands is not None else []),
-            *(owed.drew_on if owed is not None else []),
-            *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
-        ]
-        beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
-        held = held_among(store, beside)
-        event["drew_on"] = [one for one in beside if one not in held]
+    # Emails the answer says something of that are no numbered source, from a model or looked up: one of them held
+    # later, the answer is neither shown again nor given back to the model (``chats._turn_cites_locked_mail``). Not one
+    # held now: nothing it says is in the answer.
+    listed = searched.get("listed")
+    beside = [
+        *(drew_on or []),
+        *(str(row.get("email_id") or "") for row in (focus if about_today else [])),
+        *(str(row.get("id") or "") for row in ((listed.bills or []) + listed.not_compared if listed is not None else [])),
+        *(email.id for email in (listed.emails if listed is not None else [])),
+        *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
+        *(stands.drew_on if stands is not None else []),
+        *(owed.drew_on if owed is not None else []),
+        *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
+    ]
+    beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
+    held = held_among(store, beside)
+    event["drew_on"] = [one for one in beside if one not in held]
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
         event["mode"] = "lookup"
@@ -4353,6 +4358,8 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     when it is paid gets a reply that starts from what is known (payment_questions.py)."""
     if is_fraud(email) or "follows_held_mail" in email.flags:
         return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
+    if trick_shapes.NO_REPLY & set(email.flags):
+        return {"mode": "safety", "text": NO_REPLY_TEXT, "mailto": "", "note": "This may be a trick, so no reply is written."}
     if store is not None:
         box = payment_questions.known(store, settings, email, today or datetime.now(settings.tz).date())
         email = as_model_reads(store, email)

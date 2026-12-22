@@ -55,6 +55,7 @@ TRICKS = {
         "Don't reply or pay: check with the sender in person or on a number you already have",
         "It shows your own company's address, but answers to it go to somebody outside. Don't answer it, and don't use an account or a link it gives.",
         "Shows your company's address, but replies go outside. Check with the person on a number you already have before you answer or pay.",
+        alone=True,
     ),
     "call_this_number": Said(
         "Don't call the number in this email: check the card or bank statement first",
@@ -69,6 +70,10 @@ TRICKS = {
         alone=True,
     ),
 }
+
+
+# Where answering at all is what the trick wants: no reply is written for these, and no mail link to their sender.
+NO_REPLY = {"favour_asked", "own_reply_outside", "call_this_number", "release_fee"}
 
 
 def words_for(flags: Collection[str]) -> Said | None:
