@@ -1101,3 +1101,11 @@ def test_a_vendor_asking_whether_the_invoice_came_is_no_second_bill_to_ok(store,
     found = bills.board(store, settings, TODAY)
     assert found["totals"] == [] and found["on_hold"]["count"] == 0 and found["no_amount"] == 0
     assert [bill["counted"] for group in found["groups"] for bill in group["bills"] if bill["hold"]] == []
+
+
+def test_what_a_colleague_wrote_about_a_bill_quotes_the_sentence_that_names_it(store, settings):
+    _bill(store, settings)
+    _mail(store, settings, "list", "Run list", "Don't forget, the list is wanted by noon today. And leave TCC-20418 off until Marcus releases it.")
+    _found, listed = _page(store, settings)
+    said, = listed["TCC-20418"]["said"]
+    assert said["kind"] == "wrote" and "TCC-20418" in said["line"] and "noon today" not in said["line"], said["line"]

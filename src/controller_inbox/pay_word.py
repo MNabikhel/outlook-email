@@ -550,6 +550,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     found = notes(store, settings, today, near=near)
     talked = _conversations(store, found, pool, {} if talks is None else talks)
     events: dict[int, list[dict[str, Any]]] = {id(bill): [] for bill in pool}
+    by_bill = {id(bill): bill for bill in pool}
     asks: list[tuple[Note, Said, list[dict[str, Any]]]] = []
     settled = {mark["note_id"] for mark in marks if mark["note_id"]}
     any_ok = any(mark["state"] == "ok" for mark in marks)
@@ -588,7 +589,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
                 tell([bill for bill in pool if bill["id"] == note.id], None, 1)
         for its_id, (rank, said) in kinds.items():
             kind = next(kind for kind, its in _RANKS.items() if its == rank)
-            words = said.words if said else next((one.words for one in note.said), "") or _first_words(note.own)
+            words = said.words if said else next((one.words for one in note.said), "") or _words_of(note, by_bill[its_id], today)
             events[its_id].append(dict(kind="wrote" if kind == "doubt" else kind, doubt=kind == "doubt", by="mail", who=note.who, person=note.sender, at=note.at, stored=note.stored, day=note.day, words=words, email_id=note.id, how=""))
     held = set(store.held_ids()) if marks else set()
     by_id = {note.id: note for note in found}
@@ -682,6 +683,11 @@ def _first_words(text: str) -> str:
     parts = sentences(text)
     said = [part for part in parts if not re.fullmatch(r"(?:hi|hey|hello|dear|good\s+\w+)?[\s,]{0,3}[\w.' -]{0,30}[,:!.-]{0,2}", part, _I)]
     return (said or parts or [""])[0]
+
+
+def _words_of(note: Note, bill: dict[str, Any], today: date) -> str:
+    """The sentence of a colleague's email that names the bill, else its first."""
+    return next((part for part in sentences(note.own) if _named_in(part, note, _Pool([bill]), today)), "") or _first_words(note.own)
 
 
 def _marked(mark: dict[str, Any], note: Note | None) -> dict[str, Any]:
