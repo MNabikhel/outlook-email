@@ -205,7 +205,14 @@ def _copy_reading(read: Settings, store: Store, settings: Settings) -> None:
     source.close()
     target.close()
     database = read.db_path.name
-    shutil.copytree(read.data_dir, settings.data_dir, ignore=shutil.ignore_patterns(database + "*"), dirs_exist_ok=True)
+    skip = shutil.ignore_patterns(database + "*", read.inbox_dir.name)
+    shutil.copytree(read.data_dir, settings.data_dir, ignore=skip, dirs_exist_ok=True)
+    shutil.copytree(read.inbox_dir, settings.inbox_dir, dirs_exist_ok=True)
+    # Where each email's file is was kept in full: point it at this test's copy, not at the one reading.
+    with sqlite3.connect(store.path) as target:
+        for old, new in ((read.inbox_dir, settings.inbox_dir), (read.data_dir, settings.data_dir)):
+            target.execute("UPDATE emails SET source_path = replace(source_path, ?, ?)", (str(old), str(new)))
+    target.close()
 
 
 def _only_a_new_database(settings: Settings) -> bool:

@@ -106,7 +106,10 @@ def files(_files_read, copy_of, settings, monkeypatch):
     monkeypatch.setattr(ocr, "image_text", lambda _data: "")
     settings.trusted_domains = "taz.com"
     copy_of(read)
-    return copy.deepcopy(emails)
+    emails = copy.deepcopy(emails)
+    for email in emails.values():
+        email.source_path = email.source_path.replace(str(read.data_dir), str(settings.data_dir))
+    return emails
 
 
 @pytest.fixture
