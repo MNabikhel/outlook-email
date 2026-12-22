@@ -285,7 +285,7 @@ def _optional(settings) -> list[Check]:
             Check(
                 NOTE,
                 "Scanned pages and pictures: not read (the OCR add-on isn't built for this Python yet)",
-                "It works on Python 3.11 and 3.12: install Python 3.12, delete the .venv folder and open CloseDesk again. Or install Tesseract.",
+                "It works on Python 3.11 and 3.12: install Python 3.12.10 (the last 3.12 with an installer on python.org), delete the .venv folder and open CloseDesk again. Or install Tesseract.",
             )
         )
     else:

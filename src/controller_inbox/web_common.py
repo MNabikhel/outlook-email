@@ -12,8 +12,8 @@ from controller_inbox import agent, chats, fraud
 from controller_inbox.extract import extraction_failed
 
 NOTICES = {
-    "sample-blocked": "The sample mailbox was not loaded: it would erase your own mail. "
-    "Run the sample from a separate data folder instead (see README).",
+    "sample-blocked": "The sample mailbox was not loaded: your own mail is here, and the sample would replace it. "
+    "Nothing was changed.",
     "sample-busy": "The sample mailbox was not loaded: mail is being processed right now. Try again when it finishes.",
     "processing": "Processing started. This page updates as it goes.",
     "sorting": "Sorting your mail again. This page updates as it goes, and you can go on working.",

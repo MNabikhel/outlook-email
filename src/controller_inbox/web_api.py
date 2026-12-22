@@ -1593,7 +1593,7 @@ def register_workspace(
     @api.post("/settings/outlook/disconnect")
     def settings_outlook_disconnect():
         outlook_sync.disconnect(store)
-        return {"ok": True, "message": "Disconnected. CloseDesk no longer reads Outlook; the mail it copied stays here."}
+        return {"ok": True, "message": "Disconnected. CloseDesk no longer reads Outlook. The mail it copied stays here; meetings read from your Outlook calendar are gone from CloseDesk's calendar."}
 
     @api.get("/settings/colors")
     def settings_colors_now():

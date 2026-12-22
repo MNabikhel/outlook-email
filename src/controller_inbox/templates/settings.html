@@ -14,8 +14,8 @@
 } %}
 {% set notices_in_place = said_in.values() | sum(start=[]) %}
 {% macro say(section) %}{% if notice and notice_key in said_in[section] %}<p class="notice">{{ notice }}</p>{% endif %}{% endmacro %}
-{% block title %}Setup · CloseDesk{% endblock %}
-{% block heading %}Setup{% endblock %}
+{% block title %}Settings · CloseDesk{% endblock %}
+{% block heading %}Settings{% endblock %}
 {% block body %}
 <section class="panel profile-card">
   <h3>What kind of inbox is this?</h3>
@@ -392,7 +392,7 @@
   </article>
   <article class="panel">
     <h3>Running it every morning</h3>
-    <p>Double-click <code>CloseDesk.bat</code> (Windows) or <code>CloseDesk.command</code> (Mac) in the project folder. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard.</p>
+    <p>Open <b>CloseDesk</b> with its shortcut: on the Desktop or in the Start menu (Windows), in Applications or the Dock (Mac). Double-clicking <code>CloseDesk.bat</code> or <code>CloseDesk.command</code> in CloseDesk's folder works too. It reads the drop folder, lets the model read, writes today's digest, and opens this dashboard.</p>
     <p class="muted">To have it done by itself before you start: see “Run it before you wake up” in the setup guide (<code>docs/SETUP.md</code> in the CloseDesk folder). Last run: {{ last_run | shortdt if last_run else 'never' }} · drop folder last read: {{ last_folder | shortdt if last_folder else 'never' }}.</p>
   </article>
 </section>
@@ -412,8 +412,10 @@
 </section>
 {% endif %}
 <section class="split">
-  <article class="panel">
-    <h3>Outlook direct connection (optional, needs IT)</h3>
+  <article class="panel" id="outlook">
+    <h3>Sync inbox</h3>
+    <p><b>Classic Outlook (Windows):</b> CloseDesk can copy your mail from it by itself, and your calendar if you like. It only reads: nothing in Outlook is changed. <a href="/app/settings#set-outlook">Connect it, or change how it syncs, in the workspace →</a></p>
+    <h4>Microsoft 365 sign-in (optional, needs IT)</h4>
     {% if graph_configured %}
     <p>Microsoft 365 sign-in is set up on this computer and only reads your mail. Last Outlook sync: {{ last_sync | shortdt if last_sync else 'never' }}</p>
     {% if graph_note %}<p class="warn-box">{{ graph_note }}</p>{% endif %}
