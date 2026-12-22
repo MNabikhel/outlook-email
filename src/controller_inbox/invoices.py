@@ -766,8 +766,7 @@ def _by_page(text: str, received: date) -> tuple[tuple[ExtractedFields, str], ..
         return ()
     found = tuple((extract_fields(pages, as_of=received), pages) for _number, pages in groups)
     amounts = [own_amount(fields, pages) for fields, pages in found]
-    first = found[0][0]
-    if None in amounts or any(amount in first.amounts and amount not in first.not_owed and amount != amounts[0] for amount in amounts[1:]):
+    if None in amounts or _backs_up(found[0][0], amounts):
         return ()
     return found
 
@@ -787,7 +786,14 @@ def _by_heading(text: str, received: date) -> tuple[tuple[ExtractedFields, str],
     amounts = [own.payable for own, _words in found]
     if len(found) < 2 or _comes_to_all(found[-1][0], amounts[:-1]):
         return ()
+    if _backs_up(found[0][0], amounts):
+        return ()
     return tuple(found)
+
+
+def _backs_up(first: ExtractedFields, amounts: list[float | None]) -> bool:
+    """Whether a later one's total is one of the first's own lines: the receipt behind it, and no invoice more."""
+    return any(amount in first.amounts and amount not in first.not_owed and amount != amounts[0] for amount in amounts[1:])
 
 
 def _comes_to_all(last: ExtractedFields, before: list[float]) -> bool:
@@ -804,9 +810,9 @@ def _mixed(text: str) -> bool:
     if len(pieces) < 2 or not all(piece.apart for piece in pieces) or not all(re.search(r"\d[.,]\d\d\b", piece.text) for piece in pieces):
         return False
     day = date(2000, 1, 1)  # only its figures are read
-    last = extract_fields(pieces[-1].text, as_of=day)
-    sums = [extract_fields(piece.text, as_of=day).payable for piece in pieces[:-1]]
-    return last.payable is None or None in sums or not _comes_to_all(last, sums)
+    read = [extract_fields(piece.text, as_of=day) for piece in pieces]
+    sums = [fields.payable for fields in read]
+    return None in sums or not (_backs_up(read[0], sums) or _comes_to_all(read[-1], sums[:-1]))
 
 
 def of_file(att: AttachmentRecord, received: date) -> ExtractedFields:
