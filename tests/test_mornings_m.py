@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from controller_inbox import bills, on_hold
+from controller_inbox.extract import asked_by
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import possible_duplicate, process_message
+from controller_inbox.the_day import days_said
 
 NOW = datetime(2027, 3, 10, 13, 0, tzinfo=timezone.utc)
 TODAY = NOW.date()
@@ -109,3 +111,16 @@ def test_a_payment_of_an_invoice_is_still_applied(store, settings):
     body = "We have paid $5,000.00 to your account today for invoice 1042. No action is needed."
     paid = _mail(store, settings, "paid", "ap@riversidefdn.org", "Payment sent", body)
     assert [task.source for task in paid.actions] == ["cash_app"], paid.flags
+
+
+@pytest.mark.parametrize("said, day", [
+    ("Send me the total by Thursday noon.", date(2027, 3, 4)),
+    ("Send me the total by noon on Thursday.", date(2027, 3, 4)),
+    ("Send me the total by Thursday 2pm.", date(2027, 3, 4)),
+    ("Send me the total by EOD Thursday.", date(2027, 3, 4)),
+    ("Send me the total by next Thursday noon.", date(2027, 3, 11)),
+    ("Send me the total by Friday noon.", date(2027, 3, 5)),
+])
+def test_an_hour_on_the_day_it_is_means_that_day(said, day):
+    assert asked_by(said, as_of=date(2027, 3, 4)) == day.isoformat()
+    assert [one.day for one in days_said(said, as_of=date(2027, 3, 4))] == [day.isoformat()]

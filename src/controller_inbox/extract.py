@@ -1189,6 +1189,10 @@ _COUNTED_TO_IT = when_used(r"(?i)(?:\b(?:first|second|third|fourth|fifth|last|[1
 _BY_A_HOLIDAY = when_used(r"(?i),?\s+(after|following|before)\s+(?:the\s+)?(christmas|new\s+year|holidays?)\b")
 
 
+_HOUR_AFTER = when_used(r"(?i)\s*,?\s*(?:(?:at|by|before)\s+)?(?:" + _HOUR + "|" + _DAY_END + r")(?!\w)")
+_HOUR_BEFORE = when_used(r"(?i)\b(?:" + _HOUR + "|" + _DAY_END + r")\s*,?\s*(?:(?:on|of)\s+)?$")
+
+
 def meant_day(day: str, said: str, before: str, after: str, *, as_of: date) -> str | None:
     """``day``, read from the words ``said``, as the words ``before`` and ``after`` them have it; None when they count
     from it to another day."""
@@ -1197,6 +1201,9 @@ def meant_day(day: str, said: str, before: str, after: str, *, as_of: date) -> s
     if not _A_WEEKDAY_SAID.fullmatch(said):
         return day
     found = date.fromisoformat(day)
+    # "By Thursday noon", written on a Thursday: an hour of the day it is, not of the one a week on.
+    if (found - as_of).days == 7 and not re.search(r"(?i)\bnext\b", f"{before[-8:]}{said}") and (_HOUR_AFTER.match(after) or _HOUR_BEFORE.search(before)):
+        return as_of.isoformat()
     if _NEXT_WEEK_AFTER.match(after) or _NEXT_WEEK_BEFORE.search(before):
         return (as_of + timedelta(days=7 - as_of.weekday() + found.weekday())).isoformat()
     if _ON_FROM_IT.match(after) or _COUNTED_TO_IT.search(before):
