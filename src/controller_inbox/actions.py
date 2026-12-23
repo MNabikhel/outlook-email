@@ -35,7 +35,7 @@ ACTION_RE = when_used(
     r"kindly\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|provide)|"
     r"(?:need|needs|needed)\s+you\s+to|"
     r"(?:can|could)\s+you\s+(?:(?:please|also|just)\s+)*(?:approve|review|send|confirm|process|pay|provide|reconcile)|"
-    r"action\s+required|"
+    r"(?<!no )(?<!no further )(?<!no other )action\s+required|"
     r"for\s+your\s+(?:approval|review)|"
     r"please\s+see\s+that|"
     r"do\s+not\s+process)",
@@ -56,6 +56,9 @@ _ALSO_CAN_YOU = when_used(r"^\W*(?:also|and\s+also|oh,?\s+and|separately|one\s+m
 
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
 PAYING_RE = when_used(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
+
+# "Do not pay yet." after "Hold pay app 3 until the drywall is fixed": the hold said again, not a second task.
+HOLD_AGAIN_RE = when_used(r"\W*(?:(?:so|and|please)[\s,]+)*(?:do\s+not|don['\u2019]t)\s+pay(?:\s+(?:it|this|that|them|anything))?(?:\s+(?:yet|for\s+now|until\s+then))?\W*", re.IGNORECASE)
 
 # The same, and handing the bill on to be entered: what a colleague asks about an email that is held waits for its check.
 HANDING_ON_RE = when_used(
@@ -560,6 +563,8 @@ def extract_actions(
                 continue
             if stops and any(" ".join(sentence.split()).rstrip(".") in stop or stop in " ".join(sentence.split()) for stop in stops):
                 continue  # its own task above
+            if stops and HOLD_AGAIN_RE.fullmatch(sentence):
+                continue
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             statement = next((n for n, item in enumerate(items) if item.source == "vendor_statement"), None)
