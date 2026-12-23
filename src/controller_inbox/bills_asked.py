@@ -120,7 +120,7 @@ _CHANGE_ORDER = when_used(r"\bchange\s+orders?\b|\bC\.?O\.?\s*#\s*\d", _I)
 
 def kind_of(question: str) -> str:
     """What a question asks of Bills to pay; "" when it asks nothing of the kind."""
-    if _CHANGE_ORDER.search(question) and not re.search(rf"\b{_A_BILL}\b", question, _I):
+    if _CHANGE_ORDER.search(question) and not re.search(rf"\b(?:{_A_BILL}|pay(?:ing)?|paid|owe[ds]?|owing|unpaid|due|hold)\b", question, _I):
         return ""
     if _RETAINAGE.search(question):
         return "retainage"

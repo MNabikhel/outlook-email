@@ -36,6 +36,8 @@ ACTION_RE = when_used(
     r"(?:need|needs|needed)\s+you\s+to|"
     r"(?:can|could)\s+you\s+(?:(?:please|also|just)\s+)*(?:approve|review|send|confirm|process|pay|provide|reconcile)|"
     r"(?<!no )(?<!no further )(?<!no other )action\s+required|"
+    # "No action required today, but send the W-9 Friday.": the rest of the sentence still asks.
+    r"action\s+required(?=[^.!?\n]{0,40}?(?:\b(?:but|except|however|though|other\s+than|besides)\b|[,;\u2013\u2014-]\s*(?:just|only)?\s*(?:please\s+)?send\b))|"
     r"for\s+your\s+(?:approval|review)|"
     r"please\s+see\s+that|"
     r"do\s+not\s+process)",

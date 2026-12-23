@@ -84,3 +84,28 @@ def test_a_sum_two_bills_share_is_not_shown_on_either(store, settings):
     _bill(store, settings, "FR-12", "23,780.00", sender=falcon)
     _mail(store, settings, "word", "Falcon retainage approved", "Falcon retainage release of $23,780.00 is approved. OK to pay.", days=2)
     assert [bill["wrote"] for bill in _page(store, settings)[1].values()] == [None, None]
+
+
+@pytest.mark.parametrize("words", [
+    "No action required today, but send the report Friday.",
+    "No action required today, just send the report Friday.",
+    "No further action required except to send the report Friday.",
+])
+def test_no_action_required_but_something_is_asked_is_still_a_task(words):
+    from test_mornings_b import tasks
+
+    assert [item.source for item in tasks("Report", words)] == ["body"], words
+
+
+def test_a_bill_question_that_mentions_a_change_order_is_still_answered_from_the_bills():
+    from controller_inbox import bills_asked
+
+    for question in ("Can I pay CO #5?", "Is CO#5 ok to pay?"):
+        assert bills_asked.kind_of(question), question
+
+
+def test_a_file_put_on_the_shared_drive_is_not_a_missing_one():
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE
+    from controller_inbox.mail_asks import without_your_file
+
+    assert not ATTACHMENT_MENTION_RE.search(without_your_file("I attached it to the shared drive."))
