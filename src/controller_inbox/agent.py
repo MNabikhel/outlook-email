@@ -32,7 +32,7 @@ from pathlib import Path
 
 from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
-from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, left_out_held, says_held_words
+from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, held_among, left_out_held, says_held_words
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
@@ -428,6 +428,13 @@ class Workspace:
         it was given without the held mail in it."""
         without = {email.id for email in self.sources if left_out_held(email)}
         return {one for one in (self.opened | self.drew_on) - without if one != "calendar" and not one.startswith("chat-")}
+
+    def turned_held(self) -> bool:
+        """Whether an email the model has read, or is about to be given, has been held or reported since the question
+        was asked. Not one that was given without its held mail from the start."""
+        without = {email.id for email in self.sources if left_out_held(email)}
+        ids = [one for one in self.opened | self.drew_on if one not in without and one != "calendar" and not one.startswith("chat-")]
+        return bool(ids) and bool(held_among(self.store, ids))
 
     def number(self, email: EmailRecord) -> int:
         for index, item in enumerate(self.sources, start=1):

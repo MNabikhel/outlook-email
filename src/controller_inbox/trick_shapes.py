@@ -48,8 +48,9 @@ TRICKS = {
     ),
     "unordered_fee": Said(
         "Don't pay before you know who ordered this",
-        "A fee from a private register, directory or records office that looks official. Ask whether anybody at your company ordered it; a government office is on its own government site.",
-        "Looks like an official bill, but may be an offer nobody ordered. Ask who ordered it before anything is paid.",
+        "A fee from a register, directory, web address or records office you haven't heard from. Ask whether anybody at your company ordered it; a government office is on its own government site.",
+        "Looks like a bill, but may be an offer nobody ordered. Ask who ordered it before anything is paid.",
+        alone=True,
     ),
     "own_reply_outside": Said(
         "Don't reply or pay: check with the sender in person or on a number you already have",
@@ -60,7 +61,7 @@ TRICKS = {
     "call_this_number": Said(
         "Don't call the number in this email: check the card or bank statement first",
         "It says money has been or is about to be taken, and to ring if you didn't order it. The number may be the trick. If a charge is real, your statement shows it.",
-        "Says a charge went through and to call to stop it. Don't call that number; look at your own card or bank statement.",
+        "Says you have been or will be charged, and to call to stop it. Don't call that number; look at your own card or bank statement.",
         alone=True,
     ),
     "release_fee": Said(
@@ -74,6 +75,9 @@ TRICKS = {
 
 # Where answering at all is what the trick wants: no reply is written for these, and no mail link to their sender.
 NO_REPLY = {"favour_asked", "own_reply_outside", "call_this_number", "release_fee"}
+
+# Where the money asked for and the day given for it are the trick's own: nothing to add up, and no day to keep.
+NOT_A_BILL = NO_REPLY | {"unordered_fee"}
 
 
 def words_for(flags: Collection[str]) -> Said | None:
@@ -505,7 +509,7 @@ def found_in(
     if stranger and not answers and (asked := _ring_us(whole)):
         yield "call_this_number", asked.group(0), ""
     if stranger and not answers and (asked := _release(whole)):
-        yield "release_fee", "", f"a fee for a {asked.group(0).lower()}, paid through its link"
+        yield "release_fee", "", f"asks for a fee (“{asked.group(0)}”), paid through its link"
     if stranger and not answers and (asked := _our_address(whole, ours)):
         yield "unordered_fee", asked.group(0), ""
     if outside and (asked := _favour(own)):

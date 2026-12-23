@@ -121,10 +121,10 @@ let enterDown = false;
 let enterAt = -Infinity;
 let asking = false;
 const QUIET = 400; // ms
-window.addEventListener("keydown", (event) => {
+globalThis.window?.addEventListener("keydown", (event) => {
   if (event.key === "Enter") [enterDown, enterAt] = [true, performance.now()];
 }, true);
-for (const name of ["keyup", "blur"]) window.addEventListener(name, (event) => {
+for (const name of ["keyup", "blur"]) globalThis.window?.addEventListener(name, (event) => {
   if (name === "blur" || event.key === "Enter") enterDown = false;
 }, true);
 
