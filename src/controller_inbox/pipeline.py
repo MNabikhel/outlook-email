@@ -422,7 +422,7 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
             log.warning("Couldn't finish filing %s", email_id, exc_info=True)
         with store.transaction() as conn:
             _note_unfiled(store, conn, drop=email_id)
-    from controller_inbox import learn
+    from controller_inbox import learn, sort_again
 
     try:
         learn.finish_corrections(store, settings)
@@ -452,6 +452,12 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
             log.warning("Couldn't finish filing %s", email_id, exc_info=True)
         with store.transaction() as conn:
             _note_unfiled(store, conn, drop=email_id, key=REFILED_KEY)
+    try:
+        sort_again.finish(store, settings, now=now)
+    except Exception as exc:
+        if trouble.said(exc):
+            raise
+        log.warning("Couldn't write the digest after sorting again", exc_info=True)
 
 
 def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:

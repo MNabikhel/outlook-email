@@ -40,6 +40,10 @@ log = logging.getLogger(__name__)
 
 ASKED_KEY = "sort_again_asked"  # the version Today asked about: not asked twice
 RUN_KEY = "sort_again_run"  # what a run that isn't through has done so far
+# Kept as each email is sorted, until it is added to the run: how many, and how each one that changed was filed before.
+# A kill leaves them for the next go.
+PART_KEY = "sort_again_part"
+WAS_KEY = "sort_again_was:"
 WHERE = "Settings"
 # Left to the pages after each email, so they answer as quickly as before while this runs.
 REST_SHARE, REST_AT_MOST = 0.3, 0.05
@@ -83,7 +87,7 @@ def answered(store: Store) -> None:
 def describe(store: Store) -> dict:
     """What Settings says about it, in both interfaces."""
     left = waiting(store)
-    done = _run_so_far(store).get("sorted", 0) if left else 0
+    done = _run_so_far(store).get("sorted", 0) + _part(store).get("sorted", 0) if left else 0
     if not left:
         said = "Your mail was all read by this version." if store.real_mail_count() else ""
     elif done:
@@ -223,12 +227,14 @@ def run(
             so_far = {**so_far, "version": READING_VERSION, "copied": today}
             store.set_state(RUN_KEY, json.dumps(so_far))
         answered(store)
-        done = Changes()
+        done = _cut_off(store)
         try:
             stopped = _sort(store, settings, done, progress, stop, now)
         finally:
             counts = {key: value + int(so_far.get(key, 0)) for key, value in done.count(store).items()}
-            store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, **counts}))
+            with store.transaction() as conn:
+                store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, **counts}), conn=conn)
+                _forget_part(store, conn)
         left = waiting(store)
         if done.before:
             progress("digest", 1, 1, "")
@@ -239,6 +245,49 @@ def run(
             message = said(counts)
             store.set_state(RUN_KEY, "")
         return {"kind": "sort", **counts, "left": left, "stopped": bool(stopped and left), "message": message}
+
+
+def _part(store: Store) -> dict:
+    """What was sorted and not yet added to the run."""
+    try:
+        part = json.loads(store.get_state(PART_KEY) or "{}")
+    except ValueError:
+        return {}
+    return part if part.get("version") == READING_VERSION else {}
+
+
+def _cut_off(store: Store) -> Changes:
+    """What a go that CloseDesk was closed on had done, to be counted with what this one does."""
+    done = Changes()
+    if not (part := _part(store)):
+        with store.transaction() as conn:
+            _forget_part(store, conn)
+        return done
+    done.sorted, done.failed = part.get("sorted", 0), part.get("failed", 0)
+    with store.connect() as conn:
+        rows = conn.execute("SELECT key, value FROM sync_state WHERE substr(key, 1, ?) = ?", (len(WAS_KEY), WAS_KEY)).fetchall()
+    for row in rows:
+        folder, amount, held, open_, tasks = json.loads(row["value"])
+        done.before[row["key"][len(WAS_KEY):]] = Was(folder, amount, held, frozenset(open_), frozenset(tasks))
+    return done
+
+
+def _keep_part(store: Store, conn, *, sorted_: int = 0, failed: int = 0) -> None:
+    part = json.loads(store.get_state(PART_KEY, conn=conn) or "{}")
+    part = {"version": READING_VERSION, "sorted": part.get("sorted", 0) + sorted_, "failed": part.get("failed", 0) + failed}
+    store.set_state(PART_KEY, json.dumps(part), conn=conn)
+
+
+def _forget_part(store: Store, conn) -> None:
+    conn.execute("DELETE FROM sync_state WHERE key = ? OR substr(key, 1, ?) = ?", (PART_KEY, len(WAS_KEY), WAS_KEY))
+
+
+def finish(store: Store, settings: Settings, *, now: datetime | None = None) -> None:
+    """Closed after the last email was sorted and before the run was done with: the day's digest is written again."""
+    if not _run_so_far(store).get("copied") or waiting(store):
+        return
+    _write_digest(store, settings, now)
+    store.set_state(RUN_KEY, "")
 
 
 def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, stop: Callable[[], bool], now: datetime | None) -> bool:
@@ -260,7 +309,9 @@ def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, s
                 raise
             except Exception:  # it stays as it was filed, and isn't tried again at every start
                 log.warning("Couldn't sort %s again", email_id, exc_info=True)
-                store.set_read_version(email_id)
+                with store.transaction() as conn:
+                    store.set_read_version(email_id, conn=conn)
+                    _keep_part(store, conn, sorted_=int(look == 1), failed=1)
                 done.failed += 1
             done.sorted += look == 1
             time.sleep(min(REST_AT_MOST, REST_SHARE * (time.monotonic() - began)))
@@ -293,7 +344,9 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
                 continue
             changed = email != stored
             if changed:
-                done.before.setdefault(email_id, Was.of(stored))
+                if email_id not in done.before:
+                    was = done.before[email_id] = Was.of(stored)
+                    store.set_state(WAS_KEY + email_id, json.dumps([was.folder, was.amount, was.held, sorted(was.open), sorted(was.tasks)]), conn=conn)
                 store.upsert_email(email, conn=conn)
                 # Until what follows is done (below, or at the next start: ``pipeline.finish_filing``).
                 pipeline._note_unfiled(store, conn, add=email_id, key=pipeline.REFILED_KEY)
@@ -303,6 +356,7 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
                 if look == 1 and _seen_by_others(email) != _seen_by_others(stored):
                     store.look_again(same_invoice | _conversation(email, conn), conn=conn)
             store.set_read_version(email_id, conn=conn)
+            _keep_part(store, conn, sorted_=int(look == 1))
             if check is not None:
                 fraud.save_check(store, email, check, now=now, conn=conn)
             break

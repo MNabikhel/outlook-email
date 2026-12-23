@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 from test_held_passed_on import CASCADE, CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
-from test_long_scans import drop, read, scan  # noqa: F401
+from test_long_scans import drop as drop_scan, read, scan  # noqa: F401
+from test_sort_again import NOW as SORT_NOW, RECEIPT, as_a_bill, drop  # noqa: F401
 from helpers import unwatched
 
 from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, long_scans, ocr, payapp, pipeline, services, sort_again, statements
@@ -347,7 +348,7 @@ def test_what_follows_a_long_scan_is_done_after_a_kill(store, settings, read, mo
         return "INVOICE\nInvoice number INV-20417\nInvoice date 09/10/2026\nDue date 10/10/2026\nTotal due $4,846.75"
 
     monkeypatch.setattr(ocr, "_page_text", text)
-    drop(settings, "a", ("scan.pdf", scan(2)))
+    drop_scan(settings, "a", ("scan.pdf", scan(2)))
     [email] = folder_mail.ingest_folder(store, settings)
     with monkeypatch.context() as patch:
         _dies_at(patch, store, statements, "forget")  # the email is saved as a bill, and no more
@@ -375,3 +376,46 @@ def test_mail_that_passes_on_one_held_by_a_page_read_later_is_checked_after_a_ki
     assert fraud.attachments_locked(again.get_email("h1"))
     finish_filing(again, settings, now=NOW)
     assert "payment_caution" in again.get_email("j1").flags
+
+
+def _bills_to_sort_again(store, settings, drop):  # noqa: F811
+    emails = [as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n)) for n in range(1, 5)]
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET read_version = 0")
+    return emails
+
+
+def test_sorting_again_keeps_its_count_after_a_kill(store, settings, drop, monkeypatch):  # noqa: F811
+    _bills_to_sort_again(store, settings, drop)
+    real, done = sort_again.read_again, []
+
+    def killed_at_the_third(*args, **kwargs):
+        if len(done) == 2:
+            raise Killed
+        done.append(True)
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sort_again, "read_again", killed_at_the_third)
+        patch.setattr(sort_again.Changes, "count", _killed)  # nothing is added up after a kill
+        with pytest.raises(Killed):
+            sort_again.run(store, settings, now=SORT_NOW)
+    again = Store(settings.db_path)
+    assert sort_again.describe(again)["message"] == "2 emails sorted again so far, 2 still to go."
+    result = sort_again.run(again, settings, now=SORT_NOW)
+    assert (result["sorted"], result["moved"], result["tasks_gone"]) == (4, 4, 4)
+    assert again.get_state(sort_again.RUN_KEY) == "" and not sort_again._part(again)
+
+
+def test_the_digest_is_written_again_after_a_kill_at_the_end_of_sorting(store, settings, drop, monkeypatch):  # noqa: F811
+    _bills_to_sort_again(store, settings, drop)
+    with monkeypatch.context() as patch:
+        patch.setattr(sort_again, "_write_digest", _killed)
+        with pytest.raises(Killed):
+            sort_again.run(store, settings, now=SORT_NOW)
+    again = Store(settings.db_path)
+    written = []
+    monkeypatch.setattr(sort_again, "_write_digest", lambda *args: written.append(True))
+    finish_filing(again, settings, now=SORT_NOW)  # what a start does
+    finish_filing(again, settings, now=SORT_NOW)
+    assert written == [True] and again.get_state(sort_again.RUN_KEY) == ""
