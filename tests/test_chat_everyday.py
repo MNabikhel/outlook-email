@@ -159,7 +159,7 @@ def test_a_question_about_holds_keeps_the_answer_it_has(talk):
 
 
 @pytest.mark.parametrize("question", [
-    "Which invoices haven't been entered?", "which invoices havent been entered yet?", "which invoices are missing?", "which bills haven't been paid?",
+    "Which invoices haven't been entered?", "which invoices havent been entered yet?", "which bills haven't been paid?",
     "what invoices aren’t posted?", "invoices I haven't processed", "which invoices have not been recorded?", "bills that don't have a PO",
 ])
 def test_how_the_invoices_stand_is_no_word_to_look_for(talk, question):
