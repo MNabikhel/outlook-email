@@ -2108,7 +2108,7 @@ class Store:
                 "SELECT COUNT(*), MAX(n) FROM pay_marks",
                 "SELECT COUNT(*), total(rowid), MAX(at) FROM copy_answers",
                 "SELECT COUNT(*), total(rowid), MAX(done_at) FROM emails WHERE COALESCE(done_at, '') != ''",
-                "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold')",
+                "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold', 'duplicate_rule')",
             )])
 
     def bills_word(self) -> tuple[str, str]:

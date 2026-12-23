@@ -216,3 +216,39 @@ def test_goods_being_collected_are_not_money_collected():
     for taken in ("We have collected your deposit of £600; the balance of £600 is due on 8 January.",
                   "A deposit of £600 and a balance of £600 will be collected by direct debit."):
         assert part_payments.read(taken, TODAY) == [], taken
+
+
+def test_the_part_due_now_is_not_put_off_to_the_day_of_the_balance(store, settings):
+    said = "Please pay in two instalments. A $4,500.00 payment is due now, balance $4,500.00 on January 29."
+    assert part_payments.read(said, TODAY) == [("first payment", 4500.0, ""), ("balance", 4500.0, "2027-01-29")]
+    email = mail(store, settings, said)
+    assert sorted(task.due_date or "" for task in email.actions) == ["", "2027-01-29"], [(task.title, task.due_date) for task in email.actions]
+
+
+def test_a_part_due_now_is_the_first_day_of_a_bill_kept_whole():
+    said = "Payable in two instalments of $4,500.00. The first is due now, the next on January 29."
+    assert part_payments.whole(said, TODAY)[1] == TODAY.isoformat()
+
+
+@pytest.mark.parametrize("said", [
+    "Payable in two instalments of $4,500.00 on January 8 and January 29. Nothing is due now.",
+    "Payable in two instalments of $4,500.00 on January 8 and January 29. No payment is due now.",
+    "Pay in two instalments of $600 on January 8 and January 29. Payments are now due by check only.",
+    "Pay in two instalments of $600 on January 8 and January 29. You can pay online now.",
+])
+def test_words_that_ask_for_no_part_today_leave_the_first_day_alone(said):
+    assert part_payments.whole(said, TODAY)[1] == "2027-01-08"
+
+
+def test_a_part_due_immediately_is_the_first_day_too():
+    said = "Payable in two instalments of $4,500.00. The first is due immediately, the next on January 29."
+    assert part_payments.whole(said, TODAY)[1] == TODAY.isoformat()
+
+
+@pytest.mark.parametrize("said", [
+    "Your $500 deposit is in, balance of $1,500 due February 5.",
+    "We got your first payment of $900, balance $900 to follow on 1 March.",
+    "Please pay the first instalment of $900, balance forward $300.",
+])
+def test_a_part_that_came_in_is_not_asked_for_again_beside_the_balance(said):
+    assert part_payments.read(said, TODAY) == []
