@@ -647,7 +647,9 @@ class Store:
     def __init__(self, path: Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._begun = False
         self._init()
+        self._begun = True
 
     def _init(self) -> None:
         with self.connect() as conn:
@@ -663,6 +665,8 @@ class Store:
     def _opened(self) -> sqlite3.Connection:
         # Another process (the scheduled run, the dashboard) may be writing; wait for it instead of failing.
         # A page is made in worker threads, one after the other, that hand the connection on (``kept_open``).
+        if self._begun:
+            self._still_there()
         conn = sqlite3.connect(self.path, timeout=BUSY_TIMEOUT_SECONDS, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         # SQLite's lower() and LIKE only fold A-Z; search compares fold(column) with a folded pattern instead.
@@ -672,6 +676,20 @@ class Store:
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
+
+    def _still_there(self) -> None:
+        """A database emptied or removed while CloseDesk runs is said to be so. SQLite would make an empty one in its
+        place, or remove the changes kept beside it."""
+        try:
+            if self.path.stat().st_size:
+                return
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return  # out of reach just now: SQLite says so itself
+        from controller_inbox import backups
+
+        raise backups.Gone(f"{self.path.name} is empty or isn't there")
 
     @contextmanager
     def connect(self) -> Iterator[sqlite3.Connection]:
@@ -4799,6 +4817,14 @@ def _add_column(conn: sqlite3.Connection, sql: str) -> bool:
     return True
 
 
+def _add_with_what_fills_it(conn: sqlite3.Connection, sql: str) -> bool:
+    """``_add_column`` for a column that is then filled from what is stored: both are saved together, or CloseDesk
+    closed between them would find the column there, and never fill it."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    return _add_column(conn, sql)
+
+
 def _schema_columns(table: str) -> list[tuple[str, str]]:
     """The columns ``SCHEMA`` gives ``table`` that a column can be added as (each with a default): (name, its
     definition)."""
@@ -4820,7 +4846,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN summary TEXT DEFAULT ''")
     if "model_status" not in cols:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN model_status TEXT DEFAULT 'script_draft'")
-    if "source_path" not in cols and _add_column(conn, "ALTER TABLE emails ADD COLUMN source_path TEXT DEFAULT ''"):
+    if "source_path" not in cols and _add_with_what_fills_it(conn, "ALTER TABLE emails ADD COLUMN source_path TEXT DEFAULT ''"):
         # Databases from before profiles existed were all finance boards; keep them that way.
         real = conn.execute("SELECT COUNT(*) FROM emails WHERE COALESCE(source, '') != 'demo'").fetchone()[0]
         if real:
@@ -4861,7 +4887,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT OR IGNORE INTO sync_state(key, value) VALUES ('link_keys_version', ?)", (KEYS_VERSION,))  # another start makes it too
         conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('figures_read', ?)", (f"{FIGURES_VERSION}:all",))
     if "sender_email" not in {row[1] for row in conn.execute("PRAGMA table_info(cost_codings)")}:
-        if _add_column(conn, "ALTER TABLE cost_codings ADD COLUMN sender_email TEXT DEFAULT ''"):
+        if _add_with_what_fills_it(conn, "ALTER TABLE cost_codings ADD COLUMN sender_email TEXT DEFAULT ''"):
             conn.execute(
                 "UPDATE cost_codings SET sender_email = COALESCE((SELECT lower(trim(e.sender_email)) FROM emails e WHERE e.id = cost_codings.email_id), '')"
             )

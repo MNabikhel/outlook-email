@@ -53,7 +53,8 @@ function title(view, date) {
   if (view === "month") return fmt(parseDay(date), { month: "long", year: "numeric" });
   const sameMonth = first.getUTCMonth() === last.getUTCMonth();
   const end = sameMonth ? String(last.getUTCDate()) : fmt(last, { month: "long", day: "numeric" });
-  return `${fmt(first, { month: "long", day: "numeric" })} – ${end}, ${last.getUTCFullYear()}`;
+  const started = first.getUTCFullYear() === last.getUTCFullYear() ? "" : `, ${first.getUTCFullYear()}`;
+  return `${fmt(first, { month: "long", day: "numeric" })}${started} – ${end}, ${last.getUTCFullYear()}`;
 }
 
 /** The meetings on one day: all-day ones covering it, then the others on it (starting it, or running into it from

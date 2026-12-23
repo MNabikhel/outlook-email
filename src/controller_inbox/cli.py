@@ -18,12 +18,12 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm, long_scans, trouble
+from controller_inbox import local_llm, long_scans, shared_folder, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
-from controller_inbox.pipeline import ingest_demo, ingest_mailbox
+from controller_inbox.pipeline import finish_filing, ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
 from controller_inbox.services import board_day
 from controller_inbox.store import Store
@@ -160,6 +160,41 @@ def main(argv: list[str] | None = None) -> int:
         from controller_inbox import app_window
 
         return app_window.main(args)
+    try:
+        found = load_settings()
+    except (ValueError, OSError):
+        found = None  # said below, with what to do
+    mark = None
+    if found is not None:
+        # Before the database is opened: nothing of it is read or written while another computer has it open.
+        other = shared_folder.held_elsewhere(
+            found.data_dir, on_wait=None if args.cmd in _MACHINE_READ else _checking_said
+        )
+        if other:
+            said = shared_folder.refusal(other)
+            print(json.dumps({"ok": False, "error": said}) if args.cmd == "tool" else said)
+            return 1
+        if args.cmd in ("run", "serve", "overnight", "watch"):
+            for warning in shared_folder.warnings(found):
+                print(f"WARNING: {warning}\n", flush=True)
+        mark = shared_folder.Mark(found.data_dir).start()
+    try:
+        return _command(args, mark)
+    finally:
+        if mark is not None:
+            mark.stop()
+
+
+# Commands whose output another program reads: nothing is added to it.
+_MARKS: dict = {}  # this run's mark, for the pages to say when another computer turns up
+_MACHINE_READ = ("tool", "export", "status", "digest", "fraud-log")
+
+
+def _checking_said(name: str) -> None:
+    print(f"Checking whether CloseDesk is open on another computer ({name}). This takes a few seconds.", flush=True)
+
+
+def _command(args, mark) -> int:
     opens = args.cmd in ("run", "serve")
     try:
         settings, store = _open_database(look=opens)
@@ -186,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     apply_saved_timezone(settings, store)
     apply_saved_mode(settings, store)
     local_llm.remember_learned(store)
+    _MARKS[settings.data_dir] = mark
 
     if args.cmd == "run":
         return _run(settings, store, args)
@@ -479,14 +515,13 @@ def _still_gone() -> bool:
 
 
 def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
-    """The settings and the database. ``look``: the whole of it is looked over first when the last copy found it damaged
-    (backups.py): SQLite opens a database damaged in part, and says so only once that part is read. One that is empty or
+    """The settings and the database. ``look``: the whole of it is looked over first (``backups.look_at_start``): SQLite opens a database damaged in part, and says so only once that part is read. One that is empty or
     not there is begun here, but not while a copy holds mail (``backups.Gone``)."""
     from controller_inbox import backups
 
     settings = load_settings()
     if look:
-        backups.look_if_noted(settings)
+        backups.look_at_start(settings)
     backups.opens(settings)
     return settings, Store(settings.db_path)
 
@@ -867,8 +902,9 @@ def _graph_mailbox(settings: Settings, *, interactive: bool = False):
 
 def _tidy_memory_less_often() -> None:
     """A page of a big mailbox is made of hundreds of thousands of small records, and Python stopped to look for
-    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often."""
-    gc.set_threshold(50_000)
+    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often,
+    and goes through the old records sooner than it would by itself, so they don't pile up while mail is read."""
+    gc.set_threshold(25_000, 10, 5)
 
 
 def _serve(settings: Settings, store: Store, host: str | None, port: int | None, *, startup=None) -> int:
@@ -890,6 +926,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
         print(f"CloseDesk is at http://{settings.host}:{port}/  (press Ctrl+C to stop)")
     _tidy_memory_less_often()
     app = create_app(settings, store)
+    app.state.mark = _MARKS.get(settings.data_dir)
     if _opened_meanwhile(settings.host, port):
         return 0  # before this one starts reading the new mail beside it
     if startup is not None:
@@ -1075,11 +1112,19 @@ def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
 
     ``job``: the start's reading of new mail. It does the same itself first, so this waits until that is done (or a
     model is reading, which can take hours), rather than doing it all twice beside an open page."""
-    from controller_inbox import calendar_events, links
+    from controller_inbox import calendar_events, fraud, links
 
     while job is not None and (now := job.snapshot())["state"] == "running" and now["stage"] not in _PAST_STORED_MAIL:
         time.sleep(LINK_LOOK)
 
+    try:
+        finish_filing(store, settings)  # CloseDesk was closed just after storing an email
+    except Exception:
+        log.warning("Couldn't finish filing mail yet", exc_info=True)
+    try:
+        fraud.finish_rechecks(store, settings)  # CloseDesk was closed while a verdict's mail was being checked again
+    except Exception:
+        log.warning("Couldn't check mail for fraud again yet", exc_info=True)
     try:
         links.catch_up(store, settings)
     except Exception:  # the next run catches up instead

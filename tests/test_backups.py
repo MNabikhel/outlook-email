@@ -357,6 +357,7 @@ def person(monkeypatch, *answers: str) -> list[str]:
     monkeypatch.setattr(doctor, "_someone_there", lambda: True)
     monkeypatch.setattr("builtins.input", typed)
     monkeypatch.setattr(backups.ask, "__kwdefaults__", {"answer": typed})
+    monkeypatch.setattr(backups.ask_start_over, "__kwdefaults__", {"answer": typed, "gone": False})
     return asked
 
 
