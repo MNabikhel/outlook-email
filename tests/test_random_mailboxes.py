@@ -414,6 +414,15 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
 ACTIONS = ("done", "not_bill", "hold", "ok", "later", "same", "different", "delete_and_restore", "sort_again", "teach", "colleague_hold", "release")
 
 
+def taught(store: Store, settings: Settings, email, field: str, value: str, label: str) -> None:
+    """A field shown on the first file's page, as the page does it: the fix is kept, then used."""
+    att = email.attachments[0]
+    store.add_page_fix({"kind": "field", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.02, "was": value, "now": field,
+                        "anchor": {"value": value, "label": label}, "attachment_id": att.id, "sha256": att.sha256,
+                        "page": 1, "sender": email.sender_email})
+    teach.teach_file(store, settings, email, 1, field, value, label=label)
+
+
 def row_of(store: Store, settings: Settings, bill: Bill) -> dict | None:
     """The bill's own row on Bills to pay, the one in the total."""
     page = bills.board(store, settings, TODAY)
@@ -485,11 +494,11 @@ def between(store: Store, settings: Settings, mails: list[Mail], truth: list[Bil
                 continue
             if rng.random() < 0.5:
                 bill.amount = Decimal(rng.randint(10000, 900000)) / 100
-                teach.teach_file(store, settings, email, 1, "total", f"{bill.amount:.2f}", label="Amount due")
+                taught(store, settings, email, "total", f"{bill.amount:.2f}", "Amount due")
                 did[-1] += f" (total {bill.amount})"
             else:
                 bill.due = TODAY + timedelta(days=rng.randint(1, 30))
-                teach.teach_file(store, settings, email, 1, "due_date", bill.due.isoformat(), label="Due date")
+                taught(store, settings, email, "due_date", bill.due.isoformat(), "Due date")
                 did[-1] += f" (due {bill.due})"
         elif action == "colleague_hold":
             # A colleague writes between one morning and the next: the bill is on hold from then.
@@ -549,6 +558,9 @@ def between(store: Store, settings: Settings, mails: list[Mail], truth: list[Bil
             before = as_it_stands(store, settings)
             if action == "delete_and_restore":
                 name = rng.choice(bill.mails)
+                if "-held" in name:
+                    did.pop()  # read again, it is held again until you say once more that it isn't fraud
+                    continue
                 with store.transaction() as conn:
                     store.remember_dealt(name, conn=conn)
                     store.delete_emails([name], conn=conn)
@@ -660,6 +672,25 @@ def test_a_hold_on_one_clients_workbook_bill_leaves_the_other_clients_to_pay(sha
 
     services.mark_paying(store, settings, row["id"], row["key"], "hold", TODAY)
     truth[0].on_hold = True
+    assert differences(store, settings, mails, truth) == []
+
+
+def test_another_vendors_same_number_doesnt_carry_a_hold_to_the_other_client(shared):
+    store, settings = shared
+    store.clear_mail()
+    due, issued = TODAY + timedelta(days=10), TODAY - timedelta(days=9)
+    truth = [Bill("BC-4049", "Granite Rentals", "EUR", Decimal("5897.74"), due, mails=["other"])]
+    truth += [Bill("BC-4049", "Brightline Cleaning", "USD", Decimal(amount), due, mails=[f"client-{n}"], client=client, form="xlsx")
+              for n, (client, amount) in enumerate(zip(CLIENTS, ("454.87", "8145.64")))]
+    mails = [Mail(bill.mails[0], NOW - timedelta(days=9 - n), (bill.vendor, address(bill.vendor)), "Invoice BC-4049", "The invoice is attached.", f"c-{n}",
+                  files=[attached([bill.vendor, "INVOICE", *([f"Bill to: {bill.client}"] if bill.client else []), "Invoice number: BC-4049", f"Invoice date: {day(issued)}",
+                                   f"Amount due: {money(bill.amount, bill.currency)}", f"Due date: {day(due)}"], "Invoice BC-4049", bill.form)])
+             for n, bill in enumerate(truth)]
+    feed(store, settings, mails)
+    row = row_of(store, settings, truth[2])
+
+    services.mark_paying(store, settings, row["id"], row["key"], "hold", TODAY)
+    truth[2].on_hold = True
     assert differences(store, settings, mails, truth) == []
 
 

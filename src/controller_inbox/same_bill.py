@@ -12,7 +12,7 @@ from controller_inbox.actions import received_day
 from controller_inbox.clock import day_words, format_when
 from controller_inbox.models import EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
-from controller_inbox.pipeline import repeats
+from controller_inbox.pipeline import _one_company, repeats
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store, invoice_key
 
@@ -101,6 +101,16 @@ def _paid_differs(store: Store, settings, email: EmailRecord, others: list[Email
     )
 
 
+def _said_about(store: Store, settings, email: EmailRecord, found: list[EmailRecord], others: list[str], today: date) -> list[str]:
+    """Which of ``others`` a "different" answer is about. This email may ask for what is left of its sender's own
+    invoice: said beside another company's bill with the same number, "different" is about that one, and the invoice
+    and what is left of it stay together, or both amounts would be added up."""
+    rest_of = {bill["id"] for group in bills.board(store, settings, today)["groups"] for bill in group["bills"] if bill["rest_on"] == email.id}
+    if not any(other.id not in rest_of and not _one_company(email, other) for other in found):
+        return others
+    return [other for other in others if other not in rest_of]
+
+
 def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str:
     """"same": this email is another copy of a bill that is in the mail already, so it is done, without the bill being
     called done. When the amounts differ, it is "other" (the other one holds, and this one is closed) or "this" (this one
@@ -149,6 +159,7 @@ def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str
         store.answer_copy(email_id, others, "same")
         store.set_done(email_id, True)
         return "copy-closed"
+    others = _said_about(store, settings, email, found, others, today)
     store.answer_copy(email_id, others, "different")
     for other in others:  # both ways round, or one marked paid later would still count as a copy
         store.answer_copy(other, [email_id], "different")

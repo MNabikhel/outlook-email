@@ -43,7 +43,8 @@ _MIXED = r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{6,12}-\d{4}(?![\w-])"
 _GROUPS = r"(?!1-8\d\d-)\d{1,2}-(?:\d{3}-\d{4,8}|(?!(?:19|20)\d{2}(?!\d))\d{4,10})(?![\w-])"
 # Letters that end a number are part of it: "GC-1180R" (the retainage on GC-1180), "10482A", "GC-1180-RET". Not a unit, a
 # currency or the next word run on to it ("5000LB", "10482DUE"). One corrected and sent again is often "55120-A".
-_A_SUFFIX = r"-(?:RET|REV\d?|CORR|(?-i:[A-Z]))(?![\w-])"
+# Corrected again, it is "55120-R-R".
+_A_SUFFIX = r"-(?:RET|REV\d?|CORR|(?-i:[A-Z]))(?:-(?:REV\d?|(?-i:R))){0,2}(?![\w-])"
 _ID_ENDING = (
     r"(?:" + _A_SUFFIX + r"|(?:RET|R)(?![\w-])|(?!(?:LBS?|KGS?|HRS?|PCS|EA|DUE|NET|DAY|USD|CAD|EUR|GBP|AM|PM|X|K|M)(?![A-Z0-9]))(?-i:[A-Z]{1,3})(?![\w-]))?"
 )

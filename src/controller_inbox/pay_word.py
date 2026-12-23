@@ -31,7 +31,7 @@ from collections.abc import Collection, Iterable
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import company, fraud, links
+from controller_inbox import company, fraud, invoices, links
 from controller_inbox.clock import aware_utc
 from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
@@ -652,20 +652,6 @@ def _which_vendor(about: list[dict[str, Any]], said: Said, note: Note, pool: _Po
     return about, spared, unsure
 
 
-def _all_of_theirs(head: str, theirs: list[dict[str, Any]]) -> bool:
-    """Whether the words say all of one vendor's and nothing narrower: not "for all the June work", "on the Cobalt View job"."""
-    if not theirs or _AS_A_RULE.search(head):
-        return False
-    words = {word for bill in theirs for word in {*re.findall(r"\w+", bill["vendor"].lower()), *_vendor_words(bill)}} | _COMPANY_ENDS
-    name = rf"(?:(?:{'|'.join(map(re.escape, sorted(words, key=len, reverse=True)))})\b\.?(?:['\u2019]s)?[\s,&]*)+"
-    what = r"(?:(?:payments?|checks?|invoices?|bills?|pay\s?apps?)\b)"
-    end = r"(?=\s*(?:$|[.!;:)\u2014-]|(?:please|pls|on\s+hold|for\s+now|right\s+now|today|now|this\s+week|for\s+the\s+(?:moment|time\s+being)|and)\b))"
-    return bool(re.search(
-        rf"\b(?:all|every|any)\s+(?:of\s+)?(?:(?:the|their|our)\s+)?{name}\s*(?:{what})?{end}"
-        rf"|\b(?:all|everything|anything|any)\s+(?:{what}\s+)?(?:to|for|from)\s+{name}{end}"
-        rf"|\b(?:pay|send)\s+{name}(?:anything|any\s+more)\b{end}", head, _I))
-
-
 def _before(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
     """The bills named last before a part of a sentence that names none."""
     for part in reversed(clauses(said.before)):
@@ -797,6 +783,9 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         pairs = [(bill, other) for bill in here for other in there]
         return bool(pairs) and all(bill["_number"] and bill["_number"] == other["_number"] and of_vendor[id(bill)] != of_vendor[id(other)] for bill, other in pairs)
 
+    def another_clients(here: list[dict[str, Any]], there: list[dict[str, Any]]) -> bool:
+        return all(invoices.other_customer(bill["_for"], other["_for"]) for bill in here for other in there)
+
     # A hold on one of them is on its revised one, and on the one it was revised from, for as long as it stands there;
     # lifted on one, it is over on all.
     def taken(which: tuple[str, str], kinds: str, events_of) -> list[dict[str, Any]]:
@@ -806,7 +795,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             for other in kin.get(copies[which][0]["_kin"], ()) if other != which
             for event in events_of(other) if event["kind"] == kinds and (event["by"] == "you" or (event["email_id"], event["at"]) not in said_here)
             # What you set on a bill's own row stays with that vendor's.
-            and not ("mark" in event and another_vendors(copies[which], copies[other]))
+            # Nor to another client's: a third bill with the number, which names no client, can make the two kin.
+            and not ("mark" in event and (another_vendors(copies[which], copies[other]) or another_clients(copies[which], copies[other])))
             # Not to the other vendor's bill with the same number, when the note says whose it is about.
             and not any((bill["id"], bill["key"]) in event.get("spared", ()) for bill in copies[which])
         ]

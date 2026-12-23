@@ -56,3 +56,17 @@ def test_two_bills_you_said_are_different_stay_so(store, settings):
     other = "one" if flagged == "two" else "two"
     _delete_and_put_back(store, settings, "one")
     assert other in store.different_bills(flagged) | store.different_bills(other)
+
+
+def test_different_from_another_vendors_bill_keeps_a_part_paid_one_with_its_own_invoice(store, settings):
+    _send(store, settings, "one")
+    _send(store, settings, "other", vendor="Granite Rentals", amount="$912.00")
+    process_message(RawMessage(
+        id="rest", subject="Invoice HS-4007 - balance", sender_name="Harbor Steel", sender_email="ar@harbor.example", received_at=NOW.replace(day=20),
+        body_text="We received your payment of $240.00 on invoice HS-4007.\nInvoice number: HS-4007\nAmount due: $400.00\nDue date: December 30, 2026",
+        body_preview="", has_attachments=False, attachments=[], internet_message_id="<rest@x>", conversation_id="c-rest",
+    ), store, settings, now=NOW)
+    same_bill.answer(store, settings, "rest", "different")
+    assert store.different_bills("rest") == {"other"}
+    assert not _row(store, settings, "one")["counted"]
+    assert bills.board(store, settings, TODAY)["totals"] == ["$1,312.00"]
