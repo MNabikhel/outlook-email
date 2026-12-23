@@ -1,0 +1,339 @@
+"""Made-up mailboxes put together at random (fixed seeds), where what is owed is known from how each was built: Bills to
+pay, its spreadsheet, the chat, the tasks, Today, the digest and Month-end have to agree with it and with one another.
+
+    python tests/test_random_mailboxes.py 0 300      # many of them, saying what differs
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import random
+import re
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from controller_inbox import bills, bills_asked, month_end, services
+from controller_inbox.config import Settings
+from controller_inbox.models import RawMessage
+from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.pipeline import process_message
+from controller_inbox.store import Store
+
+ME = "dana.reed@horizongoods.example"
+TODAY = date(2026, 12, 22)
+NOW = datetime(2026, 12, 22, 20, tzinfo=timezone.utc)
+VENDORS = [  # name, currency
+    ("Brightline Cleaning", "USD"), ("Lakeside Telecom", "USD"), ("Granite Rentals", "USD"), ("Harbor Steel", "USD"),
+    ("Pine Office", "USD"), ("Nordwind Logistik", "EUR"), ("Alder Freight", "EUR"),
+]
+COLLEAGUE = ("Mike Reyes", "mike.reyes@horizongoods.example")
+
+
+@dataclass
+class Mail:
+    name: str
+    at: datetime
+    sender: tuple[str, str]
+    subject: str
+    body: str
+    talk: str
+    kind: str = ""
+
+
+@dataclass
+class Bill:
+    number: str
+    vendor: str
+    currency: str
+    amount: Decimal  # what is left to pay
+    due: date | None
+    mails: list[str] = field(default_factory=list)
+    old: bool = False
+    on_hold: bool = False
+    done: str = ""  # the email you marked done
+
+    @property
+    def to_pay(self) -> bool:
+        return not (self.old or self.on_hold or self.done)
+
+    @property
+    def key(self) -> tuple[str, str, str]:
+        return self.number, f"{self.amount:.2f}", self.currency
+
+
+def money(amount: Decimal, currency: str) -> str:
+    return fmt_money(amount, symbol=symbol_for(currency))
+
+
+def day(d: date) -> str:
+    return f"{d:%B} {d.day}, {d.year}"
+
+
+def address(vendor: str) -> str:
+    return f"ar@{vendor.replace(' ', '').lower()}.example"
+
+
+KINDS = ("reminder", "short_reminder", "copy", "forward", "corrected", "part", "cancel_only_note", "paid_reply", "credit", "statement", "hold")
+
+
+def make(seed: int) -> tuple[list[Mail], list[Bill]]:
+    """A mailbox of 5 to 30 emails, and its bills as they truly stand."""
+    rng = random.Random(seed)
+    size = rng.randint(5, 30)
+    vendors = rng.sample(VENDORS, rng.randint(2, 6))
+    mails: list[Mail] = []
+    owed: list[Bill] = []
+    used: set[int] = set()
+
+    def amount(low: int = 100, high: int = 9000) -> Decimal:
+        while (cents := rng.randint(low * 100, high * 100)) in used:
+            pass
+        used.add(cents)
+        return Decimal(cents) / 100
+
+    def mail(kind: str, at: datetime, sender: tuple[str, str], subject: str, body: str, talk: str = "") -> str:
+        name = f"m{seed}-{len(mails)}"
+        mails.append(Mail(name, min(at, NOW - timedelta(minutes=5)), sender, subject, body, talk or f"c-{name}", kind))
+        return name
+
+    def lines(bill: Bill, sum_: Decimal, issued: date) -> str:
+        out = [f"Invoice number: {bill.number}", f"Invoice date: {day(issued)}", f"Amount due: {money(sum_, bill.currency)}"]
+        if bill.due:
+            out.append(f"Due date: {day(bill.due)}")
+        return "\n".join(out)
+
+    def when(days: float) -> datetime:
+        return NOW - timedelta(days=days)
+
+    numbers = 0
+    while len(mails) < size:
+        vendor, currency = rng.choice(vendors)
+        sender = (vendor, address(vendor))
+        numbers += 1
+        number = f"{''.join(word[0] for word in vendor.split()).replace('PO', 'PF')}-{4000 + numbers * 7}"  # "PO-4007" is a purchase order
+        age = rng.randint(2, 40)
+        if owed and rng.random() < 0.06:  # another vendor's invoice that happens to have the same number
+            other = rng.choice(owed)
+            if other.vendor != vendor and not other.on_hold:
+                number = other.number
+        roll = rng.random()
+        if roll < 0.07:  # long past due: most likely paid, not in the total
+            age = rng.randint(55, 90)
+            bill = Bill(number, vendor, currency, amount(), TODAY - timedelta(days=rng.randint(35, 50)), old=True)
+        else:
+            due = None if roll < 0.14 else TODAY + timedelta(days=rng.choice([rng.randint(-15, -1), 0, rng.randint(1, 7), rng.randint(8, 40)]))
+            if due and due < TODAY - timedelta(days=age):
+                age = (TODAY - due).days + rng.randint(5, 25)
+            bill = Bill(number, vendor, currency, amount(), due)
+        issued = TODAY - timedelta(days=age)
+        first_at = when(age + rng.random() * 0.2)
+        bill.mails.append(mail("bill", first_at, sender, f"Invoice {number}", lines(bill, bill.amount, issued), f"c-{number}"))
+        owed.append(bill)
+        if bill.old:
+            continue
+        kinds = rng.sample(KINDS, rng.choice([0, 0, 1, 1, 2]))
+        later = age
+        for kind in sorted(kinds, key=KINDS.index):
+            if len(mails) >= size:
+                break
+            later = max(0.05, later - rng.uniform(0.3, max(0.4, later / 2)))
+            at = when(later)
+            if kind == "reminder":
+                bill.mails.append(mail(kind, at, sender, f"Reminder: invoice {number} is still open",
+                                       f"Hello,\n\nThis is a reminder that invoice {number} is still unpaid.\n\n{lines(bill, bill.amount, issued)}", f"c-{number}" if rng.random() < 0.5 else ""))
+            elif kind == "copy":
+                subject = rng.choice([f"FW: Invoice {number}", f"Invoice {number}", f"Copy of invoice {number}"])
+                bill.mails.append(mail(kind, at, sender, subject, lines(bill, bill.amount, issued)))
+            elif kind == "part":
+                paid = (bill.amount * Decimal(rng.choice(["0.25", "0.4", "0.5"]))).quantize(Decimal("0.01"))
+                left = bill.amount - paid
+                bill.mails.append(mail(kind, at, sender, f"Invoice {number} - balance",
+                                       f"We received your payment of {money(paid, currency)} on invoice {number}.\n{lines(bill, left, issued)}"))
+                bill.amount = left
+            elif kind == "short_reminder":
+                mail(kind, at, sender, f"Reminder: invoice {number}", f"Hello,\n\nInvoice {number} is still unpaid. Please arrange payment.", f"c-{number}" if rng.random() < 0.5 else "")
+            elif kind == "forward":
+                quoted = f"From: {vendor} <{sender[1]}>\nSent: {day(issued)} 9:00 AM\nTo: Mike Reyes\nSubject: Invoice {number}\n\n{lines(bill, bill.amount, issued)}"
+                bill.mails.append(mail(kind, at, COLLEAGUE, f"FW: Invoice {number}", f"Please pay.\n\n{quoted}"))
+            elif kind == "corrected":
+                bill.amount = amount()
+                bill.mails.append(mail(kind, at, sender, f"Corrected invoice {number}", f"Corrected invoice - replaces the one sent before.\n{lines(bill, bill.amount, issued)}"))
+            elif kind == "hold" and sum(other.number == number for other in owed) == 1:  # a number two vendors use isn't held
+                mail(kind, at, COLLEAGUE, f"Invoice {number} from {vendor}", f"Dana,\n\nPlease hold payment on {vendor} invoice {number} until they fix the delivery.\n\nMike")
+                bill.on_hold = True
+            elif kind == "cancel_only_note":  # said on the bill; it stays in the total until you decide
+                mail(kind, at, sender, f"Invoice {number} cancelled", f"Invoice {number} for {money(bill.amount, currency)} has been cancelled.")
+            elif kind == "paid_reply":  # no bill of its own; the bill stays until you mark it done
+                mail(kind, at, COLLEAGUE, f"Re: Invoice {number}", "This has been paid.", f"c-{number}")
+            elif kind == "credit":
+                numbers += 1
+                credit = amount(10, 90)
+                mail(kind, at, sender, f"Credit memo CM-{numbers}",
+                     f"Credit memo number: CM-{numbers}\nCredit date: {day(TODAY - timedelta(days=int(later)))}\nCredit amount: -{money(credit, currency)}\nThis credit will be taken off your next payment.")
+            elif kind == "statement":
+                mail(kind, at, sender, f"Statement of account - {vendor}",
+                     f"Your statement of account as of {day(TODAY - timedelta(days=int(later)))}.\nInvoice {number} {money(bill.amount, currency)}\nBalance due: {money(bill.amount, currency)}")
+        if rng.random() < 0.12:
+            # You paid it, and marked the email that brings what was left (a reminder marked done alone takes nothing off).
+            bill.done = [one.name for one in mails if one.name in bill.mails and one.kind in ("bill", "part", "corrected")][-1]
+        if len(mails) < size and rng.random() < 0.2:
+            mail("chat", when(rng.uniform(0, 20)), ("Pat Lee", "pat.lee@otherco.example"), "Lunch on Friday", "Notes from today. Nothing needed.")
+    order = sorted(mails, key=lambda one: one.at)
+    if rng.random() < 0.15:  # read out of order, as a first sync may
+        rng.shuffle(order)
+    return order, owed
+
+
+def feed(store: Store, settings: Settings, mails: list[Mail]) -> None:
+    for one in mails:
+        process_message(RawMessage(
+            id=one.name, subject=one.subject, sender_name=one.sender[0], sender_email=one.sender[1], received_at=one.at, body_text=one.body,
+            body_preview="", has_attachments=False, attachments=[], internet_message_id=f"<{one.name}@x>", conversation_id=one.talk, threading={"to": [ME]},
+        ), store, settings, now=NOW)
+
+
+def _sums(rows: list[tuple[str, str]]) -> dict[str, Decimal]:
+    out: dict[str, Decimal] = {}
+    for currency, amount in rows:
+        out[currency] = out.get(currency, Decimal(0)) + Decimal(amount)
+    return out
+
+
+def mark(store: Store, truth: list[Bill]) -> None:
+    for bill in truth:
+        if bill.done:
+            services.mark_done(store, bill.done, True)
+
+
+def differences(store: Store, settings: Settings, mails: list[Mail], truth: list[Bill]) -> list[str]:
+    """Every way a page differs from the truth or from Bills to pay; none when all agree."""
+    found: list[str] = []
+    page = bills.board(store, settings, TODAY)
+    rows = [bill for group in page["groups"] for bill in group["bills"]]
+    listed = [bill for bill in rows if bills.is_owed(bill)]
+    have = sorted((bill["invoice"], f"{bill['amount']:.2f}" if bill["amount"] is not None else "?", bill["currency"] or "USD") for bill in listed)
+    want = sorted(bill.key for bill in truth if bill.to_pay)
+    for one in sorted(set(want) - set(have)):
+        found.append(f"MISSING from the total: {one}")
+    for one in sorted(set(have)):
+        extra = have.count(one) - want.count(one)
+        if extra > 0:
+            found.append(f"ADDED {'twice' if one in want else 'wrongly'}: {one}")
+    for bill in truth:  # a bill that vanishes is the worst
+        if not bill.done and not any(row["invoice"] == bill.number and row["id"] in bill.mails for row in rows):
+            found.append(f"VANISHED from Bills to pay: {bill.number}")
+    sums = _sums([(currency, amount) for _n, amount, currency in want])
+    totals = [fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums, key=lambda code: "" if code == "USD" else code)]
+    if page["totals"] != totals:
+        found.append(f"total {page['totals']} != {totals}")
+
+    # The spreadsheet.
+    lines = list(csv.DictReader(io.StringIO(bills.as_csv(page))))
+    in_csv = sorted((line["invoice"], line["amount"], line["currency"]) for line in lines if line["in_total"] == "yes")
+    if in_csv != have:
+        found.append(f"CSV in_total differs from the page: {sorted(set(in_csv) ^ set(have))}")
+    if len(lines) != len(rows) + len(page["held"]):
+        found.append(f"CSV has {len(lines)} rows, page {len(rows) + len(page['held'])}")
+
+    # The chat.
+    owed = bills_asked.who_is_owed(store, settings, "how much do we owe?", TODAY)
+    said = bills_asked.owed_answer("", owed, {bill["id"]: n for n, bill in enumerate(rows, 1)})
+    first = said.strip().split("\n")[0]
+    match = re.search(r"You owe (.+?) in all, on (\d+)", first)
+    chat_total = match.group(1).split(" and ") if match else []
+    if chat_total != page["totals"]:
+        found.append(f"chat says {first!r}, page {page['totals']}")
+    elif match and int(match.group(2)) != len(listed):
+        found.append(f"chat counts {match.group(2)} bills, page {len(listed)}")
+
+    payload = services.digest_now(store, settings, TODAY, whole=True)  # first: it says on the tasks what Bills to pay says
+
+    # The tasks: every bill to pay has one, and no bill has two that don't say they are copies.
+    actions = store.list_actions(status="open")
+    copied = bills.copies(store, settings, TODAY, [action for action, _stub in actions])
+    paying = {action.id for action, _stub in actions if action.source == "invoice" and action.title.startswith("Code and enter") and action.id not in copied}
+    for bill in truth:
+        theirs = [action for action, stub in actions if stub.id in bill.mails and action.source == "invoice"]  # "review a possible duplicate" asks no money
+        plain = [action for action in theirs if action.id in paying]
+        if bill.to_pay and not theirs:
+            found.append(f"no open task for {bill.number}")
+        if bill.done and plain:
+            found.append(f"{bill.number} is marked done and still has a task to enter it: {[a.title for a in plain]}")
+        if len({action.email_id for action in plain}) > 1:
+            found.append(f"tasks for {bill.number} on {len({a.email_id for a in plain})} emails, none said to be a copy: {[a.title for a in plain]}")
+
+    # Today: what is due within the week or late is on the list, once.
+    focus = payload["focus"]
+    for bill in truth:
+        theirs = [row for row in focus if row["email_id"] in bill.mails]
+        if bill.to_pay and bill.due and bill.due <= TODAY + timedelta(days=7) and not theirs:
+            found.append(f"Today leaves out {bill.number}, due {bill.due}")
+        plain = [row for row in theirs if row.get("action_id") in paying]
+        if bill.done and plain:
+            found.append(f"Today still asks to enter {bill.number}, marked done")
+        if len(plain) > 1:
+            found.append(f"Today lists {bill.number} {len(plain)} times: {[row['subject'] for row in plain]}")
+
+    # The digest's own lists.
+    due_cards = payload["overdue_actions"] + payload["due_today"] + payload["due_this_week"]
+    for bill in truth:
+        if bill.to_pay and bill.due and bill.due <= TODAY + timedelta(days=7) and not any(card.get("email_id") in bill.mails for card in due_cards):
+            found.append(f"the digest has {bill.number}, due {bill.due}, in no due list")
+
+    # Month-end: each bill of the month that counts is listed or counted as only waiting to be paid.
+    for month in (date(2026, 11, 1), date(2026, 12, 1)):
+        end_page = month_end.board(store, settings, TODAY, month)
+        mine = [bill for bill in rows if bill["counted"] and bill["received_on"].startswith(f"{month:%Y-%m}")]
+        keys = {(bill["id"], bill["key"]) for bill in mine}
+        shown = [row for group in end_page["open"] if group["key"] in ("hold", "no_amount", "no_due") for row in group["rows"]]
+        said_count = re.search(r"\d+", month_end.view(end_page)["sections"][2].get("to_pay") or "0")
+        if len(shown) + int(said_count.group()) != len(keys):
+            found.append(f"Month-end {month:%B}: {len(shown)} listed and {said_count.group()} to pay, Bills to pay has {len(keys)}")
+    return found
+
+
+def settings_in(root: Path) -> Settings:
+    return Settings(data_dir=root, inbox_dir=root / "inbox", timezone="America/New_York", llm_base_url="http://127.0.0.1:9/v1", llm=False, mailbox=ME, _env_file=None)
+
+
+@pytest.fixture(scope="module")
+def shared(tmp_path_factory):
+    settings = settings_in(tmp_path_factory.mktemp("random"))
+    return Store(settings.db_path), settings
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_every_page_agrees_with_how_the_mailbox_was_made(shared, seed):
+    store, settings = shared
+    store.clear_mail()
+    mails, truth = make(seed)
+    feed(store, settings, mails)
+    mark(store, truth)
+    assert differences(store, settings, mails, truth) == []
+
+
+def main(first: int, last: int) -> None:
+    settings = settings_in(Path(tempfile.mkdtemp(prefix="random-mail-")))
+    store = Store(settings.db_path)
+    bad = 0
+    for seed in range(first, last):
+        store.clear_mail()
+        mails, truth = make(seed)
+        feed(store, settings, mails)
+        mark(store, truth)
+        found = differences(store, settings, mails, truth)
+        if found:
+            bad += 1
+            print(f"seed {seed} ({len(mails)} emails):", *found, sep="\n  ", flush=True)
+    print(f"{bad} of {last - first} mailboxes differ")
+
+
+if __name__ == "__main__":
+    main(*(int(value) for value in sys.argv[1:3]))
