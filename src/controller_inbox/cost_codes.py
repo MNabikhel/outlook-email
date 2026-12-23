@@ -254,6 +254,7 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         numbers = 0
+        before, unheaded = len(seen), False
         for sheet in workbook.worksheets:
             rows = sheet.iter_rows()
             columns = None
@@ -265,6 +266,8 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                 if columns:
                     break
             if not columns:
+                # A table under other headings, not a sheet of notes: two cells filled side by side.
+                unheaded = unheaded or any(sum(cell.value is not None for cell in row) > 1 for row in sheet.iter_rows(max_row=60))
                 continue
             describe, coded = columns
             for row in rows:
@@ -286,6 +289,11 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                 seen[key] = description
                 numbers += loose
                 book.codes.append(CostCode(code, description, loose))
+        if unheaded and len(seen) == before:
+            book.warnings.append(
+                f"No codes were read from {path.name}. A sheet needs a Description heading and a Cost Code heading, "
+                "side by side in one row above the codes."
+            )
         if numbers:
             book.warnings.append(
                 f"{numbers} code{'s' if numbers != 1 else ''} in {path.name} {'are' if numbers != 1 else 'is'} stored as "

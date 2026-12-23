@@ -45,6 +45,17 @@ def test_a_code_listed_twice_for_different_things_is_said(tmp_path):
     [warning] = book.warnings
     assert "03300" in warning and "03400" not in warning and "Concrete materials" in warning
 
+def test_a_list_under_other_headings_is_not_read_without_a_word(tmp_path):
+    book = _load(tmp_path, [["Account Name", "GL Number"], ["Rent", "1100.6110"]])
+    assert book.codes == []
+    [warning] = book.warnings
+    assert "Description" in warning and "Cost Code" in warning
+
+def test_the_blank_workbook_has_nothing_to_say(tmp_path):
+    settings = types.SimpleNamespace(cost_codes_folder=tmp_path)
+    cost_codes.ensure_workbook(settings)
+    assert cost_codes.load(settings).warnings == []
+
 def test_headings_under_a_long_title_block_are_found(tmp_path):
     rows = [[f"Note {n}"] for n in range(14)] + [HEAD, ["Rent", "1100.6110"]]
     assert [code.code for code in _load(tmp_path, rows).codes] == ["1100.6110"]
