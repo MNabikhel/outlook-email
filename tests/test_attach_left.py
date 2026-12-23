@@ -6,7 +6,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from controller_inbox import extract, file_kinds
+from controller_inbox import bills, extract, file_kinds
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.sheet_preview import preview
 from msgfactory import write_msg
@@ -133,3 +133,46 @@ def test_a_total_without_cents_under_its_heading_is_read(store, settings, heads,
 def test_other_figures_are_no_total(store, settings, heads, rows):
     fields = _table(store, settings, heads, *rows)
     assert fields.payable is None and fields.amounts == []
+
+
+def _to_pay(store, settings, lines: list[str]) -> list:
+    """What Bills to pay counts for an invoice whose PDF has these lines under its heading."""
+    head = ["Harbor Steel LLC", "INVOICE", "Invoice number: INV-20417", "Invoice date: 12/14/2026", "Due date: 12/28/2026"]
+    pdf = build_pdf([[Text(54, 740 - 18 * n, line) for n, line in enumerate([*head, *lines])]])
+    _read(store, settings, "invoice.pdf", pdf)
+    board = bills.board(store, settings, AS_OF)
+    return [one["amount"] for group in board["groups"] for one in group["bills"] if one["counted"]]
+
+
+ITEM = "Steel brackets 5,000.00"
+TOTAL = "Total due: $5,000.00"
+
+
+@pytest.mark.parametrize("lines", [
+    [ITEM, TOTAL, "PAID"], [ITEM, TOTAL, "*** PAID ***"], [ITEM, TOTAL, "PAID 12/15/2026"],
+    ["PAID", ITEM, TOTAL], [ITEM, "PAID", TOTAL], ["PAID IN FULL", ITEM, TOTAL], [ITEM, "Paid by VISA ending 4411", TOTAL],
+])
+def test_a_paid_stamp_over_or_under_the_total(store, settings, lines):
+    assert _to_pay(store, settings, lines) == []
+
+
+@pytest.mark.parametrize("lines", [
+    [ITEM, TOTAL, "Unpaid"], [ITEM, TOTAL, "UNPAID"], [ITEM, TOTAL, "Please ensure this is PAID"],
+    [ITEM, TOTAL, "Please make sure that this is", "PAID"], [ITEM, TOTAL, "Paid:  0.00"], [ITEM, TOTAL, "Paid by: ____"],
+    [ITEM, TOTAL, "Status", "PAID"], [ITEM, "PAID", "Amount", TOTAL], [ITEM, TOTAL, "Paid"],
+    ["Invoice    Amount    PAID", ITEM, TOTAL], ["INV-20001 900.00 PAID", ITEM, TOTAL],
+    ["Deposit", "PAID", ITEM, TOTAL], ["STATEMENT", "PAID", ITEM, TOTAL],
+    ["Paid by cash", "Paid by check", ITEM, TOTAL], [ITEM, "PAID", "Total: $6,000.00", "Balance due: $5,000.00"],
+])
+def test_other_uses_of_paid_stay_to_pay(store, settings, lines):
+    assert _to_pay(store, settings, lines) == [5000.0]
+
+
+def test_a_paid_column_of_a_list_stays_to_pay(store, settings):
+    pdf = build_pdf([[Text(54, 760, "Harbor Steel LLC"), Text(54, 745, "INVOICE"), Text(54, 730, "Invoice number: INV-20417"),
+                      Text(54, 715, "Due date: 12/28/2026"),
+                      *grid([54, 250, 420], [["Item", "Amount", "PAID"], ["Brackets", "5,000.00", "PAID"], ["Bolts", "1,000.00", ""]], top=690),
+                      Text(54, 500, "Total due: $5,000.00")]])
+    _read(store, settings, "invoice.pdf", pdf)
+    board = bills.board(store, settings, AS_OF)
+    assert [one["amount"] for group in board["groups"] for one in group["bills"] if one["counted"]] == [5000.0]
