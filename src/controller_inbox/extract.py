@@ -1444,7 +1444,10 @@ def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bo
         earlier = found.replace(year=found.year - 1)
     except ValueError:
         return day
-    return earlier.isoformat() if since is None or earlier >= since else day
+    if since is None:
+        # What is past due may be another bill: a day in the next two months is taken as this one's, still to come.
+        return day if found - as_of <= timedelta(days=62) else earlier.isoformat()
+    return earlier.isoformat() if earlier >= since else day
 
 
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
