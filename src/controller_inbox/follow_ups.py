@@ -53,9 +53,16 @@ _ENDS = when_used(r"\s*(?:(?:it|this|that|anything)(?:\s+one)?\b)?\s*(?:[.!,;:)\
 _NOT_SO = when_used(r"\bnot\b|\bnever\b(?!\s*mind)|\bcannot\b|n't\b|\bif\b|\bunless\b|\bdid\b|\bwhether\b|\bonce\b|\?\s*$", re.IGNORECASE)
 # Something is left to do, or only a part is meant.
 _LEFT = when_used(
-    r"\b(?:still|but|except|instead|just|only|however|though|missing|outstanding|waiting|wrong|blank|resend|again|today|tonight|for\s+now)\b", re.IGNORECASE
+    r"\b(?:still|but|except|instead|just|only|however|though|missing|outstanding|waiting|wrong|blank|empty|one\s+down|resend|again|today|tonight|for\s+now)\b"
+    r"|\bnext\b(?!\s+(?:week|month|year|quarter|time))"
+    r"|\bwhen(?:ever)?\s+(?:you\s+(?:can|get)|it'?s|ready)\b",
+    re.IGNORECASE,
 )
-_PART = when_used(r"\b(?:first|half|part|some|one\s+of|message|note|e-?mail|request)\b", re.IGNORECASE)
+# Beside the words that take it back, something that is still to be done with it: "never mind, give it to Sam".
+_GOES_ON = when_used(
+    r"\b(?:send|give|upload|drop|e-?mail|forward|share|use|put|collect|needs|attached|attaching|replaces|stands|fine)\b", re.IGNORECASE
+)
+_PART = when_used(r"\b(?:first|half|part|some|one\s+of|draft|prelim\w*|old|message|note|e-?mail|request)\b", re.IGNORECASE)
 _WHOLE = when_used(r"\ball\s+set\b|\beverything\b|\bboth\b|\ball\s+of\b", re.IGNORECASE)
 # Asked again, with nothing new in it: "any update on the dishwasher?", "did you get my question about the 10th?"
 _CHASE = when_used(
@@ -136,6 +143,8 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         _drop_its_own(store, later)  # it has had its say; its email was read again
         return
     if (dropped or answered) and _LEFT.search(own):
+        return
+    if dropped and _GOES_ON.search(_DROPPED.sub(" ", " ".join(parts))):
         return
     if answered and not dropped and any(len(part.split()) > 3 and not _WHOLE.search(part) for part in parts if part not in answered):
         return
