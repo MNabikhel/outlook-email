@@ -994,23 +994,28 @@ def register_workspace(
             except (TypeError, KeyError, ValueError) as exc:
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
-            fix = teach.learnable(fix, att.extracted_text or "", as_of=anchor_day)
+            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att)
+            overruled = fix["anchor"].get("overrules") or ""
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]
 
             def learn() -> tuple[Any, int]:
                 taught = teach.teach_file(store, settings, email, n, field, fix["anchor"]["value"], label=label)
-                return taught, teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date())
+                return taught, teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date(), forget=field if overruled else "")
 
             email, others = learn()
             who = email.sender_name or email.sender_email or "this sender"
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
-            if label:
+            if label and teach.day_written(field, label):
+                message += f" “{label}” is usually the day a file was written: their next files that print a due date keep their own."
+            elif label:
                 message += f" Learned for {who}: their next files are read after “{label}”."
             elif fix["anchor"].get("unread"):
                 message += f" The label beside it, “{fix['anchor']['unread']}”, doesn't lead to it in the file's text, so it's set for this file only."
             else:
                 message += " No label was printed beside it, so it's set for this file only."
+            if overruled and overruled != label:
+                message += f" “{overruled}” had led to another value here, so it isn't used for them any more."
             if others:
                 message += f" Also read again on {others} other email{'s' if others != 1 else ''} from them."
             return {"ok": True, "id": fix_id, "message": message, "field": field, "value": fix["was"]}

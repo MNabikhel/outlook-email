@@ -288,11 +288,17 @@ def templates(store: Store, email: EmailRecord | str, *, not_attachment: str = "
 
     taught = store.sender_fixes(email, not_attachment=not_attachment) if isinstance(email, str) else fixes_for(store, email, not_attachment=not_attachment)
     seen: set[tuple[str, str]] = set()
+    wrong: set[tuple[str, str]] = set()  # labels that led to a value you have since put right
     out = []
     for fix in taught:
         anchor = fix.get("anchor") or {}
         key = (fix["now"], anchor.get("vendor") or "")
-        if fix["kind"] != "field" or key in seen or not anchor.get("label"):
+        if fix["kind"] != "field":
+            continue
+        overruled = (fix["now"], anchor.get("label") or "") in wrong
+        if anchor.get("overrules"):
+            wrong.add((fix["now"], anchor["overrules"]))  # for the older ones: newest come first
+        if overruled or key in seen or not anchor.get("label"):
             continue
         seen.add(key)
         known = {name: anchor[name] for name in ("pick", "vendor") if anchor.get(name)}
@@ -401,6 +407,15 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
     return {**fix, "anchor": {**anchor, "label": "", "position": "", "unread": anchor["label"]}}
 
 
+def overruling(fix: dict, att: AttachmentRecord) -> dict:
+    """The taught field, noting the label that had read this file differently (``overrules``): you have put it right,
+    so what was taught before with that label isn't used any more, even when your box has no label of its own."""
+    had = att.extracted_fields.taught.get(fix["now"]) or {}
+    if not had.get("label") or _same_value(fix["now"], str(had["value"]), fix["anchor"]["value"]):
+        return fix
+    return {**fix, "anchor": {**fix["anchor"], "overrules": had["label"]}}
+
+
 def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
     """The fields read from ``text`` with what was taught on the sender's other files: {field: {value, label}}. A
     value found with a label taught on another vendor's file also has ``other_vendor``."""
@@ -447,7 +462,8 @@ def with_learnt(fields: ExtractedFields, text: str, learnt: list[dict], *, as_of
     for field, got in read_with(text, learnt, as_of=as_of).items():
         if (fields.taught.get(field) or {}).get("by") == "you":
             continue
-        if got.get("other_vendor") and _was_read(fields, field):
+        # Another vendor's label, or the paper's own date shown as its due date, doesn't beat what the file says.
+        if (got.get("other_vendor") or day_written(field, got["label"])) and _was_read(fields, field):
             if field in fields.taught:
                 fields = without_taught(fields, field)
             continue
@@ -463,6 +479,15 @@ def _label_pattern(label: str) -> re.Pattern | None:
         return None
     # The whole label, not the start of a longer word ("Ref" isn't "Reference"). What follows it is ``after``.
     return re.compile(r"(?i)(?<![A-Za-z])" + r"\W{0,3}".join(words) + r"(?![A-Za-z])(?P<after>\W{0,4})")
+
+
+# A label that names the day a paper was written, not the day it is due.
+_WRITTEN_ON = when_used(r"(?i)^(?:(?:invoice|inv|bill|statement|order|issue)[\s.]*)?(?:date[d]?|issued)\W*$")
+
+
+def day_written(field: str, label: str) -> bool:
+    """Whether a due date was taught after the label of the paper's own date: most likely the wrong box."""
+    return field == "due_date" and bool(_WRITTEN_ON.match(label or ""))
 
 
 def _starts_value(field: str, text: str) -> bool:
