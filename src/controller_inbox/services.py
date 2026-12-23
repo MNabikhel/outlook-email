@@ -488,18 +488,21 @@ def focus_copies(store: Store, settings: Settings, today: date, rows: list[dict]
     return bills.copies(store, settings, today, [action for email in emails.values() for action in email.actions])
 
 
-def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
+def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date, *, undo: bool = False) -> dict:
     """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
     as possible payment fraud (and you haven't said it is) or brings a bill that is still to pay; putting the task back puts the email back. What
     ticking it did: how many of the email's tasks are ``left``, whether the email was ``closed``, and why not when it was
     the last (``held``, or ``bill``: it stays in Bills to pay). ``waits``: the day a task put back is open again (a date)
-    when its email is put away until later; until then it waits with it, in neither list."""
+    when its email is put away until later; until then it waits with it, in neither list. ``undo``: this takes back
+    putting it back, so an email that was done is done again, also one with a bill (the user had said it was)."""
     if status not in TASK_STATUSES:
         raise Invalid("A task is either open or done.")
     if status == "open":
         if not store.reopen_task(action_id):
             raise Missing(action_id)
         return {"waits": store.later_day_of_task(action_id)}
+    if undo and (email_id := store.undo_reopen(action_id)):
+        return {"email_id": email_id, "left": 0, "held": False, "bill": False, "closed": True}
     did = store.finish_task(action_id)
     if did is None:
         raise Missing(action_id)

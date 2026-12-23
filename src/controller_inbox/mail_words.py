@@ -1841,6 +1841,29 @@ def wants_money_back(own: str) -> bool:
 _BESIDE = when_used(r"\b(?:also|another\s+(?:thing|question)|one\s+(?:more|other|last)\s+(?:thing|question|item)|(?:on\s+a\s+)?separate(?:ly|\s+note)|second(?:ly|\s+question|\s+thing)?[,:]|while\s+i\s+have\s+you|unrelated)\b", re.IGNORECASE)
 
 
+# A sentence that only asks after what another one asks for: "Could you send it by Friday?", "Does that work?"
+_OF_THE_SAME = when_used(r"\b(?:can|could|would|will)\s+you\s+(?:(?:please|also|just|kindly)\s+)*[a-z]+\s+(?:(?:me|us)\s+)?(?:it|them|this|that|these|those|one|both)\b|\bplease\s+[a-z]+\s+(?:it|them|this|that|these|those)\b", re.IGNORECASE)
+
+
+def several_asks(own: str) -> bool:
+    """Whether an email asks for more than one thing and says so itself: "also", "and can you", "two things". A second
+    sentence about the same thing, a courtesy and "if you have questions" are not counted."""
+    text = _straight(own)
+    parts = [part for part in sentences(text) if len(part) <= 400 and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)]
+    asks = [part for part in parts if _is_asked(part) or wants_work(part) or asks_for_something(part)]
+    if not asks:
+        return False
+    if any(len(asks_apart(part)) > 1 for part in asks if wants_work(part) or asks_for_something(part)) or any(_AND_ALSO_ASKS.search(part) for part in asks) or any(_SOME_THINGS.search(part) for part in parts):
+        return True
+    return any(_AND_ANOTHER.search(part) and not _OF_THE_SAME.search(part) and (part in asks or _WANTED_TOO.search(part)) for part in parts[1:])
+
+
+# A second ask joined to the first, and one that opens by saying it is another.
+_AND_ALSO_ASKS = when_used(r"\b(?:and|,)\s+(?:also\s+(?:can|could|would|will)\s+you|(?:can|could|would|will)\s+you\s+also|also\s+(?:please\s+)?(?:let|tell|send|drop|confirm|check|update)\b|\b(?:can|could|would|will)\s+you\b[^?\n]{0,160}\band\s+(?:drop|tell|let|send)\s+(?:me|us)\b)", re.IGNORECASE)
+_WANTED_TOO = when_used(r"\b(?:need|send|please)\b|\?\s*$", re.IGNORECASE)
+_AND_ANOTHER = when_used(r"^\W*(?:(?:and|oh)[\s,]+)?(?:also|one\s+(?:more|other)\s+thing|another\s+thing|second(?:ly)?|separately)\b|\b(?:can|could|would|will)\s+you\s+also\b", re.IGNORECASE)
+
+
 def questions_beside(own: str) -> list[str]:
     """The questions a person puts beside the first thing they ask, and says so: "Does the camp count? Also, are we ok for
     October?" Each waits for its own answer."""

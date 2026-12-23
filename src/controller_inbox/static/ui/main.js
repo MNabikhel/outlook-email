@@ -1982,7 +1982,7 @@ function setTask(actionId, status, item = null) {
       }
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
-    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
+    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back, undo: true }),
     message: (result) => result.message || (status === "done" ? taskSaid(result, title) : "Task reopened."),
     short: status === "done" ? taskSaid({}, title) : title ? stop(`Task reopened: ${called(title)}`) : "Task reopened.",
     changed: () => {

@@ -154,3 +154,57 @@ def test_the_balance_after_a_paid_deposit_is_listed_once(store, settings, said):
 def test_words_in_passing_do_not_stop_a_split():
     said = "Further to our call on 2 December with a third party, your £9,000 order is confirmed. Deposit £4,500 by 18 December and the balance of £4,500 on 8 January."
     assert [sum_ for _name, sum_, _day in part_payments.read(said, TODAY)] == [4500.0, 4500.0]
+
+
+@pytest.mark.parametrize("said, amounts", [
+    ("Please pay £1,000 now and £1,000 on completion.", [1000.0, 1000.0]),
+    ("Please pay £500 now and £1,500 on completion.", [500.0, 1500.0]),
+    ("Please pay £300 deposit by 18 December and £700 on completion.", [300.0, 700.0]),
+])
+def test_two_parts_named_only_by_when_are_both_owed(store, settings, said, amounts):
+    mail(store, settings, said, subject="Works at Plot 3")
+    assert [row["amount"] for row in rows(store, settings)] == amounts
+
+
+@pytest.mark.parametrize("said, whole, note", [
+    ("Please pay £1,000 now and £1,000 on completion. Total £3,000.", 3000.0, "parts that aren't clear"),
+    ("Order total £9,000. Please pay the deposit of £4,500 by 18 December and the balance of £4,000 by 8 January.", 9000.0, "parts that aren't clear"),
+    ("Order total £9,000. Please pay the deposit of £4,500 by 18 December and the balance of £4,500 by 8 January. Carriage of £80 is also due.", 9000.0, "parts that aren't clear"),
+    ("First instalment £100 due 18 December. Second instalment £100 due 18 January. Third instalment £200 due 18 February.", 400.0, "3 parts, more after the first day"),
+    ("Payment is in three instalments: £3,000 by 18 December, £3,000 by 18 January and £3,000 by 18 February.", 9000.0, "3 parts, more after the first day"),
+    ("Please pay the first instalment of £100 by 18 December, the second instalment of £100 by 18 January and the third instalment of £200 by 18 February.", 400.0, "3 parts"),
+])
+def test_parts_that_cant_be_told_apart_are_one_bill_for_the_whole_that_says_so(store, settings, said, whole, note):
+    email = mail(store, settings, said, subject="Works at Plot 3")
+    (row,) = rows(store, settings)
+    assert (row["amount"], row["currency"], row["counted"]) == (whole, "GBP", True)
+    assert note in row["note"]
+    (task,) = email.actions
+    assert f"- in parts, check (£{whole:,.2f})" in task.title and note in task.detail
+    if "18 December" in said:
+        assert row["due"] == task.due_date == "2026-12-18"
+
+
+@pytest.mark.parametrize("said", [
+    "Invoice for the second of three instalments: £900 now due. Contract total £9,000.",
+    "The second instalment of £900 is due Friday. Total £9,000 payable in three instalments.",
+    "Total £9,000, payable in three stages. Amount due: £900.",
+    "Please pay £900 now, before installation. Our call-out fee is now £80.",
+    "The kit comes in a box of 3 parts. Please pay £200.",
+    "Total £900. Less deposit £300. Balance due £600 by 18 December.",
+    "Our quote is £9,000. Payment is in three instalments of £3,000 if you go ahead.",
+    "Receipt: three payments of £100 paid. Nothing is due.",
+])
+def test_words_that_ask_for_no_whole_sum_get_none(said):
+    assert part_payments.whole(said, TODAY) is None
+
+
+def test_a_paid_deposit_is_not_asked_for_again():
+    assert part_payments.read("Your deposit of £300 has cleared. The balance of £600 is now due.", TODAY) == []
+    assert part_payments.read("Total £900. Less deposit £300. Balance due £600.", TODAY) == []
+
+
+def test_the_first_of_three_payments_alone_is_not_called_the_whole(store, settings):
+    mail(store, settings, "The season is $2,700 in three payments. The first payment of $900 is due 18 December.", subject="Snow plan")
+    (row,) = rows(store, settings)
+    assert (row["amount"], row["due"]) == (900.0, "2026-12-18") and "there is more than is shown here" in row["note"]
