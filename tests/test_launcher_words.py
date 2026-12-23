@@ -1,0 +1,201 @@
+"""What a person reads when the launcher or a start can't go on: what happened and the one next thing to do, with no
+command to type and no raw error lines."""
+
+from __future__ import annotations
+
+import errno
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+import test_launch
+
+from controller_inbox import cli, doctor
+
+ROOT = test_launch.ROOT
+launch = test_launch.launch  # the fixture
+
+posix = pytest.mark.skipif(sys.platform == "win32", reason="CloseDesk.command is for a Mac and Linux")
+
+
+def _without_python(tmp_path) -> tuple[Path, dict]:
+    """CloseDesk.command in a folder of its own, on a computer where it finds no Python, with a stand-in uv."""
+    folder = tmp_path / "Close Desk"
+    (folder / "scripts").mkdir(parents=True)
+    (folder / "scripts" / "launch.py").write_text("import sys; print('ran by', sys.prefix)\n", encoding="utf-8")
+    text = (ROOT / "CloseDesk.command").read_text(encoding="utf-8")
+    (folder / "CloseDesk.command").write_text(text.replace("\ntries=0\n", "\nfind_python() { return 1; }\ntries=0\n"), encoding="utf-8")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text(
+        f'#!/bin/sh\necho asked >> "{tmp_path}/uv-ran"\nfor last; do :; done\nexec "{sys.executable}" -m venv --without-pip "$last"\n',
+        encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+    return folder, {**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "HOME": str(tmp_path), "XDG_DATA_HOME": str(tmp_path)}
+
+
+def _at_a_window(command: list[str], env: dict, typed: bytes) -> str:
+    """Run ``command`` as a double-click does, in a window a person types in."""
+    import pty
+    import select
+
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvpe(command[0], command, env)
+    said, sent, until = b"", 0, time.monotonic() + 40
+    while time.monotonic() < until:
+        if select.select([fd], [], [], 0.2)[0]:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            said += chunk
+        if sent == 0 and b"ress Enter" in said:
+            os.write(fd, typed)
+            sent = 1
+        elif sent == 1 and b"Press Enter to close" in said:
+            os.write(fd, b"\n")
+            sent = 2
+    if os.waitpid(pid, os.WNOHANG) == (0, 0):
+        time.sleep(1)
+        if os.waitpid(pid, os.WNOHANG) == (0, 0):
+            os.kill(pid, 9)  # still waiting to be typed to
+            os.waitpid(pid, 0)
+    return said.decode("utf-8", "replace")
+
+
+@posix
+def test_with_no_python_nothing_is_to_be_typed_into_a_terminal(tmp_path):
+    folder, env = _without_python(tmp_path)
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command")], env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 1 and "needs Python 3.11 or newer" in done.stdout, done.stdout
+    assert "Terminal" not in done.stdout and "bash " not in done.stdout and "--get-python" not in done.stdout, done.stdout
+    assert not (tmp_path / "uv-ran").exists()
+
+
+@posix
+@pytest.mark.parametrize("typed", [b"\n", b"no\n"])
+def test_with_no_python_nothing_is_downloaded_unless_the_person_says_yes(tmp_path, typed):
+    folder, env = _without_python(tmp_path)
+    said = _at_a_window(["bash", str(folder / "CloseDesk.command")], env, typed)
+    assert "type Y and press Enter" in said and not (tmp_path / "uv-ran").exists(), said
+
+
+@posix
+def test_with_no_python_typing_y_gets_closedesk_one_of_its_own(tmp_path):
+    folder, env = _without_python(tmp_path)
+    said = _at_a_window(["bash", str(folder / "CloseDesk.command")], env, b"y\n")
+    assert f"ran by {folder / '.venv'}" in said and (tmp_path / "uv-ran").exists(), said
+
+
+def test_the_windows_launcher_has_no_command_to_type():
+    text = (ROOT / "CloseDesk.bat").read_text(encoding="utf-8")
+    shown = "\n".join(line for line in text.splitlines() if line.startswith("echo"))
+    assert "Command Prompt" not in shown and "--get-python" not in shown and "--check" not in shown
+    assert "press Y" in text and "choice /c YN" in text
+    for launcher in ("CloseDesk.bat", "CloseDesk.command"):
+        ends = [line for line in (ROOT / launcher).read_text(encoding="utf-8").splitlines() if "couldn't finish setting up" in line]
+        assert ends and "--check" not in ends[0] and "CloseDesk-Update" in ends[0], ends
+
+
+def _an_install_that_says(launch, monkeypatch, line: str):
+    monkeypatch.setattr(launch, "install", launch.really_install)
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "find_uv", lambda: "uv")
+    monkeypatch.setattr(launch.importlib.util, "find_spec", lambda name: name)
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 0, 10**12))
+
+    def run(cmd, stdout=None, **_options):
+        stdout.write(line + "\n")
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(launch.subprocess, "run", run)
+
+
+def test_an_install_without_the_internet_shows_no_error_lines(launch, monkeypatch, capsys):
+    _an_install_that_says(launch, monkeypatch, "Traceback (most recent call last): urllib3 NewConnectionError")
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "couldn't install what it needs" in out and "try again when it is back" in out and str(launch.LOG) in out
+    assert "Traceback" not in out and "NewConnectionError" not in out and "lines above" not in out, out
+    assert "Traceback" in launch.LOG.read_text(encoding="utf-8")
+
+
+def test_a_file_an_antivirus_holds_is_not_blamed_on_the_internet(launch, monkeypatch, capsys):
+    _an_install_that_says(launch, monkeypatch, "error: The process cannot access the file because it is being used by another process. (os error 32)")
+    monkeypatch.setattr(launch, "WINDOWS", True)
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "antivirus" in out and "Restart the computer" in out and "internet" not in out, out
+
+
+def test_an_update_without_the_internet_shows_no_error_line(launch, monkeypatch, capsys):
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", "http://127.0.0.1:9/none.zip")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    assert launch.update() == 1
+    out = capsys.readouterr().out
+    assert "try again when the internet is back" in out, out
+    assert "Errno" not in out and "urlopen" not in out and "Couldn't download http" not in out, out
+
+
+@pytest.fixture
+def here(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in [name for name in os.environ if name.startswith("CONTROLLER_INBOX_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("CONTROLLER_INBOX_UPDATE_CHECK", "false")
+    monkeypatch.setenv("CONTROLLER_INBOX_LLM_BASE_URL", "http://127.0.0.1:9/v1")
+    return tmp_path
+
+
+def test_a_folder_that_cant_be_written_shows_no_error_code(here, monkeypatch):
+    from controller_inbox.config import Settings
+
+    def refuse(self, *args, **kwargs):
+        raise PermissionError(errno.EACCES, "Permission denied", str(self))
+
+    settings = Settings()
+    monkeypatch.setattr(Path, "write_text", refuse)
+    found = doctor._folders(settings)
+    assert found.state == doctor.PROBLEM and "can't write" in found.text and "Errno" not in found.text, found.text
+
+
+def test_a_database_that_cant_be_read_says_one_thing_to_do(here, monkeypatch):
+    from controller_inbox import backups
+    from controller_inbox.config import Settings
+
+    def locked(settings):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(backups, "opens", locked)
+    found = doctor._database(Settings())
+    assert "database is locked" not in found.text and found.todo.startswith("Restart the computer"), found
+
+
+def test_a_start_that_fails_unforeseen_shows_no_traceback(here, monkeypatch, capsys):
+    def boom(*args):
+        raise PermissionError(errno.EACCES, "Permission denied", "data/inbox.db")
+
+    monkeypatch.setattr(cli, "_run", boom)
+    assert cli.main(["run", "--no-browser"]) == 1
+    out = capsys.readouterr().out
+    assert "Open CloseDesk again" in out and "Errno" not in out and "Traceback" not in out, out
+    log = here / "data" / "last-problem.log"
+    assert str(log.resolve()) in out and "Permission denied" in log.read_text(encoding="utf-8")
+
+
+def test_a_disk_that_fills_during_a_start_is_said(here, monkeypatch, capsys):
+    def full(*args):
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(cli, "_run", full)
+    assert cli.main(["run", "--no-browser"]) == 1
+    assert "disk is full" in capsys.readouterr().out
