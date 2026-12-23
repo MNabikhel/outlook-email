@@ -614,7 +614,7 @@ def _word_named_text(data: bytes, name: str) -> str:
 
     kind = word_file_kind(data)
     if kind == "rtf":
-        return _rtf_text(data)
+        return _rtf_text(data, hidden_words="marked")
     if kind == "page":
         return html_to_text(decode_text(data))
     if kind == "saved page":

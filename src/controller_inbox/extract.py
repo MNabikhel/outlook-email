@@ -15,7 +15,7 @@ from dateutil import parser as date_parser
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
 from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
-from controller_inbox.documents import HIDDEN_TEXT, HIDDEN_TEXT_RE, TRACKED, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
+from controller_inbox.documents import HIDDEN_TEXT, HIDDEN_TEXT_RE, TRACKED, _said_hidden, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import MAX_PIXELS, image_text
 from controller_inbox.patterns import when_used
@@ -672,7 +672,7 @@ def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> st
             # a hold is cleared, and a sample cut short of its END:VEVENT holds no meeting.
             return decode_text(data)[:400_000]
         if name.endswith(".rtf") or "rtf" in ctype:
-            return cap(_rtf_text(data))
+            return cap(_rtf_text(data, hidden_words="marked"))
         if "html" in ctype or name.endswith((".html", ".htm")):
             return cap(html_to_text(decode_text(data)))
         if name.endswith(".xml") or ctype in ("text/xml", "application/xml"):
@@ -760,10 +760,11 @@ def _xml_named_text(data: bytes, filename: str) -> str:
     return file_kinds.xml_text(text) or text
 
 
-def _rtf_text(data: bytes, *, accepted: bool = False) -> str:
+def _rtf_text(data: bytes, *, accepted: bool = False, hidden_words: str = "shown") -> str:
     """The text of an RTF document. Characters written as codes (\\'a3 for £, \\u8364 for €) are decoded in
     the document's code page; font and colour tables, pictures and other hidden groups are left out. What a tracked
-    change deleted is marked "[deleted: …]", as in a .docx, or left out when ``accepted``."""
+    change deleted is marked "[deleted: …]", as in a .docx, or left out when ``accepted``. Words marked hidden (\\v)
+    are ``hidden_words``: "shown" as they are, "marked" as "[hidden text: …]" as in a .docx, or "left out"."""
     raw = data.decode("latin-1")
     page = re.search(r"\\ansicpg(\d+)", raw[:4096])
     encoding = f"cp{page.group(1)}" if page else "cp1252"
@@ -773,20 +774,27 @@ def _rtf_text(data: bytes, *, accepted: bool = False) -> str:
         encoding = "cp1252"
     out: list[str] = []
     coded = bytearray()  # \'hh bytes, decoded together so a two-byte character stays whole
-    groups: list[tuple[bool, int, bool]] = []
+    groups: list[tuple[bool, int, bool, bool]] = []
     gone: list[tuple[int, int]] = []  # the pieces of ``out`` a tracked change deleted, first and past the last
     deleted, since = False, 0
     hidden, fallback, drop = False, 1, 0  # after \uN, the next ``fallback`` characters repeat it for old readers
+    unseen = False  # \v: words the document holds and doesn't show
+
+    def say(words: str) -> None:
+        if unseen and hidden_words != "shown" and words.strip():
+            words = f"\ue000{words}\ue001" if hidden_words == "marked" else ""
+        out.append(words)
+
     for match in _RTF_TOKEN.finditer(raw):
         word, number, code, symbol, brace, text = match.groups()
         if coded and code is None:
-            out.append(coded.decode(encoding, errors="replace"))
+            say(coded.decode(encoding, errors="replace"))
             coded.clear()
         if brace == "{":
-            groups.append((hidden, fallback, deleted))
+            groups.append((hidden, fallback, deleted, unseen))
         elif brace == "}":
             before = deleted
-            hidden, fallback, deleted = groups.pop() if groups else (hidden, fallback, deleted)
+            hidden, fallback, deleted, unseen = groups.pop() if groups else (hidden, fallback, deleted, unseen)
             if before and not deleted:
                 gone.append((since, len(out)))
             elif deleted and not before:
@@ -796,7 +804,13 @@ def _rtf_text(data: bytes, *, accepted: bool = False) -> str:
             hidden = True
         elif hidden:
             continue
+        elif word == "v":
+            unseen = number != "0"
+        elif word == "plain" and not deleted:
+            unseen = False
         elif word == "deleted" or (word == "plain" and deleted):
+            if word == "plain":
+                unseen = False
             on = word == "deleted" and number != "0"
             if on and not deleted:
                 since = len(out)
@@ -811,18 +825,21 @@ def _rtf_text(data: bytes, *, accepted: bool = False) -> str:
         elif word == "uc":
             fallback = int(number or 1)
         elif word == "u" and number:
-            out.append(chr(int(number) % 65536))
+            say(chr(int(number) % 65536))
             drop = fallback
         elif word:
-            out.append(_RTF_BREAKS.get(word) or _RTF_MARKS.get(word, ""))
+            if word in _RTF_BREAKS:
+                out.append(_RTF_BREAKS[word])
+            else:
+                say(_RTF_MARKS.get(word, ""))
         elif symbol:
             out.append({"~": " ", "_": "-", "\r": "\n", "\n": "\n"}.get(symbol, symbol if symbol in "\\{}" else ""))
         elif text:
             if drop:
                 text, drop = text[drop:], max(0, drop - len(text))
-            out.append(text)
+            say(text)
     if coded:
-        out.append(coded.decode(encoding, errors="replace"))
+        say(coded.decode(encoding, errors="replace"))
     if deleted:
         gone.append((since, len(out)))
     marked = False
@@ -835,6 +852,8 @@ def _rtf_text(data: bytes, *, accepted: bool = False) -> str:
     if marked:
         out.insert(0, TRACKED + "\n")
     text = "".join(out).encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
+    if hidden_words == "marked":
+        text = _said_hidden(text)
     return collapse_ws(re.sub(r"(?: \| )+(?=\n|$)", "", text))
 
 
