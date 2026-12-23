@@ -287,3 +287,14 @@ def test_the_note_on_a_classic_page_kept_open_names_the_day_it_is_now(desk, page
     awake(page)
     page.locator("#new-day").wait_for(state="detached", timeout=5000)
     assert page.input_value(".top-search input") == "lease sched"
+
+
+def test_a_clock_set_back_does_not_put_a_digest_of_a_day_to_come_first(office):
+    """With none for today yet, the newest saved was shown: after the clock was put right, one dated tomorrow or later."""
+    services.write_digest(office.store, office.settings, TUESDAY, MONDAY)
+    services.write_digest(office.store, office.settings, date(2026, 9, 25), MONDAY)
+    assert services.digest_view(office.store, WEDNESDAY)["current"] == "2026-09-22"
+    assert services.digest_view(office.store, date(2026, 9, 25))["current"] == "2026-09-25"
+    assert services.digest_view(office.store, date(2026, 9, 28))["current"] == "2026-09-25"
+    assert services.digest_view(office.store, WEDNESDAY, "2026-09-25")["current"] == "2026-09-25"  # asked for by name
+    assert services.digest_view(office.store, date(2026, 9, 21))["current"] == "2026-09-25"  # none as old: the newest
