@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -3036,6 +3036,24 @@ def answer_stream(
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     typed = question
     day = date.fromisoformat(today) if today else None
+    plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
+    if plain_talk and (two := talk_on.two_asked(question)):
+        rest = {"history": history, "today": today, "past": past, "more": more}
+        yield from talk_on.both([answer_stream(store, settings, one, **rest) for one in two])
+        return
+    if plain_talk and (read_as := talk_on.reworded(store, settings, question, earlier or [], day)):
+        question, before, earlier = read_as, None, None
+        yield {"type": "step", "text": f"Read as: {question}"}
+    elif plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day)) is not None:
+        text, named = said
+        emails = store.get_emails(named)
+        cards = source_cards([emails[one] for one in named if one in emails], settings)
+        for card in cards:
+            text = text.replace(f"{{{card['id']}}}", str(card["n"]))
+        yield {"type": "sources", "sources": cards, "mode": "lookup"}
+        yield {"type": "delta", "text": text}
+        yield {"type": "done"}
+        return
     if day and not email_id and uploads is None and (plain := _plain_wording(store, settings, question, day)) != question:
         question = plain
         yield {"type": "step", "text": f"Read as: {question}"}
