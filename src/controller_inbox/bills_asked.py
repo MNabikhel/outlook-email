@@ -135,7 +135,7 @@ def _own_words(row: dict[str, Any]) -> str:
     from controller_inbox.assistant import _spaced
 
     people = [one["who"] for one in (row.get("hold"), row.get("ok"), row.get("wrote")) if one]
-    return _spaced(" ".join(str(row.get(key) or "") for key in ("vendor", "who", "contract", "invoice", "po_label", "file")) + " " + " ".join(people))
+    return _spaced(" ".join(str(row.get(key) or "") for key in ("vendor", "who", "billed_to", "contract", "invoice", "po_label", "file")) + " " + " ".join(people))
 
 
 def _named(store: Store, rows: list[dict[str, Any]], question: str) -> tuple[list[dict[str, Any]], bool] | None:

@@ -182,7 +182,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "bill",
           data: d,
-          text: folded(`${d.vendor} ${d.who} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")}`),
+          text: folded(`${d.vendor} ${d.who} ${d.billed_to} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")}`),
         })),
       title: () => "Bills to pay",
     };
@@ -412,7 +412,7 @@ function billRow(d) {
       d.amount_label ? h("span", { class: `item-amount${d.counted ? "" : " uncounted"}` }, d.amount_label) : null
     ),
     h("div", { class: "item-subj" }, d.vendor),
-    h("div", { class: "item-snip" }, [d.pay_app, d.invoice, d.po_label, d.file || d.subject, d.who].filter(Boolean).join(" · ")),
+    h("div", { class: "item-snip" }, [d.pay_app, d.invoice, d.po_label, d.file || d.subject, d.who, d.billed_to && `Billed to ${d.billed_to}`].filter(Boolean).join(" · ")),
     [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
     d.discount ? discountLine(d.discount) : null,
     d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length

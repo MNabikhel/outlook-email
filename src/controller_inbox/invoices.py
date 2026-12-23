@@ -1019,6 +1019,11 @@ _BILLED_TO = when_used(
     r"(?<![^\W_])(?:(?:bill(?:ed)?|sold|ship(?:ped)?|deliver(?:ed)?|invoiced?)[ \t]+to|customer(?:[ \t]+name)?|client|attn|attention)[ \t]*(?:[:|-][ \t]*)?(?:\n[ \t]*)?(" + _NAME_TEXT + ")",
     re.I,
 )
+# Who an invoice is made out to. Not "Ship to" or "Attn", which name a place or a person there.
+_MADE_OUT_TO = when_used(
+    r"(?<![^\W_])(?:(?:bill(?:ed)?|sold|invoiced?)[ \t]+to|customer(?:[ \t]+name)?|client)[ \t]*(?:[:|-][ \t]*)?(?:\n[ \t]*)?(" + _NAME_TEXT + ")",
+    re.I,
+)
 # What stands at the top of an invoice and is nobody's name.
 _NO_NAME = frozenset(
     "a account accounts adjusted advice amount an and any attention bill billed billing by charges commercial confidential copy corrected credit customer date delivery "
@@ -1127,6 +1132,18 @@ def _customers(text: str) -> list[str]:
 def billed_to(text: str, domain: str) -> bool:
     """Whether an invoice is made out to the company whose mail comes from ``domain``."""
     return any(goes_with(name, domain) for name in _customers(text[:6000]))
+
+
+def made_out_to(text: str) -> str:
+    """The name an invoice is made out to, as printed; "" when it prints none."""
+    return next((name for match in _MADE_OUT_TO.finditer(text[:6000]) if (name := _name(match.group(1)))), "")
+
+
+def other_customer(one: str, two: str) -> bool:
+    """Whether two invoices are made out to two different customers: each name has a word the other has none like.
+    "Harbor St. Dental" is Harbor Street Dental, and a name that isn't printed says nothing."""
+    words = [re.findall(r"[^\W_]+", _COMPANY.sub("", name.strip()).lower()) for name in (one, two)]
+    return all(any(not any(a.startswith(b) or b.startswith(a) for b in others) for a in mine) for mine, others in (words, words[::-1]))
 
 
 # Whose each invoice is: Bills to pay asks it of every bill at each opening, and it goes through the whole paper.
