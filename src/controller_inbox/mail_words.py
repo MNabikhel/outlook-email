@@ -1239,6 +1239,8 @@ _TAX_OFFICE = when_used(
     r"franchise\s+tax\s+board|comptroller|tax\s+(?:office|commission|collector|administration))\b")
 # "or a penalty of $500.00 will be assessed", "may result in a penalty of $500.00": not charged yet.
 _THREATENED = when_used(r"(?i)\b(?:will|may|shall|could|would|can)\s+(?:be\s+(?:assessed|imposed|charged|added|applied)|(?:result\s+in|apply))\b")
+# The sum is the penalty itself: not "your $1,200.00 is overdue and a penalty will be assessed".
+_PENALTY_SUM = when_used(r"(?i)\bpenalt(?:y|ies)\s+(?:of\s+)?(?:up\s+to\s+)?\$\s?\d|\$\s?\d[\d,]*(?:\.\d\d)?\s+(?:late(?:[- ]filing)?\s+)?penalty\b")
 _OWED_NOW = when_used(
     r"(?i)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|you\s+(?:now\s+)?owe|(?:has|have)\s+been\s+(?:assessed|imposed|charged)|was\s+(?:assessed|imposed|charged)|"
     r"voucher|pay|payment|payable|remit)\b")
@@ -1253,7 +1255,7 @@ def only_threatens_a_penalty(sender: str, text: str) -> bool:
     if not from_a_tax_office(sender) or _OWED_NOW.search(text):
         return False
     sums = [part for part in sentences(unwrap(text)) if re.search(r"\$\s?\d|\b\d[\d,]*\.\d\d\b", part)]
-    return bool(sums) and all(re.search(r"(?i)\bpenalt", part) and _THREATENED.search(part) and len(re.findall(r"\$\s?\d", part)) == 1 for part in sums)
+    return bool(sums) and all(_PENALTY_SUM.search(part) and _THREATENED.search(part) and len(re.findall(r"\$\s?\d", part)) == 1 for part in sums)
 
 
 _WANTS_W9 = when_used(

@@ -41,3 +41,13 @@ def test_a_tax_bill_stays_a_bill(store, settings, body):
     email = _read(store, settings, "Tax bill", body, TAX)
     assert [task.source for task in email.actions] == ["invoice"]
 
+
+
+@pytest.mark.parametrize("body", [
+    "Your balance of $1,250.00 is overdue and a further penalty will be assessed.",
+    "If the $1,250.00 for tax year 2025 is not received by March 31, 2027, a penalty will be assessed.",
+    "Your property tax of $4,300.00 is due March 31, 2027, after which a penalty may apply.",
+])
+def test_a_tax_sum_that_is_not_the_penalty_stays_a_bill(store, settings, body):
+    email = _read(store, settings, "Tax notice", body, TAX)
+    assert "invoice" in [task.source for task in email.actions]
