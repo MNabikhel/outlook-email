@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import agent, assistant, chats
+from controller_inbox import agent, assistant, chats, digest
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from controller_inbox.local_llm import ToolReply
 from controller_inbox.web import create_app
@@ -116,3 +116,32 @@ def test_one_a_search_only_listed_and_a_note_on_one_just_held(store, settings):
     record_fraud_verdict(store, settings, email.id, verdict="fraud")
     assert ws.turned_held(), "its subject and file name are in what the next call would send"
     assert agent.run_tool(ws, "note", {"text": "QUOKKAFILE", "email": 1}, limit=600) != "Noted." and ws.notes == []
+
+
+def test_a_reply_draft_whose_email_is_held_while_it_is_written_is_not_given(store, settings, monkeypatch):
+    email = _put(store, settings)
+
+    def write(*_a, **_k):
+        record_fraud_verdict(store, settings, email.id, verdict="fraud")
+        return "We have your invoice and it is queued."
+
+    monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
+    monkeypatch.setattr(assistant, "_write_draft", write)
+    draft = assistant.draft_reply(settings, email, store=store)
+    assert draft["mode"] == "safety" and draft["mailto"] == "" and "queued" not in draft["text"]
+
+
+def test_a_digest_saved_while_an_email_is_held_has_none_of_its_tasks(store, settings, monkeypatch):
+    email = _put(store, settings)
+    render, held = digest.render_markdown, []
+
+    def meanwhile(payload):
+        if not held:
+            held.append(True)
+            record_fraud_verdict(store, settings, email.id, verdict="fraud")
+        return render(payload)
+
+    monkeypatch.setattr(digest, "render_markdown", meanwhile)
+    made = digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    cards = [card for key, value in made.items() if key.endswith("_actions") or key in ("due_today", "due_week", "overdue") if isinstance(value, list) for card in value]
+    assert held and not any(card.get("email_id") == email.id and "Verify" not in card.get("title", "") for card in cards), cards
