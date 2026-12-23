@@ -497,13 +497,17 @@ def _old_bill(bill: dict[str, Any], days: _Days) -> dict[str, Any]:
 
 def _twice(rows: list[dict[str, Any]], days: _Days) -> list[dict[str, Any]]:
     """The invoice numbers that came in more than one email."""
-    by: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    by: dict[str, list[dict[str, dict[str, Any]]]] = defaultdict(list)
     for bill in rows:
         if bill["invoice"] and bill["mark"] != "not_bill":
             # Two customers may have the same number: that is no bill come twice.
-            by[invoice_key(bill["invoice"]), bill.get("billed_to", "").casefold()].setdefault(bill["id"], bill)
+            groups = by[invoice_key(bill["invoice"])]
+            same = next((group for group in groups if not any(invoices.other_customer(bill.get("billed_to", ""), one.get("billed_to", "")) for one in group.values())), None)
+            if same is None:
+                groups.append(same := {})
+            same.setdefault(bill["id"], bill)
     out = []
-    for same in by.values():
+    for same in (group for groups in by.values() for group in groups):
         if len(same) > 1:
             came = sorted(same.values(), key=lambda bill: bill["received_at"] or "")
             amounts = {bill["amount_label"] for bill in came}

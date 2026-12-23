@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from controller_inbox import on_hold
+from controller_inbox import on_hold, vendor_page
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -58,3 +58,12 @@ def test_the_users_own_company_is_no_customer(store, settings):
     on_hold.refresh(store, settings, TODAY)
     assert "Ledgerline" not in on_hold.titled(store, firm.actions)[0].title
     assert client.id in _listed(store, settings)
+
+
+def test_a_vendors_page_says_one_customers_bill_came_twice_however_its_name_is_written(store, settings):
+    _copy(store, settings, "a", ["Bill to:", BAKERY], days=3)
+    _copy(store, settings, "b", ["Bill to:", "Bluebell Bakery Limited"], days=2)
+    _copy(store, settings, "c", ["Bill to:", DENTAL])
+    key = next(bill["vendor_key"] for bill in _listed(store, settings).values())
+    said = [one["text"] for one in vendor_page.page(store, settings, key, TODAY)["twice"]]
+    assert len(said) == 1 and said[0].startswith("2001 came twice"), said
