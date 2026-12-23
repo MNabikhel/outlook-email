@@ -18,7 +18,7 @@ import calendar
 import hashlib
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
@@ -1021,11 +1021,14 @@ _BILLED_TO = when_used(
     r"(?<![^\W_])(?:(?:bill(?:ed)?|sold|ship(?:ped)?|deliver(?:ed)?|invoiced?)[ \t]+to|customer(?:[ \t]+name)?|client|attn|attention)[ \t]*(?:[:|-][ \t]*)?(?:\n[ \t]*)?(" + _NAME_TEXT + ")",
     re.I,
 )
-# Who an invoice is made out to. Not "Ship to" or "Attn", which name a place or a person there.
+# Who an invoice is made out to. Not "Ship to" or "Attn", which name a place or a person there: beside or under "Bill
+# to" they are passed over. "Customer" and "Client" are a label only where one stands, not in "our customer portal".
 _MADE_OUT_TO = when_used(
-    r"(?<![^\W_])(?:(?:bill(?:ed)?|sold|invoiced?)[ \t]+to|customer(?:[ \t]+name)?|client)[ \t]*(?:[:|-][ \t]*)?(?:\n[ \t]*)?(" + _NAME_TEXT + ")",
+    r"(?<![^\W_])(?:bill(?:ed)?|sold|invoiced?)[ \t]+to[ \t]*(?:[:|-][ \t]*)?(?:ship(?:ped)?[ \t]+to\b[^\n]*(?=\n))?(?:\n[ \t]*)?"
+    r"(?:(?:attn|attention|accounts?[ \t]+(?:payable|department|dept))\b[^\n|]*\n[ \t]*)?(" + _NAME_TEXT + ")",
     re.I,
 )
+_CUSTOMER_LABEL = when_used(r"(?:^|\|)[ \t]*(?:customer(?:[ \t]+name)?|client)[ \t]*(?:[:|-][ \t]*(?:\n[ \t]*)?|\n[ \t]*)(" + _NAME_TEXT + ")", re.I | re.M)
 # What stands at the top of an invoice and is nobody's name.
 _NO_NAME = frozenset(
     "a account accounts adjusted advice amount an and any attention bill billed billing by charges commercial confidential copy corrected credit customer date delivery "
@@ -1136,15 +1139,34 @@ def billed_to(text: str, domain: str) -> bool:
     return any(goes_with(name, domain) for name in _customers(text[:6000]))
 
 
-def made_out_to(text: str) -> str:
-    """The name an invoice is made out to, as printed; "" when it prints none."""
-    return next((name for match in _MADE_OUT_TO.finditer(text[:6000]) if (name := _name(match.group(1)))), "")
+# Words for a part of a company, or for another place on the page: no customer's name is made of these alone.
+_NO_CUSTOMER = _NO_NAME | frozenset(
+    "above accounting accounts address admin administration ap as department dept facilities finance hr it maintenance manager marketing office operations "
+    "portal purchasing receiving same sales ship shipping support team to warehouse".split()
+)
+
+
+def made_out_to(text: str, own: Collection[str] = ()) -> str:
+    """The customer an invoice is made out to, as printed; "" when it prints none, or it is the user's own company
+    (its mail domains ``own``): a firm's name on one copy and its client's on another are not two customers."""
+    for label in (_MADE_OUT_TO, _CUSTOMER_LABEL):
+        for match in label.finditer(text[:6000]):
+            name = _name(match.group(1))
+            words = [word.lower().strip(".") for word in re.findall(r"[^\W\d_][\w.]*", name)]
+            if name and not all(word in _NO_CUSTOMER for word in words) and words[0] not in ("attn", "attention", "same"):
+                return "" if any(goes_with(name, domain) for domain in own) else name
+    return ""
+
+
+def _as_scanned(word: str) -> str:
+    """A word of a name with a scan's usual slips undone: "B1uebell" is Bluebell."""
+    return word.translate(str.maketrans("015", "ols")) if any(char.isalpha() for char in word) else word
 
 
 def other_customer(one: str, two: str) -> bool:
     """Whether two invoices are made out to two different customers: each name has a word the other has none like.
     "Harbor St. Dental" is Harbor Street Dental, and a name that isn't printed says nothing."""
-    words = [re.findall(r"[^\W_]+", _COMPANY.sub("", name.strip()).lower()) for name in (one, two)]
+    words = [[_as_scanned(word) for word in re.findall(r"[^\W_]+", _COMPANY.sub("", name.strip()).lower())] for name in (one, two)]
     return all(any(not any(a.startswith(b) or b.startswith(a) for b in others) for a in mine) for mine, others in (words, words[::-1]))
 
 

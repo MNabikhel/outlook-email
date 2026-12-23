@@ -200,7 +200,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     every = payapp.known(store, settings, near=near)
-    done = _mark_copies(store, bills, dealt)
+    done = _mark_copies(store, bills, dealt, ours)
     _mark_alike(store, settings, bills, dealt, today, ours)
     _mark_pay_apps(bills, every, done={one.email_id for one in every if store.is_done(one.email_id)} | {bill["id"] for bill in dealt})
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
@@ -508,7 +508,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "file": invoice.file_name,
         "vendor": vendor,
         # The name it is made out to: a bookkeeper's clients each get their own.
-        "_for": "" if locked else invoices.made_out_to(invoice.text),
+        "_for": "" if locked else invoices.made_out_to(invoice.text, ours),
         "vendor_email": "" if via else email.sender_email,
         # Whose bill it is, whatever name stands on it (vendors.py); "" when that can't be told. And the company it prints.
         "vendor_key": vendor_key,
@@ -944,7 +944,7 @@ def _other_part(bill: dict[str, Any], other: dict[str, Any]) -> bool:
     return bill["id"] == other["id"] and bill["key"] != other["key"] or bill["_part"] != other["_part"] and bill["due"] != other["due"]
 
 
-def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]]) -> set[str]:
+def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], ours: Collection[str] = ()) -> set[str]:
     """Another copy of a bill (the same number and amount) is counted once: the first received is the bill, or, when
     that one is from too long ago to be in the total, the first that is ("Second notice", with a new day). With the same number and another amount both count
     and say so, unless the later says it is the corrected one (``_corrects``) and is from the same sender: then the one before isn't added up. One says so, too, whose invoice was marked done already (an email, or one
@@ -959,7 +959,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     before = {plain.group(1) for bill in bills if bill["_corrects"] and (plain := _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or ""))}
     known = [one for one in store.done_invoices() if one[0] in by_number or one[0] in before] if by_number else []
     talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
-    named = {one.id: {name for att in one.attachments if (name := invoices.made_out_to(att.extracted_text or ""))} for one in store.get_emails([row[3] for row in known]).values()}
+    named = {one.id: {name for att in one.attachments if (name := invoices.made_out_to(att.extracted_text or "", ours))} for one in store.get_emails([row[3] for row in known]).values()}
     for number, address, sha256, email_id in known:
         if email_id not in talk:
             done[number].append((_place(address), sha256, named.get(email_id, set())))

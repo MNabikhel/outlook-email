@@ -1199,10 +1199,11 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
         return found
     found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in ONLY_NAMES_IT]
-    if found and (mine := _made_out_to(getattr(me, "attachments", ()))):  # nor one made out to another customer: each has its own numbers
+    own = company.own_mail(me, ())  # its own company is no customer
+    if found and (mine := _made_out_to(getattr(me, "attachments", ()), own)):  # nor one made out to another customer: each has its own numbers
         apart = {
             email.id for email in store.get_emails(found).values()
-            if (theirs := _made_out_to(email.attachments)) and all(invoices.other_customer(a, b) for a in mine for b in theirs)
+            if (theirs := _made_out_to(email.attachments, own)) and all(invoices.other_customer(a, b) for a in mine for b in theirs)
         }
         found = [other for other in found if other not in apart]
     from controller_inbox.links import one_senders
@@ -1234,9 +1235,9 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     return found
 
 
-def _made_out_to(attachments) -> set[str]:
+def _made_out_to(attachments, own: set[str]) -> set[str]:
     """The names the files of an email are made out to."""
-    return {name for att in attachments if (name := invoices.made_out_to(att.extracted_text or ""))}
+    return {name for att in attachments if (name := invoices.made_out_to(att.extracted_text or "", own))}
 
 
 def _cancels(number: str | None, subject: str, body: str, flags: list[str]) -> bool:
