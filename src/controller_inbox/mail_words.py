@@ -1179,7 +1179,7 @@ def asks_when_paid(subject: str, own: str) -> bool:
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------
 
 _PARCEL = when_used(
-    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:(?:shipped|des?patched)|been\s+(?:shipped|des?patched|delivered))|was\s+(?:shipped|des?patched|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
+    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:(?:shipped|d[ie]spatched)|been\s+(?:shipped|d[ie]spatched|delivered))|was\s+(?:shipped|d[ie]spatched|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
     r"\bpackage\s+(?:delivered|scheduled)\b",
     re.IGNORECASE,
 )
@@ -1826,7 +1826,7 @@ _LEFT_OPEN = when_used(
     re.IGNORECASE,
 )
 _IS_OVER = when_used(
-    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|dispatched|despatched|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
+    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
     r"(?:statement|report|document|invoice)s?\s+(?:is|are)\s+(?:now\s+)?(?:ready|available)|no\s+(?:reply|problems?|issues?|exceptions?|change))\b",
     re.IGNORECASE,
 )

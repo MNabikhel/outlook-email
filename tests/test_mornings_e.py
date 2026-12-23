@@ -106,3 +106,21 @@ def test_what_is_in_later_lists_it_with_the_day_each_comes_back(store, settings,
     reply = TestClient(create_app(settings)).post("/chat", headers={"X-CloseDesk": "1"}, json={"message": question})
     said = "".join(event.get("text", "") for event in ndjson_events(reply) if event["type"] == "delta")
     assert "1 email is put away until later" in said and "Monitoring report" in said and "Back " in said, said
+
+
+@pytest.mark.parametrize("asked", [
+    "Balance outstanding £99.00 is now due.",
+    "Proof of delivery is required. Return the signed note.",
+    "The return form must be submitted by 30 March 2027.",
+    "Import VAT of £18 is pending.",
+])
+def test_a_dispatched_order_that_also_wants_something_is_still_work(store, settings, asked):
+    settings.ensure_data_dir()
+    body = f"Your order 4471 has been dispatched. {asked}"
+    raw = RawMessage(
+        id="also", subject="Your order has been dispatched", sender_name="Sam Cole", sender_email="sam@smallfirm.co.uk",
+        received_at=datetime(2027, 3, 2, 9, tzinfo=timezone.utc), body_text=body, body_preview=body, has_attachments=False,
+        source="folder", attachments=[],
+    )
+    email = process_message(raw, store, settings, now=datetime(2027, 3, 2, 10, tzinfo=timezone.utc))
+    assert email.folder == "important" and email.actions
