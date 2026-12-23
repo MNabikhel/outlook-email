@@ -324,10 +324,14 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                 heading = str(row[coded].value).strip().casefold()
                 headings = [str(cell.value).strip() if cell.value is not None else "" for cell in row]
                 place = ""
-                for row in rows:
+                rows = list(rows)
+                # Whether this list writes its codes as words ("Rent"): then a word alone on a row is one of them.
+                in_words = any(_filled(row) > 1 and _in_words(row, coded) for row in rows)
+                for at, row in enumerate(rows):
                     values = tuple(cell.value for cell in row)
                     heading_row = _heading_row(values)
-                    if heading_row:
+                    # "Travel" alone under Cost Code, with no description, is a code unless it plainly heads a group.
+                    if heading_row and not (_bare_code(row, coded, heading, columns) and (in_words or not _above_codes(rows, at, describe, coded))):
                         place = heading_row if any(ch.isdigit() for ch in heading_row) else ""
                         continue
                     if parts:
@@ -426,6 +430,28 @@ def _heading_row(values: tuple) -> str:
     words = [word for word in said.split() if sum(ch.isalpha() for ch in word) > 1]
     lower = not any(ch.isdigit() for ch in said) and any(ch.islower() for ch in said)
     return said if len(words) >= 3 or lower else ""
+
+
+def _filled(row: tuple) -> int:
+    return sum(cell.value is not None and bool(str(cell.value).strip()) for cell in row)
+
+
+def _in_words(row: tuple, coded: int) -> bool:
+    """Whether a row's code is written as words: no digits, and not all capitals."""
+    said = _cell_code(row, coded)[0]
+    return not any(ch.isdigit() for ch in said) and any(ch.islower() for ch in said)
+
+
+def _bare_code(row: tuple, coded: int, heading: str, columns: tuple[int, int]) -> bool:
+    """Whether a row's one cell sits under the code heading and could be a code of words alone."""
+    said = _cell_code(row, coded)[0]
+    return not any(ch.isdigit() for ch in said) and _is_code(said, heading, tuple(cell.value for cell in row), columns)
+
+
+def _above_codes(rows: list, at: int, describe: int, coded: int) -> bool:
+    """Whether the next row with anything on it has both a code and a description, as under a group's heading."""
+    below = next((row for row in rows[at + 1 :] if _filled(row)), None)
+    return below is not None and all(i < len(below) and str(below[i].value or "").strip() for i in (describe, coded))
 
 
 def _cell_code(row: tuple, at: int) -> tuple[str, bool]:

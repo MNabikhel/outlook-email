@@ -171,3 +171,15 @@ def test_an_unlisted_code_is_still_said_after_other_wordings(settings, store, bo
 def test_an_expense_account_number_is_still_a_code(settings, store, label):
     _book(settings, [["Description", "Cost Code"], ["Elevator upkeep", "30063000"], ["Plumbing", "30061100"]])
     assert _codes_of(_coded(store, settings, f"Monthly visit. {label} 30061100")["codes"]) == ["30061100"]
+
+
+@pytest.mark.parametrize(
+    "rows,codes",
+    [
+        ([["Cost Code", "Description"], ["6100", "Rent"], ["Travel"], ["Office supplies"]], ["6100", "Travel", "Office supplies"]),
+        ([["Cost Code", "Description"], ["Travel"], ["Office supplies"], ["Meals and lodging"]], ["Travel", "Office supplies", "Meals and lodging"]),
+        ([["Cost Code", "Description"], ["Rent", "Studio rent"], ["Travel"], ["Software", "Licences"]], ["Rent", "Travel", "Software"]),
+    ],
+)
+def test_codes_of_words_with_no_description_are_read(settings, rows, codes):
+    assert [code.code for code in _book(settings, rows).codes] == codes
