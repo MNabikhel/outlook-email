@@ -188,6 +188,20 @@ def test_a_corrected_invoice_replaces_the_one_before_it(store, settings, client)
     assert _bills(store, settings)[0]["totals"] == ["$2,150.00"]
 
 
+@pytest.mark.parametrize("number", ["CP-5521-R", "CP-5521A"])
+def test_one_replaced_under_a_new_ending_stays_out_when_that_one_is_done(store, settings, client, number):
+    """The corrected one has the number with an ending. Paying it and marking it done doesn't bring the old one back."""
+    first = read(store, settings, "a")
+    again = read(store, settings, "b", number=number, amount="950.00", hours=5, body=f"This invoice replaces CP-5521.\nInvoice number: {number}\nAmount due: $950.00\nDue date: October 15, 2026\n")
+    assert _bills(store, settings)[0]["totals"] == ["$950.00"]
+    client.post(f"/api/mail/{again}/done", json={"done": True})
+    found, rows = _bills(store, settings)
+    assert found["totals"] == [] and rows[first]["note"] == "Replaced by the corrected one of Sep 21, which you marked done: not added up"
+    assert any(task["title"].startswith("Don't enter invoice CP-5521") for task in client.get(f"/api/mail/{first}").json()["tasks"])
+    client.post(f"/api/mail/{again}/done", json={"done": False})
+    assert _bills(store, settings)[0]["totals"] == ["$950.00"]
+
+
 def test_the_replaced_one_stays_out_of_the_total_when_the_corrected_one_is_done(store, settings, client):
     first, again = read(store, settings, "a"), read(store, settings, "b", hours=5, body=CORRECTED)
     client.post(f"/api/mail/{again}/done", json={"done": True})
