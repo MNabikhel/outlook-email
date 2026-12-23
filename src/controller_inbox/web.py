@@ -2151,7 +2151,8 @@ def _ascii_name(subject: str) -> str:
 def _rebuilt_eml(email) -> bytes:
     """A readable .eml from what CloseDesk stored, for mail that has no original file (sample, Graph sync)."""
     message = EmailMessage()
-    one_line = lambda value: re.sub(r"[\r\n]+", " ", value or "").strip()  # noqa: E731
+    # A header takes no line break of any kind, such as the one a mis-read "..." turns into.
+    one_line = lambda value: " ".join((value or "").splitlines()).strip()  # noqa: E731
     message["Subject"] = one_line(email.subject)
     sender = one_line(email.sender_email)
     message["From"] = _from_header(one_line(email.sender_name), sender)

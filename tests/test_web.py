@@ -988,3 +988,14 @@ def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
     assert "Dec 22, 2025, 3:09pm" in client.get("/inbox/demo-newsletter").text
     detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
     assert detail["when_full"] == "Dec 22, 2025, 3:09pm"
+
+
+@pytest.mark.parametrize("break_", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\r\n"])
+def test_rebuilt_eml_with_a_line_break_of_any_kind_in_the_subject_or_name(break_):
+    email = SimpleNamespace(
+        subject=f"Quarterly{break_}review", sender_name=f"Bo{break_}Li", sender_email="bo@li.example",
+        received_at="2026-10-01T09:00:00Z", body_text="The report.",
+    )
+    data = web._rebuilt_eml(email)
+    assert b"Subject: Quarterly review" in data
+    assert b"Bo Li" in data

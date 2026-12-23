@@ -28,7 +28,7 @@ _MONTH = (
 )
 # A further "-0457" segment belongs to the number ("INV-2024-0457"); a segment needs a digit, so
 # "12345-due" stays "12345". A date after a "_" is the file's, not the number's ("Invoice_1042_2026-12-16.pdf").
-_ID_TAIL = r"(?:(?!_(?:19|20)\d{2}(?:-\d{2}-\d{2}|[01]\d[0-3]\d)(?!\d))[-_](?=[A-Z0-9]*\d)[A-Z0-9]{1,12})*"
+_ID_TAIL = r"(?:(?!_(?:19|20)\d{2}(?:-\d{2}-\d{2}|[01]\d[0-3]\d)(?!\d))[-_](?=[A-Z0-9]*\d)[A-Z0-9]{1,30})*"
 # "Invoice Number: 12345", "PO No. 4500123", "Invoice-No. 12345", "Invoice: No. 4711", "Invoice N. 4433": the label
 # word is read whole, also after a separator, and the separators are no letters, so a number's own N or O stays
 # ("NW-88001", "ON-7731", "NO-7788"). "No" is the label only before a space, a dot, a colon, a "#" or a digit.
@@ -47,7 +47,8 @@ _A_SUFFIX = r"-(?:RET|REV\d?|CORR|(?-i:[A-Z]))(?![\w-])"
 _ID_ENDING = (
     r"(?:" + _A_SUFFIX + r"|(?:RET|R)(?![\w-])|(?!(?:LBS?|KGS?|HRS?|PCS|EA|DUE|NET|DAY|USD|CAD|EUR|GBP|AM|PM|X|K|M)(?![A-Z0-9]))(?-i:[A-Z]{1,3})(?![\w-]))?"
 )
-_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|(?-i:[A-Z]{1,6}-[A-Z]{1,3}-)\d{3,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + _ID_ENDING + ")"
+_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,30}(?!\d)|(?-i:[A-Z]{1,6}-[A-Z]{1,3}-)\d{3,30}(?!\d)|(?!(?:19|20)\d{2}/\d)\d{3,30}(?!\d))" + _ID_TAIL + _ID_ENDING + ")"
+# A long number is read whole or not at all: cut short, two bills would have the same one.
 # The word before a number, also in a file's name ("Invoice_0000214.pdf", "Cedar_Inv 55120.pdf"): "inv" is not the start
 # of "invoice", nor of a number of its own ("INV-20551").
 _INVOICE_WORD = r"(?<![^\W_])(?:invoice|inv(?!oice|[-_/]?\d)\.?|bill)"
@@ -81,7 +82,7 @@ def _listed_invoices(text: str) -> list[tuple[int, str]]:
 
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
-_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,24}\d)[A-Z0-9]{1,16}(?:[/.-](?=[A-Z0-9/.-]{0,16}\d)[A-Z0-9]{1,16}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
+_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,40}\d)[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
 _LABELLED_RE = when_used(
     _INVOICE_WORD + r"[\s#:._-]*(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*(" + _LABELLED_ID + ")",
     re.IGNORECASE,
@@ -121,7 +122,7 @@ def _is_date(value: str) -> bool:
         return False
     return True
 INVOICE_BARE_RE = when_used(
-    r"\b(INV(?:/\d{2,8}){1,3}|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,8})*|IN[-_]?\d{4,8}(?:[-_]\d{1,8})*)" + _ID_ENDING + r")\b", re.IGNORECASE
+    r"\b(INV(?:/\d{2,8}){1,3}|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
 )
 # A PO number runs on through its groups: contractors number theirs by the job ("24118-44", "24-1187", "24-118-031",
 # "SC-24118-03"). Cut short, every PO on a job would be one PO.
@@ -2122,6 +2123,21 @@ _FILE_NAME = when_used(r"[^\n|]{1,200}\.(?:pdf|xlsx?|xlsm|csv|docx?|tiff?|jpe?g|
 _IN_BRACKETS = when_used(r"(" + _MARK + r"?[ \t]*)\([ \t]*((?:" + _MARK + r"[ \t]*)?(?:" + _BARE_FIGURE + r"))[ \t]*\)")
 
 
+# A card's number by its first digits and length (Visa, Mastercard, American Express, Discover).
+_CARD_SHAPE = when_used(r"4\d{15}|5[1-5]\d{14}|3[47]\d{13}|6011\d{12}")
+
+
+def _card_or_account(value: str, *, named: bool, secrets: list[str]) -> bool:
+    """A long number that is the account or card number the text names elsewhere or, with no "number" or "#" before
+    it, a card's (its check digit adds up)."""
+    if len(value) < 13 or not value.isdigit():
+        return False
+    if any(value in secret for secret in secrets):
+        return True
+    luhn = sum(sum(divmod(int(digit) * (1 + at % 2), 10)) for at, digit in enumerate(reversed(value)))
+    return not named and bool(_CARD_SHAPE.fullmatch(value)) and luhn % 10 == 0
+
+
 def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
     """The invoice numbers a text names, in the order it does; those less sure (alone on the line under the word, or
     a year or a day as it could be, "Invoice 2026") after the others.
@@ -2134,13 +2150,16 @@ def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
     printed: set[str] = set()
     in_name: list[str] = []
     name = _FILE_NAME.match(text)
+    secrets = [re.sub(r"\D", "", match.group(0)) for match in BANK_SECRET_RE.finditer(text)]
     labelled: dict[int, re.Match[str]] = {m.start(): m for m in _LABELLED_RE.finditer(text)}
     for match in sorted([*labelled.values(), *(m for m in INVOICE_RE.finditer(text) if m.start() not in labelled)], key=lambda m: m.start()):
         value, at, end = match.group(1), match.start(1), match.end(1)
         named = match.start() in labelled
-        if named and re.fullmatch(r"(\d{3,12})/\d{3,12}", value) and not re.match(r"(?:19|20)\d{2}/", value):
+        if named and re.fullmatch(r"(\d{3,30})/\d{3,30}", value) and not re.match(r"(?:19|20)\d{2}/", value):
             value = value.split("/")[0]  # "Invoice No. 10482/10483": two invoices, the first of them
         if _is_date(value) or _NO_ID.fullmatch(value) or (value.isdigit() and len(value) < 4 and _COUNTED.match(text, end)):
+            continue
+        if _card_or_account(value, named=named, secrets=secrets):
             continue
         if re.match(_MONTH + r"[-_]?(?:19|20)\d{2}(?!\d)", value, re.IGNORECASE):  # "Bill_Dec2026_5512098.pdf"
             continue
