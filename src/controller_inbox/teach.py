@@ -288,16 +288,19 @@ def templates(store: Store, email: EmailRecord | str, *, not_attachment: str = "
 
     taught = store.sender_fixes(email, not_attachment=not_attachment) if isinstance(email, str) else fixes_for(store, email, not_attachment=not_attachment)
     seen: set[tuple[str, str]] = set()
-    wrong: set[tuple[str, str]] = set()  # labels that led to a value you have since put right
+    wrong: set[tuple[str, str, str]] = set()  # labels that led to a value you have since put right, and on whose file
     out = []
     for fix in taught:
         anchor = fix.get("anchor") or {}
         key = (fix["now"], anchor.get("vendor") or "")
         if fix["kind"] != "field":
             continue
-        overruled = (fix["now"], anchor.get("label") or "") in wrong
-        if anchor.get("overrules"):
-            wrong.add((fix["now"], anchor["overrules"]))  # for the older ones: newest come first
+        theirs = anchor.get("vendor") or ""
+        overruled = any(
+            (field, label) == (fix["now"], anchor.get("label")) and (not on or not theirs or on == theirs) for field, label, on in wrong
+        )
+        if anchor.get("overrules") and not overruled:  # a slip since put right has no say
+            wrong.add((fix["now"], anchor["overrules"], anchor.get("on") or ""))  # for the older ones: newest come first
         if overruled or key in seen or not anchor.get("label"):
             continue
         seen.add(key)
@@ -413,7 +416,7 @@ def overruling(fix: dict, att: AttachmentRecord) -> dict:
     had = att.extracted_fields.taught.get(fix["now"]) or {}
     if not had.get("label") or _same_value(fix["now"], str(had["value"]), fix["anchor"]["value"]):
         return fix
-    return {**fix, "anchor": {**fix["anchor"], "overrules": had["label"]}}
+    return {**fix, "anchor": {**fix["anchor"], "overrules": had["label"], "on": letterhead(att.extracted_text or "")}}
 
 
 def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
@@ -482,7 +485,11 @@ def _label_pattern(label: str) -> re.Pattern | None:
 
 
 # A label that names the day a paper was written, not the day it is due.
-_WRITTEN_ON = when_used(r"(?i)^(?:(?:invoice|inv|bill|statement|order|issue)[\s.]*)?(?:date[d]?|issued)\W*$")
+_WRITTEN_ON = when_used(
+    r"(?i)^(?:(?:(?:invoice|inv|bill|statement|order|issue|tax)[\s.]*)?(?:date[d]?|issued)"
+    r"|tax\s*point|date\s+(?:of\s+(?:issue|invoice)|de\s+(?:la\s+)?facture)"
+    r"|(?:rechnungs|factuur)?datum|fecha(?:\s+de\s+(?:la\s+)?factura)?)\W*$"
+)
 
 
 def day_written(field: str, label: str) -> bool:

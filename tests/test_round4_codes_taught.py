@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import teach, web
 from controller_inbox.folder_mail import ingest_folder
+from controller_inbox.models import ExtractedFields
 from helpers import PAGE
 from pdffactory import Text, build_pdf
 from msgfactory import PDF, write_msg
@@ -102,3 +103,51 @@ def test_a_wrong_total_put_right_isnt_read_that_way_again(client, settings, stor
     undone = client.post(f"/api/mail/{second.id}/files/1/pages/1/fixes/{reply['id']}/undo", headers=PAGE)
     assert undone.status_code == 200, undone.text
     assert store.get_email(third.id).extracted.primary_amount == 300.0
+
+
+def _lesson(now: str, label: str, *, vendor: str = "", **more) -> dict:
+    """A taught field as it is kept, for reading the lessons back."""
+    anchor = {"label": label, "position": "right" if label else "", "value": "1", **({"vendor": vendor} if vendor else {}), **more}
+    return {"kind": "field", "now": now, "anchor": anchor, "attachment_id": "a", "sha256": "s"}
+
+
+def _labels(*lessons: dict) -> list[str]:
+    """The labels in use after these lessons, given oldest first."""
+    kept = list(reversed(lessons))
+    store = type("Kept", (), {"sender_fixes": lambda self, *a, **k: kept})()
+    return [template["label"] for template in teach.templates(store, SENDER)]
+
+
+def test_a_slip_that_was_itself_put_right_drops_no_good_lesson():
+    good = _lesson("total", "Total Due:", vendor="pinehollow")
+    slip = _lesson("total", "Deposit:", vendor="pinehollow", overrules="Total Due:", on="pinehollow")
+    righted = _lesson("total", "", overrules="Deposit:", on="pinehollow")
+    assert _labels(good, slip) == ["Deposit:"]
+    assert _labels(good, slip, righted) == ["Total Due:"]
+
+
+def test_putting_one_vendors_bill_right_keeps_what_another_vendors_taught():
+    pine = _lesson("total", "Amount Due", vendor="pinehollow")
+    righted = _lesson("total", "", overrules="Amount Due", on="cedarworks")
+    assert _labels(pine, righted) == ["Amount Due"]
+    same = _lesson("total", "", overrules="Amount Due", on="pinehollow")
+    assert _labels(pine, same) == []
+    assert _labels(pine, _lesson("total", "", overrules="Amount Due")) == [], "no name at the top to tell by"
+
+
+def test_the_correction_notes_whose_file_it_was_made_on():
+    fields = teach.with_taught(ExtractedFields(), "total", "100.0", by="learnt", label="Deposit:")
+    att = type("File", (), {"extracted_fields": fields, "extracted_text": "Pine Hollow Supply LLC\nTotal Due: $700.00"})()
+    fix = teach.overruling({"now": "total", "anchor": {"label": "", "value": "700.0"}}, att)
+    assert fix["anchor"]["overrules"] == "Deposit:"
+    assert fix["anchor"]["on"] == teach.letterhead(att.extracted_text) != ""
+
+
+@pytest.mark.parametrize("label", ["Tax date:", "Tax point", "Date of issue", "Date of invoice:", "Rechnungsdatum:", "Date de facture :", "Fecha:", "Factuurdatum"])
+def test_other_ways_of_saying_when_a_file_was_written(label):
+    assert teach.day_written("due_date", label)
+
+
+@pytest.mark.parametrize("label", ["Date of payment", "Fälligkeitsdatum:", "Date d'échéance", "Fecha de vencimiento", "Vervaldatum", "Tax due date"])
+def test_due_date_labels_in_other_words_still_teach(label):
+    assert not teach.day_written("due_date", label)
