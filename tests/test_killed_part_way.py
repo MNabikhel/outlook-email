@@ -226,3 +226,21 @@ def test_mail_that_passes_on_one_held_by_sorting_again_is_checked_at_the_next_st
     finish_filing(again, settings, now=NOW)  # what a start does
     email = again.get_email("j1")
     assert "carries_held_mail" in email.flags and "invoice" not in {task.source for task in email.actions}
+
+
+def test_bills_get_their_figures_after_a_kill_while_files_are_read_again(store, settings, monkeypatch):
+    _drop(settings, beside=True, ending="csv")
+    folder_mail.ingest_folder(store, settings)
+    (email_id,) = [one for one, *_ in _ids(store)]
+    ((attachment_id, *_),) = store.attachment_files()
+    store.set_attachment_text(attachment_id, "as an older reader had it")
+    store.set_state(folder_mail.READER_KEY, "1")
+    store.set_state("figures_read", "8:all")
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, store, "set_attachment_text", after=True)
+        with pytest.raises(Killed):
+            folder_mail.reread_attachments(store, settings)
+    again = Store(settings.db_path)
+    folder_mail.reread_attachments(again, settings)
+    assert "400.00" in again.get_email(email_id).attachments[0].extracted_text
+    assert again.get_state("figures_read") == ""  # so the bills are read again from the better text
