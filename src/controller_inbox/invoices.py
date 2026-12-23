@@ -521,6 +521,8 @@ def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
     return own > other if sent else own > other or other < 0
 
 
+# Working out one bill asks this two or three times over, one call after another: a few are kept.
+@lru_cache(maxsize=8)
 def invoice_date(text: str, received: date, number: str = "") -> date | None:
     """The date an invoice prints as its own: the one labelled so, or written with its number ("9003318821 /
     12/15/2026"), or its only "Date", or the one that stands alone near its top as on a letter."""

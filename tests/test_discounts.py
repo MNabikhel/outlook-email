@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from controller_inbox import bills, discounts, fraud, services, today
+from controller_inbox import bills, discounts, fraud, invoices, services, today
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -498,3 +498,13 @@ def test_todays_line_does_not_work_out_the_bills_for_mail_that_only_has_a_date(s
     monkeypatch.setattr(bills, "board", lambda *a, **k: worked.append(1) or real(*a, **k))
     assert today.discounts_soon(store, settings, TODAY) == {"rows": [], "more": 0}
     assert not worked
+
+
+def test_one_bills_date_is_read_once_however_often_it_is_asked(monkeypatch):
+    reads = []
+    real = invoices._one_row_tables
+    monkeypatch.setattr(invoices, "_one_row_tables", lambda text: reads.append(1) or real(text))
+    text = "Invoice OD-1\nInvoice date: 12/10/2026\nAmount due: $1.00\n"
+    for _ in range(3):
+        assert invoices.invoice_date(text, RECEIVED, "OD-1") == date(2026, 12, 10)
+    assert len(reads) == 1
