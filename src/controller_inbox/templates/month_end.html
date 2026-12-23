@@ -46,6 +46,7 @@
 <section class="panel month-section" id="month-{{ section.key }}">
   <h3>{{ section.title }} <small>{{ section.count }}</small></h3>
   {% if section.about %}<p class="muted">{{ section.about }}</p>{% endif %}
+  {% if section.to_pay %}<p class="muted">{{ section.to_pay }} <a href="/bills">Bills to pay</a></p>{% endif %}
   {% if section.rows %}{{ month_rows(section.rows) }}{% elif section.empty and not section.count %}<p>{{ section.empty }}</p>{% endif %}
   {% if section.unread %}<p class="muted">One of these bills may be in a file CloseDesk couldn't read: {% for one in section.unread %}<a href="/inbox/{{ one.email_id }}">{{ one.label }}</a> ({{ one.day }}){{ ', ' if not loop.last }}{% endfor %}.</p>{% endif %}
   {% for fold in section.folds %}

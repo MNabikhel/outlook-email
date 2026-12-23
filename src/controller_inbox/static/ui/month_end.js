@@ -144,6 +144,7 @@ export function monthEndView(data, { save, say, notes, open }) {
       { class: "card month-section", id: `month-${one.key}` },
       h("h2", { class: "rd-h" }, `${one.title} (${one.count})`),
       one.about ? h("p", { class: "muted small" }, one.about) : null,
+      one.to_pay ? h("p", { class: "muted small" }, `${one.to_pay} `, h("a", { href: "/app/bills", dataset: { nav: "" } }, "Bills to pay")) : null,
       one.rows.length ? rows(one.rows) : one.empty && !one.count ? h("p", null, one.empty) : null,
       one.unread.length ? h("p", { class: "muted small" }, "One of these bills may be in a file CloseDesk couldn't read: ", inLine(one.unread.map((file) => [mail(file.email_id, file.label), ` (${file.day})`])), ".") : null,
       one.folds.map((each) => fold(one, each))

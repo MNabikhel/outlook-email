@@ -34,6 +34,7 @@ from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
+from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
@@ -639,6 +640,8 @@ def register_workspace(
                 "can_trust_domain": bool(sender_domain)
                 and sender_domain not in fraud.FREEMAIL
                 and "trusted_domain" not in signal_keys,
+                # Trusting them can let this held mail go too, so the page asks first.
+                "others_held": services.held_with(store, email),
             },
             "coding": coding,
             # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
@@ -1095,6 +1098,7 @@ def register_workspace(
                     "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
                     "caution": fraud.doubted(email),
+                    "locked": fraud.attachments_locked(email),
                     "copy": copied.get(action.id),
                     **_category(email.category),
                 }
@@ -1120,6 +1124,7 @@ def register_workspace(
                 "score": row["score"],
                 "signals": row["why"],
                 "cleared": "fraud_cleared" in row["flags"],
+                "said_fraud": marked_fraud(row["flags"]),
                 **_importance(emails.get(row["email_id"])),
             }
             for row in checked
@@ -1346,7 +1351,8 @@ def register_workspace(
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.fraud_verdict(
-                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job
+                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job,
+                asked=data.get("release") is True if "release" in data else None,
             )
         return answer(notice)
 

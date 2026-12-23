@@ -55,11 +55,11 @@
 
 {% if payload.critical_alerts %}
 <section class="panel alert">
-  <h2>Do not process — verify by phone</h2>
+  <h2>{{ alerts_title(payload.critical_alerts) }}</h2>
   {{ item_list(payload.critical_alerts, '') }}
 </section>
 {% else %}
-<p class="muted">Do not process — verify by phone: nothing is held.</p>
+<p class="muted">Do not process — verify by phone: {{ "nothing is waiting for a call. What is held is on Fraud check" if payload.kpis.fraud_alerts else "nothing is held" }}.</p>
 {% endif %}
 
 {% if payload.focus is defined %}
