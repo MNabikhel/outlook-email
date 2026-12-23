@@ -45,7 +45,7 @@ def test_an_old_page_saves_no_code_on_mail_held_since(settings, store):
     assert client.post("/api/mail/j/fraud", json={"choice": "fraud"}, headers=PAGE).status_code == 200
     for body in ({"shown": ["1100.6420"]}, {"codes": ["1100.6420"]}):
         refused = _post(client, body)
-        assert refused.status_code == 400 and "possible payment fraud" in refused.json()["detail"]
+        assert refused.status_code == 400 and "marked this one's email as fraud" in refused.json()["detail"]
     assert _saved(store) is None
 
 

@@ -1563,6 +1563,18 @@ def _marked(email: "EmailRecord") -> bool:
     return marked_fraud(email.flags)
 
 
+def all_marked(store: "Store", emails: "Iterable | None" = None) -> bool:
+    """Whether you have said of every one of these held emails (all held mail, with none given) that it is fraud: then
+    no phone call is left to ask for."""
+    found = list(store.list_emails(held=True, limit=-1, brief=True) if emails is None else emails)
+    return bool(found) and all(_marked(email) for email in found)
+
+
+def left_out_advice(marked: bool) -> str:
+    """What is said after "N emails held as possible payment fraud are left out:"."""
+    return "you marked that mail as fraud, so don't pay anything because of it" if marked else "verify by phone before paying anything"
+
+
 def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):

@@ -355,7 +355,7 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     if email is None:
         raise Missing(email_id)
     if fraud.attachments_locked(email) and mark:
-        raise Invalid(notice="bill-held")
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     found = {one.key: one for one in bills.of_email(store, settings, email, today)}
     bill = bill or (next(iter(found)) if len(found) == 1 else "")
 
@@ -425,7 +425,7 @@ def mark_paying(
     if email is None:
         raise Missing(email_id)
     if fraud.attachments_locked(email):
-        raise Invalid(notice="bill-held")
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
         ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
         if ask is None or not ask["all"]:
@@ -582,7 +582,7 @@ def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
     who = who.strip().lower().lstrip("@").strip(".")
     if not who:
         return False
-    for email in store.list_emails(held=True, limit=1000):
+    for email in store.list_emails(held=True, limit=-1):  # every one, however old
         sender = (email.sender_email or "").lower()
         if email.id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
             return True
@@ -596,7 +596,8 @@ def held_with(store: Store, email) -> dict[str, bool]:
 
 
 def _not_asked(asked: bool | None) -> None:
-    """``asked`` False: the page let the answer go without a question, because nothing was held as far as it showed."""
+    """``asked`` False: no question was answered. The page asked none, as nothing was held as far as it showed, or the
+    request says nothing of one. The pages and their API give True or False; None is for CloseDesk's own calls."""
     if asked is False:
         raise Invalid("Nothing was changed: mail this would let go is held as possible payment fraud. It was held since this page was "
                       "loaded, or the page didn't ask. Look at it again, check by phone, then answer.", notice="fraud-held-now")
@@ -633,7 +634,7 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
     colon ("safe:domain"); the email alone without one. ``job``: the pages' background job, where much mail to check
     again is gone through (``_recheck_behind``); without it, that is done before this returns."""
     verdict, _, scope = choice.partition(":")
-    if asked is False and verdict == "safe" and (email := store.get_email(email_id)) is not None:
+    if asked is False and verdict == "safe" and scope in ("", "email", "sender", "domain") and (email := store.get_email(email_id)) is not None:
         if fraud.attachments_locked(email) or held_with(store, email).get(scope):
             _not_asked(asked)
     try:
@@ -655,7 +656,7 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     held = before is not None and fraud.attachments_locked(before)
     known = {kind.value for kind in DocumentType}
     if held and not release and category in known - {DocumentType.PAYMENT_INSTRUCTION_CHANGE.value}:
-        raise Invalid(notice="correct-held")
+        raise Invalid(notice="correct-marked" if marked_fraud(before.flags) else "correct-held")
     try:
         record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:
@@ -693,6 +694,8 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
         raise Missing(email_id)
     # A page opened before it was held still has the buttons: a code confirmed then would stay, and be suggested
     # for the vendor's next invoice. Held since the page was drawn: nothing is coded until that is checked.
+    if fraud.attachments_locked(email) and marked_fraud(email.flags):
+        raise Invalid(notice="bill-marked")
     if fraud.attachments_locked(email) or "carries_held_mail" in email.flags:
         raise Invalid(notice="coding-held")
     current = store.cost_coding(email_id)

@@ -818,7 +818,7 @@ def test_the_fraud_check_list_marks_critical_high_and_held_as_the_lists_do(brows
             HELD: ["Held"], CAUTIONS[0]: ["Caution", "Critical"], CAUTIONS[1]: ["Caution", "High"]}, rows
         # Cleared by you: no longer held (and checked again, a Caution), so it has its importance's edge and word, as
         # in the other lists.
-        cleared = page.request.post(f"{base}/inbox/{HELD}/fraud", form={"choice": "safe"}, headers={"origin": base})
+        cleared = page.request.post(f"{base}/inbox/{HELD}/fraud", form={"choice": "safe", "release": "1"}, headers={"origin": base})
         assert cleared.ok, cleared.status
         page.reload()
         page.wait_for_selector(".items .item.kind-fraud .item-level")

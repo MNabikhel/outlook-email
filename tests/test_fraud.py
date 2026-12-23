@@ -1204,7 +1204,7 @@ def test_not_fraud_on_the_sample_wire_puts_the_phone_call_first(store, settings)
     settings.ensure_data_dir()
     load_sample(store, settings)
     client = TestClient(web.create_app(settings, store))
-    assert client.post("/api/mail/demo-bec-wire/fraud", json={"choice": "safe:email"}, headers=PAGE).json()["ok"]
+    assert client.post("/api/mail/demo-bec-wire/fraud", json={"choice": "safe:email", "release": True}, headers=PAGE).json()["ok"]
     email = store.get_email("demo-bec-wire")
     open_tasks = [item for item in email.actions if item.status.value == "open"]
     titles = [item.title for item in open_tasks]

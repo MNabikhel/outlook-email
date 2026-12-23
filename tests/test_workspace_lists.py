@@ -61,7 +61,7 @@ def test_the_version_changes_when_one_task_is_done_and_another_opened_again(clie
 def test_flagged_mail_is_counted_by_what_it_still_needs(client, loaded):
     before = client.get("/api/fraud").json()["counts"]
     held = next(email.id for email in loaded.list_emails(held=True))
-    assert client.post(f"/api/mail/{held}/fraud", json={"choice": "safe:email"}).status_code == 200
+    assert client.post(f"/api/mail/{held}/fraud", json={"choice": "safe:email", "release": True}).status_code == 200
     after = client.get("/api/fraud").json()
     assert after["counts"] == {**before, "held": before["held"] - 1, "cleared": before["cleared"] + 1}
     assert after["flagged"][-1]["id"] == held, "cleared mail comes last"

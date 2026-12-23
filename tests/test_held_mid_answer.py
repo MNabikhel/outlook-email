@@ -96,7 +96,7 @@ def test_an_answer_about_a_forward_of_mail_already_held_is_still_there_when_reop
           body=f"Can you look at this one when you get a moment?\n\nFrom: billing@cascadepackaging.example\nSubject: New account\n\n{BANK}")
     client, chat = _said(store, settings, "What did Sam send me?", "f1")
     turn = client.get(f"/chats/{chat}").json()["turns"][-1]
-    assert turn["text"] != chats.HELD_SINCE, turn["text"]
+    assert not turn["text"].startswith(chats.HELD_SINCE), turn["text"]
     assert "7781120043" not in turn["text"] and "Quokka" not in turn["text"]
 
 
