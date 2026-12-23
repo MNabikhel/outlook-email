@@ -412,6 +412,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(IS_CREDIT)
     if voided:
         notes.append(IS_CANCELLED)
+    if not (app or settled or credited or voided) and (unsure := invoices.credit_due_note(on_show(invoice.text))):
+        notes.append(unsure)
     # A charge said to have been taken, with a number to ring about it: listed, so it isn't hidden, and not added up.
     ring = "call_this_number" in email.flags
     if ring:

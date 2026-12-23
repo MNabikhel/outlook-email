@@ -253,6 +253,25 @@ def overpaid(text: str) -> bool:
     return totals and nothing_left(text)
 
 
+# "Credit due $450.00" on its own: it may be money owed to you, or the day's credit terms running out. Not "Total credit
+# due" (read above as a credit), and not a date.
+_CREDIT_DUE = when_used(
+    r"(?:^|\|)[ \t]*(?P<said>credit[ \t]+due(?:[ \t]+(?:to[ \t]+)?you)?[ \t]*[:=|]?[ \t]*"
+    r"(?:(?:US\$|CA\$|[$\u20ac\u00a3])[ \t]?(?=\d)|(?=\d[\d,]*\.\d\d))(?P<figure>\d[\d,]{0,15}(?:\.\d\d)?))(?![\d/-])",
+    re.I | re.M,
+)
+
+
+def credit_due_note(text: str) -> str:
+    """What to check on a bill that also gives a "Credit due": it stays listed and added up, as what is owed can't be
+    told. "" when it gives none."""
+    for found in _CREDIT_DUE.finditer(text):
+        if float(found["figure"].replace(",", "")):
+            said = " ".join(found["said"].replace("|", " ").split())
+            return f'It also says "{said}": check whether anything is owed'
+    return ""
+
+
 # --- Terms -------------------------------------------------------------------------------------------------------
 
 # Only the terms businesses use: "net 118" is a weight or a figure, not terms.
