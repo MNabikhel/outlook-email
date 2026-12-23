@@ -1243,6 +1243,16 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
     _refile_others(store, settings, again, now=now)
 
 
+# A sum in a reply that is about something else than what the bill asks ("a late fee of $50 applies", "thanks for your
+# payment of ..."), unless the same words say it is the bill's new figure.
+_OTHER_SUM = when_used(r"\b(?:fees?|surcharge|interest|penalt\w+|retainage|P\.?O\.?|purchase order|account balance|open invoices|received|your (?:payment|check|cheque)|paid)\b", re.I)
+_NEW_FIGURE = when_used(r"\b(?:revised|corrected|amended|correct amount|new (?:total|amount)|(?:amount|balance|total) (?:is )?(?:now )?due)\b", re.I)
+
+
+# "The due date is now December 24": read as "Due date: December 24".
+_DAY_MOVED = when_used(r"\b(?:due date (?:is now|(?:has |was )?(?:been )?(?:changed|moved) to)|(?:changed|moved) the due date to)\s+", re.I)
+
+
 def _wake_revised(store: Store, record: EmailRecord, conversation: set[str], said: str, ours: Collection[str], *, anchor: date, today: date) -> None:
     """Bring back a bill put away until later (later.py) when a reply from its side, which brings no invoice file and so
     gets no task of its own, gives another amount for it or an earlier day. A plain resend leaves it where it is, and so
@@ -1252,8 +1262,10 @@ def _wake_revised(store: Store, record: EmailRecord, conversation: set[str], sai
     away = [one for one in store.later_days() if one in conversation and one != record.id]
     if not away:
         return
-    now_says = extract_fields(own_words(said or ""), as_of=anchor)
-    amount, day = now_says.primary_amount, min(now_says.due_dates, default="")
+    own = own_words(said or "")
+    about_this = "\n".join(line for line in re.split(r"(?<=[.!?])\s+|\n", own) if _NEW_FIGURE.search(line) or not _OTHER_SUM.search(line))
+    amount = extract_fields(about_this, as_of=anchor).primary_amount
+    day = min(extract_fields(_DAY_MOVED.sub("due date: ", own), as_of=anchor).due_dates, default="")
     about = invoice_key(record.extracted.primary_invoice)
     for bill in store.get_emails(away).values():
         if _talk(bill) or _doubtful(bill) or bill.category != DocumentType.AP_INVOICE or not _sent_to(bill, record):

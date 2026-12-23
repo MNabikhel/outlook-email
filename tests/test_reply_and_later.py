@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -154,3 +155,114 @@ def test_reading_the_revised_bill_again_leaves_one_put_away_again(settings, stor
     later.put_away(store, "bill", "2027-01-20", TODAY)
     _follow(store, settings, body)
     assert store.later_day("bill") == "2027-01-20"
+
+
+# The same, worded as everyday mail words it -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("subject", "body"),
+    [
+        ("Invitation: Invoice dispute", "Join a call about the invoice that was cancelled. Thursday at 3pm."),
+        ("Invitation: Replacement call", "Since last week's call was cancelled, here is a new time: Thursday at 3pm."),
+        ("Meeting", "Since last week's call was cancelled, let's meet Thursday at 3pm."),
+        ("Invitation: Kickoff", "Should you need to cancel the meeting, please email us 24 hours ahead."),
+        ("Meeting", "You are invited to a meeting Thursday at 3pm. Give 24 hours notice before cancelling our meeting."),
+        ("Meeting", "The meeting room booking was cancelled, so we will meet in 4B on Thursday at 2pm."),
+        ("Meeting", "Join our call with the client whose order was cancelled, Thursday at 2pm."),
+    ],
+)
+def test_word_of_something_else_cancelled_leaves_the_invitation_accepted(settings, store, subject, body):
+    assert _mail(store, settings, "m", subject, body).category.value == "meeting"
+    assert "that time works for me" in _draft(store, settings, "m")["text"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "The meeting scheduled for Friday, December 25 at 10am has been cancelled.",
+        "The 2pm call tomorrow with the auditors is cancelled.",
+    ],
+)
+def test_a_called_off_meeting_with_its_day_named_is_not_accepted(settings, store, body):
+    assert _mail(store, settings, "m", "Meeting", body).category.value == "meeting"
+    assert "works for me" not in _draft(store, settings, "m")["text"]
+
+
+@pytest.mark.parametrize("typed", ["approve it", "Approve this.", "go ahead", "Looks good", "please approve", "yes, approved"])
+def test_a_typed_yes_keeps_approved(settings, store, typed):
+    _mail(store, settings, "a", "Approval needed: wire", "Please approve the payment of $48,000.00 to Apex Supply by Friday.")
+    draft = _draft(store, settings, "a", instructions=typed)
+    assert "Approved" in draft["text"] and "isn't in it" not in draft["note"]
+
+
+@pytest.mark.parametrize("reply_to", ["pat@acmeplumbing.example", "acme.pat@gmail.com"])
+def test_a_payment_question_to_check_first_is_not_addressed_to_the_reply_to(settings, store, reply_to):
+    _mail(store, settings, "q", "Invoice INV-7 overdue", "Where is our payment for invoice INV-7? It is overdue.",
+          sender="messaging-service@post.xero.com", name="Acme Plumbing", reply_to=reply_to)
+    draft = _draft(store, settings, "q")
+    assert draft["mailto"].startswith("mailto:messaging-service%40post.xero.com?")
+    assert "This goes to" not in draft["note"] and "Check who they are" in draft["note"]
+
+
+def test_the_note_asks_for_the_reply_to_to_be_checked(settings, store):
+    # A look-alike address can come through a billing service with nothing else to warn of it.
+    draft = _from_service(store, settings, "x", reply_to="pat@acrneplumbing.example")
+    assert "Check that it is their address before you send." in draft["note"]
+
+
+@pytest.mark.parametrize("flag", ["quotes_held_mail", "call_first"])
+def test_any_warning_keeps_the_reply_with_the_sender(settings, store, flag):
+    _from_service(store, settings, "x")
+    email = store.get_email("x")
+    email.flags.append(flag)
+    assert draft_reply(settings, email)["mailto"].startswith("mailto:messaging-service%40post.xero.com?")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "No problem. Note that a late fee of $50.00 applies after the due date.",
+        "Thanks for your payment of $12,000.00 on invoice TR-1698.",
+        "Thanks, we received your check for $4,100.00 on the last one.",
+        "Card payments carry a $25.00 fee.",
+        "Your total account balance is $58,200.00 across all open invoices.",
+        "Invoice TR-1740 includes $2,100.00 of retainage.",
+        "The PO was for $40,000.00, so we are under budget.",
+    ],
+)
+def test_another_sum_in_a_reply_leaves_the_bill_put_away(settings, store, body):
+    _put_away_bill(store, settings)
+    _follow(store, settings, body)
+    assert store.later_day("bill") == "2027-01-20"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Revised: the total is now $35,000.00.",
+        "Sorry, we made a mistake. The correct amount is $31,000.00.",
+        "We added the fuel fee, so the new total is $35,000.00.",
+        "We forgot a line: it comes to $35,000.00.",
+    ],
+)
+def test_a_new_figure_in_plain_words_brings_the_bill_back(settings, store, body):
+    _put_away_bill(store, settings)
+    _follow(store, settings, body)
+    assert not store.later_day("bill")
+
+
+def test_long_mail_about_meetings_is_read_quickly(settings, store):
+    _mail(store, settings, "m", "Meeting", "You are invited to a meeting Thursday at 3pm.")
+    email = store.get_email("m")
+    email.body_text = ("meeting on the call with the " * 5000) + "was not cancelled"
+    started = time.monotonic()
+    assistant.template_reply(email)
+    assert time.monotonic() - started < 2
+
+
+@pytest.mark.parametrize("body", ["The due date is now December 24.", "Please note the due date has changed to December 24.", "We moved the due date to December 24."])
+def test_an_earlier_day_said_in_a_sentence_brings_the_bill_back(settings, store, body):
+    _put_away_bill(store, settings)
+    _follow(store, settings, body)
+    assert not store.later_day("bill")
