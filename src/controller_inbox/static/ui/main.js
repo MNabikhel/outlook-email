@@ -341,7 +341,8 @@ function renderTop() {
 }
 
 async function stopJob(event) {
-  event.currentTarget.disabled = true;
+  const button = event.currentTarget;
+  if (!claim(button)) return;
   S.jobSeq += 1; // a status fetched before the click mustn't bring the button back
   try {
     const reply = await postJSON("/api/process/stop");
@@ -352,6 +353,7 @@ async function stopJob(event) {
       renderTop();
     }
   } catch (error) {
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -893,8 +895,9 @@ function inPlace(items) {
 function loadMore(spec) {
   S.rows = Infinity; // asked for a page at a time, and all of it drawn
   S.want.set(spec.key, S.list.items.length + pageOf(spec));
-  for (const button of listPane.querySelectorAll(".list-more button")) button.disabled = true;
-  return ensureList(spec.key, { force: true, quiet: true });
+  const buttons = [...listPane.querySelectorAll(".list-more button")];
+  for (const button of buttons) claim(button);
+  return ensureList(spec.key, { force: true, quiet: true }).finally(() => buttons.forEach(release));
 }
 
 const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
@@ -906,7 +909,7 @@ let stepTimer = 0;
 /** At the last of the rows sent so far, the keys ask for the next page, as Load more does. */
 function moreBelow() {
   const button = $(".list-more button", listPane);
-  if (button && !button.disabled) button.click();
+  if (button && button.getAttribute("aria-disabled") !== "true") button.click();
 }
 
 function move(dir) {
@@ -1381,16 +1384,15 @@ async function checkCoding(button) {
 
 /** Write today's digest again: what was done since it was written comes off it. */
 async function rebuildDigest(button) {
-  if (button.disabled) return;
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     await postJSON("/api/digest/rebuild");
     toast("Today's digest is written again.");
     if (S.route.view === "digest") showDigest(S.route.date);
   } catch (error) {
-    button.disabled = false;
     toast(error.message, { tone: "error" });
   }
+  release(button);
 }
 
 // What a run started in Settings is called until the next look at it.
@@ -2579,14 +2581,15 @@ async function syncOutlook() {
 }
 
 async function loadSample(event) {
-  event.currentTarget.disabled = true;
+  const button = event.currentTarget; // gone from the event once it has waited
+  if (!claim(button)) return;
   try {
     await postJSON("/api/settings/sample");
     keysAfterReload();
     // The whole mailbox changed: start again on Today, as Settings does.
     location.assign("/app");
   } catch (error) {
-    event.currentTarget.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
