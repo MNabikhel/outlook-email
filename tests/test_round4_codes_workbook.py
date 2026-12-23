@@ -33,3 +33,7 @@ def test_a_whole_number_has_dropped_no_zeros(tmp_path):
     book = _load(tmp_path, [HEAD, ["Rent", 610000]])
     assert not book.codes[0].loose
     assert book.warnings == []
+
+def test_repeated_headings_and_cells_that_are_no_code_are_left_out(tmp_path):
+    rows = [HEAD, ["Rent", "1100.6110"], ["Old", "#REF!"], ["New one", "TBD"], [None, "Total"], HEAD, ["Fuel", "1100.6120"]]
+    assert [code.code for code in _load(tmp_path, rows).codes] == ["1100.6110", "1100.6120"]

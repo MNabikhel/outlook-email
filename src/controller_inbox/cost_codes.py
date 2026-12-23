@@ -266,7 +266,8 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
                 # A number shows as its cell's format says: 1234 in a 00000 cell is the code 01234.
                 shown = _as_formatted(value, cell.number_format) if type(value) in (int, float) else ""
                 code, loose = (shown, False) if shown else _code_text(value)
-                if not code or not _segments(code):
+                # A code has a digit: "TBD", "Total", "#REF!" and the headings typed again further down are not codes.
+                if not _segments(code) or code.startswith("#") or not any(ch.isdigit() for ch in code):
                     continue
                 key = code_key(code)
                 if key in seen:
