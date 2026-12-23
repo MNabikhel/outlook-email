@@ -47,7 +47,7 @@ def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client,
     page = client.get(f"/folder/important?closed={tasks}").text
     assert "closed=" not in page
     undone = client.post(f"/inbox/demo-inv-10482-dup/done?undo=1&next=/folder/important%3Fclosed%3D{tasks}")
-    assert undone.headers["location"] == "/folder/important"
+    assert undone.headers["location"] == "/folder/important?last=back"
     assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/?closed=0", "it had no open task, and brings no bill"
 
 

@@ -542,7 +542,7 @@ def test_sample_reload_is_refused_while_mail_is_processing(settings: Settings, s
     with run_lock(settings):  # another process's run holds the lock
         assert client.post("/demo/reload", headers=SAME).headers["location"] == "/settings?notice=sample-busy"
     assert store.counts()["emails"] == 0
-    assert client.post("/demo/reload", headers=SAME).headers["location"] == "/"
+    assert client.post("/demo/reload", headers=SAME).headers["location"] == "/?notice=sample-loaded"
 
 
 # The flag filter is applied before the row limit.

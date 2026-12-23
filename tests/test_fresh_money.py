@@ -58,3 +58,35 @@ def test_within_ten_days_of_today_on_the_task(store, settings):
 def test_the_sooner_day_said_just_after(store, settings, then, due):
     email = read(store, settings, "Invoice for January", f"Morning. I want this in before year end, can you send me an invoice for the January consulting? {then}\n\nIvo")
     assert due in [task.due_date for task in email.actions], [(task.title, task.due_date) for task in email.actions]
+
+
+@pytest.mark.parametrize("said, owed", [
+    ("Amount due: $4,000.00 by January 8. If paying after January 8, please remit $4,200.00.", 4000.0),
+    ("Amount due: $4,000.00. Please remit $4,200.00 if paying after January 8.", 4000.0),
+    ("Balance due $1,200.00 for December, due January 8. Please remit $35.00 for the returned check fee separately.", 1200.0),
+    ("Balance due $5,000.00. Please remit $1,000.00 now and the rest by January 30.", 5000.0),
+    ("$5,000.00 is due January 8, please remit $1,000.00 now, and the rest on the 30th.", 5000.0),
+    ("Balance due $5,000.00. Please remit $5,000.00 by January 8.", 5000.0),
+    # Two sums that could each be meant: neither is picked.
+    ("Balance due $1,200.00. Please remit $900.00.", None),
+])
+def test_a_sum_asked_beside_what_is_owed_is_not_it(said, owed):
+    assert plain_bills.amount_owed(said) == owed
+
+
+@pytest.mark.parametrize(("said", "owed"), [
+    ("Total for the job $3,200. Please remit $1,200 for the remainder.", 1200.0),
+    ("Invoice total: $2,000.00. Because of the credit on your account, please remit $1,850.00 instead.", 1850.0),
+    ("Total: $1,000.00. Please remit $1,100.00, the old total plus the rush charge.", 1100.0),
+    ("Total: $980.00\nPlease remit $1,029.00 (includes 5% late penalty).", 1029.0),
+    ("Total $2,000.00. Please remit $1,500.00 within 10 days after you get this.", 1500.0),
+    ("Total: $1,000.00. You paid $400.00. Please remit $600.00 by Friday, and tell me if you have any questions.", 600.0),
+    ("Total: $1,000.00. You paid $400.00. If you haven't already, please remit $600.00.", 600.0),
+    ("Total: $1,000.00. You paid $400.00. Please remit $600.00 to avoid a late fee.", 600.0),
+    ("Balance due $200.00 plus a $10.00 late fee. Please remit $210.00.", 210.0),
+    # A deposit that only says what the sum beside it is stays as it was read before.
+    ("Total: $2,000.00. Please remit $500.00 deposit.", 2000.0),
+    ("Total: $200.00. Please pay $25 late fee.", 200.0),
+])
+def test_an_honest_sum_to_remit_is_still_what_is_owed(said, owed):
+    assert plain_bills.amount_owed(said) == owed

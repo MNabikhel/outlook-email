@@ -941,11 +941,24 @@ def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
     for att in email.attachments:
         att.extracted_fields = file_read_again(store, email, att, anchor)
     email.extracted = email_read_again(email, anchor)
+    said, files = email.body_text, email.attachments
+    if {"carries_held_mail", "quotes_held_mail"} & set(email.flags):
+        # One that passes on a held email is read by what is its own (pipeline.without_held), and shows no figure of its files.
+        from controller_inbox import fraud
+        from controller_inbox.pipeline import without_held
+
+        check = fraud.assess_email(store, fraud.trust_context(store, settings), email)
+        if check.passes_on:
+            said, own, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
+                                            vendor=email.sender_name if email.sender_email else "")
+            if check.carried.files:
+                email.extracted = own
     old = [item for item in tasks_before(email) if item.source == "invoice"]
     if old:
         fresh = extract_actions(
-            email_id=email.id, subject=email.subject, body=email.body_text, category=email.category, importance=email.importance,
-            fields=email.extracted, flags=email.flags, as_of=today, received_on=anchor, bills=invoices.of_email(email, anchor),
+            email_id=email.id, subject=email.subject, body=said, category=email.category, importance=email.importance,
+            fields=email.extracted, flags=email.flags, as_of=today, received_on=anchor,
+            bills=invoices.of([(att, att.document_type) for att in files], email.extracted, said or "", anchor),
             sender=email.sender_name or email.sender_email, readers=_readers(email, company.ours(store, settings)),
         )
         at = next(n for n, item in enumerate(email.actions) if item.source == "invoice")

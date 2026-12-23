@@ -538,6 +538,7 @@ def register_workspace(
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
             unreadable = why_unreadable(att)
             broken = bool(unreadable)
+            passed_on = card["locked"] and not fraud.attachments_locked(email)
             kept = not card["locked"] and agent.has_original(settings, email, att)
             item = {
                 "n": card["n"],
@@ -547,8 +548,9 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
-                "invoice": att.number_label,
-                "amount_label": att.extracted_fields.primary_amount_text,
+                # What was read from a held email's file is never shown on the email that passes it on.
+                "invoice": "" if passed_on else att.number_label,
+                "amount_label": "" if passed_on else att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
                 "search": card["search"],

@@ -1072,12 +1072,17 @@ _ADDRESS = when_used(
 )
 # Words of a sentence, not of a name: "Thank you for your business".
 _SENTENCE = when_used(r"\b(?:you|your|we|our|thanks?|please|is|are|was|will|must|has|have|been)\b", re.I)
+# "Hi,", "Hi Tina,", "Good morning", "Dear Accounts:": how a letter opens, never a name. "Hi Tech Electric" is a name.
+_HELLO = r"(?:hi|hello|hey|greetings|good\s+(?:morning|afternoon|evening|day)|morning)"
+_GREETING = when_used(r"\s*(?:" + _HELLO + r"(?:\s+(?:all|there|team|everyone|both|folks))?\s*[,!:.]?|(?:" + _HELLO + r"|dear)\b[^,|:!\n]{0,40}[,:!]|dear\s+(?:sir|madam)(?:\s+or\s+(?:sir|madam))?|happy\s+(?:mon|tues|wednes|thurs|fri)day\s*[,!.])\s*", re.I)
 _HOST = when_used(r"(?:@|\bwww\.|https?://)([a-z0-9-]{3,63})\.[a-z.]{2,12}", re.I)
 _FROM_LINE = when_used(r"^[ \t>*]*From:[ \t*]{0,20}\"?([^<\[\n\"]{0,120}?)\"?[ \t]{0,20}[<\[(](?:mailto:)?([^\s<>\]\[()]{1,120}@[a-z0-9.-]{3,120})", re.I | re.M)
 
 
 def _name(raw: str) -> str:
     """A company's or person's name in what is written where one goes; "" for an address, a number or a heading."""
+    if _GREETING.fullmatch(raw):
+        return ""
     text = re.sub(r"\s+(?:19|20)\d\d$", "", raw.strip())  # "Harvest Trade Show 2027"
     text = re.split(r"(?<=\bLLC)\.\s|(?<=\bInc)\.\s(?=[A-Z])|(?<=\bLtd)\.\s(?=[A-Z])|\s{3,}|,\s*(?=\d|P\.?\s?O\b|Suite\b|Attn\b)|\s+[\u2013\u2014-]\s+|\s+(?=\d{2,}\s+[A-Z])", text)[0].strip(" \t.,:;*#-")
     # "Kessler GmbH · Industriestraße 12 · 70565 Stuttgart", but "Rapid Plumbing • Heating" is one name.

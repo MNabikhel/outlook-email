@@ -34,6 +34,7 @@ from controller_inbox.fraud import (
     domain_matches,
     domain_of,
     note_quote_cut,
+    held_files,
     passes_for,
     quote_cut,
     reassess_email,
@@ -184,8 +185,9 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         att_classifications = [kind for att, kind in zip(att_records, att_classifications, strict=True) if att in own_files]
         own_filed = [(att, kind) for att, kind in filed if att in own_files]
         whole_said, said = said, read_part(said)
-        if check.quote_only_cut:
-            merged_fields = fields  # nothing on a page is read from the quote
+        if check.quote_only_cut or check.carried.files:
+            # Nothing on a page is read from the quote, nor from a held email's file it brings.
+            merged_fields = fields
     owed = _said_owed(raw, clean.subject, said, fields, check, att_classifications, ctx.ours, anchor)
     if owed:
         fields = merged_fields = plain_bills.with_bill(fields, owed, own_words(said), as_of=anchor)
@@ -717,7 +719,9 @@ def _add_files(
         added = [record for record in records if record.id not in held]
         earlier = list(email.attachments)
         email.attachments.extend(added)
-        email.extracted = merged_files(email.extracted, [(record, record.document_type) for record in added], before=earlier, sent=anchor)
+        theirs = held_files(store, email) if added and not attachments_locked(email) else set()
+        own = [(record, record.document_type) for record in added if record.id not in theirs]
+        email.extracted = merged_files(email.extracted, own, before=earlier, sent=anchor)
         email.has_attachments = True
         email.flags = [flag for flag in email.flags if flag != "missing_attachment"]
         store.upsert_email(email, conn=conn)
@@ -1494,10 +1498,12 @@ def score_again(
     conversation."""
     as_of = as_of or (now or datetime.now(timezone.utc)).astimezone(settings.tz).date()
     anchor = sent_date(email.received_at, settings, fallback=as_of)
-    if email.id in quote_cut(store):
+    if email.id in quote_cut(store) or {"carries_held_mail", "quotes_held_mail"} & set(email.flags):
+        # While it passed on a held email's file only its own figures were kept, or its quote was left out: all of
+        # them are read again, and cut down below when that still holds.
         from controller_inbox import teach
 
-        email.extracted = teach.email_read_again(email, anchor)  # all of it again, should the quote be let go
+        email.extracted = teach.email_read_again(email, anchor)
     # A total you showed on one of its files counts in what it comes to.
     email.extracted = invoices.sum_up(email.extracted, [(att, att.document_type) for att in email.attachments], anchor)
     # One that passes on a held email is filed by what is its own.
@@ -1505,6 +1511,8 @@ def score_again(
     if check.cuts_quote:
         said, fields, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
                                            vendor=email.sender_name if email.sender_email else "")
+        if check.carried.files:
+            email.extracted = fields
     whole_said, said = said, read_part(said)
     ours = company.ours(store, settings) if ours is None else ours
     attachments = _beside_an_invoice(files, [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files])
@@ -1558,7 +1566,7 @@ def score_again(
     _flag_list_to_pay(classified, email, files, said, ours, check)
     if classified.document_type == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
         email.extracted = invoices.of_words(email.extracted, email.subject, said or "", anchor)  # its files' figures stay with its own
-        fields = fields if check.cuts_quote else email.extracted
+        fields = fields if check.cuts_quote and not check.carried.files else email.extracted
     if check.quote_only_cut:
         email.extracted = fields
         note_quote_cut(store, email.id)

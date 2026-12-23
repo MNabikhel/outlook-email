@@ -23,6 +23,8 @@
 </div>
 {% endmacro %}
 {% block body %}
+{# Right after marking them, the message at the foot of the window offers this Undo too (app.js): it sends no button. #}
+{% if cleared %}<form method="post" action="/bills/old/done"{% if notice_key == 'bills-cleared' %} class="take-back"{% endif %}><input type="hidden" name="undo" value="1"/><button type="submit" class="ghost tiny">Undo ({{ cleared }} marked done)</button></form>{% endif %}
 <p class="lede">
   {% if found.count and found.count == found.uncounted %}Nothing here is added up: each bill says why.
   {% elif found.count %}<b>{{ found.totals | join(' + ') or 'No amounts read' }}</b> in {{ found.count - found.uncounted }} bill{{ '' if found.count - found.uncounted == 1 else 's' }}{% if found.no_amount %}, {{ found.no_amount }} with no amount read{% endif %}.{% if found.uncounted %} {{ found.uncounted }} more not added up: {{ found.uncounted_said }}.{% endif %}
