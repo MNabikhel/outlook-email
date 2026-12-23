@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import date
+from functools import lru_cache
 
 from controller_inbox.extract import _MONTH, parse_due_date, reads_day_first
 from controller_inbox.models import ExtractedFields
@@ -107,6 +108,12 @@ def _part_due_now(text: str) -> bool:
 def read(text: str, received: date) -> list[tuple[str, float, str]]:
     """The parts a bill is payable in, as (what it is called, its sum, the day it is due or ""); [] unless there are two
     or more that are told apart for certain."""
+    return list(_read(text, received))
+
+
+# One bill asks this twice, once by itself and once for ``whole``.
+@lru_cache(maxsize=8)
+def _read(text: str, received: date) -> list[tuple[str, float, str]]:
     if _NOT_TWO_BILLS.search(text) or _MORE.search(text) or len({found[0][0] for found in _SUM.finditer(text)}) > 1:
         return []
     day_first = reads_day_first(text, received)

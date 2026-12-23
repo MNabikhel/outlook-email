@@ -503,7 +503,8 @@ def _not_answering(exc: Exception) -> str:
     """Why the check for a model server found none, for the line on the page: no error as a program writes it."""
     if isinstance(exc, httpx.UnsupportedProtocol):
         return "that isn't a web address: it starts with http://"
-    if isinstance(exc, httpx.ConnectError):
+    # Windows takes seconds to refuse a port nobody listens on: the wait to connect runs out first.
+    if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
         return "nothing answered there"
     if isinstance(exc, httpx.TimeoutException):
         return "it took too long to answer"

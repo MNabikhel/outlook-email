@@ -226,7 +226,13 @@ def own_words(body: str, *, keep_disclaimers: bool = False) -> str:
     ``keep_disclaimers=True`` keeps paragraphs that look like a legal footer, so the fraud
     check can see a request someone tucked into one.
     """
-    text = (body or "").replace("\r\n", "\n")
+    return _own_words(body or "", keep_disclaimers)
+
+
+# Reading one email asks this again and again for the same body: the last few are kept.
+@lru_cache(maxsize=16)
+def _own_words(body: str, keep_disclaimers: bool) -> str:
+    text = body.replace("\r\n", "\n")
     quote = QUOTE_START_RE.search(text)
     # A bare forward has nothing of its own, so the forwarded message is what was sent. Nor has a letter that opens as a
     # memo does ("TO: Ridgeline Build", then "FROM: Maple Hollow Owners").

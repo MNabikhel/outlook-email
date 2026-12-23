@@ -297,8 +297,16 @@ def test_a_tax_notice_without_a_day_gets_none(drop):  # noqa: F811
 
 @pytest.mark.parametrize("word", ["your payment ", "Dana to ", "please ", "a, ", "invoice 1 ", "to avoid ", "\n", "Tomas, ", "12/18 ", "$1 ", "need your ", "balance due ", "invoice 1 past due $1 ", "drop a check ", "needs a "])
 def test_a_long_email_takes_no_longer_for_its_words(word):
-    long = word * (200_000 // len(word))
-    began = time.perf_counter()
+    began = time.process_time()  # what this work took, whatever else a busy computer was doing
+    _read_all(word * (100_000 // len(word)))
+    half = time.process_time() - began
+    began = time.process_time()
+    _read_all(word * (200_000 // len(word)))
+    spent = time.process_time() - began
+    assert spent < 6 or spent < 3 * half  # a slow computer is slow at both; words whose time runs away are not
+
+
+def _read_all(long):
     the_day.the_day(long, as_of=AS_OF)
     for_whom.for_reader(long, long, ME)
     for_whom.only_copied(long, long, ME)
@@ -318,9 +326,6 @@ def test_a_long_email_takes_no_longer_for_its_words(word):
     mail_words.says_what_to_pay(long)
     mail_words.sends_a_bill(long)
     who_owes.demands_a_late_bill("", long)
-    assert time.perf_counter() - began < 6
-
-
 
 
 @pytest.mark.parametrize(
