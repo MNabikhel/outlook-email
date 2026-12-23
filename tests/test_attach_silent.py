@@ -59,6 +59,7 @@ ORDINARY = {
     "a discount": DUE + "Subtotal: $700.00\nDiscount: -$70.00\nTotal Due: $630.00",
     "a discount for paying early": DUE + "Total Due: $700.00\nTerms: 2% 10 Net 30\nAmount due if paid by 12/11/2026: $686.00",
     "a deposit": DUE + "Invoice Total: $1,000.00\nDeposit received: $400.00\nBalance Due: $600.00",
+    "what is left after a payment of half": DUE + "Total due: $5,000.00\nAmount paid 2,500.00",
     "a balance brought forward": DUE + "Previous balance $270.00\nInvoice Total: $1,250.00\nAmount Due: $1,520.00",
     "instalments": HEAD + "Total Due: $1,200.00\nInstalment 1 due 12/31/2026: $400.00\nInstalment 2 due 01/31/2027: $400.00\nInstalment 3 due 02/28/2027: $400.00\nAmount Due: $400.00",
     "retainage": DUE + "Invoice Total: $1,000.00\nRetainage 10%: $100.00\nAmount Due: $900.00",

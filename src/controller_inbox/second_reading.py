@@ -123,8 +123,11 @@ def total_notes(text: str, body: str, amount: float, today: date, received: date
     in_parts = _IN_PARTS.search(text)
     subtotals = [_cents(one) for one in _SUBTOTAL_ROW.findall(text)]
     if not in_parts and revised is None:
-        for other in dict.fromkeys(_cents(one) for one in _OWED_ROW.findall(text)):
-            if other != mine and other not in late and other not in subtotals and not _explained(mine - other, min(mine, other), _without(figures, mine, other), text):
+        owed = [_cents(one) for one in _OWED_ROW.findall(text)]
+        for other in dict.fromkeys(owed):
+            # What is left after a payment may be printed nowhere but as the payment: that figure still explains it.
+            taken = (other, mine) if mine in owed else (other,)
+            if other != mine and other not in late and other not in subtotals and not _explained(mine - other, min(mine, other), _without(figures, *taken), text):
                 notes.append(f"It gives two totals, {_money(min(mine, other))} and {_money(max(mine, other))}: check which to pay")
                 break
     for words in _IN_WORDS.finditer(text):
