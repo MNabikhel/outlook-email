@@ -18,7 +18,7 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm, long_scans, shared_folder, trouble
+from controller_inbox import local_llm, long_scans, services, shared_folder, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.actions import marked_fraud
@@ -130,6 +130,8 @@ def main(argv: list[str] | None = None) -> int:
     trust.add_argument("--remove", action="store_true", help="Stop trusting the domain.")
     trust.add_argument("--report", action="store_true", help="Report the domain as fraud instead.")
     trust.add_argument("--note", default="")
+    trust.add_argument("--checked-by-phone", action="store_true",
+                       help="Say yes to letting held mail from the domain go: you checked with them on a number you already had.")
 
     sub.add_parser("doctor", help="Say what is and isn't in order on this computer, and what to do about it.")
     sub.add_parser(
@@ -365,13 +367,15 @@ def _command(args, mark) -> int:
         return 0
 
     if args.cmd == "trust":
-        from controller_inbox.fraud import set_domain_trust
-
         if args.domain:
+            verdict = "" if args.remove else "fraud" if args.report else "safe"
             try:
-                count = set_domain_trust(
-                    store, settings, args.domain, verdict="fraud" if args.report else "safe", note=args.note, remove=args.remove
-                )
+                services.trust_domain(store, settings, args.domain, verdict, note=args.note, asked=args.checked_by_phone)
+                count = len(store.email_ids_from(domain=args.domain.strip().lower().lstrip("@").strip(".")))
+            except services.Invalid:
+                print("Nothing was changed: this would let go mail from that domain that is held as possible payment fraud. "
+                      "Call the sender on a number you already have, then run it again with --checked-by-phone.")
+                return 2
             except ValueError as exc:
                 print(exc)
                 return 2

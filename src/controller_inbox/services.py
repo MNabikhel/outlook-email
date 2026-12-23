@@ -582,7 +582,7 @@ def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
     who = who.strip().lower().lstrip("@").strip(".")
     if not who:
         return False
-    for email in store.list_emails(held=True, limit=1000):
+    for email in store.list_emails(held=True, limit=-1):  # every one, however old
         sender = (email.sender_email or "").lower()
         if email.id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
             return True
@@ -596,7 +596,8 @@ def held_with(store: Store, email) -> dict[str, bool]:
 
 
 def _not_asked(asked: bool | None) -> None:
-    """``asked`` False: the page let the answer go without a question, because nothing was held as far as it showed."""
+    """``asked`` False: no question was answered. The page asked none, as nothing was held as far as it showed, or the
+    request says nothing of one. The pages and their API give True or False; None is for CloseDesk's own calls."""
     if asked is False:
         raise Invalid("Nothing was changed: mail this would let go is held as possible payment fraud. It was held since this page was "
                       "loaded, or the page didn't ask. Look at it again, check by phone, then answer.", notice="fraud-held-now")
@@ -633,7 +634,7 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
     colon ("safe:domain"); the email alone without one. ``job``: the pages' background job, where much mail to check
     again is gone through (``_recheck_behind``); without it, that is done before this returns."""
     verdict, _, scope = choice.partition(":")
-    if asked is False and verdict == "safe" and (email := store.get_email(email_id)) is not None:
+    if asked is False and verdict == "safe" and scope in ("", "email", "sender", "domain") and (email := store.get_email(email_id)) is not None:
         if fraud.attachments_locked(email) or held_with(store, email).get(scope):
             _not_asked(asked)
     try:
