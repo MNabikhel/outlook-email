@@ -468,9 +468,14 @@ def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
 
 
 def _read_as_taught(store: Store, raw: RawMessage, record: AttachmentRecord, anchor) -> None:
-    """Fill the fields its sender's earlier files were taught (teach.py), read where those labels are printed."""
+    """Fill the fields you showed on this very file, when its email comes again after it was deleted, and those its
+    sender's earlier files were taught (teach.py), read where those labels are printed."""
     from controller_inbox import teach
 
+    for fix in store.page_fixes(record.id, record.sha256):
+        shown = fix.get("anchor") or {}
+        if fix["kind"] == "field" and shown.get("value"):
+            record.extracted_fields = teach.with_taught(record.extracted_fields, fix["now"], str(shown["value"]), by="you", label=shown.get("label") or "")
     if not raw.sender_email:
         return
     email = SimpleNamespace(id=raw.id, sender_name=raw.sender_name, sender_email=raw.sender_email, reply_to=raw.reply_to, body_text=raw.body_text,
