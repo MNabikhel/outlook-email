@@ -2513,7 +2513,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 """SELECT a.* FROM action_items a JOIN emails e ON e.id = a.email_id
-                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval', 'expense') ORDER BY a.id""", (first, last))
+                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval', 'expense', 'list') ORDER BY a.id""", (first, last))
             return [_action_from_row(row) for row in rows]
 
     def month_marks(self, month: str) -> list[dict[str, Any]]:

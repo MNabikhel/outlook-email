@@ -5,7 +5,7 @@
 - "Came later": bills that came after the month ended and say they are for it (billing_period.py), with the words they
   say it in. The first that a bill has decides: the time it is for, the day of the work, its own date.
 - "Still open": what came in the month and waits. Bills on hold, with no amount or no due date; statements that don't
-  agree; approvals asked for; questions not answered. What is on hold from before stands apart. A bill that only waits to
+  agree; approvals asked for; what is left of a request list; questions not answered. What is on hold from before stands apart. A bill that only waits to
   be paid is not listed: the page says how many, and that they are in Bills to pay.
 
 Each row can be ticked and noted, for its month alone. That changes nothing in Bills to pay, the tasks or Outlook. A row
@@ -53,6 +53,7 @@ OPEN_GROUPS = (
     ("no_due", "No due date"),
     ("statements", "Statements that don't agree"),
     ("approvals", "Approvals asked for"),
+    ("lists", "On a request list or close calendar"),
     ("questions", "Questions not answered"),
     ("before", "On hold from before"),
 )
@@ -380,7 +381,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
     emails = store.get_emails([task.email_id for task in tasks])
     for task in tasks:
         email = emails.get(task.email_id)
-        if email is None or task.email_id in shown or fraud.attachments_locked(email):
+        if email is None or (task.email_id in shown and task.source != "list") or fraud.attachments_locked(email):
             continue
         came = received_day(email.received_at, settings.tz, fallback=today)
         if not month <= came <= end:
@@ -388,6 +389,11 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         own = fraud.as_model_reads(store, email, near=near)
         if own is not email and not any(one.id == task.id for one in own.actions):
             continue  # only the held email's words asked for it
+        if task.source == "list":  # each line is its own thing to do, with its own day
+            groups["lists"].append(
+                _row("open", email.id, task.title, email.sender_name or email.sender_email, day=came.isoformat(), came=_short(came), why=f"{task.title}, due {day_words(task.due_date, today)}" if task.due_date else task.title))
+            shown.add(task.email_id)
+            continue
         # "Review and approve expense report" is an approval asked for; receipts to record are not.
         approval = task.source == "approval" or (task.source == "expense" and "receipts" not in own.flags)
         where = "approvals" if approval or own.category == DocumentType.APPROVAL_REQUEST else "questions" if task.source == "reply" or own.category == DocumentType.REPLY_NEEDED else ""
