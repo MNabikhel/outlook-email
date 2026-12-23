@@ -315,7 +315,7 @@ _MORE_FIGURES = when_used(r"[ \t|]*(?:" + _MARK + r"?[ \t]*\d|(?:lbs?|kgs?|hrs?|
 _WHOLE_BALANCE_RE = when_used(r"\b(?:new|statement|current|closing|ending|outstanding|total|account)\s+balance\b", re.IGNORECASE)
 # "Purchases over $10,000 need two signatures": a limit, no amount of anything.
 _LIMIT_RE = when_used(
-    r"\b(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of)\s+(?=" + _MARK + r"?\s*\d)",
+    r"\b(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of|discount\s+of)\s+(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
 # Insurance cover, a deductible or a credit limit ("Each occurrence | $1,000,000"): how far someone is covered or may
