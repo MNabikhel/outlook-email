@@ -2339,6 +2339,14 @@ class Store:
                 conn.execute("DELETE FROM pay_marks WHERE n = ?", (max(row["n"] for row in rows),))
         return bool(rows)
 
+    def drop_note_holds(self, note_id: str) -> bool:
+        """Take back the holds a colleague's email put on each bill it may be about, where nothing was set since."""
+        with self.transaction() as conn:
+            dropped = conn.execute(
+                "DELETE FROM pay_marks WHERE note_id = ? AND state = 'hold' AND n IN (SELECT MAX(n) FROM pay_marks GROUP BY email_id, bill)", (note_id,)
+            )
+        return dropped.rowcount > 0
+
     def company_signs(self) -> dict[str, Any]:
         """What says which company is the user's own (company.py): the mailboxes open in Outlook, the default one first,
         the domains the user trusts, and how many emails there are to go by."""
