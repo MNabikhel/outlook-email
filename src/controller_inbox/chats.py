@@ -225,17 +225,17 @@ def search(store: Store, query: str) -> list[dict[str, Any]]:
     return [row for row in rows if term in _fold(row["title"] or "") or any(term in _fold(turn.get("text") or "") for turn in shown_turns(store, row["id"]))]
 
 
-HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown. Check that email by phone first."
-MARKED_SINCE = "This answer drew on an email you have since marked as fraud, so it isn't shown."
+HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown."
+CHECK_SINCE = " Check that email by phone first."  # said after it, unless you have said the email is fraud
 
 
 def _since_words(store: Store, turn: dict[str, Any]) -> str:
-    """``MARKED_SINCE`` when you have said of every held email the answer drew on that it is fraud."""
+    """``HELD_SINCE``, with the call to make unless you have said of every held email it drew on that it is fraud."""
     from controller_inbox.fraud import all_marked, attachments_locked
 
     ids = [*(card.get("id") for card in turn.get("sources") or [] if isinstance(card, dict)), *(turn.get("drew_on") or [])]
     held = [email for email in store.get_emails([one for one in ids if one]).values() if attachments_locked(email)]
-    return MARKED_SINCE if all_marked(store, held) else HELD_SINCE
+    return HELD_SINCE if all_marked(store, held) else HELD_SINCE + CHECK_SINCE
 
 
 def _held_since(store: Store, turn: dict[str, Any]) -> bool:

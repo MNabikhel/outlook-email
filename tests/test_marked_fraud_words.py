@@ -156,3 +156,13 @@ def test_a_model_is_given_nothing_of_it_and_no_call_to_ask_for(store, settings, 
         said = prompt.replace(assistant.FRAUD_RULE, "") if hasattr(assistant, "FRAUD_RULE") else prompt
         about = [line for line in said.splitlines() if ASKS.search(line) and re.search(r"held|warning|summit-zz", line, re.I) and not line.startswith("- A change")]
         assert not about, about
+
+
+def test_a_saved_answer_that_drew_on_it_says_marked(store, settings):
+    from controller_inbox import chats
+
+    genuine = mail(store, settings, "SE-2201", days=3)
+    held, _client = _world(store, settings)
+    record_fraud_verdict(store, settings, held.id, verdict="fraud")
+    turn = {"sources": [{"id": held.id}, {"id": genuine.id}], "drew_on": []}
+    assert chats._since_words(store, turn) == chats.HELD_SINCE and not ASKS.search(chats.HELD_SINCE)
