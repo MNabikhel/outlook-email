@@ -109,6 +109,12 @@ _CORRECTED = when_used(
 # One that is asked for, promised or ruled out: "if you need a corrected invoice", "this is not a corrected invoice".
 _NOT_YET = when_used(r"\b(?:if|when|once|unless|until|not|never|no|need\w*|request\w*|require\w*|will|would|can|could|should|may|ask\w*|wait\w*|any)\b|n't\b|\?", re.I)
 _RETAINAGE = when_used(r"\b(?:retainage|retention)\b", re.I)
+# The number in "this invoice replaces HS-4042": the one whose place it takes.
+_REPLACES = when_used(
+    r"\b(?:replaces|supersedes|in\s+place\s+of|to\s+replace)\s+(?:(?:the|our|your)\s+)?(?:(?:original|earlier|previous|cancell?ed)\s+)?"
+    r"(?:(?:invoice|bill)\s+)?(?:(?:number\b|\#)\s{0,3})?((?<![\w-])[a-z]{0,8}-?\d[\w-]{1,30})",
+    re.I,
+)
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 
 # "Amount due: $0.00", "Balance due 0.00": a receipt, or an invoice already paid.
@@ -633,6 +639,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "copy": None,
         "_corrects": not locked and not app and _corrects(email, invoice, not via),
         "_asks": False,  # it only asks when the invoice is paid
+        "_replaces": frozenset() if locked or app else _replaced_numbers(email, invoice),
         # The bills that are this one in another copy or for another amount have the same (``_mark_kin``).
         "_kin": (email.id, invoice.key),
         "_beside": None,
@@ -811,6 +818,16 @@ def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     if not email.extracted.several:  # else which of them it is about can't be told
         said += [email.subject, *(pay_sentences.sentences(pay_sentences.typed(email.body_text or "")[:4000]) if own else ())]
     return any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said)
+
+
+def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozenset[str]:
+    """The numbers of the invoices this one says it takes the place of (as ``invoice_key`` writes them)."""
+    found = set()
+    for text in (on_show(invoice.text)[:4000], email.subject or "", own_words(email.body_text or "")[:4000]):
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
+            if not _NOT_YET.search(sentence):
+                found |= {invoice_key(number) for number in _REPLACES.findall(sentence)}
+    return frozenset(found)
 
 
 def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decimal, ...]:
@@ -1051,6 +1068,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             by_number[key].append(bill)
     done: dict[str, list[tuple[str, str]]] = defaultdict(list)  # by number, where each done one came from and its file
     before = {plain.group(1) for bill in bills if bill["_corrects"] and (plain := _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or ""))}
+    before |= {number for bill in bills if bill["_corrects"] for number in bill["_replaces"]}
     every_done = store.done_invoices() if by_number else []
     known = [one for one in every_done if one[0] in by_number or one[0] in before]
     talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
@@ -1438,6 +1456,17 @@ def _mark_kin(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayA
                 if payapp.same_contract(one, theirs):
                     join(bill, other)
             by_app[one.n].append((bill, one))
+    # One sent in another's place under a new number is that bill too: what was written about the old one is about it.
+    for bill in bills:
+        if not (bill["_corrects"] and bill["_from"]):
+            continue
+        plain = _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or "")
+        old = bill["_replaces"] | ({plain.group(1)} if plain else set())
+        for number in old:
+            for other in by_number.get(number, ()):
+                if (other["_from"] == bill["_from"] and other["received_at"] < bill["received_at"] and not invoices.other_customer(bill["_for"], other["_for"])
+                        and other["id"] not in store.different_bills(bill["id"])):
+                    join(bill, other)
 
 
 def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, done: set[str]) -> None:
