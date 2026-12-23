@@ -106,3 +106,62 @@ def test_saying_nothing_was_done_in_german_is_not_a_claim(answer):
 
 def test_a_made_up_german_day_written_with_a_dot_is_said():
     assert _checks("Die Rechnung ist am 3. Oktober fällig.")
+
+
+BILLS = [
+    {"vendor": "Acme Supply LLC", "amount": 12480.00, "currency": "USD", "invoice": "58213", "overdue": True},
+    {"vendor": "Acme Supply LLC", "amount": 950.25, "currency": "USD", "invoice": "58230", "overdue": False},
+    {"vendor": "Borel Freight", "amount": 2250.25, "currency": "USD", "invoice": "BF-77", "overdue": False},
+    {"vendor": "Cedar Power", "amount": 418.10, "currency": "USD", "invoice": "CP-9", "overdue": True},
+]
+OWED = [f"{b['vendor']} invoice {b['invoice']}: ${b['amount']:,.2f}" for b in BILLS]
+
+
+def _owed_checks(answer, bills=BILLS, material=OWED):
+    return answer_check.review(answer, material=material, files=[], bills=bills).checks
+
+
+@pytest.mark.parametrize("answer", [
+    "You owe $16,098.60 in total.", "In all, $16,098.60 is outstanding.", "Acme Supply comes to $13,430.25 in total.",
+    "Acme Supply and Borel Freight together: $15,680.50.", "The overdue bills total $12,898.10.",
+    "Invoices 58213 and BF-77 add up to $14,730.25.",
+])
+def test_a_true_total_of_bills_read_is_not_warned(answer):
+    assert _owed_checks(answer) == [], answer
+
+
+@pytest.mark.parametrize("answer", [
+    "You owe $16,908.60 in total.", "Borel Freight comes to $13,430.25 in total.", "Acme Supply totals $15,680.50.",
+    "You owe $12,898.35 in total.", "The fee is $16,098.60.",
+])
+def test_a_total_that_is_not_those_bills_is_still_warned(answer):
+    assert _owed_checks(answer), answer
+
+
+def test_a_total_with_a_part_that_was_not_read_is_warned():
+    assert _owed_checks("You owe $16,098.60 in total.", material=OWED[:3])
+
+
+@pytest.mark.parametrize("space", [" ", "\u00a0", "\u202f"])
+def test_french_thousands_are_one_figure(space):
+    material = [f"Facture : 1{space}250,00 € à payer."]
+    assert answer_check.review(f"Le montant est de 1{space}250,00 €.", material=material, files=[]).checks == []
+    checks = answer_check.review(f"Le montant est de 99{space}999,00 €.", material=material, files=[]).checks
+    assert len(checks) == 1 and f"99{space}999,00" in checks[0]
+    assert answer_check.review("Le montant est de 250,00 €.", material=material, files=[]).checks
+
+
+def test_the_chat_counts_the_bills_it_holds(loaded, settings):
+    from datetime import date
+
+    from controller_inbox import agent, bills
+
+    today = date(2026, 9, 22)
+    rows = [bill for group in bills.board(loaded, settings, today)["groups"] for bill in group["bills"]]
+    emails = [loaded.get_email(one) for one in dict.fromkeys(bill["id"] for bill in rows)]
+    ws = agent.Workspace(store=loaded, settings=settings, sources=emails, question="what do we owe?")
+    counted = assistant._bills_owed(ws, today.isoformat(), "total")
+    ws.told = [f"{bill['vendor']}: {bill['amount']:,.2f}" for bill in counted]
+    total = sum(bill["amount"] for bill in counted)
+    events = list(assistant._checked(ws, f"You owe ${total:,.2f} in total.", history=None, today=today.isoformat()))
+    assert len(counted) > 1 and events == []

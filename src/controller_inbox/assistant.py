@@ -30,7 +30,32 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, claim_check, documents, later, limits, mail_words, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
+from controller_inbox import (
+    agent,
+    answer_check,
+    asked,
+    bills,
+    bills_asked,
+    chats,
+    claim_check,
+    documents,
+    later,
+    limits,
+    mail_words,
+    memo,
+    model_fit,
+    morning_asks,
+    on_hold,
+    page_asks,
+    pay_accounts,
+    payment_questions,
+    semantic,
+    table_lookup,
+    talk_on,
+    trick_shapes,
+    vision,
+    wordings,
+)
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -4364,7 +4389,7 @@ def _checked(
     """Correct clear arithmetic and citation slips in the finished answer, and flag figures that weren't in what was read."""
     read = _read_material(ws, history=history, today=today, focus=focus)
     # What CloseDesk itself said above the model's words is read too: a model repeating it made nothing up.
-    result = answer_check.review(answer, material=[*read["material"], own], files=read["files"])
+    result = answer_check.review(answer, material=[*read["material"], own], files=read["files"], bills=_bills_owed(ws, today, answer))
     if result.changed(answer):
         yield {"type": "revise", "text": result.text}
     mail = _mail_read(ws)
@@ -4415,11 +4440,23 @@ def _grounded(ws: agent.Workspace, draft: str, *, history, today: str) -> bool:
     needs no second pass by the model: the same check runs on it as on any answer."""
     if not _CITED.search(draft):
         return False
-    result = answer_check.review(draft, **_read_material(ws, history=history, today=today))
+    result = answer_check.review(draft, **_read_material(ws, history=history, today=today), bills=_bills_owed(ws, today, draft))
     return not result.checks and not result.changed(draft)
 
 
 _CITED = when_used(r"\[\d+\]")
+
+
+def _bills_owed(ws: agent.Workspace, today: str, answer: str) -> list[dict[str, Any]]:
+    """The bills still to pay that the totals are made of, for checking a total an answer gives. Held mail's are left out."""
+    if not today or not answer_check._OWED_IN_ALL.search(answer):
+        return []  # no total is given, so the bills needn't be worked out
+    rows = [bill for group in bills.board(ws.store, ws.settings, date.fromisoformat(today[:10]))["groups"] for bill in group["bills"]]
+    return [
+        {"vendor": bill["vendor"], "amount": bill["amount"], "currency": bill["currency"], "invoice": bill["invoice"], "overdue": bill["group"] in ("overdue", "old")}
+        for bill in rows
+        if bill["counted"] and not bill["locked"] and bill["amount"] is not None
+    ]
 
 
 def _read_material(ws: agent.Workspace, *, history, today: str, focus: list[dict] | None = None) -> dict[str, Any]:

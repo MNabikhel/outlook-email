@@ -599,7 +599,7 @@ function coding(d, ctx) {
         )
       : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, ${c.others && c.others.length ? "and none is chosen for you. The possible ones are below." : "and no description matches what was bought."}` : c.warnings.length ? c.warnings.join(" ") : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
-    c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "The invoice gives ", c.unlisted.join(", "), ", which isn't in the workbook.") : null,
+    c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "The invoice gives ", c.unlisted.join(", "), c.unlisted.length > 1 ? ", which aren't in the workbook." : ", which isn't in the workbook.") : null,
     h(
       "div",
       { class: "row-actions" },

@@ -1007,7 +1007,7 @@ def register_workspace(
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
             had = (att.extracted_fields.taught.get(field) or {}).get("label") or ""  # the label that read this file until now
-            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att, as_of=anchor_day)
+            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att)
             overruled = fix["anchor"].get("overrules") or ""
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]

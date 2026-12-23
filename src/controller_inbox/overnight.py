@@ -146,15 +146,21 @@ def read_queue(
     now: datetime | None = None,
     reader: LocalReader | None = None,
     on_progress: Progress | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> dict:
     """Let the local model read waiting messages, most important first. ``load`` in the result: what loading the model
-    first said (``model_choice.ready_to_read``), when it was loaded or couldn't be."""
+    first said (``model_choice.ready_to_read``), when it was loaded or couldn't be. ``should_stop``: Stop was clicked,
+    perhaps before the reading began: no model is loaded or asked for anything more."""
     now = now or datetime.now(timezone.utc)
     result = {"read_ids": [], "model": "", "note": "", "stats": None, "load": None}
     batch = limit if limit is not None else settings.overnight_batch
     # 0 means read none (SQLite would read everything for a negative LIMIT).
     # Held mail is never read by the model, its text no more than its files (waiting_for_reading leaves it out).
     waiting = _in_turn(store, max(batch, 0))
+    stop = should_stop or (lambda: False)
+    if stop():
+        result["stopped"] = True
+        return result
     if waiting and settings.llm_mode != "off":
         # LM Studio may have unloaded the model since (idle auto-unload, a restart): loaded before the first email,
         # so that email isn't kept waiting while it loads. Nothing to read, nothing loaded.
@@ -166,13 +172,16 @@ def read_queue(
             # would load it with its own context, or each email would wait on a load that is still going).
             result["note"] = load["message"]
             return result
+        if stop():  # clicked while the model was loading
+            result["stopped"] = True
+            return result
     if reader is None:
         if not llm_active(settings):
             result["note"] = check_model(settings).describe()
             return result
         with LocalReader(settings, store=store) as own_reader:
-            return _read_stoppable(store, settings, waiting, own_reader, now, on_progress, result)
-    return _read_stoppable(store, settings, waiting, reader, now, on_progress, result)
+            return _read_stoppable(store, settings, waiting, own_reader, now, on_progress, result, stop)
+    return _read_stoppable(store, settings, waiting, reader, now, on_progress, result, stop)
 
 
 def _read_stoppable(store: Store, settings: Settings, waiting: list, *rest) -> dict:
@@ -185,12 +194,12 @@ def _read_stoppable(store: Store, settings: Settings, waiting: list, *rest) -> d
 
 def _read_waiting(
     store: Store, settings: Settings, waiting: list, reader: LocalReader, now: datetime, on_progress: Progress | None,
-    result: dict,
+    result: dict, stop: Callable[[], bool],
 ) -> dict:
     result["model"] = reader.model
     corrections = store.list_corrections()
     for index, email in enumerate(waiting, start=1):
-        if hung_up():
+        if hung_up() or stop():
             break
         if on_progress:
             on_progress("reading", index, len(waiting), email.subject)
@@ -223,7 +232,7 @@ def _read_waiting(
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
     result["model"] = reader.model  # the one in use at the end, if swapped part way
-    result["stopped"] = hung_up()  # Stop: what wasn't read is left as it was, for the next run
+    result["stopped"] = hung_up() or stop()  # Stop: what wasn't read is left as it was, for the next run
     # How long this model takes an email here, for Settings to suggest a faster one when it is slow.
     model_choice.record_speed(store, reader.model, reader.stats.typical_seconds, reader.stats.read - reader.stats.before_swap)
     if reader.stats.stopped_reason:
@@ -245,6 +254,20 @@ def _read_waiting(
         result["note"], result["read_none"] = none, True
         log.warning("The local model read none of the %d emails given to it: %s", reader.stats.failed, reader.stats.last_error)
     return result
+
+
+def _stop_note(store: Store, settings: Settings, should_stop: Callable[[], bool] | None) -> str:
+    """What the page says after a run Stop was clicked in: what the local model and the drop folder didn't get to."""
+    if not (should_stop and should_stop()):
+        return ""
+    said = ["You clicked Stop."]
+    waiting = len(waiting_for_reading(store, 1_000_000)) if settings.llm_mode != "off" else 0
+    if waiting:
+        said.append(f"The local model didn't read {waiting:,} email{'' if waiting == 1 else 's'}: "
+                    f"{'it is' if waiting == 1 else 'they are'} left for the next time new mail is processed.")
+    if any(path.is_file() for path in settings.inbox_incoming.glob("*")):
+        said.append("Mail still in the drop folder is read then too.")
+    return " ".join(said)
 
 
 def run_overnight(
@@ -316,7 +339,7 @@ def outlook_run(
         if note or not (outlook_sync.changed(report) or scans_read):
             result["quiet"] = (auto and note == said_before) if note else not unsaid
             return result
-        reading = read_queue(store, settings, now=now, on_progress=on_progress)
+        reading = read_queue(store, settings, now=now, on_progress=on_progress, should_stop=should_stop)
         cost_codes.refresh(store, settings)
         as_of = board_day(store, settings, now)
         _statements_and_holds(store, settings, on_progress)
@@ -333,6 +356,7 @@ def outlook_run(
         )
         write_digest_files(payload, settings.digest_dir, as_of.isoformat())
         result["read_by_bionic"] = len(reading["read_ids"])
+        result["stop_note"] = _stop_note(store, settings, should_stop)
         # The model that read the new mail, and why it stopped partway (out of memory, say), as Process new mail says.
         result["model"], result["model_note"] = reading["model"], reading["note"]
         stopped = bool(reading["model"] and reading["note"])
@@ -506,14 +530,15 @@ def _run_overnight(
     )
     if before_reading:
         before_reading()
-    reading = read_queue(store, settings, limit=limit, now=now, reader=reader, on_progress=on_progress)
+    asked = should_stop or (lambda: False)  # Stop, clicked at any step of this run
+    reading = read_queue(store, settings, limit=limit, now=now, reader=reader, on_progress=on_progress, should_stop=should_stop)
     # After reading: the model may have filed more mail as AP invoices, and the workbook may have changed.
     coded = cost_codes.refresh(store, settings)
     stats = reading["stats"]
     # The model or its server gave up: nothing more is asked of it. One whose replies about the emails couldn't be used
     # still answers, and a file or a scan may go better.
     server_failed = bool(stats and stats.stopped_reason and not stats.unusable)
-    stopped = bool(reading.get("stopped"))  # Stop while the model read the mail: no more model work this run
+    stopped = bool(reading.get("stopped")) or asked()  # Stop before or while the model read the mail: no more model work this run
     # Scans first, so the summaries below are written from the pages as read both ways.
     looked = Result()
     if not server_failed and not stopped:  # also with no chat model loaded: a document reader needs none
@@ -530,7 +555,7 @@ def _run_overnight(
     # The model's work was cut short: a summary ran out of time, or Stop hung up on it. LM Studio goes on reading a
     # prompt it was hung up on, so a related-mail question would wait behind it (with one request at a time), run out
     # of time too and be blamed for it: none is asked this run.
-    stopped = stopped or looked.hung_up
+    stopped = stopped or looked.hung_up or asked()
     cut_short = stopped
     if reading["model"] and not server_failed and settings.overnight_file_summaries and not stopped:
         with stoppable() as stop:  # the page's Stop hangs up on the summary being written
@@ -545,12 +570,12 @@ def _run_overnight(
         cut_short = bool(stopped_notes) or stop.done
     # Runs whenever an embedding model answers, even with no chat model loaded.
     said = (lambda i, n, _name: on_progress("indexing", i, n, "")) if on_progress else None
-    indexed = 0 if stopped else index_mail(store, settings, on_progress=said)
+    indexed = 0 if stopped or asked() else index_mail(store, settings, on_progress=said)
     if indexed < 0:
         stopped_notes.append(f"Search by meaning isn't up to date: its model in {server_called(settings)} stopped answering. The next run carries on.")
         indexed = 0
     ai_linked = 0
-    if reading["model"] and not server_failed and settings.overnight_ai_links and not cut_short:
+    if reading["model"] and not server_failed and settings.overnight_ai_links and not cut_short and not asked():
         if on_progress:
             on_progress("linking", 1, 1, "")  # the stage's label says it all
         with stoppable():  # and on the question being asked
@@ -574,6 +599,7 @@ def _run_overnight(
     counts = store.counts()
     summary = {
         "ok": True,
+        "stop_note": _stop_note(store, settings, should_stop),
         "date": as_of.isoformat(),
         "ingested": len(ingested),
         "already_read": folder_report.get("already_read", 0),
@@ -679,11 +705,13 @@ def _log(summary: dict, *, store: Store) -> str:
         lines += [f"Outlook sync note: {summary['graph_note']}", ""]
     if summary.get("outlook_message"):
         lines += [summary["outlook_message"], ""]
+    if summary.get("stop_note"):
+        lines.append(summary["stop_note"])
     if summary["model"]:
         lines.append(f"Model: {summary['model']}")
         if summary["model_note"]:
             lines.append(summary["model_note"])
-    else:
+    elif not summary.get("stop_note"):
         lines += [
             "The local model was off. Every message is a script draft in a folder, with text, amounts, and dates already pulled.",
             summary["model_note"] or "",
