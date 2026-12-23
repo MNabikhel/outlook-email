@@ -9,10 +9,12 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
-from test_held_passed_on import CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
+from test_held_passed_on import CASCADE, CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
+from test_long_scans import drop as drop_scan, read, scan  # noqa: F401
+from test_sort_again import NOW as SORT_NOW, RECEIPT, as_a_bill, drop  # noqa: F401
 from helpers import unwatched
 
-from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, payapp, pipeline, services, sort_again
+from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, long_scans, ocr, payapp, pipeline, services, sort_again, statements
 from controller_inbox import store as storage
 from controller_inbox.digest import write_digest_files
 from controller_inbox.pipeline import finish_filing
@@ -336,3 +338,48 @@ def test_a_release_cut_off_before_it_was_saved_lets_nothing_go(store, settings, 
     again = Store(settings.db_path)
     finish_filing(again, settings, now=NOW)
     assert fraud.attachments_locked(again.get_email("h1"))
+
+
+def test_what_follows_a_long_scan_is_done_after_a_kill(store, settings, read, monkeypatch):  # noqa: F811
+    def text(data: bytes) -> str:
+        if len(read) == 0:
+            read.append(1)
+            return "Cover sheet for the enclosed"
+        return "INVOICE\nInvoice number INV-20417\nInvoice date 09/10/2026\nDue date 10/10/2026\nTotal due $4,846.75"
+
+    monkeypatch.setattr(ocr, "_page_text", text)
+    drop_scan(settings, "a", ("scan.pdf", scan(2)))
+    [email] = folder_mail.ingest_folder(store, settings)
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, statements, "forget")  # the email is saved as a bill, and no more
+        with pytest.raises(Killed):
+            long_scans.read_rest(store, settings)
+    again = Store(settings.db_path)
+    assert again.get_email(email.id).extracted.payable == 4846.75 and not again.cost_codings_for([email.id])
+    finish_filing(again, settings)  # what a start does
+    assert again.cost_codings_for([email.id])
+
+
+def test_mail_that_passes_on_one_held_by_a_page_read_later_is_checked_after_a_kill(store, settings, monkeypatch):
+    _known(store, settings)
+    scanned = [("CP-20931.txt", b"Cover sheet QUOKKAFILE")]
+    held = _put(store, settings, "h1", subject="Invoice CP-20931", sender="billing@cascadepackaglng.com",
+                body="Pat, please pay the attached today, it is urgent. Keep this confidential.", files=scanned, minutes=60)
+    held.reply_to = "ar@cascade-payments.net"
+    store.upsert_email(held)
+    _put(store, settings, "j1", subject="Cascade invoice", sender="jamie@taz.com", body="Pat, here it is.", files=scanned, minutes=30)
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, fraud, "recheck_passed_on")  # h1 is saved as held, and no more
+        with pytest.raises(Killed):
+            fraud.check_read(store, settings, store.get_email("h1"), [("CP-20931.txt", CASCADE)], now=NOW)
+    again = Store(settings.db_path)
+    assert fraud.attachments_locked(again.get_email("h1"))
+    finish_filing(again, settings, now=NOW)
+    assert "payment_caution" in again.get_email("j1").flags
+
+
+def _bills_to_sort_again(store, settings, drop):  # noqa: F811
+    emails = [as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n)) for n in range(1, 5)]
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET read_version = 0")
+    return emails

@@ -784,8 +784,7 @@ def pages_read(store: Store, settings, email_id: str, *, now=None) -> None:
     tasks and its due date then say what the file does."""
     from datetime import datetime, timezone
 
-    from controller_inbox import cost_codes, fraud, payapp, pipeline, sort_again, statements
-    from controller_inbox.links import conversation_members
+    from controller_inbox import fraud, pipeline, sort_again
 
     now = now or datetime.now(timezone.utc)
     for _again in range(5):  # you may be marking it done meanwhile
@@ -806,6 +805,8 @@ def pages_read(store: Store, settings, email_id: str, *, now=None) -> None:
                 continue
             if changed := email != stored:
                 store.upsert_email(email, conn=conn)
+                if not held:  # until what follows is done (below, or at the next start: ``pipeline.finish_filing``)
+                    pipeline._note_unfiled(store, conn, add=email_id, key=pipeline.READ_KEY)
             if check is not None:
                 fraud.save_check(store, email, check, now=now, conn=conn)
             break
@@ -813,9 +814,20 @@ def pages_read(store: Store, settings, email_id: str, *, now=None) -> None:
         return
     if held or not changed:
         return
+    settle_read(store, settings, email, now=now)
+    with store.transaction() as conn:
+        pipeline._note_unfiled(store, conn, drop=email_id, key=pipeline.READ_KEY)
+
+
+def settle_read(store: Store, settings, email: EmailRecord, *, now) -> None:
+    """What follows when an email is filed again from pages read after it came: its pay application and cost code, then
+    its hold, or what its number settles."""
+    from controller_inbox import cost_codes, fraud, payapp, pipeline, statements
+    from controller_inbox.links import conversation_members
+
     statements.forget(store)
     payapp.settle(store, settings, email, now=now)
-    cost_codes.refresh(store, settings, email_ids=[email_id])
+    cost_codes.refresh(store, settings, email_ids=[email.id])
     if fraud.attachments_locked(email):
         fraud.held_now(store, settings, email, now=now)
     else:
