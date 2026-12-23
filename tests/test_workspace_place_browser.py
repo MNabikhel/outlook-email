@@ -90,6 +90,8 @@ def test_a_double_click_on_done_in_the_email_marks_only_that_email(site, page, l
 def test_a_double_click_on_a_task_ticks_it_once(site, page, loaded):
     page.goto(f"{site}/app/mail/demo-close")
     page.wait_for_selector(".task-check")
+    # "4 of 12" comes with the list, after the email, and can wrap the bar onto a second line: both clicks then miss.
+    page.wait_for_selector(".rd-pos:not([hidden])")
     before = loaded.counts()["open_actions"]
     _twice(page, page.locator(".task-check").first, 150)
     for _ in range(50):  # a busy computer takes longer to tick it
