@@ -286,7 +286,7 @@ _DAYS = r"(7|10|14|15|20|21|25|28|30|35|40|45|50|60|75|90|120)"
 _NET = when_used(
     r"\bnet[\s-]{0,20}" + _DAYS + r"\b(?![.,]?\d|\s*(?:%|kgs?\b|lbs?\b|tons?\b|t\b|\$))"
     r"|(?<![\w/])n\s?/\s?" + _DAYS + r"\b(?![/.,]?\d)"
-    r"|(?<![\d.,/-])" + _DAYS + r"\s*days?,?\s+net\b(?!\s+(?:weight|wt|of)\b)",
+    r"|(?<![\d.,/-])" + _DAYS + r"\s*days?,?\s+net\b(?!\s+(?:weight|wt|of)\b|[\s-]{0,3}\d)",
     re.I,
 )
 # "due within 30 days", "Terms: 30 days from invoice date", "payable 30 days after the date of the invoice".
@@ -322,7 +322,7 @@ _ON_RECEIPT = when_used(
     re.I,
 )
 _LABELLED_DATE = when_used(
-    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document)\s*date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
+    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document|application)\s*date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
     r"invoiced\s+on|tax\s+point|dated)\s{0,20}[:|\-]?\s{0,20}(" + _ANY_DATE + ")",
     re.I,
 )
@@ -344,7 +344,7 @@ _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 # The day after an invoice's number: "9003318821 / 12/15/2026", and "Invoice TF-0912      12 Sept 2026" with nothing else on
 # the line (and no heading over it that calls it the due date).
-_DATE_BESIDE = when_used(rf"\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I)
+_DATE_BESIDE = when_used(rf"(?:\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))|:(?=[ \t]*[\d A-Za-z,./-]{{6,20}}[ \t]*(?:\||$)))\s*({_ANY_DATE})", re.I | re.M)
 _ENDS_IN_DATE = when_used(rf"[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M)
 _DATE_BEFORE = when_used(rf"[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?", re.I)
 _FROM_THE_WORK = when_used(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
