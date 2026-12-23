@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -3080,6 +3080,12 @@ def answer_stream(
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
     focus = _unworded_rows(store, focus or [])
+    if day and uploads is None and (told := page_asks.answer(store, settings, typed, day)) is not None:
+        # "What did I put off?", "how is month end looking?": as that page has it.
+        yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup"}
+        yield {"type": "delta", "text": told.text}
+        yield {"type": "done"}
+        return
     if uploads is None and opened is None and (where := morning_asks.pointer(question)):
         yield {"type": "sources", "sources": [], "mode": "lookup"}
         yield {"type": "delta", "text": where}
