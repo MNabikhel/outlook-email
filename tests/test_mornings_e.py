@@ -1,13 +1,16 @@
 """A charity treasurer's mail: British wordings, and what still shows after days away."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from fastapi.testclient import TestClient
+from helpers import ndjson_events
 
 from controller_inbox import later
 from controller_inbox.digest import build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
+from controller_inbox.web import create_app
 
 
 @pytest.mark.parametrize("word", ["dispatched", "despatched"])
@@ -66,3 +69,22 @@ def test_what_came_back_after_its_day_says_it_is_overdue(store, settings):
     later.put_away(store, "offer", "2027-03-29", date(2027, 3, 4))
     payload = build_digest(store, as_of=date(2027, 3, 29), generated_at=datetime(2027, 3, 29, 8, tzinfo=timezone.utc), tz=settings.tz, save=False)
     assert [row["label"] for row in payload["focus"]] == ["Back today · 10 days overdue"]
+
+
+def test_what_did_i_miss_after_days_closed_covers_all_of_them(store, settings):
+    """Opened five days after the last time: "what did I miss while I was away?" listed only yesterday's mail."""
+    settings.ensure_data_dir()
+    now = datetime.now(timezone.utc).replace(hour=0, minute=1)
+    for number, came, read in ((1, 6, 5), (2, 4, 0), (3, 2, 0)):
+        body = f"Hello, here is news number {number}."
+        raw = RawMessage(
+            id=f"m{number}", subject=f"News {number}", sender_name="Sasha", sender_email="sasha@riverbanktrust.org.uk",
+            received_at=now - timedelta(days=came), body_text=body, body_preview=body,
+            has_attachments=False, source="folder", attachments=[],
+        )
+        process_message(raw, store, settings, now=now - timedelta(days=read))
+        with store.connect() as conn:
+            conn.execute("UPDATE emails SET created_at = ? WHERE id = ?", ((now - timedelta(days=read)).isoformat(), raw.id))
+    reply = TestClient(create_app(settings)).post("/chat", headers={"X-CloseDesk": "1"}, json={"message": "what did I miss while I was away?"})
+    said = "".join(event.get("text", "") for event in ndjson_events(reply) if event["type"] == "delta")
+    assert "2 emails arrived" in said and "News 2" in said and "News 3" in said and "News 1" not in said, said

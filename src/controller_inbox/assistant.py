@@ -37,6 +37,7 @@ from controller_inbox.asked import named_day as _named_day
 from controller_inbox.classify import DATA_FILE_EXTENSIONS, own_words
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.config import Settings
+from controller_inbox.digest import new_since
 from controller_inbox.extract import extraction_failed
 from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, held_subject, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
@@ -3083,9 +3084,16 @@ def answer_stream(
         )
     came = None
     if meeting is None and stands is None and not (email_id and on_screen_question(question)):
-        came = _came_in(store, settings, question, today, follows or None, store.get_email(email_id) if email_id else None)
-        # "What did I miss?" says which day it was read as, and how to ask for others.
-        if came is not None and "yesterday" in asked.missed(typed) and "yesterday" not in typed.lower():
+        # "What did I miss?" with no day: yesterday, or all that came since CloseDesk was last opened, as Today has it.
+        day_not_said = bool(today) and "yesterday" in asked.missed(typed) and "yesterday" not in typed.lower()
+        as_read = question
+        if day_not_said:
+            now_day = date.fromisoformat(today)
+            since = new_since(store, now_day, settings.tz, settings.digest_lookback_days)
+            if since < now_day - timedelta(days=1):
+                as_read = question.replace("yesterday", f"since {since:%B} {since.day}")
+        came = _came_in(store, settings, as_read, today, follows or None, store.get_email(email_id) if email_id else None)
+        if came is not None and day_not_said:
             came.day_not_said = True
     owed = bills_asked.who_is_owed(store, settings, question, date.fromisoformat(today)) if today and meeting is None and stands is None and came is None and not follows else None
     if owed is not None and (uploads is not None and _about_added(uploads, question) or (

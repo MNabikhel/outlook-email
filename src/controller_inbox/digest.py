@@ -81,6 +81,11 @@ def _since_last_read(store: Store, start: datetime, as_of: date, tz: tzinfo) -> 
     return datetime.combine(came.astimezone(tz).date(), time.min, tzinfo=tz) if came else start
 
 
+def new_since(store: Store, as_of: date, tz: tzinfo, lookback_days: int = 1) -> date:
+    """The first day of what Today calls new: the previous working day, or further back after days closed."""
+    return _since_last_read(store, digest_window(as_of, tz, lookback_days)[0], as_of, tz).date()
+
+
 def build_digest(
     store: Store,
     *,
