@@ -89,7 +89,7 @@ def spelled_out(question: str) -> str:
 # Where 03/04 is 3 April: the time zones of the UK, Ireland, Europe, Australia and New Zealand.
 _DAY_FIRST_ZONES = ("Europe/", "Australia/", "Pacific/Auckland", "GB")
 _TYPED_DAY = when_used(
-    r"(?i)\b(?P<before>(?:by|on|before|after|since|until|till|due|from|to|through|between|and|of|week\s+of)\s+)(?P<first>\d{1,2})/(?P<second>\d{1,2})(?:/(?P<year>\d{4}|\d{2}))?(?![\d/])"
+    r"(?i)\b(?P<before>(?:by|on|before|after|since|until|till|due|from|to|through|between|and|of|week\s+of)\s+)(?P<first>\d{1,2})/(?P<second>\d{1,2})(?:/(?P<year>\d{4}|\d{2}))?(?![\d/])(?!\s*(?:price\b|off\b|inch\b|[%\"]))"
 )
 
 
