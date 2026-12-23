@@ -77,6 +77,7 @@ _DATE = when_used(
     r"|(?<![\d.,/])(?P<d5>\d{1,2})\.(?P<m5>\d{1,2})\.(?P<y5>20\d\d)(?![\d%]|[.,]\d))",
     re.I,
 )
+_WEEKDAY_NTH = when_used(r"\b((?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day),? the (\d{1,2})(?:st|nd|rd|th)\b", re.I)
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
 
@@ -144,8 +145,23 @@ def _near(today: date | None) -> set[tuple[int, int]]:
     return {(day.month, day.day) for day in (today - timedelta(1), today, today + timedelta(1))} if today else set()
 
 
+def _by_weekday(read: str, today: date | None) -> set[tuple[int, int]]:
+    """"Monday the 28th" in the mail: that day in the months around today that have it on a Monday."""
+    found = set()
+    for match in _WEEKDAY_NTH.finditer(read) if today else ():
+        for ahead in (-1, 0, 1, 2):
+            year, month = divmod(today.year * 12 + today.month - 1 + ahead, 12)
+            try:
+                day = date(year, month + 1, int(match[2]))
+            except ValueError:
+                continue
+            if _WEEKDAYS[day.weekday()] == match[1].title():
+                found.add((day.month, day.day))
+    return found
+
+
 def _wrong_days(answer: str, read: str, today: date | None) -> list[str]:
-    known = _days(read) | _near(today)
+    known = _days(read) | _near(today) | _by_weekday(read, today)
     checks = []
     for match, month, day, year in _dates(answer):
         written = match[0][match.end("weekday") - match.start():].lstrip(" .,") if match["weekday"] else match[0]
@@ -200,6 +216,58 @@ def _others(answer: str, read: str, mail: list[tuple[str, str]], own: list[str],
             if (month, day) in all_days and (month, day) not in days:
                 checks.append(f"{match[0]} isn't in any email or file that names {label}; check the date before relying on it.")
     return checks
+
+
+# Words that say a figure was added up, taken one from another, or a share of another.
+_ADDED = when_used(r"\b(?:total\w*|together|in all|all told|altogether|sum|comes? to|adds? up|across|owed?|combined)\b", re.I)
+_TAKEN = when_used(r"\b(?:difference|left|remain\w*|more than|less than)\b", re.I)
+_BUT = when_used(r"\b(?:besides|except|excluding|other than|apart from|without)\b", re.I)
+_SHARE = when_used(r"(?<![\d.])(\d{1,2}(?:\.\d+)?)\s?%")
+_FLAGGED = when_used(r"^(.+?) isn't in (?:the emails or files I read|any email or file that names)")
+
+
+def _works_out(sentence: str, number, bills: list[tuple[str, float, str]], mail: list[tuple[str, str]]) -> bool:
+    """Whether a sum of money in ``sentence`` follows from the bills or figures read, in the way the sentence says."""
+    low = sentence.lower()
+
+    def named(vendor: str, text: str) -> bool:
+        first = vendor.lower().split()[0]
+        short = first if len(first) > 3 and first not in _NO_NAME else vendor.lower()
+        return bool(re.search(rf"(?<![\w-]){re.escape(short)}(?![\w-])", low)) or any(
+            match[0].lower() in low for match in _ID.finditer(text))
+
+    def is_it(value: float) -> bool:
+        return abs(value - number.value) <= number.tolerance + 1e-9
+
+    chosen = [amount for vendor, amount, text in bills if named(vendor, text)]
+    if _ADDED.search(sentence):
+        rest = [amount for vendor, amount, text in bills if not named(vendor, text)]
+        some = rest if _BUT.search(sentence) else chosen or rest
+        if len(some) > 1 and is_it(sum(some)):
+            return True
+    if _TAKEN.search(sentence):
+        groups = [chosen] + [[one.value for one in numbers_in(text) if one.money] for _name, text in mail]
+        if any(is_it(abs(a - b)) for group in groups for a, b in combinations(group, 2)):
+            return True
+    values = {one.value for _name, text in mail for one in numbers_in(text) if one.money}
+    given = [one.value for one in numbers_in(sentence) if one.money and one.value in values]
+    return any(is_it(float(share) * value / 100) for share in _SHARE.findall(sentence) for value in given)
+
+
+def without_worked_out(checks: list[str], answer: str, bills: list[tuple[str, float, str]], mail: list[tuple[str, str]]) -> list[str]:
+    """``checks`` less those for a total, difference or share that does work out. ``bills``: each bill read, as
+    (vendor, amount, its email's words). A figure is let be only when every sentence that gives it bears it out."""
+    fine: dict[str, list[bool]] = {}
+    for _start, sentence in _sentences(answer):
+        for number in numbers_in(sentence):
+            if number.money:
+                fine.setdefault(number.shown, []).append(_works_out(sentence, number, bills, mail))
+
+    def kept(check: str) -> bool:
+        flagged = _FLAGGED.match(check)
+        return not (flagged and fine.get(flagged[1]) and all(fine[flagged[1]]))
+
+    return [check for check in checks if kept(check)]
 
 
 def check(answer: str, *, material: list[str], files: list[tuple[str, str]], mail: list[tuple[str, str]], own: list[str], today: str) -> list[str]:

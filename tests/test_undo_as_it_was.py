@@ -313,3 +313,22 @@ def test_a_database_from_the_version_before_works_on(store, settings):
     assert _as_is(store, "a") == before
     later.put_away(store, "a", "", TODAY, undo=True)
     assert not store.later_day("a") and len(_open(store, "a")) == len(store.get_email("a").actions)
+
+
+@pytest.mark.parametrize("page", ["workspace", "classic"])
+def test_undo_of_done_says_so_when_a_task_was_reopened_since(client, loaded, page):
+    """Done here, a task reopened in another tab, then Undo here: the others stay ticked, so it isn't "Undone"."""
+    client.post("/api/mail/demo-pbc/done", json={"done": True}, headers=PAGE)
+    reopened = loaded.get_email("demo-pbc").actions[0].id
+    client.post(f"/actions/{reopened}/reopen")
+    before = {item.id: item.status for item in loaded.get_email("demo-pbc").actions}
+    if page == "workspace":
+        answer = client.post("/api/mail/demo-pbc/done", json={"done": False}, headers=PAGE)
+        assert answer.status_code == 400
+        said = answer.json()["detail"]
+    else:
+        back = client.post("/inbox/demo-pbc/done?undo=1", headers={"accept": "text/html", **PAGE}, follow_redirects=False)
+        assert back.status_code == 303 and "notice=done-changed" in back.headers["location"]
+        said = client.get(back.headers["location"]).text
+    assert "isn&#39;t marked done any more" in said or "isn't marked done any more" in said
+    assert {item.id: item.status for item in loaded.get_email("demo-pbc").actions} == before

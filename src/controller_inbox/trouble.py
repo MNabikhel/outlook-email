@@ -58,6 +58,12 @@ def said(exc: BaseException, folder: Path | None = None) -> str:
     return ""
 
 
+def disk_full(folder: Path) -> OSError | None:
+    """The error to raise when the disk under ``folder`` is out of room, else None. For a failure that doesn't say so
+    itself: Outlook writes a message's copy, and on a full disk only says that the operation failed."""
+    return OSError(errno.ENOSPC, "No room on the disk") if _no_room(folder) else None
+
+
 def folder_blocked(exc: BaseException) -> str:
     """What to say when a folder CloseDesk needs can't be made because a file has its name, or "" otherwise."""
     if not isinstance(exc, (NotADirectoryError, FileExistsError)) or not exc.filename:

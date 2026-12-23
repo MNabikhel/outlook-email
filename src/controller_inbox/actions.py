@@ -749,8 +749,9 @@ def extract_actions(
 
     listed_asks = [] if held or "fraud_risk" in flags or "carries_held_mail" in flags else asked_lists.asked(body, files or [], mailbox=mailbox, sent=read_from)
     if listed_asks:
-        # In place of the one "send each item" task.
-        items = [item for item in items if item.source not in ("audit", "look") and not (item.source in ("body", "reply", "deadline") and _THE_LIST.search(item.detail))]
+        # In place of the one "send each item" task, which stays when a row still owed has no task of its own.
+        if not listed_asks.some_left_out:
+            items = [item for item in items if item.source not in ("audit", "look") and not (item.source in ("body", "reply", "deadline") and _THE_LIST.search(item.detail))]
         who = (sender or "").split("<")[0].strip()
         for what, day, line in listed_asks:
             add(f"{what} (from {who})" if who else what, line, day, _due_priority(day, as_of, Importance.MEDIUM), "list")
@@ -765,7 +766,7 @@ def extract_actions(
     return items
 
 
-_THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\s+(?:additional\s+)?(?:items|requests|documents)\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b|close\s+calendar", re.IGNORECASE)
+_THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\s+(?:additional\s+)?(?:items|requests|documents)\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b", re.IGNORECASE)
 
 
 _PENALTY = when_used(r"\bpenalt(?:y|ies)\b", re.IGNORECASE)
@@ -944,7 +945,10 @@ def _sentences(text: str) -> list[str]:
 # Money or the bill to be dealt with: what a day has to be said with to be the day to pay by.
 _DEAL_WITH_IT = when_used(
     r"\b(?:pay(?:s|ing|ment|ments|able)?|paid|remit\w*|settl\w+|(?:the\s+)?money|cheques?|checks?|cash|transfer|wire|zelle|venmo|funds?|deposit|process\w*|approv\w+|enter(?:ed)?|code|book|fund|"
-    r"(?:payment\s+|pay\s+|your\s+|the\s+next\s+|\w+day'?s\s+)run|need(?:ed)?\s+(?:it|this|that|them)|clear\s+(?:the|this|our)\s+balance|(?:sort|get|put|have|take\s+care\s+of)\s+(?:\w+\s+){0,2}?(?:it|this|that|them|one)\b|(?:it|this)\s+(?:goes|to\s+go)\s+out|due(?!\s+(?:for|to)\b))\b",
+    r"(?:payment\s+|pay\s+|your\s+|the\s+next\s+|\w+day'?s\s+)run|need(?:ed)?\s+(?:it|this|that|them)|clear\s+(?:the|this|our)\s+balance|(?:sort|get|put|have|take\s+care\s+of)\s+(?:\w+\s+){0,2}?(?:it|this|that|them|one)\b|(?:it|this)\s+(?:goes|to\s+go)\s+out|due(?!\s+(?:for|to)\b)|"
+    # What stops if it isn't paid, or when the card is tried again.
+    r"(?:keep|have|lose)\s+(?:your\s+)?access|(?:access|service|account|plan)\s+(?:ends|stops|until)|try\s+(?:it\s+|the\s+card\s+|again\s+)?again|update\s+(?:your\s+|the\s+)?(?:payment|card)|"
+    r"(?:would|will)\s+be\s+(?:good|great|ideal|perfect|best)(?=\W*$))\b",
     re.IGNORECASE,
 )
 # Something else that comes, happens, ships, closes or was: its day is its own.

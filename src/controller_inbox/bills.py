@@ -29,13 +29,13 @@ import threading
 from collections import defaultdict
 from collections.abc import Callable, Collection
 from dataclasses import replace
-from datetime import date, timedelta, tzinfo
+from datetime import date, timedelta, timezone, tzinfo
 from decimal import Decimal
 from functools import cache
 from typing import Any
 
 from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, vendors, who_owes
-from controller_inbox.actions import marked_fraud
+from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
 from controller_inbox.config import Settings
@@ -110,6 +110,12 @@ _CORRECTED = when_used(
 # One that is asked for, promised or ruled out: "if you need a corrected invoice", "this is not a corrected invoice".
 _NOT_YET = when_used(r"\b(?:if|when|once|unless|until|not|never|no|need\w*|request\w*|require\w*|will|would|can|could|should|may|ask\w*|wait\w*|any)\b|n't\b|\?", re.I)
 _RETAINAGE = when_used(r"\b(?:retainage|retention)\b", re.I)
+# The number in "this invoice replaces HS-4042": the one whose place it takes.
+_REPLACES = when_used(
+    r"\b(?:replaces|supersedes|in\s+place\s+of|to\s+replace)\s+(?:(?:the|our|your)\s+)?(?:(?:original|earlier|previous|cancell?ed)\s+)?"
+    r"(?:(?:invoice|bill)\s+)?(?:(?:number\b|\#)\s{0,3})?((?<![\w-])[a-z]{0,8}-?\d[\w-]{1,30})",
+    re.I,
+)
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 
 # "Amount due: $0.00", "Balance due 0.00": a receipt, or an invoice already paid.
@@ -647,6 +653,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "copy": None,
         "_corrects": not locked and not app and _corrects(email, invoice, not via),
         "_asks": False,  # it only asks when the invoice is paid
+        "_replaces": frozenset() if locked or app else _replaced_numbers(email, invoice),
         # The bills that are this one in another copy or for another amount have the same (``_mark_kin``).
         "_kin": (email.id, invoice.key),
         "_beside": None,
@@ -671,7 +678,10 @@ def _give_asked_day(bills: list[dict[str, Any]], today: date) -> None:
 
 def _asked_day(email: EmailRecord, key: str, received: date) -> date | None:
     """For an invoice that prints no day: the day its task to enter it was given (actions.py), which the email asks for
-    ("please pay today"), so that every page says the same. Never a day before the email came: that is no day to pay by."""
+    ("please pay today"), so that every page says the same. Never a day before the email came: that is no day to pay by.
+    Before it came anywhere, that is: the task keeps the day of the time zone it was read in, and after a move east the
+    same moment is the next day."""
+    received = received_day(email.received_at, _FURTHEST_WEST, fallback=received)
     for task in email.actions:
         if task.source == "invoice" and task.bill == key and task.due_date:
             try:
@@ -682,6 +692,8 @@ def _asked_day(email: EmailRecord, key: str, received: date) -> date | None:
                 return day
     return None
 
+
+_FURTHEST_WEST = timezone(timedelta(hours=-12))
 
 # What a file's text says when it was locked.
 _LOCKED_FILE = when_used(r"^\[This (?:PDF|file) is password-protected|^- .*\(password-protected\)$", re.M)
@@ -891,6 +903,16 @@ def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     if not email.extracted.several:  # else which of them it is about can't be told
         said += [email.subject, *(pay_sentences.sentences(pay_sentences.typed(email.body_text or "")[:4000]) if own else ())]
     return any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said)
+
+
+def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozenset[str]:
+    """The numbers of the invoices this one says it takes the place of (as ``invoice_key`` writes them)."""
+    found = set()
+    for text in (on_show(invoice.text)[:4000], email.subject or "", own_words(email.body_text or "")[:4000]):
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
+            if not _NOT_YET.search(sentence):
+                found |= {invoice_key(number) for number in _REPLACES.findall(sentence)}
+    return frozenset(found)
 
 
 def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decimal, ...]:
@@ -1132,6 +1154,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             by_number[key].append(bill)
     done: dict[str, list[tuple[str, str]]] = defaultdict(list)  # by number, where each done one came from and its file
     before = {plain.group(1) for bill in bills if bill["_corrects"] and (plain := _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or ""))}
+    before |= {number for bill in bills if bill["_corrects"] for number in bill["_replaces"]}
     every_done = store.done_invoices() if by_number else []
     known = [one for one in every_done if one[0] in by_number or one[0] in before]
     talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
@@ -1364,11 +1387,18 @@ def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _only_asked_again(done: dict[str, Any], bill: dict[str, Any]) -> bool:
-    """Whether what was marked done only asked again for this bill: a reminder that came later, without the same invoice file.
-    Marking a reminder done says nothing of the bill it asks about, which stays until it is marked done itself. Not one
-    set apart as long past due: the later one stood for it in the total."""
+    """Whether what was marked done, a later mail about this bill, says nothing of it being dealt with, so that the bill
+    stays until it is marked done itself: a reminder without the same invoice file, and, under the same invoice number,
+    a mail that brings no file where the bill has one, or one that gives another due day (it may be another charge).
+    Not a bill set apart as long past due: the later one stood for it in the total."""
     same_file = bool(bill["_sha256"] and bill["_sha256"] == done["_sha256"])
-    return bool(done.get("_reminds")) and not same_file and bill["group"] != "old" and pay_word._stamp(done["received_at"]) > pay_word._stamp(bill["received_at"])
+    if same_file or bill["group"] == "old" or pay_word._stamp(done["received_at"]) <= pay_word._stamp(bill["received_at"]):
+        return False
+    if done.get("_reminds"):
+        return True
+    if not (done["invoice"] and bill["invoice"]):
+        return False
+    return bool(bill["_sha256"] and not done["_sha256"]) or bool(done["due"] and bill["due"] and done["due"] != bill["due"])
 
 
 def _same_source(bill: dict[str, Any], other: dict[str, Any]) -> bool:
@@ -1524,6 +1554,17 @@ def _mark_kin(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayA
                 if payapp.same_contract(one, theirs):
                     join(bill, other)
             by_app[one.n].append((bill, one))
+    # One sent in another's place under a new number is that bill too: what was written about the old one is about it.
+    for bill in bills:
+        if not (bill["_corrects"] and bill["_from"]):
+            continue
+        plain = _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or "")
+        old = bill["_replaces"] | ({plain.group(1)} if plain else set())
+        for number in old:
+            for other in by_number.get(number, ()):
+                if (other["_from"] == bill["_from"] and other["received_at"] < bill["received_at"] and not invoices.other_customer(bill["_for"], other["_for"])
+                        and other["id"] not in store.different_bills(bill["id"])):
+                    join(bill, other)
 
 
 def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, done: set[str]) -> None:
