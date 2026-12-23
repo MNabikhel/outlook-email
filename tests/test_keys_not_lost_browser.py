@@ -107,3 +107,19 @@ def test_classic_bring_back_now_stays_in_the_list(site, page, put_away):
     assert listed.count() == put_away - 1 and first not in [listed.nth(n).get_attribute("data-email") for n in range(listed.count())]
     # On the next email's subject, where a second Enter only opens it; with none left, on the heading.
     assert page.evaluate(AT) == (["A", after] if after else ["H1", ""])
+
+
+def test_enter_on_the_inbox_kind_keeps_the_keys_on_it(site, page):
+    _ready(page, f"{site}/app/settings")
+    page.locator("input[name=profile]:checked").focus()
+    _enter(page, page.locator("input[name=profile]:checked"))
+    assert page.evaluate("() => [document.activeElement.name, document.activeElement.checked]") == ["profile", True]
+
+
+@pytest.mark.parametrize("start", ["/app", "/app/settings", "/app/month-end"])
+def test_going_to_bills_with_the_keys_nowhere_puts_them_on_the_list(site, page, start):
+    _ready(page, site + start)
+    page.keyboard.press("g")
+    page.keyboard.press("b")
+    page.wait_for_url("**/app/bills")
+    page.wait_for_function("() => document.activeElement.matches('#list .items')")

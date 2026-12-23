@@ -2894,7 +2894,16 @@ document.addEventListener("keydown", (event) => {
     goPending = 0;
     if (GO[key]) {
       event.preventDefault();
+      const nowhere = document.activeElement === document.body;
       navigate(GO[key]);
+      // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
+      if (nowhere && !ws.classList.contains("doc") && listPane.offsetParent) {
+        if ($(".items", listPane)) focusList();
+        else {
+          S.toList = true;
+          listPane.focus({ preventScroll: true });
+        }
+      }
     }
     return;
   }
