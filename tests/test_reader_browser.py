@@ -395,6 +395,11 @@ def test_what_the_keyboard_reaches_going_back_up_is_not_under_the_bar(site, page
     """A small laptop at 200%: the bar stays at the top of the pane, and Shift+Tab went to controls hidden under it."""
     page.set_viewport_size({"width": 683, "height": 384})
     _drafted(page, site)
+    # The reply box glides into view: a slow computer is still gliding, and would carry the pane on past the key press.
+    page.locator(".reader-pane").evaluate(
+        """pane => new Promise(done => { let was = -1, still = 0; const look = () => {
+          still = pane.scrollTop === was ? still + 1 : 0; was = pane.scrollTop; still < 10 ? requestAnimationFrame(look) : done(); }; look(); })"""
+    )
     page.focus("#reader .rd-tasks button, #reader .rd-tasks a, #reader summary >> nth=0")
     page.locator(".reader-pane").evaluate("pane => pane.scrollTop = 420")
     hidden = []

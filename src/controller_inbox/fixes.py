@@ -134,7 +134,7 @@ def anchor_for(found: list[dict], box: dict) -> dict:
 def _words(text: str) -> str:
     """A line's words without its figures and numbers: an invoice number or a date printed beside a heading changes
     from file to file."""
-    return _plain(re.sub(r"\S*\d\S*", " ", text or ""))
+    return _plain(re.sub(r"(?<!\S)\S*\d\S*", " ", text or ""))
 
 
 def _anchored(found: list[dict], fix: dict) -> dict | None:

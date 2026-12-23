@@ -339,7 +339,9 @@ _COVER_RE = when_used(
     r"\b(?:\s*\([^)\n]{0,30}\))?(?:\s*(?:limit|amount|of|is|[:|=\u2013-]))*\s*(?=" + _MARK + r"?\s*\d)|(?<!tax )(?<!tax-)\bdeductible\s*[:|]\s*(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
-_COVER_AFTER_RE = when_used(r"(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
+# Not tried from inside a run of figures that no comma, point or space breaks within three: what matches there matches
+# from the run's start, and trying each place took minutes on a very long run.
+_COVER_AFTER_RE = when_used(r"(?!(?<=[0-9])[0-9](?![0-9]{0,2}[ \u00a0\u202f,.]))(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
 # A certificate of insurance shows a contractor's cover and asks for nothing.
 _CERTIFICATE_RE = when_used(r"^\W{0,9}(?:acord\W{1,4})?certificate\s+of\s+(?:(?:liability|property)\s+)?insurance\W*(?:\||$|date\b)", re.IGNORECASE | re.MULTILINE)
 _BILLS_RE = when_used(r"\b(?:invoice|premium\s+due|amount\s+due|balance\s+due|total\s+due)\b", re.IGNORECASE)
