@@ -382,7 +382,7 @@ def test_safe_url_refuses_backslash_protocol_relative_links():
     pattern = re.search(r"const SAFE_URL = (/.*/[a-z]*);", source).group(1)
     tries = ["/app", "/inbox/x?y=1", "#top", "mailto:a@b.c", "//evil.example", "/\\evil.example", "/\t/evil.example", "\\\\evil", "javascript:alert(1)", "https://evil.example"]
     script = f"const re = {pattern};\nconsole.log(JSON.stringify({json.dumps(tries)}.map(u => re.test(u))));\n"
-    result = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    result = json.loads(subprocess.run([node, "-e", script], capture_output=True, encoding="utf-8", check=True).stdout)
     assert result == [True, True, True, True, False, False, False, False, False, False]
 
 
