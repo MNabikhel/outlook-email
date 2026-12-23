@@ -523,9 +523,17 @@ function coding(d, ctx) {
       toast(result.message, { tone: "ok" });
       // Confirming the suggested code leaves codes ticked in the list as they are: they weren't saved.
       if (body.codes) keep(d.id, "codes", null);
-      ctx.reload(true);
+      const held = document.activeElement?.closest?.("#rd-coding");
+      await ctx.reload(true);
+      // The button pressed is gone with the answer: the keys stay at the codes, not at the top of the email.
+      const card = held && document.getElementById("rd-coding");
+      if (card && !card.contains(document.activeElement) && (document.activeElement === document.body || document.activeElement.matches(".rd-subject"))) {
+        card.tabIndex = -1;
+        card.focus();
+      }
     } catch (error) {
       toast(error.message, { tone: "error" });
+      if (error.status === 400) ctx.reload(true); // shown as it is now
     }
   };
   let picker = null;
@@ -588,7 +596,7 @@ function coding(d, ctx) {
             )
           )
         )
-      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
+      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, ${c.others && c.others.length ? "and none is chosen for you. The possible ones are below." : "and no description matches what was bought."}` : c.warnings.length ? c.warnings.join(" ") : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "On the invoice but not in your workbook: ", c.unlisted.join(", ")) : null,
     h(
@@ -1011,7 +1019,7 @@ function correction(d, ctx) {
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
     d.locked
-      ? h("p", { class: "note" }, "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
+      ? h("p", { class: "note" }, markedFraud(d) ? "You marked this email as fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open." : "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
       : null,
     h("div", { class: "correct-form" }, select, reason, button)
   );

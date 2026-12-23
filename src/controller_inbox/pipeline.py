@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Callable, Collection
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
@@ -31,6 +31,7 @@ from controller_inbox.fraud import (
     FREEMAIL,
     assess_email,
     attachments_locked,
+    domain_matches,
     domain_of,
     passes_for,
     reassess_email,
@@ -202,6 +203,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         invoice_key=invoice_key(fields.primary_invoice),
         amount=fields.primary_amount,
         files={att.sha256 for att in att_records if att.sha256},
+        attachments=att_records,
     )
     invitation = invitation_method([*raw.attachments, *att_records], raw.meetings)
     # The meetings its invitations name, but not those of a held email's invitation that it passes on. Read before the
@@ -350,6 +352,9 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
+        if existing is None:  # once, when it first comes: put away again after that, it stays away
+            _wake_revised(store, store.get_email(record.id) or record, conversation, said if check.passes_on else body_text, ctx.ours,
+                          anchor=anchor, today=now.astimezone(settings.tz).date())
         _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
         _settle_paid_word(store, settings, record)
         payapp.settle(store, settings, record, now=now)
@@ -516,9 +521,14 @@ def _keep_user_state(record: EmailRecord, latest: EmailRecord) -> bool:
 
 
 def _read_as_taught(store: Store, raw: RawMessage, record: AttachmentRecord, anchor) -> None:
-    """Fill the fields its sender's earlier files were taught (teach.py), read where those labels are printed."""
+    """Fill the fields you showed on this very file, when its email comes again after it was deleted, and those its
+    sender's earlier files were taught (teach.py), read where those labels are printed."""
     from controller_inbox import teach
 
+    for fix in store.page_fixes(record.id, record.sha256):
+        shown = fix.get("anchor") or {}
+        if fix["kind"] == "field" and shown.get("value"):
+            record.extracted_fields = teach.with_taught(record.extracted_fields, fix["now"], str(shown["value"]), by="you", label=shown.get("label") or "")
     if not raw.sender_email:
         return
     email = SimpleNamespace(id=raw.id, sender_name=raw.sender_name, sender_email=raw.sender_email, reply_to=raw.reply_to, body_text=raw.body_text,
@@ -768,7 +778,9 @@ def ingest_mailbox(
             # The first real message from Outlook replaces the sample mailbox, as one from the drop folder does.
             sample_checked = True
             if not store.real_mail_count():
-                report["sample_cleared"] = store.clear_sample()
+                from controller_inbox.folder_mail import remove_sample
+
+                report["sample_cleared"] = remove_sample(store, settings)
         try:
             record = process_message(raw, store, settings, mailbox, now=now) if filed is None else _add_new_files(store, settings, mailbox, raw, filed, now=now)
             if record is not None:
@@ -1192,6 +1204,13 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
         return found
     found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in ONLY_NAMES_IT]
+    own = company.own_mail(me, ())  # its own company is no customer
+    if found and (mine := _made_out_to(getattr(me, "attachments", ()), own)):  # nor one made out to another customer: each has its own numbers
+        apart = {
+            email.id for email in store.get_emails(found).values()
+            if (theirs := _made_out_to(email.attachments, own)) and all(invoices.other_customer(a, b) for a in mine for b in theirs)
+        }
+        found = [other for other in found if other not in apart]
     from controller_inbox.links import one_senders
 
     if one_senders(getattr(me, "invoice_key", "")):
@@ -1211,14 +1230,19 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     if _talk(me) and not own_file:
         # Written about an invoice in its conversation, from its side: no copy of it. From anyone else (a lookalike
         # the fraud check didn't catch), it keeps a "Code and enter" of its own, so it is compared with the invoice.
-        invoices = [other for other in found if other in conversation and other in heads and not _talk(heads[other])]
-        return [] if any(_sent_to(heads[other], me) for other in invoices) else invoices
+        billed = [other for other in found if other in conversation and other in heads and not _talk(heads[other])]
+        return [] if any(_sent_to(heads[other], me) for other in billed) else billed
     if me.received_at and not _replying(me):
         found = [
             other for other in found
             if not (other in conversation and other in heads and _replying(heads[other]) and (heads[other].received_at or "") > me.received_at)
         ]
     return found
+
+
+def _made_out_to(attachments, own: set[str]) -> set[str]:
+    """The names the files of an email are made out to."""
+    return {name for att in attachments if (name := invoices.made_out_to(att.extracted_text or "", own))}
 
 
 def _cancels(number: str | None, subject: str, body: str, flags: list[str]) -> bool:
@@ -1295,6 +1319,41 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
         elif not flagged and (_doubtful(head) or (_replying(head) and _has_invoice_file(head))):
             again.append(head.id)
     _refile_others(store, settings, again, now=now)
+
+
+# A sum in a reply that is about something else than what the bill asks ("a late fee of $50 applies", "thanks for your
+# payment of ..."), unless the same words say it is the bill's new figure.
+_OTHER_SUM = when_used(r"\b(?:fees?|surcharge|interest|penalt\w+|retainage|P\.?O\.?|purchase order|account balance|open invoices|received|your (?:payment|check|cheque)|paid)\b", re.I)
+_NEW_FIGURE = when_used(r"\b(?:revised|corrected|amended|correct amount|new (?:total|amount)|(?:amount|balance|total) (?:is )?(?:now )?due)\b", re.I)
+
+
+# "The due date is now December 24": read as "Due date: December 24".
+_DAY_MOVED = when_used(r"\b(?:due date (?:is now|(?:has |was )?(?:been )?(?:changed|moved) to)|(?:changed|moved) the due date to)\s+", re.I)
+
+
+def _wake_revised(store: Store, record: EmailRecord, conversation: set[str], said: str, ours: Collection[str], *, anchor: date, today: date) -> None:
+    """Bring back a bill put away until later (later.py) when a reply from its side, which brings no invoice file and so
+    gets no task of its own, gives another amount for it or an earlier day. A plain resend leaves it where it is, and so
+    does anything held or cautioned, or a colleague's word."""
+    if not _talk(record) or _doubtful(record) or domain_matches(domain_of(record.sender_email or ""), list(ours)):
+        return
+    away = [one for one in store.later_days() if one in conversation and one != record.id]
+    if not away:
+        return
+    own = own_words(said or "")
+    about_this = "\n".join(line for line in re.split(r"(?<=[.!?])\s+|\n", own) if _NEW_FIGURE.search(line) or not _OTHER_SUM.search(line))
+    amount = extract_fields(about_this, as_of=anchor).primary_amount
+    day = min(extract_fields(_DAY_MOVED.sub("due date: ", own), as_of=anchor).due_dates, default="")
+    about = invoice_key(record.extracted.primary_invoice)
+    for bill in store.get_emails(away).values():
+        if _talk(bill) or _doubtful(bill) or bill.category != DocumentType.AP_INVOICE or not _sent_to(bill, record):
+            continue
+        if (about and invoice_key(bill.extracted.primary_invoice) != about) or (bill.received_at or "") > (record.received_at or ""):
+            continue
+        was = bill.extracted.primary_amount
+        changed = amount is not None and was is not None and abs(amount - was) >= 0.005
+        if changed or (day and bill.due_day and day < bill.due_day):
+            store.set_later(bill.id, "", back=today.isoformat())
 
 
 def _paid_word(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
@@ -1436,6 +1495,7 @@ def score_again(
                                                 invoice_key="")
     me.invoice_key = invoice_key(fields.primary_invoice)
     me.invoice_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
+    me.attachments = email.attachments
     _as_when_first_read(me)  # judged under ``check``, the level it is filed again under
     holders = numbers.holders(fields.primary_invoice) if numbers else _holders(store, fields.primary_invoice)
     # What its invitation is: its .ics file, else the meetings saved from it (an Outlook meeting request has no file).
@@ -1555,6 +1615,7 @@ def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     me = heads[0]
     _as_when_first_read(me)
+    me.attachments = email.attachments
     return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud, asks=_asks_when_paid(email),
                     cancels=not me.invoice_file and _cancels(email.extracted.primary_invoice, email.subject, email.body_text, []))
 

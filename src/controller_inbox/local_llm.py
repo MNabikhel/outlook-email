@@ -25,7 +25,7 @@ import threading
 import weakref
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
@@ -237,12 +237,13 @@ def stoppable():
 
 def _model_http(name: str):
     """``http_method`` for a call that asks the model for an answer: within ``hanging_up``, on a connection of its
-    own that the user's Stop can close (the shared client's connections are shared with other calls)."""
+    own that the user's Stop can close (the shared client's connections are shared with other calls). A reply in one
+    piece is watched as it arrives (``_watch``): one trickled a byte at a time would otherwise be waited on for ever."""
     call = http_method(name)
     handle = _hang_up.get()
-    if handle is None or call != getattr(shared_client(), name):
+    if call != getattr(shared_client(), name) or (handle is None and name == "stream"):
         return call
-    trace = {"trace": handle.trace}
+    trace = {"trace": handle.trace} if handle else {}
     if name == "stream":
 
         @contextmanager
@@ -253,8 +254,11 @@ def _model_http(name: str):
         return stream
 
     def post(url: str, **options) -> httpx.Response:
-        with _model_client() as client:
-            return client.post(url, extensions=trace, **options)
+        with _model_client() if handle else nullcontext(shared_client()) as client:
+            with client.stream("POST", url, extensions=dict(trace), **options) as response:
+                _watch(response)
+                response.read()
+            return response
 
     return post
 
@@ -390,7 +394,9 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
         response = http_method("get")(base + "/models", headers=auth_headers(settings), timeout=timeout)
         response.raise_for_status()
         payload = response.json()
-        listed = payload.get("data", []) if isinstance(payload, dict) else []
+        if not (isinstance(payload, dict) and "data" in payload):
+            raise ValueError("not a list of models")  # some other program's server
+        listed = payload["data"] or []
         ids = [str(item.get("id")) for item in listed if isinstance(item, dict) and item.get("id")]
         status.reachable = True
         status.models = ids
@@ -462,9 +468,27 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
             # It answered a moment ago: a model server loading a model or reading a long prompt can take longer than
             # this check allows. It is busy, not gone, and the chat still uses it (a later check asks again).
             return before
-        status.error = _short_error(exc)
+        status.error = _not_answering(exc)
     _status_cache[key] = (time.monotonic(), status, 0.0)
     return status
+
+
+def _not_answering(exc: Exception) -> str:
+    """Why the check for a model server found none, for the line on the page: no error as a program writes it."""
+    if isinstance(exc, httpx.UnsupportedProtocol):
+        return "that isn't a web address: it starts with http://"
+    if isinstance(exc, httpx.ConnectError):
+        return "nothing answered there"
+    if isinstance(exc, httpx.TimeoutException):
+        return "it took too long to answer"
+    code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+    if code in (401, 403):
+        return "it asks for a key CloseDesk doesn't have"
+    if code >= 500:
+        return "it had an error of its own"
+    if isinstance(exc, httpx.TransportError):
+        return "it closed the connection"
+    return "something else answered there, not LM Studio"
 
 
 @dataclass
@@ -661,8 +685,9 @@ def _pick_model(
     if not ids:
         return "" if requested in {"", "local-model"} else requested
     others = [item for item in ids if not document_reader(item)]
-    usable = [item for item in others if "embed" not in item.lower()]
-    return (usable or others or [""])[0]
+    # By the model's own name, not the folders it is in; "embedded" is not a search model.
+    usable = [item for item in others if not re.search(r"embed(?!ded)", re.split(r"[\\/]", item)[-1], re.I)]
+    return (usable or [""])[0]  # one that only searches can't answer
 
 
 # The chat model last seen loaded in LM Studio, kept in the data folder: asked for (and so loaded) when nothing is.
@@ -1038,6 +1063,27 @@ class ReaderStats:
         return statistics.median(self.times) if self.times else self.average_seconds
 
 
+# What the other model servers are called on the page.
+_SERVER_NAMES = {"ollama": "Ollama", "llama.cpp": "llama.cpp's server", "": "your model server"}
+
+
+def _other_server(settings: Settings) -> str | None:
+    """Which server answers when it isn't LM Studio ("ollama", "llama.cpp" or ""), where CloseDesk can't load a model
+    or set its context; None for LM Studio, or when nothing answers."""
+    status = check_model(settings)
+    return status.server if status.reachable and not status.lm_studio else None
+
+
+def _longer_context(settings: Settings) -> str:
+    """What to do about emails too long for the model."""
+    server = _other_server(settings)
+    if server is None:
+        return "Give it a longer context in Settings → Local model"
+    from controller_inbox.agent import _RAISE_CONTEXT  # it imports this module
+
+    return f"To read longer ones, {_RAISE_CONTEXT.get(server, _RAISE_CONTEXT[''])}"
+
+
 # What happens to the mail a stopped reading left, said with why it stopped.
 READ_NEXT_TIME = "The emails not read yet are read the next time mail is processed."
 # How many emails in a row the reading goes on after when the server answers but nothing usable comes back: a few hard
@@ -1127,8 +1173,8 @@ class LocalReader:
             return None
         except ContextOverflow as exc:
             return self._failed(
-                str(exc), stopped=f"{_IN_A_ROW} emails in a row were longer than the local model can read at once. Give it "
-                "a longer context in Settings → Local model", unusable=True,
+                str(exc), stopped=f"{_IN_A_ROW} emails in a row were longer than the local model can read at once. "
+                f"{_longer_context(self.settings)}", unusable=True,
             )
         if parsed is None:
             if isinstance(stuck := _empty_reply(self.settings, self.model, self._max_tokens, reply), ThinksTooLong):
@@ -1354,7 +1400,7 @@ def _json_objects(content: str):
                 try:
                     data = json.loads(candidate)
                     break
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):  # also a number or a nest of brackets with no end to it, or too long
                     continue
         if isinstance(data, dict):
             yield data
@@ -1375,6 +1421,12 @@ def _chat_request(
         "stream": stream,
     }
     return url, payload
+
+
+def _error_in_reply(data) -> None:
+    """A reply sent as a success that only says what went wrong: raised as that failure, not read as an empty answer."""
+    if isinstance(data, dict) and data.get("error") and not data.get("choices"):
+        _stream_error(data["error"])
 
 
 def _first_choice(data) -> dict:
@@ -1560,6 +1612,7 @@ def _complete_text(
             data = response.json()
         except ValueError as exc:
             raise httpx.DecodingError(f"unexpected reply: {exc}") from exc
+        _error_in_reply(data)
         reply = _reply_from(data, opened=model in _opens_think)
         _learn_think_tags(model, reply)
         if reply.content:
@@ -1833,11 +1886,13 @@ def _stream_pieces(
     ``thoughts``: the reasoning is yielded too, as ``Thought`` pieces, whether in its own field or in think tags.
     ``opened``: the model's template opens <think> in the prompt (``_opens_think``): what comes before its "</think>"
     is reasoning."""
+    watched = _watch(response)
     if "text/event-stream" not in response.headers.get("content-type", ""):
         try:
             data = json.loads(response.read() or b"{}")
         except ValueError as exc:
             raise httpx.DecodingError(f"unexpected reply: {exc}") from exc
+        _error_in_reply(data)
         whole = _reply_from(data, opened=opened)
         reply.reasoning, reply.finish, reply.lone_close = whole.reasoning, whole.finish, whole.lone_close
         if whole.content:
@@ -1877,6 +1932,8 @@ def _stream_pieces(
         if choice.get("finish_reason"):
             reply.finish = str(choice["finish_reason"])
         content = part.get("content") if isinstance(part.get("content"), str) else ""
+        if watched and (choice.get("finish_reason") or any(value for key, value in part.items() if key != "role")):
+            watched.heard = time.monotonic()  # this piece carried something: not a keep-alive
         if content or reasoned:
             # Timed for the estimates: the first piece comes once the model has read the prompt.
             reply.last_at = time.perf_counter()
@@ -1919,6 +1976,38 @@ def _stream_pieces(
         yield rest
     if cut:
         raise CutShort("the connection to the model closed before the reply was finished")
+
+
+# Keep-alives, empty pieces and stray bytes show the server is there, not that the reply is getting anywhere: they are
+# waited on for this many times as long as silence is. A laptop reading a long prompt can send them for a long while.
+KEEP_ALIVE_WAITS = 3
+
+
+class _Watched(httpx.SyncByteStream):
+    """A reply's bytes as they come, ended when nothing but keep-alives has come for ``allowed`` seconds. Each byte
+    starts httpx's own time limit again, so without this such a reply is waited on for ever."""
+
+    def __init__(self, stream: httpx.SyncByteStream, allowed: float, request: httpx.Request) -> None:
+        self.stream, self.allowed, self.request = stream, allowed, request
+        self.heard = time.monotonic()
+
+    def __iter__(self):
+        for chunk in self.stream:
+            if time.monotonic() - self.heard > self.allowed:
+                raise httpx.ReadTimeout("only keep-alives came", request=self.request)
+            yield chunk
+
+    def close(self) -> None:
+        self.stream.close()
+
+
+def _watch(response) -> _Watched | None:
+    request = getattr(response, "_request", None)
+    wait = _wait_of(request.extensions.get("timeout", {}).get("read")) if request else 0.0
+    if not wait or not isinstance(getattr(response, "stream", None), httpx.SyncByteStream):
+        return None
+    response.stream = _Watched(response.stream, wait * KEEP_ALIVE_WAITS, request)
+    return response.stream
 
 
 def _stream_error(error) -> None:
@@ -2785,6 +2874,7 @@ def _chat_with_tools(
             data = response.json()
         except ValueError as exc:
             raise httpx.DecodingError(f"unexpected reply: {exc}") from exc
+        _error_in_reply(data)
         reply = _tool_reply(data)
         if reply.content or reply.calls:
             return reply
@@ -2805,7 +2895,7 @@ def _arguments(text: str) -> dict:
     for _attempt in range(2):
         try:
             value = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
             break
         if not isinstance(value, str):
             break
@@ -3024,6 +3114,12 @@ def memory_advice(settings: Settings, offer: dict | None = None) -> str:
     except Exception:  # noqa: BLE001 - the advice is said all the same
         return MEMORY_ADVICE
     key, loaded = status.key, status.context_length
+    if status.reachable and not status.lm_studio:
+        return (
+            "The model is likely too big for this computer's memory. CloseDesk only needs a small one: a 3B to 8B model "
+            f"is plenty and answers faster. Load a smaller one in {_SERVER_NAMES.get(status.server, 'your model server')}, "
+            "or give this one a shorter context there."
+        )
     if not (status.lm_studio and key and loaded > 0):
         return MEMORY_ADVICE
     first = (
@@ -3080,6 +3176,8 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
     if ran_out_of_memory(exc):
         advice = memory_advice(settings, offer) if settings is not None else MEMORY_ADVICE
         return "The local model ran out of memory before it could answer. " + advice
+    if isinstance(exc, ContextOverflow):  # its words are the server's JSON
+        return "This was too long for the local model to read at once. Give it a longer context: in Settings → Local model for LM Studio, or in your model server's own settings."
     if isinstance(exc, CutShort):
         return "The connection to the local model closed before its reply was finished. Ask again."
     if isinstance(exc, ThinksTooLong):

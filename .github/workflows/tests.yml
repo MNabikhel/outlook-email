@@ -54,8 +54,8 @@ jobs:
           - os: ubuntu-latest
             python: "3.14"
     runs-on: ${{ matrix.os }}
-    # Windows' and macOS's runners take about 20 minutes for the suite; the limit leaves room for a slow runner.
-    timeout-minutes: 45
+    # Windows' runners take up to 45 minutes for the suite; the limit leaves room for a slow runner.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

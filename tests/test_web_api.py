@@ -350,7 +350,7 @@ def test_files_of_a_suspected_fraud_email_are_never_shown(files_client, store, m
     assert refused.status_code == 403 and "payment fraud" in refused.json()["detail"]
     assert files_client.get(f"/inbox/{scam.id}/files/1/download").status_code == 403
     # Once someone verified it by phone and marked it safe, the file opens.
-    assert post(files_client, f"/api/mail/{scam.id}/fraud", {"choice": "safe:email", "note": "Called them."}).status_code == 200
+    assert post(files_client, f"/api/mail/{scam.id}/fraud", {"choice": "safe:email", "release": True, "note": "Called them."}).status_code == 200
     opened = api(files_client, f"/api/mail/{scam.id}/files/1")
     assert any("Remit to account" in part["text"] for part in opened["parts"])
     assert "clip" in api(files_client, f"/api/mail/{scam.id}")["attachments"][0]

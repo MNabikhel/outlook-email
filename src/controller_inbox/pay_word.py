@@ -196,6 +196,9 @@ _APP = when_used(
 _HASH = when_used(r"(?<![\w#])#\s?(\d{1,3})(?![\w-]|[.,/]\d)")
 # What a stop waits for is about something else: "until we have the waiver for pay app 3".
 _REASON = when_used(r"\b(?:until|till|because|since|pending|once|unless|before|as\s+(?:we|they|the)|for\s+(?:lack|the\s+waiver))\b", _I)
+# "Hold all Cobalt payments", "don't pay anything to Cobalt": and not "all but the retainage".
+_ALL_THEIRS = when_used(r"\b(?:all|every(?:thing)?|anything|any)\b", _I)
+_BUT_SOME = when_used(r"\b(?:but|except|excluding|besides|other\s+than|apart\s+from)\b", _I)
 _REST = when_used(r"\b(?:the\s+)?(?:others?|rest|remaining|everything\s+else)\b", _I)
 
 
@@ -455,7 +458,10 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
     apps = _apps_in(note.text) | {int(n) for n in _HASH.findall(about)}
     out = []
     for bill in named:
-        if _several([other for other in named if other["_number"] == bill["_number"] and other["_app"] == bill["_app"]]):
+        same = [other for other in named if other["_number"] == bill["_number"] and other["_app"] == bill["_app"]]
+        # The parts of one invoice (a deposit and a balance) are one invoice: the OK is for each, or the one whose sum it says.
+        parts = len({other["id"] for other in same}) == 1 and all("#part" in other["key"] for other in same)
+        if (_several(same) and not parts) or (parts and len(same) > 1 and amounts & figures and bill["amount"] not in amounts):
             continue
         if bill["id"] != note.id and _stamp(bill["received_at"]) > note.at:
             continue
@@ -478,6 +484,10 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
     head = _REASON.split(said.clause, maxsplit=1)[0]
     around = [bill for bill in pool if bill["id"] == note.id] or [bill for bill in pool if bill["id"] in note.talk]
     if _REST.search(head) and (others := _named_in(said.words, note, pool, today)):
+        # "On app 4 pay $40,000 only and hold the rest": the rest of that bill's money, not the other bills.
+        paid = [float(re.sub(r"[^\d.]", "", money).strip(".") or 0) for money in _MONEY.findall(said.words)]
+        if len({_same(bill) for bill in others}) == 1 and paid and all(bill["amount"] is not None and max(paid) < bill["amount"] for bill in others):
+            return others, False
         left = {_same(bill) for bill in others}
         rest = [bill for bill in around if _same(bill) not in left]
         return rest, not rest
@@ -496,6 +506,8 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
         return named, bool(doubted)
     if _unknown_number(said.clause, today):
         return [], True
+    if vendors and _ALL_THEIRS.search(head) and not apps and not _BUT_SOME.search(head) and (theirs := _from_them(pool, vendors)):
+        return theirs, False  # "Hold all Cobalt payments": every bill of theirs, with nothing to ask
     if vendors or whose:
         fits = [bill for bill in (_from_them(around, vendors) if vendors else around) if not strange(bill) or vendors]
         if apps:
@@ -521,6 +533,13 @@ def _before(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> 
         if named := _named_in(part, note, pool, today):
             return named
     return []
+
+
+def _by_sum(note: Note, pool: _Pool, today: date) -> list[dict[str, Any]]:
+    """The bills an email names by their vendor and their exact amount, with no number: "Falcon's release of $23,780.00"."""
+    vendors = _vendors_in(note.unsigned(note.text, pool), pool)
+    amounts = set(_fields(note.text, today).amounts) if vendors else set()
+    return [bill for bill in _from_them(pool, vendors) if bill["amount"] in amounts and _stamp(bill["received_at"]) <= note.at] if amounts else []
 
 
 def _unknown_number(words: str, today: date) -> set[str]:
@@ -579,7 +598,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             elif said.doubt:
                 tell(_on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)], said, _RANKS["doubt"])
             elif said.kind == "wrote":
-                tell(_named_in(said.clause, note, pool, today), said, _RANKS["wrote"])
+                tell(_named_in(said.clause, note, pool, today) or _by_sum(note, pool, today), said, _RANKS["wrote"])
         if unplaced and not any(rank == _RANKS["hold"] for rank, _said in kinds.values()) and note.id not in settled:
             asks.append(unplaced)
         if note.own:

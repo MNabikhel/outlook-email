@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import web
+from controller_inbox.models import DocumentType, ExtractedFields
 from controller_inbox.store import QUICK_FILTERS, amount_spellings
 
 
@@ -60,7 +61,37 @@ def test_the_version_changes_when_one_task_is_done_and_another_opened_again(clie
 def test_flagged_mail_is_counted_by_what_it_still_needs(client, loaded):
     before = client.get("/api/fraud").json()["counts"]
     held = next(email.id for email in loaded.list_emails(held=True))
-    assert client.post(f"/api/mail/{held}/fraud", json={"choice": "safe:email"}).status_code == 200
+    assert client.post(f"/api/mail/{held}/fraud", json={"choice": "safe:email", "release": True}).status_code == 200
     after = client.get("/api/fraud").json()
     assert after["counts"] == {**before, "held": before["held"] - 1, "cleared": before["cleared"] + 1}
     assert after["flagged"][-1]["id"] == held, "cleared mail comes last"
+
+
+def test_amounts_keeps_only_the_mail_that_shows_one(client, loaded):
+    """A figure beside several invoices it may be only one of, or one that couldn't be told apart, isn't shown: the
+    Amounts filter and its count leave those out, as the page does with the rows it has."""
+    first, second, third, taught = [email.id for email in loaded.list_emails(only="money", limit=4)]
+
+    def asks(email):
+        email.category = DocumentType.REPLY_NEEDED
+        email.extracted = ExtractedFields(invoice_numbers=["20001", "30001"], amounts=[850.0])
+
+    def unsure(email):
+        email.extracted = ExtractedFields(amounts=[1.0, 2.0], amount_unsure=True)
+
+    def paid(email):  # what a customer writes they paid for them is known, and shown
+        email.category = DocumentType.REMITTANCE_ADVICE
+        email.extracted = ExtractedFields(invoice_numbers=["20001", "30001"], amounts=[850.0])
+
+    def said(email):
+        email.category = DocumentType.REPLY_NEEDED
+        email.extracted = ExtractedFields(invoice_numbers=["20001", "30001"], taught={"total": {"value": "850.00", "by": "you"}})
+
+    for email_id, change in ((first, asks), (second, unsure), (third, paid), (taught, said)):
+        loaded.change_email(email_id, change)
+    everything = client.get("/api/mail").json()
+    shown = {row["id"] for row in everything["items"] if row["amount"] is not None}
+    assert {third, taught} <= shown and not {first, second} & shown
+    kept = client.get("/api/mail", params={"only": "money"}).json()
+    assert {row["id"] for row in kept["items"]} == shown
+    assert client.get("/api/mail", params={"limit": 2}).json()["filters"]["money"] == kept["total"] == len(shown)
