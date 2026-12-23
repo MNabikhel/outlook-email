@@ -1669,11 +1669,18 @@ _TOTAL_LINE = when_used(
 
 
 def ends_in_credit(text: str) -> bool:
-    """Whether the last total printed is a credit: there is nothing to pay."""
-    last = None
+    """Whether the last total printed is a credit: there is nothing to pay. Not where that is a plain "Total" (a column
+    of credits, say) under an amount due that asks for another sum."""
+    last = due = None
     for last in _TOTAL_LINE.finditer(text):
-        pass
-    return last is not None and last.group(1) is not None
+        if "due" in last.group(0).lower() and last.group(1) is None:
+            due = last
+    if last is None or last.group(1) is None:
+        return False
+    if due is None or not re.match(r"(?i)\W*total(?!\s+(?:amount\s+)?due)", last.group(0)):
+        return True
+    asked, credit = (float(re.search(r"[\d,]+\.\d\d", one.group(0))[0].replace(",", "")) for one in (due, last))
+    return asked in (0, credit)
 
 
 # A line that says money was already paid, and the plain "Balance" under it: what is left to pay.
