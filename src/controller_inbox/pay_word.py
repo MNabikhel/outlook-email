@@ -211,9 +211,20 @@ def _apps_in(text: str) -> frozenset[int]:
     return frozenset(found)
 
 
+# "invoice PO-4007", "inv no. PO-4007": a vendor whose own invoice numbers start "PO". "the invoice for PO-4007" is not.
+_CALLED_INVOICE = when_used(r"\b(?:invoice|inv|bill)\b\.?\s{0,3}(?:(?:no\.?|number)\s{0,3})?#?\s{0,3}$", _I)
+_PO_AS_ONE_WORD = when_used(r"po-?\d[\w-]*", _I)
+
+
 def _unlabelled(text: str) -> str:
     """The text without the numbers that are no invoice's: jobs, POs, codes, amounts and days."""
-    for pattern in (_MONEY, _LABELLED, _DAY, _APP):
+    def no_invoices(match: re.Match[str]) -> str:
+        own = _PO_AS_ONE_WORD.fullmatch(match.group(0)) and _CALLED_INVOICE.search(match.string, max(0, match.start() - 24), match.start())
+        return match.group(0) if own else " "
+
+    text = _MONEY.sub(" ", text)
+    text = _LABELLED.sub(no_invoices, text)
+    for pattern in (_DAY, _APP):
         text = pattern.sub(" ", text)
     return text
 
