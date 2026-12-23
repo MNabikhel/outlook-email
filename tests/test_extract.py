@@ -338,6 +338,7 @@ def test_relative_dates_anchor_to_the_received_date(store: Store, settings: Sett
     class Check:
         level = "none"
         passes_on = False
+        cuts_quote = False
 
     again = rescore_stored(store, settings, record, Check(), now=NOW)
     assert again.extracted.due_dates == ["2026-09-29"]
