@@ -1315,12 +1315,17 @@ def _say_the_balance(bill: dict[str, Any], filed: dict[str, Any]) -> None:
 
 def _mark_balances_that_only_mention(store: Store, bills: list[dict[str, Any]]) -> None:
     """The same of a reminder whose words name the invoice ("LS-4471 is due Monday") with no number read from them."""
+    by_sender: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for filed in bills:
+        if filed["counted"] and filed["_from"] and filed["_sha256"] and len(filed["invoice"]) >= 4:
+            by_sender[filed["_from"]].append(filed)
     for bill in bills:
-        if not bill["counted"] or bill["invoice"]:
+        if not bill["counted"] or bill["invoice"] or bill["_sha256"] or not bill["_from"]:
             continue
+        words = bill["_words"].lower()
         named = [
-            filed for filed in bills
-            if filed["counted"] and len(filed["invoice"]) >= 4 and re.search(rf"(?<![\w-]){re.escape(filed['invoice'])}(?![\w-])", bill["_words"], re.I)
+            filed for filed in by_sender.get(bill["_from"], ())
+            if filed["counted"] and filed["invoice"].lower() in words and re.search(rf"(?<![\w-]){re.escape(filed['invoice'])}(?![\w-])", bill["_words"], re.I)
         ]
         if len(named) == 1 and named[0]["id"] not in store.different_bills(bill["id"]) and _gives_a_lower_balance(bill, named[0]):
             _say_the_balance(bill, named[0])
