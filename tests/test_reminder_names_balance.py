@@ -91,3 +91,17 @@ def test_a_new_charge_that_speaks_of_a_balance_is_owed_too(store, settings, word
     _mail(store, settings, "first", "Invoice LS-4471", "See attached.", sender=VENDOR, days=6, files=[_billed_to("Harbor Rental LLC")])
     _reminder(store, settings, body=words)
     assert _rows(store, settings)[0]["totals"] == ["$9,020.50"]
+
+
+def test_two_reminders_of_one_balance_say_it_once_on_the_invoice(store, settings):
+    _original(store, settings)
+    for name, days in (("one", 3), ("two", 1)):
+        _mail(store, settings, name, "Checking in", "Friendly reminder, LS-4471 is due Monday. The balance is $8,000.00.", sender=VENDOR, days=days)
+    assert _rows(store, settings)[1]["first"]["note"].count(SAYS) == 1
+
+
+def test_a_bill_with_a_note_of_its_own_leaves_the_other_its_note(store, settings):
+    _bill(store, settings, "LS-4471", "8,420.50", sender=VENDOR, name="first", days=6, files=[_file("LS-4471", "8420.50")])
+    _mail(store, settings, "second", "Invoice LS-4471", "Invoice number: LS-4471\nAmount due: $8,000.00\nDue date: December 23, 2026", sender=VENDOR, days=1)
+    _found, rows = _rows(store, settings)
+    assert "with a different amount" in rows["second"]["note"], rows["first"]["note"]

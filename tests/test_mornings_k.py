@@ -73,16 +73,17 @@ def test_a_task_opened_again_stays_open(store, settings, then):
     assert [day for _title, day in open_tasks(store)] == ["2027-03-05"]
 
 
-@pytest.mark.parametrize("then", ["Never mind, I found it. No need to reply.", "Take until Friday on this."])
+@pytest.mark.parametrize("then", ["Never mind, I found it. No need to reply.", "Take until Friday on this, the pre-read moved."])
 def test_sorting_the_mail_again_changes_nothing_more(store, settings, then):
     from controller_inbox import sort_again
 
     two(store, settings, then)
-    before = [(task.title, task.due_date, task.status, task.source) for task, _email in store.list_actions(status=None)]
+    before = [(task.title, task.due_date, task.status, task.source, task.detail) for task, _email in store.list_actions(status=None)]
+    assert any(" wrote on Tue Feb 23 " in detail for *_rest, detail in before)
     with store.connect() as conn:
         conn.execute("UPDATE emails SET read_version = 0")
     sort_again.run(store, settings, now=ASKED + timedelta(days=3))
-    assert [(task.title, task.due_date, task.status, task.source) for task, _email in store.list_actions(status=None)] == before
+    assert [(task.title, task.due_date, task.status, task.source, task.detail) for task, _email in store.list_actions(status=None)] == before
 
 
 def test_a_tick_on_one_line_of_a_close_calendar_is_that_lines_alone(store, settings):

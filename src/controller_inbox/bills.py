@@ -1275,7 +1275,9 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 _mark_part_paid(bill, max(rest, key=lambda other: other["received_at"]))
         # What only a replaced one differs from is no question any more.
         for bill in same:
-            if bill["counted"] and bill["note"] == DIFFERENT_AMOUNT and not any(other is not bill and other["counted"] and other["note"] == DIFFERENT_AMOUNT for other in same):
+            if bill["counted"] and bill["note"] == DIFFERENT_AMOUNT and not any(
+                other is not bill and other["counted"] and (other["note"] == DIFFERENT_AMOUNT or other["_from"] == bill["_from"] and other["amount"] != bill["amount"]) for other in same
+            ):
                 bill["note"] = ""
         _say_earlier_day(same)
         for bill in same:
@@ -1350,7 +1352,8 @@ def _say_the_balance(bill: dict[str, Any], filed: dict[str, Any]) -> None:
     said = f"They give {fmt_money(bill['amount'], symbol=symbol_for(bill['currency']))} as the balance: check which holds"
     # Both are added up: which holds is for you to say, and a sum too many is seen where one too few isn't.
     bill["note"] = said
-    filed["note"] = ". ".join(part for part in (filed["note"], said) if part)
+    if said not in filed["note"]:
+        filed["note"] = ". ".join(part for part in (filed["note"], said) if part)
 
 
 def _mark_balances_that_only_mention(store: Store, bills: list[dict[str, Any]]) -> None:

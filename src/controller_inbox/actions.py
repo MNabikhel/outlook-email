@@ -867,9 +867,15 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
     return not day or len(bills) == 1 or a_part or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
+# What ``follow_ups`` adds to a task: each reply says it once, so it is kept when the first email is read again.
+_SAID_LATER = when_used(r" (?:wrote|asked again) on \w{3} \w{3} \d{1,2}\b")
+
+
 def _as_left(item: ActionItem, old: ActionItem) -> ActionItem:
-    """``item`` as the new reading of ``old``."""
-    return replace(item, id=old.id, status=old.status, created_at=old.created_at)
+    """``item`` as the new reading of ``old``, with what a later email said of it."""
+    more = old.detail[len(item.detail):] if old.detail.startswith(item.detail) else ""
+    detail = old.detail if _SAID_LATER.search(more) else item.detail
+    return replace(item, id=old.id, status=old.status, created_at=old.created_at, detail=detail)
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
