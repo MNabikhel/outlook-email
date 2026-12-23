@@ -575,4 +575,4 @@ def subjects_alike(one: str, other: str) -> bool:
 
 def _like(subject: str) -> str:
     """A subject without its "RE:", numbers and dates: "Weekly pack 3" and "RE: Weekly pack 4" are alike."""
-    return _norm(re.sub(r"\S*\d\S*", " ", _ANSWERS.sub("", subject or "")))
+    return _norm(re.sub(r"(?<!\S)\S*\d\S*", " ", _ANSWERS.sub("", subject or "")))

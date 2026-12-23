@@ -412,10 +412,10 @@ _NEXT_JOB = (
     + _JOB + r"\s+(?:(?:me|us|him|her|them|out|over|up|down)\s+)*(?:the|a|an|your|my|our|his|her|their|any|all|some|who|where|how|why|what|which|to\s+the|for\s+the|\$?\d[\w,.]*|[A-Z][a-z]+)\s+\S)"
 )
 _AND_DO = when_used(
-    r"(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*" + _NEXT_JOB
+    r"(?<!\s)(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*" + _NEXT_JOB
 )
 # "Send me the schedule, confirm the balance and chase the waiver": a comma parts them too, when an "and" ends the list.
-_COMMA_DO = when_used(r"\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
+_COMMA_DO = when_used(r"(?<!\s)\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
 # The first half is no whole job of its own: "sign the form and mail the original", "pull the tickets and send me the total".
 _FIRST_HALF = when_used(r"\b(?<!\bthe )(?<!\ba )(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
 _FINISHES = when_used(r"(?:find\s+out|approve|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)

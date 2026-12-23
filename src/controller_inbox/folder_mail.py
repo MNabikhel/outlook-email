@@ -1233,7 +1233,7 @@ def _split_address(raw: str) -> tuple[str, str]:
         brackets = list(re.finditer(r"<([^<>]+)>", raw))
         if not brackets:
             # Several addresses ("a@evil.com, b@taz.com"): the first, so a trusted one listed after it isn't taken.
-            first = re.search(r"[^\s,;<>\"]+@[^\s,;<>\"]+", raw)
+            first = re.search(r"(?<![^\s,;<>\"])[^\s,;<>\"]+@[^\s,;<>\"]+", raw)
             return (raw, first.group(0)) if first else (raw, "")
         email = brackets[-1].group(1).strip()
         name = raw[: brackets[-1].start()].strip().strip('"')
