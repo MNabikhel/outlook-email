@@ -61,6 +61,8 @@ def test_a_day_gone_by_is_not_a_coming_one(store, settings):
     "Dana, the lads finished the fence on Tuesday. I quoted two thousand six hundred dollars and you paid me eight hundred up front so it's the rest I'm after.",
     "Hello, the difference on your account is $84.10. Could you square it when you get a moment?",
     "Morning, dropped a load of logs round the back. Ninety five. Cash or transfer either's fine, by new year if you can.",
+    "hiya, did the windows fri. 60 quid same as usual. cheers jo",
+    "Six chairs are finished, four hundred and twenty. Please make sure someone lets me in. Payment on delivery.",
     "Shoot fee 350, less the 100 deposit = 310 to pay. My usual 30 days from 15 December.",
     "Tab for the coffee cart in December comes to 87.50. You can square it with me on the 8th.",
 ])

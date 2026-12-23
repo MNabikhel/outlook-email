@@ -1601,6 +1601,11 @@ def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bo
     return earlier.isoformat() if earlier >= since else day
 
 
+# Something else that follows, arrives or is collected by a day, and what would make the day the money's after all.
+_OTHER_THINGS_DAY = when_used(r"\b(?:will\s+(?:follow|arrive|ship|be\s+(?:sent|delivered|emailed))|to\s+follow|due\s+(?:for|to\s+be)\s+(?:collect\w*|deliver\w*|install\w*|inspect\w*|servic\w*))\b", re.IGNORECASE)
+_FOR_THE_MONEY = when_used(r"\b(?:pay\w*|paid|remit\w*|settl\w+|money|cheques?|checks?|transfer|funds?)\b", re.IGNORECASE)
+
+
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     """The days the text names as due, in the order it does. On a bill (``billed``) the day it says it is due comes
     before any other day it asks for something by ("let me know by Tuesday if the PO is right"). The last day of an
@@ -1631,6 +1636,8 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
             clause += re.split(r"[;\n]|\.(?:\s|$)", text[match.end() : match.end() + 80])[0]
             if _DISCOUNT.search(clause) or _when_done(match, as_of):
                 continue
+            if _OTHER_THINGS_DAY.search(clause) and not _FOR_THE_MONEY.search(clause):
+                continue  # "the statement will follow by Friday", "due for collection on Friday"
         (owed if match.group("owed") else asked).append(day)
         every.append(day)
     for match in _FELL_DUE.finditer(text):

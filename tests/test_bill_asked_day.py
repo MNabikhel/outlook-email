@@ -32,6 +32,8 @@ def bill_days(store, settings, line):
     "Invoice attached. Your tickets will be emailed tomorrow.",
     "Invoice attached. The show closes on 8 January.",
     "Invoice attached. The boiler service is booked for Friday.",
+    "Invoice attached. The statement will follow by Friday.",
+    "Invoice attached. The van is due for collection on Friday.",
 ])
 def test_another_things_day_is_no_day_to_pay_by(store, settings, line):
     assert bill_days(store, settings, line) == [None]

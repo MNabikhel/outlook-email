@@ -656,7 +656,8 @@ def day_to_pay(own: str, *, as_of: date) -> str | None:
     said = said or {parse_due_date(match.group(1), as_of=as_of) for match in re.finditer(r"\b(" + _DAY + r")\s+(?:check|payment|pay)\s+run\b", _straight(own)[:MOST], re.IGNORECASE)} - {None}
     if len(said) == 1:
         return said.pop()
-    days = [(one.weight, one.day) for one in days_said(own, as_of=as_of) if _FOR_PAYING.search(one.sentence) and (one.weight > 1 or _PAY_WORD.search(one.sentence))]
+    days = [(one.weight, one.day) for one in days_said(own, as_of=as_of) if _FOR_PAYING.search(one.sentence) and (one.weight > 1 or _PAY_WORD.search(one.sentence))
+            and not re.search(r"(?i)\bdue\s+(?:for|to\s+be)\s+(?:collect|deliver|install|inspect|servic)", one.sentence)]
     top = {day for weight, day in days if weight == max(days)[0]}
     return top.pop() if len(top) == 1 else None
 
