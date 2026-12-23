@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Protocol
 
 from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
+from controller_inbox import money_look
 from controller_inbox.actions import asks_to_pay_a_list, extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -281,6 +282,10 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         or _only_asks_when_paid(me, body_read)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ctx.ours),
+    )
+    actions = money_look.line(
+        actions, email_id=raw.id, subject=clean.subject, own=own_words(said), category=classified_email.document_type,
+        flags=classified_email.flags, colleague=bool(company.likely(raw, ctx.ours)), created=anchor.isoformat(),
     )
     if existing is not None:
         actions = keep_task_status(actions, tasks_before(existing))
@@ -1587,6 +1592,10 @@ def score_again(
         or _paid_word(store, email, ours)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ours),
+    )
+    fresh = money_look.line(
+        fresh, email_id=email.id, subject=email.subject, own=own_words(said or ""), category=email.category,
+        flags=email.flags, colleague=bool(company.likely(email, ours)), created=anchor.isoformat(),
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.
     before = tasks_before(email)

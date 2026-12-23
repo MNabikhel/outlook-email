@@ -62,6 +62,10 @@ _HAS_BEEN = when_used(
 )
 
 
+# Something that happened, named before the day it did.
+_AT_ONE = when_used(r"\b(?:our|the|my|your)\s+(?:\w+\s+){0,2}?(?:call|visit|meeting|chat|conversation|lunch|clean)\s+on\s+(?:the\s+)?$", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Said:
     """A day an email names, in which of its sentences, and how much it is a limit (3 a deadline, 2 a wish, 1 a day)."""
@@ -127,6 +131,9 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
                 continue
             if match.group("weekday") and not _HARD.search(before) and _THEN_IT_WAS.search(after):
                 continue
+            number = re.fullmatch(r"(\d{1,2})(?:st|nd|rd|th)", match.group("date") or "", re.IGNORECASE)
+            if number and int(number[1]) < as_of.day and _AT_ONE.search(before):
+                continue  # "following our call on the 19th": this month's, gone by
             if re.search(r"\bnot\s+(?:until|till?)\s+$", before, re.IGNORECASE):
                 continue
             hard = _HARD.search(before) or _LIMIT_AFTER.search(after)
