@@ -107,6 +107,7 @@ class Number:
     end: int
     percent: bool = False
     money: bool = False
+    rough: bool = False  # said to be a round figure ("about $12,600")
 
 
 @dataclass
@@ -159,10 +160,15 @@ def numbers_in(text: str) -> list[Number]:
         scale = _SCALE.get(suffix, 1.0)
         value = float(digits) * scale
         slack = 0.5 * 10 ** (-decimals) * scale
-        if (match["cur"] or suffix) and suffix not in {"%", "percent"} and _ROUGHLY.search(text, max(0, match.start() - 24), match.start()):
-            # Half of the last place it is written to ("$12,600": 50), and never more than 3 in 100 of it.
-            whole = digits.replace(".", "")
-            place = 10 ** (len(whole) - len(whole.rstrip("0"))) * 10 ** (-decimals) * scale
+        rough = bool(
+            (match["cur"] or suffix or text.endswith("USD ", 0, match.start()))
+            and suffix not in {"%", "percent"}
+            and _ROUGHLY.search(text, max(0, match.start() - 24), match.start())
+        )
+        if rough and not decimals:
+            # Half of the last place it is written to ("$12,600": 50), and never more than 3 in 100 of it. A figure
+            # written with decimals ("$12,600.00") is already as close as it says, rough word or not.
+            place = 10 ** (len(digits) - len(digits.rstrip("0"))) * scale
             slack = max(slack, min(0.5 * place, 0.03 * value))
         found.append(
             Number(
@@ -173,6 +179,7 @@ def numbers_in(text: str) -> list[Number]:
                 end=match.end(),
                 percent=suffix in {"%", "percent"},
                 money=bool(match["cur"]),
+                rough=rough,
             )
         )
     return found
@@ -507,6 +514,9 @@ def check_numbers(answer: str, grounding: Grounding) -> Review:
 
 
 def _same(one: Number, other: Number) -> bool:
+    """Whether ``one`` is ``other`` said again. A rough figure that was let pass doesn't vouch for an exact one."""
+    if other.rough and not one.rough:
+        return False
     return one.percent == other.percent and abs(one.value - other.value) <= max(one.tolerance, other.tolerance) + 1e-9
 
 
