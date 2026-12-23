@@ -699,6 +699,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     by_bill = {id(bill): bill for bill in pool}
     asks: list[tuple[Note, Said, list[dict[str, Any]]]] = []
     settled = {mark["note_id"] for mark in marks if mark["note_id"]}
+    by_note = {note.id: note for note in found}
     any_ok = any(mark["state"] == "ok" for mark in marks)
     for note in found:
         any_ok = any_ok or any(said.kind == "ok" for said in note.said)
@@ -716,9 +717,12 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             if said.kind == "ok":
                 # "OK to pay Harbor Rental", from the one who holds their bills: an OK for each they hold.
                 held_by_them = [bill for bill in pool if any(event["kind"] == "hold" and event["person"] == note.sender for event in events[id(bill)])]
+                held_by_them = [bill for bill in held_by_them if not _held_by_number(bill, pool, events, by_note, marks, today)]
                 tell(_to_pay(said, note, pool, today, talked) or _ok_to_vendor(said, note, held_by_them, today), said, _RANKS["ok"])
             elif said.kind in ("hold", "lift"):
                 about, ask = _on_hold(said, note, pool, today)
+                if said.kind == "lift" and _lifts_theirs(said.clause, about):
+                    about = [bill for bill in about if not _held_by_number(bill, pool, events, by_note, marks, today)]
                 if not ask:
                     about, not_these, either = _which_vendor(about, said, note, pool)
                     spared |= not_these
@@ -789,6 +793,16 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             bill.update(state)
             bill["credit"] = _credit(bill, credits, state["hold"], today)
     return {"asks": _asked(store, asks, bills, today), "any_ok": any_ok}
+
+
+def _held_by_number(bill: dict[str, Any], pool: list[dict[str, Any]], events: dict[int, list[dict[str, Any]]], by_note: dict[str, Note], marks: list, today: date) -> bool:
+    """Whether this bill was held on its own, by its number or by hand: the vendor's name alone doesn't end that."""
+    copies = [other for other in pool if _same(other) == _same(bill)]
+    if any(mark["state"] == "hold" and not mark["note_id"] and mark["email_id"] == other["id"] and _marks(mark["bill"], other["key"]) for mark in marks for other in copies):
+        return True
+    return any(
+        event["kind"] == "hold" and _named_in(event["words"], by_note[event["email_id"]], _Pool([other]), today)
+        for other in copies for event in events[id(other)])
 
 
 def _order(event: dict[str, Any]) -> tuple[datetime, int]:

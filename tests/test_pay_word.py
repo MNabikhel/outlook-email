@@ -1164,3 +1164,14 @@ def test_what_does_not_end_the_hold_on_a_vendors_payments(store, settings, words
     _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor Rental payments.", days=2)
     _mail(store, settings, "go", "Harbor", words, days=1, **({"sender": MARCUS} if sender else {}))
     assert _page(store, settings)[1]["55163"]["hold"]
+
+
+@pytest.mark.parametrize("words", ["The hold on Harbor Rental is lifted.", "Harbor Rental is off hold.", "OK to pay Harbor Rental."])
+@pytest.mark.parametrize("both", [False, True])
+def test_the_vendors_name_alone_does_not_free_a_bill_held_by_its_number(store, settings, words, both):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    if both:
+        _bill(store, settings, "55164", "250.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Hold", "Please hold invoice 55163, it is disputed.", days=2)
+    _mail(store, settings, "go", "Harbor", words, days=1)
+    assert _page(store, settings)[1]["55163"]["hold"]
