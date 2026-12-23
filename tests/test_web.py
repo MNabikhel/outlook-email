@@ -929,33 +929,35 @@ def test_the_full_email_page_marks_done_and_undoes_it(client, loaded):
 
 
 def _digests(store, count, first=date(2026, 1, 1)):
-    for i in range(count):
-        day = first + timedelta(days=i)
-        build_digest(store, as_of=day, generated_at=datetime.combine(day, datetime.min.time(), timezone.utc))
+    with store.kept_open():  # opening and closing the database for each day took much of the time on Windows
+        for i in range(count):
+            day = first + timedelta(days=i)
+            build_digest(store, as_of=day, generated_at=datetime.combine(day, datetime.min.time(), timezone.utc))
 
 
 def test_every_past_digest_is_listed_and_steps_to_the_ones_beside_it(settings, store):
-    _digests(store, 151)  # Jan 1 to May 31
+    _digests(store, 102)  # Jan 1 to April 12: more than the 100 a page shows
     client = TestClient(create_app(settings, store))
     old = client.get("/digest?date=2026-01-02").text
     assert 'href="/digest?date=2026-01-01"' in old and 'href="/digest?date=2026-01-03"' in old
     seen, path = [], "/digests"
     while path:
         page = client.get(path).text
-        assert "of 151" in page
+        assert "of 102" in page
         seen += re.findall(r'class="subj" href="/digest\?date=([\d-]+)"', page)
         more = re.search(r'<a href="(/digests\?page=\d+)">Show 100 more</a>', page)
         path = more and more.group(1)
-    assert len(seen) == 151 and seen == sorted(set(seen), reverse=True)
+    assert len(seen) == 102 and seen == sorted(set(seen), reverse=True)
 
 
 def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loaded):
     base = loaded.get_email("demo-newsletter")
-    for i in range(230):
-        email = copy.deepcopy(base)
-        email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
-        loaded.upsert_email(email)
-        loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
+    with loaded.transaction() as conn:  # saved together: one at a time took most of the test's time on Windows
+        for i in range(230):
+            email = copy.deepcopy(base)
+            email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
+            loaded.upsert_email(email, conn=conn)
+            loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00", conn=conn)
     client = TestClient(create_app(settings, loaded))
     total = len(loaded.flagged(limit=1000))
     assert total >= 230
