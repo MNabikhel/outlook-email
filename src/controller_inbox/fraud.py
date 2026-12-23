@@ -2055,6 +2055,8 @@ def record_fraud_verdict(
         if domain in FREEMAIL:
             raise ValueError(f"{domain} is a free email service anyone can use. Trust the sender's address instead.")
     at = _stamp(now)
+    # Not fraud on an email you taught as a payment-instruction change takes that lesson back.
+    taught_held = verdict == "safe" and (store.email_correction(email.id) or {}).get("corrected_category") == "payment_instruction_change"
     before = store.fraud_check(email.id)
     ctx = trust_context(store, settings)
     signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
@@ -2116,6 +2118,10 @@ def record_fraud_verdict(
         store.set_state(_RECHECKS_KEY, json.dumps([one for one in notes if not (one["id"] == left and scope == "email")]), conn=conn)
     if scope != "email":
         changed += _recheck_or_leave(store, settings, left, wait=wait, now=now)
+    if taught_held:
+        from controller_inbox.learn import _drop_held_before
+
+        _drop_held_before(store, domain)
     email = store.get_email(email.id) or email
     return {"email": email, "check": store.fraud_check(email.id), "changed": changed, "scope": scope, "verdict": verdict}
 

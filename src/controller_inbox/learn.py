@@ -263,7 +263,8 @@ def _drop_held_before(store: Store, domain: str) -> None:
     held = DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
     for email_id in store.email_ids_from(domain=domain) if domain else []:
         while (email := store.get_email(email_id)) is not None and HELD_BEFORE in email.importance_reasons:
-            if match_correction(store, sender_email=email.sender_email, subject=email.subject, fits=lambda row: row["corrected_category"] == held):
+            teaches = lambda row: row["corrected_category"] == held and not trusted_since(store, row, sender_email=email.sender_email)  # noqa: E731
+            if match_correction(store, sender_email=email.sender_email, subject=email.subject, fits=teaches):
                 break
             email.importance_reasons = [reason for reason in email.importance_reasons if reason != HELD_BEFORE]
             try:
@@ -351,6 +352,7 @@ def record_correction(
         "subject": email.subject,
         "created_at": now.astimezone(timezone.utc).replace(microsecond=0).isoformat(),
     }
+    taught_held = (store.email_correction(email.id) or {}).get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
     store.add_correction(row)
     export_training(store, settings)
     from controller_inbox import calendar_events, cost_codes, fraud, pipeline
@@ -377,6 +379,8 @@ def record_correction(
 
     cost_codes.refresh(store, settings, email_ids=[email.id])
     payapp.settle(store, settings, store.get_email(email.id) or email, now=now)
+    if taught_held and corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE:
+        _drop_held_before(store, fraud.domain_of(row["sender_email"]))
     return row
 
 
