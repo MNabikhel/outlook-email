@@ -3253,7 +3253,7 @@ def answer_stream(
         "count": searched.get("count") if searched.get("listed") is None and calendar is None else None,
         "more": more if about_today else "",
         "stands": stands, "came": came, "owed": owed, "beside": beside_said,
-        "standing": {one: bills_asked.said_of(rows) for one, rows in standing.items()},
+        "standing": {one: bills_asked.said_of(rows) for one, rows in standing.items()} | (bills_asked.done_said(store, sources) if stands is None and searched.get("listed") is None else {}),
         "away": _away_said(store, sources, today),
     }
     if not use_model:

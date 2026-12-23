@@ -105,3 +105,18 @@ def test_another_copy_is_said_to_be_one(talk):
 
 def test_a_credit_on_a_bill_is_said_on_its_line(talk):
     assert "$3,000.00 would be left" in _line(talk("when is AF-118 due?"), "Invoice AF-118")
+
+
+def test_a_bill_marked_done_is_said_to_be(filled, tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_INBOX_LLM", "false")
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    settings = _test_settings(tmp_path)
+    store = Store(settings.db_path)
+    for one, name, address, days, subject, text in MAIL[:2]:
+        _take(store, settings, one, name, address, days, subject, text)
+    talk = Talk(TestClient(web.create_app(settings, store)))
+    assert "marked done" not in talk("how much is AF-101?")
+    services.mark_done(store, "A1", True)
+    talk.chat = ""
+    assert "marked done: no longer on Bills to pay" in _line(talk("do we still owe AF-101?"), "Invoice AF-101")
+    assert "marked done" not in talk("how much is AF-118?")

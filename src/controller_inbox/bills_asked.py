@@ -1021,6 +1021,16 @@ def beside(store: Store, settings: Settings, emails: list[EmailRecord], today: d
     return out
 
 
+def done_said(store: Store, emails: list[EmailRecord]) -> dict[str, str]:
+    """What to say beside the line of an invoice email you marked done: it is on Bills to pay no longer, whatever day the
+    email gives."""
+    from controller_inbox.fraud import attachments_locked
+
+    ids = store.bringing_invoices([email.id for email in emails if email.source not in ("chat", "calendar") and not attachments_locked(email)])
+    done = store.done_ids() if ids else set()
+    return {one: "marked done: no longer on Bills to pay" for one in ids if one in done}
+
+
 _MAY_PAY = when_used(r"\b(?:safe|ok|okay|can|could|should|may|clear(?:ed)?|good|ready)\b[^?.!\n]{0,40}\b(?:pay|paid|paying|release)\b", _I)
 
 
