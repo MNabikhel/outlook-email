@@ -57,9 +57,15 @@ _THEN_IT_WAS = when_used(
     re.IGNORECASE,
 )
 # "Came in the mail on Friday", "got this Saturday": a day of the week that has been.
-_HAS_BEEN = when_used(
-    r"\b(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|did|left|since|been|submitted|approved|emailed|signed|posted|lost|bought|spent|forgot|missed|charged|took|ordered|broke)\b[^.?!;\n]{0,60}$", re.IGNORECASE
+_TOLD = r"(?:last|came|got|went|was|were|sent|called|spoke|talked|met|finished|did|had|told|asked|said|dropped|saw|received|paid|did|left|since|been|submitted|approved|emailed|signed|posted|lost|bought|spent|forgot|missed|charged|took|ordered|broke)"
+_HAS_BEEN = when_used(r"\b" + _TOLD + r"\b[^.?!;\n]{0,60}$", re.IGNORECASE)
+
+# "I spent £42 on glue on", "I paid £12 for stamps on": the day of the money, unless what follows is still to happen.
+_SPENT = when_used(
+    r"(?:\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:bought|paid|ordered)|\bspent)\b(?:(?!\b(?:is|are|will|must|can|could|should|need\w*|please|payable|due)\b)[^.?!;\n]){0,60}$", re.IGNORECASE
 )
+# "I spent £42 and need it back by Friday", "please repay me Friday": asked for, whatever was done before it.
+_ASKED_AFTER = when_used(r"\b(?:please|pls|need\w*|can|could|must)\b(?:(?!\b" + _TOLD + r"\b)[^.?!;\n]){0,60}$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -123,7 +129,7 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
                 continue  # "before you leave today": as they go, no deadline
             if _NAMES_A_THING.search(before) and _THING.search(after):
                 continue
-            if (match.group("weekday") or re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)", match.group("date") or "", re.IGNORECASE)) and _HAS_BEEN.search(re.sub(r"(?<=\d)\.(?=\d)", "", before)):  # not ended by "£42.06"
+            if (match.group("weekday") or re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)", match.group("date") or "", re.IGNORECASE)) and _HAS_BEEN.search(re.sub(r"(?<=\d)\.(?=\d)", "", before)) and not _ASKED_AFTER.search(before):  # not ended by "£42.06"
                 continue
             if match.group("weekday") and not _HARD.search(before) and _THEN_IT_WAS.search(after):
                 continue
@@ -131,7 +137,7 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
                 continue
             hard = _HARD.search(before) or _LIMIT_AFTER.search(after)
             # "I spent £42 on glue on 2 March", written that day: it tells what was done, it sets no day.
-            if day == as_of.isoformat() and not hard and not match.group("near") and _HAS_BEEN.search(re.sub(r"(?<=\d)\.(?=\d)", "", before)):  # not ended by "£42.06"
+            if day == as_of.isoformat() and not hard and not match.group("near") and _SPENT.search(re.sub(r"(?<=\d)\.(?=\d)", "", before)):  # not ended by "£42.06"
                 continue
             otherwise = re.search(r"\b(?:otherwise|or\s+else|will\s+have\s+to)\b", before, re.IGNORECASE)
             if not hard and not otherwise and (_THEIR_OWN.search(before) or _ELSEWHERE.search(before) or choice):

@@ -10,6 +10,7 @@ from controller_inbox import later
 from controller_inbox.digest import build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
+from controller_inbox.the_day import the_day
 from controller_inbox.web import create_app
 
 
@@ -124,3 +125,16 @@ def test_a_dispatched_order_that_also_wants_something_is_still_work(store, setti
     )
     email = process_message(raw, store, settings, now=datetime(2027, 3, 2, 10, tzinfo=timezone.utc))
     assert email.folder == "important" and email.actions
+
+
+@pytest.mark.parametrize("body, day", [
+    ("I spent £42.06 on glue, please can I have it back by Friday?", "2027-03-12"),
+    ("I spent £42 on glue and need it back by Friday.", "2027-03-12"),
+    ("The fee you asked about is payable 5 March.", "2027-03-05"),
+    ("I paid the deposit, the rest is payable on 5 March.", "2027-03-05"),
+    ("I spent £42.06 on glue on 5 March.", None),
+    ("Please see the note I sent on Tuesday.", None),
+])
+def test_a_day_asked_for_is_kept_beside_money_already_spent(body, day):
+    """Written on Friday 5 March."""
+    assert the_day(body, as_of=date(2027, 3, 5)) == day
