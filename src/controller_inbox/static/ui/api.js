@@ -74,7 +74,8 @@ export function whenSlow(say) {
   onSlow = say;
 }
 
-export async function postJSON(path, body = {}, { signal } = {}) {
+/** ``keepalive``: it still arrives when the page is left or loaded again at once. */
+export async function postJSON(path, body = {}, { signal, keepalive } = {}) {
   let over = null;
   const late = onSlow && SAVED_AT_ONCE.test(path) ? setTimeout(() => (over = onSlow()), SLOW) : 0;
   try {
@@ -84,6 +85,7 @@ export async function postJSON(path, body = {}, { signal } = {}) {
         headers: { ...PAGE, "Content-Type": "application/json" },
         body: JSON.stringify(body),
         signal,
+        keepalive,
         credentials: "same-origin",
       })
     );
