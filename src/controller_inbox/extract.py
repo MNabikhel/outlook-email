@@ -1801,8 +1801,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
-# "Total TTC" (with all taxes) says it is French on its own.
-_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|total\s+ttc\b)", re.IGNORECASE)
+# "Total TTC" (with all taxes), "Net à payer" and "Gesamtbetrag" say which language it is on their own.
+_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b)", re.IGNORECASE)
 _NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _NOT_IN_FULL = when_used(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
 _NO_DISCOUNT = when_used(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)
@@ -1834,7 +1834,7 @@ _FOREIGN_WORDS = (
     # Not beside a discount or a part paid ahead: those days aren't when the whole is due.
     (when_used(r"\b(?:r[èe]glement|paiement|payable|zahlbar|zahlungsziel|zahlung|pago|pagamento|pagadero|pagabile)\b(?:[ \t]{1,9}(?:net|[àa]|sous|dans|les|innerhalb|binnen|von|in|en|entro)){0,4}[ \t:]{1,9}(\d{1,3})[ \t]{1,9}(?:jours|tagen?|d[íi]as|giorni)\b", re.IGNORECASE), lambda m: m.group(0) if _for_less(m) else f"net {m.group(1)} days"),
     (when_used(r"(?<=days, )soit[ \t]{1,9}(?:le|au)[ \t]{1,9}(?=\d)", re.IGNORECASE), "due "),
-    (when_used(r"\b(?:rechnungsbetrag|gesamtbetrag|endbetrag|zahlbetrag|zu\s+zahlen(?:der\s+betrag)?|montant\s+total|total\s+ttc|(?:total|net)\s+[àa]\s+payer|"
+    (when_used(r"\b(?:rechnungsbetrag|gesamtbetrag|endbetrag|zahlbetrag|zu\s+zahlen(?:der\s+betrag)?|gesamtsumme|bruttobetrag|montant\s+total|montant\s+ttc|total\s+ttc|(?:total|net)\s+[àa]\s+payer|"
                 r"total\s+a\s+pagar|importe\s+total|totale\s+(?:da\s+pagare|fattura))\b", re.IGNORECASE), "total due"),
     (when_used(r"(?<!\w)(?:f[äa]llig(?:keit(?:sdatum)?)?(?:\s+(?:am|bis))?|zahlbar\s+bis(?:\s+zum)?|bis\s+(?:sp[äa]testens\s+)?zum|[àa]\s+(?:r[ée]gler|payer)\s+avant\s+le|"
                 r"(?:date\s+d['’]\s?)?[ée]ch[ée]ance(?:\s+le)?|(?:con\s+|fecha\s+de\s+)?vencimiento(?:\s+el)?|vence\s+el|(?:data\s+di\s+)?scadenza)\s*:?\s*(?=[\d|])", re.IGNORECASE), "due "),
@@ -2004,15 +2004,37 @@ def without_long_blanks(text: str) -> str:
 
 
 # "Qty 3 500,00 €" is three at 500,00, not three thousand five hundred: neither is read.
-_QUANTITY_BEFORE = when_used(r"(?i)(?<![^\W\d_])(?:qty|qt[ée]|quantity|quantit[ée]|menge)\.?[ \t]*[:=]?[ \t]*(?:" + _MARK + r"[ \t]*)?$")
+_QUANTITY_BEFORE = when_used(
+    r"(?i)(?<![^\W\d_])(?:(?:qty|qt[ée]|qte|quantit(?:y|ies)|quantit[ée]|menge|anzahl)s?\.?(?:[ \t]+(?:ordered|shipped|billed|factur[ée]e?s?|command[ée]e?s?|livr[ée]e?s?))?[ \t]*[:=]?"
+    r"|(?:st[üu]ck(?:zahl)?|units?|heures|stunden|hours)[ \t]*[:=])[ \t]*(?:" + _MARK + r"[ \t]*)?$"
+)
+# A heading over lines of goods, with a column for how many: under it "Conseil 3 500,00 €" may be three at 500,00.
+_QUANTITY_HEADING = when_used(r"(?i)^(?=[^\d\n]{1,120}(?<![.?! ])[ \t]*$)(?=.*\b(?:qty|qt[ée]s?|qte|quantity|quantit[ée]s?|menge|anzahl)(?![^\W\d_])).*(?:price|amount|prix|montant|preis|betrag|gesamt|total)")
+# The words that name a sum: a figure after one is read whole, table above it or not.
+_NAMES_A_SUM = when_used(r"(?i)total|montant|solde|\bnet\b|payer|\bttc\b|\bht\b|\btva\b|mwst|ust\b|betrag|summe|gesamt|netto|brutto|zahl|r[ée]gler|\bsomme\b|importe|importo|saldo|amount|balance|\bdue\b|\bsum\b")
 
 
 def _counted_first(match: re.Match[str], group: int) -> bool:
-    """Whether a figure with a space in it starts with a quantity, by the word before it."""
+    """Whether a figure with a space in it may start with a quantity: by the word before it, or as the first figure
+    of a line of goods under a heading with a quantity column."""
     if not re.search(r"\d\s\d", match.group(group)):
         return False
-    start = match.start(group)
-    return _QUANTITY_BEFORE.search(match.string[max(0, start - 20) : start]) is not None
+    text, start = match.string, match.start(group)
+    if _QUANTITY_BEFORE.search(text[max(0, start - 40) : start]) is not None:
+        return True
+    line_start = text.rfind("\n", 0, start) + 1
+    before = text[line_start : match.start()] + text[match.start() : start]
+    if "|" in before or re.search(r"\d", before) or _NAMES_A_SUM.search(before):
+        return False  # a cell of its own, the quantity already printed, or a sum by its name
+    above = [line for line in text[max(0, line_start - 1500) : line_start].split("\n") if line.strip()]
+    if above and not re.search(r"[^\W\d_]{2}", re.sub(_CODE, "", before)) and _NAMES_A_SUM.search(above[-1]) and not _QUANTITY_HEADING.search(above[-1]):
+        return False  # "Total TTC" on the line over its figure
+    for line in reversed(above[-15:]):
+        if _QUANTITY_HEADING.search(line):
+            return True
+        if line.rstrip().endswith((".", "?", "!")):
+            return False  # a sentence ends the table
+    return False
 
 
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
