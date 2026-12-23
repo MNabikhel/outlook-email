@@ -440,7 +440,7 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
     if _WHAT_TO_PAY.fullmatch(question):
-        return "show me the unpaid bills"
+        return in_full(store, settings, "show me the unpaid bills", today)  # itself a short way of asking, put in full too
     if two := _AND_IS_IT_LATE.fullmatch(question):
         # "What do we owe them, and is any of it overdue?": the first half lists each bill and marks the late ones.
         return in_full(store, settings, f"{two['owe']}?", today)
