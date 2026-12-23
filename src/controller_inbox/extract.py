@@ -465,6 +465,47 @@ BANK_SECRET_RE = when_used(
 )
 
 
+_ONES = {word: n for n, word in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), 1)}
+_TENS = {word: 10 * n for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+_A_NUMBER_WORD = r"(?:" + "|".join(sorted([*_ONES, *_TENS], key=len, reverse=True)) + r")"
+_NUMBER_WORDS = r"(?:(?:a|an)\s+(?=hundred|thousand))?(?:" + _A_NUMBER_WORD + r"|hundred|thousand)(?:(?:[\s-]+(?:and[\s-]+)?)(?:" + _A_NUMBER_WORD + r"|hundred|thousand))*"
+_SUM_IN_WORDS = when_used(r"(?i)\b(?<![\w-])(?P<whole>" + _NUMBER_WORDS + r")\s+(?P<unit>dollars|pounds)\b(?:\s+and\s+(?P<cents>" + _NUMBER_WORDS + r")\s+(?:cents|pence)\b)?")
+_ORDINALS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth".split(), [*range(1, 21), 30]))
+_DAY_IN_WORDS = when_used(r"(?i)\b(?:(?P<tens>twenty|thirty)[\s-]?)?(?<![a-z])(?P<nth>" + "|".join(_ORDINALS) + r")(?=\s+(?:of\s+)?(?P<month>january|february|march|april|may|june|july|august|september|october|november|december)\b)\s+(?:of\s+)?")
+
+
+def _counted(words: str) -> int:
+    total = part = 0
+    for word in re.findall(r"[a-z]+", words.lower()):
+        if word == "hundred":
+            part = (part or 1) * 100
+        elif word == "thousand":
+            total, part = total + (part or 1) * 1000, 0
+        else:
+            part += _ONES.get(word, _TENS.get(word, 0))
+    return total + part
+
+
+def in_figures(text: str) -> str:
+    """The text with a sum or a day written in words put in figures: "eleven hundred and forty dollars" is "$1,140",
+    "the eighth of January" is "the 8 January"."""
+
+    def money(found: re.Match[str]) -> str:
+        cents = _counted(found["cents"]) if found["cents"] else None
+        mark = "$" if found["unit"].lower() == "dollars" else "\u00a3"
+        return f"{mark}{_counted(found['whole']):,}" + (f".{cents:02d}" if cents is not None else "")
+
+    def day(found: re.Match[str]) -> str:
+        return f"{_TENS.get((found['tens'] or '').lower(), 0) + _ORDINALS[found['nth'].lower()]} "
+
+    low = (text or "").lower()
+    if "dollar" in low or "pound" in low:
+        text = _SUM_IN_WORDS.sub(money, text)
+    if any(word in low for word in ("st of ", "nd of ", "rd of ", "th of ", "first ", "second ", "third ", "th ")):
+        text = _DAY_IN_WORDS.sub(day, text)
+    return re.sub(r"(?i)\b(by|before|on) the (?=\d{1,2} (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))", r"\1 ", text) if text else text
+
+
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 

@@ -1109,6 +1109,9 @@ _READ_END = 50_000
 
 def read_part(text: str) -> str:
     """``text`` as it is, or for one longer than ``READ_LIMIT`` its top and its end, cut between lines where it can."""
+    from controller_inbox.extract import in_figures
+
+    text = in_figures(text)
     if len(text or "") <= READ_LIMIT:
         return text
     top = READ_LIMIT - _READ_END
