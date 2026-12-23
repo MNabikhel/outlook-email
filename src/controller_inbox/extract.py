@@ -295,7 +295,12 @@ _PAID_ROW = when_used(r"\(paid\)|\|[ \t]*(?:[^|:\n]{0,30}:[ \t]*)?paid(?:[ \t]+i
 _TO_PAY_ROW = when_used(r"^[ \t]*(?:total[ \t]+)?amount[ \t]+to[ \t]+(?:pay|be[ \t]+paid)[ \t]*:?[ \t]*\|[ \t]*(?P<figure>" + _FIGURE + r")[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # "PLEASE PAY   $787.92", "Please remit by 15 December 2026   $1,515.00": a sentence of its own, the sum at the end of its line.
 # Not "For rush delivery please remit $40.00".
-_PLEASE_RE = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$|[ \t]+by[ \t]+(?:" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$)", re.IGNORECASE | re.MULTILINE)
+# After a dash too when the sum stands in the next box: "PREPAID & ADD - PLEASE PAY | USD 412.60".
+_PLEASE_RE = when_used(
+    r"(?:(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b|(?<= [-\u2013\u2014] )please\s+(?:pay|remit)\b(?=[ \t]*\|))[ \t]*\|?"
+    + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$|[ \t]+by[ \t]+(?:" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
 _DAY_AND_MONTH = when_used(r"\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?", re.IGNORECASE)
 # The total printed under a subtotal: what the lines, the discount and the tax come to.
 _SUBTOTAL_RE = when_used(r"(?i)\bsub-?\s?total\b")
