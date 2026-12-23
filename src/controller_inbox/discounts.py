@@ -130,11 +130,29 @@ def _percent(raw: str) -> Decimal:
     return Decimal(raw.replace(",", "."))
 
 
+# A line that stops here goes on in the next one, as Outlook and a PDF wrap a long sentence.
+_GOES_ON = re.compile(r"\b(?:by|before|until|through|if|paid|applies|of|on|than|the|a|within)$", re.I)
+_CARRIES_ON = re.compile(r"(?:applies|apply|if|by|before|until|through|within|of\s+\$)\b")
+
+
+def _unwrapped(text: str) -> str:
+    """``text`` with a sentence that was wrapped over two lines put back on one."""
+    lines: list[str] = []
+    for line in text.split("\n"):
+        last = lines[-1].rstrip() if lines else ""
+        more = line.strip()
+        if last and more and not last.endswith((".", ":", "!", "?", ";", "|")) and (_GOES_ON.search(last) or _CARRIES_ON.match(more)):
+            lines[-1] = f"{last} {more}"
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def _clauses(text: str) -> list[str]:
     """The text a sentence or a line at a time, with its spaces made single. A full stop inside "Dec." or "1.5" doesn't
     end one."""
     found = []
-    for line in text.split("\n"):
+    for line in _unwrapped(text).split("\n"):
         for part in re.split(r"(?<=[^.\s][a-z0-9%)])[.!?](?=\s+[A-Z(])|;(?!\s*(?:net\b|n\s?/))", line):
             if part := " ".join(part.split()).rstrip("."):
                 found.append(part)
