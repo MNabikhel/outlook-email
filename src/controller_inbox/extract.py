@@ -1795,6 +1795,23 @@ def _less_paid(text: str, total: float | None) -> float | None:
     return float(left) if left > 0 else None
 
 
+def says_left_to_pay(text: str, amount: float, total: float) -> bool:
+    """Whether a file says itself that ``amount`` is what is left to pay: printed as the amount or balance due, or what
+    ``total`` comes to once the money taken off under it is taken off."""
+    text = money.with_commas(without_deletions(in_english(on_show(without_long_blanks(text)))))
+    due = [_figure(m) for m in OWED_RE.finditer(text) if not m.group("not")]
+    due += [parse_amount(m.group(2)) for m in AMOUNT_CELL_RE.finditer(text) if re.search(r"(?i)\bdue$", m.group(1).strip())]
+    due += [left for _label, left in _left_in_table(text)]
+    if (paid := _PAID_PART.search(text)) is not None:
+        due += [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
+    return amount in due or _less_paid(text, total) == amount
+
+
+def names_the_amount_due(label: str) -> bool:
+    """Whether a label says the figure after it is what is to be paid ("Amount due"), not only a total."""
+    return OWED_RE.search(f"{label.rstrip(' :')}: $1.00") is not None
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.

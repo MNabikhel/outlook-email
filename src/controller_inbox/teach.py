@@ -27,7 +27,7 @@ from itertools import islice
 from typing import TYPE_CHECKING
 
 from controller_inbox.actions import tasks_before
-from controller_inbox.extract import parse_due_date
+from controller_inbox.extract import INVOICE_RE, names_the_amount_due, parse_due_date, says_left_to_pay
 from controller_inbox.money import fmt_money, parse_amount
 from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, DocumentType, ExtractedFields
 from controller_inbox.patterns import when_used
@@ -295,7 +295,7 @@ def templates(store: Store, email: EmailRecord | str, *, not_attachment: str = "
         if fix["kind"] != "field" or key in seen or not anchor.get("label"):
             continue
         seen.add(key)
-        known = {name: anchor[name] for name in ("pick", "vendor") if anchor.get(name)}
+        known = {name: anchor[name] for name in ("pick", "vendor", "over_own") if anchor.get(name)}
         out.append({"field": fix["now"], "label": anchor["label"], "position": anchor.get("position") or "right", **known})
     return out
 
@@ -307,6 +307,7 @@ _NO_NAME = frozenset(
     document ref reference scanned with the and a for from id january february march april may june july august september
     october november december""".split()
 )
+_INVOICE_LABEL = when_used(r"(?i)\b(?:invoice|inv|bill)\b")
 _ADDRESSED = when_used(r"(?i)\W*(?:bill|sold|ship|invoice|deliver)(?:ed)?\s*to\b|\W*(?:to|attn|attention|customer|client)\s*:")
 
 
@@ -388,6 +389,7 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
     is ``text``, and the name at the top of that file. When the label doesn't find it (it is printed in other places,
     over other figures), it isn't learnt: the fix keeps the value and has no label."""
     from controller_inbox.documents import without_deletions
+    from controller_inbox.extract import extract_fields
 
     anchor = dict(fix["anchor"])
     if not anchor.get("label"):
@@ -397,13 +399,41 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
     for pick in _PICKS[fix["now"] == "total"]:
         value = _picked(places, pick)
         if value is not None and _same_value(fix["now"], value, anchor["value"]):
-            return {**fix, "anchor": {**anchor, "pick": pick, "vendor": letterhead(text)}}
+            known = {"pick": pick, "vendor": letterhead(text)}
+            # Shown where the file says another value under its proper name: that was the choice, for the next files too.
+            if not _names(fix["now"], anchor["label"]) and _says_another(fix["now"], extract_fields(text, as_of=as_of), text, anchor["value"]):
+                known["over_own"] = True
+            return {**fix, "anchor": {**anchor, **known}}
     return {**fix, "anchor": {**anchor, "label": "", "position": "", "unread": anchor["label"]}}
+
+
+def _names(field: str, label: str) -> bool:
+    """Whether a label says outright that the field follows it. "Total", "Date" and "Ref" don't: they stand beside the
+    amount due, the due date or the invoice number on one bill and beside something else on another."""
+    if field == "total":
+        return names_the_amount_due(label)
+    if field == "due_date":
+        return bool(_HINTS["due_date"].search(label))
+    if field == "invoice_number":
+        return bool(_INVOICE_LABEL.search(label))
+    return True
+
+
+def _says_another(field: str, read: ExtractedFields, text: str, value: str) -> bool:
+    """Whether the file says itself, by its proper name, that the field (``read`` from ``text``) is other than ``value``."""
+    if field == "total":
+        own = read.payable
+        return own is not None and not _same_value(field, str(own), value) and says_left_to_pay(text, own, float(value))
+    if field == "due_date":
+        return bool(read.due_dates) and read.due_dates[0] != value
+    own = read.primary_invoice if field == "invoice_number" else None
+    return bool(own) and not _same_value(field, own, value) and any(_same_value(field, found.group(1), own) for found in INVOICE_RE.finditer(text))
 
 
 def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
     """The fields read from ``text`` with what was taught on the sender's other files: {field: {value, label}}. A
-    value found with a label taught on another vendor's file also has ``other_vendor``."""
+    value found with a label taught on another vendor's file also has ``other_vendor``, and one taught where the file
+    said another value under its proper name has ``over_own``."""
     from controller_inbox.documents import without_deletions
 
     text = without_deletions(text or "")
@@ -427,6 +457,8 @@ def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
         value = next((value for pick in picks if (value := _picked(places, pick)) is not None), None)
         if value is not None:
             out[field] = {"value": value, "label": template["label"], **({"other_vendor": True} if strange(template) else {})}
+            if template.get("over_own"):
+                out[field]["over_own"] = True
     return out
 
 
@@ -442,12 +474,15 @@ def _was_read(fields: ExtractedFields, field: str) -> bool:
 def with_learnt(fields: ExtractedFields, text: str, learnt: list[dict], *, as_of: date) -> tuple[ExtractedFields, list[str]]:
     """A file's ``fields`` with what its sender's other files teach read from its ``text``, and which were filled. What
     you taught on the file itself stays, and so does what the file says of itself when the label was learnt from
-    another vendor's file."""
+    another vendor's file. The file's own amount due, due date and invoice number stay too, when the label learnt is only
+    "Total", "Date" or "Ref"."""
     filled = []
     for field, got in read_with(text, learnt, as_of=as_of).items():
         if (fields.taught.get(field) or {}).get("by") == "you":
             continue
-        if got.get("other_vendor") and _was_read(fields, field):
+        bare = not got.get("over_own") and not _names(field, got["label"])
+        said = bare and _says_another(field, without_taught(fields, field), text, got["value"])
+        if said or got.get("other_vendor") and _was_read(fields, field):
             if field in fields.taught:
                 fields = without_taught(fields, field)
             continue
