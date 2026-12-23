@@ -557,6 +557,8 @@ def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: d
         meeting_over=all_over(meetings, now),
         entered_elsewhere=pipeline.only_asks_when_paid(email) or pipeline.entered_elsewhere(store, email),
         readers=pipeline._readers(email, company.ours(store, settings)),
+        files=[att.extracted_text for att in email.attachments],
+        mailbox=settings.mailbox,
     )
     # The tasks are written again for the new category; one it still asks for keeps what the user did with it.
     # A snoozed task it no longer asks for goes (it would come back when the snooze ends); a finished one stays.

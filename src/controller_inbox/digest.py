@@ -58,6 +58,9 @@ FOLDER_HEADINGS = {
 _PRIORITY_WEIGHT = {"critical": 60, "high": 40, "medium": 10, "low": 0}
 
 
+ANOTHER_COPY = "Another copy of a bill already here: don't enter it twice"
+
+
 def digest_window(as_of: date, tz: tzinfo, lookback_days: int = 1) -> tuple[datetime, datetime]:
     """Start of the ``lookback_days``-th working day before ``as_of`` (Friday for a Monday; Thursday for a Monday
     with two) through the end of ``as_of``. Weekends are skipped, not counted."""
@@ -204,6 +207,10 @@ def build_digest(
         "skippable": newsletters,
     }
     marks = on_hold.marks(store)  # an invoice replaced, cancelled or on hold isn't just there to enter
+    copied = on_hold.copy_tasks(store)  # a bill that came again isn't to be entered twice
+    again = {stub.id for action, stub in open_actions if action.id in copied}
+    again -= {stub.id for action, stub in open_actions if action.source == "invoice" and action.id not in copied}
+    marks = marks | {email_id: ". ".join(part for part in (ANOTHER_COPY, marks.get(email_id, "").rstrip(".")) if part) + "." for email_id in again}
     payload = {
         "date": today,
         "date_long": _long_date(as_of),

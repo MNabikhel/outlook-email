@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from controller_inbox import asked_lists
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
@@ -36,6 +37,8 @@ ACTION_RE = when_used(
     r"(?:need|needs|needed)\s+you\s+to|"
     r"(?:can|could)\s+you\s+(?:(?:please|also|just)\s+)*(?:approve|review|send|confirm|process|pay|provide|reconcile)|"
     r"(?<!no )(?<!no further )(?<!no other )action\s+required|"
+    # "No action required today, but send the W-9 Friday.": the rest of the sentence still asks.
+    r"action\s+required(?=[^.!?\n]{0,40}?(?:\b(?:but|except|however|though|other\s+than|besides)\b|[,;\u2013\u2014-]\s*(?:just|only)?\s*(?:please\s+)?send\b))|"
     r"for\s+your\s+(?:approval|review)|"
     r"please\s+see\s+that|"
     r"do\s+not\s+process)",
@@ -208,6 +211,8 @@ def extract_actions(
     invitation: str = "",
     meeting_over: bool = False,
     readers: frozenset[str] | set[str] = frozenset(),
+    files: list[str] | None = None,
+    mailbox: str = "",
 ) -> list[ActionItem]:
     """Tasks for a message.
 
@@ -225,6 +230,9 @@ def extract_actions(
 
     ``bills`` are the invoices it brings (``invoices.of``): each gets a task to enter it, with its own number, amount
     and day due.
+
+    ``files`` is the text of what it brings and ``mailbox`` the user's address: a list asked for line by line, each with
+    its day (``asked_lists``), is a task for each line that is theirs.
 
     ``readers`` are the addresses at the user's company it was sent to: what it puts to somebody else by name is no task.
     """
@@ -658,6 +666,9 @@ def extract_actions(
         if asked_day:
             # On a bill with no number the day has to be one to pay by, not that of the work ("swapped it on Friday").
             pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from)
+            if pay_day == asked_day and not _day_for_money(own, asked_day, read_from, day_asked):
+                pay_day = None  # "Gallery link coming tomorrow, invoice attached": the day of something else
+            pay_day = pay_day or _day_before_a_penalty(own, read_from, written)
             items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and not (dated and item.source == "invoice") and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
     body_tasks = any(item.source in ("body", "w9") for item in items)
     if "asks_you" in flags and not body_tasks and not held and not waits and [item.source for item in items] in (["tax"], ["audit"], ["payroll"]) and mail_words.open_question(own):
@@ -736,6 +747,14 @@ def extract_actions(
             due_date=day, priority=_due_priority(day, as_of, one.priority),
         )
 
+    listed_asks = [] if held or "fraud_risk" in flags or "carries_held_mail" in flags else asked_lists.asked(body, files or [], mailbox=mailbox, sent=read_from)
+    if listed_asks:
+        # In place of the one "send each item" task.
+        items = [item for item in items if item.source not in ("audit", "look") and not (item.source in ("body", "reply", "deadline") and _THE_LIST.search(item.detail))]
+        who = (sender or "").split("<")[0].strip()
+        for what, day, line in listed_asks:
+            add(f"{what} (from {who})" if who else what, line, day, _due_priority(day, as_of, Importance.MEDIUM), "list")
+
     if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
         # Nobody to answer: the mail system says your own email never arrived.
         for n, item in enumerate(items):
@@ -744,6 +763,17 @@ def extract_actions(
                 items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
 
     return items
+
+
+_THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\s+(?:additional\s+)?(?:items|requests|documents)\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b|close\s+calendar", re.IGNORECASE)
+
+
+_PENALTY = when_used(r"\bpenalt(?:y|ies)\b", re.IGNORECASE)
+
+
+def _day_before_a_penalty(own: str, as_of: date, written: date | None) -> str | None:
+    """A tax notice read as a bill: the day counted out before a penalty is still the day to act by."""
+    return next((day for part in _sentences(own) if _PENALTY.search(part) and (day := within_days(part, as_of=as_of, written=written))), None)
 
 
 # "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
@@ -835,13 +865,24 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
     return not day or len(bills) == 1 or a_part or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
+# What ``follow_ups`` adds to the title of a task whose day a later email moved.
+MOVED_TITLE = when_used(r" \(now \w{3} \w{3} \d{1,2}\)$")
+
+
+def _as_left(item: ActionItem, old: ActionItem) -> ActionItem:
+    """``item`` as the new reading of ``old``. A day a later email moved it to stays, with what says so."""
+    moved = MOVED_TITLE.search(old.title)
+    same = replace(item, id=old.id, status=old.status, created_at=old.created_at)
+    return replace(same, title=f"{MOVED_TITLE.sub('', item.title)}{moved[0]}", due_date=old.due_date, detail=old.detail) if moved else same
+
+
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
     """When an email is read again, a task it still asks for keeps its id and what the user did with it:
     a snoozed task stays snoozed instead of coming back as a new open one. A task
     the user snoozed or finished is kept even when the new reading doesn't ask for it. A task's title carries the
     invoice number and amount, so a file that arrives later can retitle it: as in ``teach._same_tasks``, the one
     task of a kind left over is the same task as the one new task of that kind."""
-    held = {item.title.strip().lower(): item for item in stored}
+    held = {MOVED_TITLE.sub("", item.title).strip().lower(): item for item in stored}
     pairs: dict[int, ActionItem] = {}
     for n, item in enumerate(fresh):
         old = held.pop(item.title.strip().lower(), None)
@@ -857,9 +898,9 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
             continue
         same = [old for old in held.values() if old.source == item.source]
         if len(same) == 1 and sum(1 for m, other in enumerate(fresh) if m not in pairs and other.source == item.source) == 1:
-            pairs[n] = held.pop(same[0].title.strip().lower())
+            pairs[n] = held.pop(MOVED_TITLE.sub("", same[0].title).strip().lower())
     kept = [
-        replace(item, id=pairs[n].id, status=pairs[n].status, created_at=pairs[n].created_at) if n in pairs else item
+        _as_left(item, pairs[n]) if n in pairs else item
         for n, item in enumerate(fresh)
     ]
     return kept + [item for item in held.values() if item.status != ActionStatus.OPEN]
@@ -898,6 +939,40 @@ def _named(verb: str, noun: str, number: str | None, subject: str) -> str:
 
 def _sentences(text: str) -> list[str]:
     return [part for part in mail_words.sentences(text) if 8 <= len(part) <= 400][:40]
+
+
+# Money or the bill to be dealt with: what a day has to be said with to be the day to pay by.
+_DEAL_WITH_IT = when_used(
+    r"\b(?:pay(?:s|ing|ment|ments|able)?|paid|remit\w*|settl\w+|(?:the\s+)?money|cheques?|checks?|cash|transfer|wire|zelle|venmo|funds?|deposit|process\w*|approv\w+|enter(?:ed)?|code|book|fund|"
+    r"(?:payment\s+|pay\s+|your\s+|the\s+next\s+|\w+day'?s\s+)run|need(?:ed)?\s+(?:it|this|that|them)|clear\s+(?:the|this|our)\s+balance|(?:sort|get|put|have|take\s+care\s+of)\s+(?:\w+\s+){0,2}?(?:it|this|that|them|one)\b|(?:it|this)\s+(?:goes|to\s+go)\s+out|due(?!\s+(?:for|to)\b))\b",
+    re.IGNORECASE,
+)
+# Something else that comes, happens, ships, closes or was: its day is its own.
+_ANOTHER_THING = when_used(
+    r"\b(?:coming|comes|arriv\w+|follow\w*|ship\w*|deliver\w*|clos\w+|open\w*|start\w*|begin\w*|happen\w*|leav\w+|collect\w*|send(?:ing)?\s+(?:you|the\b)|emailed|will|was|were|finish\w*|meet\w*|party|holiday|"
+    r"away|see\s+you|year[- ]end|month[- ]end|apply|applies)\b",
+    re.IGNORECASE,
+)
+_HERE_IT_IS = when_used(r"\b(?:please\s+(?:find|see)\b[^,;.]{0,40}|(?:invoice|bill)\s+(?:is\s+)?(?:attached|enclosed))", re.IGNORECASE)
+
+
+def _day_for_money(own: str, day: str | None, read_from: date, day_asked) -> bool:
+    """Whether a day is said of paying or dealing with the bill: by the part of the sentence that names it, or, where
+    that part is only the day ("by Friday please"), by the rest of the sentence."""
+    if day is None:
+        return False
+    said_any = False
+    for sentence in _sentences(own):
+        for piece in re.split(r"[;,]|\s[-\u2013\u2014]\s|\b(?:and|but)\s+(?=(?:the|our|we|i|your)\b)", sentence):
+            if day not in (day_asked(piece), the_day(piece, as_of=read_from)):
+                continue
+            said_any = True
+            if _DEAL_WITH_IT.search(piece):
+                return True
+            rest = _HERE_IT_IS.sub(" ", sentence)
+            if not _ANOTHER_THING.search(piece) and (_DEAL_WITH_IT.search(rest) or re.search(r"\bplease\b|\bkindly\b", rest, re.IGNORECASE)):
+                return True
+    return not said_any and bool(_DEAL_WITH_IT.search(own)) and not _ANOTHER_THING.search(own)
 
 
 _NEEDED_BY = when_used(r"\s*(?:(?:I|we)\s+)?need\s+(?:it|this|that|them|those)\s+(?:back\s+)?(by\s[^.?!\n]{2,30})", re.IGNORECASE)

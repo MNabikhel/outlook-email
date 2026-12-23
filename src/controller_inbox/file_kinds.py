@@ -4,7 +4,9 @@ text of a file of a kind that isn't read or that has a password."""
 
 from __future__ import annotations
 
+import io
 import re
+import zipfile
 from html import unescape
 
 from controller_inbox.patterns import when_used
@@ -111,6 +113,52 @@ def saved_page(data: bytes) -> str:
         return "\n".join(decode_text(part.get_payload(decode=True) or b"") for part in parts)
     except Exception:  # noqa: BLE001 - a damaged one is read as the text it is
         return ""
+
+
+# Endings that are looked inside to see whether the file is something else; any other name is taken at its word.
+_MAY_BE_MISNAMED = {"", ".pdf", ".png", ".jpg", ".jpeg", ".gif", ".docx", ".xlsx", ".pptx", ".doc", ".xls"}
+_PICTURE_ENDINGS = (".png", ".jpg", ".jpeg", ".gif")
+_OFFICE_PARTS = {"word/document.xml": ".docx", "xl/workbook.xml": ".xlsx", "ppt/presentation.xml": ".pptx"}
+
+
+def may_be_misnamed(filename: str) -> bool:
+    return ending(filename) in _MAY_BE_MISNAMED
+
+
+def _what_it_is(data: bytes) -> str:
+    """".pdf", ".png", ".jpg", ".docx", ".xlsx" or ".pptx" by the file's first bytes and, for a zip, what is in it;
+    "" for anything else, and for an Office file that holds macros."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if re.match(rb"%PDF-\d\.\d\s", data) and b" obj" in data[:4096]:
+        return ".pdf"
+    if not data.startswith(b"PK\x03\x04"):
+        return ""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = set(archive.namelist())
+    except Exception:  # noqa: BLE001 - a damaged one keeps its name, and its reader says what is wrong
+        return ""
+    if "[Content_Types].xml" not in names or any(name.lower().endswith("vbaproject.bin") for name in names):
+        return ""
+    return next((kind for part, kind in _OFFICE_PARTS.items() if part in names), "")
+
+
+def true_name(filename: str, data: bytes) -> str:
+    """The name to read, show and save a file by: its own, or with the ending of what it really is added
+    ("scan.pdf.png")."""
+    named = ending(filename)
+    if named not in _MAY_BE_MISNAMED:
+        return filename
+    real = _what_it_is(data)
+    # Readers already open a picture under another picture's ending, and the old Office endings on newer files.
+    if not real or real == named or (real in _PICTURE_ENDINGS and named in _PICTURE_ENDINGS):
+        return filename
+    if (named, real) in ((".doc", ".docx"), (".xls", ".xlsx")):
+        return filename
+    return f"{filename}{real}"
 
 
 # XML ------------------------------------------------------------------------------------------

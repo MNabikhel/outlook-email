@@ -290,7 +290,7 @@ _PAY_ME = when_used(
     r"\b(?:checks?|cheques?|them|it)\s+(?:out\s+)?(?:payable\s+)?to\s+(?!you\b|your\b)(?=[A-Z])|\bpayable\s+to\b|\bremit\s+to\b|\bremittance\s+(?:address|to)\b|"
     r"\bpay(?:able)?\s+(?:me\s+|us\s+)?(?:by|before|on|within|upon|in\s+person|online|at)\b|\bpayments?\s+(?:is\s+|was\s+|are\s+|now\s+)*(?:due|needed|expected|requested|terms)\b|\bpayments?\s+(?:must|should|needs\s+to|has\s+to)\b|"
     r"\b(?:is|are|was|falls|comes|now)\s+due\b|\bdue\s*(?::|date|on|by|upon|in\s+\d|within|\d|" + _DAY + r")|(?:^|[|.]\s*)(?:net|terms:?)\s+\d\d\b|\bnet\s+\d\d\b|\bdue\s+in\s+(?:two|three|four)\s+weeks\b|"
-    r"\b(?:past\s+due|overdue|days\s+late|unpaid)\b|\b(?:haven't|have\s+not|hasn't|not|never)\s+(?:yet\s+)?(?:been\s+)?(?:received|seen|gotten|got|paid)\b|\byou\s+(?:still\s+)?owe\b|(?:^|\n)\s*owed\b|"
+    r"\b(?:past\s+due|overdue|days\s+late|unpaid)\b|\bnever\s+did\s+get\s+(?:the\s+)?(?:money|payment)\b|\b(?:haven't|have\s+not|hasn't|not|never)\s+(?:yet\s+)?(?:been\s+)?(?:received|seen|gotten|got|paid)\b|\byou\s+(?:still\s+)?owe\b|(?:^|\n)\s*owed\b|"
     r"\b(?:have|had|need|want|like|get|see|expect|appreciate)\s+(?:it|this|that|payment|the\s+(?:check|money|balance|rest)|checks?|a\s+check)\b" + r"[^.?!\n]{0,40}?\b(?:by|before|this|next|when|on(?!\s+(?:my|our|your|it|this|file)\b))\b|"
     r"\b(?:half|\d\d\s?%)\s+now\b(?=[^.?!\n]{0,20}\b(?:half|rest|balance|remainder|remaining|other|\d\d\s?%))|\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
     r"\b(?:include|put)\s+(?:it|this|that)\s+(?:with|in|on)\s+(?:the|your)\s+next\s+(?:check|payment|pay)\b|\b(?:billed|charged|put\s+it|put)\s+(?:it\s+)?(?:to|on)\s+(?:the|your|an?)\s+(?:\w+\s+){0,2}account\b|"
@@ -469,7 +469,8 @@ def _pieces(text: str) -> list[str]:
 _NOBODY_OWES = when_used(
     r"\bwould\s+you\s+(?:please\s+)?consider\b|\b(?:donat(?:e|ion|ions|ing)|pledges?)\b|\bprice\s+(?:list|increase|change)s?\b|\bnew\s+prices\b", re.IGNORECASE
 )
-_NOT_YET_ONE = when_used(r"\b(?:this|it)\s+is\s+not\s+(?:yet\s+)?(?:an?|the)\s+(?:final\s+)?(?:assessment|bill|invoice|demand\s+for\s+payment)\b", re.IGNORECASE)
+_NOT_YET_ONE = when_used(r"\b(?:this|it)\s+is\s+not\s+(?:yet\s+)?(?:an?|the)\s+(?:final\s+)?(?:assessment|bill|invoice|demand\s+for\s+payment)\b"
+    r"|\b(?:nothing|no\s+(?:payment|action))\s+(?:is\s+)?(?:to\s+pay|due|needed|required)\s+(?:with|on|for)\s+this\s+(?:notice|letter|e-?mail|message)\b", re.IGNORECASE)
 _OWED_AT_ALL = when_used(r"\b(?:invoices?|amount\s+due|balance\s+due|you\s+owe|past\s+due|overdue|total\s+due)\b", re.IGNORECASE)
 
 
@@ -485,7 +486,7 @@ def nobody_owes(subject: str, own: str) -> bool:
 
 
 def no_bill_yet(own: str) -> bool:
-    """Whether a notice says itself that it is no bill: "This is not an assessment yet"."""
+    """Whether a notice says itself that it is no bill: "This is not an assessment yet", "Nothing to pay with this notice"."""
     return bool(_NOT_YET_ONE.search(_straight(own)[:MOST]))
 
 

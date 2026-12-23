@@ -1170,6 +1170,9 @@ def _link_stored_mail(settings: Settings, store: Store, job=None, settle: float 
     time.sleep(settle)
     month_end.ready(store, settings, services.board_day(store, settings))  # so the page opens at once the first time too
     vendor_page.index(store, settings)  # and the first email opened has its links to hand
+    from controller_inbox import asked, assistant, bills_asked, patterns
+
+    patterns.make_ready(asked, assistant, bills_asked)  # and the first question asked isn't kept waiting on them
 
 
 # How Outlook can be connected (outlook_sync.routes), as the commands say it.

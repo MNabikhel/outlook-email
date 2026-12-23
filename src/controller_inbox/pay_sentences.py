@@ -148,6 +148,10 @@ CARE = when_used(
     r")\b|\d\s?%|(?<!\w)(?:w/o|minus)(?!\w)",
     _I,
 )
+# "Ferro sent the rest.": what was waited for has come, and nothing of the bill is left out. Not "We sent the rest".
+_SENT_THE_REST = when_used(
+    r"(?<![^.!\n])[^\S\n]*(?!(?:We|I|You)\b)(?:[Tt]hey|[A-Z][\w&'-]*(?:[^\S\n][A-Z][\w&'-]*)?)\s+(?:(?:has|have)\s+)?(?:sent|delivered|emailed|uploaded)\s+(?:(?:us|me|over|in)\s+)?the\s+rest[.!]"
+)
 ASKS = when_used(
     r"^\W{0,9}(?:(?:(?:hi|hey|hello)\s{1,9})?\w{1,30}\s{0,9}[,.:;-]{1,9}\s{0,9}|(?:hi|hey|hello)\s{1,9}(?:\w{1,30}\s{1,9})?)?(?:is|are|was|did|do|does|has|have|can|could|would|should|may|who|which|what|when|please\s+(?:confirm|advise|let|tell)|let\s+me\s+know|"
     r"not\s+sure|need(?:s)?|waiting|i\s+need|we\s+need)\b(?!\s+(?:not|n't))",
@@ -341,7 +345,7 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         return ""
     # A bare "Approved" may answer a quoted question about holding it.
     answered = re.compile(r"\bhold", _I) if re.search(r"\bpay|\brelease|\bprocess", clause, _I) else WAITS
-    if ELSE.search(f"{subject}\n{text}") or CARE.search(text) or not _plain(sentence) or answered.search(quoted):
+    if ELSE.search(f"{subject}\n{text}") or CARE.search(_SENT_THE_REST.sub(" ", text)) or not _plain(sentence) or answered.search(quoted):
         return "wrote"
     return "ok"
 

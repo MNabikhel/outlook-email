@@ -253,7 +253,7 @@ _TELLS = when_used(
     r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?!book\s+it\s*!)(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
     r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came|no\s+(?:mind|attention|heed)))|"
     # "Reissue in Thursday's run pls."
-    r"^[^\w\n]{0,20}(?:void|stop|cancel|reverse|re-?issue|reprint|book|accrue|record|post|pay|send|resend|approve|sign|release|enter|upload|call|order|add|remove|fix|correct)\s+(?!(?:to|in|at|on|it|them|this|these|those|that)\b)[^.?!\n]{3,120}?[\s,]+(?:please|pls|plz)\W*$",
+    r"^[^\w\n]{0,20}(?:[a-z]+\s*,\s*)?(?:void|stop|cancel|reverse|re-?issue|reprint|book|accrue|record|post|pay|send|resend|approve|sign|release|enter|upload|call|order|add|remove|fix|correct|set\s+up|run|prepare|chase|renew|arrange)\s+(?!(?:to|in|at|on|it|them|this|these|those|that)\b)[^.?!\n]{3,120}?[\s,]+(?:please|pls|plz)(?:\W*$|,\s+(?:and\s+)?includ\w+\b)",
     re.IGNORECASE | re.MULTILINE,
 )
 _NEEDS = when_used(
@@ -875,6 +875,16 @@ _PAYS_ITSELF = when_used(
     r"\b(?:card|visa|mastercard|amex)\s+(?:on\s+file|(?:ending\s+)?(?:in\s+|with\s+)?[*x.]*\d{4})\s+will\s+be\s+(?:charged|billed)\b(?!\s+(?:only|if|unless)\b)",
     re.IGNORECASE,
 )
+# A UK Direct Debit notice: "will be collected by Direct Debit", "we will take £88.40 from your account by Direct Debit",
+# "payable in 10 monthly instalments of £960.00 by Direct Debit". Not of a numbered invoice, which is still to be entered.
+_BY_DIRECT_DEBIT = when_used(
+    r"\bwill\s+be\s+(?:collected|taken|debited|paid)\b(?:[^.;]|\.(?=\d)){0,60}?\b(?:by|via)\s+direct\s+debit\b|"
+    r"\b(?:we\s+will|we'll)\s+(?:collect|take|debit)\b(?:[^.;]|\.(?=\d)){0,80}?\b(?:by|via)\s+direct\s+debit\b|"
+    r"\binstal+ments?\b(?:[^.;]|\.(?=\d)){0,60}?\bby\s+direct\s+debit\b",
+    re.IGNORECASE,
+)
+# Said anywhere in such a notice, it is yours after all: it bounced, or something is wanted of you first.
+_DEBIT_TROUBLE = when_used(r"\b(?:failed|unpaid|unsuccessful|rejected|declined|bounced|(?:was|been)\s+returned|could\s+not|couldn't|unable\s+to)\b|\bplease\s+(?:check|confirm|update|sign|return|approve|complete|provide|send|pay)\b", re.IGNORECASE)
 _NOT_ENROLLED = when_used(r"\bnot\s+(?:\w+\s+)?enrolled\b|\bto\s+(?:be\s+)?enroll|\benroll\s+(?:in|now|today)\b|\bsign\s+up\b|\bset\s+up\b|\bsave\b|\bavoid\b|\bswitch\b|\b(?:cancel\w*|ends|ended|failed|declined|starts?|begins?)\b|\bnext\s+(?:bill|statement)\b", re.IGNORECASE)
 
 
@@ -892,8 +902,11 @@ def charge_failed(subject: str, own: str) -> bool:
 def pays_itself(own: str) -> bool:
     """Whether a bill's notice says it is paid without anyone doing it: AutoPay is on, or the bank account is debited.
     Not an offer to sign up for it, nor a payment that failed."""
+    text = _straight(own)
+    parts = sentences(text)
+    mine = bool(re.search(r"(?i)\binvoice\b", text)) or any(_DEBIT_TROUBLE.search(part) and not _A_CONDITION.search(part) for part in parts)
     return any(
-        _PAYS_ITSELF.search(part) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in sentences(_straight(own))
+        (_PAYS_ITSELF.search(part) or (not mine and _BY_DIRECT_DEBIT.search(part))) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in parts
     )
 
 
@@ -1179,7 +1192,7 @@ def asks_when_paid(subject: str, own: str) -> bool:
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------
 
 _PARCEL = when_used(
-    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:(?:shipped|des?patched)|been\s+(?:shipped|des?patched|delivered))|was\s+(?:shipped|des?patched|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
+    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:(?:shipped|d[ie]spatched)|been\s+(?:shipped|d[ie]spatched|delivered))|was\s+(?:shipped|d[ie]spatched|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
     r"\bpackage\s+(?:delivered|scheduled)\b",
     re.IGNORECASE,
 )
@@ -1348,6 +1361,7 @@ def from_a_machine(sender: str) -> bool:
 
 _NOTHING_WANTED = when_used(
     r"\bno\s+(?:further\s+|other\s+)?(?:action|reply|response|decision|approval|payment)\s+(?:is\s+|are\s+)?(?:needed|required|necessary)\b|\b(?:don't|do\s+not)\s+(?:need|have)\s+to\s+do\s+(?:anything|a\s+thing)\b|"
+    r"\bno\s+action\s+(?:for\s+you\b|on\s+your\s+(?:part|side|end)\b)|"
     r"\bnothing\s+(?:else\s+|more\s+|further\s+)*(?:for\s+you\s+to\s+do|(?:is\s+)?(?:needed|required)|(?:that\s+)?you\s+(?:need|have)\s+to\s+do|(?:i|we)\s+need)\b|"
     r"\bnothing\s+(?:(?:else|more|further|left)\s+)+to\s+do\b|\bno\s+need\s+to\s+(?:reply|respond|do\s+anything)\b|\bfor\s+your\s+(?:own\s+)?(?:records?|files?|information|reference)\b|\b(?:just|only)\s+for\s+your\s+(?:\w+\s+)?(?:files?|folder|records?|binder)\b|^\W*for\s+your\s+(?:\w+\s+)?(?:folder|binder)\b|\bkeep\s+(?:this|it|a\s+copy)\b" + _REST + r"{0,40}\brecords\b|"
     r"\byou're\s+all\s+set\b|\b(?:we're|you're)\s+(?:all\s+)?(?:caught\s+up|square)\b|\bthis\s+is\s+(?:just\s+)?(?:an?\s+)?(?:fyi|courtesy\s+copy)\b|\b(?:just|only)\s+(?:so\s+(?:that\s+)?you\s+(?:know|have\s+it)|an?\s+fyi|fyi)\b",
@@ -1393,7 +1407,9 @@ _OWED_THING = (
     r"contracts?|agreements?|domains?|\w[\w-]*\.(?:com|net|org|co|io|biz|us)|subscriptions?|insurance|bonds?|deposits?|payments?|w-2s?|1099s?|941s?|decisions?|dues|inspections?)"
 )
 _DAY_SAID = (
-    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\b|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
+    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
+    # Day first, as written in the UK: "22 April", "the 3rd of May".
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|"
     r"\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b)|(?:the\s+)?end\s+of|(?:in\s+)?\d{1,2}\s+days?\b|\d{1,2}(?:st|nd|rd|th)\b)"
 )
 _BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date|:|for)){0,3}\s*:?\s*(?:the\s+)?"
@@ -1513,7 +1529,7 @@ def duty(subject: str, own: str) -> str:
     return ""
 
 
-_A_DAY = when_used(r"\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d\d-\d\d\b", re.IGNORECASE)
+_A_DAY = when_used(r"\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b|(?<![\d./])\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?:,?\s+\d{4})?|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d\d-\d\d\b", re.IGNORECASE)
 
 
 # "Payroll for check date 09/25 has not been submitted": the day says which payroll.
@@ -1602,10 +1618,21 @@ _PAY_THEN = when_used(
 _OPENS_AND_CLOSES = when_used(r"\b(?:beginning|opening)\s+balance\b|\bdeposits\s+and\s+(?:credits|withdrawals)\b|\bstatement\s+period\b", re.IGNORECASE)
 
 
+# A fee that something waits for, with the day to pay it by: "It will not be registered until the filing fee of
+# £50.00 has been paid. Please pay by 30 December".
+_WAITS_FOR_A_FEE = when_used(
+    r"\bnot\b[^.!?]{0,80}?\b(?:until|unless)\s+(?:the|your|a|this)\s+(?:[a-z]+\s+){0,3}fee\s+of\s+" + _MONEY + r"\s*" + _NOT_ZERO + r"\s+(?:has\s+been|is)\s+(?:paid|received)",
+    re.IGNORECASE,
+)
+_PLEASE_PAY_THEN = when_used(r"\bplease\s+pay\s+(?:it\s+|this\s+)?by\s+(?=" + _DAY_SAID + r"|\d{1,2}\s+[a-z]{3})", re.IGNORECASE)
+
+
 def owes_by_a_day(text: str) -> bool:
     """Whether a notice or a statement names what is owed and the day to pay it by: "Statement balance: $14,208.66.
     Payment due date: January 8", "Total amount due $21,880.14, due by January 31". Not a bank account's statement."""
     text = _straight(text)
+    if _WAITS_FOR_A_FEE.search(text) and _PLEASE_PAY_THEN.search(text):
+        return True
     return bool(_OWED_FIGURE.search(text) and _PAY_THEN.search(text)) and not _OPENS_AND_CLOSES.search(text)
 
 
@@ -1826,7 +1853,7 @@ _LEFT_OPEN = when_used(
     re.IGNORECASE,
 )
 _IS_OVER = when_used(
-    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|dispatched|despatched|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
+    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
     r"(?:statement|report|document|invoice)s?\s+(?:is|are)\s+(?:now\s+)?(?:ready|available)|no\s+(?:reply|problems?|issues?|exceptions?|change))\b",
     re.IGNORECASE,
 )

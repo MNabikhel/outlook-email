@@ -4,12 +4,13 @@ step being done, and what the first page doesn't need waits until that is done."
 from __future__ import annotations
 
 import threading
+import types
 import time
 
 import pytest
 from test_statements import NOW, TODAY, _earlier, _invoice, _mail, _sent, _statement, _task
 
-from controller_inbox import cli, month_end, on_hold, overnight, services, statements, web_api, vendor_page
+from controller_inbox import cli, month_end, on_hold, overnight, patterns, services, statements, vendor_page, web_api
 
 
 @pytest.fixture(autouse=True)
@@ -190,7 +191,24 @@ def test_process_new_mail_is_done_before_month_end_is_worked_out(store, settings
     monkeypatch.setattr(month_end, "ready", lambda *_a: ready.append(1))
     assert services.start_processing(store, settings, Job()) == "processing"
     assert asked["page_ahead"] is False and not ready
-    ((seconds, work),) = timers
-    assert seconds == services.MONTH_END_AFTER
+    monkeypatch.setattr(vendor_page, "index", lambda *_a: ready.append("links"))
+    (links_after, links), (seconds, work) = timers
+    assert (links_after, seconds) == (services.LINKS_AFTER, services.MONTH_END_AFTER)
+    links()
     work()
-    assert ready == [1]
+    assert ready == ["links", 1]
+
+
+def test_what_the_first_question_needs_is_made_ready_after_the_start(store, settings, monkeypatch):
+    made: list = []
+    monkeypatch.setattr(patterns, "make_ready", lambda *modules: made.extend(modules))
+    monkeypatch.setattr(month_end, "ready", lambda *_a: None)
+    cli._link_stored_mail(settings, store)
+    assert {module.__name__.rsplit(".", 1)[-1] for module in made} == {"asked", "assistant", "bills_asked"}
+
+
+def test_making_patterns_ready_compiles_each_once():
+    module = types.ModuleType("made_up")
+    module.ONE, module.TWO, module.NOT = patterns.when_used("a+"), patterns.when_used("b+"), "c+"
+    assert patterns.make_ready(module, pause=0) == 2
+    assert "search" in vars(module.ONE) and patterns.make_ready(module, pause=0) == 0
