@@ -88,3 +88,65 @@ def test_a_purchase_order_hold_still_goes_on_the_bill_it_is_written_under(store,
     _mail(store, settings, "stop", "RE: Invoice CP-9001", "Please hold payment on PO-4007.", sender=MARCUS, days=2, answers="bill")
     _found, rows = _page(store, settings)
     assert rows["CP-9001"]["hold"] and not rows["PO-4007"]["hold"]
+
+
+GRANITE = ("Granite Rentals", "ar@graniterentals.example")
+OTHER = ("Northwind Traders", "billing@northwindtraders.example")
+CHECK = "Two vendors use this number: check which"
+
+
+def _both(store, settings, other=OTHER):
+    _bill(store, settings, "GR-4007", "500.00", sender=GRANITE, name="granite")
+    _bill(store, settings, "GR-4007", "90.00", sender=other, name="other")
+
+
+def _held_ids(store, settings):
+    found, _rows = _page(store, settings)
+    return {bill["id"]: bill["hold"]["line"] for group in found["groups"] for bill in group["bills"] if bill["hold"]}
+
+
+@pytest.mark.parametrize("other", [OTHER, ("Summit Rentals", "ar@summitrentals.example"), ("Granite Supply", "ar@granitesupply.example")])
+@pytest.mark.parametrize("says", ["Granite Rentals invoice GR-4007", "invoice GR-4007 from Granite Rentals"])
+def test_a_hold_that_names_one_of_two_vendors_holds_only_theirs(store, settings, says, other):
+    _both(store, settings, other)
+    _mail(store, settings, "stop", "Payment", f"Please hold payment on {says}.", sender=MARCUS, days=2)
+    held = _held_ids(store, settings)
+    assert set(held) == {"granite"} and CHECK not in held["granite"]
+
+
+@pytest.mark.parametrize(
+    "says, other",
+    [
+        ("invoice GR-4007", OTHER),
+        ("Granite invoice GR-4007", ("Granite Supply", "ar@granitesupply.example")),  # which Granite
+        ("Cedar Paving invoice GR-4007", OTHER),  # neither of them
+        ("invoice GR-4007, not the Granite Rentals one", OTHER),
+        ("Granite Rentals and Northwind Traders invoice GR-4007", OTHER),
+    ],
+)
+def test_a_hold_that_cannot_tell_the_vendor_holds_both_and_says_so(store, settings, says, other):
+    _both(store, settings, other)
+    _mail(store, settings, "stop", "Payment", f"Please hold payment on {says}.", sender=MARCUS, days=2)
+    held = _held_ids(store, settings)
+    assert set(held) == {"granite", "other"} and all(CHECK in line for line in held.values())
+
+
+def test_a_hold_in_reply_to_one_vendors_invoice_is_theirs(store, settings):
+    _both(store, settings)
+    _mail(store, settings, "stop", "RE: Invoice GR-4007", "Please hold payment on GR-4007.", sender=MARCUS, days=2, answers="granite")
+    assert set(_held_ids(store, settings)) == {"granite"}
+
+
+def test_lifting_one_vendors_hold_leaves_the_others(store, settings):
+    _both(store, settings)
+    _mail(store, settings, "stop", "Payment", "Please hold payment on GR-4007.", sender=MARCUS, days=3)
+    _mail(store, settings, "over", "Payment", "Granite Rentals is sorted and the hold on GR-4007 is over.", sender=MARCUS, days=1)
+    assert set(_held_ids(store, settings)) == {"other"}
+
+
+def test_one_vendor_with_two_bills_under_a_number_is_as_before(store, settings):
+    _bill(store, settings, "GR-4007", "500.00", sender=GRANITE, name="granite")
+    _bill(store, settings, "GR-4007", "90.00", sender=GRANITE, name="other", days=2)
+    _mail(store, settings, "stop", "Payment", "Please hold payment on invoice GR-4007.", sender=MARCUS, days=1)
+    held = _held_ids(store, settings)
+    assert set(held) == {"granite", "other"} and not any(CHECK in line for line in held.values())
