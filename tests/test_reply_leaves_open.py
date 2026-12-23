@@ -38,5 +38,6 @@ def test_what_is_still_to_do_stays_as_it_was(store, settings, first, reply):
     assert thread(store, settings, first, reply) == [("open", "2026-12-17")]
 
 
-def test_a_day_instead_of_another_moves_the_task(store, settings):
-    assert thread(store, settings, ONE, "Change of plan: Wednesday instead of Thursday.") == [("open", "2026-12-16")]
+def test_a_day_instead_of_another_is_said_on_the_task_which_keeps_its_own(store, settings):
+    assert thread(store, settings, ONE, "Change of plan: Wednesday instead of Thursday.") == [("open", "2026-12-17")]
+    assert "of another day, Wed Dec 16" in store.get_email("m0").actions[0].detail
