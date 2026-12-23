@@ -123,3 +123,28 @@ def test_a_vendor_left_out_of_holds_or_misspelled_is_left_out(question):
 @pytest.mark.parametrize("question", ["what is on hold", "which bills are not on hold", "why is acme on hold", "is anything from acme on hold"])
 def test_a_hold_question_that_leaves_no_one_out(question):
     assert bills_asked._left_out(question)[1] == []
+
+
+@pytest.mark.parametrize("question", ["what bills do I have to pay?", "what bills do we need to pay?", "what do I need to pay?", "list my bills"])
+def test_asking_what_there_is_to_pay_is_answered_from_bills_to_pay(talk, question):
+    talk("show me the unpaid bills")
+    page = sorted(talk.ids)
+    said = talk(question)
+    assert sorted(talk.ids) == page and "Bills to pay" in said, said
+
+
+@pytest.mark.parametrize("question", ["what do we need to pay this week?", "what do i have to pay this week"])
+def test_what_to_pay_this_week_is_the_bills_of_this_week(talk, question):
+    talk("which bills are due this week?")
+    page = sorted(talk.ids)
+    said = talk(question)
+    assert sorted(talk.ids) == page, said
+
+
+@pytest.mark.parametrize("question", [
+    "what do i need to pay acme?", "did we pay the bills", "what bills came in", "what do i need to pay today for acme",
+    "list my bills over $5,000", "how do i pay the bills",
+])
+def test_a_question_that_says_more_keeps_its_own_answer(filled, question):
+    settings, store = filled
+    assert bills_asked.in_full(store, settings, question, TODAY) != "show me the unpaid bills"
