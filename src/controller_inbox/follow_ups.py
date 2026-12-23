@@ -7,6 +7,7 @@ reply acts once, so a task the user opens again, or gives another day, stays as 
 from __future__ import annotations
 
 import re
+import sqlite3
 from datetime import date
 
 from controller_inbox import company, mail_words
@@ -49,7 +50,7 @@ _MOVED = when_used(
 )
 # The day it is no longer: "by Wednesday, not Thursday", "no need for Monday", "Friday is fine to skip".
 _OLD_DAY = when_used(
-    r",?\s*\bnot\s+(?:on\s+)?" + _WEEKDAY + r"\b|\bno\s+need\s+for\s+" + _WEEKDAY + r"\b|\b" + _WEEKDAY + r"\s+is\s+fine\s+to\s+skip\b",
+    r"(?:,\s*|(?<!\s)\s+)?\bnot\s+(?:on\s+)?" + _WEEKDAY + r"\b|\bno\s+need\s+for\s+" + _WEEKDAY + r"\b|\b" + _WEEKDAY + r"\s+is\s+fine\s+to\s+skip\b",
     re.IGNORECASE,
 )
 _IS_THAT_OK = when_used(r"\b(?:does|will|would|is)\s+(?:that|this|it)\s+(?:work|ok|okay|suit|alright|all\s+right)\b[^.?!]{0,30}\?", re.IGNORECASE)
@@ -219,9 +220,10 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         return
     name = (later.sender_name or later.sender_email).strip()
     sent = received_day(later.received_at, settings.tz)
+    changes: list[tuple[str, dict]] = []
     if dropped or (answered and (len(asks) == 1 or (len({email.id for email, _ in asks}) == 1 and _ANSWERS.search(own)))):
         for _email, task in asks:
-            store.settle_task(task.id, status=ActionStatus.DONE.value, detail=f"{task.detail} No longer needed: {name} wrote so on {_said(sent)}.")
+            changes.append((task.id, {"status": ActionStatus.DONE.value, "detail": f"{task.detail} No longer needed: {name} wrote so on {_said(sent)}."}))
     elif moved and len(asks) == 1:
         found = {one.day for part in moved for one in days_said(_OLD_DAY.sub(" ", part), as_of=sent)}
         if not found and any(_OLD_DAY.search(part) for part in parts):  # "No need for Monday, let's do it Wednesday" may stand in two sentences
@@ -231,11 +233,15 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         day = found.pop()
         task = asks[0][1]
         said = _said(date.fromisoformat(day))  # in the title too, which may name the old day
-        store.settle_task(task.id, due=day, title=f"{MOVED_TITLE.sub('', task.title)} (now {said})", detail=f"{task.detail.partition(' Moved to ')[0]} Moved to {said}: {name} wrote so on {_said(sent)}.")
+        changes.append((task.id, {"due": day, "title": f"{MOVED_TITLE.sub('', task.title)} (now {said})", "detail": f"{task.detail.partition(' Moved to ')[0]} Moved to {said}: {name} wrote so on {_said(sent)}."}))
     else:
         return
-    store.set_state(f"followed:{later.id}", sent.isoformat())
-    _drop_its_own(store, later)
+    # All in one: closed part way, the next look would take the ask still open for the only one, and close it too.
+    with store.transaction() as conn:
+        for task_id, change in changes:
+            store.settle_task(task_id, conn=conn, **change)
+        store.set_state(f"followed:{later.id}", sent.isoformat(), conn=conn)
+        _drop_its_own(store, later, conn=conn)
 
 
 def _named(text: str) -> set[str]:
@@ -283,15 +289,18 @@ def _chased(store: Store, settings: Settings, later: EmailRecord, earlier: list[
         task = asks[-1]
         sent = received_day(later.received_at, settings.tz)
         name = (later.sender_name or later.sender_email).strip()
-        store.settle_task(task.id, detail=f"{task.detail} {name} asked again on {_said(sent)}.")
-        store.set_state(f"followed:{later.id}", sent.isoformat())
+        with store.transaction() as conn:  # all in one, as above
+            store.settle_task(task.id, detail=f"{task.detail} {name} asked again on {_said(sent)}.", conn=conn)
+            store.set_state(f"followed:{later.id}", sent.isoformat(), conn=conn)
+            _drop_its_own(store, later, conn=conn)
+        return True
     _drop_its_own(store, later)
     return True
 
 
-def _drop_its_own(store: Store, later: EmailRecord) -> None:
+def _drop_its_own(store: Store, later: EmailRecord, *, conn: sqlite3.Connection | None = None) -> None:
     for source in {task.source for task in later.actions if task.source not in ("invoice", "meeting")}:
-        store.drop_open_tasks(later.id, source=source)
+        store.drop_open_tasks(later.id, source=source, conn=conn)
 
 
 def _the_one_named(moved: list[str], asks: list) -> list:

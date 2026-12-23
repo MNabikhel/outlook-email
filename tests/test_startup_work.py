@@ -201,14 +201,15 @@ def test_process_new_mail_is_done_before_month_end_is_worked_out(store, settings
 
 def test_what_the_first_question_needs_is_made_ready_after_the_start(store, settings, monkeypatch):
     made: list = []
-    monkeypatch.setattr(patterns, "make_ready", lambda *modules: made.extend(modules))
+    monkeypatch.setattr(patterns, "make_ready", lambda *modules: made.append(modules))
     monkeypatch.setattr(month_end, "ready", lambda *_a: None)
     cli._link_stored_mail(settings, store)
-    assert {module.__name__.rsplit(".", 1)[-1] for module in made} == {"asked", "assistant", "bills_asked"}
+    assert made == [()]  # every module's, not a few picked by name
 
 
-def test_making_patterns_ready_compiles_each_once():
+def test_making_patterns_ready_compiles_each_once_also_those_kept_in_a_table():
     module = types.ModuleType("made_up")
-    module.ONE, module.TWO, module.NOT = patterns.when_used("a+"), patterns.when_used("b+"), "c+"
-    assert patterns.make_ready(module, pause=0) == 2
-    assert "search" in vars(module.ONE) and patterns.make_ready(module, pause=0) == 0
+    module.ONE, module.TABLE, module.NOT = patterns.when_used("a+"), {"x": (patterns.when_used("b+"),)}, "c+"
+    assert patterns.make_ready([module], pause=0) == 2
+    assert "search" in vars(module.ONE) and "search" in vars(module.TABLE["x"][0])
+    assert patterns.make_ready([module], pause=0) == 0

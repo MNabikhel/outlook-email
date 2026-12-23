@@ -26,7 +26,7 @@ _SUM = when_used(r"[$\u20ac\u00a3]\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d\d)?(?![\dkm]|
 _PERCENT = when_used(r"(?<![\d.])(\d{1,2})\s?%", re.I)
 _TOTAL = when_used(r"\b(?:total\w*|order value|price|comes to|confirmed (?:at|for))\b[^\u00a3$\u20ac.\n]{0,20}" + _SUM.pattern, re.I)
 _CLAUSES = when_used(
-    r"(?<=[.!?:;])\s+|\n+|,?\s+(?:and|then|with)\s+(?=(?:(?:the|a)\s+)?(?:balance|remain|second|final|rest\b|\d{1,2}\s?%|[$\u20ac\u00a3]))",
+    r"(?<=[.!?:;])\s+|\n+|(?:,\s+|(?<!\s)\s+|(?<=\n)\s{1,200})(?:and|then|with)\s+(?=(?:(?:the|a)\s+)?(?:balance|remain|second|final|rest\b|\d{1,2}\s?%|[$\u20ac\u00a3]))",
     re.I,
 )
 # "Due now, balance $4,500 on January 29" is two parts; "your deposit is in, balance ..." and "balance forward" are not.

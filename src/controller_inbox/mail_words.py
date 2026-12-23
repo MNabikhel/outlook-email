@@ -245,14 +245,14 @@ _WORK = (
 _BY_SELF = r"(?<!\bi )(?<!\bwe )(?<!\bhe )(?<!\bshe )(?<!\bthey )(?<!\bi'll )(?<!\bwe'll )(?<!\bhe'll )(?<!\bshe'll )(?<!\bthey'll )(?<!\bwill )(?<!\bto )(?<!\bcould )(?<!\bshould )(?<!\blet me )"
 _TELLS = when_used(
     _BY_SELF + r"\bgo\s+ahead\s+and\s+[a-z]{2,}|"
-    r"^\W*(?:[a-z]+,\s*)?go\s+ahead\s+with\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:don't|do\s+not|dont|hold\s+off\s+on)\s+(?:pay(?:ing)?|releas(?:e|ing)|process(?:ing)?|post(?:ing)?|approv(?:e|ing)|cut(?:ting)?|mail(?:ing)?)\b|"
+    r"^[^\w\n]*(?:[a-z]+,\s*)?go\s+ahead\s+with\b|"
+    r"^[^\w\n]*(?:[a-z]+\s*[,-]\s*)?(?:don't|do\s+not|dont|hold\s+off\s+on)\s+(?:pay(?:ing)?|releas(?:e|ing)|process(?:ing)?|post(?:ing)?|approv(?:e|ing)|cut(?:ting)?|mail(?:ing)?)\b|"
     r"\b(?:don't|do\s+not|dont)\s+forget\s+(?:to\s+[a-z]{2,}|the\b|your\b|about\s+the\b)|"
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)remember\s+to\s+[a-z]{2,}|"
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)(?:make|be)\s+sure\s+(?!you\s+have\b)[a-z]+\s+[a-z]{2,}|"
     r"\b(?:i|we)\s+(?:(?:'ll|will|do|still|also|really|just)\s+)*need\s+(?:you|someone|somebody)\s+to\s+[a-z]{2,}|"
     r"(?<!if )(?<!do )\byou(?:'ll|\s+will)?\s+(?:(?:still|also|just)\s+)?need\s+to\s+" + _WORK + r"\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
+    r"^[^\w\n]*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
     # "Post it on the 31st and send me the number", "Book it to 6400": said to the reader with no "please".
     r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?!book\s+it\s*!)(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
     r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came|no\s+(?:mind|attention|heed)))|"
