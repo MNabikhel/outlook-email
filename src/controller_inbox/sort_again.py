@@ -28,7 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
-from controller_inbox import backups, cost_codes, fraud, learn, links, payapp, pipeline, teach
+from controller_inbox import backups, fraud, learn, links, pipeline, teach
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import READING_VERSION, ActionStatus, DocumentType, EmailRecord
@@ -294,6 +294,8 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
             if changed:
                 done.before.setdefault(email_id, Was.of(stored))
                 store.upsert_email(email, conn=conn)
+                # Until what follows is done (below, or at the next start: ``pipeline.finish_filing``).
+                pipeline._note_unfiled(store, conn, add=email_id, key=pipeline.REFILED_KEY)
                 for replaced in store.replaced_invitations(email_id, conn=conn):  # as when it was read first
                     store.drop_open_tasks(replaced, source="meeting", conn=conn)
                 same_invoice = judged.numbers.changed(email_id, conn)
@@ -307,14 +309,9 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
         return  # changed again and again: left for the next time
     if not changed:
         return
-    payapp.settle(store, settings, email, now=now)
-    if store.bringing_invoices([email_id]) or store.cost_codings_for([email_id]):
-        cost_codes.refresh(store, settings, email_ids=[email_id])  # to enter in AP now, or no longer
-    if fraud.attachments_locked(email) and not fraud.attachments_locked(stored):
-        from controller_inbox import calendar_events
-
-        calendar_events.follow_hold(store, settings, email, now=now)
-        fraud.recheck_passed_on(store, settings, [email_id], ctx=judged.ctx, now=now)
+    pipeline.settle_refiled(store, settings, email, now=now)
+    with store.transaction() as conn:
+        pipeline._note_unfiled(store, conn, drop=email_id, key=pipeline.REFILED_KEY)
 
 
 def _seen_by_others(email: EmailRecord) -> tuple:

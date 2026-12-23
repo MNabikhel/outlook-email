@@ -359,17 +359,34 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
 UNFILED_KEY = "mail_being_filed"
 
 
-def _note_unfiled(store: Store, conn, *, add: str = "", drop: str = "") -> None:
-    ids = json.loads(store.get_state(UNFILED_KEY, conn=conn) or "[]")
+# The same for mail that was stored already and is filed again (sort_again.py), where only what follows a change is due.
+REFILED_KEY = "mail_being_refiled"
+
+
+def _note_unfiled(store: Store, conn, *, add: str = "", drop: str = "", key: str = UNFILED_KEY) -> None:
+    ids = json.loads(store.get_state(key, conn=conn) or "[]")
     kept = [one for one in ids if one not in (add, drop)] + ([add] if add else [])
     if kept != ids:
-        store.set_state(UNFILED_KEY, json.dumps(kept), conn=conn)
+        store.set_state(key, json.dumps(kept), conn=conn)
+
+
+def settle_refiled(store: Store, settings: Settings, email: EmailRecord, *, now: datetime) -> None:
+    """What follows when a stored email is filed differently: its pay application and cost code, and, when it is held,
+    its meetings and the mail that passes it on."""
+    from controller_inbox import calendar_events, cost_codes
+
+    payapp.settle(store, settings, email, now=now)
+    if store.bringing_invoices([email.id]) or store.cost_codings_for([email.id]):
+        cost_codes.refresh(store, settings, email_ids=[email.id])  # to enter in AP now, or no longer
+    if attachments_locked(email):
+        calendar_events.follow_hold(store, settings, email, now=now)
+        recheck_passed_on(store, settings, [email.id], now=now)
 
 
 def finish_filing(store: Store, settings: Settings, *, now: datetime | None = None) -> None:
     """Do what was still to do for mail stored just before CloseDesk was closed: asked before mail is read, and when
     CloseDesk starts."""
-    from controller_inbox import cost_codes
+    from controller_inbox import calendar_events, cost_codes
     from controller_inbox.links import conversation_members
 
     now = now or datetime.now(timezone.utc)
@@ -383,12 +400,25 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
                 _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
                 payapp.settle(store, settings, record, now=now)
                 recheck_passed_on(store, settings, [record.id], now=now)
+                if attachments_locked(record):
+                    calendar_events.follow_hold(store, settings, record, now=now)
         except Exception as exc:
             if trouble.said(exc):
                 raise
             log.warning("Couldn't finish filing %s", email_id, exc_info=True)
         with store.transaction() as conn:
             _note_unfiled(store, conn, drop=email_id)
+    for email_id in json.loads(store.get_state(REFILED_KEY) or "[]"):
+        try:
+            record = store.get_email(email_id)
+            if record is not None:
+                settle_refiled(store, settings, record, now=now)
+        except Exception as exc:
+            if trouble.said(exc):
+                raise
+            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
+        with store.transaction() as conn:
+            _note_unfiled(store, conn, drop=email_id, key=REFILED_KEY)
 
 
 def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:

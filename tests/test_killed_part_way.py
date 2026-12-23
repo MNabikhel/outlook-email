@@ -12,7 +12,7 @@ import pytest
 from test_held_passed_on import CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
 from helpers import unwatched
 
-from controller_inbox import cost_codes, folder_mail, fraud, services
+from controller_inbox import backups, chats, cost_codes, folder_mail, fraud, payapp, services, sort_again
 from controller_inbox import store as storage
 from controller_inbox.digest import write_digest_files
 from controller_inbox.pipeline import finish_filing
@@ -41,7 +41,7 @@ def test_mail_that_passes_on_a_held_one_is_checked_after_a_kill(store, settings,
     assert "carries_held_mail" in email.flags and "invoice" not in {task.source for task in email.actions}
 
 
-def _drop(settings, *, beside: bool = False):
+def _drop(settings, *, beside: bool = False, ending: str = "txt"):
     settings.ensure_data_dir()
     message = EmailMessage()
     message["Subject"], message["From"], message["To"] = "Q4 accruals", "Dana <dana@taz.com>", "pat@taz.com"
@@ -50,7 +50,7 @@ def _drop(settings, *, beside: bool = False):
     paths = [settings.inbox_incoming / "accruals.eml"]
     paths[0].write_bytes(bytes(message))
     if beside:
-        paths.append(settings.inbox_incoming / "accruals.txt")
+        paths.append(settings.inbox_incoming / f"accruals.{ending}")
         paths[1].write_text("Accrual schedule notes: utilities $400.00")
     old = time.time() - 3600
     for path in paths:
@@ -181,3 +181,48 @@ def test_a_file_another_program_has_open_is_still_written(tmp_path, monkeypatch)
     monkeypatch.setattr(config.os, "replace", open_elsewhere)
     config.write_whole(page, "today's")
     assert page.read_text(encoding="utf-8") == "today's" and [one.name for one in tmp_path.iterdir()] == [page.name]
+
+
+def _dies_at(monkeypatch, store, owner, name, *, after: bool = False):
+    """CloseDesk is killed at this call, or just ``after`` it: nothing it would have written from then on is written."""
+    real, dead = getattr(owner, name), []
+    connect = store.connect
+
+    def no_more(*args, **kwargs):
+        if dead:
+            raise Killed
+        return connect(*args, **kwargs)
+
+    def killed(*args, **kwargs):
+        if after:
+            real(*args, **kwargs)
+        dead.append(True)
+        raise Killed
+
+    monkeypatch.setattr(store, "connect", no_more)
+    monkeypatch.setattr(owner, name, killed)
+
+
+def test_mail_that_passes_on_one_held_by_sorting_again_is_checked_at_the_next_start(store, settings, monkeypatch):
+    _known(store, settings)
+    _put(store, settings, "j1", subject="Cascade invoice", sender="jamie@taz.com", name="Jamie Ortiz", body="Pat, here it is.",
+         files=[("CP-20931 corrected.txt", CP_FILE)], minutes=30)
+    before = store.get_email("j1")  # as it was while nothing said to hold the other
+    _cascade(store, settings)
+    held = store.get_email("h1")
+    held.flags, held.actions = [], []  # as an older version filed it: not held
+    store.upsert_email(held)
+    old = store.get_email("j1")
+    old.flags, old.actions, old.summary, old.folder, old.importance = before.flags, before.actions, before.summary, before.folder, before.importance
+    store.upsert_email(old)
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET read_version = 0 WHERE id = 'h1'")
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, payapp, "settle")  # h1 is saved as held, and no more
+        with pytest.raises(Killed):
+            sort_again.run(store, settings, now=NOW)
+    again = Store(settings.db_path)
+    assert fraud.attachments_locked(again.get_email("h1"))
+    finish_filing(again, settings, now=NOW)  # what a start does
+    email = again.get_email("j1")
+    assert "carries_held_mail" in email.flags and "invoice" not in {task.source for task in email.actions}
