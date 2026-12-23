@@ -41,6 +41,7 @@ from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
+from controller_inbox.digest import show_left
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
     DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, doing, json_body, nearest_step, original_downloads, require_page, same_origin,
@@ -585,15 +586,19 @@ def register_workspace(
         sender_domain = fraud.domain_of(email.sender_email)
         signal_keys = {signal.get("key") for signal in check.get("signals") or []}
         fields = email.extracted
+        left = bills.left_to_pay(store, settings.tz, [email]).get(email.id)  # of several invoices, those still to pay
+        card = mail_card(email, settings.tz, today, done=store.is_done(email.id), back_on=store.later_day(email.id))
+        if left:
+            card |= {"amount": left["amount"], "amount_label": left["amount_label"], "due": left["due"], "due_label": day_words(left["due"], today)}
         return {
-            **mail_card(email, settings.tz, today, done=store.is_done(email.id), back_on=store.later_day(email.id)),
+            **card,
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",
             # What is said under the subject, and whether only its first lines show at first (open_email.py).
             "to": open_email.sent_to(email),
-            "summary": open_email.summary(email),
-            "in_short": open_email.in_short(email, today),
+            "summary": open_email.summary(email, left),
+            "in_short": open_email.in_short(email, today, left),
             "long": open_email.is_long(email.body_text or ""),
             "reasons": [reason for reason in email.importance_reasons if reason],
             # The correction of another email that this one is filed by, which can be taken back here (learn.py).
@@ -1271,6 +1276,7 @@ def register_workspace(
             view = services.digest_view(store, board_date(), date)
         except Missing:
             raise HTTPException(status_code=404, detail=f"No digest saved for {date}") from None
+        show_left(store, view, settings.tz)
         current = view["current"]
         return {
             "date": current,

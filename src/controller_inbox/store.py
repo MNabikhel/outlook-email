@@ -2904,6 +2904,34 @@ class Store:
             _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES | {"cost_codings"})
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
 
+    def remember_dealt(self, email_id: str, *, conn: sqlite3.Connection) -> None:
+        """Before an email deleted in Outlook is removed: what you did with it, for when it is put back
+        (``restore_dealt``). Nothing of what it says is kept, only that it was done and which tasks were ticked."""
+        row = conn.execute("SELECT done_at, done_tasks, done_later FROM emails WHERE id = ?", (email_id,)).fetchone()
+        # By title, and by place among those with the same one: a task read again has another id.
+        ticked = [task["title"] for task in conn.execute("SELECT title FROM action_items WHERE email_id = ? AND status = 'done'", (email_id,))]
+        marks = [dict(mark) for mark in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (email_id,))]
+        if row and (row["done_at"] or ticked or marks):
+            self.set_state(f"dealt:{email_id}", json.dumps({"email": dict(row), "ticked": ticked, "marks": marks}), conn=conn)
+
+    def restore_dealt(self, email_id: str) -> None:
+        """An email that is back after it was deleted is left as it was. Not one now held as possible payment fraud:
+        that is to be looked at."""
+        with self.transaction() as conn:
+            was = _loads(self.get_state(f"dealt:{email_id}", conn=conn), None)
+            if not was:
+                return
+            self.set_state(f"dealt:{email_id}", "", conn=conn)
+            if conn.execute(f"SELECT 1 FROM emails WHERE id = ? AND {_HELD_SQL}", (email_id,)).fetchone():
+                return
+            conn.executemany("UPDATE action_items SET status = 'done' WHERE title = ? AND email_id = ?", [(title, email_id) for title in was["ticked"]])
+            if was["email"]["done_at"]:
+                conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ? WHERE id = ?",
+                             (was["email"]["done_at"], was["email"]["done_tasks"], was["email"]["done_later"], email_id))
+            conn.executemany("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
+                             [(email_id, mark["bill"], mark["mark"], mark["tasks"], mark["at"]) for mark in was["marks"]])
+            self._close_marked(conn, email_id)
+
     def set_read(self, email_id: str, is_read: bool) -> None:
         with self.connect() as conn:
             conn.execute("UPDATE emails SET is_read = ? WHERE id = ?", (int(is_read), email_id))

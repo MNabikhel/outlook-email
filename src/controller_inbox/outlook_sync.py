@@ -443,6 +443,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             }
         )
         report[added] += 1
+        store.restore_dealt(email_id)  # deleted earlier and put back: left as it was
         if added == "new":
             report["new_ids"].append(email_id)
 
@@ -742,6 +743,7 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
             return False  # dropped in by hand: the user's own copy stays
         if store.outlook_follows(row["email_id"], conn=conn):
             return False  # the same message is still in another synced folder
+        store.remember_dealt(row["email_id"], conn=conn)
         store.delete_emails([row["email_id"]], conn=conn)
     copy_path(settings, row["email_id"]).unlink(missing_ok=True)
     shutil.rmtree(kept_folder(settings, row["email_id"]), ignore_errors=True)
