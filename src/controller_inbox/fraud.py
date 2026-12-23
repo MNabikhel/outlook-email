@@ -1471,6 +1471,11 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
         email = store.get_email(email_id)
         if email is not None and not attachments_locked(email):
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
+            if held and _carried(store, email, HeldNear({email.id}, held)).quotes:
+                # What a model said of it before may be the held email's words: it is read again without them.
+                store.forget_ai_links(email.id)
+                if email.model_status == "bionic":
+                    email = refile_checked(store, settings, email, ctx=ctx, now=now)
             if any(is_invitation(att) for att in email.attachments):
                 calendar_events.follow_hold(store, settings, email, now=now, again=True)
 

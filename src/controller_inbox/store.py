@@ -1019,6 +1019,12 @@ class Store:
             ).fetchall()
         return {row[0]: row[1] or "" for row in rows}
 
+    def forget_ai_links(self, email_id: str) -> None:
+        """Drop what the model said links this email to others, so it is asked again."""
+        with self.connect() as conn:
+            conn.execute("DELETE FROM ai_links WHERE a = ? OR b = ?", (email_id, email_id))
+            conn.execute("DELETE FROM ai_link_checks WHERE email_id = ?", (email_id,))
+
     def mark_ai_checked(self, email_id: str, version: str) -> None:
         with self.connect() as conn:
             conn.execute("INSERT OR REPLACE INTO ai_link_checks (email_id, version) VALUES (?, ?)", (email_id, version))
