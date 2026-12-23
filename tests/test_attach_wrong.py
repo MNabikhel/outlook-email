@@ -126,3 +126,8 @@ def test_a_greeting_is_never_read_as_the_vendor(greeting):
 @pytest.mark.parametrize("name", ["Hi Tech Electric", "Morning Star Farms", "Hello Print Co", "Dear & Sons Ltd"])
 def test_a_company_that_sounds_like_a_greeting_is_still_a_name(name):
     assert invoices._name(name) == name
+
+
+@pytest.mark.parametrize("greeting", ["Happy Friday,", "Dear Sir or Madam"])
+def test_other_ways_a_letter_opens_are_not_the_vendor(greeting):
+    assert invoices._name(greeting) == ""

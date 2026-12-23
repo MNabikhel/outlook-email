@@ -228,3 +228,27 @@ def test_the_part_due_now_is_not_put_off_to_the_day_of_the_balance(store, settin
 def test_a_part_due_now_is_the_first_day_of_a_bill_kept_whole():
     said = "Payable in two instalments of $4,500.00. The first is due now, the next on January 29."
     assert part_payments.whole(said, TODAY)[1] == TODAY.isoformat()
+
+
+@pytest.mark.parametrize("said", [
+    "Payable in two instalments of $4,500.00 on January 8 and January 29. Nothing is due now.",
+    "Payable in two instalments of $4,500.00 on January 8 and January 29. No payment is due now.",
+    "Pay in two instalments of $600 on January 8 and January 29. Payments are now due by check only.",
+    "Pay in two instalments of $600 on January 8 and January 29. You can pay online now.",
+])
+def test_words_that_ask_for_no_part_today_leave_the_first_day_alone(said):
+    assert part_payments.whole(said, TODAY)[1] == "2027-01-08"
+
+
+def test_a_part_due_immediately_is_the_first_day_too():
+    said = "Payable in two instalments of $4,500.00. The first is due immediately, the next on January 29."
+    assert part_payments.whole(said, TODAY)[1] == TODAY.isoformat()
+
+
+@pytest.mark.parametrize("said", [
+    "Your $500 deposit is in, balance of $1,500 due February 5.",
+    "We got your first payment of $900, balance $900 to follow on 1 March.",
+    "Please pay the first instalment of $900, balance forward $300.",
+])
+def test_a_part_that_came_in_is_not_asked_for_again_beside_the_balance(said):
+    assert part_payments.read(said, TODAY) == []

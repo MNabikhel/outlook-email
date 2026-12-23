@@ -1066,7 +1066,7 @@ _ADDRESS = when_used(
 _SENTENCE = when_used(r"\b(?:you|your|we|our|thanks?|please|is|are|was|will|must|has|have|been)\b", re.I)
 # "Hi,", "Hi Tina,", "Good morning", "Dear Accounts:": how a letter opens, never a name. "Hi Tech Electric" is a name.
 _HELLO = r"(?:hi|hello|hey|greetings|good\s+(?:morning|afternoon|evening|day)|morning)"
-_GREETING = when_used(r"\s*(?:" + _HELLO + r"(?:\s+(?:all|there|team|everyone|both|folks))?\s*[,!:.]?|(?:" + _HELLO + r"|dear)\b[^,|:!\n]{0,40}[,:!])\s*", re.I)
+_GREETING = when_used(r"\s*(?:" + _HELLO + r"(?:\s+(?:all|there|team|everyone|both|folks))?\s*[,!:.]?|(?:" + _HELLO + r"|dear)\b[^,|:!\n]{0,40}[,:!]|dear\s+(?:sir|madam)(?:\s+or\s+(?:sir|madam))?|happy\s+(?:mon|tues|wednes|thurs|fri)day\s*[,!.])\s*", re.I)
 _HOST = when_used(r"(?:@|\bwww\.|https?://)([a-z0-9-]{3,63})\.[a-z.]{2,12}", re.I)
 _FROM_LINE = when_used(r"^[ \t>*]*From:[ \t*]{0,20}\"?([^<\[\n\"]{0,120}?)\"?[ \t]{0,20}[<\[(](?:mailto:)?([^\s<>\]\[()]{1,120}@[a-z0-9.-]{3,120})", re.I | re.M)
 

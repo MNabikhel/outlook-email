@@ -72,3 +72,21 @@ def test_the_sooner_day_said_just_after(store, settings, then, due):
 ])
 def test_a_sum_asked_beside_what_is_owed_is_not_it(said, owed):
     assert plain_bills.amount_owed(said) == owed
+
+
+@pytest.mark.parametrize(("said", "owed"), [
+    ("Total for the job $3,200. Please remit $1,200 for the remainder.", 1200.0),
+    ("Invoice total: $2,000.00. Because of the credit on your account, please remit $1,850.00 instead.", 1850.0),
+    ("Total: $1,000.00. Please remit $1,100.00, the old total plus the rush charge.", 1100.0),
+    ("Total: $980.00\nPlease remit $1,029.00 (includes 5% late penalty).", 1029.0),
+    ("Total $2,000.00. Please remit $1,500.00 within 10 days after you get this.", 1500.0),
+    ("Total: $1,000.00. You paid $400.00. Please remit $600.00 by Friday, and tell me if you have any questions.", 600.0),
+    ("Total: $1,000.00. You paid $400.00. If you haven't already, please remit $600.00.", 600.0),
+    ("Total: $1,000.00. You paid $400.00. Please remit $600.00 to avoid a late fee.", 600.0),
+    ("Balance due $200.00 plus a $10.00 late fee. Please remit $210.00.", 210.0),
+    # A deposit that only says what the sum beside it is stays as it was read before.
+    ("Total: $2,000.00. Please remit $500.00 deposit.", 2000.0),
+    ("Total: $200.00. Please pay $25 late fee.", 200.0),
+])
+def test_an_honest_sum_to_remit_is_still_what_is_owed(said, owed):
+    assert plain_bills.amount_owed(said) == owed
