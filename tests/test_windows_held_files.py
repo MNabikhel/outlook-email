@@ -93,3 +93,15 @@ def test_what_the_computer_leaves_in_folders_by_itself_isnt_kept_as_yours(tmp_pa
     launch._room_for_previous()
 
     assert not (tmp_path / launch.OWN_FILES).exists()
+
+
+def test_a_backup_is_made_though_its_working_copy_is_still_held(monkeypatch, store, settings):
+    """An antivirus can still be reading the database copy that went into the zip."""
+    from controller_inbox.pipeline import ingest_demo
+
+    ingest_demo(store, settings)
+    held(monkeypatch, lambda name: name.endswith(".part"))
+
+    target, said = backups.make_zip(store, settings)
+
+    assert target.is_file() and "is made" in said

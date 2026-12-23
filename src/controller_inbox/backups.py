@@ -338,7 +338,8 @@ def make_zip(store: Store, settings: Settings) -> tuple[Path, str]:
         finally:
             for leftover in (part, database):
                 if leftover is not None:
-                    leftover.unlink(missing_ok=True)
+                    with suppress(OSError):  # Windows, while an antivirus reads it: ``_tidy`` removes it later
+                        leftover.unlink(missing_ok=True)
     said = f"{target.name} is made. Keep it where you would keep your mail."
     if left_out:
         said += f" {' and '.join(left_out)} couldn't be read, so it isn't in it: close it in Excel, then back up again."
