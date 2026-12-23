@@ -67,3 +67,43 @@ def test_write_it_again_keeps_the_keys_in_the_reply(site, page, path, box):
     page.wait_for_function("s => document.querySelector(s + ' textarea')?.value", arg=box)
     _enter(page, page.locator(box).get_by_role("button", name="Write it again"))
     assert page.evaluate(FOCUSED) == ["TEXTAREA", "draft-text"]
+
+
+AT = "() => { const el = document.activeElement; return [el.tagName, el.closest('tr')?.dataset.email || '']; }"
+
+
+def test_classic_put_back_goes_to_the_restored_row(site, page):
+    bills = page.request.get(f"{site}/api/bills", headers=HEADERS).json()
+    listed = [bill for group in bills["groups"] for bill in group["bills"]]
+    bill = listed[-1]
+    page.request.post(f"{site}/api/bills/mark", data={"id": bill["id"], "bill": bill["key"], "mark": "not_bill"}, headers=HEADERS)
+    page.goto(f"{site}/bills")
+    page.locator("#bills-off-list summary").click()
+    button = page.locator("#bills-off-list").get_by_role("button", name="Put back")
+    button.focus()
+    with page.expect_navigation():
+        page.keyboard.press("Enter")
+    page.wait_for_load_state()
+    page.wait_for_timeout(300)
+    assert page.evaluate(AT) == ["A", bill["id"]]
+
+
+@pytest.mark.parametrize("put_away", [1, 3])
+def test_classic_bring_back_now_stays_in_the_list(site, page, put_away):
+    rows = page.request.get(f"{site}/api/mail?folder=important", headers=HEADERS).json()["items"]
+    ids = [row["id"] for row in rows if not row.get("locked")][:put_away]
+    for id in ids:
+        until = page.request.get(f"{site}/api/mail/{id}/later", headers=HEADERS).json()["choices"][0]["until"]
+        assert page.request.post(f"{site}/api/mail/{id}/later", data={"until": until}, headers=HEADERS).ok
+    page.goto(f"{site}/later")
+    listed = page.locator(".later-list tbody tr[data-email]")
+    first = listed.first.get_attribute("data-email")
+    after = listed.nth(1).get_attribute("data-email") if put_away > 1 else ""
+    listed.first.get_by_role("button", name="Bring back now").focus()
+    with page.expect_navigation():
+        page.keyboard.press("Enter")
+    page.wait_for_load_state()
+    page.wait_for_timeout(300)
+    assert listed.count() == put_away - 1 and first not in [listed.nth(n).get_attribute("data-email") for n in range(listed.count())]
+    # On the next email's subject, where a second Enter only opens it; with none left, on the heading.
+    assert page.evaluate(AT) == (["A", after] if after else ["H1", ""])

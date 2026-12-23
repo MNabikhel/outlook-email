@@ -182,6 +182,11 @@
     if (!item) return action.pathname === "/bills/pay" || /\/statement$/.test(action.pathname) || form.hidden ? null : { same: formSaid(form), at: buttonsOf(form).indexOf(button) };
     if (form.hidden) return { item }; // an Undo from the message
     const later = button?.closest("details.later");
+    const tableRow = button?.closest("tbody tr[data-email]");
+    // Put back and Bring back now take their own button away. The row's other buttons would act on a second Enter, so
+    // the keys go to a row's link: the restored bill's, or in Later the next email's.
+    if (how === "mark" && button?.value === "" && tableRow) return { restored: form.elements.bill.value, item };
+    if (how === "later" && !later && tableRow && !form.elements.until) return { back: item, at: $$("tbody tr[data-email]", main).indexOf(tableRow) };
     const kind = later ? "later" : how === "complete" ? "done" : how;
     const control = later ? $("summary", later) : button;
     const mark = button?.value;
@@ -190,9 +195,18 @@
     return { kind, mark, inRow, row, at: sameButtons(kind, mark, inRow).indexOf(control) };
   }
 
-  function giveKeys({ say, same, item, row, kind, mark, inRow, at }) {
+  function giveKeys({ say, same, item, row, kind, mark, inRow, at, restored, back }) {
     let to = null;
-    if (same) {
+    if (restored !== undefined) {
+      const form = $$("tbody form", main).find((one) => actionOf(one).includes(`/${item}/`) && one.elements.bill?.value === restored);
+      const there = form?.closest("tr");
+      for (let part = there?.closest("details"); part; part = part.parentElement.closest("details")) part.open = true;
+      to = there && $("a.subj", there);
+    } else if (back) {
+      const rows = $$("tbody tr[data-email]", main);
+      const there = rows.find((one) => one.dataset.email === back) || rows[Math.min(at, rows.length - 1)];
+      to = there && $("a.subj", there);
+    } else if (same) {
       const form = $$("form", main).find((one) => !one.hidden && formSaid(one) === same);
       to = form && buttonsOf(form)[Math.max(0, at)];
       // In a part that is shut again (a note): its heading.
