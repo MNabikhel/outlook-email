@@ -578,7 +578,8 @@ def register_workspace(
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
                 "choices": cost_codes.choices(book, coding),
                 "codebook_size": len(book.codes),
-                "waiting": not book.codes and not book.warnings,
+                "warnings": book.warnings,
+                "waiting": not book.codes and not book.failed,
             }
         check = fraud_view(email)
         sender_domain = fraud.domain_of(email.sender_email)
