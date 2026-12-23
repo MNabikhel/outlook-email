@@ -215,9 +215,20 @@ def _apps_in(text: str) -> frozenset[int]:
     return frozenset(found)
 
 
+# "invoice PO-4007", "inv no. PO-4007": a vendor whose own invoice numbers start "PO". "the invoice for PO-4007" is not.
+_CALLED_INVOICE = when_used(r"\b(?:invoice|inv|bill)\b\.?\s{0,3}(?:(?:no\.?|number)\s{0,3})?#?\s{0,3}$", _I)
+_PO_AS_ONE_WORD = when_used(r"po-?\d[\w-]*", _I)
+
+
 def _unlabelled(text: str) -> str:
     """The text without the numbers that are no invoice's: jobs, POs, codes, amounts and days."""
-    for pattern in (_MONEY, _LABELLED, _DAY, _APP):
+    def no_invoices(match: re.Match[str]) -> str:
+        own = _PO_AS_ONE_WORD.fullmatch(match.group(0)) and _CALLED_INVOICE.search(match.string, max(0, match.start() - 24), match.start())
+        return match.group(0) if own else " "
+
+    text = _MONEY.sub(" ", text)
+    text = _LABELLED.sub(no_invoices, text)
+    for pattern in (_DAY, _APP):
         text = pattern.sub(" ", text)
     return text
 
@@ -581,6 +592,66 @@ def _all_of_theirs(head: str, theirs: list[dict[str, Any]]) -> bool:
         rf"|\b(?:pay|send)\s+{name}(?:anything|any\s+more)\b{end}", head, _I))
 
 
+# --- One number, two vendors -------------------------------------------------------------------------------------
+
+_SAID_NOT = when_used(r"\b(?:not|except|but|excluding)\b|n't\b", _I)
+_TWO_VENDORS = "Two vendors use this number: check which"
+
+
+def _one_vendor(bill: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two bills with one number may be one vendor's: under one name, from one place, the same file, one of
+    them a copy, or one whose vendor couldn't be read, which can't be told apart."""
+    from controller_inbox.bills import _same_name_on, _same_source
+
+    unread = any(one["vendor"].startswith("Vendor not read") for one in (bill, other))
+    return unread or _same(bill) == _same(other) or _same_name_on(bill, other) or _same_source(bill, other)
+
+
+def _name_said(vendor: str, other_names: list[str], words: str) -> bool:
+    """Whether a text writes this vendor's whole name, without a "not" before it, and the name isn't just part of
+    another's ("Granite" says nothing against "Granite Rentals")."""
+    def name_words(name: str) -> list[str]:
+        return [word for word in re.findall(r"[a-z0-9]+", name.lower()) if word not in _COMPANY_ENDS - {"sons", "bros"} and word != "the"]
+
+    mine = name_words(vendor)
+    if not mine or any(set(mine) <= set(name_words(name)) for name in other_names):
+        return False
+    found = re.search(r"(?<![a-z0-9])" + r"[^a-z0-9]+".join(mine) + r"(?![a-z0-9])", words.lower())
+    return bool(found) and not _SAID_NOT.search(words[: found.start()])
+
+
+def _which_vendor(about: list[dict[str, Any]], said: Said, note: Note, pool: _Pool) -> tuple[list[dict[str, Any]], set[tuple[str, str]], set[tuple[str, str]]]:
+    """For a hold (or its end) on a number that two vendors use: the bills it is for, those of the other vendor that
+    it must not reach, and those it is put on without being able to tell. It is one vendor's when the note is in the
+    conversation of their invoice, or the part that says so writes their whole name and no other's."""
+    head = normalize_text(_REASON.split(said.clause, maxsplit=1)[0])
+    written = _numbers_of(note.text)[1]
+    spared: set[tuple[str, str]] = set()
+    unsure: set[tuple[str, str]] = set()
+    for number in {bill["_number"] for bill in about if bill["_number"] in written and not links.one_senders(bill["invoice"])}:
+        theirs: list[list[dict[str, Any]]] = []
+        for bill in (one for one in pool if one["_number"] == number):
+            joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
+            theirs = [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+        if len(theirs) < 2:
+            continue
+        sure = [group for group in theirs if any(_in_talk(note, bill) for bill in group)]
+        if len(sure) != 1:
+            sure = [
+                group for group in theirs
+                if any(_name_said(bill["vendor"], [one["vendor"] for rest in theirs if rest is not group for one in rest], head) for bill in group)
+            ]
+        kept = [bill for bill in about if bill["_number"] != number]
+        if len(sure) == 1:
+            about = kept + sure[0]
+            spared |= {(bill["id"], bill["key"]) for group in theirs if group is not sure[0] for bill in group}
+        elif said.kind == "hold":
+            every = [bill for group in theirs for bill in group]
+            about = kept + every
+            unsure |= {(bill["id"], bill["key"]) for bill in every}
+    return about, spared, unsure
+
+
 def _before(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
     """The bills named last before a part of a sentence that names none."""
     for part in reversed(clauses(said.before)):
@@ -632,6 +703,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     for note in found:
         any_ok = any_ok or any(said.kind == "ok" for said in note.said)
         kinds: dict[int, tuple[int, Said | None]] = {}  # the strongest thing it says of each bill
+        spared: set[tuple[str, str]] = set()  # the other vendor's bills with a number it names (_which_vendor)
+        unsure: set[tuple[str, str]] = set()
 
         def tell(bills: list[dict[str, Any]], said: Said | None, rank: int) -> None:
             for bill in bills:
@@ -647,6 +720,9 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             elif said.kind in ("hold", "lift"):
                 about, ask = _on_hold(said, note, pool, today)
                 if not ask:
+                    about, not_these, either = _which_vendor(about, said, note, pool)
+                    spared |= not_these
+                    unsure |= either
                     tell(about, said, _RANKS[said.kind])
                 elif said.kind == "hold":
                     unplaced = unplaced or (note, said, about)
@@ -667,7 +743,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         for its_id, (rank, said) in kinds.items():
             kind = next(kind for kind, its in _RANKS.items() if its == rank)
             words = said.words if said else next((one.words for one in note.said), "") or _words_of(note, by_bill[its_id], today)
-            events[its_id].append(dict(kind="wrote" if kind == "doubt" else kind, doubt=kind == "doubt", by="mail", who=note.who, person=note.sender, at=note.at, stored=note.stored, day=note.day, words=words, email_id=note.id, how=""))
+            its = by_bill[its_id]
+            events[its_id].append(dict(spared=frozenset(spared) if kind in ("hold", "lift") else frozenset(), unsure=kind == "hold" and (its["id"], its["key"]) in unsure, kind="wrote" if kind == "doubt" else kind, doubt=kind == "doubt", by="mail", who=note.who, person=note.sender, at=note.at, stored=note.stored, day=note.day, words=words, email_id=note.id, how=""))
     held = set(store.held_ids()) if marks else set()
     by_id = {note.id: note for note in found}
     for bill in pool:
@@ -697,6 +774,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             {**event, "on": _which(copies[other][0], today)}
             for other in kin.get(copies[which][0]["_kin"], ()) if other != which
             for event in events_of(other) if event["kind"] == kinds and (event["by"] == "you" or (event["email_id"], event["at"]) not in said_here)
+            # Not to the other vendor's bill with the same number, when the note says whose it is about.
+            and not any((bill["id"], bill["key"]) in event.get("spared", ()) for bill in copies[which])
         ]
 
     stands = {}
@@ -828,6 +907,8 @@ def _standing(events: list[dict[str, Any]], today: date) -> dict[str, Any]:
             one["line"] += " Part of it is to be paid: the whole bill is left out of the total, so pay that part yourself."
         if event.get("on"):
             one["line"] = f"{one['line'].rstrip('.')}. It was said of {event['on']}, and {'ends the hold on' if event['kind'] == 'lift' else 'holds'} this one too."
+        if event.get("unsure"):
+            one["line"] = f"{one['line'].rstrip('.')}. {_TWO_VENDORS}."
         if event.get("over"):
             one["line"] += " That may take back the OK before it, so there is none now: look before you pay."
         said.append(one)

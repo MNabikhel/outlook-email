@@ -49,3 +49,12 @@ def test_another_things_day_is_no_day_to_pay_by(store, settings, line):
 ])
 def test_the_day_asked_for_the_money_is_kept(store, settings, line):
     assert bill_days(store, settings, line)[0]
+
+
+@pytest.mark.parametrize("line", [
+    "Your team will keep access until January 4. After that, projects become view-only until the invoice is paid.",
+    "The Visa ending 6620 was declined. We'll try again on January 4. Update your payment method before then.",
+    "You can pay when somebody picks it up, we close at 5:30 and I need the bay so Monday would be good",
+])
+def test_the_day_something_stops_or_is_tried_again_is_the_day_to_pay_by(store, settings, line):
+    assert bill_days(store, settings, line) == ["2027-01-04"]
