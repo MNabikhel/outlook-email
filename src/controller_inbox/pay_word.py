@@ -196,9 +196,13 @@ _APP = when_used(
 _HASH = when_used(r"(?<![\w#])#\s?(\d{1,3})(?![\w-]|[.,/]\d)")
 # What a stop waits for is about something else: "until we have the waiver for pay app 3".
 _REASON = when_used(r"\b(?:until|till|because|since|pending|once|unless|before|as\s+(?:we|they|the)|for\s+(?:lack|the\s+waiver))\b", _I)
-# "Hold all Cobalt payments", "don't pay anything to Cobalt": and not "all but the retainage".
-_ALL_THEIRS = when_used(r"\b(?:all|every(?:thing)?|anything|any)\b", _I)
-_BUT_SOME = when_used(r"\b(?:but|except|excluding|besides|other\s+than|apart\s+from)\b", _I)
+# What is always so is not what to do now: "we usually hold all Cobalt payments".
+_AS_A_RULE = when_used(r"\b(?:usually|normally|typically|generally)\b", _I)
+# A part of the one bill is paid: "pay $40,000 only and hold the rest". Not "the rest of the invoices".
+_PART_PAID = when_used(
+    r"\bpay(?:ing)?\b[^.!?]{0,80}?(?:\$\s?\d|\b(?:part|half|portion)\s+of\b)[^!?]{0,80}?\bhold(?:ing)?\s+(?:off\s+on\s+)?(?:the\s+)?(?:rest|remainder|balance|remaining)\b"
+    r"(?=\s*(?:of\s+(?:it|that|this)\b|$|[.!;]|until|till|because|since|pending|for\s+now))", _I
+)
 _REST = when_used(r"\b(?:the\s+)?(?:others?|rest|remaining|everything\s+else)\b", _I)
 
 
@@ -486,7 +490,8 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
     if _REST.search(head) and (others := _named_in(said.words, note, pool, today)):
         # "On app 4 pay $40,000 only and hold the rest": the rest of that bill's money, not the other bills.
         paid = [float(re.sub(r"[^\d.]", "", money).strip(".") or 0) for money in _MONEY.findall(said.words)]
-        if len({_same(bill) for bill in others}) == 1 and paid and all(bill["amount"] is not None and max(paid) < bill["amount"] for bill in others):
+        if len({_same(bill) for bill in others}) == 1 and _PART_PAID.search(said.words) and not any(
+                bill["amount"] in paid for bill in pool) and all(bill["amount"] is not None and max(paid, default=0) < bill["amount"] for bill in others):
             return others, False
         left = {_same(bill) for bill in others}
         rest = [bill for bill in around if _same(bill) not in left]
@@ -506,7 +511,7 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
         return named, bool(doubted)
     if _unknown_number(said.clause, today):
         return [], True
-    if vendors and _ALL_THEIRS.search(head) and not apps and not _BUT_SOME.search(head) and (theirs := _from_them(pool, vendors)):
+    if len(vendors) == 1 and _all_of_theirs(head, theirs := _from_them(pool, vendors)):
         return theirs, False  # "Hold all Cobalt payments": every bill of theirs, with nothing to ask
     if vendors or whose:
         fits = [bill for bill in (_from_them(around, vendors) if vendors else around) if not strange(bill) or vendors]
@@ -527,6 +532,20 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
     return [], True
 
 
+def _all_of_theirs(head: str, theirs: list[dict[str, Any]]) -> bool:
+    """Whether the words say all of one vendor's and nothing narrower: not "for all the June work", "on the Cobalt View job"."""
+    if not theirs or _AS_A_RULE.search(head):
+        return False
+    words = {word for bill in theirs for word in {*re.findall(r"\w+", bill["vendor"].lower()), *_vendor_words(bill)}} | _COMPANY_ENDS
+    name = rf"(?:(?:{'|'.join(map(re.escape, sorted(words, key=len, reverse=True)))})\b\.?(?:['\u2019]s)?[\s,&]*)+"
+    what = r"(?:(?:payments?|checks?|invoices?|bills?|pay\s?apps?)\b)"
+    end = r"(?=\s*(?:$|[.!;:)\u2014-]|(?:please|pls|on\s+hold|for\s+now|right\s+now|today|now|this\s+week|for\s+the\s+(?:moment|time\s+being)|and)\b))"
+    return bool(re.search(
+        rf"\b(?:all|every|any)\s+(?:of\s+)?(?:(?:the|their|our)\s+)?{name}\s*(?:{what})?{end}"
+        rf"|\b(?:all|everything|anything|any)\s+(?:{what}\s+)?(?:to|for|from)\s+{name}{end}"
+        rf"|\b(?:pay|send)\s+{name}(?:anything|any\s+more)\b{end}", head, _I))
+
+
 def _before(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
     """The bills named last before a part of a sentence that names none."""
     for part in reversed(clauses(said.before)):
@@ -539,7 +558,8 @@ def _by_sum(note: Note, pool: _Pool, today: date) -> list[dict[str, Any]]:
     """The bills an email names by their vendor and their exact amount, with no number: "Falcon's release of $23,780.00"."""
     vendors = _vendors_in(note.unsigned(note.text, pool), pool)
     amounts = set(_fields(note.text, today).amounts) if vendors else set()
-    return [bill for bill in _from_them(pool, vendors) if bill["amount"] in amounts and _stamp(bill["received_at"]) <= note.at] if amounts else []
+    found = [bill for bill in _from_them(pool, vendors) if bill["amount"] in amounts and _stamp(bill["received_at"]) <= note.at] if amounts else []
+    return [] if _several(found) else found  # two bills of that sum: which one can't be told
 
 
 def _unknown_number(words: str, today: date) -> set[str]:
@@ -767,6 +787,8 @@ def _standing(events: list[dict[str, Any]], today: date) -> dict[str, Any]:
             until = "you lift it" if hold["by"] == "you" else f"{hold['who']} says OK or you lift it"
             whose = "your hold" if hold["by"] == "you" else f"{hold['who']}'s hold"
             one["line"] += f" That is after {whose}: still on hold until {until}." if ok["at"] >= hold["at"] else ""
+        if event["kind"] == "hold" and event["by"] == "mail" and _PART_PAID.search(event["words"]):
+            one["line"] += " Part of it is to be paid: the whole bill is left out of the total, so pay that part yourself."
         if event.get("on"):
             one["line"] = f"{one['line'].rstrip('.')}. It was said of {event['on']}, and {'ends the hold on' if event['kind'] == 'lift' else 'holds'} this one too."
         if event.get("over"):
