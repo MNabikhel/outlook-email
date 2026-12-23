@@ -871,7 +871,9 @@ RULES: tuple[Rule, ...] = (
         keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", "fee note", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
         # "Total due $480.00": the landlord's bill, which never says "invoice".
-        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE)),
+        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE),
+                 # A scan that runs the two words together, and a pay request's own last line.
+                 when_used(r"\bcharge\s?invoice\b|\bnet\s+due\s+this\s+(?:request|application|draw)\b", re.IGNORECASE)),
         reason="Vendor invoice language",
     ),
     Rule(
@@ -1812,7 +1814,8 @@ def classify_document(
         return Classification(DocumentType.OTHER, 0.2, [A_LETTER if asks else "no stronger pattern matched"], importance=Importance.LOW, importance_score=20)
 
     best_type, (weight, reasons, flags) = max(scores.items(), key=lambda item: item[1][0])
-    if best_type in INVOICE_DOCUMENTS and is_data_file(filename, content_type) and "filename" not in reasons:
+    # Not a list when it works out what is due this time: a pay request.
+    if best_type in INVOICE_DOCUMENTS and is_data_file(filename, content_type) and "filename" not in reasons and not re.search(r"(?i)\bnet\s+due\s+this\s+(?:request|application|draw)\b", extracted_text):
         # A workbook or CSV with an "Invoice" column lists invoices; it is one only when its name or the email says so.
         if best_type not in score_rules(subject=subject, body=body, sender=sender):
             rest = {kind: score for kind, score in scores.items() if kind not in INVOICE_DOCUMENTS}

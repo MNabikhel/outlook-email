@@ -187,14 +187,14 @@ AMOUNT_WORDS_RE = when_used(
 # A table row read from a file ("Qty: Amount Due | Price: not listed | Ext: 250.00"): the label is one cell and
 # its amount the next filled one, as the Page tab reads it.
 AMOUNT_CELL_RE = when_used(
-    r":\s*((?:amount|total|balance)(?:\s+due)?|grand\s+total)\s*(?:\|[^|:\n]*:\s*not listed\s*)*\|[^|:\n]*:\s*" + _MARK + r"?\s*"
+    r":\s*((?:amount|total|balance)(?:\s+due)?|grand\s+total|net\s+due\s+this\s+(?:request|application|draw))\s*(?:\|[^|:\n]*:\s*not listed\s*)*\|[^|:\n]*:\s*" + _MARK + r"?\s*"
     r"(" + _BARE_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
 # A workbook's own row for what is owed, "A10: Total Due | B10: not listed | D10: 510". Excel writes 510 and 4500.5
 # without the cents, so here a whole figure counts: after one of these labels, and as the last thing on its row.
 _SHEET_OWED_RE = when_used(
-    r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|invoice[ \t]+total|grand[ \t]+total)[ \t]*:?[ \t]*"
+    r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|net[ \t]+due[ \t]+this[ \t]+(?:request|application|draw)|invoice[ \t]+total|grand[ \t]+total)[ \t]*:?[ \t]*"
     r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
     r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9])?|[0-9]{1,9}(?:\.[0-9])?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
@@ -289,7 +289,7 @@ _LABEL_END = (
 OWED_RE = when_used(
     r"(?<![\w-])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
     r"(?P<label>(?:(?:total|net|current|invoice|outstanding|remaining|new|account)\s+){0,3}"
-    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable)|(?:retainage|retention)\s+now\s+(?:due|payable))"
+    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable)(?:\s+this\s+(?:request|application|draw))?|(?:retainage|retention)\s+now\s+(?:due|payable))"
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -2034,7 +2034,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         found.append((label, amount))
     found = [(label, amount) for label, amount in found if len(columns.get(label, ())) < 2]
     for match in AMOUNT_CELL_RE.finditer(text):
-        if re.search(r"(?i)\bdue$", match.group(1).strip()):
+        if re.search(r"(?i)\bdue(?:\s+this\s+(?:request|application|draw))?$", match.group(1).strip()):
             found.append((match.group(1).lower(), parse_amount(match.group(2)) or 0.0))
     if not found:
         found = [("to pay", amount) for match in _TO_PAY_ROW.finditer(text) if (amount := _figure(match))]

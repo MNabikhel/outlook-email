@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timezone
 
+import conftest
 import pytest
 
-from controller_inbox import invoices
+from controller_inbox import bills, invoices
 from controller_inbox.extract import extract_fields
+from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
+from controller_inbox.store import Store
 
 AS_OF = date(2026, 12, 22)
 
@@ -42,3 +46,36 @@ def test_a_day_in_the_cell_after_the_number_is_the_bills_day():
 def test_a_due_day_written_after_the_number_is_not_the_bills_day():
     text = "Please pay invoice NH-204: 12/30/2026 is the last day."
     assert invoices.invoice_date(text, AS_OF, "NH-204") is None
+
+
+def _listed(tmp_path, filename, data, subject="Papers", sender="Lee Vance <lee@vancepipe.invented.example>", body="Attached."):
+    now = datetime(2026, 12, 22, 14, tzinfo=timezone.utc)
+    message = RawMessage(
+        id="e1", subject=subject, sender_name=sender.split(" <")[0], sender_email=sender.split("<")[1][:-1], received_at=now, body_text=body,
+        body_preview="", has_attachments=True, internet_message_id="<e1@x>",
+        attachments=[RawAttachment(id="a1", filename=filename, content_type="", size_bytes=len(data), content=data)],
+    )
+    settings = conftest._test_settings(tmp_path)
+    settings.ensure_data_dir()
+    store = Store(settings.db_path)
+    process_message(message, store, settings, now=now)
+    return [one for group in bills.board(store, settings, AS_OF)["groups"] for one in group["bills"]]
+
+
+def test_a_pay_request_sheet_is_listed_with_what_is_due_this_time(tmp_path):
+    rows = (
+        "Vance Pipe Works LLC\nPayment Request #2,,Date,12/07/2026\nJob: Mill Row,,Terms,Net 30\n"
+        "Item,Contract,Earned,This request\nTrench,\"40,000.00\",\"20,000.00\",\"12,000.00\"\n"
+        "Total,\"90,000.00\",\"20,000.00\",\"12,000.00\"\nNET DUE THIS REQUEST,,,\"11,400.00\"\n"
+    )
+    listed = _listed(tmp_path, "request2.csv", rows.encode(), subject="Mill Row payment request 2")
+    assert [(one["amount"], one["due"]) for one in listed] == [(11400.0, "2027-01-06")]
+
+
+def test_a_scan_that_runs_charge_and_invoice_together_is_listed(tmp_path):
+    page = (
+        "PINE HOLLOW LUMBER\nCHARGEINVOICE PH-20931\n12/18/2026\n2x6 STUD 20 @6.00 120.00\n"
+        "SUBTOTAL 120.00 TAX 9.90\nTOTAL 129.90\nCHARGETOACCOUNT-NOT PAID\n"
+    )
+    listed = _listed(tmp_path, "ticket.txt", page.encode(), subject="ticket from the yard", body="For AP, on account.")
+    assert [one["amount"] for one in listed] == [129.9]
