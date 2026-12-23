@@ -4,6 +4,7 @@ took most of the time it needs to open; the first page uses few of them."""
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 _ASKED = ("search", "match", "fullmatch", "finditer", "findall", "sub", "subn", "split", "scanner", "flags", "groups", "groupindex")
@@ -31,6 +32,16 @@ class _Pattern:
 
     def __repr__(self) -> str:
         return f"when_used({self.pattern!r})"
+
+
+def make_ready(*modules: Any, pause: float = 0.001) -> int:
+    """Compile now what these modules would compile the first time it is asked for, so the first question doesn't wait
+    on it. Rests between each, so a page asked for meanwhile is answered. Returns how many."""
+    waiting = [value for module in modules for value in list(vars(module).values()) if isinstance(value, _Pattern) and "search" not in vars(value)]
+    for pattern in waiting:
+        pattern.flags  # asking is what compiles it
+        time.sleep(pause)
+    return len(waiting)
 
 
 def when_used(pattern: str, flags: int = 0) -> Any:
