@@ -632,3 +632,19 @@ def test_a_bill_the_vendor_cancelled_stays_on_the_list_and_says_so(store: Store,
     _sent(store, settings)
     row = next(row for row in _check(store, settings)["rows"] if row["number"] == "RC-2207")
     assert row["state"] == "look" and row["email_id"] == "void", row
+
+
+@pytest.mark.parametrize("total", ["Total outstanding $1,580.00", "TOTAL OUTSTANDING: $1,580.00"])
+def test_a_statement_headed_only_statement_is_not_one_more_bill(store: Store, settings, total):
+    """Its total was added to Bills to pay beside the invoices it lists."""
+    body = f"STATEMENT\nAcme Supplies\nStatement date: 2026-12-20\nInvoice Date Amount\nAC-100 2026-12-01 $1,250.00\nAC-101 2026-12-05 $330.00\n{total}\n"
+    text = RawAttachment(id="s", filename="Statement.txt", content_type="text/plain", size_bytes=len(body), content=body.encode())
+    email = _mail(store, settings, "acme", text, subject="Statement", body="Statement attached.", sender="ar@acme.example")
+    assert [att.document_type for att in email.attachments] == [DocumentType.VENDOR_STATEMENT]
+
+
+def test_an_invoice_that_says_its_total_is_outstanding_stays_a_bill(store: Store, settings):
+    body = "INVOICE\nAcme Supplies\nInvoice Number: AC-100\nInvoice Date: 2026-12-01\nTotal outstanding $1,250.00\n"
+    text = RawAttachment(id="i", filename="Invoice AC-100.txt", content_type="text/plain", size_bytes=len(body), content=body.encode())
+    email = _mail(store, settings, "inv", text, subject="Invoice AC-100", body="Your invoice is attached.", sender="ar@acme.example")
+    assert [att.document_type for att in email.attachments] == [DocumentType.AP_INVOICE]

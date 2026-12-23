@@ -318,6 +318,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         verdict_changed |= store.said_by_user(conn=conn) != ctx.mark
         corrected = latest is not None and existing is not None and latest.model_status == "corrected" != existing.model_status
         store.upsert_email(record, conn=conn)
+        _note_unfiled(store, conn, add=record.id)  # until the steps below are done (finish_filing)
         if not corrected and not verdict_changed:
             save_check(store, record, check, now=now, conn=conn)
         store.save_invites(record.id, found, sender=raw.sender_email, received=record.received_at, held=attachments_locked(record),
@@ -349,7 +350,46 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         # The email is stored and on the board: a fraud check or cost code that couldn't be saved is logged, and the
         # message isn't reported as one that couldn't be read.
         log.warning("Stored %s, but couldn't finish filing it", record.id, exc_info=True)
+    with store.transaction() as conn:
+        _note_unfiled(store, conn, drop=record.id)
     return store.get_email(record.id) or record
+
+
+# Mail that is stored and on the board, but whose other mail hasn't been settled with it yet: CloseDesk closed on the
+# way would otherwise leave an email that passes on a held one unchecked for good.
+UNFILED_KEY = "mail_being_filed"
+
+
+def _note_unfiled(store: Store, conn, *, add: str = "", drop: str = "") -> None:
+    ids = json.loads(store.get_state(UNFILED_KEY, conn=conn) or "[]")
+    kept = [one for one in ids if one not in (add, drop)] + ([add] if add else [])
+    if kept != ids:
+        store.set_state(UNFILED_KEY, json.dumps(kept), conn=conn)
+
+
+def finish_filing(store: Store, settings: Settings, *, now: datetime | None = None) -> None:
+    """Do what was still to do for mail stored just before CloseDesk was closed: asked before mail is read, and when
+    CloseDesk starts."""
+    from controller_inbox import cost_codes
+    from controller_inbox.links import conversation_members
+
+    now = now or datetime.now(timezone.utc)
+    for email_id in json.loads(store.get_state(UNFILED_KEY) or "[]"):
+        try:
+            record = store.get_email(email_id)
+            if record is not None:
+                conversation = conversation_members(store, record.id, record.threading, record.internet_message_id, record.conversation_id)
+                cost_codes.refresh(store, settings, email_ids=[record.id])
+                _settle_conversation(store, settings, record, conversation, now=now)
+                _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
+                payapp.settle(store, settings, record, now=now)
+                recheck_passed_on(store, settings, [record.id], now=now)
+        except Exception as exc:
+            if trouble.said(exc):
+                raise
+            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
+        with store.transaction() as conn:
+            _note_unfiled(store, conn, drop=email_id)
 
 
 def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:
@@ -653,6 +693,7 @@ def ingest_mailbox(
     starts after the cursor.
     """
     started = now or datetime.now(timezone.utc)
+    finish_filing(store, settings, now=now)
     report = report if report is not None else {}
     report.setdefault("failed", [])
     processed: list[EmailRecord] = []

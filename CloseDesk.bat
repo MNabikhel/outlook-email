@@ -204,6 +204,11 @@ rem --get-python: a Python for CloseDesk alone, in your user folder. Nothing is 
 rem no rights are asked. Never done unasked.
 :managed
 set "PY="
+set "BUSY="
+rem The environment there is isn't replaced under a CloseDesk that runs from it.
+if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" -c "import sys; from controller_inbox import doctor; sys.exit(3 if doctor.open_here() else 0)" >nul 2>&1
+if exist ".venv\Scripts\python.exe" if "%ERRORLEVEL%"=="3" set "BUSY=1"
+if defined BUSY exit /b 0
 call :get_uv
 if not defined UV exit /b 0
 echo Downloading a Python for CloseDesk into your user folder, no admin rights needed. This takes a minute...

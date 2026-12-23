@@ -268,3 +268,76 @@ def test_a_redraw_does_not_take_the_keys_from_elsewhere(desk, page):
     awake(page)
     page.locator("#reader .rd :text('Overdue')").first.wait_for()
     assert page.evaluate("document.activeElement === document.body")
+
+
+def test_the_note_on_a_classic_page_kept_open_names_the_day_it_is_now(desk, page):
+    """Said on Wednesday, it went on saying Wednesday however many days passed with words still in the box."""
+    page.goto(f"{desk.url}/")
+    page.fill(".top-search input", "lease sched")
+    desk.day = WEDNESDAY
+    awake(page)
+    page.wait_for_selector("#new-day")
+    desk.day = WEDNESDAY + timedelta(days=5)
+    page.wait_for_timeout(5100)  # asked at most every five seconds
+    awake(page)
+    page.locator("#new-day:has-text('September 28')").wait_for(timeout=5000)
+    assert "September 23" not in page.inner_text("#new-day") and page.locator("#new-day").count() == 1
+    desk.day = TUESDAY  # the clock was wrong, and is set back to the page's own day
+    page.wait_for_timeout(5100)
+    awake(page)
+    page.locator("#new-day").wait_for(state="detached", timeout=5000)
+    assert page.input_value(".top-search input") == "lease sched"
+
+
+def test_a_clock_set_back_does_not_put_a_digest_of_a_day_to_come_first(office):
+    """With none for today yet, the newest saved was shown: after the clock was put right, one dated tomorrow or later."""
+    services.write_digest(office.store, office.settings, TUESDAY, MONDAY)
+    services.write_digest(office.store, office.settings, date(2026, 9, 25), MONDAY)
+    assert services.digest_view(office.store, WEDNESDAY)["current"] == "2026-09-22"
+    assert services.digest_view(office.store, date(2026, 9, 25))["current"] == "2026-09-25"
+    assert services.digest_view(office.store, date(2026, 9, 28))["current"] == "2026-09-25"
+    assert services.digest_view(office.store, WEDNESDAY, "2026-09-25")["current"] == "2026-09-25"  # asked for by name
+    assert services.digest_view(office.store, date(2026, 9, 21))["current"] == "2026-09-25"  # none as old: the newest
+
+
+def test_a_week_across_new_year_says_both_years(desk, page):
+    """"December 28 – January 3, 2027" reads as a December still to come."""
+    page.goto(f"{desk.url}/app/calendar?view=week&date=2027-01-01")
+    title = page.locator(".cal-title")
+    title.filter(has_text="January 3").wait_for()
+    assert "December 28, 2026 – January 3, 2027" in title.text_content()
+    for day, said in (("2026-09-30", "September 28 – October 4, 2026"), ("2026-12-22", "December 21 – 27, 2026")):
+        page.goto(f"{desk.url}/app/calendar?view=week&date={day}")
+        title.filter(has_text=said).wait_for()
+
+
+def test_a_classic_page_left_open_works_on_after_the_computers_clock_is_set_back(desk, page):
+    """Its waits were counted by the clock: set back a day, a button pressed again did nothing for a day, and the page
+    didn't ask what day it was either."""
+    page.clock.install(time=datetime(2026, 9, 22, 14, tzinfo=timezone.utc))
+    page.goto(f"{desk.url}/")
+    posted = []
+
+    def answer(route):
+        posted.append(route.request.url)
+        route.fulfill(status=204)  # pressed and answered, the page stays
+
+    page.route("**/stays-here", answer)
+    page.evaluate("""() => {
+        const form = Object.assign(document.createElement("form"), { method: "post", id: "again" });
+        form.setAttribute("action", "/stays-here");
+        form.innerHTML = "<button>Press</button>";
+        document.querySelector(".main").prepend(form);
+    }""")
+    page.click("#again button")
+    page.wait_for_timeout(500)
+    assert len(posted) == 1
+    page.clock.set_system_time(datetime(2026, 9, 21, 14, tzinfo=timezone.utc))
+    page.clock.run_for(31000)
+    page.click("#again button")
+    page.wait_for_timeout(500)
+    assert len(posted) == 2
+    desk.day = date(2026, 9, 21)
+    with page.expect_navigation(timeout=8000):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    assert "September 21" in page.inner_text(".page-date")

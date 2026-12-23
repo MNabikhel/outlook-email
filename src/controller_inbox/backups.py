@@ -8,7 +8,8 @@
   codes.
 - A damaged database (``check``): the self-check names the newest copy in order, and the double-click launcher asks
   whether to put it back (``ask``, ``put_back``). The damaged one is kept beside it, never deleted. A database that is
-  gone or empty while a copy holds mail (``Gone``) is asked about the same way, before a new one is begun.
+  gone or empty where CloseDesk has been used (``Gone``) is asked about before a new one is begun; with no copy in
+  order, whether to begin again (``ask_start_over``).
 
 Everything stays on this computer. A copy holds what the database holds: mail held as possible payment fraud is held in
 it too, and deleting the data folder deletes the copies with it.
@@ -42,6 +43,8 @@ FOLDER = "backups"
 KEEP = 7
 # Room left on the disk after a copy: one that would fill it isn't made (CloseDesk itself needs to write too).
 SPARE = 200 * 1024 * 1024
+# Up to this size the whole database is looked over at every start (about a second, read from a slow disk).
+LOOK_AT_START = 100 * 1024 * 1024
 # A copy that failed isn't tried again at every sync of the day.
 TRY_AGAIN_AFTER = 60 * 60
 
@@ -65,7 +68,7 @@ class Damaged(sqlite3.DatabaseError):
 
 
 class Gone(Damaged):
-    """There is no database, or nothing at all in it, while a copy still holds mail."""
+    """There is no database, or nothing at all in it, although CloseDesk has been used here before."""
 
 
 class NoRoom(OSError):
@@ -120,23 +123,44 @@ def check(path: Path) -> None:
     with closing(sqlite3.connect(path, timeout=30)) as conn:
         verdict = conn.execute("PRAGMA quick_check(1)").fetchone()[0]
     if verdict != "ok":
-        raise Damaged(str(verdict))
+        log.warning("SQLite's check of %s: %s", path, verdict)  # its own words are for whoever reads the log
+        raise Damaged("part of the file can't be read")
 
 
 def opens(settings: Settings) -> None:
     """A quick look, for a start: raises when the database can't be opened at all, and ``Gone`` when it isn't there or
-    nothing is in it although a copy holds mail. Asked before ``Store`` opens it, which would begin a new one."""
+    nothing is in it although CloseDesk has been used here. Asked before ``Store`` opens it, which would begin a new
+    one."""
     path = settings.db_path
     begun = False
-    if path.is_file():
+    if not _empty(path):  # SQLite removes the -wal beside an empty file as it opens it, so it isn't opened
         with closing(sqlite3.connect(path, timeout=30)) as conn:
             begun = conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'emails'").fetchone() is not None
-    if not begun and newest_good(settings) is not None:
+    if not begun and (_used_before(settings, path.is_file()) or newest_good(settings) is not None):
         raise Gone(f"{path.name} is empty" if path.is_file() else f"{path.name} isn't there")
+
+
+def _empty(path: Path) -> bool:
+    """Whether there is no file, or nothing in it. One that can't be looked at just now is neither."""
+    try:
+        return path.stat().st_size == 0
+    except FileNotFoundError:
+        return True
+
+
+def _used_before(settings: Settings, there: bool) -> bool:
+    """Whether this folder shows mail was kept here, so that no database is not a first start: a copy (in order or not),
+    a database set aside, changes still beside the database, or, where an empty file is ``there``, mail that was read."""
+    wal = _side(settings.db_path, "-wal")
+    if copies(settings) or any(settings.data_dir.glob("closedesk-damaged-*.db")) or not _empty(wal):
+        return True
+    return there and any(path.is_file() and not path.name.startswith(".") for path in settings.inbox_processed.rglob("*"))
 
 
 def look(settings: Settings) -> None:
     """``check`` the database CloseDesk uses, and leave a note for the next start when it is damaged."""
+    if _empty(settings.db_path):
+        return  # for ``opens`` to say: SQLite would make the file, or remove the -wal beside it
     try:
         check(settings.db_path)
     except sqlite3.Error as exc:
@@ -146,9 +170,11 @@ def look(settings: Settings) -> None:
     (folder(settings) / _NOTE).unlink(missing_ok=True)
 
 
-def look_if_noted(settings: Settings) -> None:
-    """At a start: ``look`` only when the last copy found the database damaged. Raises what is wrong with it."""
-    if (folder(settings) / _NOTE).is_file():
+def look_at_start(settings: Settings) -> None:
+    """At a start: ``look``, unless the database is so large that it would hold the start up; then only when damage was
+    noted before. Raises what is wrong with it."""
+    path = settings.db_path
+    if (folder(settings) / _NOTE).is_file() or (path.is_file() and path.stat().st_size <= LOOK_AT_START):
         look(settings)
 
 
@@ -159,8 +185,13 @@ def note_damage(settings: Settings, exc: BaseException) -> None:
         _leave_note(settings)
 
 
-def damage_said() -> str:
-    """What to say, anywhere in CloseDesk, when the database turns out to be damaged."""
+def damage_said(exc: BaseException | None = None) -> str:
+    """What to say, anywhere in CloseDesk, when the database turns out to be damaged, emptied or removed."""
+    if isinstance(exc, Gone):
+        return (
+            f"CloseDesk's database is empty or gone. Close CloseDesk and open it with {launcher()} in its folder: it asks "
+            "what to do. Nothing is begun in its place until you say."
+        )
     return (
         f"CloseDesk's database is damaged. Close CloseDesk and open it with {launcher()} in its folder: it asks whether to "
         "put back a copy from before."
@@ -185,8 +216,8 @@ def newest_good(settings: Settings) -> Path | None:
         try:
             _check_copy(path)
             return path
-        except (sqlite3.Error, OSError):
-            log.warning("The copy %s isn't in order", path, exc_info=True)
+        except (sqlite3.Error, OSError) as exc:
+            log.warning("The copy %s isn't in order (%s)", path, exc)
     return None
 
 
@@ -449,6 +480,11 @@ def describe(store: Store, settings: Settings) -> dict:
 
 # Putting a copy back ----------------------------------------------------------------------------------------
 
+SINCE_EMPTY = (
+    "Mail still in the Outlook folders CloseDesk reads comes back with the next sync; files already read are in "
+    "inbox/processed, to drop into inbox/incoming again."
+)
+
 SINCE = (
     "What came in or was done since that copy was made isn't in it. Mail that is still in the Outlook folders CloseDesk "
     "reads comes back with the next sync. The rest is kept as files, to drop into inbox/incoming again: mail you have since "
@@ -483,7 +519,7 @@ def ask(settings: Settings, copy: Path, *, answer: Callable[[str], str] = input,
         gone_on = gone
     if said.strip().lower() not in {"y", "yes"}:
         if gone_on:
-            Store(settings.db_path)  # begun, so it isn't asked again
+            start_over(settings)  # begun, so it isn't asked again
         print("\nNothing was put back. The copies stay where they are." if gone else "\nNothing was changed.")
         return False
     try:
@@ -505,7 +541,7 @@ def put_back(settings: Settings, copy: Path) -> Path:
 
     database = settings.db_path
     ready = _side(database, ".part")
-    aside = database.with_name(f"closedesk-damaged-{datetime.now(settings.tz):%Y-%m-%d-%H%M%S}.db")
+    aside = _aside_name(settings)
     moved: list[tuple[Path, Path]] = []
     with run_lock(settings) as locked:
         if not locked:
@@ -514,16 +550,84 @@ def put_back(settings: Settings, copy: Path) -> Path:
             shutil.copyfile(copy, ready)  # the copy itself stays with the others
             _check_copy(ready)
             _to_disk(ready)
-            for suffix in ("", "-wal", "-shm"):
-                if _side(database, suffix).exists():
-                    _side(database, suffix).rename(_side(aside, suffix))
-                    moved.append((_side(database, suffix), _side(aside, suffix)))
+            _set_aside(database, aside, moved)
             ready.rename(database)
         except BaseException:
-            for before, now in reversed(moved):
-                now.rename(before)
+            _move_back(moved)
             raise
         finally:
             ready.unlink(missing_ok=True)
     (folder(settings) / _NOTE).unlink(missing_ok=True)
     return aside
+
+
+def ask_start_over(settings: Settings, *, answer: Callable[[str], str] = input, gone: bool = False) -> bool:
+    """In the launcher's window, when no copy is in order: whether to begin with an empty board, and do it on a yes.
+    Returns whether it was. Without one nothing is changed."""
+    found = "empty or not there" if gone else "damaged and can't be opened"
+    print(f"\nCloseDesk's database is {found}, and there is no copy of it that is in order.")
+    print("If you have a zip from Settings, Back up now, or your computer keeps backups, put that back instead: close this")
+    print("window and nothing is changed.")
+    print("Starting with an empty board keeps every file that is there now; the database is only renamed. " + SINCE_EMPTY)
+    print()
+    try:
+        said = answer("Start with an empty board? Type Y and press Enter. (Just Enter leaves everything as it is.) ")
+    except (EOFError, KeyboardInterrupt):
+        said = ""
+    if said.strip().lower() not in {"y", "yes"}:
+        print("\nNothing was changed.")
+        return False
+    try:
+        aside = start_over(settings)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"\nIt couldn't be done, and nothing was changed ({getattr(exc, 'strerror', None) or exc}).")
+        print(f"Close every CloseDesk window and open {launcher()} again.")
+        return False
+    print("\nDone: CloseDesk starts with an empty board.")
+    if aside.exists():
+        print(f"The old database is kept as {aside.resolve()}.")
+    return True
+
+
+def start_over(settings: Settings) -> Path:
+    """Begin a new database, with what is there now renamed beside it. Returns the name it got."""
+    from controller_inbox.overnight import run_lock
+
+    database = settings.db_path
+    aside = _aside_name(settings)
+    moved: list[tuple[Path, Path]] = []
+    with run_lock(settings) as locked:
+        if not locked:
+            raise OSError("CloseDesk is reading mail in another window")
+        try:
+            _set_aside(database, aside, moved)
+            Store(database)
+        except BaseException:
+            if moved:
+                database.unlink(missing_ok=True)  # the one begun just now, in the old one's place
+            _move_back(moved)
+            raise
+    (folder(settings) / _NOTE).unlink(missing_ok=True)
+    return aside
+
+
+def _aside_name(settings: Settings) -> Path:
+    """A name no file has yet: nothing set aside before is written over."""
+    stem = f"closedesk-damaged-{datetime.now(settings.tz):%Y-%m-%d-%H%M%S}"
+    aside, number = settings.db_path.with_name(f"{stem}.db"), 1
+    while aside.exists():
+        number += 1
+        aside = settings.db_path.with_name(f"{stem}-{number}.db")
+    return aside
+
+
+def _set_aside(database: Path, aside: Path, moved: list[tuple[Path, Path]]) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        if _side(database, suffix).exists():
+            _side(database, suffix).rename(_side(aside, suffix))
+            moved.append((_side(database, suffix), _side(aside, suffix)))
+
+
+def _move_back(moved: list[tuple[Path, Path]]) -> None:
+    for before, now in reversed(moved):
+        now.rename(before)

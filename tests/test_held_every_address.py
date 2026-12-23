@@ -17,7 +17,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from controller_inbox import link_judge, local_llm, overnight, semantic, services, vendors
+from controller_inbox import cost_codes, link_judge, local_llm, overnight, semantic, services, vendors, web
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -163,6 +163,10 @@ def test_no_address_gives_a_held_email_away(store, settings, monkeypatch, caplog
         services.fraud_verdict(store, settings, "h1", "fraud", now=NOW)
         assert attachments_locked(store.get_email("h1"))
 
+    # What would open in a program on this computer. (Really asked to, Windows can wait for ever on its "how do you want
+    # to open this?".)
+    opened: list[str] = []
+    monkeypatch.setattr(web, "open_file", lambda path: opened.append(str(path)))
     app = create_app(settings, store)
     client = TestClient(app, headers=PAGE, raise_server_exceptions=False)
     routes = sorted(_routes(app.routes), key=lambda item: item[0])
@@ -239,6 +243,8 @@ def test_no_address_gives_a_held_email_away(store, settings, monkeypatch, caplog
         if "GET" in methods and "{" not in path and path not in NOT_WALKED:
             walk("GET", path, "", path)
     assert not leaks, "\n".join(leaks)
+    own = {cost_codes.ensure_workbook(settings), settings.cost_codes_folder, settings.inbox_incoming, settings.inbox_failed}
+    assert opened and set(opened) <= {str(path) for path in own}, "only CloseDesk's own files and folders are opened"
     # What runs on its own reads mail too: the overnight reading, the weighing of links and the search by meaning.
     overnight.read_queue(store, settings, now=NOW)
     link_judge.judge_recent(store, settings, now=NOW)
