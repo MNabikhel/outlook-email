@@ -622,6 +622,7 @@ export function digestView(data, { rebuild } = {}) {
       cautionChip(item),
       mailLink(item.email_id || item.id, item.title || item.subject),
       h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? item.amount_label || `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
+      item.mark ? h("p", { class: "small" }, item.mark) : null,
       summary && item.summary ? h("p", { class: "muted small" }, item.summary) : null,
     ]);
   // A card that lists the first few says how many more there are, and shows them: what was open on the digest's own day

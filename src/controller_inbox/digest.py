@@ -197,6 +197,7 @@ def build_digest(
         "read_by_bionic": sum(1 for e in window_emails if e.model_status == "bionic"),
         "skippable": newsletters,
     }
+    marks = on_hold.marks(store)  # an invoice replaced, cancelled or on hold isn't just there to enter
     payload = {
         "date": today,
         "date_long": _long_date(as_of),
@@ -224,7 +225,7 @@ def build_digest(
         "due_today": [_action_card(a, e, as_of) for a, e in due_today],
         "due_this_week": [_action_card(a, e, as_of) for a, e in due_week],
         "undated_actions": [_action_card(a, e, as_of) for a, e in undated],
-        "invoices_to_enter": [_email_card(e, as_of) for e in invoices],
+        "invoices_to_enter": [_email_card(e, as_of) | ({"mark": marks[e.id]} if e.id in marks else {}) for e in invoices],
         "cash_to_apply": [_email_card(e, as_of) for e in cash],
         "close_items": [_email_card(e, as_of) for e in close_items],
     }
@@ -232,11 +233,48 @@ def build_digest(
     if whole:
         payload["came"] = came
     if not save:
+        say_to_pay(store, payload, tz)
         return payload
-    markdown = render_markdown(payload)
-    html = render_html(payload)
-    store.save_digest(today, generated_at.isoformat(), markdown, html, payload)
-    return payload | {"markdown": markdown, "html": html}
+    # Saved as the emails say it: what is marked done since is put on it each time it is shown, and can be undone.
+    store.save_digest(today, generated_at.isoformat(), render_markdown(payload), render_html(payload), payload)
+    say_to_pay(store, payload, tz)
+    return payload | {"markdown": render_markdown(payload), "html": render_html(payload)}
+
+
+def show_left(store: Store, view: dict[str, Any], tz: tzinfo) -> None:
+    """``say_to_pay`` on a saved digest as it is about to be shown (``services.digest_view``), its Markdown copy too."""
+    if isinstance(view["payload"], dict):
+        say_to_pay(store, view["payload"], tz)
+        view["row"] = {**view["row"], "markdown": markdown_to_show(view["row"], view["payload"])}
+
+
+def say_to_pay(store: Store, payload: dict[str, Any], tz: tzinfo) -> None:
+    """An email with several invoices, some marked done or not a bill since: its rows count those still to pay
+    (``bills.left_to_pay``)."""
+    from controller_inbox import bills
+
+    came, new_mail = payload.get("came"), payload.get("new_mail")
+    lists = [value for value in payload.values() if isinstance(value, list)]
+    for more in (came, new_mail):
+        if isinstance(more, dict):
+            lists += [value for value in more.values() if isinstance(value, list)]
+    rows = [row for items in lists for row in items if isinstance(row, dict) and "amount_label" in row]
+    ids = [str(row.get("email_id") or row.get("id") or "") for row in rows]
+    marked = list(store.bill_marks(ids))
+    left = bills.left_to_pay(store, tz, list(store.get_emails(marked).values())) if marked else {}
+    for email_id, row in zip(ids, rows):
+        if (now := left.get(email_id)) is None or row.get("locked"):
+            continue
+        if row.get("summary") == now["was"]:
+            row["summary"] = now["summary"]
+        row["amount_label"] = now["amount_label"]
+        if "amount" in row:
+            row["amount"] = now["amount"]
+        if not row.get("action_id"):  # a task's row goes by the task's own day
+            if "due" in row:
+                row["due"] = now["due"]
+            if "due_label" in row:
+                row["due_label"] = day_words(now["due"], date.fromisoformat(payload["date"]))
 
 
 def _focus(
@@ -618,7 +656,8 @@ def render_markdown(payload: dict[str, Any]) -> str:
             for item in rows:
                 amount = f" · {_amount(item)}" if item["amount"] is not None else ""
                 due = f" · due {day_words(item['due'])}" if item["due"] else ""
-                lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}{_checked(item)}")
+                mark = f". {item['mark']}" if item.get("mark") else ""
+                lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}{_checked(item)}{mark}")
             lines.append("")
     lines += [
         "## Snapshot",
@@ -693,10 +732,10 @@ def render_html(payload: dict[str, Any]) -> str:
         return f"<li><strong>{_esc(title)}</strong>" + (f" <span>{more}</span>" if more else "") + "</li>"
 
     def mail(heading: str, items: list[dict[str, Any]], *, most: int = 0) -> str:
-        rest = [item for item in items if item.get("id") not in above]
+        rest = [item for item in items if item.get("id") not in above or item.get("mark")]  # a mark is said here too
         above.update(item["id"] for item in rest if item.get("id"))
         out = "".join(
-            line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "", f"due {due}" if (due := item.get("due_label") or day_words(item.get("due"))) else "", _check(item))
+            line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "", f"due {due}" if (due := item.get("due_label") or day_words(item.get("due"))) else "", _check(item), item.get("mark") or "")
             for item in rest[: most or None]
         )
         there = len(items) - len(rest)

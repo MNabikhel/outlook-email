@@ -3148,8 +3148,11 @@ def answer_stream(
     # A task to enter a bill says it is on hold, or replaced by a corrected one, here as on Today and in Tasks.
     on_hold.refresh(store, settings, day)
     sources = [_unworded(replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email) for email in sources]
+    from controller_inbox import bills
+
+    sources = bills.as_shown(store, settings.tz, sources)  # of several invoices, those still to pay
     if came is not None:
-        came.emails = [_unworded(email) for email in came.emails]
+        came.emails = bills.as_shown(store, settings.tz, [_unworded(email) for email in came.emails])
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).

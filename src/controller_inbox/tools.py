@@ -6,9 +6,9 @@ The agent should not open the raw PDFs. prepare_queue already did that.
 from __future__ import annotations
 
 import json
-from datetime import datetime, tzinfo
+from datetime import datetime, timezone, tzinfo
 
-from controller_inbox import on_hold, statements
+from controller_inbox import bills, on_hold, statements
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, render_markdown, write_digest_files
 from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, rows_as_model_reads
@@ -87,7 +87,7 @@ def save_reading(store: Store, payload: dict, tz: tzinfo | None = None) -> dict:
     }
 
 
-def list_folder(store: Store, folder: str, *, limit: int = 50) -> dict:
+def list_folder(store: Store, folder: str, *, limit: int = 50, tz: tzinfo = timezone.utc) -> dict:
     if folder not in FOLDERS:
         return {
             "ok": False,
@@ -95,6 +95,7 @@ def list_folder(store: Store, folder: str, *, limit: int = 50) -> dict:
         }
     near = held_neighbours(store)
     emails = [as_model_reads(store, email, near=near) for email in store.list_emails(folder=folder, order="score", limit=limit)]
+    emails = bills.as_shown(store, tz, emails)  # of several invoices, those still to pay
     return {
         "ok": True,
         "folder": folder,
@@ -205,7 +206,7 @@ def dispatch(store: Store, settings: Settings, name: str, args) -> dict:
             return {"ok": False, "error": "Reading JSON must be an object."}
         return save_reading(store, payload, settings.tz)
     if name == "list_folder":
-        return list_folder(store, args.folder, limit=args.limit)
+        return list_folder(store, args.folder, limit=args.limit, tz=settings.tz)
     if name in {"build_digest", "focus"}:
         on = getattr(args, "date", None)
         if on:
