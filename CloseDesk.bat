@@ -57,7 +57,7 @@ if defined PY goto :start
 
 rem No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
 if exist ".venv" set "CLOSEDESK_AGAIN=1"
-if exist ".venv" rmdir /s /q ".venv"
+if exist ".venv" rmdir /s /q ".venv" >nul 2>&1
 call :find_python
 if defined PY goto :start
 goto :no_python
@@ -121,7 +121,7 @@ if "%CODE%"=="77" goto :updating
 goto :fail
 
 :remake
-if exist ".venv" rmdir /s /q ".venv"
+if exist ".venv" rmdir /s /q ".venv" >nul 2>&1
 goto :again
 
 rem Settings' Update button: fetch the newest CloseDesk (mail and settings are kept), then start the new one.
@@ -283,6 +283,10 @@ exit /b 1
 echo.
 echo CloseDesk stopped. The message above says why.
 if not "%~1"=="" goto :fail_end
+rem Not where the folder takes no files (said above): an update couldn't write there either.
+( type nul > ".closedesk-write-test" ) >nul 2>&1
+if not exist ".closedesk-write-test" goto :fail_end
+del ".closedesk-write-test" >nul 2>&1
 echo If opening it again doesn't help, double-click CloseDesk-Update.bat in this folder: it gets the newest version,
 echo and your mail and settings are kept.
 :fail_end

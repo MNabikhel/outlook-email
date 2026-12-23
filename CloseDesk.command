@@ -198,7 +198,7 @@ while [ "$tries" -lt 3 ]; do
   else
     # No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
     [ -d .venv ] && export CLOSEDESK_AGAIN=1
-    rm -rf .venv
+    rm -rf .venv 2>/dev/null
     PY="$(find_python)" || no_python
   fi
   [ -n "$UV" ] && export CLOSEDESK_UV="$UV"
@@ -206,7 +206,7 @@ while [ "$tries" -lt 3 ]; do
   code=$?
   case "$code" in
     0 | 130) exit 0 ;;
-    76) export CLOSEDESK_REBUILT=1; rm -rf .venv ;;        # launch.py: the environment is beyond repair, make it again
+    76) export CLOSEDESK_REBUILT=1; rm -rf .venv 2>/dev/null ;;        # launch.py: the environment is beyond repair, make it again
     75)
       # Settings' Update button: fetch the newest CloseDesk (mail and settings are kept), then start the new one.
       # The update replaces this file too, so the new file is started in this one's place rather than read on.
@@ -226,7 +226,8 @@ while [ "$tries" -lt 3 ]; do
     *)
       echo
       echo "CloseDesk stopped. The message above says why."
-      if [ "${#args[@]}" -eq 0 ]; then
+      # Not where the folder takes no files (said above): an update couldn't write there either.
+      if [ "${#args[@]}" -eq 0 ] && [ -w . ]; then
         echo "If opening it again doesn't help, double-click CloseDesk-Update.command in this folder: it gets the newest"
         echo "version, and your mail and settings are kept."
       fi

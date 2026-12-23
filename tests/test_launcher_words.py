@@ -199,3 +199,34 @@ def test_a_disk_that_fills_during_a_start_is_said(here, monkeypatch, capsys):
     monkeypatch.setattr(cli, "_run", full)
     assert cli.main(["run", "--no-browser"]) == 1
     assert "disk is full" in capsys.readouterr().out
+
+
+@posix
+def test_an_environment_that_cant_be_removed_shows_no_error_lines(tmp_path):
+    """Another person's folder, or a read-only one: "rm: cannot remove ..." came before the words that explain it."""
+    folder, env = _without_python(tmp_path)
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    (folder / ".venv").mkdir()
+    (tmp_path / "tools" / "rm").write_text("#!/bin/sh\necho 'rm: cannot remove: Permission denied' >&2\nexit 1\n", encoding="utf-8")
+    (tmp_path / "tools" / "rm").chmod(0o755)
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command")], env={**env, "CLOSEDESK_PYTHON": sys.executable},
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and "cannot remove" not in done.stdout + done.stderr, done.stdout + done.stderr
+
+
+@posix
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="root writes in a read-only folder")
+def test_a_read_only_folder_is_not_answered_with_an_update_as_well(tmp_path):
+    """"Move the folder" was followed by "double-click CloseDesk-Update", which can't write there either."""
+    folder, env = _without_python(tmp_path)
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    (folder / "scripts" / "launch.py").write_text("raise SystemExit(1)\n", encoding="utf-8")
+    (folder / ".venv" / "bin").mkdir(parents=True)
+    (folder / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    folder.chmod(0o555)
+    try:
+        done = subprocess.run(["bash", str(folder / "CloseDesk.command")], env=env, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=120)
+    finally:
+        folder.chmod(0o755)
+    assert "CloseDesk stopped" in done.stdout and "CloseDesk-Update" not in done.stdout, done.stdout
