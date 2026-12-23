@@ -3,6 +3,7 @@ over it, the rest of CloseDesk goes on, and what is wrong is said in words."""
 
 import errno
 import json
+import shutil
 import sqlite3
 import threading
 import time
@@ -231,3 +232,22 @@ def test_an_answer_that_was_saved_says_nothing_of_saving(settings):
     client = TestClient(create_app(settings))
     answered = client.post("/chat", json={"message": "What is due?"}, headers=PAGE).text
     assert "couldn't be saved" not in answered
+
+
+def test_a_file_where_a_folder_belongs_is_said_in_words(settings):
+    """A file named like CloseDesk's inbox folder: the run said "[Errno 20] Not a directory"."""
+    from controller_inbox import web
+
+    settings.inbox_dir.parent.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(settings.inbox_dir, ignore_errors=True)
+    settings.inbox_dir.write_text("not a folder", encoding="utf-8")
+    job = web.ProcessJob()
+    job._run(lambda progress: settings.inbox_incoming.mkdir(parents=True, exist_ok=True))
+    assert job.state == "error" and "Errno" not in job.error, job.error
+    assert str(settings.inbox_dir) in job.error and "there is a file by that name" in job.error
+
+
+def test_a_file_that_is_only_already_there_isnt_taken_for_that(tmp_path):
+    (tmp_path / "a.eml").write_text("x", encoding="utf-8")
+    assert trouble.folder_blocked(FileExistsError(errno.EEXIST, "File exists", str(tmp_path / "a.eml"))) == ""
+    assert trouble.folder_blocked(ValueError("x")) == ""

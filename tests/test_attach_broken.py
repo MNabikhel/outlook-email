@@ -40,7 +40,7 @@ def zipped(*files: tuple[str, bytes]) -> bytes:
     ("scan.jpg", picture(600, 400, "JPEG")[:100]),
     ("files.zip", NOISE),
     ("files.zip", zipped(("a.pdf", INVOICE))[:100]),
-])
+], ids=["png of noise", "jpg cut off", "zip of noise", "zip cut off"])
 def test_a_damaged_picture_or_zip_says_it_could_not_be_read(name, data):
     assert extraction_failed(extract_text_from_bytes(name, "application/octet-stream", data))
 
@@ -50,7 +50,7 @@ def test_a_damaged_picture_or_zip_says_it_could_not_be_read(name, data):
     ("empty.zip", zipped()),
     ("one.zip", zipped(("a.pdf", INVOICE))),
     ("drawing.svg", b"<svg xmlns='http://www.w3.org/2000/svg'/>"),
-])
+], ids=["png", "empty zip", "zip", "svg"])
 def test_a_sound_picture_or_zip_is_not_called_damaged(name, data):
     kind = "image/svg+xml" if name.endswith("svg") else "application/octet-stream"
     assert not extraction_failed(extract_text_from_bytes(name, kind, data))

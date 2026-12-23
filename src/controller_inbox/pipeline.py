@@ -9,9 +9,9 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
-from controller_inbox import company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, worth_a_look
-from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
-from controller_inbox.classify import QUOTE_START_RE, Classification, classify_document, classify_email, is_data_file, normalize_text, own_words
+from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
+from controller_inbox.actions import asks_to_pay_a_list, extract_actions, held_words, keep_task_status, received_day, tasks_before
+from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.documents import MAX_TEXT, cap
@@ -231,6 +231,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         ),
     )
     _say_what_for(classified_email, check, verdicts)
+    _flag_list_to_pay(classified_email, raw, [att for att, _kind in own_filed], said, ctx.ours, check)
     if classified_email.document_type == DocumentType.AP_INVOICE and not _brings_a_bill(att_classifications):
         fields = merged_fields = invoices.of_words(fields, clean.subject, said, anchor)
 
@@ -384,6 +385,15 @@ def _brings_a_bill(kinds: list[Classification]) -> bool:
     return any(kind.document_type == DocumentType.AP_INVOICE for kind in kinds)
 
 
+def _flag_list_to_pay(classified, email, files: list[AttachmentRecord], said: str, ours: Collection[str], check) -> None:
+    """Flag a colleague's email that asks for what is on its workbook or CSV to be paid, without saying "please pay"."""
+    if (
+        check.level != "high" and company.likely(email, ours) and any(is_data_file(att.filename, att.content_type) for att in files)
+        and asks_to_pay_a_list(own_words(said or ""))
+    ):
+        classified.flags.append("pay_list")
+
+
 def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, kinds: list[Classification], ours: Collection[str], sent) -> plain_bills.PlainBill | None:
     """The bill an email is in plain words (plain_bills.py), when no file of it is one. None for mail the fraud check holds or
     doubts, or that passes such mail on: that is handled as it is."""
@@ -507,6 +517,9 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
         fields = replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
     if document_type in _NOTHING_OWED and is_data_file(att.filename, att.content_type) and "total" not in fields.taught:
         # A report, a schedule or a list: its totals are sales, hours or balances, and no amount that is owed.
+        return replace(fields, amounts=[], payable=None, not_owed=[], currencies={})
+    if document_type not in ASKS_TO_BE_PAID and "total" not in fields.taught and asks_no_sum(att.extracted_text or ""):
+        # A credit application's bank balance or a budget's total is no amount that is owed.
         return replace(fields, amounts=[], payable=None, not_owed=[], currencies={})
     if fields.payable is None:
         return fields
@@ -831,7 +844,8 @@ def _classify(
 
         known = names_one_we_have(store, settings, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud,
-                                                               asks=not own_file and mail_words.asks_when_paid(subject, own_words(body))))
+                                                               asks=not own_file and mail_words.asks_when_paid(subject, own_words(body)),
+                                                               cancels=not own_file and _cancels(fields.primary_invoice, subject, body, [])))
     classified = classify_email(
         subject=subject,
         body=body,
@@ -1053,7 +1067,7 @@ def _another_vendors(me, other) -> bool:
     return not any(domain in sent_to and domain not in FREEMAIL for domain in domains) and not passes_for(*domains)
 
 
-def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "", asks: bool = False) -> list[str]:
+def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "", asks: bool = False, cancels: bool = False) -> list[str]:
     """The other emails with ``me``'s invoice number (``holders``: all that have it), as possible duplicates.
 
     Each email is judged on itself, never by trusting another, and comes out the same whichever is read first. A
@@ -1063,6 +1077,7 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     names it (``ONLY_NAMES_IT``), nor one that asks when it is paid, filed as a bill until the invoice came (it
     counts for another that asks, ``asks``). A reply that brings the invoice file again, sent after the invoice, is the copy: it is
     flagged (when it is read, or when the invoice is filed after it), and the invoice isn't flagged because of it.
+    Nor do an invoice and the word from its sender's company that it is cancelled (``cancels``) count against each other.
     Everything else counts, as two copies of an invoice always did. Held or cautioned mail is never let off. Mail held as
     possible fraud is no duplicate of anything else: it is held, and flagged itself."""
     found = [other for other in holders if other != me.id]
@@ -1084,6 +1099,15 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     if not asks:
         asking = {email.id for email in store.get_emails([other for other in found if other in heads and not heads[other].invoice_file]).values() if _asks_when_paid(email)}
         found = [other for other in found if other not in asking]
+    if cancels:
+        found = [other for other in found if other not in heads or not _one_company(me, heads[other])]
+    elif found:
+        theirs = [other for other in found if other in heads and not heads[other].invoice_file and _one_company(me, heads[other])]
+        taken = {
+            email.id for email in store.get_emails(theirs).values()
+            if not attachments_locked(email) and _cancels(email.extracted.primary_invoice, email.subject, email.body_text, email.flags)
+        }
+        found = [other for other in found if other not in taken]
     if _talk(me) and not own_file:
         # Written about an invoice in its conversation, from its side: no copy of it. From anyone else (a lookalike
         # the fraud check didn't catch), it keeps a "Code and enter" of its own, so it is compared with the invoice.
@@ -1095,6 +1119,18 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
             if not (other in conversation and other in heads and _replying(heads[other]) and (heads[other].received_at or "") > me.received_at)
         ]
     return found
+
+
+def _cancels(number: str | None, subject: str, body: str, flags: list[str]) -> bool:
+    """Whether an email with no invoice file is the word that this invoice is cancelled, and asks for no money."""
+    return bool(number) and cancelled.takes_back(number, subject or "", body or "", flags) and not who_owes.asks_for_money(own_words(body or ""))
+
+
+def _one_company(one, other) -> bool:
+    """Whether two emails are from one company: one domain, or one address at a free mail service."""
+    mine, theirs = (one.sender_email or "").lower(), (other.sender_email or "").lower()
+    domain = domain_of(mine)
+    return mine == theirs or bool(domain) and domain not in FREEMAIL and domain == domain_of(theirs)
 
 
 def _entered_elsewhere(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "") -> bool:
@@ -1310,6 +1346,7 @@ def score_again(
     )
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
     _say_what_for(classified, check, kept)
+    _flag_list_to_pay(classified, email, files, said, ours, check)
     if classified.document_type == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
         email.extracted = invoices.of_words(email.extracted, email.subject, said or "", anchor)  # its files' figures stay with its own
         fields = fields if check.passes_on else email.extracted
@@ -1394,7 +1431,8 @@ def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     me = heads[0]
     _as_when_first_read(me)
-    return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud, asks=_asks_when_paid(email))
+    return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud, asks=_asks_when_paid(email),
+                    cancels=not me.invoice_file and _cancels(email.extracted.primary_invoice, email.subject, email.body_text, []))
 
 
 def follow_hold_change(store: Store, settings: Settings, email: EmailRecord, *, now: datetime | None = None) -> None:

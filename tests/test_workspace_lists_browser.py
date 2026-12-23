@@ -254,6 +254,7 @@ def test_the_fraud_page_counts_cleared_mail_apart(site, page, loaded):
     page.locator("#reader", has_text=f"{counts['held']} email").first.wait_for()
     _ready(page, f"{site}/app/mail/{held}")
     page.get_by_role("button", name="Not fraud").click()
+    page.locator("dialog.sure button", has_text="OK").click()
     page.locator(".toast").first.wait_for()
     _ready(page, f"{site}/app/fraud")
     assert loaded.flagged_counts()["held"] == counts["held"] - 1 and loaded.flagged_counts()["cleared"] == counts["cleared"] + 1

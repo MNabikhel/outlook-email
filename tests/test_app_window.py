@@ -2579,3 +2579,31 @@ def test_in_the_smoke_check_the_workspace_is_loaded_too(computer, tmp_path, monk
     thread.join(10)
     said = capsys.readouterr().out
     assert result["code"] == 0 and "The CloseDesk window showed /\n" in said and "The CloseDesk window showed /app\n" in said
+
+
+def test_an_update_a_laptop_slept_through_still_counts(tmp_path):
+    """Its mark is older than an update takes, its program is alive and still holds the set-up's lock: the window took
+    it for done."""
+    from controller_inbox import version
+
+    started = time.time() - app_window.UPDATE_LONGEST - 60
+    (tmp_path / app_window.UPDATING_MARK).write_text(
+        json.dumps({"pid": os.getpid(), "started": time.time(), "user": version.whose()["user"]}), encoding="utf-8")
+    assert app_window.update_running(tmp_path)
+    (tmp_path / app_window.UPDATING_MARK).write_text(
+        json.dumps({"pid": os.getpid(), "started": started, "user": "somebody else"}), encoding="utf-8")
+    lock = tmp_path / app_window.SETUP_LOCK
+    lock.write_bytes(b"")
+    assert not app_window.update_running(tmp_path), "nothing holds the lock: an old mark left behind"
+    with open(lock, "r+b") as held:
+        if sys.platform == "win32":
+            import msvcrt
+
+            msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(app_window, "process_runs", lambda pid, at, mine=True: True)
+            assert app_window.update_running(tmp_path)

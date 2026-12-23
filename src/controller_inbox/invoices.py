@@ -145,33 +145,50 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
 
 # The line that gives what a paper comes to ("Total", "Amount due"), and one that gives what it takes off ("Total credit").
 _TOTAL_LINE = when_used(
-    r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
-    r"(?![ \t]*(?:limit|available|terms|card)))|(?:please[ \t]+(?:pay|remit)(?:[ \t]+(?:this|the)[ \t]+amount)?|balance(?:[ \t]+(?:outstanding|owing))?|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due)))"
-    r"[ \t:=|]{0,20}(?P<sign>[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
-    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b|\)?-(?=[ \t]{0,20}(?:\||$)))?",
+    r"(?:^|\||(?<=[.!?] ))[ \t]{0,20}(?:(?P<credit>(?:total[ \t]+(?:amount[ \t]+)?credit(?:ed)?(?:[ \t]+(?:amount|due(?:[ \t]+(?:to[ \t]+)?you)?))?|credit[ \t]+total|amount[ \t]+credited|total[ \t]+to[ \t]+be[ \t]+credited)"
+    r"(?![ \t]*(?:limit|available|terms|card)))|(?:please[ \t]+(?:pay|remit)(?:[ \t]+(?:this|the)[ \t]+amount)?"
+    # Other ways of saying what is to pay.
+    r"|(?:total|amount|balance|net)(?:[ \t]+amount)?[ \t]+(?:now[ \t]+)?payable|amount[ \t]+to[ \t]+pay|due[ \t]+now"
+    r"|(?:grand[ \t]+)?total[ \t]*(?:\((?:USD|CAD|EUR|GBP)\)|(?:incl?\.?|including)[ \t]+(?:sales[ \t]+)?(?:tax|GST|HST|VAT))|balance(?:[ \t]+(?:outstanding|owing))?|(?:(?:invoice|grand|net|document)[ \t]+)?(?:total(?:[ \t]+(?:amount|balance))?(?:[ \t]+(?:now[ \t]+)?due)?|(?:amount|balance)(?:[ \t]+now)?[ \t]+due)))"
+    r"[ \t:=|]{0,20}(?P<sign>(?<![A-Za-z](?=[-\u2212]))[-\u2212(](?=[$\u20ac\u00a3\d]|US\$|CA\$))?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<sign2>[-\u2212(](?=[$\d]))?"
+    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<tail>[ \t]{0,3}\)?[ \t]{0,3}CR\b(?!\.?[ \t]{0,3}cards?\b)|\)?-(?=[ \t]{0,20}(?:\||$)))?",
     re.I | re.M,
 )
 
 
 # A paper headed "CREDIT MEMO" or "CREDIT NOTE CM-3", and one that gives a sum as due.
 _CREDIT_HEADING = when_used(r"[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
-_SOMETHING_DUE = when_used(r"\b(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due\b", re.I)
+_SOMETHING_DUE = when_used(
+    r"\b(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due\b"
+    r"|\b(?:please[ \t]+(?:pay|remit)|(?:amount|balance|total)[ \t]+payable|amount[ \t]+to[ \t]+pay)[ \t]*[:|]?[ \t]*(?:US\$|CA\$|[$\u20ac\u00a3])?[ \t]?\d",
+    re.I,
+)
 # A paper's own title as an invoice: "INVOICE", "Invoice no. 88".
 _INVOICE_HEADING = when_used(r"[ \t]*(?:(?:tax|sales)[ \t]+)?invoice(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*", re.I)
+# What stands under a credit's own title: its number, or what it comes to. A column's heading has other words there.
+_UNDER_CREDIT = when_used(r"[ \t]*(?:(?:no\.?|number|#)[ \t]*:?[ \t]*)?(?:[\w-]{0,12}\d[\w-]{0,12}[ \t]*$|(?:grand[ \t]+)?total\b)", re.I)
 # What closes "(450.00" where it is a figure written as a credit, and not the start of an aside ("(450.00 hours)").
 _CLOSED = when_used(r"[ \t]{0,3}\)\.?(?=[ \t]*(?:(?:USD|CAD|EUR|GBP)\b[ \t]*)?(?:\||$))", re.M)
 
 
 def _headed_credit(text: str) -> bool:
-    """Whether one of a paper's first lines is just "Credit memo", and nothing on it is said to be due. One with its own
-    number ("Credit memo CM-3") under a line that names the paper an invoice is a credit the invoice takes off."""
+    """Whether one of a paper's first lines is just "Credit memo", and nothing on it is said to be due. Under a line that
+    names the paper an invoice, one with its own number ("Credit memo CM-3") is a credit the invoice takes off, and one with
+    neither a number nor a total under it is a column's heading."""
     lines = [line for line in text[:600].splitlines() if line.strip() and not line.startswith("[")]
     invoice = False
-    for line in lines[:6]:
+    for n, line in enumerate(lines[:6]):
         invoice = invoice or bool(_INVOICE_HEADING.fullmatch(line))
-        if _CREDIT_HEADING.fullmatch(line) and not (invoice and any(letter.isdigit() for letter in line)):
+        if _CREDIT_HEADING.fullmatch(line) and not (invoice and (any(letter.isdigit() for letter in line) or not _UNDER_CREDIT.match("".join(lines[n + 1 : n + 2])))):
             return not _SOMETHING_DUE.search(text)
     return False
+
+
+def _asked_further_on(text: str, found: re.Match[str]) -> bool:
+    """Whether the line gives the same figure again after it, not as a credit ("Total  -900.00  900.00")."""
+    rest = text[found.end() : (text + "\n").find("\n", found.end())]
+    value = float(found["figure"].replace(",", ""))
+    return bool(re.search(rf"(?<![\d.,(\u2212-])(?<![(\u2212-]\$){re.escape(f'{value:,.2f}')}(?![\d)-])(?![ \t]*CR\b)", rest, re.I))
 
 
 def reads_as_credit_total(text: str, amount: float | None) -> bool:
@@ -187,11 +204,53 @@ def reads_as_credit_total(text: str, amount: float | None) -> bool:
             continue
         bracket = "(" in (found["sign"], found["sign2"]) and _CLOSED.match(text, found.end("figure"))
         minus = any(sign and sign != "(" for sign in (found["sign"], found["sign2"]))
-        if found["credit"] or bracket or minus or (found["tail"] or "").strip(" \t)"):
+        taken_off = bracket or minus or (found["tail"] or "").strip(" \t)")
+        if taken_off and _asked_further_on(text, found):
+            return False  # a row of columns: what was taken off, and then the same figure to pay
+        if found["credit"] or taken_off:
             credit = True
         else:
             return False
     return credit
+
+
+# What is left to pay, as a line says it: "Balance due: -$25.00", "(25.00)", "25.00 CR". A dash glued to the word before
+# it or standing apart from the figure only separates them.
+_LEFT_DUE = when_used(r"\b(?:(?:amount|balance|total)(?:[ \t]+now)?[ \t]+due|please[ \t]+(?:pay|remit))\b", re.I)
+_LEFT_FIGURE = when_used(
+    r"[ \t:=|]{0,20}(?:(?:(?<=[A-Za-z])-|[-\u2013\u2014](?=[ \t]))[ \t]{0,3})?(?P<minus>(?<=[ \t:=|])[-\u2212](?=[$\u20ac\u00a3\d]|US\$|CA\$))?"
+    r"(?P<open>\()?(?:(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)[ \t]{0,3})?(?P<minus2>[-\u2212](?=\d))?"
+    r"(?P<figure>\d[\d,]{0,15}\.\d{2})(?!\d)(?P<close>\))?(?P<cr>[ \t]{0,3}CR\b)?",
+    re.I,
+)
+_LINE_STARTS = when_used(r"(?:^|\|)[ \t]*(?:(?:invoice|net|total)[ \t]+)?$", re.I)
+
+
+def nothing_left(text: str) -> bool:
+    """Whether the balance due is nothing or less: every line that says what is due says so. One after other words
+    ("Previous balance due") isn't what this paper asks for."""
+    below = False
+    for found in _LEFT_DUE.finditer(text):
+        before = text[text.rfind("\n", 0, found.start()) + 1 : found.start()]
+        figure = _LEFT_FIGURE.match(text, found.end())
+        if figure is None or not _LINE_STARTS.search(before):
+            continue
+        less = figure["minus"] or figure["minus2"] or figure["cr"] or (figure["open"] and figure["close"])
+        if not less and float(figure["figure"].replace(",", "")):
+            return False
+        below = True
+    return below
+
+
+def overpaid(text: str) -> bool:
+    """Whether a paper gives a total to pay and then a balance of less than nothing: it is paid, and no credit note."""
+    totals = any(
+        not (found["credit"] or found["sign"] or found["sign2"] or (found["tail"] or "").strip(" \t)"))
+        and found.group(0).lstrip(" \t|.!?").lower().startswith(("total", "invoice total", "grand total")) and float(found["figure"].replace(",", ""))
+        for found in _TOTAL_LINE.finditer(text)
+        if "due" not in found.group(0).lower()
+    )
+    return totals and nothing_left(text)
 
 
 # --- Terms -------------------------------------------------------------------------------------------------------
@@ -375,6 +434,13 @@ _OTHER_DAY = when_used(
     r"\b(?:due|through|thru|period|deliver\w*|ship\w*|service|order\w*|start\w*|end\w*|until|valid|expir\w*|paid|pay\w*|dates?|from|to|by|on|week|work\w*|rent\w*|pick\w*|return\w*|received|complet\w*|install\w*|visit|as\s+of|po|contract|ticket|permit)\b|\d", re.I)
 
 
+# A header table as a PDF's columns are read ("Bill To | Date | INVOICE: 11/12/2026"): the cell says "Date" and no more.
+_DATE_CELL = when_used(r"(?:^|[|:])[ \t]*(?:invoice[ \t]+)?date[ \t]*\|[^|:\n]{0,60}:[ \t]*(" + _ANY_DATE + r")[ \t]*(?=\||$)", re.I | re.M)
+# A scan's line, where the customer and the date stand side by side with one space: "Harbor LLC Date 11/17/2026".
+_DATE_AFTER_NAME = when_used(r"([^\n|:]{0,60}?)[ \t]+Date[ \t]+(" + _ANY_DATE + r")[ \t]*", re.I)
+_NOT_THE_PAPERS = when_used(r"\b(?:effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
+
+
 def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
     """Whether "dated" or "sent on" at ``at`` is said of the invoice, not of the contract or the letter named last before it."""
     before = re.split(r"\n[ \t]*\n", text[max(0, at - 200) : at])[-1]
@@ -399,6 +465,8 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
             if match.group(0).lower().startswith("dated") and not _its_own_date(text, match.start()):
                 continue
             yield match.group(1)
+        for match in islice(_DATE_CELL.finditer(text[:4000]), 20):
+            yield match.group(1)
 
     def plain() -> Iterable[str]:
         for match in _PLAIN_DATE.finditer(text):
@@ -419,6 +487,9 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         # "Ridgeline Build                         9/21/26": beside who it is billed to, with nothing to say it is another day.
         for line in [line for line in text[:4000].split("\n") if line.strip()][:12]:
             if len(line) < 200 and (match := _DATE_AT_END.fullmatch(line)) and not _OTHER_DAY.search(match.group(1)):
+                yield match.group(2)
+        for line in [line for line in text[:4000].split("\n") if line.strip()][:12]:
+            if (match := _DATE_AFTER_NAME.fullmatch(line)) and not _OTHER_DAY.search(match.group(1)) and not _NOT_THE_PAPERS.search(match.group(1)):
                 yield match.group(2)
 
     def said() -> Iterable[str]:
@@ -834,7 +905,7 @@ def of_file(att: AttachmentRecord, received: date) -> ExtractedFields:
     if plain_bills.REASON in att.classification_reasons and not fields.taught:
         from controller_inbox import asked_sums
 
-        asks = asked_sums.on_paper(att.filename, att.extracted_text or "", as_of=received, need_day=False)
+        asks = asked_sums.on_paper(att.filename, on_show(att.extracted_text or ""), as_of=received, need_day=False)
         if asks is not None:
             fields = replace(fields, payable=asks.amount, due_dates=[asks.due] if asks.due else fields.due_dates, invoice_numbers=fields.invoice_numbers or ([asks.number] if asks.number else []))
     parts = _parts(replace(att, extracted_fields=fields), received)

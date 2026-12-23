@@ -52,7 +52,7 @@
       <li class="muted">None yet. Add your own company's domain and the vendors you pay.</li>
       {% endif %}
     </ul>
-    <form method="post" action="/fraud/domain" class="trust-form">
+    <form method="post" action="/fraud/domain" class="trust-form" data-held-domains="{{ held_domains }}">
       <input type="text" name="domain" required placeholder="taz.com" aria-label="Domain to trust" autocomplete="off"/>
       <input type="text" name="note" maxlength="300" placeholder="Why (optional)" aria-label="Why you trust it (optional)"/>
       <input type="hidden" name="verdict" value="safe"/>
@@ -65,7 +65,7 @@
       {% for domain, count in suggestions %}
       <li>
         <span><b>@{{ domain }}</b><small>{{ count }} email{{ '' if count == 1 else 's' }}</small></span>
-        <form method="post" action="/fraud/domain"><input type="hidden" name="domain" value="{{ domain }}"/><input type="hidden" name="verdict" value="safe"/><button type="submit" class="ghost tiny" aria-label="Trust @{{ domain }}">Trust</button></form>
+        <form method="post" action="/fraud/domain" data-held-domains="{{ held_domains }}"><input type="hidden" name="domain" value="{{ domain }}"/><input type="hidden" name="verdict" value="safe"/><button type="submit" class="ghost tiny" aria-label="Trust @{{ domain }}">Trust</button></form>
       </li>
       {% endfor %}
     </ul>

@@ -58,6 +58,18 @@ def said(exc: BaseException, folder: Path | None = None) -> str:
     return ""
 
 
+def folder_blocked(exc: BaseException) -> str:
+    """What to say when a folder CloseDesk needs can't be made because a file has its name, or "" otherwise."""
+    if not isinstance(exc, (NotADirectoryError, FileExistsError)) or not exc.filename:
+        return ""
+    wanted = Path(exc.filename)
+    # A folder's name has no ending: an ending means it was a file that was in the way of another file.
+    blocker = next((one for one in (wanted, *wanted.parents) if one.is_file()), None)
+    if blocker is None or blocker.suffix:
+        return ""
+    return f"CloseDesk needs a folder here and there is a file by that name instead: {blocker}. Rename that file, then try again."
+
+
 def _no_room(folder: Path | None) -> bool:
     try:
         return folder is not None and shutil.disk_usage(folder).free < _LITTLE

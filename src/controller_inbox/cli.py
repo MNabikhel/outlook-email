@@ -546,7 +546,7 @@ def _run(settings: Settings, store: Store, args) -> int:
                 print(f"  {loaded['message']}", flush=True)
 
         # Nobody should wait on minutes-long page reads for the dashboard to open.
-        result = run_overnight(store, settings, limit=args.limit, on_progress=on_progress, vision_minutes=0, before_reading=load_model, should_stop=should_stop)
+        result = run_overnight(store, settings, limit=args.limit, on_progress=on_progress, vision_minutes=0, before_reading=load_model, should_stop=should_stop, page_ahead=args.no_serve)
         if loaded["message"]:
             stopped = bool(result.get("model") and result.get("model_note"))
             result["model_load"] = load_said(loaded, stopped=stopped)
@@ -616,9 +616,9 @@ def _shortcut_beside_an_open_one() -> None:
 
 # What the launcher window calls each step of a run (shorter than the pages' web_api.STAGES for some).
 _STEPS = {
-    "waiting": "Waiting for the run before to end", "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "scans": "Reading the rest of long scans", "rereading": "Re-reading file",
+    "updating": "Bringing stored mail up to date", "waiting": "Waiting for the run before to end", "model": "Loading a model in LM Studio", "outlook": "Outlook", "importing": "Reading file", "scans": "Reading the rest of long scans", "rereading": "Re-reading file",
     "reading": "Model reading", "summarizing": "Summarizing attachments", "vision": "Reading scans with the vision model",
-    "indexing": "Indexing for search", "rechecking": "Checking for fraud again", "linking": "Looking for related mail", "digest": "Writing digest",
+    "indexing": "Indexing for search", "rechecking": "Checking for fraud again", "linking": "Looking for related mail", "statements": "Checking vendor statements", "holds": "Working out bills on hold", "digest": "Writing digest",
 }
 
 
@@ -901,7 +901,9 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     app.state.start_outlook_sync()
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
-    threading.Thread(target=_link_stored_mail, args=(settings, store), name="link-mail", daemon=True).start()
+    # Beside a start's reading, only once that is past what both of them do.
+    job = app.state.job if startup is not None else None
+    threading.Thread(target=_link_stored_mail, args=(settings, store, job), name="link-mail", daemon=True).start()
     # Today's copy of the database (Settings → Backups), beside the start.
     from controller_inbox import backups
 
@@ -1062,11 +1064,22 @@ def _stop_when_input_ends(fd: int, stop) -> None:
     stop()
 
 
-def _link_stored_mail(settings: Settings, store: Store) -> None:
+# The steps of a start's reading that come once stored mail is up to date: the work beside it can go on then.
+_PAST_STORED_MAIL = ("model", "reading", "summarizing", "vision", "indexing", "linking")
+LINK_LOOK = 0.5
+
+
+def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
     """File mail stored by an older version under its conversation keys, in the background. Without the run lock:
     it only writes link keys and conversation headers, a batch at a time, so Process new mail and the Outlook sync
-    aren't kept waiting on the first start after an update."""
+    aren't kept waiting on the first start after an update.
+
+    ``job``: the start's reading of new mail. It does the same itself first, so this waits until that is done (or a
+    model is reading, which can take hours), rather than doing it all twice beside an open page."""
     from controller_inbox import calendar_events, links
+
+    while job is not None and (now := job.snapshot())["state"] == "running" and now["stage"] not in _PAST_STORED_MAIL:
+        time.sleep(LINK_LOOK)
 
     try:
         links.catch_up(store, settings)

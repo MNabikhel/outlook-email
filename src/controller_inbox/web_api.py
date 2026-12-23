@@ -73,6 +73,7 @@ CLIP_CHARS = 280
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
     "starting": "Starting",
+    "updating": "Bringing stored mail up to date",
     "waiting": "Waiting for the run before to end",
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
@@ -87,6 +88,8 @@ STAGES = {
     "sorting": "Sorting your mail again",
     "rechecking": "Checking mail for fraud again",
     "linking": "Looking for related mail",
+    "statements": "Checking vendor statements against the mail",
+    "holds": "Working out which bills are on hold",
     "digest": "Writing the digest",
 }
 
@@ -380,7 +383,7 @@ def register_workspace(
     @api.get("/focus")
     def focus():
         today = board_date()
-        payload = services.digest_now(store, settings, today, whole=True)
+        payload = services.digest_now(store, settings, today, whole=True, wait=False)
         copied = services.focus_copies(store, settings, today, payload["focus"])
         rows = [{**row, "when": short_when(row["received_at"], settings.tz, today), "copy": copied.get(row["action_id"])} for row in payload["focus"]]
         # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
@@ -519,7 +522,7 @@ def register_workspace(
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
-        statements.refresh(store, settings)  # before the email is read: its task's title may change
+        statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
@@ -1073,7 +1076,7 @@ def register_workspace(
     def tasks(status: str = "open"):
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
-        statements.refresh(store, settings)
+        statements.refresh(store, settings, wait=False)
         on_hold.refresh(store, settings)
         items = []
         listed = store.list_actions(status=None if status == "all" else status)

@@ -421,7 +421,7 @@ class ProcessJob:
             with local_llm.stop_slot(self._slot):
                 result, state, error = target(self.progress), "done", ""
         except Exception as exc:  # the page shows the error instead of a dead spinner
-            result, state, error = None, "error", trouble.said(exc)
+            result, state, error = None, "error", trouble.said(exc) or trouble.folder_blocked(exc)
             if not error:
                 error = str(exc)
                 if self.about is None:  # Process new mail: the computer's known troubles say what to do, this one doesn't
@@ -606,7 +606,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not store.list_emails(limit=1):
             return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
         today = board_date()
-        payload = services.digest_now(store, settings, today, whole=True)
+        payload = services.digest_now(store, settings, today, whole=True, wait=False)
         return render(
             request,
             "morning.html",
@@ -778,7 +778,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
     def email_detail(request: Request, email_id: str):
-        statements.refresh(store, settings)  # before the email is read: its task's title may change
+        statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
         email = store.get_email(email_id)
         if not email:
@@ -1003,6 +1003,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "fraud.html",
             page="fraud",
+            # Trusting one of these can let held mail go, so the page asks first.
+            held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000)})),
             configured=settings.trusted_domain_list,
             domains=[row for row in entries if row["kind"] == "domain"],
             senders=[row for row in entries if row["kind"] == "sender"],
@@ -1564,7 +1566,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def actions_page(request: Request, status: str = "open"):
         status = status if status in ("open", "done", "all") else "open"
         today = board_date()
-        statements.refresh(store, settings)
+        statements.refresh(store, settings, wait=False)
         on_hold.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.

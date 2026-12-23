@@ -167,6 +167,7 @@ def test_a_reply_to_mail_since_held_as_fraud_waits_until_it_is_marked_safe(site,
 
     # Marked safe, it is there again.
     page.click("#rd-fraud button:has-text('Not fraud')")
+    page.click("dialog.sure button:has-text('OK')")
     alert.wait_for(state="detached")
     assert page.input_value(DRAFT) == MINE and link.is_visible()
 

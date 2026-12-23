@@ -2,7 +2,8 @@
 
 What stands is Bills to pay's to say (pay_word.py). Here it is worked out once and kept until something it depends on
 changes. The task to enter a bill on hold stays, and says On hold; one to enter what Bills to pay counts as another
-copy of a bill says that, so it isn't entered twice. The task a colleague's "please hold" got is closed
+copy of a bill says that, so it isn't entered twice. The task to enter a revised pay app or corrected invoice that gives
+no due date is given the day Bills to pay has for it, so every page and list shows that day. The task a colleague's "please hold" got is closed
 once that hold is over, or its bill is done, and is open again when the hold is back (Undo)."""
 
 from __future__ import annotations
@@ -16,13 +17,14 @@ from datetime import date
 from typing import Any
 
 from controller_inbox import bills, links, pay_word
+from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.models import ActionItem, ActionStatus
+from controller_inbox.models import ASKED_FOR_BY, ActionItem, ActionStatus
 from controller_inbox.store import Store
 
 STATE_KEY = "bills_on_hold"
 SOURCE = "pay_hold"
-VERSION = 3  # what is kept is worked out again after an update that changes what it holds
+VERSION = 4  # what is kept is worked out again after an update that changes what it holds
 log = logging.getLogger(__name__)
 
 
@@ -35,17 +37,63 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
         marker = hashlib.sha256(repr([VERSION, today, settings.mailbox, store.holds_marker()]).encode()).hexdigest()
         was = _kept(store)
         if was.get("marker") == marker:
+            # Mail read again writes its tasks afresh, with no day.
+            days = was.get("days", {})
+            if days and _write_days(store, days):
+                store.set_state(STATE_KEY, json.dumps(was))
             return
         found = bills.board(store, settings, today)
         listed = [bill for group in found["groups"] for bill in group["bills"]]
         held = [bill for bill in listed if bill["hold"]]
         replaced = _entering(store, settings, [bill for bill in listed if bill["replaced"]], today, lambda bill: bill["replaced"])
         copies = _entering(store, settings, [bill for bill in listed if bill["note"].startswith("Another copy")], today, lambda bill: bill["note"])
+        statements = _entering(store, settings, [bill for bill in listed if bill["note"].startswith(bills.IS_STATEMENT)], today, lambda bill: bill["note"])
         closed = _settle(store, settings, found, set(was.get("closed", [])), today)
-        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed)}
+        days = _carried_days(store, settings, listed, was.get("days", {}), today)
+        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "statements": statements, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed), "days": days}
         store.set_state(STATE_KEY, json.dumps(now))
     except Exception:  # the page or digest is shown either way, and Bills to pay says what is on hold
         log.warning("Couldn't work out which bills are on hold", exc_info=True)
+
+
+def _carried_days(store: Store, settings: Settings, listed: list[dict[str, Any]], was: dict[str, Any], today: date) -> dict[str, Any]:
+    """Give the tasks of the bills whose day is an earlier one's (``bills._keep_earlier_day``) that day, and take it
+    back from those where it no longer holds. A task that is done keeps what it has."""
+    carried = [bill for bill in listed if bill["carried"]]
+    says = _entering(store, settings, carried, today, lambda bill: [bill["due"], bill["due_note"]])
+    days = {task_id: {**was.get(task_id, {}), "day": day, "note": note} for task_id, (day, note) in says.items()}
+    over = [task_id for task_id in was if task_id not in days]
+    for task_id, task in store.tasks_by_id(over).items():
+        old = was[task_id]
+        if task.status == ActionStatus.DONE:
+            days[task_id] = old
+        elif old.get("written") == [task.due_date, task.detail]:
+            store.set_task_day(task_id, *old["was"])
+    _write_days(store, days)
+    return days
+
+
+def _write_days(store: Store, days: dict[str, Any]) -> bool:
+    """Write these days on their tasks, where they aren't there; whether any was written. One that its sender asks for
+    sooner stays for the day they ask, and says its own day, as with a day printed on the invoice."""
+    wrote = False
+    for task_id, task in store.tasks_by_id(list(days)).items():
+        one = days[task_id]
+        current = [task.due_date, task.detail]
+        # What it had before a day was put on it here.
+        due, detail = one["was"] if current == one.get("written") else current
+        if task.status == ActionStatus.DONE or one["note"] in detail:
+            continue
+        written = f"{detail.rstrip()} {one['note']}.".strip()
+        if due and due < one["day"]:
+            written = f"{written} Due {day_words(one['day'])}.{ASKED_FOR_BY}{day_words(due)}."
+        new = [min(due or one["day"], one["day"]), written]
+        one["was"], one["written"] = [due, detail], new
+        if new == current:
+            continue
+        store.set_task_day(task_id, *new)
+        wrote = True
+    return wrote
 
 
 def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
@@ -57,8 +105,13 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
         replace(task, title=f"Another copy: {task.title}")  # which one it copies stands under it, with a link (bills.copies)
         if task.id in copies and task.status != ActionStatus.DONE else task for task in tasks
     ]
+    statements = kept.get("statements", {})
     tasks = [
-        replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ')}: {replaced[task.id]}")
+        replace(task, title=f"Check statement: {task.title.removeprefix('Code and enter').lstrip(' :')}", detail=statements[task.id])
+        if task.id in statements and task.status != ActionStatus.DONE else task for task in tasks
+    ]
+    tasks = [
+        replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ').removeprefix('Check ')}: {replaced[task.id]}")
         if task.id in replaced and task.status != ActionStatus.DONE else task for task in tasks
     ]
     return [
@@ -89,7 +142,7 @@ def _name(email_id: str, number: str) -> str:
     return f"{links.number_key(number)} {email_id}"
 
 
-def _entering(store: Store, settings: Settings, listed: list[dict[str, Any]], today: date, says: Callable[[dict[str, Any]], str]) -> dict[str, str]:
+def _entering(store: Store, settings: Settings, listed: list[dict[str, Any]], today: date, says: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
     """The tasks to enter these bills, each with what is said of its bill (who stopped it, what replaced it)."""
     from controller_inbox.services import _tasks_to_enter
 

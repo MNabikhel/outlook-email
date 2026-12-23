@@ -43,6 +43,10 @@ rem environment is made again, with the downloaded Python.
 set "GETPY="
 if /i "%~1"=="--get-python" set "GETPY=1"
 
+rem A --get-python closed half way left the set-up there was beside its own: it goes back.
+if not exist ".venv\Scripts\python.exe" if exist ".venv-before\Scripts\python.exe" if exist ".venv" rmdir /s /q ".venv"
+if not exist ".venv" if exist ".venv-before" ren ".venv-before" ".venv" >nul 2>&1
+
 :again
 set /a TRIES+=1
 if %TRIES% GTR 3 goto :gave_up
@@ -62,7 +66,10 @@ goto :no_python
 call :managed
 if defined PY goto :start
 echo.
-echo The download didn't work. Check the internet connection and try again.
+if defined BUSY echo Close CloseDesk first: it is open, and its set-up can't be replaced meanwhile.
+if defined BUSY goto :get_failed
+echo The download didn't work. Check the internet connection, and that the disk isn't full, then try again.
+:get_failed
 echo Nothing was changed.
 pause
 popd
@@ -211,10 +218,17 @@ if exist "%TMPENV%\Scripts\python.exe" call :try "%TMPENV%\Scripts\python.exe"
 if exist "%TMPENV%" rmdir /s /q "%TMPENV%"
 if not defined PY exit /b 0
 set "PY="
-if exist ".venv" rmdir /s /q ".venv"
+rem The one there is steps aside until the new one is made (a full disk can stop it), and comes back if it isn't.
+if exist ".venv-before" rmdir /s /q ".venv-before"
+if exist ".venv" ren ".venv" ".venv-before" >nul 2>&1
+if exist ".venv" set "BUSY=1"
+if exist ".venv" exit /b 0
 "%UV%" venv --quiet --seed --python 3.12 .venv >nul 2>&1
 set "UV_PYTHON_PREFERENCE="
 if exist ".venv\Scripts\python.exe" call :try ".venv\Scripts\python.exe"
+if not defined PY if exist ".venv" rmdir /s /q ".venv"
+if not defined PY if exist ".venv-before" ren ".venv-before" ".venv" >nul 2>&1
+if defined PY if exist ".venv-before" rmdir /s /q ".venv-before"
 exit /b 0
 
 :no_python

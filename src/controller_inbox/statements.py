@@ -14,7 +14,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -27,7 +29,7 @@ from controller_inbox.actions import received_day, statement_task
 from controller_inbox.cancelled import core as _core
 from controller_inbox.cancelled import pattern as _pattern
 from controller_inbox.config import Settings
-from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, on_show, parse_due_date, reads_day_first
 from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
@@ -167,7 +169,7 @@ def _read(email: EmailRecord) -> _Read | None:
     """The statement an email brings (``email`` as ``fraud.as_model_reads`` gives it): its files filed as one, or its
     own words when it has none. None when it brings nothing to say anything about."""
     files = [(n, att) for n, att in enumerate(email.attachments, 1) if att.document_type == _STATEMENT and att.extracted_text != fraud.HELD_FILE]
-    texts = [(n, "" if extraction_failed(att.extracted_text) else att.extracted_text or "") for n, att in files]
+    texts = [(n, "" if extraction_failed(att.extracted_text) else on_show(att.extracted_text or "")) for n, att in files]
     if not files and email.category == _STATEMENT:
         texts = [(0, email.body_text or "")]
     read = [(n, text, statement_lines.read(text)) for n, text in texts]
@@ -651,23 +653,36 @@ def title(found: dict[str, Any] | None) -> tuple[str, str] | None:
     return f"{who}: {said}", f"Checked against the mail here{since}. Open the email to see each invoice."
 
 
-def refresh(store: Store, settings: Settings) -> None:
+# One check of the statements at a time: a second would only work the same out beside it.
+_CHECKING = threading.Lock()
+
+
+def refresh(store: Store, settings: Settings, *, wait: bool = True, on_progress: Callable[[int, int], None] | None = None) -> None:
     """Give the task of every statement not dealt with the title of what its check finds now. Its id and status stay.
-    Nothing is worked out again while no mail came, was filed or was read otherwise."""
+    Nothing is worked out again while no mail came, was filed or was read otherwise. ``wait``: False for a page, which
+    shows the titles as they are rather than wait for a check already under way. ``on_progress(done, total)``."""
+    if not _CHECKING.acquire(blocking=wait):
+        return
     try:
         tasks = store.statement_tasks()
         if not tasks:
             return
         today = board_day(store, settings)
 
-        def marker(rows) -> str:
-            return hashlib.sha256(repr([store.invoices_marker(), today.year, [tuple(row) for row in rows]]).encode()).hexdigest()
+        # The mail as it was before the check: what comes in or is held while it goes on is checked the next time.
+        mail_then = store.invoices_marker()
 
-        if store.get_state(STATE_KEY) == marker(tasks):
+        def marker(said: str, rows) -> str:
+            return hashlib.sha256(repr([said, today.year, [tuple(row) for row in rows]]).encode()).hexdigest()
+
+        if store.get_state(STATE_KEY) == marker(mail_then, tasks):
             return
-        mail = _Mail(store, settings)
+        # Each email is read once for all the statements, not again for each.
+        mail = _Mail(store, settings, kept={})
         emails = store.get_emails([task["email_id"] for task in tasks])
-        for task in tasks:
+        for at, task in enumerate(tasks):
+            if on_progress and not at % 25:
+                on_progress(at, len(tasks))
             email = emails.get(task["email_id"])
             if email is None:
                 continue
@@ -675,9 +690,11 @@ def refresh(store: Store, settings: Settings) -> None:
             now = (now[0].strip()[:180], now[1])
             if now != (task["title"], task["detail"]):
                 store.retitle_task(task["id"], *now)
-        store.set_state(STATE_KEY, marker(store.statement_tasks()))
+        store.set_state(STATE_KEY, marker(mail_then, store.statement_tasks()))
     except Exception:  # the page or digest is shown either way, with the titles as they were
         log.warning("Couldn't check the vendor statements against the mail", exc_info=True)
+    finally:
+        _CHECKING.release()
 
 
 def forget(store: Store) -> None:
