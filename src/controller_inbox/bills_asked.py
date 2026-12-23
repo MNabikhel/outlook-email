@@ -120,7 +120,7 @@ _CHANGE_ORDER = when_used(r"\bchange\s+orders?\b|\bC\.?O\.?\s*#\s*\d", _I)
 
 def kind_of(question: str) -> str:
     """What a question asks of Bills to pay; "" when it asks nothing of the kind."""
-    if _CHANGE_ORDER.search(question) and not re.search(rf"\b{_A_BILL}\b", question, _I):
+    if _CHANGE_ORDER.search(question) and not re.search(rf"\b(?:{_A_BILL}|pay(?:ing)?|paid|owe[ds]?|owing|unpaid|due|hold)\b", question, _I):
         return ""
     if _RETAINAGE.search(question):
         return "retainage"
@@ -266,6 +266,9 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
     written = [row for row in rows if row.get("wrote")] if kind == "ok" and not wanted else []
     if (asks_which or kind == "copy") and (wanted or not named or kind == "copy"):
         rows, named = wanted, False
+    if kind != "copy":  # a bill that came twice is one bill: its copy isn't a second one on hold, or with an OK
+        listed = {row["id"] for row in rows if row["counted"]}
+        rows = [row for row in rows if row["counted"] or (row.get("copy") or {}).get("id") not in listed]
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
     out.said = " and ".join(part.said for part in (limit, window) if part is not None)
     out.but = but
@@ -437,7 +440,7 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
     if _WHAT_TO_PAY.fullmatch(question):
-        return "show me the unpaid bills"
+        return in_full(store, settings, "show me the unpaid bills", today)  # itself a short way of asking, put in full too
     if two := _AND_IS_IT_LATE.fullmatch(question):
         # "What do we owe them, and is any of it overdue?": the first half lists each bill and marks the late ones.
         return in_full(store, settings, f"{two['owe']}?", today)
@@ -881,10 +884,12 @@ def asks_if_paid(question: str) -> bool:
 _NOT_SENT = when_used(
     rf"\b(?:who|anyone|anybody|everyone|{_VENDORS})\b[^?.!\n]{{0,30}}\b(?:(?:has|have|had|did)(?:n['’]?t|\s+not)\s+(?:yet\s+)?(?:sen[dt]|billed|invoiced|bill|invoice|submit(?:ted)?)|still\s+(?:needs?|has|have)\s+to\s+(?:send|bill|invoice|submit))\b", _I)
 # "Which bills are missing?", "which bills haven't come?", "what bills are we still waiting for?", "what hasn't come that
-# usually does?". Not a bill that is missing something ("a due date").
+# usually does?". Not a bill that is missing something ("a due date", "receipts"), or one that waits for something.
+_AND_NO_MORE = (r"(?=\s*(?:in\b(?=\s*(?:[?.!]|$|yet\b|this\b|so\b))\s*)?(?:[?.!]|$|yet\b|so\s+far\b|this\s+month\b|that\s+usually\b|"
+                r"from\s+(?!quickbooks\b|the\s+system\b)|for\s+(?!approval\b|payment\b|review\b|entry\b|coding\b|processing\b|posting\b)))")
 _NOT_HERE = when_used(
-    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:missing(?=\s*(?:\?|$|this\s+month|for\s+\w+))|not\s+(?:here|in)\b)|"
-    r"(?:(?:has|have|did)(?:n['’]?t|\s+not))\s+(?:yet\s+)?(?:come|arrived?|shown?\s+up|been\s+received)|(?:am\s+I|are\s+we)\s+(?:still\s+)?(?:waiting\s+(?:for|on)|missing))\b|"
+    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:missing|not\s+(?:here|in))|"
+    r"(?:(?:has|have|did)(?:n['’]?t|\s+not))\s+(?:yet\s+)?(?:come|arrived?|shown?\s+up|been\s+received)|(?:am\s+I|are\s+we)\s+(?:still\s+)?(?:waiting\s+(?:for|on)|missing))\b" + _AND_NO_MORE + "|"
     r"\b(?:hasn['’]?t|has\s+not|haven['’]?t|have\s+not|didn['’]?t)\s+(?:come|arrived?|shown?\s+up)\b[^?.!\n]{0,20}\bthat\s+usually\b|^\s*(?:any\s+)?missing\s+(?:bills|invoices)\s*\??\s*$", _I)
 NOT_COME = ("CloseDesk can't tell what hasn't come for sure: it only sees the mail that did. **Month-end**, in the left menu, lists the vendors who bill every month "
             "and whose bill isn't in your mail yet. Pick the month at the top of that page.")
@@ -1130,6 +1135,19 @@ def _as_they_sent(question: str) -> tuple[str, str]:
     return f"did {what['who']} send their {month} invoice{asked_it['rest']}", what["who"]
 
 
+def _month_end_says(page: dict, names: set[str], *, accounts_only: bool = False) -> list[str]:
+    """What Month-end lists of this vendor: of each account by name, when it has one for each. ``accounts_only`` when a
+    bill of theirs did come, which speaks for the vendor but not for every account."""
+    out = []
+    for where, words_said in (("expected", "Month-end lists {} as missing"), ("waiting", "Month-end says {} isn't due yet"), ("unsure", "Month-end isn't sure {} is missing")):
+        for row in page[where]:
+            one_account = ", account ending " in row["vendor"]
+            if set(row["names"]) & names and (one_account or not accounts_only):
+                said = words_said.format(row["vendor"] if one_account else "it")
+                out.append(f"{said}: {row['usual']}." + (f" {row['why'].rstrip('.')}." if row["why"] else ""))
+    return out
+
+
 def did_they_send(store: Store, settings: Settings, question: str, today: date) -> tuple[str, list[str]] | None:
     """Whether the invoice of the vendor a question names has come: yes with the day, or no and since when, and what
     Month-end says of it. The words, and the emails they rest on. None for any other question, or no such vendor."""
@@ -1188,17 +1206,11 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         for one in again:
             out.append(f"Another copy of it came {day_words(one.day.isoformat(), today)} [{len(shown) + 1}].")
             shown = [*shown, one]
-        for row in month_end.board(store, settings, today, month)["expected"]:
-            if set(row["names"]) & vendor.names and ", account ending " in row["vendor"]:
-                out.append(f"Month-end lists {row['vendor']} as missing: {row['usual']}.")
+        out += _month_end_says(month_end.board(store, settings, today, month), vendor.names, accounts_only=True)
     else:
         shown = theirs[-1:]
         out.append(f"No. No invoice from **{vendor.shown}** for {month:%B} is in your mail. The last one, {said_of(shown[0])} [1].")
-        page = month_end.board(store, settings, today, month)
-        for where, words_said in (("expected", "Month-end lists it as missing"), ("waiting", "Month-end says it isn't due yet"), ("unsure", "Month-end isn't sure it is missing")):
-            for row in page[where]:
-                if set(row["names"]) & vendor.names:
-                    out.append(f"{words_said}: {row['usual']}." + (f" {row['why'].rstrip('.')}." if row["why"] else ""))
+        out += _month_end_says(month_end.board(store, settings, today, month), vendor.names)
     if theirs := [row for row in store.held_mail() if vendor.names & monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "")]:
         said_so = fraud.all_marked(store, [email for row in theirs if (email := store.get_email(row["id"])) is not None])
         out.append("You marked an email from them as fraud, so it isn't shown here." if said_so

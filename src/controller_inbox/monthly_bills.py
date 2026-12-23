@@ -555,6 +555,13 @@ def _change_said(vendor: Vendor, since: date, until: date, mail: Mail) -> str:
     return ""
 
 
+def _new_account(vendor: Vendor, last: Bill, until: date, mail: Mail) -> Bill | None:
+    """A bill of theirs since the last of this account, for an account that none before it named."""
+    theirs = [(one, account_of(one)) for one in mail.every if one.goes_by and one.goes_by <= vendor.names]
+    before = {account for one, account in theirs if one.day <= last.day}
+    return next((one for one, account in theirs if account and account not in before and last.day < one.day <= until), None)
+
+
 def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[Bill], mail: Mail, statement: bool) -> str:
     """Why the bill may be here all the same, in words; "" when nothing says so."""
     numbers = [invoice_key(one.number) for one in history if one.number]
@@ -568,6 +575,8 @@ def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[B
             return f"They wrote about {one.number}"
     if why := _change_said(vendor, history[-2].day, until, mail):
         return why
+    if vendor.account and (new := _new_account(vendor, last, until, mail)):
+        return f"Their bill of {_short(new.day)} is for an account not billed before, ending {account_of(new)}: this one may have a new number"
     elsewhere: set[str] = set()  # for one account of several: their mail that is about another one
     if vendor.account:
         elsewhere = {one.id for one in mail.every if one.goes_by and one.goes_by <= vendor.names and account_of(one) not in ("", vendor.account)}

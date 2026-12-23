@@ -946,7 +946,7 @@ def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
             email_id=email.id, subject=email.subject, body=said, category=email.category, importance=email.importance,
             fields=email.extracted, flags=email.flags, as_of=today, received_on=anchor,
             bills=invoices.of([(att, att.document_type) for att in files], email.extracted, said or "", anchor),
-            sender=email.sender_name or email.sender_email, readers=_readers(email, company.ours(store, settings)),
+            sender=email.sender_name or email.sender_email, readers=_readers(email, company.ours(store, settings)), files=[att.extracted_text for att in files], mailbox=settings.mailbox,
         )
         at = next(n for n, item in enumerate(email.actions) if item.source == "invoice")
         rest = [item for item in email.actions if item.source != "invoice"]

@@ -59,6 +59,7 @@ def test_their_mail_about_another_account_casts_no_doubt_on_this_one():
 @pytest.mark.parametrize("question", [
     "Which bills are missing?", "Which bills have not arrived this month?", "What bills are we still waiting for?",
     "What hasn't come yet that usually does?", "Which invoices haven't come?", "Missing bills?",
+    "which invoices are missing?",
 ])
 def test_the_chat_takes_a_question_about_what_has_not_come_to_month_end(question):
     assert bills_asked.asks_what_did_not_come(question)

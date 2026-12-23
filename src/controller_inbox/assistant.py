@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, claim_check, documents, later, limits, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, claim_check, documents, later, limits, mail_words, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -713,6 +713,34 @@ def is_fraud(email: EmailRecord) -> bool:
     return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
 
 
+_WAITING_APPROVAL = when_used(r"(?=.*\bapprov)(?=.*\b(?:waiting|pending|outstanding|open|still|needs?)\b)", re.I)
+# "Please cancel my request", "we no longer need it": the one who asked takes it back.
+_TAKEN_BACK = when_used(
+    r"\b(?:cancel|withdraw|disregard)\w*\s+(?:my|our|the|this|that)\s+(?:approval\s+)?request\b(?!\s+(?:for|to|of)\b)"
+    r"|\bno\s+longer\s+need(?:ed)?\b(?=\s*(?:(?:it|this|that|the\s+approval)\b)?\s*(?:[.,!;]|$))"
+    r"|\b(?:request|approval)\s+(?:is\s+|has\s+been\s+)?(?:cancell?ed|withdrawn)\b", re.I)
+# "Please don't cancel my request", "Did you cancel it?", "If you no longer need it": nothing is taken back.
+_NOT_TAKEN_BACK = when_used(r"\b(?:not|if|unless|whether)\b|n['\u2019]t\b|\?\s*$", re.I)
+
+
+def _takes_back(text: str) -> bool:
+    return any(_TAKEN_BACK.search(one) and not _NOT_TAKEN_BACK.search(one) for one in re.split(r"(?<=[.!?])\s+|\n", text))
+
+
+def _no_longer_waiting(store: Store, emails: list[EmailRecord]) -> set[str]:
+    """Of these, the ones marked done, and the requests their own sender took back later under the same subject."""
+    gone = store.done_ids() & {email.id for email in emails}
+    taken: dict[tuple[str, str], str] = {}
+    for email in emails:
+        if _takes_back(own_words(email.body_text or "")):
+            key = ((email.sender_email or "").lower(), mail_words.without_lead(email.subject or "").lower())
+            taken[key] = max(taken.get(key, ""), email.received_at or "")
+    return gone | {
+        email.id for email in emails
+        if (email.received_at or "") <= taken.get(((email.sender_email or "").lower(), mail_words.without_lead(email.subject or "").lower()), "")
+    }
+
+
 def pick_sources(
     store: Store,
     question: str,
@@ -804,7 +832,12 @@ def pick_sources(
         matches = by_kind or by_search
     else:
         matches = [*(email for email in of_kind if _has_words(email, said)), *by_search, *of_kind] or by_kind
-    found = list({email.id: email for email in [*matches, *by_search, *by_kind]}.values())[:MAX_SOURCES]
+    found = list({email.id: email for email in [*matches, *by_search, *by_kind]}.values())
+    if _WAITING_APPROVAL.search(question):
+        gone = _no_longer_waiting(store, found)
+        found = [email for email in found if email.id not in gone]
+        matches = [email for email in matches if email.id not in gone]
+    found = found[:MAX_SOURCES]
     hits = {email.id for email in matches} & {email.id for email in found}
     if absent and report is not None and (deadline or limit):
         report["count"] = Count(0, asked=False, absent=tuple(_as_typed(term, question) for term in absent))
@@ -1891,6 +1924,7 @@ class CameIn:
     unread: bool = False  # it asks for the ones not read yet, which isn't looked at
     files: bool = False  # it asks for the files that came: each email's are named
     day_not_said: bool = False  # "what did I miss?": answered for yesterday
+    waiting: int = 0  # "what did I miss?": how many have a task still to do, which are listed first
 
     def lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
         said = self._lines(note, numbers, tz, for_model=for_model)
@@ -1915,8 +1949,10 @@ class CameIn:
             lines.append(f"- {_when(email, tz)} · **{email.subject}** · {_who(email)}{f' — {text}' if text else ''} [{numbers[email.id]}]")
             if names:
                 lines.append(f"  - {names}{more}")
+        if self.waiting:
+            lines.append(f"{self.waiting} of them {'has' if self.waiting == 1 else 'have'} a task still to do: listed first, the earliest day first. Today has what needs you.")
         if self.total > len(self.emails):
-            lines.append(f"The {self.order or 'newest'} {len(self.emails)} are listed.")
+            lines.append(f"{len(self.emails)} are listed." if self.waiting else f"The {self.order or 'newest'} {len(self.emails)} are listed.")
         if self.unread:
             lines.append("Which of them you have read isn't looked at.")
         return "\n".join(lines)
@@ -1925,7 +1961,7 @@ class CameIn:
 # "What have I put away for later?", "what's in Later?": the mail itself, not mail with the word "later" in it.
 _WHAT_IS_AWAY = when_used(
     r"\W*(?:(?:and|so|ok|okay|please|show\s+me|list|tell\s+me)\W+)*(?:(?:what|which)(?:\s+(?:e-?mails?|mail))?\s+(?:(?:have|did)\s+(?:i|we)\s+(?:put\s+(?:away|off|in(?:to)?\s+later|aside)|snooze[d]?)(?:\s+(?:for|until)\s+later)?|"
-    r"(?:is|are)\s+(?:(?:in|on)\s+later|put\s+(?:away|off)(?:\s+(?:for|until)\s+later)?|snoozed))|what(?:'|\u2019)?s\s+(?:in|on)\s+later|(?:my\s+)?later\s+(?:list|folder|e-?mails?))\W*", re.IGNORECASE)
+    r"(?:is|are)\s+(?:in\s+later|put\s+(?:away|off)(?:\s+(?:for|until)\s+later)?|snoozed))|what(?:'|\u2019)?s\s+in\s+later|(?:my\s+)?later\s+(?:list|folder|e-?mails?))\W*", re.IGNORECASE)
 
 
 @dataclass
@@ -1982,6 +2018,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         return dict(zip(("received_from", "received_before"), (end.astimezone(timezone.utc).isoformat() for end in ends)))
 
     windows = [stamps(*span) for span in when.spans]
+    missed = not order and re.search(r"\bmiss(?:ed)?\b", question, re.I) is not None
     with_files = among is None and _FILES_CAME.search(question) is not None
     they = opened.sender_email.lower() if opened is not None and sent and not terms and asked.THEY.search(question) else ""
     found: dict[str, EmailRecord] = {}
@@ -1997,7 +2034,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         if sent and (theirs := {one: email for one, email in found.items()
                                 if all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)}):
             found = theirs
-    elif they or kinds or with_files or limit is not None or order or len(windows) > 1:
+    elif they or kinds or with_files or limit is not None or order or len(windows) > 1 or missed:
         for window in windows:
             found |= {email.id: email for email in store.list_emails(limit=-1, brief=True, **window)}
     else:
@@ -2018,6 +2055,11 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
     rows = sorted(found.values(), key=lambda email: email.received_at or "", reverse=True)
     if order:
         rows.sort(key=lambda email: (email.extracted.primary_amount is None, (email.extracted.primary_amount or 0) * (1 if order == "smallest" else -1)))
+    waiting: dict[str, int] = {}
+    if missed and len(rows) > MAX_DUE:  # too many to list: not the newest newsletters, what still waits
+        for task in store.open_tasks_of([email.id for email in rows]):
+            waiting.setdefault(task["email_id"], len(waiting))
+        rows.sort(key=lambda email: waiting.get(email.id, len(waiting)))
     by_id = store.get_emails([email.id for email in rows[:MAX_DUE]])
     files = " with a file" if with_files else ""
     what = f" with {_joined([_NAMED_KINDS[kind][0] if kind in _NAMED_KINDS else f'the label “{DOCUMENT_LABELS[kind]}”' for kind in kinds], 'or')}" if kinds else ""
@@ -2029,7 +2071,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         what += f" from {words}" if sent and (theirs or (not found and _distinctive(terms[0], question))) else f"{' and' if what else ' with'} “{words}”"
     return CameIn(when, [by_id[email.id] for email in rows[:MAX_DUE] if email.id in by_id], len(rows) if total is None else total, what=what,
                   every=0 if rows else sum(store.count_emails(**window) for window in windows), among=len(among) if among is not None else 0, limit=limit, order=order,
-                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files)
+                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files, waiting=len(waiting))
 
 
 def _list_of(store: Store, settings: Settings, question: str, searched: dict[str, Any], today: str) -> Listed | None:
@@ -3098,6 +3140,9 @@ def answer_stream(
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     typed = question
     day = date.fromisoformat(today) if today else None
+    if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
+        question = dated
+        yield {"type": "step", "text": f"Read as: {question}"}
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
     if plain_talk and (two := talk_on.two_asked(question)):
         rest = {"history": history, "today": today, "past": past, "more": more}

@@ -1244,6 +1244,10 @@ _COUNTED_TO_IT = when_used(r"(?i)(?:\b(?:first|second|third|fourth|fifth|last|[1
 _BY_A_HOLIDAY = when_used(r"(?i),?\s+(after|following|before)\s+(?:the\s+)?(christmas|new\s+year|holidays?)\b")
 
 
+_HOUR_AFTER = when_used(r"(?i)\s*,?\s*(?:(?:at|by|before)\s+)?(?:" + _HOUR + "|" + _DAY_END + r")(?!\w)")
+_HOUR_BEFORE = when_used(r"(?i)\b(?:" + _HOUR + "|" + _DAY_END + r")\s*,?\s*(?:(?:on|of)\s+)?$")
+
+
 def meant_day(day: str, said: str, before: str, after: str, *, as_of: date) -> str | None:
     """``day``, read from the words ``said``, as the words ``before`` and ``after`` them have it; None when they count
     from it to another day."""
@@ -1252,6 +1256,9 @@ def meant_day(day: str, said: str, before: str, after: str, *, as_of: date) -> s
     if not _A_WEEKDAY_SAID.fullmatch(said):
         return day
     found = date.fromisoformat(day)
+    # "By Thursday noon", written on a Thursday: an hour of the day it is, not of the one a week on.
+    if (found - as_of).days == 7 and not re.search(r"(?i)\bnext\b", f"{before[-8:]}{said}") and (_HOUR_AFTER.match(after) or _HOUR_BEFORE.search(before)):
+        return as_of.isoformat()
     if _NEXT_WEEK_AFTER.match(after) or _NEXT_WEEK_BEFORE.search(before):
         return (as_of + timedelta(days=7 - as_of.weekday() + found.weekday())).isoformat()
     if _ON_FROM_IT.match(after) or _COUNTED_TO_IT.search(before):
@@ -1335,7 +1342,7 @@ _WITHIN_DAYS = when_used(
     r"(?P<from>\s+(?:of|from|after|following)\s+(?:(?:the\s+)?date\s+of\s+)?(?:receipt|receiving|service|being\s+served|today|(?:this|the)\s+(?:date\s+of\s+(?:this\s+)?)?(?:letter|notice|e-?mail|message|request|date))\b)?(?P<after>[^.;\n]{0,12})")
 _DAY_COUNTS = {"three": 3, "five": 5, "seven": 7, "ten": 10, "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30, "forty-five": 45, "sixty": 60, "two": 2, "four": 4, "one": 1, "a": 1}
 # What the reader is told to do, before it; and what else has so many days: a refund, a reply of theirs, a dispute, a rule.
-_TOLD_TO = when_used(r"(?i)\b(?:complete|approve|return|file|respond|reply|answer|correct|resubmit|submit|provide|send|sign|notify|confirm|contact\s+us|report|appeal|request|we\s+(?:further\s+)?require|cure|remedy|post|upload|deliver|mail|pay|remit)\b")
+_TOLD_TO = when_used(r"(?i)\b(?:complete|approve|return|file|respond|reply|answer|correct|resubmit|submit|provide|send|sign|notify|confirm|contact\s+us|report|appeal|request|we\s+(?:further\s+)?require|need\s+(?:a|your)\s+(?:response|reply)|cure|remedy|post|upload|deliver|mail|pay|remit)\b")
 _THEIR_DAYS = when_used(
     r"(?i)\b(?:if|unless|should\s+you|we(?:['\u2019]ll|\s+will|\s+aim|\s+try|\s+can)|i(?:['\u2019]ll|\s+will)|(?:will|should|can|may)\s+(?:be\s+)?(?:arrive|receive|hear|ship|reply|respond|refund\w*|process\w*|deliver\w*|get)|disput\w*|return(?:s|ed)|refund\w*|exchange\w*|"
     r"discount|shortages?|damag\w*|was|were|usually|typically|normally|invoices|policy|disagree|appeal)\b|%")
@@ -1348,20 +1355,35 @@ _SO_THAT_WE_CAN = when_used(r"(?i)\bso\s+(?:that\s+)?(?:we|i)\s+can\b[^,.\n]*,")
 _FOR_LESS = when_used(r"(?i)\bdiscount\b|\d\s*%|\bsave\b")  # "pay within 10 days to take the discount": the bill has longer
 
 
+# "You have 10 days from the date of this notice to file": the same as "file within 10 days of the date of this notice".
+_YOU_HAVE_DAYS = when_used(
+    r"(?i)\byou\s+have\s+(?P<span>(?:\d{1,3}|ten|fourteen|fifteen|thirty|sixty)\s+(?:(?:calendar|business|working)\s+)?days)"
+    r"(?P<from>\s+(?:of|from|after)\s+(?:(?:the\s+)?date\s+of\s+)?(?:receipt|today|(?:this|the)\s+(?:letter|notice|e-?mail|message)))?\s+to\s+(?P<do>file|respond|reply|pay|return|submit|appeal|send|provide)\b"
+)
+
+
+_FROM_A_DATE = when_used(r"\s+(?:of|from|after)\s+(" + _ANY_DATE + ")", re.IGNORECASE)
+
+
 def within_days(sentence: str, *, as_of: date, written: date | None = None) -> str | None:
     """The last of the days a sentence gives the reader to do something in: "Correct and resubmit within 7 calendar days of
     this message". They count from the day the email came, or from the letter's own date (``written``) where it says so."""
-    for match in _WITHIN_DAYS.finditer(sentence[:1500]):
+    sentence = _YOU_HAVE_DAYS.sub(lambda said: f"{said['do']} within {said['span']}{said['from'] or ''},", sentence[:1500])
+    for match in _WITHIN_DAYS.finditer(sentence):
         before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
         before = _SO_THAT_WE_CAN.sub(" ", before)
         count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))
         told = _TOLD_TO.search(before) or "today" in (match.group("from") or "").lower()  # "payment within ten days of today"
         if not count or not told or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
             continue
-        if not match.group("from") and re.match(r"(?i)\s+(?:of|from|after|following|before|prior|past|late)\b", match.group("after")):
+        # "within 30 days of March 10, 2027": counted from the day named, which is not itself the day to act by.
+        named = _FROM_A_DATE.match(sentence, match.end("unit"))
+        since = parse_due_date(named.group(1), as_of=as_of, past=True) if named else None
+        if not since and not match.group("from") and re.match(r"(?i)\s+(?:of|from|after|following|before|prior|past|late)\b", match.group("after")):
             continue  # "within three business days of the start date"
         unit = match.group("unit").lower()
         start = written if written and re.search(r"(?i)\b(?:letter|notice|date|service|served)\b", match.group("from") or "") else as_of
+        start = date.fromisoformat(since) if since else start
         if (match.group("kind") or "").strip().lower() in ("business", "working"):
             day = start
             while count:
@@ -1387,6 +1409,58 @@ def written_on(text: str, *, as_of: date) -> date | None:
 _NAMED_EVE = when_used(r"(?i)\b(by|before)\s+(christmas|new\s+year['\u2019]?s)\s+eve\b")
 
 
+_BANK_HOLIDAY = when_used(r"(?i)\b(?:by|before)\s+(?:the\s+)?(?:(?P<which>easter|good\s+friday|new\s+year(?:['\u2019]?s)?|spring|summer|(?:early|late)\s+may|may|august|christmas)\s+)?(?:bank\s+holiday(?:s|\s+weekend)?|(?<=easter\s)(?:break|weekend|holidays?))\b")
+
+
+def _easter(year: int) -> date:
+    a, b, c = year % 19, year // 100, year % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    m = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    n = h + m - 7 * ((a + 11 * h + 22 * m) // 451) + 114
+    return date(year, n // 31, n % 31 + 1)
+
+
+def _bank_holidays(year: int) -> dict[date, str]:
+    """England and Wales: each day the banks are shut, with the name it is called by."""
+    monday = lambda month, last: date(year, month, last) - timedelta(days=date(year, month, last).weekday())
+    easter = _easter(year)
+    days = {easter - timedelta(days=2): "easter", easter + timedelta(days=1): "easter", monday(5, 7): "may", monday(5, 31): "may", monday(8, 31): "august"}
+    for month, first, name in ((1, 1, "new year"), (12, 25, "christmas"), (12, 26, "christmas")):
+        day = date(year, month, first)
+        while day.weekday() > 4 or day in days:
+            day += timedelta(days=1)
+        days[day] = name
+    return days
+
+
+def _before_the_holiday(which: str, as_of: date) -> date | None:
+    """The last working day before the next bank holiday (or the one named). None when there is none within three weeks
+    and none is named: elsewhere "the bank holiday" is some other day, and none is made up."""
+    shut = _bank_holidays(as_of.year) | _bank_holidays(as_of.year + 1)
+    which = " ".join(which.lower().split())
+    which = {"good friday": "easter", "summer": "august", "spring": "late may"}.get(which, "new year" if which.startswith("new year") else which)
+    name_of, late = which.split()[-1] if which.endswith("may") else which, which.startswith("late")
+    holiday = next((day for day, name in sorted(shut.items()) if day > as_of and (not which or (name == name_of and (not late or day.day > 20)))), None)
+    if holiday is None or (holiday - as_of).days > (60 if which else 21):
+        return None
+    day = holiday - timedelta(days=1)
+    while day.weekday() > 4 or day in shut:
+        day -= timedelta(days=1)
+    return day if day >= as_of else None
+
+
+# "We paid them before the bank holiday": what was done, not a day to do it by.
+_DID_IT = when_used(r"(?i)\b(?:i|we|they|he|she|it|money|payment)(?:'ve|\s+have|\s+has)?\s+(?:already\s+|just\s+)?(?:paid|sent|posted|filed|submitted|processed|went|got|received|did|left|came|ran)\b[^.?!;,]{0,40}$")
+
+
+def bank_holiday(sentence: str, as_of: date) -> tuple[str, int, int] | None:
+    """The day "before the bank holiday" comes to, with where those words start and end, or None."""
+    if not (holiday := _BANK_HOLIDAY.search(sentence)) or _DID_IT.search(sentence[: holiday.start()]):
+        return None
+    day = _before_the_holiday(holiday["which"] or "", as_of)
+    return (day.isoformat(), holiday.start(), holiday.end()) if day else None
+
+
 def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
     """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
     "tomorrow" with no "by" ("please reply today")."""
@@ -1400,6 +1474,8 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
                 return day
     if day := within_days(sentence or "", as_of=as_of):
         return day
+    if holiday := bank_holiday(sentence or "", as_of):
+        return holiday[0]
     if eve := _NAMED_EVE.search(sentence or ""):  # "with us before Christmas Eve"
         named = date(as_of.year, 12, 24 if eve[2].lower().startswith("christmas") else 31)
         named -= timedelta(days=eve[1].lower() == "before")
@@ -1511,7 +1587,7 @@ def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bo
     dated = {parse_due_date(match.group(1), as_of=as_of, day_first=day_first, past=True) for match in _BILLS_OWN_DATE.finditer(text[:6000])} - {None}
     if len(dated) == 1:
         since = date.fromisoformat(dated.pop())
-    elif any(not re.search(r"(?i)\b(?:if|once|when|unless|whether|nothing|none)\b|\bno\s+(?:invoice|bill|account|payment|balance|item)s?\b", re.split(r"[\n.;]", text[: match.start()])[-1]) for match in _IS_LATE.finditer(text)):
+    elif any(not re.search(r"(?i)\b(?:if|once|when|unless|whether|nothing|none)\b|\bno\s+(?:(?:invoice|bill|account|payment|balance|item)s?\b|$)", re.split(r"[\n.;]", text[: match.start()])[-1]) for match in _IS_LATE.finditer(text)):
         since = None
     else:
         return day

@@ -739,6 +739,10 @@ _VENDORS_OWN = when_used(
     r"\baging\b|\b(?:0|1)\s*-\s*30\b|\b31\s*-\s*60\b",
     re.IGNORECASE,
 )
+# The heading of a list of invoices ("Invoice No | Date | Job | Amount"): a bank prints no invoice numbers.
+_LISTS_BY_NUMBER = when_used(
+    r"^(?=[^\n]*\binvoice\s*(?:no\b|number\b|#))(?=[^\n]*\bdate\b)(?=[^\n]*\b(?:amount|balance)\b)", re.IGNORECASE | re.MULTILINE
+)
 # "Statement date" stands on a phone or power bill.
 _STATEMENT = when_used(r"\b(?:statement|stmt)s?\b(?!\s+date)", re.IGNORECASE)
 _ACCOUNT_STATEMENT = when_used(r"\b(?:statement\s+of\s+(?:your\s+)?account|account\s+statement)\b", re.IGNORECASE)
@@ -1322,7 +1326,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
         return
     due = _ACCOUNT_STATEMENT.search(everything) and re.search(r"\b(?:amount|balance)\s+due\b", everything, re.IGNORECASE)
     adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b|\btotal\s+outstanding\b", text, re.IGNORECASE))
-    if not _VENDORS_OWN.search(everything) and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
+    if not _VENDORS_OWN.search(everything) and not _LISTS_BY_NUMBER.search(text or "") and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
         return
     if any(_sender_hit(sender, needle) for rule in RULES if rule.document_type == DocumentType.BANK_STATEMENT for needle in rule.sender_keywords):
         return
@@ -1639,8 +1643,16 @@ def _asks_in(own: str) -> bool:
     return bool(own.strip()) and bool(mail_words.open_question(own) or mail_words.requests(own) or mail_words.asks_approval(own))
 
 
-# "RSVP on our site if interested": come or don't, nobody waits for an answer.
-_OPEN_INVITATION = when_used(r"\b(?:rsvp|register|sign\s+up|join\s+us)\b[^.!?\n]{0,60}\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b", re.I)
+# "RSVP on our site if interested": come or don't, nobody waits for an answer. One with a day to answer by, or that says
+# more after it ("if you are interested in keeping your slot"), does.
+_OPEN_INVITATION = when_used(
+    r"\b(?:rsvp|register|sign\s+up|join\s+us)\b(?:(?!\b(?:before\b|by\s+(?!e-?mail\b|phone\b|text\b|replying\b)))[^.!?\n]){0,60}"
+    r"\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b(?=\s*(?:[.!]|$))", re.I)
+
+
+# What the money is for, by name or number: it still has to be put against it.
+_NAMES_WHAT = when_used(r"\b(?:invoices?|inv|remittance|bill|ref(?:erence)?)\b|#\s*\d|\b[a-z]{2,5}-\d{3,}", re.I)
+_NO_ACTION = when_used(r"\bno\s+(?:further\s+)?action\s+(?:is\s+)?(?:needed|required)(?:\s+(?:from|by)\s+you)?\s*(?:[.!]|$)", re.I)
 
 
 def _who_acts(
@@ -1691,6 +1703,8 @@ def _who_acts(
     told = category == DocumentType.AR_INVOICE or mail_words.tells_only(subject, own)
     if category == DocumentType.REMITTANCE_ADVICE:
         told = mail_words.not_here_yet(subject, own) or who_owes.arrives_later(own, as_of=as_of) or (not has_files and (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
+        # "We have paid £5,000.00 to your account today. No action is needed.": money told of, with no invoice to put it to.
+        told = told or (not has_files and bool(_NO_ACTION.search(own)) and not _NAMES_WHAT.search(f"{subject}\n{own}"))
     if category == DocumentType.TAX_DOCUMENT and mail_words.tax_return_due(subject, own):
         told = False  # a return to file by a day is work, however it is worded
     if has_files and category in {DocumentType.TAX_DOCUMENT, DocumentType.AUDIT_REQUEST, DocumentType.PAYROLL}:
@@ -2028,7 +2042,8 @@ def classify_email(
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
             kind in _SAY_NOTHING_OF_IT and not (colleague or invitation or mail_words.BULK_ADDRESS.search(sender) or AUTO_REPLY_RE.search(subject)) and len(own.split()) >= 7
-            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or sent_to_many.only_advice(subject, own) or mail_words.says_nothing_is_wanted(subject, own) or _OPEN_INVITATION.search(own))
+            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or sent_to_many.only_advice(subject, own) or mail_words.says_nothing_is_wanted(subject, own) or _OPEN_INVITATION.search(own)
+                     or (mail_words.is_on_its_way(subject, own) and not mail_words.leaves_open(subject, own)))  # "Your order has been dispatched"
             and (len(own.split()) >= 25 or not mail_words.is_news(subject, own) or any(one.weight == 3 for one in days_said(own, as_of=as_of)))
         ):
             told = ["asks_you"]  # someone outside writes to the reader and it doesn't sound like news: better read than missed
