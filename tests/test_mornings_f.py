@@ -88,3 +88,27 @@ def test_no_action_for_you_is_no_task(drop):  # noqa: F811
 )
 def test_a_date_typed_to_the_chat_is_read_day_first_in_the_uk(zone, typed, read):
     assert asked.day_first_dates(typed, zone) == read
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Dana, set up the pay run for Friday please, include anything due up to 8 January.",
+        "Dana, run the payroll for Friday please.",
+    ],
+)
+def test_a_colleague_who_says_do_it_please_gives_you_a_task(drop, body):  # noqa: F811
+    email = drop("Pay run", body, sender="Laura Grant <laura@harborpointgroup.com>")
+    assert tasks(email) and email.folder == "important", (email.category, email.flags)
+
+
+@pytest.mark.parametrize(
+    ("body", "day"),
+    [
+        ("Your PAYE payment of £3,210.55 for month 12 must reach us by 22 January 2027.", "2027-01-22"),
+        ("Your pension contributions of £880.00 must be received by 22nd January.", "2027-01-22"),
+    ],
+)
+def test_a_day_written_day_first_is_the_day_to_pay_by(drop, body, day):  # noqa: F811
+    email = drop("Payment reminder", body, sender="HMRC <no-reply@tax.service.gov.example>")
+    assert [item.due_date for item in email.actions] == [day], (email.category, email.flags, tasks(email))

@@ -253,7 +253,7 @@ _TELLS = when_used(
     r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?!book\s+it\s*!)(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
     r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came|no\s+(?:mind|attention|heed)))|"
     # "Reissue in Thursday's run pls."
-    r"^[^\w\n]{0,20}(?:void|stop|cancel|reverse|re-?issue|reprint|book|accrue|record|post|pay|send|resend|approve|sign|release|enter|upload|call|order|add|remove|fix|correct)\s+(?!(?:to|in|at|on|it|them|this|these|those|that)\b)[^.?!\n]{3,120}?[\s,]+(?:please|pls|plz)\W*$",
+    r"^[^\w\n]{0,20}(?:[a-z]+\s*,\s*)?(?:void|stop|cancel|reverse|re-?issue|reprint|book|accrue|record|post|pay|send|resend|approve|sign|release|enter|upload|call|order|add|remove|fix|correct|set\s+up|run|prepare|chase|renew|arrange)\s+(?!(?:to|in|at|on|it|them|this|these|those|that)\b)[^.?!\n]{3,120}?[\s,]+(?:please|pls|plz)(?:\W*$|,\s+(?:and\s+)?includ\w+\b)",
     re.IGNORECASE | re.MULTILINE,
 )
 _NEEDS = when_used(
@@ -1369,6 +1369,8 @@ _OWED_THING = (
 )
 _DAY_SAID = (
     r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
+    # Day first, as written in the UK: "22 April", "the 3rd of May".
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|"
     r"\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b)|(?:the\s+)?end\s+of|(?:in\s+)?\d{1,2}\s+days?\b|\d{1,2}(?:st|nd|rd|th)\b)"
 )
 _BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date|:|for)){0,3}\s*:?\s*(?:the\s+)?"
@@ -1488,7 +1490,7 @@ def duty(subject: str, own: str) -> str:
     return ""
 
 
-_A_DAY = when_used(r"\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d\d-\d\d\b", re.IGNORECASE)
+_A_DAY = when_used(r"\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?:,?\s+\d{4})?|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d\d-\d\d\b", re.IGNORECASE)
 
 
 # "Payroll for check date 09/25 has not been submitted": the day says which payroll.
