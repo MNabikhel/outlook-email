@@ -38,3 +38,12 @@ def test_an_old_confirm_button_doesnt_replace_a_split_confirmed_elsewhere(settin
     assert _saved(store) == ("confirmed", split)
     # A double click sends the same codes twice: both are answered as confirmed.
     assert _post(client, {"shown": split}).status_code == 200
+
+
+def test_an_old_page_saves_no_code_on_mail_held_since(settings, store):
+    client = _set_up(settings, store)
+    assert client.post("/api/mail/j/fraud", json={"choice": "fraud"}, headers=PAGE).status_code == 200
+    for body in ({"shown": ["1100.6420"]}, {"codes": ["1100.6420"]}):
+        refused = _post(client, body)
+        assert refused.status_code == 400 and "possible payment fraud" in refused.json()["detail"]
+    assert _saved(store) is None

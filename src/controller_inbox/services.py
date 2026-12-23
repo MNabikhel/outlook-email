@@ -688,8 +688,12 @@ def forget_lesson(store: Store, settings: Settings, correction_id: str, *, asked
 def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
     """Confirm the suggested cost code (``codes`` None; ``shown``: the codes the page suggested), or change it to
     ``codes`` and confirm that."""
-    if not store.has_email(email_id):
+    email = store.get_email(email_id)
+    if email is None:
         raise Missing(email_id)
+    # Held since the page was drawn: nothing is coded until that is checked, as on a fresh page.
+    if fraud.attachments_locked(email) or "carries_held_mail" in email.flags:
+        raise Invalid(notice="coding-held")
     current = store.cost_coding(email_id)
     # "Confirm code" on a page left open since before the codes were confirmed: what was saved then stays.
     if codes is None and shown and current and current["status"] == "confirmed":
