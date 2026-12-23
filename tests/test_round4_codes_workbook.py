@@ -42,7 +42,8 @@ def test_a_code_listed_twice_for_different_things_is_said(tmp_path):
     rows = [["Phase Code", "Cost Type", "Description"], ["03300", "M", "Concrete materials"], ["03300", "L", "Concrete labour"], ["03400", "M", "Steel"], ["03400", "M", "Steel"]]
     book = _load(tmp_path, rows)
     assert [code.code for code in book.codes] == ["03300", "03400"]
-    [warning] = book.warnings
+    half, warning = book.warnings
+    assert '"Cost Type"' in half  # the phase code alone may be half of the code
     assert "03300" in warning and "03400" not in warning and "Concrete materials" in warning
 
 def test_a_list_under_other_headings_is_not_read_without_a_word(tmp_path):
