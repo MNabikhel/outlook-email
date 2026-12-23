@@ -457,14 +457,14 @@ def test_a_copy_that_cant_be_put_back_leaves_everything_as_it_was(desk, store, m
     damage(desk.db_path)
     Path(f"{desk.db_path}-wal").write_bytes(b"wal")
     before = database_files(desk)
-    rename = Path.rename
+    replace = os.replace
 
-    def refuse(self, target):  # Windows: another program has the file open
-        if Path(target) == desk.db_path and self.name.endswith(".part"):
+    def refuse(source, target):  # Windows: another program has the file open
+        if Path(target) == desk.db_path and str(source).endswith(".part"):
             raise PermissionError(13, "The process cannot access the file because it is being used by another process")
-        return rename(self, target)
+        return replace(source, target)
 
-    monkeypatch.setattr(Path, "rename", refuse)
+    monkeypatch.setattr(backups.os, "replace", refuse)
     assert backups.ask(desk, copy, answer=lambda _: "yes") is False
     assert database_files(desk) == before
     assert "nothing was changed" in capsys.readouterr().out
