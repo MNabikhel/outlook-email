@@ -108,7 +108,6 @@ def test_the_folder_warning_covers_nothing(site, page, width, height, size, sche
                 found[path + " room"] = over
         if bad := page.evaluate(BLOCKED):
             found[path] = bad[:6]
-        page.screenshot(path=f"/tmp/claude-0/s/701467965623/scratchpad/pages-work/{width}-{size}{path.replace('/', '_')}.png")
     assert not found
 
 

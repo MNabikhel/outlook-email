@@ -16,17 +16,25 @@ from controller_inbox.store import Store
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# The last changes are left in the -wal by a program of their own, which ends without closing the database: Windows
+# refuses to remove a -wal that is still open.
+WRITES = """
+import os, sys
+from pathlib import Path
+from controller_inbox.store import Store
+conn = Store(Path(sys.argv[1]))._opened()
+conn.execute("PRAGMA wal_autocheckpoint=0")
+conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('last', 'only in the wal')")
+conn.commit()
+os._exit(0)
+"""
+
 KILLED = """
 import os, sys
 from pathlib import Path
 from controller_inbox import backups
 from controller_inbox.store import Store
 database = Path(sys.argv[1])
-store = Store(database)
-conn = store._opened()
-conn.execute("PRAGMA wal_autocheckpoint=0")
-conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('last', 'only in the wal')")
-conn.commit()
 ready = database.with_name(database.name + ".part")
 Store(ready)
 real = os.replace
@@ -39,9 +47,13 @@ backups._take_its_place(ready, database, database.with_name("closedesk-damaged-x
 """
 
 
+def _run(code: str, database: Path) -> int:
+    return subprocess.run([sys.executable, "-c", code, str(database)], env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, timeout=60).returncode
+
+
 def _killed(database: Path) -> None:
-    done = subprocess.run([sys.executable, "-c", KILLED, str(database)], env={**os.environ, "PYTHONPATH": str(ROOT / "src")}, timeout=60)
-    assert done.returncode == 9
+    assert _run(WRITES, database) == 0 and database.with_name(database.name + "-wal").stat().st_size
+    assert _run(KILLED, database) == 9
 
 
 def _last(database: Path):

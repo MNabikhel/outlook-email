@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2410,11 +2411,18 @@ def test_closedesk_ends_in_time_whatever_still_runs_beside_it(tmp_path):
     env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(hold), str(ROOT / "src")]),
            "CONTROLLER_INBOX_DATA_DIR": str(tmp_path / "data"), "CONTROLLER_INBOX_INBOX_DIR": str(tmp_path / "inbox")}
     # A command that ends as commands do, and one that ends with an error of its own (argparse's: no such command).
-    for args, code in ((["status"], 0), (["no-such-command"], 2)):
+    # The two run at once, as each takes its few seconds to end.
+    def run(args):
         started = time.monotonic()
         done = subprocess.run([sys.executable, "-m", "controller_inbox", *args], env=env, cwd=tmp_path, capture_output=True,
                               text=True, timeout=60)
-        assert time.monotonic() - started < 30, f"a thread still running kept CloseDesk open after {args} was done"
+        return time.monotonic() - started, done
+
+    commands = ((["status"], 0), (["no-such-command"], 2))
+    with ThreadPoolExecutor(len(commands)) as pool:
+        ran = list(pool.map(run, [args for args, _code in commands]))
+    for (args, code), (took, done) in zip(commands, ran):
+        assert took < 30, f"a thread still running kept CloseDesk open after {args} was done"
         assert done.returncode == code, done.stderr
 
 
