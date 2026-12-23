@@ -585,8 +585,8 @@ _NOT_FILLED_IN = when_used(r"\s*<[^<>]{1,40}>?\s*")
 
 
 def _said(value) -> str:
-    """What the model wrote in a field, "" when it only sent the reply format back."""
-    text = str(value or "")
+    """What the model wrote in a field, "" when it isn't words or it only sent the reply format back."""
+    text = value if isinstance(value, str) else ""
     return "" if _NOT_FILLED_IN.fullmatch(text) else text
 
 
@@ -620,6 +620,10 @@ _NAMES_A_DAY = when_used(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?
 _DAYS_ON = when_used(r"\b(\d{1,3})[ -](?:\w{1,12} )?(day|week)s?\b", re.I)  # "within 10 business days", "2 weeks"
 _MONTH_ENDS = when_used(r"\bend of\b|\b(?:month|year|quarter)[ -]?end\b|\bEO[MY]\b", re.I)
 _THE_NTH = when_used(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
+
+
+# An invoice or order number as a task or a summary names it: "invoice INV-9913", "PO #4411".
+_NUMBER_NAMED = when_used(r"(?i)\b(?:invoice|inv|bill|PO)\b[.:]?\s*(?:(?:#|no\.|number)\s*)?((?:[A-Z]{1,6}[- ]?)?\d{3}[\w-]*)")
 
 
 class _Message:
@@ -668,8 +672,17 @@ class _Message:
         return found
 
     def lacks(self, text: str) -> list[str]:
-        """The figures and dates in ``text`` that the email doesn't have, as written there ("$18,250.00", "Oct 30")."""
-        return [*self.lacks_amounts(text), *self.lacks_dates(text)]
+        """The figures, dates and invoice numbers in ``text`` that the email doesn't have, as written there ("$18,250.00",
+        "Oct 30", "INV-9913")."""
+        return [*self.lacks_amounts(text), *self.lacks_dates(text), *self.lacks_numbers(text)]
+
+    def lacks_numbers(self, text: str) -> list[str]:
+        named = [match.group(1) for match in _NUMBER_NAMED.finditer(text or "")]
+        if not named:
+            return []
+        files = [att.filename for att in self.email.attachments]
+        written = " ".join([*self.parts, *files, *self.email.extracted.invoice_numbers, *self.email.extracted.po_numbers])
+        return [number for number in named if any(digits not in written for digits in re.findall(r"\d{3,}", number))]
 
     def lacks_amounts(self, text: str) -> list[str]:
         text = _CODE_THEN_FIGURE.sub(r"\1 ", text or "")
@@ -816,9 +829,9 @@ def _actions_from_model(
     for raw in raw_actions[:8]:
         if not isinstance(raw, dict):
             continue
-        title = str(raw.get("title") or "").strip()[:180]
+        title = _said(raw.get("title")).strip()[:180]
         key = title.lower()
-        if not title or key in seen or _NO_TASK.fullmatch(title) or not _said(title):
+        if not title or key in seen or _NO_TASK.fullmatch(title):
             continue
         seen.add(key)
         detail = str(raw.get("detail") or "")[:500]
