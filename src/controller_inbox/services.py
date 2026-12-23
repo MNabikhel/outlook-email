@@ -713,6 +713,15 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
     return "coding-confirmed" if codes is None else "coding-revised"
 
 
+def coding_of(store: Store, email: EmailRecord) -> dict | None:
+    """The email's cost coding, for its page. Codes confirmed before it was held as possible payment fraud, or passed
+    one on, stay listed, without what they quote from the files."""
+    coding = store.cost_coding(email.id)
+    if coding is None or not fraud.says_held_words(store, email):
+        return coding
+    return {**coding, "codes": [{**item, "where": "", "evidence": ""} for item in coding["codes"]], "unlisted": []}
+
+
 def findings(store: Store, email: EmailRecord, limit: int = 20) -> list[dict]:
     """What Ask CloseDesk noted while reading an email's files, for its page. None while it is held as possible payment
     fraud, or passes on one that is: the notes say what those files say (the account to pay, say)."""

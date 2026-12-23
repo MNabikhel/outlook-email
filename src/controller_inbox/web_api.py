@@ -567,7 +567,7 @@ def register_workspace(
                     left_out=card["left_out"],
                 )
             files.append(item)
-        coding = store.cost_coding(email.id)
+        coding = services.coding_of(store, email)
         copied = bills.copies(store, settings, today, email.actions)
         paying = bills.paying(store, settings, email, today)
         if coding is not None:

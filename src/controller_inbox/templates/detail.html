@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_copy.html" import copy_note %}
 {# A change made in one of these parts goes back to that part (/inbox/...#coding): what happened is said there, in sight. #}
-{% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing"] if coding else [] %}
+{% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing", "coding-already", "coding-held", "coding-gone"] if coding else [] %}
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-safe-going", "fraud-reported-going", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
 {% set correct_said = ["correct-why", "correct-held"] %}

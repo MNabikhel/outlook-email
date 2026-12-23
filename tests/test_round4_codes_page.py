@@ -64,3 +64,23 @@ def test_confirming_a_long_split_keeps_every_code(settings, store):
     assert _saved(store) == ("suggested", shown)
     assert _post(client, {"shown": shown}).status_code == 200
     assert _saved(store) == ("confirmed", shown)
+
+
+def test_the_classic_page_says_a_refusal_once(settings, store):
+    client = _set_up(settings, store)
+    assert _post(client, {"shown": ["1100.6420"]}).status_code == 200
+    for notice in ("coding-already", "coding-held"):
+        page = client.get(f"/inbox/j?notice={notice}").text
+        assert page.count('<p class="notice">') == 1, notice
+
+
+def test_codes_confirmed_before_a_hold_quote_nothing_of_the_file(settings, store):
+    client = _set_up(settings, store, text="AP stamp: 1100.6420 approved PAY-NEW-ACCT-99887766, also 9999.1234")
+    assert _post(client, {"shown": ["1100.6420"]}).status_code == 200
+    assert client.post("/api/mail/j/fraud", json={"choice": "fraud"}, headers=PAGE).status_code == 200
+    coding = client.get("/api/mail/j", headers=PAGE).json()["coding"]
+    assert [item["code"] for item in coding["codes"]] == ["1100.6420"]  # what you confirmed is still said
+    assert not coding["unlisted"] and not any(item.get("evidence") for item in coding["codes"])
+    for url in ("/inbox/j", "/inbox/j/preview"):
+        response = client.get(url)
+        assert "99887766" not in response.text, url
