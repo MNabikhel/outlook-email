@@ -3466,6 +3466,12 @@ class Store:
             rows = conn.execute("SELECT id FROM emails WHERE COALESCE(done_at, '') != ''").fetchall()
         return {row["id"] for row in rows}
 
+    def all_done_times(self) -> dict[str, str]:
+        """Every email marked done: when it was, by its id."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != ''").fetchall()
+        return {row["id"]: row["done_at"] for row in rows}
+
     def done_count(self, folder: str) -> int:
         with self.connect() as conn:
             return conn.execute(
