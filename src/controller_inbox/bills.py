@@ -33,7 +33,7 @@ from datetime import date, timedelta, tzinfo
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, to_pay, trick_shapes, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, vendors, who_owes
 from controller_inbox.actions import marked_fraud
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
@@ -543,6 +543,14 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(why)
     if invoice.unclear:
         notes.append(invoice.unclear)
+    # Another reading of the total or the day, on the same paper or in the email.
+    if not (app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
+        # The file's own words: the invoice's text has the email's after them.
+        said, printed_on_it = own_words(email.body_text or ""), on_show(invoice.file.extracted_text or "")
+        if invoice.amount is not None and not fields.taught.get("total") and invoice.other_total is None:
+            notes += second_reading.total_notes(printed_on_it, said, invoice.amount, today, received, invoice.amount_text)
+        if day and not fields.taught.get("due_date"):
+            notes += second_reading.day_notes(printed_on_it, said, day, received, invoice.number)
     if invoice.came_with:
         notes.append(f"Came with {invoice.came_with}: its backup, or a bill of its own? Not added up")
     return {

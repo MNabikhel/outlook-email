@@ -871,7 +871,9 @@ RULES: tuple[Rule, ...] = (
         keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", "fee note", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
         # "Total due $480.00": the landlord's bill, which never says "invoice".
-        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE)),
+        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE),
+                 # A scan that runs the two words together, and a pay request's own last line.
+                 when_used(r"\bcharge\s?invoice\b|\bnet\s+due\s+this\s+(?:request|application|draw)\b", re.IGNORECASE)),
         reason="Vendor invoice language",
     ),
     Rule(
@@ -1703,6 +1705,19 @@ def is_data_file(filename: str, content_type: str = "") -> bool:
     return (filename or "").lower().endswith(DATA_FILE_EXTENSIONS) or "spreadsheet" in ctype or ctype in {"text/csv", "application/csv"}
 
 
+# A workbook laid out as one invoice: its own number beside a label once, and a row saying what it comes to. A list
+# of invoices has that label as a column's heading, with no number beside it.
+_SHEET_OWN_NUMBER = when_used(
+    r"(?im)(?:^|\|)[ \t]*(?:[A-Z]{1,3}\d{1,6}:[ \t]*)?inv(?:oice|\.)?[ \t]*(?:number|no\.?|num\.?|#|ref(?:erence)?\.?)[ \t]*:?[ \t]*"
+    r"\|[ \t]*(?:[A-Z]{1,3}\d{1,6}:[ \t]*)?[A-Z/-]{0,8}\d[\w/-]{0,20}[ \t]*(?=\||$)"
+)
+_SHEET_OWN_TOTAL = when_used(r"(?i)\b(?:invoice[ \t]+total|(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due)\b[^\n]*\d")
+
+
+def _one_invoice_sheet(text: str) -> bool:
+    return len(_SHEET_OWN_NUMBER.findall(text)) == 1 and _SHEET_OWN_TOTAL.search(text) is not None
+
+
 _HEADED_INVOICE = when_used(r"(?im)^[^\S\n]*invoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d")
 # An invoice whose waiver is behind it: "Invoice 311-R ... Due: 1,820.00, Net 30", and only then the waiver's own heading.
 _INVOICE_FIRST = when_used(r"\A[^\n]{0,80}\binvoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d[\s\S]{0,1500}?\b(?:due|total|net\s+\d\d)\b", re.IGNORECASE)
@@ -1818,7 +1833,7 @@ def classify_document(
         return Classification(DocumentType.OTHER, 0.2, [A_LETTER if asks else "no stronger pattern matched"], importance=Importance.LOW, importance_score=20)
 
     best_type, (weight, reasons, flags) = max(scores.items(), key=lambda item: item[1][0])
-    if best_type in INVOICE_DOCUMENTS and is_data_file(filename, content_type) and "filename" not in reasons:
+    if best_type in INVOICE_DOCUMENTS and is_data_file(filename, content_type) and "filename" not in reasons and not _one_invoice_sheet(extracted_text) and not re.search(r"(?i)\bnet\s+due\s+this\s+(?:request|application|draw)\b", extracted_text):
         # A workbook or CSV with an "Invoice" column lists invoices; it is one only when its name or the email says so.
         if best_type not in score_rules(subject=subject, body=body, sender=sender):
             rest = {kind: score for kind, score in scores.items() if kind not in INVOICE_DOCUMENTS}

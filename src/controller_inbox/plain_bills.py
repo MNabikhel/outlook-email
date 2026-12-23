@@ -469,7 +469,8 @@ def _pieces(text: str) -> list[str]:
 _NOBODY_OWES = when_used(
     r"\bwould\s+you\s+(?:please\s+)?consider\b|\b(?:donat(?:e|ion|ions|ing)|pledges?)\b|\bprice\s+(?:list|increase|change)s?\b|\bnew\s+prices\b", re.IGNORECASE
 )
-_NOT_YET_ONE = when_used(r"\b(?:this|it)\s+is\s+not\s+(?:yet\s+)?(?:an?|the)\s+(?:final\s+)?(?:assessment|bill|invoice|demand\s+for\s+payment)\b", re.IGNORECASE)
+_NOT_YET_ONE = when_used(r"\b(?:this|it)\s+is\s+not\s+(?:yet\s+)?(?:an?|the)\s+(?:final\s+)?(?:assessment|bill|invoice|demand\s+for\s+payment)\b"
+    r"|\b(?:nothing|no\s+(?:payment|action))\s+(?:is\s+)?(?:to\s+pay|due|needed|required)\s+(?:with|on|for)\s+this\s+(?:notice|letter|e-?mail|message)\b", re.IGNORECASE)
 _OWED_AT_ALL = when_used(r"\b(?:invoices?|amount\s+due|balance\s+due|you\s+owe|past\s+due|overdue|total\s+due)\b", re.IGNORECASE)
 
 
@@ -485,7 +486,7 @@ def nobody_owes(subject: str, own: str) -> bool:
 
 
 def no_bill_yet(own: str) -> bool:
-    """Whether a notice says itself that it is no bill: "This is not an assessment yet"."""
+    """Whether a notice says itself that it is no bill: "This is not an assessment yet", "Nothing to pay with this notice"."""
     return bool(_NOT_YET_ONE.search(_straight(own)[:MOST]))
 
 

@@ -30,7 +30,7 @@ from decimal import Decimal
 from itertools import zip_longest
 from pathlib import Path
 
-from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
+from controller_inbox import answer_check, documents, file_kinds, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
 from controller_inbox.actions import marked_fraud
 from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, held_among, left_out_held, says_held_words
@@ -506,6 +506,14 @@ def original_file(settings: Settings, email: EmailRecord, att: AttachmentRecord)
     if att.sha256 and _file_sha256(path) != att.sha256:
         return None
     return path
+
+
+def seen_name(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> str:
+    """The name to show and save the attachment by (file_kinds.true_name): its own unless it is really something else."""
+    if not file_kinds.may_be_misnamed(att.filename):
+        return att.filename
+    data = original_data(settings, email, att)
+    return att.filename if data is None else file_kinds.true_name(att.filename, data)
 
 
 def has_original(settings: Settings, email: EmailRecord, att: AttachmentRecord) -> bool:
