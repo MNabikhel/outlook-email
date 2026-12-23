@@ -739,6 +739,10 @@ _VENDORS_OWN = when_used(
     r"\baging\b|\b(?:0|1)\s*-\s*30\b|\b31\s*-\s*60\b",
     re.IGNORECASE,
 )
+# The heading of a list of invoices ("Invoice No | Date | Job | Amount"): a bank prints no invoice numbers.
+_LISTS_BY_NUMBER = when_used(
+    r"^(?=[^\n]*\binvoice\s*(?:no\b|number\b|#))(?=[^\n]*\bdate\b)(?=[^\n]*\b(?:amount|balance)\b)", re.IGNORECASE | re.MULTILINE
+)
 # "Statement date" stands on a phone or power bill.
 _STATEMENT = when_used(r"\b(?:statement|stmt)s?\b(?!\s+date)", re.IGNORECASE)
 _ACCOUNT_STATEMENT = when_used(r"\b(?:statement\s+of\s+(?:your\s+)?account|account\s+statement)\b", re.IGNORECASE)
@@ -1317,7 +1321,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
         return
     due = _ACCOUNT_STATEMENT.search(everything) and re.search(r"\b(?:amount|balance)\s+due\b", everything, re.IGNORECASE)
     adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b|\btotal\s+outstanding\b", text, re.IGNORECASE))
-    if not _VENDORS_OWN.search(everything) and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
+    if not _VENDORS_OWN.search(everything) and not _LISTS_BY_NUMBER.search(text or "") and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
         return
     if any(_sender_hit(sender, needle) for rule in RULES if rule.document_type == DocumentType.BANK_STATEMENT for needle in rule.sender_keywords):
         return
