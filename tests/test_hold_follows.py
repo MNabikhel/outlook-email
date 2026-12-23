@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from test_pay_word import MARCUS, _bill, _file, _mail, _page
+from test_pay_word import MARCUS, _bill, _mail, _page
 
 from controller_inbox import services
 
@@ -150,3 +150,11 @@ def test_one_vendor_with_two_bills_under_a_number_is_as_before(store, settings):
     _mail(store, settings, "stop", "Payment", "Please hold payment on invoice GR-4007.", sender=MARCUS, days=1)
     held = _held_ids(store, settings)
     assert set(held) == {"granite", "other"} and not any(CHECK in line for line in held.values())
+
+
+def test_a_held_one_marked_done_still_holds_what_replaces_it(store, settings):
+    _held(store, settings)
+    services.mark_done(store, "bill-HS-4042", True)
+    _replacement(store, settings, "HS-4107", "This invoice replaces HS-4042.")
+    found, _rows = _page(store, settings)
+    assert found["on_hold"]["count"] == 1 and found["totals"] == []
