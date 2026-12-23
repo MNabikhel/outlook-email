@@ -414,6 +414,15 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
 ACTIONS = ("done", "not_bill", "hold", "ok", "later", "same", "different", "delete_and_restore", "sort_again", "teach", "colleague_hold", "release")
 
 
+def taught(store: Store, settings: Settings, email, field: str, value: str, label: str) -> None:
+    """A field shown on the first file's page, as the page does it: the fix is kept, then used."""
+    att = email.attachments[0]
+    store.add_page_fix({"kind": "field", "x": 0.1, "y": 0.1, "w": 0.2, "h": 0.02, "was": value, "now": field,
+                        "anchor": {"value": value, "label": label}, "attachment_id": att.id, "sha256": att.sha256,
+                        "page": 1, "sender": email.sender_email})
+    teach.teach_file(store, settings, email, 1, field, value, label=label)
+
+
 def row_of(store: Store, settings: Settings, bill: Bill) -> dict | None:
     """The bill's own row on Bills to pay, the one in the total."""
     page = bills.board(store, settings, TODAY)
@@ -485,11 +494,11 @@ def between(store: Store, settings: Settings, mails: list[Mail], truth: list[Bil
                 continue
             if rng.random() < 0.5:
                 bill.amount = Decimal(rng.randint(10000, 900000)) / 100
-                teach.teach_file(store, settings, email, 1, "total", f"{bill.amount:.2f}", label="Amount due")
+                taught(store, settings, email, "total", f"{bill.amount:.2f}", "Amount due")
                 did[-1] += f" (total {bill.amount})"
             else:
                 bill.due = TODAY + timedelta(days=rng.randint(1, 30))
-                teach.teach_file(store, settings, email, 1, "due_date", bill.due.isoformat(), label="Due date")
+                taught(store, settings, email, "due_date", bill.due.isoformat(), "Due date")
                 did[-1] += f" (due {bill.due})"
         elif action == "colleague_hold":
             # A colleague writes between one morning and the next: the bill is on hold from then.
