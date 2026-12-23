@@ -94,7 +94,8 @@ UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app repl
 # A word with a figure in it, looked for from its start only.
 _NUMBERED_WORD = when_used(r"(?<![\w/-])[\w/-]*\d[\w/-]*")
 # An invoice number with letters at its end, as ``invoice_key`` writes it, and what it is without them.
-_WITH_ENDING = when_used(r"(.*\d)-?[a-z]{1,3}")
+# A corrected invoice may keep the number and add an ending: "-R", "A", "-R2", "Rev 2", and "-R-R" when corrected again.
+_WITH_ENDING = when_used(r"(.*\d)(?:-?(?:(?:r|rev)-?\d{1,2}|[a-z]{1,3})){1,3}")
 # A sentence that says money came in ("We received your payment of $400.00", "Less deposit paid: $400.00"), and one
 # that only asks for it or supposes it.
 _CAME_IN = when_used(r"\b(?:received|paid|less\s+(?:payment|deposit))\b", re.I)
@@ -899,6 +900,20 @@ def _holds_back(text: str) -> bool:
     return ("retainage" in low or "retention" in low) and bool(_RETAINAGE.search(text))
 
 
+def _first_number(number: str) -> str:
+    """The number without its endings: "cp5521-r-r" and "cp5521-r2" were both made from "cp5521"."""
+    while plain := _WITH_ENDING.fullmatch(number):
+        number = plain.group(1)
+    return number
+
+
+def _made_from(number: str, older: str) -> bool:
+    """Whether a number with an ending can be the corrected one of ``older``: the number it was made from, or an earlier
+    correction of it."""
+    first = _first_number(number)
+    return number != older and number != first and first == _first_number(older)
+
+
 def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     """Whether an invoice says that it takes the place of one sent before: at its top, in its file's name, in the
     subject, or in what its sender wrote (``own``: not in a colleague's words, who passed it on)."""
@@ -1159,10 +1174,10 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         if key := invoice_key(bill["invoice"]):
             by_number[key].append(bill)
     done: dict[str, list[tuple[str, str]]] = defaultdict(list)  # by number, where each done one came from and its file
-    before = {plain.group(1) for bill in bills if bill["_corrects"] and (plain := _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or ""))}
+    before = {_first_number(number) for bill in bills if bill["_corrects"] and (number := invoice_key(bill["invoice"]) or "") != _first_number(number)}
     before |= {number for bill in bills if bill["_corrects"] for number in bill["_replaces"]}
     every_done = store.done_invoices() if by_number else []
-    known = [one for one in every_done if one[0] in by_number or one[0] in before]
+    known = [one for one in every_done if one[0] in by_number or one[0] in before or _first_number(one[0]) in before]
     talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
     named = {one.id: {name for att in one.attachments if (name := invoices.made_out_to(att.extracted_text or "", ours))} for one in store.get_emails([row[3] for row in known]).values()}
     for number, address, sha256, email_id in known:
@@ -1222,22 +1237,27 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             marked = [(one["_from"], one["_sha256"], {one["_for"]} - {""}) for one in dealt if invoice_key(one["invoice"]) == key and not _other_part(bill, one)]
             if bill["counted"] and any(alike(bill, place, sha256) and not (names and all(invoices.other_customer(bill["_for"], name) for name in names)) for place, sha256, names in [*done.get(key, []), *marked]):
                 bill["note"] = ". ".join(part for part in (CAME_AFTER_DONE, bill["_earlier"]) if part)
-            plain = _WITH_ENDING.fullmatch(key) if bill["counted"] and bill["_corrects"] and not bill["note"] else None
-            if plain and any(bill["_from"] and bill["_from"] == place for place, _sha256, _names in done.get(plain.group(1), [])):
+            made = bill["counted"] and bill["_corrects"] and not bill["note"]
+            if made and any(bill["_from"] and bill["_from"] == place for number, found in done.items() if _made_from(key, number) for place, _sha256, _names in found):
                 bill["note"] = "You marked the invoice this one corrects done: check it isn't paid already"
     # "GC-1180R" beside "GC-1180": the retainage on it, or GC-1180 again, corrected. The invoice says which, or nobody does.
+    families: dict[str, list[str]] = defaultdict(list)
+    for key in by_number:
+        families[_first_number(key)].append(key)
     for key, same in by_number.items():
         plain = _WITH_ENDING.fullmatch(key)
-        for other in by_number.get(plain.group(1), []) if plain else []:
+        earlier = [number for number in families[_first_number(key)] if _made_from(key, number)] if plain else []
+        for number, other in ((number, other) for number in earlier for other in by_number[number]):
             for bill in same:
                 if bill["_corrects"] and bill["counted"] and other["counted"] and _replaces(bill, other, store.different_bills(other["id"])):
                     _mark_replaced(other, bill)
                     continue
-                if bill["counted"] and other["counted"] and not bill["note"] and bill["_from"] == other["_from"] and not bill["_retainage"]:
+                beside = number == plain.group(1) and bill["counted"] and other["counted"]
+                if beside and not bill["note"] and bill["_from"] == other["_from"] and not bill["_retainage"]:
                     bill["note"], bill["_beside"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it", other
     closed = {one[3] for one in store.done_invoices(copies=True) if one[0] in by_number} if by_number else set()
     # "CP-5521-R" marked done: it is read too, to tell whether it took the place of the CP-5521 on the list.
-    ended = {email_id for number, _address, _sha256, email_id in every_done if (plain := _WITH_ENDING.fullmatch(number)) and plain.group(1) in by_number}
+    ended = {email_id for number, _address, _sha256, email_id in every_done if any(_made_from(number, older) for older in families.get(_first_number(number), ()))}
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed | ended
 
 
@@ -1534,7 +1554,6 @@ def _mark_behind_not_bills(store: Store, bills: list[dict[str, Any]], aside: lis
     for newer in aside:
         if newer["pay_app"] or not (number := invoice_key(newer["invoice"])):
             continue
-        plain = _WITH_ENDING.fullmatch(number)
         for bill in bills:
             if not bill["counted"] or bill["pay_app"] or bill["id"] == newer["id"]:
                 continue
@@ -1543,7 +1562,7 @@ def _mark_behind_not_bills(store: Store, bills: list[dict[str, Any]], aside: lis
                 _mark_part_paid(bill, newer, said)
             elif key == number and _takes_the_place(newer, bill, apart):
                 _mark_replaced(bill, newer, said)
-            elif plain and key == plain.group(1) and newer["_corrects"] and _replaces(newer, bill, apart):
+            elif newer["_corrects"] and _made_from(number, key or "") and _replaces(newer, bill, apart):
                 _mark_replaced(bill, newer, said)
             else:
                 continue
@@ -1553,10 +1572,10 @@ def _mark_behind_not_bills(store: Store, bills: list[dict[str, Any]], aside: lis
 def _mark_replaced_by_an_ending(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:
     """"55120-A", a corrected invoice you marked done, still takes the place of "55120"."""
     for newer in done:
-        if newer["mark"] != "done" or not newer["_corrects"] or not (plain := _WITH_ENDING.fullmatch(invoice_key(newer["invoice"]) or "")):
+        if newer["mark"] != "done" or not newer["_corrects"] or not (number := invoice_key(newer["invoice"])):
             continue
         for bill in bills:
-            if bill["counted"] and invoice_key(bill["invoice"]) == plain.group(1) and _replaces(newer, bill, store.different_bills(bill["id"])):
+            if bill["counted"] and _made_from(number, invoice_key(bill["invoice"]) or "") and _replaces(newer, bill, store.different_bills(bill["id"])):
                 _mark_replaced(bill, newer, ", which you marked done")
 
 
@@ -1600,8 +1619,8 @@ def _mark_kin(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayA
     for bill in bills:
         if not (bill["_corrects"] and bill["_from"]):
             continue
-        plain = _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or "")
-        old = bill["_replaces"] | ({plain.group(1)} if plain else set())
+        mine = invoice_key(bill["invoice"]) or ""
+        old = bill["_replaces"] | {number for number in by_number if _made_from(mine, number)}
         for number in old:
             for other in by_number.get(number, ()):
                 if (other["_from"] == bill["_from"] and other["received_at"] < bill["received_at"] and not invoices.other_customer(bill["_for"], other["_for"])
@@ -1658,7 +1677,6 @@ def _keep_earlier_day(store: Store, bills: list[dict[str, Any]], done: list[dict
         apart = store.different_bills(bill["id"])
         mine = apps.get((bill["id"], bill["key"])) if bill["pay_app"] else None
         number = invoice_key(bill["invoice"])
-        plain = _WITH_ENDING.fullmatch(number)
 
         def replaces(old: dict[str, Any]) -> bool:
             if old["id"] in apart or old["received_at"] >= bill["received_at"]:
@@ -1670,7 +1688,7 @@ def _keep_earlier_day(store: Store, bills: list[dict[str, Any]], done: list[dict
                 return False
             if invoice_key(old["invoice"]) == number:
                 return _takes_the_place(bill, old, apart)
-            return bool(plain and invoice_key(old["invoice"]) == plain.group(1) and _replaces(bill, old, apart))
+            return _made_from(number, invoice_key(old["invoice"]) or "") and _replaces(bill, old, apart)
 
         earlier = [pair for pair in dated if replaces(pair[0])]
         if not earlier:
