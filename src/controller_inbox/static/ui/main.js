@@ -2277,6 +2277,19 @@ function shortcutNote(meta) {
   if (meta.shortcut_note) toast(meta.shortcut_note, { ms: 20000 });
 }
 
+/** CloseDesk's folder is synced, on a network drive or open on another computer (app.html): kept as it is now on a
+    page left open. A warning that is new opens the line again if it was closed. */
+function folderWarnings(said = []) {
+  const box = $("#folder-warning");
+  const lines = Array.from(box.querySelectorAll("p"));
+  const shown = lines.map((line) => line.textContent);
+  if (shown.length === said.length && said.every((text, i) => text === shown[i])) return;
+  if (said.some((text) => !shown.includes(text))) box.open = true;
+  lines.forEach((line) => line.remove());
+  box.append(...said.map((text) => h("p", { role: "alert" }, text)));
+  box.hidden = !said.length;
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -2292,6 +2305,7 @@ async function poll() {
   try {
     const meta = await getJSON("/api/state");
     shortcutNote(meta);
+    folderWarnings(meta.folder_warnings);
     if (seq !== S.jobSeq) throw new Error("a job started while this was on its way: ask again");
     const before = S.meta;
     if (before && before.whose && !isMine(meta.whose || {}, before.whose)) {

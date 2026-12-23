@@ -346,6 +346,7 @@ def register_workspace(
             "sort_again": sorting,
             "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
             # Whose CloseDesk this is (/health's fingerprints): a tab left open finds another one answering in its place
