@@ -1305,15 +1305,21 @@ def undo_stopped_update(argv: list[str]) -> int | None:
 
 # Where a file of the person's own goes before the .previous that holds it is deleted.
 OWN_FILES = "kept from updates"
+# What a Mac or Windows puts in folders by itself (besides a Mac's "._" files): nobody's own.
+LEFT_BY_THE_COMPUTER = {".ds_store", "thumbs.db", "desktop.ini"}
 
 
-def _keep_their_own(old: Path) -> None:
+def _keep_their_own(old: Path) -> bool:
     """A file a person saved in one of CloseDesk's folders went to ``old`` with an update. One CloseDesk has nothing by
-    that name for, and that isn't program code, is moved out to ``OWN_FILES`` before ``old`` is deleted."""
+    that name for, and that isn't program code, is moved out to ``OWN_FILES`` before ``old`` is deleted. False when one
+    couldn't be: ``old`` isn't deleted then."""
+    all_out = True
     for file in sorted(path for path in old.rglob("*") if path.is_file() and not path.is_symlink()):
         part = file.relative_to(old)
         code = part.parts[0] in ("src", "tests", ".github") or "__pycache__" in part.parts
         if code or file.suffix in (".py", ".pyc", ".part") or file.name == UNFINISHED or (ROOT / part).exists():
+            continue
+        if file.name.lower() in LEFT_BY_THE_COMPUTER or file.name.startswith("._"):
             continue
         place = ROOT / OWN_FILES / part
         for number in range(2, 100):
@@ -1323,16 +1329,16 @@ def _keep_their_own(old: Path) -> None:
         try:
             place.parent.mkdir(parents=True, exist_ok=True)
             _move(file, place)
-        except OSError:
-            pass  # open in another program: it stays where it is, and so does its folder
+        except OSError:  # open in another program, a path too long for Windows: it stays where it is
+            all_out = False
+    return all_out
 
 
 def _room_for_previous() -> Path:
     """An empty folder for the files an update replaces: ``.previous``, or one beside it when something in the one from
     before can't be deleted yet (a file that is open). What older ones left goes when it can."""
     for old in ROOT.glob(PREVIOUS + "*"):
-        if _real_folder(old):
-            _keep_their_own(old)
+        if _real_folder(old) and _keep_their_own(old):
             shutil.rmtree(old, ignore_errors=True)
     for number in range(1, 100):
         folder = ROOT / (PREVIOUS if number == 1 else f"{PREVIOUS}-{number}")

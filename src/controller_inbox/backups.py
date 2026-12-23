@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 import zipfile
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -303,7 +303,10 @@ def _push_out(settings: Settings, made: Path) -> None:
         stays = next((path for path in old if _mail_in(path) >= much), None)
     for path in old:
         if path != stays:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:  # Windows, while another program has it open: it goes another day
+                log.info("The old copy %s can't be removed just now", path, exc_info=True)
 
 
 def make_zip(store: Store, settings: Settings) -> tuple[Path, str]:
@@ -657,7 +660,9 @@ def _take_its_place(ready: Path, database: Path, aside: Path) -> None:
                 if not _side(database, suffix).exists():
                     _keep(_side(aside, suffix), _side(database, suffix))
             for suffix in kept:
-                _side(aside, suffix).unlink(missing_ok=True)
+                # Windows holds an open file under each of its names: that one stays, and the reason it failed is said.
+                with suppress(OSError):
+                    _side(aside, suffix).unlink(missing_ok=True)
         note.unlink(missing_ok=True)
         raise
     note.unlink(missing_ok=True)
