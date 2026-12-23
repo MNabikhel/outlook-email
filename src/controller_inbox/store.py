@@ -27,6 +27,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    amount_on_lists,
     plain_reasons,
     plain_summary,
 )
@@ -673,6 +674,7 @@ class Store:
         conn.create_function("fold", 1, _fold, deterministic=True)
         conn.create_function("invoice_key", 1, _invoice_key, deterministic=True)
         conn.create_function("has_word", 2, _has_word, deterministic=True)
+        conn.create_function("shows_amount", 2, _shows_amount, deterministic=True)
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
@@ -2818,6 +2820,19 @@ class Store:
             ).fetchall()
         return [row["id"] for row in rows]
 
+    def sample_files(self) -> dict[str, list[tuple[str, str]]]:
+        """The sample's emails, each with the name and fingerprint of every file it came with."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT e.id, a.filename, a.sha256 FROM emails e LEFT JOIN attachments a ON a.email_id = e.id WHERE e.source = 'demo'"
+            ).fetchall()
+        sample: dict[str, list[tuple[str, str]]] = {}
+        for row in rows:
+            files = sample.setdefault(row["id"], [])
+            if row["filename"]:
+                files.append((row["filename"], row["sha256"] or ""))
+        return sample
+
     def clear_sample(self) -> int:
         """Remove the sample mailbox (and its digests) so real mail starts on a clean board."""
         sample = "SELECT id FROM emails WHERE source = 'demo'"
@@ -4366,7 +4381,9 @@ _TEACHES = (
 QUICK_FILTERS = {
     "high": "importance IN ('critical', 'high')",
     "files": "EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id)",
-    "money": "json_valid(extracted) AND (json_array_length(extracted, '$.amounts') > 0 OR json_extract(extracted, '$.taught.total.value') IS NOT NULL)",
+    # Only a row with a figure somewhere is worked out in full (``_shows_amount``): the others can't show one.
+    "money": "CASE WHEN json_valid(extracted) AND (json_array_length(extracted, '$.amounts') > 0 OR json_extract(extracted, '$.payable') IS NOT NULL"
+    " OR json_extract(extracted, '$.taught.total.value') IS NOT NULL) THEN shows_amount(extracted, category) ELSE 0 END",
     "tasks": "EXISTS (SELECT 1 FROM action_items t WHERE t.email_id = emails.id AND t.status = 'open')",
     "flagged": f"({_HELD_SQL} OR flags LIKE '%\"payment_caution\"%')",
 }
@@ -4802,6 +4819,12 @@ def _invoice_key(text: str | None) -> str | None:
         return text
     key = re.sub(r"^([^\W\d_]*)[\W_]*0*(?=\d)", r"\1", text.casefold().strip())
     return re.sub(r"[\W_]+", "-", key).strip("-")
+
+
+def _shows_amount(extracted: str, category: str) -> bool:
+    """Whether a list shows an amount for a stored email (models.amount_on_lists). Registered as shows_amount()."""
+    fields = ExtractedFields.from_dict(json.loads(extracted))
+    return amount_on_lists(DocumentType(category), fields) is not None
 
 
 def _like_escape(text: str) -> str:

@@ -652,7 +652,7 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
     """Save a copy of the message, read it, and file it. Returns its email id, whether CloseDesk filed it from
     Outlook (``owned``: a deletion in Outlook removes it) and whether it is "new" here, "updated" (another copy of a
     message, with a file that wasn't here) or "already" here."""
-    from controller_inbox.folder_mail import _new_files, parse_msg, restore_sample, unique_attachments, without_quoted, write_extracted
+    from controller_inbox.folder_mail import _new_files, parse_msg, remove_sample, restore_sample, unique_attachments, without_quoted, write_extracted
     from controller_inbox.pipeline import process_message
 
     key = hashlib.sha256(f"{item.store_id}:{item.entry_id}".encode()).hexdigest()[:24]
@@ -695,7 +695,7 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
             return existing.id, existing.source == "outlook", "updated" if raw.attachments else "already"
         cleared = 0
         if not store.real_mail_count():
-            cleared = store.clear_sample()
+            cleared = remove_sample(store, settings)
             report["sample_cleared"] = cleared
         try:
             # Two files with one name ("Invoice.pdf" twice) are kept apart, as the drop folder keeps them.

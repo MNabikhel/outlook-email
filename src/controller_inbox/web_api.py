@@ -36,7 +36,7 @@ from controller_inbox import (
 )
 from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord, amount_on_lists
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
@@ -214,7 +214,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "flags": email.flags,
         "summary": email.summary,
         "why": next((reason for reason in email.importance_reasons if reason), ""),
-        "amount": None if email.amount_unclear else email.extracted.primary_amount,
+        "amount": amount_on_lists(email.category, email.extracted),
         "amount_label": email.amount_shown,
         "invoice": email.invoice_shown,
         "due": email.due_day,

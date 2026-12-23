@@ -6,6 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReloa
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
@@ -1209,6 +1210,24 @@ function drawEmail({ keepScroll = false } = {}) {
   if (give && document.activeElement === document.body) give();
 }
 
+/** In the place of an email that isn't here any more (the sample making way for your own mail, one deleted in
+    Outlook), with what was typed about it and not saved, so none of it goes without a word. */
+function goneView(id, retry = null) {
+  const view = errorView("That email isn't here any more.", retry);
+  const typed = typedAbout(id);
+  if (typed.length) view.append(h("p", null, "What you typed about it wasn't saved. Copy anything you still need:"));
+  for (const [what, words] of typed) view.append(h("label", { class: "gone-typed" }, what, h("textarea", { class: "draft-text", rows: "4", readonly: true }, words)));
+  return view;
+}
+
+/** The open email was removed: it leaves the screen. */
+function showGone(id) {
+  S.email = null;
+  chat.setScope(null);
+  document.title = "CloseDesk";
+  setReader(goneView(id), "error");
+}
+
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
@@ -1225,7 +1244,8 @@ async function showEmail(id, file, tab) {
     } catch (error) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
-        setReader(errorView(error.status === 404 ? "That email isn't here any more." : inSentence(error, (why) => `Couldn't open it (${why}).`), () => showEmail(id, file, tab)), "error");
+        const again = () => showEmail(id, file, tab);
+        setReader(error.status === 404 ? goneView(id, again) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
       }
       return null;
     }
@@ -1307,7 +1327,8 @@ async function refreshEmail() {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next check, or opening it again, shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next check, or opening it again, shows it */
   }
 }
 
@@ -1322,7 +1343,8 @@ async function reloadEmail(lists = false) {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next visit shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next visit shows it */
   }
   poll();
 }
