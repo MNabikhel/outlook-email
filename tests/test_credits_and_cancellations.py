@@ -176,3 +176,23 @@ def test_the_new_wordings_leave_an_owed_bill_owed(mail, store, settings, lines, 
     found, rows = _board(store, settings)
     assert rows["bill"]["counted"] and "cancel" not in rows["bill"]["note"].lower(), rows["bill"]["note"]
     assert found["totals"] == ["$900.00"]
+
+
+@pytest.mark.parametrize("body", [
+    "Invoice HB-77 is cancelled and will be reissued.",
+    "Invoice HB-77 has been cancelled and will be re-issued shortly.",
+    "Please disregard our previous invoice HB-77.",
+    "Please ignore the earlier invoice HB-77.",
+])
+def test_cancelled_and_reissued_or_a_previous_invoice_is_read(body):
+    assert cancelled.takes_back("HB-77", "Invoice HB-77", body, [])
+
+
+@pytest.mark.parametrize("body", [
+    "Invoice HB-77 will be cancelled and will be reissued.",
+    "Invoice HB-77 is cancelled and will be reissued if you agree.",
+    "Is invoice HB-77 cancelled and will be reissued?",
+    "Please do not disregard our previous invoice HB-77.",
+])
+def test_a_cancellation_that_is_not_sure_is_still_none(body):
+    assert not cancelled.takes_back("HB-77", "Invoice HB-77", body, [])

@@ -1989,7 +1989,7 @@ function setTask(actionId, status, item = null) {
       }
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
-    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
+    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back, undo: true }),
     message: (result) => result.message || (status === "done" ? taskSaid(result, title) : "Task reopened."),
     short: status === "done" ? taskSaid({}, title) : title ? stop(`Task reopened: ${called(title)}`) : "Task reopened.",
     changed: () => {
@@ -2176,7 +2176,7 @@ async function payMark(mark) {
 /** Ask until when to put an email away. */
 async function askLater(id) {
   try {
-    overlays.later(await getJSON(`/api/mail/${enc(id)}/later`), (until) => setLater(id, until));
+    overlays.later(await getJSON(`/api/mail/${enc(id)}/later`), (until, saved) => setLater(id, until, { saved }));
   } catch (error) {
     toast(error.message, { tone: "error" });
   }
@@ -2184,7 +2184,7 @@ async function askLater(id) {
 
 /** Put an email away until a day, or bring it back (""). The day can be refused, so the rows go once the server has
     said yes: every row of the email in the list shown, but on All mail and in search, where it stays and says so. */
-async function setLater(id, until, { undo = false, putBack = null } = {}) {
+async function setLater(id, until, { undo = false, putBack = null, saved = null } = {}) {
   let result;
   try {
     result = await onItsWay(postJSON(`/api/mail/${enc(id)}/later`, { until, undo }));
@@ -2192,6 +2192,7 @@ async function setLater(id, until, { undo = false, putBack = null } = {}) {
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
+  if (saved) saved(); // the dialog goes before anything on the page moves
   const spec = S.list && S.list.spec;
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);

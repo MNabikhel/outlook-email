@@ -45,6 +45,7 @@ _THEIR_OWN = when_used(
     r"\b(?:out|away|off|(?<!to be )back|leave|leaves|leaving|free|available)\s+(?:of\s+(?:the\s+)?office\s+)?(?:on|until|till|from|after|by|all)?\s*$",
     re.IGNORECASE,
 )
+_AWAY_UNTIL = when_used(r"\b(?:out|away|off|closed)\s+(?:of\s+(?:the\s+)?office\s+)?(?:until|till?)\s+(?:\w+,\s+)?$", re.IGNORECASE)
 _CHOICE = when_used(r"\b(?:or|either|instead|rather|works?|move|resched\w*|free|available|options?)\b", re.IGNORECASE)
 _WAS = when_used(r"\b(?:was|were|had\s+been)\s+due\W+(?:\w+\W+){0,3}$", re.IGNORECASE)
 # "The October 2 payment run", "the thurs slot": the day says which run it is.
@@ -89,6 +90,8 @@ def _read(match: re.Match[str], as_of: date) -> str | None:
 def days_said(own: str, *, as_of: date) -> list[Said]:
     """The days to come that the words name (today counts), each with its weight; those that belong to something else are
     left out."""
+    from controller_inbox.extract import meant_day
+
     found: list[Said] = []
     for part in sentences(unwrap((own or "").replace("\u2019", "'")))[:80]:
         if len(part) > 500:
@@ -100,9 +103,14 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
             if (short := match.group("weekday")) and short.islower() and short in ("sat", "sun", "mon", "wed", "fri") and not re.search(r"\b(?:on|by|before|next|this|until|til|till)\s+$", part[: match.start()], re.IGNORECASE):
                 continue
             day = _read(match, as_of)
+            if day is not None:
+                said = match.group("weekday") or match.group("near") or match.group("date")
+                day = meant_day(day, said, part[: match.start()][-40:], part[match.end() :][:40], as_of=as_of)
             if day is None or day < as_of.isoformat() or (date.fromisoformat(day) - as_of).days > 120:
                 continue
             before, after = part[: match.start()], part[match.end() :]
+            if _AWAY_UNTIL.search(before):
+                continue  # "I'm out until Jan 5": when they are back
             if _WAS.search(before) or (match.group("near") and re.match(r"\s*,?\s*(?:on\s+)?(?:" + _WEEKDAY + "|" + _MONTH + r")\b", after, re.IGNORECASE)):
                 continue  # "end of day Wednesday"
             if re.match(r"\s*(?:-|to|through|thru|and)\s*(?:the\s+)?(?:\d|" + _MONTH + "|" + _WEEKDAY + r"\b)", after, re.IGNORECASE) and not re.search(r"\b(?:by|before)\s+$", before, re.IGNORECASE):

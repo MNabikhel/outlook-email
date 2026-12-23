@@ -141,10 +141,14 @@ def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = F
 
 
 def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 30) -> dict:
-    """A saved digest: the one for ``wanted`` (a date), else today's, else the latest. With the dates of the last
+    """A saved digest: the one for ``wanted`` (a date), else today's, else the latest up to today (one of a day to come is
+    left from a clock that was ahead; it is shown first only when there is no other). With the dates of the last
     ``history`` saved, and the one just newer and older than it to step to (of all of them, however old it is).
     Raises ``Missing`` when there is none saved for ``wanted``."""
-    row = store.get_digest(wanted) if wanted else (store.get_digest(as_of.isoformat()) or store.latest_digest())
+    row = store.get_digest(wanted) if wanted else store.get_digest(as_of.isoformat())
+    if not wanted and row is None:
+        before = store.digests_beside(as_of.isoformat())[0]
+        row = store.get_digest(before) if before else store.latest_digest()
     if wanted and row is None:
         raise Missing(f"No digest saved for {wanted}")
     payload = None
@@ -493,18 +497,21 @@ def focus_copies(store: Store, settings: Settings, today: date, rows: list[dict]
     return bills.copies(store, settings, today, [action for email in emails.values() for action in email.actions])
 
 
-def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
+def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date, *, undo: bool = False) -> dict:
     """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
     as possible payment fraud (and you haven't said it is) or brings a bill that is still to pay; putting the task back puts the email back. What
     ticking it did: how many of the email's tasks are ``left``, whether the email was ``closed``, and why not when it was
     the last (``held``, or ``bill``: it stays in Bills to pay). ``waits``: the day a task put back is open again (a date)
-    when its email is put away until later; until then it waits with it, in neither list."""
+    when its email is put away until later; until then it waits with it, in neither list. ``undo``: this takes back
+    putting it back, so an email that was done is done again, also one with a bill (the user had said it was)."""
     if status not in TASK_STATUSES:
         raise Invalid("A task is either open or done.")
     if status == "open":
         if not store.reopen_task(action_id):
             raise Missing(action_id)
         return {"waits": store.later_day_of_task(action_id)}
+    if undo and (email_id := store.undo_reopen(action_id)):
+        return {"email_id": email_id, "left": 0, "held": False, "bill": False, "closed": True}
     did = store.finish_task(action_id)
     if did is None:
         raise Missing(action_id)

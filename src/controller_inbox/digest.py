@@ -20,6 +20,7 @@ from typing import Any
 from controller_inbox.classify import month_end
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.actions import MARKED_LABEL, marked_fraud
+from controller_inbox.config import write_whole
 from controller_inbox.fraud import CHECK_FIRST, attachments_locked, doubted
 from controller_inbox.models import (
     DOCUMENT_LABELS,
@@ -887,10 +888,7 @@ def write_digest_files(payload: dict[str, Any], digest_dir, period: str) -> tupl
     digest_dir.mkdir(parents=True, exist_ok=True)
     md_path = digest_dir / f"{period}.md"
     html_path = digest_dir / f"{period}.html"
-    md_path.write_text(payload["markdown"], encoding="utf-8")
-    html_path.write_text(payload["html"], encoding="utf-8")
-    (digest_dir / f"{period}.json").write_text(
-        json.dumps({k: v for k, v in payload.items() if k not in {"markdown", "html"}}, indent=2, default=str),
-        encoding="utf-8",
-    )
+    write_whole(md_path, payload["markdown"])
+    write_whole(html_path, payload["html"])
+    write_whole(digest_dir / f"{period}.json", json.dumps({k: v for k, v in payload.items() if k not in {"markdown", "html"}}, indent=2, default=str))
     return str(md_path), str(html_path)

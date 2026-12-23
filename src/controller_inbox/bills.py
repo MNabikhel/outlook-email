@@ -86,6 +86,11 @@ UNCOUNTED_WITH_REPLACED = "another copy of a bill, one that a corrected invoice 
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
 # An invoice number with letters at its end, as ``invoice_key`` writes it, and what it is without them.
 _WITH_ENDING = when_used(r"(.*\d)-?[a-z]{1,3}")
+# A sentence that says money came in ("We received your payment of $400.00", "Less deposit paid: $400.00"), and one
+# that only asks for it or supposes it.
+_CAME_IN = when_used(r"\b(?:received|paid|less\s+(?:payment|deposit))\b", re.I)
+_NOT_IN = when_used(r"\b(?:if|not|once|when|until|unless|will|should|please|to\s+be)\b|n't\b|\?", re.I)
+_CENTS = when_used(r"(?<![\d.,])\d[\d,]*\.\d\d(?!\d)")
 # "CORRECTED INVOICE", "Revised invoice TC-20431", "Invoice TC-20431 (corrected)": the invoice that takes another's place.
 _CORRECTED = when_used(
     r"\b(?:corrected|revised|amended)\s+(?:copy\s+of\s+(?:the\s+|our\s+)?)?(?:invoice|bill)\b(?!\s+(?:is|was|will|to\s+follow|follows|on\s+request))"
@@ -251,7 +256,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
         "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
-        "uncounted_said": ("one to check first, " if any(bill["to_check"] for bill in owed) else "") + ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + ("a statement of account, " if any(bill["note"].startswith(IS_STATEMENT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
+        "uncounted_said": ("one to check first, " if any(bill["to_check"] for bill in owed) else "") + ("one that is part paid, " if any(bill["replaced"].startswith("part paid") for bill in owed) else "") + ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + ("a statement of account, " if any(bill["note"].startswith(IS_STATEMENT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
 
@@ -411,6 +416,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(IS_CREDIT)
     if voided:
         notes.append(IS_CANCELLED)
+    if not (app or settled or credited or voided) and (unsure := invoices.credit_due_note(on_show(invoice.text))):
+        notes.append(unsure)
     if "call_this_number" in email.flags:
         notes.append("Don't pay from this: check your card or bank statement, and don't call its number")
     elif scam:
@@ -425,6 +432,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append("Couldn't read all the lines: check the amount")
     elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
+    if invoice.unclear:
+        notes.append(invoice.unclear)
     if invoice.came_with:
         notes.append(f"Came with {invoice.came_with}: its backup, or a bill of its own? Not added up")
     return {
@@ -513,6 +522,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_kin": (email.id, invoice.key),
         "_beside": None,
         "_gone": False,
+        # What it says was paid already: with what it asks, it may make up an earlier bill's amount (``_pays_part``).
+        "_paid": () if locked or app else _paid_figures(email, invoice),
     }
 
 
@@ -644,6 +655,35 @@ def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     if not email.extracted.several:  # else which of them it is about can't be told
         said += [email.subject, *(pay_sentences.sentences(pay_sentences.typed(email.body_text or "")[:4000]) if own else ())]
     return any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said)
+
+
+def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decimal, ...]:
+    """The amounts an invoice, or what its sender wrote, says have come in. None from a mail that is doubted."""
+    if {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"} & set(email.flags):
+        return ()
+    found = []
+    for text in (on_show(invoice.text), own_words(email.body_text or "")):
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", text[:4000]):
+            if _CAME_IN.search(sentence) and not _NOT_IN.search(sentence):
+                found += [Decimal(figure.replace(",", "")) for figure in _CENTS.findall(sentence)]
+    return tuple(found)
+
+
+def _pays_part(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str]) -> bool:
+    """Whether a later bill with the same number asks for what is left of this one: from the same sender, and what it
+    says was paid makes up the difference to the cent."""
+    if not (newer["_paid"] and newer["received_at"] > bill["received_at"] and newer["_from"] and newer["_from"] == bill["_from"] and newer["id"] not in apart):
+        return False
+    if None in (newer["amount"], bill["amount"]) or newer["currency"] != bill["currency"] or newer["_part"] or bill["_part"] or bill["pay_app"]:
+        return False
+    left, whole = Decimal(str(newer["amount"])), Decimal(str(bill["amount"]))
+    return 0 < left < whole and whole - left in newer["_paid"]
+
+
+def _mark_part_paid(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> None:
+    came = date.fromisoformat(by["received_on"])
+    bill["counted"], bill["replaced"] = False, f"part paid: what is left is on the one of {came:%b} {came.day}{done}"
+    bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
 
 
 def _nothing_due(text: str) -> bool:
@@ -834,6 +874,9 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             newer = [other for other in same if _takes_the_place(other, bill, apart.get(bill["id"], ())) and (other["group"] != "old" or bill["group"] == "old")]
             if newer and bill["counted"]:
                 _mark_replaced(bill, max(newer, key=lambda other: other["received_at"]))
+            rest = [other for other in same if _pays_part(other, bill, apart.get(bill["id"], ())) and (other["group"] != "old" or bill["group"] == "old")]
+            if rest and bill["counted"]:
+                _mark_part_paid(bill, max(rest, key=lambda other: other["received_at"]))
         # What only a replaced one differs from is no question any more.
         for bill in same:
             if bill["counted"] and bill["note"] == DIFFERENT_AMOUNT and not any(other is not bill and other["counted"] and other["note"] == DIFFERENT_AMOUNT for other in same):
@@ -1090,6 +1133,9 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
                 bill["_done_copy"] = other["id"], CAME_AFTER_DONE
             if _takes_the_place(other, bill, apart):
                 _mark_replaced(bill, other, ", which you marked done")
+                break
+            if _pays_part(other, bill, apart):
+                _mark_part_paid(bill, other, ", which you marked done")
                 break
 
 
