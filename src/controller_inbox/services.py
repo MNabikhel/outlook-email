@@ -633,10 +633,14 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     return "corrected-safe" if after is not None and not fraud.attachments_locked(after) else "corrected"
 
 
-def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:
-    """Take back what a correction teaches: what to say about it."""
-    from controller_inbox.learn import forget
+def forget_lesson(store: Store, settings: Settings, correction_id: str, *, asked: bool | None = None) -> str:
+    """Take back what a correction teaches: what to say about it. ``asked``: whether the page asked about held mail
+    first (None: not said)."""
+    from controller_inbox.learn import forget, frees
 
+    row = store.correction(correction_id)
+    if row is not None and frees(store, row):
+        _not_asked(asked)
     try:
         count = forget(store, settings, correction_id)
     except KeyError:

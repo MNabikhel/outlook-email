@@ -1414,12 +1414,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
     @app.post("/lessons/{correction_id}/forget")
-    def forget_lesson(correction_id: str, next: str = Form("/settings#teaching")):
+    def forget_lesson(correction_id: str, next: str = Form("/settings#teaching"), release: str | None = Form(None)):
+        notice = "lesson-forgotten"
         try:
-            services.forget_lesson(store, settings, correction_id)
+            services.forget_lesson(store, settings, correction_id, asked=None if release is None else release == "1")
         except Missing:
             pass  # gone already, which is what was asked
-        return RedirectResponse(_with_notice(next, "/settings#teaching", "lesson-forgotten"), status_code=303)
+        except Invalid as exc:
+            notice = exc.notice
+        return RedirectResponse(_with_notice(next, "/settings#teaching", notice), status_code=303)
 
     @app.post("/inbox/{email_id}/coding/confirm")
     def confirm_coding(email_id: str, shown: list[str] = Form(default=[]), next: str = Form("")):
