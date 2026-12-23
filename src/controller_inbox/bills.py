@@ -550,10 +550,10 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Which of the email's files it is, when it brings several.
         "file": invoice.file_name,
         "vendor": vendor,
-        # The name it is made out to: a bookkeeper's clients each get their own.
-        "_for": "" if locked else invoices.made_out_to(invoice.text, ours),
         "_read_as": (read_as or vendor).casefold(),
         "_named": bool(shown),
+        # The name it is made out to: a bookkeeper's clients each get their own.
+        "_for": "" if locked else invoices.made_out_to(invoice.text, ours),
         "vendor_email": "" if via else email.sender_email,
         # Whose bill it is, whatever name stands on it (vendors.py); "" when that can't be told. And the company it prints.
         "vendor_key": vendor_key,
@@ -1103,9 +1103,6 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         for bill in same:
             marked = [(one["_from"], one["_sha256"], {one["_for"]} - {""}) for one in dealt if invoice_key(one["invoice"]) == key and not _other_part(bill, one)]
             if bill["counted"] and any(alike(bill, place, sha256) and not (names and all(invoices.other_customer(bill["_for"], name) for name in names)) for place, sha256, names in [*done.get(key, []), *marked]):
-                bill["note"] = CAME_AFTER_DONE
-            marked = [(one["_from"], one["_sha256"]) for one in dealt if invoice_key(one["invoice"]) == key and not _other_part(bill, one)]
-            if bill["counted"] and any(alike(bill, place, sha256) for place, sha256 in [*done.get(key, []), *marked]):
                 bill["note"] = ". ".join(part for part in (CAME_AFTER_DONE, bill["_earlier"]) if part)
             plain = _WITH_ENDING.fullmatch(key) if bill["counted"] and bill["_corrects"] and not bill["note"] else None
             if plain and any(bill["_from"] and bill["_from"] == place for place, _sha256, _names in done.get(plain.group(1), [])):

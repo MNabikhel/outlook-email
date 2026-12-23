@@ -1689,6 +1689,8 @@ def _who_acts(
     told = category == DocumentType.AR_INVOICE or mail_words.tells_only(subject, own)
     if category == DocumentType.REMITTANCE_ADVICE:
         told = mail_words.not_here_yet(subject, own) or who_owes.arrives_later(own, as_of=as_of) or (not has_files and (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
+    if category == DocumentType.TAX_DOCUMENT and mail_words.tax_return_due(subject, own):
+        told = False  # a return to file by a day is work, however it is worded
     if has_files and category in {DocumentType.TAX_DOCUMENT, DocumentType.AUDIT_REQUEST, DocumentType.PAYROLL}:
         told = False  # the notice, the list or the register itself came with it
     return category, ["for_information"] if told else []
