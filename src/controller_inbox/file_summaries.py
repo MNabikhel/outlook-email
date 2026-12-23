@@ -9,6 +9,7 @@ aren't in it are dropped. Files on mail flagged as possible fraud are never summ
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -162,7 +163,10 @@ def summarize_files(
             # Remembered like an empty summary: this file mustn't be first in line, and fail, every night.
             summary = ""
         except httpx.HTTPStatusError as exc:
-            if model_fit.failed_on(store, model, att.id, summary_key(att)) >= FAILED_MOST:
+            code = exc.response.status_code
+            # Not a server that is down or wants a key, nor a model that is gone: that says nothing about this file.
+            gone = code in {401, 403, 404, 429, 502, 503, 504} or re.search(r"unload|reload|no models? |still loading", exc.response.text, re.I)
+            if not gone and model_fit.failed_on(store, model, att.id, summary_key(att)) >= FAILED_MOST:
                 store.save_file_summary(att.id, summary_key(att), "", model=model, at=datetime.now(timezone.utc).isoformat())
                 model_fit.done_with(store, model, att.id)
             if request_refused(exc.response):  # it said no to this one, and answers: the others may go

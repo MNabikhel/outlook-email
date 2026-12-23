@@ -114,3 +114,29 @@ def test_an_error_inside_a_200_is_not_an_empty_answer(settings):
                 assert reader.read(PACKET) is None
     assert "ran out of memory" in failure_note(chat.value)
     assert "ran out of memory" in reader.stats.stopped_reason
+
+
+@pytest.fixture
+def two_files(store, mail):
+    email = mail["Q4 budget draft"]
+    for att in email.attachments:
+        att.extracted_text = f"{att.filename} body. " + "The team reviewed onboarding and payment runs. " * 60
+    store.upsert_email(email)
+    return email
+
+
+def _waiting(store):
+    return store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model="stand-in")
+
+
+@pytest.mark.parametrize("post", [
+    _error_in_a_200("Model unloaded."),
+    lambda h: h.send(404, {"error": "Invalid model identifier"}),
+    lambda h: h.send(503, {"error": "Service unavailable"}),
+])
+def test_a_model_that_is_gone_never_marks_a_file_as_summarized(store, settings, two_files, post):
+    with _server(settings, post=post):
+        for _run in range(file_summaries.FAILED_MOST + 2):
+            notes: list[str] = []
+            assert file_summaries.summarize_files(store, settings, limit=10, model="stand-in", notes=notes) == 0
+            assert notes and len(_waiting(store)) == 2, "both are still to be summarized"
