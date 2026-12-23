@@ -57,7 +57,11 @@ def _stuck(asked: threading.Event, closed: threading.Event, started: bool):
             handler.wfile.flush()
         asked.set()
         handler.connection.settimeout(20)
-        if not handler.rfile.read(1):  # returns once CloseDesk closes the connection
+        try:
+            hung_up = not handler.rfile.read(1)  # returns once CloseDesk closes the connection
+        except ConnectionError:  # closed with some of the reply not read yet: Windows says "reset"
+            hung_up = True
+        if hung_up:
             closed.set()
 
     return post
