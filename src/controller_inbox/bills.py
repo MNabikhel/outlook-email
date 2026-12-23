@@ -103,7 +103,6 @@ _RETAINAGE = when_used(r"\b(?:retainage|retention)\b", re.I)
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 
 # "Amount due: $0.00", "Balance due 0.00": a receipt, or an invoice already paid.
-_NOTHING_DUE = when_used(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
 
 
 # The page as it was worked out last (and for one email that is done), and what each email brought to it, each under the
@@ -689,7 +688,7 @@ def _nothing_due(text: str) -> bool:
         at = text.find(zero)
         while at >= 0:
             if not (at and text[at - 1] in "0123456789.,"):
-                return bool(_NOTHING_DUE.search(text))
+                return who_owes.says_nothing_due(text)
             at = text.find(zero, at + 1)
     return False
 
