@@ -951,11 +951,12 @@ def test_every_past_digest_is_listed_and_steps_to_the_ones_beside_it(settings, s
 
 def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loaded):
     base = loaded.get_email("demo-newsletter")
-    for i in range(230):
-        email = copy.deepcopy(base)
-        email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
-        loaded.upsert_email(email)
-        loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
+    with loaded.transaction() as conn:  # saved together: one at a time took most of the test's time on Windows
+        for i in range(230):
+            email = copy.deepcopy(base)
+            email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
+            loaded.upsert_email(email, conn=conn)
+            loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00", conn=conn)
     client = TestClient(create_app(settings, loaded))
     total = len(loaded.flagged(limit=1000))
     assert total >= 230

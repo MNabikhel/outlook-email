@@ -161,14 +161,17 @@ def test_a_reply_deep_in_a_long_invoice_thread_is_no_duplicate_and_is_read_quick
     first = _record("e000", sender="ar@coastalprint.com", mid="<m0@coastalprint.com>", invoices=["CP-5521"],
                     threading={"to": ["ap@taz.com"]}, received="2026-10-01T09:00:00+00:00")
     first.created_at = "2026-10-01T09:00:00+00:00"
-    store.upsert_email(first)
+    thread = [first]
     for n in range(1, 300):
         sender = "ap@taz.com" if n % 2 else "ar@coastalprint.com"
         record = _record(f"e{n:03d}", sender=sender, mid=f"<m{n}@x>", invoices=["CP-5521"], received=f"2026-10-{1 + n // 24:02d}T{n % 24:02d}:00:00+00:00",
                          threading={"in_reply_to": f"m{n - 1}@x" if n > 1 else "m0@coastalprint.com", "references": ["m0@coastalprint.com", *[f"m{k}@x" for k in range(max(1, n - 19), n)]],
                                     "to": ["ar@coastalprint.com" if sender == "ap@taz.com" else "ap@taz.com"]})
         record.created_at = record.received_at
-        store.upsert_email(record)
+        thread.append(record)
+    with store.transaction() as conn:  # saved together: one at a time took most of the test's time on Windows
+        for record in thread:
+            store.upsert_email(record, conn=conn)
     reply = RawMessage(id="new", subject="RE: Invoice CP-5521", sender_name="", sender_email="ap@taz.com", received_at=START + timedelta(days=20),
                        body_text="Any news on invoice CP-5521?", body_preview="", has_attachments=False, source="folder",
                        internet_message_id="<new@taz.com>", threading={"in_reply_to": "m299@x", "references": ["m0@coastalprint.com", *[f"m{k}@x" for k in range(281, 300)]],
