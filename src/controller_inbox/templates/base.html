@@ -112,6 +112,7 @@
       {% if shortcut_new %}<p class="notice" role="status">{{ shortcut_new }}</p>{% endif %}
       {# Today shows the progress bar while mail is processed: "Processing started" above it would say it twice. #}
       {% if notice and notice_key not in (notices_in_place | default([])) and not (notice_key == 'processing' and page == 'home' and job.state == 'running') %}<p class="notice">{{ notice }}</p>{% endif %}
+      {% if take_back %}<form method="post" action="{{ take_back.action }}" class="take-back">{% for name, value in take_back.fields.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}"/>{% endfor %}<button type="submit" class="ghost tiny">Undo</button></form>{% endif %}
       {% if done_said %}<noscript><p class="notice">{{ done_said }}</p></noscript>{% endif %}
       {% block body %}{% endblock %}
     </main>
