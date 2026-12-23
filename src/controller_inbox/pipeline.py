@@ -24,7 +24,7 @@ from controller_inbox.extract import (
     sha256_bytes,
     without_long_blanks,
 )
-from controller_inbox.models import EVERYDAY_CATEGORIES, AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
+from controller_inbox.models import EVERYDAY_CATEGORIES, ActionStatus, AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.file_kinds import has_text
 from controller_inbox.fraud import (
@@ -43,6 +43,7 @@ from controller_inbox.fraud import (
 from controller_inbox.patterns import when_used
 from controller_inbox.profile import is_finance
 from controller_inbox.store import Store, invoice_key
+from controller_inbox.the_day import days_said
 
 
 VERDICT_FLAGS = {"fraud_cleared", "fraud_confirmed"}
@@ -276,6 +277,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         received_on=anchor,
         entered_elsewhere=_only_talks(check, said)
         or _only_asks_when_paid(me, body_read)
+        or _only_reminds(store, me, holders, body_read, as_of=anchor)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ctx.ours),
     )
@@ -956,7 +958,7 @@ def _classify(
         known = names_one_we_have(store, settings, me, own_words(body))
     duplicate = bool(fields.primary_invoice and _repeats(store, me, holders if copies is None else copies, conversation or set(), own_file=own_file, fraud=fraud,
                                                                asks=not own_file and mail_words.asks_when_paid(subject, own_words(body)),
-                                                               cancels=not own_file and _cancels(fields.primary_invoice, subject, body, [])))
+                                                               cancels=not own_file and _cancels(fields.primary_invoice, subject, body, []), body=body))
     classified = classify_email(
         subject=subject,
         body=body,
@@ -1179,7 +1181,34 @@ def _another_vendors(me, other) -> bool:
     return not any(domain in sent_to and domain not in FREEMAIL for domain in domains) and not passes_for(*domains)
 
 
-def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "", asks: bool = False, cancels: bool = False) -> list[str]:
+def _reminds_of(store: Store, one, bill, body: str) -> bool:
+    """Whether the email ``one``, with no file, only reminds of the invoice ``bill`` brought: the same company, number and
+    sum, sent after it, and asking for no sooner day. ``body``: what ``one`` says."""
+    if one.invoice_file or not bill.invoice_file or not one.invoice_key or one.invoice_key != bill.invoice_key:
+        return False
+    if (hasattr(bill, "category") and attachments_locked(bill)) or _doubtful(bill) or _doubtful(one) or not _one_company(one, bill):
+        return False
+    reply_to = getattr(one, "reply_to", "")
+    if reply_to and domain_of(reply_to) != domain_of(one.sender_email):
+        return False
+    if (bill.received_at or "") > (one.received_at or "") or (getattr(one, "amount", None) and one.amount != bill.amount):
+        return False
+    own = own_words(read_part(body or ""))
+    return plain_bills.reminds(one.subject, own)
+
+
+def _only_reminds(store: Store, me, holders: list[str], body: str, *, as_of: date) -> bool:
+    """A reminder of an invoice whose task is still to do: that task is the one, unless it asks for a sooner day."""
+    for head in store.email_heads([other for other in holders if other != me.id]):
+        if not _reminds_of(store, me, head, body) or store.is_done(head.id):
+            continue
+        due = next((task.due_date for task in store.get_email(head.id).actions if task.source == "invoice" and task.status != ActionStatus.DONE), "")
+        if due and not any(as_of.isoformat() <= said.day < due for said in days_said(own_words(read_part(body)), as_of=as_of)):
+            return True
+    return False
+
+
+def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, own_file: bool, fraud: str = "", asks: bool = False, cancels: bool = False, body: str = "") -> list[str]:
     """The other emails with ``me``'s invoice number (``holders``: all that have it), as possible duplicates.
 
     Each email is judged on itself, never by trusting another, and comes out the same whichever is read first. A
@@ -1202,6 +1231,11 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     found = [other for other in found if not (other in conversation and other in heads and _talk(heads[other]))]
     if _doubtful(me, fraud):
         return found
+    # A reminder with no file is no second copy of the invoice it reminds of, whichever of the two is looked at.
+    if me.invoice_file:
+        found = [other for other in found if other not in heads or heads[other].invoice_file or not _reminds_of(store, heads[other], me, store.get_email(other).body_text)]
+    else:
+        found = [other for other in found if other not in heads or not _reminds_of(store, me, heads[other], body)]
     found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in ONLY_NAMES_IT]
     own = company.own_mail(me, ())  # its own company is no customer
@@ -1557,6 +1591,7 @@ def score_again(
         received_on=anchor,
         entered_elsewhere=_only_talks(check, said)
         or _only_asks_when_paid(me, said)
+        or _only_reminds(store, me, holders, said, as_of=anchor)
         or _paid_word(store, email, ours)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ours),
@@ -1617,7 +1652,7 @@ def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
     _as_when_first_read(me)
     me.attachments = email.attachments
     return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud, asks=_asks_when_paid(email),
-                    cancels=not me.invoice_file and _cancels(email.extracted.primary_invoice, email.subject, email.body_text, []))
+                    cancels=not me.invoice_file and _cancels(email.extracted.primary_invoice, email.subject, email.body_text, []), body=email.body_text)
 
 
 def follow_hold_change(store: Store, settings: Settings, email: EmailRecord, *, now: datetime | None = None) -> None:
