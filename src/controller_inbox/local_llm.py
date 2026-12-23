@@ -701,6 +701,10 @@ def _pick_model(
         names = {item: {item, (keys or {}).get(item, item)} for item in chat}
         mine = [item for item in chat if remembered and remembered in names[item]]
         others = [item for item in chat if not reader or reader not in names[item]]
+        # Only the page reader is left (loading it for a scan can push the chat model out): the chat model is asked
+        # for again, so the page reader doesn't take over. Picked in Setup to answer, it is the remembered one.
+        if lm_studio and not (mine or others) and remembered != reader and remembered in ids and not document_reader(remembered):
+            return remembered
         return (mine or others or chat)[0]
     if lm_studio:
         return remembered if remembered in ids and not document_reader(remembered) else ""

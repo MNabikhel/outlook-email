@@ -85,3 +85,34 @@ def test_a_model_swapped_before_the_summaries_is_the_one_they_are_kept_under(sto
     assert server.asked and set(server.asked) == {CODER}
     waiting = store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model=CODER)
     assert not waiting, "each is kept as this model's answer, not asked of it again every run"
+
+
+def test_the_page_reader_left_alone_in_memory_does_not_take_over_the_mail(settings, monkeypatch):
+    settings.llm = None
+    settings.vision_model = CODER  # stands for a general model chosen in Setup to read scans
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    server = LMStudio(loaded=[CHAT])
+    _serve(monkeypatch, server)
+    reader = _reader(settings, server)
+    reader.read(_packet())
+    server.loaded = [CODER]  # loading it for a scan pushed the chat model out of memory
+    server.asked.clear()
+    reader.read(_packet())
+    assert set(server.asked) == {CHAT} and reader.model == CHAT
+    assert local_llm.remembered_model(settings) == CHAT
+    local_llm._status_cache.clear()
+    assert check_model(settings).model == CHAT  # nor does the next run begin with the page reader
+
+
+def test_the_page_reader_picked_to_answer_is_followed(settings, monkeypatch):
+    settings.llm = None
+    settings.vision_model = CODER
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    server = LMStudio(loaded=[CHAT])
+    _serve(monkeypatch, server)
+    reader = _reader(settings, server)
+    reader.read(_packet())
+    assert local_llm.use_chat_model(settings, CODER) == ""
+    server.asked.clear()
+    reader.read(_packet())
+    assert set(server.asked) == {CODER}
