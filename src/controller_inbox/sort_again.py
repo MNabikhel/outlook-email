@@ -120,11 +120,13 @@ class Was:
     held: bool
     open: frozenset[str]
     tasks: frozenset[str]
+    days: dict[str, str | None]  # the due day of each task still to do, or put away with its email
 
     @classmethod
     def of(cls, email: EmailRecord) -> Was:
         return cls(email.folder, email.extracted.primary_amount_text, fraud.attachments_locked(email),
-                   frozenset(item.id for item in email.actions if item.status == ActionStatus.OPEN), frozenset(item.id for item in email.actions))
+                   frozenset(item.id for item in email.actions if item.status == ActionStatus.OPEN), frozenset(item.id for item in email.actions),
+                   {item.id: item.due_date for item in email.actions if item.status != ActionStatus.DONE})
 
 
 @dataclass
@@ -136,7 +138,7 @@ class Changes:
     before: dict[str, Was] = field(default_factory=dict)
 
     def count(self, store: Store) -> dict[str, int]:
-        found = {"sorted": self.sorted, "moved": 0, "amounts": 0, "tasks_gone": 0, "tasks_new": 0, "held": 0, "failed": self.failed}
+        found = {"sorted": self.sorted, "moved": 0, "amounts": 0, "tasks_gone": 0, "tasks_new": 0, "days": 0, "held": 0, "failed": self.failed}
         ids = list(self.before)
         for start in range(0, len(ids), 200):
             for email_id, email in store.get_emails(ids[start : start + 200]).items():
@@ -145,6 +147,7 @@ class Changes:
                 found["amounts"] += now.amount != was.amount
                 found["tasks_gone"] += len(was.open - now.tasks)
                 found["tasks_new"] += len(now.open - was.tasks)
+                found["days"] += sum(now.days[task] != day for task, day in was.days.items() if task in now.days)
                 found["held"] += now.held and not was.held
         return found
 
@@ -198,6 +201,7 @@ def said(counts: dict[str, int]) -> str:
         some("amounts", "amount was corrected", "amounts were corrected"),
         some("tasks_gone", "task went", "tasks went"),
         some("tasks_new", "task was added", "tasks were added"),
+        some("days", "due day changed", "due days changed"),
         some("held", "is now held as possible payment fraud", "are now held as possible payment fraud"),
     ) if part]
     out = f"{_emails(counts.get('sorted', 0))} sorted again. {', '.join(parts) if parts else 'Nothing changed'}."

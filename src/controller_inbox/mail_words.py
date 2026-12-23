@@ -14,9 +14,13 @@ from functools import lru_cache
 
 from controller_inbox.patterns import when_used
 
-# A sentence ends at ".", "!" or "?", but not at a month's short form: "by Oct. 15, 2026" is one date.
+# A sentence ends at ".", "!" or "?", but not at a month's short form ("by Oct. 15, 2026" is one date) or a title
+# before a name ("reimburse Mrs. Kelly"). "4 Oak Dr. Please sign" is two: no name starts with those words.
 SENTENCE_SPLIT = when_used(
-    r"(?<=[.!?])(?<!\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)(?<!\bsept\.)\s+|\n+", re.IGNORECASE
+    r"(?<=[.!?])(?<!\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)(?<!\bsept\.)"
+    r"(?:(?<!\bmr\.)(?<!\bmrs\.)(?<!\bms\.)(?<!\bdr\.)(?<!\bfr\.)(?<!\brev\.)\s+"
+    r"|\s+(?=(?:please|can\s+you|could\s+you|would\s+you|also|then|thanks|thank\s+you|let\s+me)\b))|\n+",
+    re.IGNORECASE,
 )
 # Mail programs break long lines at about 72 characters: a long line that ends mid-sentence goes on in the next one,
 # unless that starts a list item or a line of its own ("Owen - bank recs by Friday").
@@ -1230,6 +1234,30 @@ def tax_return_due(subject: str, own: str) -> bool:
     return any(_RETURN_DUE.search(part) and not _ASKS.search(part) for part in sentences(f"{subject}\n{unwrap(own)}"))
 
 
+_TAX_OFFICE = when_used(
+    r"(?i)\b(?:department\s+of\s+(?:the\s+)?(?:taxation|revenue|treasury|tax\w*)|(?:revenue|tax(?:ation)?)\s+department|treasury|internal\s+revenue|irs|"
+    r"franchise\s+tax\s+board|comptroller|tax\s+(?:office|commission|collector|administration))\b")
+# "or a penalty of $500.00 will be assessed", "may result in a penalty of $500.00": not charged yet.
+_THREATENED = when_used(r"(?i)\b(?:will|may|shall|could|would|can)\s+(?:be\s+(?:assessed|imposed|charged|added|applied)|(?:result\s+in|apply))\b")
+# The sum is the penalty itself: not "your $1,200.00 is overdue and a penalty will be assessed".
+_PENALTY_SUM = when_used(r"(?i)\bpenalt(?:y|ies)\s+(?:of\s+)?(?:up\s+to\s+)?\$\s?\d|\$\s?\d[\d,]*(?:\.\d\d)?\s+(?:late(?:[- ]filing)?\s+)?penalty\b")
+_OWED_NOW = when_used(
+    r"(?i)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|you\s+(?:now\s+)?owe|(?:has|have)\s+been\s+(?:assessed|imposed|charged)|was\s+(?:assessed|imposed|charged)|"
+    r"voucher|pay|payment|payable|remit)\b")
+
+
+def from_a_tax_office(sender: str) -> bool:
+    return bool(_TAX_OFFICE.search(sender))
+
+
+def only_threatens_a_penalty(sender: str, text: str) -> bool:
+    """Whether a tax office names no sum but a penalty it has yet to charge: something to act on, with nothing to pay."""
+    if not from_a_tax_office(sender) or _OWED_NOW.search(text):
+        return False
+    sums = [part for part in sentences(unwrap(text)) if re.search(r"\$\s?\d|\b\d[\d,]*\.\d\d\b", part)]
+    return bool(sums) and all(_PENALTY_SUM.search(part) and _THREATENED.search(part) and len(re.findall(r"\$\s?\d", part)) == 1 for part in sums)
+
+
 _WANTS_W9 = when_used(
     r"\b(?:send|provide|return|submit|complete|e-?mail|forward|upload|attach|needs?|requires?|request\w*|fill\s+(?:out|in)|have|get|missing|update)\b" + _REST + r"{0,80}?\bw-?9s?\b|"
     r"\bw-?9s?\b" + _REST + r"{0,30}?\b(?:needed|required|requested?|missing|on\s+file|expired)\b",
@@ -1246,10 +1274,18 @@ _GIVES_W9 = when_used(
 _OFFERS_W9 = when_used(r"\b(?:our|my)\s+(?:\w+\s+)?w-?9|\byou\s+need\b|^\W*need\b[^?]*\?|\bavailable\b|\bupon\s+request\b", re.IGNORECASE)
 
 
+# "Did Ridgeway send you a W-9?", "Did you get a W-9 from Ridgeway?": whether you have someone else's.
+_ASKS_IF_YOU_GOT = when_used(
+    r"\b(?:did|has|have)\s+(?!(?:you|i|we)\b)(?:[\w&'.-]+\s+){1,5}?(?:send|sent|give|given|gave|e-?mail(?:ed)?)\s+(?:you|us)\b"
+    r"|\b(?:did|have)\s+(?:you|we)\s+(?:ever\s+|already\s+)?(?:get|got|gotten|receive[d]?)\b[^?]{0,60}\bw-?9\b[^?]{0,30}\bfrom\s+(?!(?:you|us)\b)",
+    re.IGNORECASE,
+)
+
+
 def wants_a_w9(subject: str, own: str) -> bool:
     """Whether the email asks for your W-9, and brings none itself."""
     text = f"{subject}\n{unwrap(own)}"
-    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) for part in sentences(text)) and not _GIVES_W9.search(text)
+    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) and not _ASKS_IF_YOU_GOT.search(part) for part in sentences(text)) and not _GIVES_W9.search(text)
 
 
 def sends_the_w9(sentence: str) -> bool:

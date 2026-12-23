@@ -1487,7 +1487,8 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
 # "Reply today", "can you send it tomorrow morning?": a day with no "by" before it, for something asked of the reader.
 _ASK_VERB = when_used(
     r"(?i)\b(?:reply|respond|answer|(?<!to )ask|get\s+back|call|phone|ring|send|resend|forward|confirm|check|review|look|approve|sign|pay|release|process|post|enter|update|fix|correct|"
-    r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have)\b"
+    r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have|"
+    r"(?<=please )(?:bank|deposit)(?!\s+on\b)|(?<=you )(?:bank|deposit)(?!\s+on\b))\b"
 )
 _DAY_ALONE = when_used(
     r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>(?<!days of )today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
