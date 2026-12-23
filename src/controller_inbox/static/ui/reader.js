@@ -1,7 +1,7 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
@@ -148,9 +148,17 @@ function copyBox(d, ctx) {
   const c = d.copy;
   if (!c) return null;
   const say = async (answer, button) => {
-    button.disabled = true;
+    // Busy, not switched off: switching it off would drop the keyboard off the page.
+    if (button.getAttribute("aria-disabled") === "true") return;
+    button.setAttribute("aria-disabled", "true");
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
+      // The question goes once answered: the keys go to the heading, never to another button (a second Enter).
+      const heading = button.contains(document.activeElement) && button.closest(".rd")?.querySelector(".rd-subject");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
       // Closing this copy marks this email done, so it can be taken back. Closing the others can't be, from here.
       const undo = async () => {
         try {
@@ -164,7 +172,7 @@ function copyBox(d, ctx) {
       toast(result.message, answer === "same" || answer === "other" ? { tone: "ok", ms: 8000, action: "Undo", onAction: undo } : { tone: "ok", ms: 7000 });
       ctx.reload(true);
     } catch (error) {
-      button.disabled = false;
+      button.removeAttribute("aria-disabled");
       toast(error.message, { tone: "error", ms: 8000 });
     }
   };
@@ -743,6 +751,8 @@ function message(d) {
 
 /* ---------- Fraud check ---------- */
 
+const RELEASE_WORDS = "This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
+
 function fraudPanel(d, ctx) {
   const f = d.fraud;
   const level = f.level || "none";
@@ -750,6 +760,11 @@ function fraudPanel(d, ctx) {
   const left = kept(d.id, "fraud") || {};
   note.value = left.note || "";
   const verdict = async (choice) => {
+    // On a held email these answers can let it go and open its files: asked first.
+    if (choice.startsWith("safe") && (d.locked || f.held)) {
+      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
+      if (!(await askFirst(`${asked} ${RELEASE_WORDS}`))) return;
+    }
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
       toast(result.message, { tone: "ok", ms: 6000 });
@@ -951,6 +966,7 @@ function correction(d, ctx) {
       reason.focus();
       return toast("Say briefly why the category was wrong.", { tone: "error" });
     }
+    if (clears() && !(await askFirst(`Not fraud? ${RELEASE_WORDS}`))) return;
     try {
       toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value, release: clears() })).message, { tone: "ok", ms: 6000 });
       keep(d.id, "correction", null);

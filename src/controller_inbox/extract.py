@@ -15,7 +15,7 @@ from dateutil import parser as date_parser
 from controller_inbox import money
 from controller_inbox.classify import reads_as_credit, strip_html_comments
 from controller_inbox import bill_lines, file_kinds, long_scans, ocr, tables
-from controller_inbox.documents import TRACKED, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
+from controller_inbox.documents import HIDDEN_TEXT, HIDDEN_TEXT_RE, TRACKED, cap, decode_text, extract_document, markup_table_text, pdf_text, without_deletions
 from controller_inbox.models import ExtractedFields
 from controller_inbox.ocr import MAX_PIXELS, image_text
 from controller_inbox.patterns import when_used
@@ -1664,7 +1664,7 @@ def _next_part(text: str, printed: set[float], as_of: date) -> tuple[str, float]
 
 # A total on a line of its own, and whether it is printed as a credit ("Total due 757.00 CR").
 _TOTAL_LINE = when_used(
-    r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+total|total(?:[ \t]+(?:amount[ \t]+)?due)?|balance(?:[ \t]+due)?|amount[ \t]+due)\b[ \t:|]*[$€£]?[ \t]?[\d,]+\.\d\d([ \t]?CR\b)?"
+    r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+total|total(?:[ \t]+(?:amount[ \t]+)?due)?|balance(?:[ \t]+due)?|amount[ \t]+due)\b[ \t:|]*[$€£]?[ \t]?[\d,]+\.\d\d([ \t]?CR\b(?!\.?[ \t]{0,3}cards?\b))?"
 )
 
 
@@ -1692,6 +1692,45 @@ def _before_statement(text: str) -> str:
         return text
     own = text[: page.start()]
     return own if re.search(r"(?i)\binvoice\b", own) and (OWED_RE.search(own) or _TOTAL_RE.search(own)) else text
+
+
+# A part of the total said to be paid already, on a line of its own: "Less deposit (2,500.00)", "Amount paid 2,500.00",
+# "Less: deposit paid -2,500.00". Not "Deposit required", nor "Less deposit due now".
+_PAID_LINE = when_used(
+    r"(?im)^[ \t]*(?P<less>less\b[ \t:]*)?(?P<what>deposits?|down[ \t-]?payment|retainer|amount[ \t]+paid|paid[ \t]+to[ \t]+date|payments?)"
+    r"(?P<paid>[ \t]+(?:paid|received))?(?:[ \t]+(?:on[ \t]+)?\d{1,2}/\d{1,2}/\d{2,4})?[ \t:|]*"
+    r"(?P<minus>[-(\u2212][ \t]?)?[$€£]?[ \t]?(?P<minus2>-)?(?P<sum>\d[\d,]*\.\d\d)[ \t]?\)?[ \t|]*$"
+)
+_STRUCK_BALANCE = when_used(r"(?i)\b(?:balance|amount[ \t]+(?:now[ \t]+)?due|pay[ \t]+this[ \t]+amount)\b[^\n]*?\d\.\d\d")
+_WHOLE_TOTAL = when_used(r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|grand)[ \t]+)?total\b[^\n]*?(?<![\d,.])(\d[\d,]*\.\d\d)[ \t|]*$")
+
+
+def paid_off(text: str, as_of: date) -> bool:
+    """Whether what was taken off under a bill's "Total" comes to all of it, so nothing is left to pay."""
+    if _PAID_LINE.search(text) is None:
+        return False
+    total = _owed(text, [], as_of)[0]
+    return total is not None and _less_paid(text, total) is None
+
+
+def _less_paid(text: str, total: float | None) -> float | None:
+    """What is left of a "Total" with money taken off under it and no balance line: the total less what was paid. None
+    when more was paid than the total, or all of it: there is no sum to ask for."""
+    if total is None or _STRUCK_BALANCE.search(text):
+        return total
+    at = next((m.end() for m in _WHOLE_TOTAL.finditer(text) if parse_amount(m.group(1)) == total), None)
+    if at is None:
+        return total
+    paid = Decimal(0)
+    for line in _PAID_LINE.finditer(text, at):
+        what = line.group("what").lower()
+        taken = line.group("less") or line.group("paid") or line.group("minus") or line.group("minus2")
+        if taken or "paid" in what:
+            paid += Decimal(line.group("sum").replace(",", ""))
+    if not paid:
+        return total
+    left = Decimal(str(total)) - paid
+    return float(left) if left > 0 else None
 
 
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
@@ -1762,7 +1801,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
-_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura)", re.IGNORECASE)
+# "Total TTC" (with all taxes) says it is French on its own.
+_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|total\s+ttc\b)", re.IGNORECASE)
 _NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _NOT_IN_FULL = when_used(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
 _NO_DISCOUNT = when_used(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)
@@ -1947,8 +1987,10 @@ _HIDDEN_SHEET = when_used(r'^\[sheet "[^\n]* hidden\]\n(?:(?!\[sheet ")[^\n]*(?:
 
 
 def on_show(text: str) -> str:
-    """A workbook's text without its hidden sheets: last year's invoice or a price list, hidden and not gone, isn't
-    what the invoice says."""
+    """A file's text without a workbook's hidden sheets or a document's hidden words: last year's invoice or a price
+    list, hidden and not gone, isn't what the invoice says."""
+    if HIDDEN_TEXT in text:
+        text = HIDDEN_TEXT_RE.sub("", text)
     return _HIDDEN_SHEET.sub("", text) if " hidden]\n" in text else text
 
 
@@ -1961,12 +2003,26 @@ def without_long_blanks(text: str) -> str:
     return _LONG_BLANK.sub(r"\1\2", text)
 
 
+# "Qty 3 500,00 €" is three at 500,00, not three thousand five hundred: neither is read.
+_QUANTITY_BEFORE = when_used(r"(?i)(?<![^\W\d_])(?:qty|qt[ée]|quantity|quantit[ée]|menge)\.?[ \t]*[:=]?[ \t]*(?:" + _MARK + r"[ \t]*)?$")
+
+
+def _counted_first(match: re.Match[str], group: int) -> bool:
+    """Whether a figure with a space in it starts with a quantity, by the word before it."""
+    if not re.search(r"\d\s\d", match.group(group)):
+        return False
+    start = match.start(group)
+    return _QUANTITY_BEFORE.search(match.string[max(0, start - 20) : start]) is not None
+
+
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
     text = without_long_blanks(text)
-    hidden = ""
+    hidden = as_typed = ""
     if " hidden]\n" in text:
         hidden = _one_row_tables("\n".join(_HIDDEN_SHEET.findall(text)))  # only its bank numbers count
-        text = on_show(text)
+    if HIDDEN_TEXT in text:
+        as_typed = HIDDEN_TEXT_RE.sub(r"\1", text)  # a bank number's label may be shown and its digits not
+    text = on_show(text)
     text = _DUE_ON_THIS.sub(r"\1", text)
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
@@ -1989,6 +2045,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     figures = [(m, 1) for pattern in (AMOUNT_RE, AMOUNT_WORDS_RE, AMOUNT_AFTER_RE) for m in pattern.finditer(text)] + [(m, 2) for m in in_cells]
     placed: list[tuple[int, float]] = []
     for match, group in figures:
+        if _counted_first(match, group):
+            continue
         amount = parse_amount(_marked(match, group))
         if amount is not None and 0.01 <= amount <= MAX_AMOUNT:
             marked.append((amount, _currency(match, group)))
@@ -2009,6 +2067,9 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if total is not None and total not in amounts[:8]:
         amounts = [total, *[amount for amount in amounts if amount != total]]
     payable, not_owed = _owed(text, placed, as_of)
+    whole_total, payable = payable, _less_paid(text, payable)
+    if payable is not None and payable != whole_total:
+        marked.append((payable, next((mark for amount, mark in marked if amount == whole_total), "")))
     if not invoices and payable is not None:
         invoices = _notice_number(text)
     if payable is not None and payable not in amounts[:8]:
@@ -2027,7 +2088,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         vendors = _unique([extra_vendor, *vendors])
     last4: list[str] = []
     mentions_account = False
-    whole = f"{text}\n{hidden}"
+    whole = f"{text}\n{hidden}\n{as_typed}"
     numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(whole)) + list(ROUTING_RE.finditer(whole)) if not is_ledger_account(m)]
     # The bank numbers that are masked are bank numbers here too: an IBAN or account number written in groups
     # ("DE89 3704 0044 0532 0130 00"), or after a dash. Its label holds no digits, so the match's digits are the number's.

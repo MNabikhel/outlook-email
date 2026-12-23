@@ -9,13 +9,13 @@ from __future__ import annotations
 import difflib
 import re
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 from controller_inbox import asked, bills, payapp
 from controller_inbox.config import Settings
-from controller_inbox.clock import parse_stamp
+from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key
@@ -69,6 +69,10 @@ _SAID = set(
     subs contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
 )
 MOST = 12  # bills an answer lists
+
+
+def _away(row: dict[str, Any]) -> str:
+    return f" (put away until {row['later']})" if row.get("later") else ""
 
 
 def drawn_on(rows: list[dict[str, Any]]) -> list[str]:
@@ -314,7 +318,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         lines.append(f"{note} {some if rows else none}")
         if stands.kind == "ok" and not rows:
             # "Checked out, OK to pay it" isn't counted as an OK with more said beside it, but it was written.
-            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}" for row in stands.written[:MOST]]
+            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}{_away(row)}" for row in stands.written[:MOST]]
         lines += [_bill_line(row, numbers) for row in rows[:MOST]]
         if len(rows) > MOST:
             lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
@@ -461,6 +465,9 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
 
 def asks_what_is_owed(question: str) -> bool:
     """Whether a question asks what is owed in all, and names nobody, no day and no amount."""
+    from controller_inbox.assistant import _IN_A_CURRENCY
+
+    question = _IN_A_CURRENCY.sub(" ", question)  # the answer gives each currency on its own
     return _owed_and_no_more(question) if _IN_ALL.search(question) and not _WHO_IS_OWED.search(question) and not _PAID.search(question) else False
 
 
@@ -663,6 +670,8 @@ def owes_one(question: str) -> bool:
 
 def and_them(last: str, question: str, store: Store, settings: Settings, today: date) -> str:
     """"And Harbor?" after "how much do we owe Summit?": the same of Harbor, when it has a bill in Bills to pay. "" otherwise."""
+    if (sent := _SENT_ASKED.match(last)) and (other := _AND_WHO.match(question)) and not _A_TIME.search(other["who"]):
+        return last[: sent.start("who")] + other["who"] + last[sent.end("who") :]  # "and Harbor?": did theirs come?
     without = re.match(r"\W*(?:and\W+|but\W+)?(?:except|excluding|besides|other\s+than|apart\s+from|not\s+counting|not\s+including|leaving\s+out|without)\b(?!\s+(?:an?|the|due)\b)", question, _I)
     owes = owes_one(last) or asks_what_is_owed(last)
     if len(question) > 80 or not (owes or without and asked.names_due(last) and re.search(rf"\b{_BILLS}\b", last, _I)):
@@ -765,7 +774,7 @@ def discounts_answer(rows: list[dict[str, Any]], numbers: dict[str, int]) -> str
     for row in rows:
         name = row["invoice"] or row["pay_app"]
         amount = " and ".join(bills.totals([row]))
-        lines.append(f"- **{row['vendor']}** · {' '.join(part for part in (name, amount) if part)}: {row['discount']['line']} [{numbers[row['id']]}]")
+        lines.append(f"- **{row['vendor']}** · {' '.join(part for part in (name, amount) if part)}: {row['discount']['line']}{_away(row)} [{numbers[row['id']]}]")
     lines.append("Bills to pay, in the left menu, shows each bill's own words about its discount.")
     return "\n".join(lines)
 
@@ -902,6 +911,9 @@ def none_of_theirs(store: Store, settings: Settings, question: str, today: date)
     first = {word: row["vendor"] for row in rows if not row["vendor"].startswith("Vendor not read") for word in _spaced_words(row["vendor"])}
     near = next((first[close[0]] for term in terms if len(term) > 3 and (close := difflib.get_close_matches(term, first, n=1, cutoff=0.8))), "")
     said = f"Bills to pay has no bill from “{' '.join(_as_typed(term, question) for term in terms)}” that isn't marked done."
+    # A held one is not "no bill": it is there, and not to pay.
+    if of_vendor(bills.board(store, settings, today)["held"], terms):
+        said += " What came from them is held as possible payment fraud: verify by phone before paying anything."
     return said + (f" It has one from {near}: ask *how much do we owe {near}?* for theirs." if near else "")
 
 
@@ -991,3 +1003,77 @@ def said_of(rows: list[dict[str, Any]]) -> str:
         name = row["invoice"] or row["pay_app"]
         out.append((f"{name}: " if name else "") + "; ".join(part for part in said if part))
     return " · ".join(out)
+
+
+# "Did Cobalt send their invoice?": the vendor, then only their invoice (no W-9, no "did we send", no "to Summit").
+_SENT_ASKED = when_used(
+    r"^\W*(?:(?:and|so|ok|okay|also)\W+)*(?:did|has|have)\s+(?P<who>[^?.!\n]{2,40}?)\s+(?:(?:already|yet|ever|actually)\s+)?"
+    r"(?P<verb>send|sent|bill(?:ed)?|invoiced?)(?:\s+(?:us|me))?(?:\s+(?:in\s+)?(?:their|thier|the|a|an|its|his|her|our))?"
+    r"(?:\s+(?:(?P<which>this|last)\s+month(?:['’]?s)?|(?P<named>january|february|march|april|may|june|july|august|september|october|november|december)(?:['’]s)?))?"
+    r"(?P<thing>\s+(?:invoices?|bills?))?"
+    r"(?:\s+(?:yet|already|(?:in|for)\s+(?P<month>january|february|march|april|may|june|july|august|september|october|november|december)|(?P<when>this|last)\s+month|to\s+us|to\s+me))*\W*$", _I)
+
+
+_AND_WHO = when_used(r"^\W*(?:and|what\s+about|how\s+about)\s+(?P<who>[\w'’& .]{2,40}?)\W*$", _I)
+
+
+def did_they_send(store: Store, settings: Settings, question: str, today: date) -> tuple[str, list[str]] | None:
+    """Whether the invoice of the vendor a question names has come: yes with the day, or no and since when, and what
+    Month-end says of it. The words, and the emails they rest on. None for any other question, or no such vendor."""
+    from controller_inbox import company, month_end, monthly_bills
+
+    asked_it = _SENT_ASKED.match(question)
+    if asked_it is None or (asked_it["verb"].lower() in ("send", "sent") and not asked_it["thing"]):
+        return None
+    words = [word for word in re.findall(r"[a-z0-9&]+", re.sub(r"['’]s\b", "", asked_it["who"].lower())) if word not in ("the", "our", "friends", "at", "folks", "people")]
+    if not words:
+        return None
+    ids = store.invoice_ids_between((today - timedelta(days=400)).isoformat(), (today + timedelta(days=2)).isoformat())
+    every = month_end._read_bills(store, settings, ids, today, bills.held_near(store), company.ours(store, settings))
+
+    def fits(name: str) -> bool:
+        theirs = re.findall(r"[a-z0-9&]+", name.lower())
+        return all(word in theirs for word in words)
+
+    vendors = [vendor for vendor in monthly_bills.by_vendor(every) if fits(vendor.shown)]
+    if len(vendors) != 1:
+        return None
+    vendor = vendors[0]
+    theirs = monthly_bills._once(one for one in vendor.bills if not one.not_bill and not one.asks and one.counts)
+    if not theirs:
+        return None
+    named = (asked_it["named"] or asked_it["month"] or "").lower()
+    month = today.replace(day=1)
+    if named:
+        number = "jan feb mar apr may jun jul aug sep oct nov dec".split().index(named[:3]) + 1
+        month = date(today.year - (number > today.month), number, 1)
+    elif (asked_it["which"] or asked_it["when"] or "").lower() == "last":
+        month = (month - timedelta(days=1)).replace(day=1)
+    came = [one for one in theirs if (one.day.year, one.day.month) == (month.year, month.month)]
+    if named:  # "the November invoice", which may have come in December
+        came = [one for one in theirs if monthly_bills._is_for(one, month)] or came
+
+    def said_of(one) -> str:
+        what = " ".join(part for part in (one.number, one.amount_label) if part)
+        return f"{what + ', ' if what else ''}came {day_words(one.day.isoformat(), today)}"
+
+    out = []
+    if came:
+        shown = came[-3:]
+        out.append(f"Yes. **{vendor.shown}**'s invoice {'; and '.join(said_of(one) + f' [{n}]' for n, one in enumerate(shown, start=1))}.")
+        ids = {one.id for one in shown}
+        again = [one for one in vendor.bills if one.id not in ids and not one.asks and any(monthly_bills.is_copy(one, first) for first in shown)][:3]
+        for one in again:
+            out.append(f"Another copy of it came {day_words(one.day.isoformat(), today)} [{len(shown) + 1}].")
+            shown = [*shown, one]
+    else:
+        shown = theirs[-1:]
+        out.append(f"No. No invoice from **{vendor.shown}** for {month:%B} is in your mail. The last one, {said_of(shown[0])} [1].")
+        page = month_end.board(store, settings, today, month)
+        for where, words_said in (("expected", "Month-end lists it as missing"), ("waiting", "Month-end says it isn't due yet"), ("unsure", "Month-end isn't sure it is missing")):
+            for row in page[where]:
+                if set(row["names"]) & vendor.names:
+                    out.append(f"{words_said}: {row['usual']}." + (f" {row['why'].rstrip('.')}." if row["why"] else ""))
+    if any(vendor.names & monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "") for row in store.held_mail()):
+        out.append("An email from them is held as possible payment fraud and isn't shown here: check by phone, on a number you already have.")
+    return "\n".join(out), list(dict.fromkeys(one.id for one in shown))

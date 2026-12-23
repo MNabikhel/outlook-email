@@ -1590,6 +1590,15 @@ def _held_file_name(filename: str, number: int) -> str:
     return f"held file {number}{suffix.group(0).lower() if suffix else ''}"
 
 
+HELD_SUBJECT = "Held as possible payment fraud"
+
+
+def held_subject(subject: str) -> str:
+    """A held email's subject as the chat and a model may have it: one with a figure in it (a sum, an account, an
+    invoice number) is its sender's words to act on, so it isn't said. "Updated bank details" stays, to know it by."""
+    return HELD_SUBJECT if re.search(r"[\d$€£]", subject or "") else subject
+
+
 def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord":
     """The email as a model may be given it. A reply quoting held mail keeps only what its sender wrote above the
     quote, and an email with held mail or its files attached goes without those, so a colleague's ordinary reply
@@ -1600,7 +1609,8 @@ def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | Non
 
     if attachments_locked(email):
         named = [replace(att, filename=_held_file_name(att.filename, number)) for number, att in enumerate(email.attachments, start=1)]
-        return replace(email, attachments=named) if named else email
+        subject = held_subject(email.subject)
+        return replace(email, subject=subject, attachments=named) if named or subject != email.subject else email
     held = _held_in(store, email, near)
     quotes, files = held.quotes, held.files
     if not quotes and not files:

@@ -713,7 +713,8 @@ function renderItems() {
   const undrawn = shown.length - S.rows;
   const ul = h(
     "ul",
-    { class: "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
+    // Where every row is of one category, saying it on each tells nothing.
+    { class: shown.length > 1 && shown.every((item) => item.data.category_label && item.data.category_label === shown[0].data.category_label) ? "items one-kind" : "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
     shown.slice(0, S.rows).map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem, onNotBill: (bill) => setBill(bill, "not_bill") }))
   );
   ul.addEventListener("focus", () => {
@@ -1343,14 +1344,16 @@ function showDigest(date) {
 
 /** AP coding's workbook, opened in Excel. */
 async function openCodes(button) {
-  button.disabled = true;
+  // Busy, not switched off: switching it off would drop the keyboard off the page.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const reply = await postJSON("/coding/open");
     toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: 8000 });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.disabled = false;
+  button.removeAttribute("aria-disabled");
 }
 
 /** The workbook read again, and its codes looked for on every invoice. */
@@ -2004,7 +2007,9 @@ function taskSaid({ left, closed, bill, held }, title) {
 
 /** One of Today's changes, with Undo, and Today read again after both. */
 async function onToday(button, ask, undo, said) {
-  button.disabled = true;
+  // Busy, not switched off: the keys stay on it until Today is drawn again.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const done = await onItsWay(ask());
     afterChange(done.counts);
@@ -2020,7 +2025,7 @@ async function onToday(button, ask, undo, said) {
       }
     }, 8000);
   } catch (error) {
-    button.disabled = false;
+    button.removeAttribute("aria-disabled");
     toast(error.message, { tone: "error" });
   }
 }
@@ -2941,9 +2946,28 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+/* One top heading for a screen reader. Beside a list, the list's title is it, and what is in the reading pane (a
+   page's lead, an email's subject, and the headings under it) is told one level down. Where the list is out of sight
+   (a page of its own, a narrow window) the reading pane's own stands. The headings look the same either way. */
+function levelHeadings() {
+  const under = listPane.getClientRects().length > 0 && Boolean($("h1", listPane));
+  for (const heading of reader.querySelectorAll("h1, h2, h3, h4, h5")) {
+    if (under) heading.setAttribute("aria-level", String(Number(heading.tagName[1]) + 1));
+    else heading.removeAttribute("aria-level");
+  }
+}
+
+function followHeadings() {
+  const watch = new MutationObserver(levelHeadings);
+  for (const pane of [listPane, reader]) watch.observe(pane, { childList: true, subtree: true });
+  watch.observe(ws, { attributes: true, attributeFilter: ["class"] });
+  window.addEventListener("resize", levelHeadings);
+}
+
 /* ---------- Start ---------- */
 
 async function boot() {
+  followHeadings();
   buildRail();
   themeButton();
   replace($(".palette-icon"), icon("search", 15));

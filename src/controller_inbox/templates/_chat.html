@@ -7,7 +7,7 @@
       <small data-chat-model{{ ' data-active' if model.active else '' }}>{% if model.active %}Answers from {{ model.model }} {{ model.where }}{% else %}No local model running: I'll look things up instead{% endif %}</small>
     </div>
     <div class="chat-tools">
-      <button type="button" class="icon" data-action="chat-history" title="Past conversations" aria-label="Past conversations"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
+      <button type="button" class="icon" data-action="chat-history" title="Past conversations" aria-label="Past conversations" aria-expanded="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></button>
       <button type="button" class="icon" data-action="new-chat" title="New conversation" aria-label="New conversation"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></button>
       {% if not chat_window %}
       <button type="button" class="icon" data-action="expand-chat" title="Larger" aria-label="Make larger" aria-pressed="false"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
