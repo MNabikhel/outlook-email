@@ -110,12 +110,40 @@ _DEMANDS = when_used(
 )
 
 
+# "HP-100 should be paid", "I will confirm it is paid on Friday", "it is paid Friday": not paid yet, or not known to be.
+_WILL_SEE = when_used(r"(?:\bwill|'ll|\bgoing\s+to)\s+(?:\w+\s+){0,2}?(?:confirm|check|verify|see|make\s+sure|ensure|let\s+(?:you|me|us)\s+know)\b|\b(?:make\s+sure|ensure|so\s+that|to\s+see\s+that)\b", re.IGNORECASE)
+_AHEAD = when_used(r"(?:\b(?:will|shall|should|would|may|might|must|expect\w*|plan\w*|hop(?:e|es|ing)|needs?\s+to|ha(?:s|ve)\s+to|going\s+to|before|after)\b|'ll\b)", re.IGNORECASE)
+_PAST_PAID = when_used(r"\b(?:was|were|has\s+been|have\s+been)\b", re.IGNORECASE)
+_DAY_AHEAD = when_used(
+    r"^\W*(?:(?:on|this|next|by|come)\s+){0,2}(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|tomorrow\b|(?:next\s+)?week\b|(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|the\s+\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}/\d{1,2})",
+    re.IGNORECASE,
+)
+_NOW_PAID = when_used(r"\b(?:is|are|gets?|be)\b" + _REST + r"{0,30}?\b(?:paid|cleared|closed|settled)\b", re.IGNORECASE)
+
+
+def still_to_come(part: str, said: re.Match[str]) -> bool:
+    """Whether the words that would say it is paid only say that it will be, should be or is to be checked."""
+    before = re.split(r"[;:]|,\s+(?:and|but)\s+", part[: said.start()])[-1]
+    if _WILL_SEE.search(before):
+        return True
+    words = said.group(0)
+    if _PAST_PAID.search(words):
+        return bool(re.search(r"\b(?:will|should|would|may|might|must)\s*$|\b(?:will|should|would|may|might|must)\s+have\b", part[: said.end()], re.IGNORECASE))
+    if _AHEAD.search(before) or _AHEAD.search(words):
+        return True
+    return bool(_NOW_PAID.search(words) and _DAY_AHEAD.search(part[said.end() :]))
+
+
+def _says_it_was_paid(part: str) -> bool:
+    return any(not still_to_come(part, said) for said in _WAS_PAID.finditer(part))
+
+
 def settled(subject: str, own: str) -> bool:
     """Whether the sender writes that it is paid, cleared or taken back ("7601 and 7633 are both cleared", "never mind, I
     found your check"), and nothing in the email still asks for money."""
     parts = _parts("", own)
     said = [part for part in parts if not _IF.search(part) and not _ANOTHER_PAYMENT.search(part)
-            and (_NOTHING_OWED.search(part) or _TAKEN_BACK.search(part) or (_WAS_PAID.search(part) and not _NOT_YET.search(part)))]
+            and (_NOTHING_OWED.search(part) or _TAKEN_BACK.search(part) or (_says_it_was_paid(part) and not _NOT_YET.search(part)))]
     if not said:
         return False
     return not any(_DEMANDS.search(_NOTHING_OWED.sub(" ", part)) and part not in said and not _IF.search(part.replace("please pay", "").replace("please remit", "")) for part in parts)
