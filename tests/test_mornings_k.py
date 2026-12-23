@@ -54,11 +54,12 @@ def test_a_colleague_taking_back_their_own_leaves_the_others_ask(store, settings
     assert open_tasks(store)
 
 
-@pytest.mark.parametrize("who,reply,left", [(RAJ, "a", 0), (LENA, "a", 0), (LENA, "other", 1)])
-def test_who_may_say_drop_it(store, settings, who, reply, left):
+@pytest.mark.parametrize("who,reply,said", [(RAJ, "a", True), (LENA, "a", True), (LENA, "other", False)])
+def test_who_may_say_drop_it(store, settings, who, reply, said):
     mail(store, settings, "a", "Dana, please send me the P&L by Thursday.", subject="P&L")
     mail(store, settings, "b", "Dana, you can ignore it.", subject="RE: P&L", reply=reply, when=ASKED + timedelta(days=1), sender=who)
-    assert len(open_tasks(store)) == left
+    [task] = store.get_email("a").actions
+    assert task.status.value == "open" and ("may be settled" in task.detail) is said
 
 
 @pytest.mark.parametrize("then", ["Never mind, I found it. No need to reply.", "Take until Friday on this."])

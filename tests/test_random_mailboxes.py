@@ -270,13 +270,6 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
             elif kind == "statement":
                 mail(kind, at, sender, f"Statement of account - {vendor}",
                      f"Your statement of account as of {day(TODAY - timedelta(days=int(later)))}.\nInvoice {number} {money(bill.amount, currency)}\nBalance due: {money(bill.amount, currency)}")
-        chance = random.Random(f"{seed}-{number}")  # its own, so the rest of the mailbox stays as it was
-        if bill.form != "body" and not {"part", "corrected", "replacement_after_cancel"} & set(kinds) and len(mails) < size and chance.random() < 0.3:
-            # A reminder with no file that gives a lower balance: asked about on the bill, which stays as it is.
-            net = money(bill.amount - Decimal(chance.randint(1000, 4000)) / 100, currency)
-            credit = chance.choice(["Net of credit CM-99 the", "The"])
-            bill.mails.append(mail("balance_reminder", when(max(0.02, later / 3)), sender, chance.choice([f"Invoice {number}", f"RE: Invoice {number}", f"Reminder: {number}"]),
-                                   f"Friendly reminder, invoice {number} is due Monday. {credit} balance is {net}.", f"c-{number}" if chance.random() < 0.5 else ""))
         if rng.random() < 0.12:
             # You paid it, and marked the email that brings what was left (a reminder marked done alone takes nothing off).
             bill.done = [one.name for one in mails if one.name in bill.mails and one.kind in ("bill", "part", "corrected")][-1]

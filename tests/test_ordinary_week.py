@@ -27,10 +27,11 @@ def listed(store, settings):
 
 
 @pytest.mark.parametrize("words, owed", [
-    ("Order total $74.99, paid by card ending 1009.", False), ("Total $74.99. Paid with your Visa ending in 1009.", False),
+    ("Order total $74.99, paid by card ending 1009.", True),  # listed, as something else may be what the card paid
+    ("Total $74.99, please send a check. The setup was paid with card ending 1009.", True),
     ("Total due $74.99. It can be paid by card or check.", True),
 ])
-def test_a_receipt_paid_by_card_is_not_owed(store, settings, words, owed):
+def test_words_about_a_card_take_no_bill_off_the_list(store, settings, words, owed):
     mail(store, settings, "a", "Your invoice", f"Thank you for your order.\n{words}")
     assert any(bills.is_owed(bill) for bill in listed(store, settings)) is owed
 

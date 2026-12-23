@@ -1,8 +1,8 @@
 """A later email in a conversation that changes what was asked: "never mind", "take until Friday", "got it, thank
-you". The task made from the first email goes to Done, or moves to the new day, and the reply makes no second one.
+you". The task made from the first email says so, or moves to the new day, and the reply makes no second one. No
+reply closes a task: "never mind" can always be about something else, and an ask that closed by itself is lost.
 Only from who asked (or, to drop it, a colleague of theirs), only when it is clear which task is meant, and never a
-task about a bill. A reply that can be read two ways leaves the task open: the reply itself is there to read. Each
-reply acts once, so a task the user opens again, or gives another day, stays as they left it."""
+task about a bill. Each reply acts once, so a task the user gives another day stays as they left it."""
 
 from __future__ import annotations
 
@@ -105,7 +105,7 @@ _IT_MOVED = when_used(
     r"\b(?!(?-i:IT)\b)(?:it|this|that)(?:'s|\s+one)?\s+(?:(?:is|has|can|was)\s+)?(?:(?:now|been)\s+)?(?:moved|pushed|can\s+wait|fine\s+now)\b",
     re.IGNORECASE,
 )
-_TWO_THINGS = when_used(r"\band\b|,")
+_TWO_THINGS = when_used(r"\b(?:and|plus|with|as\s+well\s+as|in\s+addition\s+to|then)\b|,|\s[&+/]\s", re.IGNORECASE)
 # "Payroll is done, you can ignore that one": what is done with is named, and may be something else.
 _THIS_IS_DONE = when_used(r"([\w&$'-]+)\s+(?:is|are|was|were|has\s+been)\s+(?:all\s+)?(?:done|sorted|handled|covered|paid|fixed)\b"
                           r"|\b(?:done|sorted)\s+on\s+(?:the|that)\s+([\w&$'-]+)", re.IGNORECASE)
@@ -130,11 +130,6 @@ _SAYS_LITTLE = {
 _SETTLED = when_used(r"\b(?:found|got|have|has|sorted|handled|covered|done|sent|answered|resolved|solved|fixed|located|took\s+care|taken\s+care|figured)\b", re.IGNORECASE)
 _ALL_SET = when_used(r"\byou(?:'re|\s+are)\s+all\s+set\b(?!\s+(?:on|with|for)\b)", re.IGNORECASE)
 _CALLED_OFF = when_used(r"\s*(?:we|i)(?:'re|'m|\s+are|\s+am|'ve|\s+have)?\s+cancel\w*\b", re.IGNORECASE)
-# Said after a "never mind": it is wanted after all, or the "never mind" itself is taken back.
-_AFTER_ALL = when_used(
-    r"\bafter\s+all\b|\btoo\s+soon\b|\b(?:i|we)\s+(?:(?:do|did|still|actually|really|will)\s+)*(?:need|want)\b|\b(?:please\s+)?send\s+(?:it|them|that)\b|"
-    r"\b(?:scratch|ignore|disregard)\s+(?:that|(?:my|the)\s+(?:last|previous)\s+(?:e-?mail|message|note))\b|\bmy\s+(?:mistake|bad)\b", re.IGNORECASE)
-_NOT_AFTER_ALL = when_used(r"n't\b|\b(?:not|no\s+longer|no\s+need|never\s*mind|don\s?t)\b", re.IGNORECASE)
 _TELLS = {"was", "is", "are"}
 
 
@@ -227,8 +222,6 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if _BY_ITSELF.search(f"{later.subject}\n{own}"):
         return
     parts = mail_words.sentences(own)
-    if _wanted_again(store, later, earlier, own):
-        return
     if _chased(store, settings, later, earlier, own):
         return
     moved = [part for part in parts if _new_day(part)]
@@ -309,7 +302,7 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     changes: list[tuple[str, dict]] = []
     if dropped or (answered and (len(asks) == 1 or (len({email.id for email, _ in asks}) == 1 and _ANSWERS.search(own)))):
         for _email, task in asks:
-            changes.append((task.id, {"status": ActionStatus.DONE.value, "detail": f"{task.detail} No longer needed: {name} wrote so on {_said(sent)}."}))
+            changes.append((task.id, {"detail": f"{task.detail} {name} wrote on {_said(sent)} that it may be settled: mark it done if so."}))
     elif moved and len(asks) == 1:
         found = {one.day for part in moved for one in days_said(_OLD_DAY.sub(" ", part), as_of=sent)}
         if not found and any(_OLD_DAY.search(part) for part in parts):  # "No need for Monday, let's do it Wednesday" may stand in two sentences
@@ -322,31 +315,12 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         changes.append((task.id, {"due": day, "title": f"{MOVED_TITLE.sub('', task.title)} (now {said})", "detail": f"{task.detail.partition(' Moved to ')[0]} Moved to {said}: {name} wrote so on {_said(sent)}."}))
     else:
         return
-    # All in one: closed part way, the next look would take the ask still open for the only one, and close it too.
+    # All in one: stopped part way, the next look would say it twice.
     with store.transaction() as conn:
         for task_id, change in changes:
             store.settle_task(task_id, conn=conn, **change)
         store.set_state(f"followed:{later.id}", sent.isoformat(), conn=conn)
         _drop_its_own(store, later, conn=conn)
-
-
-def _wanted_again(store: Store, later: EmailRecord, earlier: list[EmailRecord], own: str) -> bool:
-    """"Sorry, we do need it after all" from whoever wrote "never mind": the task that closed is open again."""
-    who = (later.sender_email or "").lower()
-    if not _AFTER_ALL.search(own) or _NOT_AFTER_ALL.search(own) or store.get_state(f"followed:{later.id}"):
-        return False
-    before = [email for email in earlier if (email.sender_email or "").lower() == who]
-    note = f" No longer needed: {(later.sender_name or later.sender_email).strip()} wrote so on "
-    closed = [task for email in earlier for task in email.actions if task.status == ActionStatus.DONE and note in task.detail]
-    if not closed or not before or not store.get_state(f"followed:{before[-1].id}"):
-        return False  # only straight after the reply that took it back
-    if any(task.status == ActionStatus.OPEN for task in later.actions):
-        return False  # "Sorry, I still need the balance sheet" makes a task of its own
-    with store.transaction() as conn:
-        for task in closed:
-            store.settle_task(task.id, status=ActionStatus.OPEN.value, detail=task.detail.partition(note)[0], conn=conn)
-        store.set_state(f"followed:{later.id}", "again", conn=conn)
-    return True
 
 
 def _half_of(task, said: str, names: set[str]) -> bool:

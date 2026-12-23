@@ -54,8 +54,10 @@ def test_a_new_day_moves_the_task_and_makes_no_second_one(store, settings, then,
     "Got the figures, thank you! All set.",
     "Signed copy received by the bank - you're all set, nothing more needed.",
 ])
-def test_what_is_taken_back_or_had_goes(store, settings, then):
-    assert two(store, settings, then) == []
+def test_what_is_taken_back_or_had_says_so_and_stays(store, settings, then):
+    """No reply closes a task: it can always be about something else."""
+    assert len(two(store, settings, then)) == 1
+    assert any("may be settled" in task.detail for task, _email in store.list_actions(status=None))
 
 
 @pytest.mark.parametrize("then", [
@@ -77,7 +79,8 @@ def test_a_stranger_cannot_drop_a_task(store, settings):
 def test_read_the_other_way_round_it_is_the_same(store, settings):
     mail(store, settings, "b", "Never mind, no need to reply.", subject="RE: P&L", reply="a", when=ASKED + timedelta(days=1))
     mail(store, settings, "a", "Dana, please send me the P&L by Thursday.", subject="P&L")
-    assert open_tasks(store) == []
+    [task] = store.get_email("a").actions
+    assert task.status.value == "open" and "may be settled" in task.detail
 
 
 def test_a_close_calendar_gives_you_your_lines_only(store, settings):

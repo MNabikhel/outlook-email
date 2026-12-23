@@ -746,30 +746,6 @@ _A_CONDITION = when_used(r"\b(?:if|unless|fee|fees|surcharge|late|interest|may\s
 _ANOTHER_PAYMENT = when_used(r"\b(?:prior|previous|last|earlier|deposit|retainer|down\s+payment|first\s+(?:half|payment|instal+ment)|open|remaining|rest|once|when|next)\b", re.IGNORECASE)
 
 
-# A receipt's own line: "Order total $74.99, paid by card ending 1009", "Paid with your Visa ending in 1009". It starts so,
-# or says it as done; not "could not be paid with", "to be paid with", "orders paid with".
-_PAID_BY_CARD = when_used(
-    r"(?:^\W*|[,;|]\s*|\b(?:was|were|has\s+been|is)\s+)paid\s+(?:in\s+full\s+)?(?:by|with|via|using)\s+(?:your\s+)?(?:(?:credit|debit)\s+)?"
-    r"(?:card|visa|master\s?card|amex|american\s+express|discover)\s*(?:card\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)",
-    re.IGNORECASE,
-)
-_CARD_DIDNT_PAY = when_used(
-    r"n't\b|\?|\b(?:not|no|never|nothing|cannot|unable|unless|until|once|when|if|would|could|can|will|must|should|to\s+be|please|pending|fail\w*|declin\w*|expir\w*|reject\w*|revers\w*|refus\w*|"
-    r"return\w*|refund\w*|dispute\w*|charge\s?back|unsuccessful|bounced|unpaid|still|balance|remain\w*|outstanding|previous|last|prior|partial\w*|deposit)\b",
-    re.IGNORECASE,
-)
-
-
-def _paid_by_card(text: str) -> bool:
-    """Whether a receipt says a card paid it, and nothing anywhere in it says or doubts otherwise: a bill left off the
-    list is worse than a receipt too many on it."""
-    parts = [part for part in sentences(_straight(text)) if part.strip()]
-    said = [part for part in parts if _PAID_BY_CARD.search(part) and not _ANOTHER_PAYMENT.search(part)]
-    if not said or any(_CARD_DIDNT_PAY.search(part) for part in said):
-        return False
-    return not re.search(r"(?i)\b(?:declin|fail|bounc|revers|charge\s?back|unpaid|unsuccessful|could\s+not|unable|not\s+(?:been\s+)?paid|past\s+due|overdue)", _straight(text))
-
-
 def _says(pattern: re.Pattern[str], text: str) -> bool:
     """``pattern`` in a sentence about this payment that sets no condition ("a 3% fee will be charged to your card if ...")."""
     return any(pattern.search(part) and not _A_CONDITION.search(part) and not _ANOTHER_PAYMENT.search(part) for part in sentences(_straight(text)))
@@ -893,7 +869,7 @@ def paid_already(head: str, text: str) -> bool:
         return False
     titled = any(_RECEIPT.search(line) and not _ANOTHER_PAYMENT.search(line) and not re.search(r"\battached|\bwill\b", line, re.IGNORECASE) for line in (head or "").splitlines())
     titled = titled or any(_STAMPED_PAID.search(line) for line in (head or "").splitlines())
-    return titled or _says(_CHARGED, text) or _says(_PAID_ALREADY, text) or _paid_by_card(text) or (_says(_COLLECTED, text) and not _SOME_LEFT.search(text))
+    return titled or _says(_CHARGED, text) or _says(_PAID_ALREADY, text) or (_says(_COLLECTED, text) and not _SOME_LEFT.search(text))
 
 
 _AUTO_PAY = r"auto(?:matic)?[\s-]?(?:pay(?:ments?)?|debit|draft)"

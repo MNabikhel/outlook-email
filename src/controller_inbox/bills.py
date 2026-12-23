@@ -1247,7 +1247,6 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                     other["note"] = other["note"] or SAME_NUMBER
             elif filed := next((other for other in theirs if _gives_a_lower_balance(bill, other)), None):
                 _say_the_balance(bill, filed)
-                continue
             elif theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
@@ -1324,7 +1323,7 @@ def _states_as_the_balance(bill: dict[str, Any]) -> bool:
 
 def _gives_a_lower_balance(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
     """Whether a later mail with no file, that reminds or names a balance, gives less than the invoice on file under the
-    same number: it isn't a second bill, and which sum holds is for you to check. Not a corrected invoice, and not the
+    same number: which sum holds is for you to check. Not a corrected invoice, and not the
     rest after a part payment that adds up (_pays_part)."""
     return bool(
         filed["_sha256"] and not bill["_sha256"] and not bill["_corrects"] and bill["amount"] and _states_as_the_balance(bill)
@@ -1339,7 +1338,8 @@ def _gives_a_lower_balance(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
 
 def _say_the_balance(bill: dict[str, Any], filed: dict[str, Any]) -> None:
     said = f"They give {fmt_money(bill['amount'], symbol=symbol_for(bill['currency']))} as the balance: check which holds"
-    bill["counted"], bill["note"], bill["_copy_of"] = False, said, (filed["id"], filed["key"])
+    # Both are added up: which holds is for you to say, and a sum too many is seen where one too few isn't.
+    bill["note"] = said
     filed["note"] = ". ".join(part for part in (filed["note"], said) if part)
 
 
@@ -1643,11 +1643,8 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
                 break
             if same and bill["amount"] is not None:
                 bill["_done_copy"] = other["id"], CAME_AFTER_DONE
-            # A lower balance that was here already when you marked the invoice done is not another bill.
-            if other["id"] not in apart and _gives_a_lower_balance(bill, other) and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
-                said = f"Gives {fmt_money(bill['amount'], symbol=symbol_for(bill['currency']))} as the balance of one you marked done: not added up"
-                bill["counted"], bill["note"], bill["_done_copy"] = False, said, (other["id"], said)
-                break
+            if other["id"] not in apart and _gives_a_lower_balance(bill, other):
+                bill["note"] = f"Gives {fmt_money(bill['amount'], symbol=symbol_for(bill['currency']))} as the balance of one you marked done: check it isn't paid"
             if _takes_the_place(other, bill, apart):
                 _mark_replaced(bill, other, ", which you marked done")
                 break

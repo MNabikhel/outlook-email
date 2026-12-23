@@ -31,8 +31,9 @@ def test_thanks_for_something_else_leaves_the_task_open(store, settings, then):
 
 
 @pytest.mark.parametrize("then", ["Got the P&L, thanks.", "Received your P&L this morning, thank you."])
-def test_thanks_for_what_was_asked_closes_it(store, settings, then):
-    assert not after(store, settings, then)
+def test_thanks_for_what_was_asked_is_said_on_the_task(store, settings, then):
+    assert after(store, settings, then)
+    assert any("may be settled" in task.detail for task, _email in store.list_actions(status=None))
 
 
 @pytest.mark.parametrize("then", [

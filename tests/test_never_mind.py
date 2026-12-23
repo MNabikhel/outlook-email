@@ -1,4 +1,4 @@
-"""A "never mind" closes what was asked only when the rest of the reply says nothing about anything else."""
+"""A "never mind" is said on the task it is about, which stays open: only you close a task."""
 
 from __future__ import annotations
 
@@ -22,7 +22,8 @@ def after(store, settings, *replies, ask=ASK):
             threading={"to": ["dana@alderquay.example"], **({"in_reply_to": "<m0@x>"} if n else {})},
         )
         process_message(raw, store, settings, now=NOW + timedelta(days=n))
-    return [(task.status.value, task.due_date) for task in store.get_email("m0").actions]
+    assert all(task.status.value == "open" for task in store.get_email("m0").actions)  # whatever the reply says
+    return [("said" if "may be settled" in task.detail else "open", task.due_date) for task in store.get_email("m0").actions]
 
 
 @pytest.mark.parametrize("reply", [
@@ -42,8 +43,8 @@ def test_words_about_something_else_leave_it_open(store, settings, reply):
     "Never mind, got the P&L from Lena.", "Never mind, we're cancelling the order.", "Dana, you can disregard this. Thank you, Raj", "Never mind, all sorted.",
     "Never mind, I got it from Priya.", "Never mind, I found it. You're all set.", "Please disregard my last email.",
 ])
-def test_words_that_only_take_it_back_close_it(store, settings, reply):
-    assert after(store, settings, reply) == [("done", "2027-02-25")]
+def test_words_that_only_take_it_back_are_said_on_the_task(store, settings, reply):
+    assert after(store, settings, reply) == [("said", "2027-02-25")]
 
 
 def test_what_the_figures_cover_is_no_new_day(store, settings):
@@ -63,18 +64,15 @@ def test_a_deadline_said_first_is_still_the_day(store, settings, line):
 
 
 @pytest.mark.parametrize("reply", ["Never mind, I found the P&L.", "I have the P&L now, never mind.", "Never mind, Lee sent the P&L.", "Never mind, got the P&L from Lee.", "Never mind, I found the balance sheet."])
-def test_half_of_an_ask_taken_back_leaves_it_open(store, settings, reply):
+def test_half_of_an_ask_taken_back_says_nothing(store, settings, reply):
     assert after(store, settings, reply, ask="Dana, please send me the P&L and the balance sheet by Thursday.") == [("open", "2027-02-25")]
 
 
-@pytest.mark.parametrize("reply", ["Sorry, we do need it after all.", "Scratch that, send it.", "Disregard that, my mistake.", "Please disregard my previous email.", "Spoke too soon - we need it."])
-def test_asked_for_again_after_a_never_mind_is_open_again(store, settings, reply):
-    assert after(store, settings, "Never mind.", reply) == [("open", "2027-02-25")]
-    task = store.get_email("m0").actions[0]
-    assert "No longer needed" not in task.detail
-    assert not [one for one in store.get_email("m2").actions if one.status.value == "open"]
-
-
-@pytest.mark.parametrize("reply", ["Thanks!", "We don't need it after all.", "Never mind, really."])
-def test_other_words_after_a_never_mind_leave_it_closed(store, settings, reply):
-    assert after(store, settings, "Never mind.", reply) == [("done", "2027-02-25")]
+@pytest.mark.parametrize("replies, ask", [
+    (["Never mind.", "We need it after all. No need to rush."], ASK), (["Never mind, I found it.", "The one I found is incomplete, so I'm back to needing yours."], ASK),
+    (["Got the trial balance, thanks!"], "Dana, please send me the trial balance plus the bank letter by Thursday."),
+    (["Got the trial balance, thanks!"], "Dana, please send me the trial balance by Thursday. The bank letter too."),
+    (["Got the deposit slip, thank you."], "Dana, what was the final Harbor retainer balance? Please send me the deposit slip by Thursday."),
+])
+def test_an_ask_is_never_lost_to_a_reply(store, settings, replies, ask):
+    assert after(store, settings, *replies, ask=ask)

@@ -33,26 +33,21 @@ def _rows(store, settings):
     return found, {bill["id"]: bill for group in found["groups"] for bill in group["bills"]}
 
 
-def _entry_tasks(store, settings):
-    client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"})
-    return [row for row in client.get("/api/tasks").json()["items"] if row["title"].startswith("Code and enter")]
-
-
 @pytest.mark.parametrize("subject", ["Invoice LS-4471", "RE: Invoice LS-4471", "Reminder: LS-4471"])
 @pytest.mark.parametrize("credit", [True, False])
-def test_the_lower_balance_is_asked_about_not_added(store, settings, subject, credit):
+def test_the_lower_balance_is_asked_about_and_both_count(store, settings, subject, credit):
     _original(store, settings)
     if credit:
         _mail(store, settings, "credit", "Credit memo CM-118", "Credit memo CM-118\nCredit amount: $420.50", sender=VENDOR, days=3)
     _reminder(store, settings, subject=subject, body=BALANCE if credit else "Friendly reminder, LS-4471 is due Monday. The balance is $8,000.00.")
     found, rows = _rows(store, settings)
-    assert found["totals"] == ["$8,420.50"]
+    # A sum too many is seen; a new charge taken for a balance and left out isn't.
+    assert found["totals"] == ["$16,420.50" if "rem" in rows else "$8,420.50"]
     assert rows["first"]["counted"]
     # With the credit memo named and no "Invoice" in the subject, the reminder is read as mail to look at, not as a bill.
     if not (credit and subject.startswith("Reminder")):
         assert SAYS in rows["first"]["note"]
-    assert "rem" not in rows or (not rows["rem"]["counted"] and SAYS in rows["rem"]["note"])
-    assert [row["email_id"] for row in _entry_tasks(store, settings) if not row.get("copy")] == ["first"]
+    assert "rem" not in rows or (rows["rem"]["counted"] and SAYS in rows["rem"]["note"])
 
 
 def test_different_bills_counts_both(store, settings):
@@ -75,16 +70,18 @@ def test_another_clients_reminder_is_its_own_bill(store, settings):
     assert _rows(store, settings)[0]["totals"] == ["$16,420.50"]
 
 
-def test_marking_the_invoice_done_leaves_no_balance_to_pay(store, settings):
+def test_marking_the_invoice_done_asks_about_the_balance(store, settings):
     _original(store, settings)
     _reminder(store, settings)
     client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"})
     assert client.post("/api/mail/first/done", json={"done": True}).status_code == 200
-    assert _rows(store, settings)[0]["totals"] == []
-    assert not [row for row in _entry_tasks(store, settings) if row["status"] == "open" and not row.get("copy")]
+    found, rows = _rows(store, settings)
+    assert found["totals"] == ["$8,000.00"] and "check it isn't paid" in rows["rem"]["note"]
 
 
 @pytest.mark.parametrize("words", [
+    "A handling charge of $600.00 was added to invoice LS-4471. The balance on the handling charge is $600.00, please pay.", "Sales tax was left off invoice LS-4471. The tax balance is $600.00, due December 30.",
+    "Invoice LS-4471, change order 2. The balance of $600.00 is due.",
     "Invoice LS-4471 for this month is $600.00, due December 30.\n--\nPay your balance online at pay.lakeside.example", "December charges for invoice LS-4471: $600.00, due December 30. Balance forward: $0.00.",
     "Phase 2 of invoice LS-4471 is complete. Amount due now $600.00. Contract balance after this: $5,000.00.", "Reminder that the second installment of invoice LS-4471, $600.00, is due December 30.",
     "An additional freight charge of $600.00 is due on invoice LS-4471, on top of the balance already billed.", "Please pay $600.00 for invoice LS-4471 by December 30. Questions about your account balance? Call us.",

@@ -408,8 +408,8 @@ def _tasks(store):
         return sorted(tuple(row) for row in conn.execute("SELECT title, status, COALESCE(due_date, '') FROM action_items"))
 
 
-@pytest.mark.parametrize("after", [True, False], ids=["after the task is closed", "before the reply is noted"])
-def test_a_reply_that_takes_back_one_ask_closes_no_other_after_a_kill(store, settings, monkeypatch, after):
+@pytest.mark.parametrize("after", [True, False], ids=["after the task says so", "before the reply is noted"])
+def test_a_reply_that_takes_back_one_ask_says_so_once_after_a_kill(store, settings, monkeypatch, after):
     _said_in_a_conversation(settings, "a1", "Please send me the Q4 accrual schedule by Thursday.")
     _said_in_a_conversation(settings, "a2", "Please send me the fixed asset rollforward by Thursday.", reply_to="a1", hour=10, subject="Re: Q4 accruals")
     folder_mail.ingest_folder(store, settings, now=NOW)
@@ -424,7 +424,9 @@ def test_a_reply_that_takes_back_one_ask_closes_no_other_after_a_kill(store, set
             folder_mail.ingest_folder(store, settings, now=NOW)
     again = Store(settings.db_path)
     folder_mail.ingest_folder(again, settings, now=NOW)
-    assert [(title.split()[4], status) for title, status, _due in _tasks(again)] == [("Q4", "open"), ("fixed", "done")]
+    assert [(title.split()[4], status) for title, status, _due in _tasks(again)] == [("Q4", "open"), ("fixed", "open")]
+    with again.connect() as conn:
+        assert [row[0].count("may be settled") for row in conn.execute("SELECT detail FROM action_items ORDER BY title")] == [0, 1]
 
 
 def _dies_at_mark(monkeypatch, store):
