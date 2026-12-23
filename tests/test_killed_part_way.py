@@ -273,3 +273,20 @@ def test_a_database_set_aside_keeps_its_changes_after_a_kill_between_the_renames
     backups.put_back(settings, copy)
     backups.opens(settings)
     assert Store(database).real_mail_count() == 1
+
+
+def test_a_file_added_to_a_chat_is_never_left_half_written(store, settings, monkeypatch):
+    chat_id = "0123456789abcdef"
+    store.create_chat(chat_id, "Notes")
+    chats.add_file(store, settings, chat_id, "notes.txt", "text/plain", b"Utilities $400.00\n" * 20)
+    write = Path.write_bytes
+
+    def killed_half_way(path, data):
+        write(path, data[: len(data) // 2])
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", killed_half_way)
+        with pytest.raises(Killed):
+            chats.add_file(store, settings, chat_id, "notes.txt", "text/plain", b"Rent $900.00\n" * 20)
+    assert (chats.files_dir(settings, chat_id) / "notes.txt").read_bytes() == b"Utilities $400.00\n" * 20
