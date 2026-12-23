@@ -19,12 +19,13 @@ from pathlib import Path
 
 import pytest
 
-from controller_inbox import bills, bills_asked, later, month_end, services
+from controller_inbox import bills, bills_asked, later, month_end, same_bill, services, sort_again
 from controller_inbox.config import Settings
-from controller_inbox.models import RawMessage
+from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.pipeline import process_message
 from controller_inbox.store import Store
+from pdffactory import Text, build_pdf
 
 ME = "dana.reed@horizongoods.example"
 TODAY = date(2026, 12, 22)
@@ -35,6 +36,23 @@ VENDORS = [  # name, currency
     ("Pine Office", "USD"), ("Nordwind Logistik", "EUR"), ("Alder Freight", "EUR"),
 ]
 COLLEAGUE = ("Mike Reyes", "mike.reyes@horizongoods.example")
+CLIENTS = ("Bluebell Bakery Ltd", "Cedar Dental Group")
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def attached(rows: list[str], name: str, form: str) -> RawAttachment:
+    """The lines of a bill as a PDF, or as a workbook with a label and its value side by side."""
+    if form == "pdf":
+        data, kind = build_pdf([[Text(60, 740 - 24 * n, row, 11) for n, row in enumerate(rows)]]), "application/pdf"
+    else:
+        from openpyxl import Workbook
+
+        book, out = Workbook(), io.BytesIO()
+        for row in rows:
+            book.active.append(row.split(": ", 1))
+        book.save(out)
+        data, kind = out.getvalue(), XLSX
+    return RawAttachment(f"{name}.{form}", f"{name}.{form}", kind, len(data), data)
 
 
 @dataclass
@@ -46,6 +64,7 @@ class Mail:
     body: str
     talk: str
     kind: str = ""
+    files: list[RawAttachment] = field(default_factory=list)
 
 
 @dataclass
@@ -61,10 +80,13 @@ class Bill:
     done: str = ""  # the email you marked done
     put_away: str = ""
     reminder_done: str = ""  # a reminder alone, or the bill a later one superseded, marked done: the money is still owed
+    client: str = ""  # whose bill it is, when a bookkeeper gets two clients' bills
+    form: str = "body"  # how it came: "body", "pdf" or "xlsx"
+    not_bill: bool = False
 
     @property
     def to_pay(self) -> bool:
-        return not (self.old or self.on_hold or self.done)
+        return not (self.old or self.on_hold or self.done or self.not_bill)
 
     @property
     def key(self) -> tuple[str, str, str]:
@@ -101,9 +123,9 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
         used.add(cents)
         return Decimal(cents) / 100
 
-    def mail(kind: str, at: datetime, sender: tuple[str, str], subject: str, body: str, talk: str = "") -> str:
+    def mail(kind: str, at: datetime, sender: tuple[str, str], subject: str, body: str, talk: str = "", files: list | None = None) -> str:
         name = f"m{seed}-{len(mails)}"
-        mails.append(Mail(name, min(at, NOW - timedelta(minutes=5)), sender, subject, body, talk or f"c-{name}", kind))
+        mails.append(Mail(name, min(at, NOW - timedelta(minutes=5)), sender, subject, body, talk or f"c-{name}", kind, files or []))
         return name
 
     def lines(bill: Bill, sum_: Decimal, issued: date) -> str:
@@ -112,12 +134,24 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
             out.append(f"Due date: {day(bill.due)}")
         return "\n".join(out)
 
+    def document(bill: Bill, sum_: Decimal, issued: date, name: str) -> RawAttachment:
+        head = [bill.vendor, "INVOICE", *([f"Bill to: {bill.client}"] if bill.client else [])]
+        return attached(head + lines(bill, sum_, issued).split("\n"), name, bill.form)
+
+    def sent(kind: str, at: datetime, sender: tuple[str, str], subject: str, above: str, bill: Bill, issued: date, talk: str = "") -> str:
+        """An email that brings the bill the way this bill comes: in its own words, or as a file."""
+        if bill.form == "body":
+            return mail(kind, at, sender, subject, f"{above}{lines(bill, bill.amount, issued)}", talk)
+        return mail(kind, at, sender, subject, f"{above}The invoice is attached.", talk, [document(bill, bill.amount, issued, f"Invoice {bill.number}")])
+
     def when(days: float) -> datetime:
         return NOW - timedelta(days=days)
 
     numbers = 0
     while len(mails) < size:
         vendor, currency = rng.choice(vendors)
+        if rng.random() < 0.15:  # one vendor billing in both currencies
+            currency = "EUR" if currency == "USD" else "USD"
         sender = (vendor, address(vendor))
         numbers += 1
         number = f"{''.join(word[0] for word in vendor.split()).replace('PO', 'PF')}-{4000 + numbers * 7}"  # "PO-4007" is a purchase order
@@ -137,8 +171,28 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
             bill = Bill(number, vendor, currency, amount(), due)
         issued = TODAY - timedelta(days=age)
         first_at = when(age + rng.random() * 0.2)
-        bill.mails.append(mail("bill", first_at, sender, f"Invoice {number}", lines(bill, bill.amount, issued), f"c-{number}"))
+        bill.form = rng.choice(["body", "body", "pdf", "xlsx"])
+        twin = None
+        if not bill.old and rng.random() < 0.08:  # two clients with the same invoice number from one vendor, each its own file
+            bill.client, bill.form = CLIENTS[0], rng.choice(["pdf", "xlsx"])
+            twin = Bill(number, vendor, currency, amount(), bill.due, client=CLIENTS[1], form=bill.form)
+        other = None
+        if not bill.old and not twin and rng.random() < 0.08:  # two bills in one email, a file each
+            numbers += 1
+            bill.form = rng.choice(["pdf", "xlsx"])
+            other = Bill(f"{number.split('-')[0]}-{4000 + numbers * 7}", vendor, currency, amount(), bill.due, form=bill.form)
+            name = mail("bill", first_at, sender, f"Invoices {bill.number} and {other.number}", "Two invoices are attached.", f"c-{number}",
+                        [document(one, one.amount, issued, f"Invoice {one.number}") for one in (bill, other)])
+            bill.mails.append(name)
+            other.mails.append(name)
+            owed.extend([bill, other])
+            continue
+        bill.mails.append(sent("bill", first_at, sender, f"Invoice {number}", "", bill, issued, f"c-{number}"))
         owed.append(bill)
+        if twin:
+            twin.mails.append(sent("bill", first_at + timedelta(minutes=2), sender, f"Invoice {number}", "", twin, issued))
+            owed.append(twin)
+            continue
         if bill.old:
             continue
         kinds = rng.sample(KINDS, rng.choice([0, 0, 1, 1, 2]))
@@ -153,7 +207,7 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
                                        f"Hello,\n\nThis is a reminder that invoice {number} is still unpaid.\n\n{lines(bill, bill.amount, issued)}", f"c-{number}" if rng.random() < 0.5 else ""))
             elif kind == "copy":
                 subject = rng.choice([f"FW: Invoice {number}", f"Invoice {number}", f"Copy of invoice {number}"])
-                bill.mails.append(mail(kind, at, sender, subject, lines(bill, bill.amount, issued)))
+                bill.mails.append(sent(kind, at, sender, subject, "", bill, issued))
             elif kind == "part":
                 paid = (bill.amount * Decimal(rng.choice(["0.25", "0.4", "0.5"]))).quantize(Decimal("0.01"))
                 left = bill.amount - paid
@@ -164,10 +218,13 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
                 mail(kind, at, sender, f"Reminder: invoice {number}", f"Hello,\n\nInvoice {number} is still unpaid. Please arrange payment.", f"c-{number}" if rng.random() < 0.5 else "")
             elif kind == "forward":
                 quoted = f"From: {vendor} <{sender[1]}>\nSent: {day(issued)} 9:00 AM\nTo: Mike Reyes\nSubject: Invoice {number}\n\n{lines(bill, bill.amount, issued)}"
-                bill.mails.append(mail(kind, at, COLLEAGUE, f"FW: Invoice {number}", f"Please pay.\n\n{quoted}"))
+                if bill.form == "body":
+                    bill.mails.append(mail(kind, at, COLLEAGUE, f"FW: Invoice {number}", f"Please pay.\n\n{quoted}"))
+                else:  # the file comes along with what the colleague passes on
+                    bill.mails.append(mail(kind, at, COLLEAGUE, f"FW: Invoice {number}", "Please pay.", files=[document(bill, bill.amount, issued, f"Invoice {number}")]))
             elif kind == "corrected":
                 bill.amount = amount()
-                bill.mails.append(mail(kind, at, sender, f"Corrected invoice {number}", f"Corrected invoice - replaces the one sent before.\n{lines(bill, bill.amount, issued)}"))
+                bill.mails.append(sent(kind, at, sender, f"Corrected invoice {number}", "Corrected invoice - replaces the one sent before.\n", bill, issued))
             elif kind == "hold" and sum(other.number == number for other in owed) == 1:  # a number two vendors use isn't held
                 mail(kind, at, COLLEAGUE, f"Invoice {number} from {vendor}", f"Dana,\n\nPlease hold payment on {vendor} invoice {number} until they fix the delivery.\n\nMike")
                 bill.on_hold = True
@@ -178,7 +235,7 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
                 numbers += 1
                 mail(kind, at, sender, f"Invoice {old} cancelled", f"Invoice {old} has been cancelled. Invoice {old}-R replaces it.")
                 bill.number, bill.amount, bill.on_hold = f"{old}-R", amount(), False
-                bill.mails = [mail("bill", at + timedelta(minutes=3), sender, f"Invoice {bill.number}", f"This invoice replaces {old}.\n{lines(bill, bill.amount, issued)}")]
+                bill.mails = [sent("bill", at + timedelta(minutes=3), sender, f"Invoice {bill.number}", f"This invoice replaces {old}.\n", bill, issued)]
                 break
             elif kind == "scam":
                 mail(kind, at, (vendor, sender[1].replace(".example", "-billing.example")), f"Updated bank details - invoice {number}",
@@ -217,7 +274,7 @@ def feed(store: Store, settings: Settings, mails: list[Mail]) -> None:
     for one in mails:
         process_message(RawMessage(
             id=one.name, subject=one.subject, sender_name=one.sender[0], sender_email=one.sender[1], received_at=one.at, body_text=one.body,
-            body_preview="", has_attachments=False, attachments=[], internet_message_id=f"<{one.name}@x>", conversation_id=one.talk, threading={"to": [ME]},
+            body_preview="", has_attachments=bool(one.files), attachments=list(one.files), internet_message_id=f"<{one.name}@x>", conversation_id=one.talk, threading={"to": [ME]},
         ), store, settings, now=NOW)
 
 
@@ -244,6 +301,9 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     listed = [bill for bill in rows if bills.is_owed(bill)]
     have = sorted((bill["invoice"], f"{bill['amount']:.2f}" if bill["amount"] is not None else "?", bill["currency"] or "USD") for bill in listed)
     want = sorted(bill.key for bill in truth if bill.to_pay)
+    # A reminder of a bill you said is no bill stays in sight, with no amount and adding nothing.
+    not_bills = {bill.number for bill in truth if bill.not_bill}
+    have = [one for one in have if not (one[1] == "?" and one[0] in not_bills)]
     for one in sorted(set(want) - set(have)):
         found.append(f"MISSING from the total: {one}")
     for one in sorted(set(have)):
@@ -251,7 +311,7 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
         if extra > 0:
             found.append(f"ADDED {'twice' if one in want else 'wrongly'}: {one}")
     for bill in truth:  # a bill that vanishes is the worst
-        if not bill.done and not any(row["invoice"] == bill.number and row["id"] in bill.mails for row in rows):
+        if not (bill.done or bill.not_bill) and not any(row["invoice"] == bill.number and row["id"] in bill.mails for row in rows):
             found.append(f"VANISHED from Bills to pay: {bill.number}")
     sums = _sums([(currency, amount) for _n, amount, currency in want])
     totals = [fmt_money(sums[currency], symbol=symbol_for(currency)) for currency in sorted(sums, key=lambda code: "" if code == "USD" else code)]
@@ -260,7 +320,7 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
 
     # The spreadsheet.
     lines = list(csv.DictReader(io.StringIO(bills.as_csv(page))))
-    in_csv = sorted((line["invoice"], line["amount"], line["currency"]) for line in lines if line["in_total"] == "yes")
+    in_csv = sorted((line["invoice"], line["amount"], line["currency"]) for line in lines if line["in_total"] == "yes" and not (not line["amount"] and line["invoice"] in not_bills))
     if in_csv != have:
         found.append(f"CSV in_total differs from the page: {sorted(set(in_csv) ^ set(have))}")
     if len(lines) != len(rows) + len(page["held"]):
@@ -283,8 +343,13 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     actions = store.list_actions(status="open")
     copied = bills.copies(store, settings, TODAY, [action for action, _stub in actions])
     paying = {action.id for action, _stub in actions if action.source == "invoice" and action.title.startswith("Code and enter") and action.id not in copied}
+    together = {name for n, bill in enumerate(truth) for name in bill.mails if any(name in other.mails for other in truth[:n])}  # emails with two bills
+
+    def its(bill: Bill, email_id: str, words: str) -> bool:
+        return email_id in bill.mails and (email_id not in together or re.search(rf"{re.escape(bill.number)}(?![\w-])", words) is not None)
+
     for bill in truth:
-        theirs = [action for action, stub in actions if stub.id in bill.mails and action.source == "invoice"]  # "review a possible duplicate" asks no money
+        theirs = [action for action, stub in actions if action.source == "invoice" and its(bill, stub.id, action.title)]  # "review a possible duplicate" asks no money
         plain = [action for action in theirs if action.id in paying]
         if bill.to_pay and not bill.put_away and not theirs:  # one put away waits with its tasks
             found.append(f"no open task for {bill.number}")
@@ -297,9 +362,10 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     focus = payload["focus"]
     for bill in truth:
         theirs = [row for row in focus if row["email_id"] in bill.mails]
+        mine = {action.id for action, stub in actions if its(bill, stub.id, action.title)}
         if bill.to_pay and not bill.put_away and bill.due and bill.due <= TODAY + timedelta(days=7) and not theirs:
             found.append(f"Today leaves out {bill.number}, due {bill.due}")
-        plain = [row for row in theirs if row.get("action_id") in paying]
+        plain = [row for row in theirs if row.get("action_id") in paying & mine]
         if bill.done and plain:
             found.append(f"Today still asks to enter {bill.number}, marked done")
         if len(plain) > 1:
@@ -326,6 +392,114 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     return found
 
 
+ACTIONS = ("done", "not_bill", "hold", "ok", "later", "same", "different", "delete_and_restore", "sort_again")
+
+
+def row_of(store: Store, settings: Settings, bill: Bill) -> dict | None:
+    """The bill's own row on Bills to pay, the one in the total."""
+    page = bills.board(store, settings, TODAY)
+    for row in (row for group in page["groups"] for row in group["bills"]):
+        if row["invoice"] == bill.number and row["id"] in bill.mails and bills.is_owed(row) and f"{row['amount']:.2f}" == f"{bill.amount:.2f}":
+            return row
+    return None
+
+
+def as_it_stands(store: Store, settings: Settings) -> list[tuple]:
+    """The spreadsheet's lines, to see that nothing you did is lost by reading the mail again."""
+    lines = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    return sorted(tuple(line.items()) for line in lines)
+
+
+def between(store: Store, settings: Settings, mails: list[Mail], truth: list[Bill], rng: random.Random) -> list[str]:
+    """Things you do from one morning to the next, each followed by the same checks."""
+    by_name = {one.name: one for one in mails}
+    found: list[str] = []
+    did: list[str] = []
+    for _ in range(rng.randint(2, 6)):
+        action = rng.choice(ACTIONS)
+        open_bills = [bill for bill in truth if bill.to_pay and not bill.put_away]
+        if not open_bills:
+            break
+        bill = rng.choice(open_bills)
+        row = row_of(store, settings, bill)
+        if row is None:
+            continue  # said by the checks already
+        did.append(f"{action} {bill.number} {bill.amount}")
+        steps: list = []
+        # Saying one email of several is no bill leaves the others to speak for it, rightly.
+        if action == "not_bill" and (bill.number.endswith("-R") or len(bill.mails) > 1 or sum(one.number == bill.number for one in truth) > 1):
+            did.pop()
+            continue
+        if action in ("done", "not_bill"):
+            services.mark_bill(store, settings, row["id"], row["key"], action, TODAY)
+            was = (bill.done, bill.not_bill)
+            bill.done, bill.not_bill = (row["id"], False) if action == "done" else ("", True)
+            if rng.random() < 0.5:  # and then thought better of it
+                steps = differences(store, settings, mails, truth)
+                services.mark_bill(store, settings, row["id"], row["key"], "", TODAY)
+                bill.done, bill.not_bill = was
+                did[-1] += ", undone"
+        elif action == "hold" and sum(one.number == bill.number for one in truth) > 1:
+            did.pop()  # a hold on a number two vendors use is being put right elsewhere
+            continue
+        elif action == "hold":
+            services.mark_paying(store, settings, row["id"], row["key"], "hold", TODAY)
+            bill.on_hold = True
+            if rng.random() < 0.5:
+                steps = differences(store, settings, mails, truth)
+                services.mark_paying(store, settings, row["id"], row["key"], rng.choice(["lifted", "undo"]), TODAY)
+                bill.on_hold = False
+                did[-1] += ", taken off"
+        elif action == "ok":
+            services.mark_paying(store, settings, row["id"], row["key"], "ok", TODAY, who="Sam Ortiz")
+        elif action == "later":
+            later.put_away(store, row["id"], "2027-01-04", TODAY)
+            if rng.random() < 0.5:
+                later.put_away(store, row["id"], "", TODAY)
+                did[-1] += ", back"
+            else:  # its email is away, and with it every bill it brings
+                for one in truth:
+                    if row["id"] in one.mails:
+                        one.put_away = row["id"]
+        elif action in ("same", "different"):
+            # Two clients' or two vendors' bills with one number: saying they are two changes nothing that is owed.
+            if action == "different" and "duplicate_invoice" in store.get_email(row["id"]).flags and sum(one.number == bill.number for one in truth) > 1:
+                same_bill.answer(store, settings, row["id"], "different")
+            else:
+                did.pop()
+                continue
+        else:
+            before = as_it_stands(store, settings)
+            if action == "delete_and_restore":
+                name = rng.choice(bill.mails)
+                with store.transaction() as conn:
+                    store.remember_dealt(name, conn=conn)
+                    store.delete_emails([name], conn=conn)
+                feed(store, settings, [by_name[name]])
+                store.restore_dealt(name)
+                did[-1] += f" ({name}, {by_name[name].kind})"
+            else:
+                for one in mails:
+                    store.set_read_version(one.name, 0)
+                sort_again.run(store, settings, now=NOW)
+            after = as_it_stands(store, settings)
+            if before != after:
+                steps = [f"the spreadsheet changed: {sorted(set(before) - set(after))} became {sorted(set(after) - set(before))}"]
+        steps += differences(store, settings, mails, truth)
+        if steps:
+            found.extend([f"after {'; '.join(did)}:", *steps])
+            break
+    return found
+
+
+def one_box(store: Store, settings: Settings, seed: int) -> tuple[list[Mail], list[str]]:
+    store.clear_mail()
+    mails, truth = make(seed)
+    feed(store, settings, mails)
+    mark(store, truth)
+    return mails, differences(store, settings, mails, truth) or between(store, settings, mails, truth, random.Random(seed + 1_000_000))
+
+
 def settings_in(root: Path) -> Settings:
     return Settings(data_dir=root, inbox_dir=root / "inbox", timezone="America/New_York", llm_base_url="http://127.0.0.1:9/v1", llm=False, mailbox=ME, _env_file=None)
 
@@ -340,11 +514,7 @@ def shared(tmp_path_factory):
 @pytest.mark.parametrize("seed", [*range(9), 27])
 def test_every_page_agrees_with_how_the_mailbox_was_made(shared, seed):
     store, settings = shared
-    store.clear_mail()
-    mails, truth = make(seed)
-    feed(store, settings, mails)
-    mark(store, truth)
-    assert differences(store, settings, mails, truth) == []
+    assert one_box(store, settings, seed)[1] == []
 
 
 def main(first: int, last: int) -> None:
@@ -352,11 +522,10 @@ def main(first: int, last: int) -> None:
     store = Store(settings.db_path)
     bad = 0
     for seed in range(first, last):
-        store.clear_mail()
-        mails, truth = make(seed)
-        feed(store, settings, mails)
-        mark(store, truth)
-        found = differences(store, settings, mails, truth)
+        try:
+            mails, found = one_box(store, settings, seed)
+        except Exception as exc:  # said with its seed, and the run goes on
+            mails, found = [], [f"{type(exc).__name__}: {exc}"]
         if found:
             bad += 1
             print(f"seed {seed} ({len(mails)} emails):", *found, sep="\n  ", flush=True)
