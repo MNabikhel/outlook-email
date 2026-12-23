@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import cost_codes, outlook_sync, web
@@ -92,3 +93,20 @@ def test_a_deleted_invoices_codes_are_still_its_own_after_the_sample_takes_the_m
     _scan(outlook, "b", "INV-2002", minutes=5)
     run()
     assert _saved(store)["INV-2002"][0] != "confirmed"
+
+
+@pytest.mark.parametrize("subject,sender", [("[EXTERNAL] {}", None), ("CAUTION: {}", None), ("{}", "")])
+def test_the_same_email_put_back_retitled_by_the_mail_gateway_keeps_its_codes(settings, store, subject, sender):
+    outlook, run, client = _set_up(settings, store)
+    _scan(outlook, "a", "INV-1001", minutes=60)
+    run()
+    _confirm(client, store, "INV-1001", "1100.6420")
+    first = outlook.messages.pop("a")
+    run()
+    changes = {"subject": subject.format(first["subject"])}
+    if sender is not None:
+        changes["sender"] = sender  # Outlook couldn't look the address up this time
+    outlook.messages["a"] = {**first, **changes}
+    run()
+    [email] = store.list_emails(limit=50)
+    assert store.cost_coding(email.id)["status"] == "confirmed"

@@ -2915,7 +2915,7 @@ class Store:
     def _remember_which(self, email_ids: list[str], *, conn: sqlite3.Connection) -> None:
         """Which message a deleted email was, where something you did is kept under its id: another message with the
         same Message-ID mustn't get it (``mail_identity.find_existing``). Of its subject only a fingerprint is kept."""
-        from controller_inbox.mail_identity import subject_key
+        from controller_inbox.mail_identity import subject_key, untagged
 
         for email_id in email_ids:
             row = conn.execute("SELECT subject, sender_email, received_at FROM emails WHERE id = ?", (email_id,)).fetchone()
@@ -2925,7 +2925,7 @@ class Store:
                 or conn.execute("SELECT 1 FROM corrections WHERE email_id = ?", (email_id,)).fetchone()
             )
             if row and kept:
-                was = {"subject": subject_key(row["subject"]), "sender": row["sender_email"] or "", "sent": row["received_at"]}
+                was = {"subject": subject_key(untagged(row["subject"])), "sender": row["sender_email"] or "", "sent": row["received_at"]}
                 self.set_state(f"was:{email_id}", json.dumps(was), conn=conn)
 
     def which_was(self, email_id: str) -> dict | None:

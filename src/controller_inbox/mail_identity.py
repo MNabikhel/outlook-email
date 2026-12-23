@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.models import RawMessage
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
 # A .msg and an .eml of one message can disagree on the sent time by a few seconds, and a message keeps its
@@ -50,6 +52,14 @@ def alternative_id(raw: RawMessage) -> str:
     subject = "" if "subject" in raw.from_file else raw.subject
     sent = "" if "sent" in raw.from_file else raw.received_at.astimezone(timezone.utc).isoformat()
     return stable_id("\n".join([raw.internet_message_id, subject, raw.sender_email, sent]))
+
+
+# What a mail gateway writes in front of a subject ("[EXTERNAL]", "CAUTION:").
+_GATEWAY_TAG = when_used(r"^(?:\s*(?:\[\s*(?:ext|external|caution|secure|encrypt)[^\]]*\]|(?:external|caution)\s*:))+", re.IGNORECASE)
+
+
+def untagged(subject: str) -> str:
+    return _GATEWAY_TAG.sub("", tidy(subject))
 
 
 def subject_key(subject: str) -> str:
@@ -111,7 +121,10 @@ def _another_was_there(store: Store, raw: RawMessage) -> bool:
     """Whether this message, not stored now, goes under the id a reused Message-ID gives it: it was filed there before
     it was deleted, or the deleted email under its own id was another message, whose confirmed codes aren't its."""
     def differs(was: dict) -> bool:
-        return _differs(was["subject"], was["sender"], was["sent"], raw)
+        # The same email put back must not be taken for another: a gateway's tag in front of the subject doesn't
+        # count, nor does a sender one of the two couldn't give as an address.
+        sender = was["sender"] if "@" in was["sender"] and "@" in (raw.sender_email or "") else raw.sender_email
+        return _differs(was["subject"], sender, was["sent"], replace(raw, subject=untagged(raw.subject)))
 
     before = store.which_was(alternative_id(raw))
     if before is not None and not differs(before):
