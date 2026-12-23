@@ -867,8 +867,9 @@ def _graph_mailbox(settings: Settings, *, interactive: bool = False):
 
 def _tidy_memory_less_often() -> None:
     """A page of a big mailbox is made of hundreds of thousands of small records, and Python stopped to look for
-    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often."""
-    gc.set_threshold(50_000)
+    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often,
+    and goes through the old records sooner than it would by itself, so they don't pile up while mail is read."""
+    gc.set_threshold(25_000, 10, 5)
 
 
 def _serve(settings: Settings, store: Store, host: str | None, port: int | None, *, startup=None) -> int:

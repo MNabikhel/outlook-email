@@ -86,6 +86,9 @@ def test_a_running_closedesk_looks_for_garbage_less_often():
         kept = [{"row": n} for n in range(200_000)]
         assert len(kept) == 200_000 and gc.isenabled()
         assert collections < 20, collections
+        # Old garbage is still cleared soon: less often all round held 150 MB more while mail was being read.
+        young, middle, old = gc.get_threshold()
+        assert young * middle * old <= 1_500_000, (young, middle, old)
     finally:
         if counted in gc.callbacks:
             gc.callbacks.remove(counted)
