@@ -483,7 +483,7 @@ def test_a_held_email_shows_nothing_and_takes_no_mark(store, settings):
     for state in ("hold", "ok", "lifted"):
         with pytest.raises(services.Invalid) as refused:
             services.mark_paying(store, settings, email.id, "", state, TODAY, who="Mike")
-        assert refused.value.notice == "bill-held"
+        assert refused.value.notice == "bill-marked"  # marked, so no call is left to make
 
 
 def test_an_ok_never_lifts_a_warning(store, settings):

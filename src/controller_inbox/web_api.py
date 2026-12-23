@@ -1360,7 +1360,7 @@ def register_workspace(
         with service_errors():
             notice = services.fraud_verdict(
                 store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job,
-                asked=data.get("release") is True if "release" in data else None,
+                asked=data.get("release") is True,
             )
         return answer(notice)
 
@@ -1377,7 +1377,7 @@ def register_workspace(
     def lesson_forget(correction_id: str, data: dict = Depends(json_body)):
         """Take back what a correction teaches about its sender's other mail."""
         with service_errors(missing="That correction is no longer there."):
-            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id, asked=data.get("release") is True if "release" in data else None)}
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id, asked=data.get("release") is True)}
 
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):

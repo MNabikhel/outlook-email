@@ -96,7 +96,9 @@ def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str
     if said not in ("same", "this", "other", "different"):
         raise Invalid("Say whether it is the same bill or a different one.")
     if fraud.attachments_locked(email):
-        raise Invalid(notice="copy-held")
+        from controller_inbox.actions import marked_fraud
+
+        raise Invalid(notice="copy-marked" if marked_fraud(email.flags) else "copy-held")
     found = [other for other in store.get_emails(repeats(store, email)).values() if not fraud.attachments_locked(other)]
     others = [other.id for other in found]
     # A page left open shows the question as it was: it may have been answered since, in another tab or view.
