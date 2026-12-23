@@ -962,7 +962,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     try {
       await postJSON(`/chats/${encodeURIComponent(id)}/delete`);
     } catch (error) {
-      return toast("That conversation couldn't be deleted.", { tone: "error" });
+      // Not there any more (deleted in another window): it comes off this list too.
+      if (error.status !== 404) return toast("That conversation couldn't be deleted.", { tone: "error" });
+      toast("That conversation was already deleted.");
     }
     // An answer being written in another conversation goes on.
     const other = Boolean(live && live.id !== id);

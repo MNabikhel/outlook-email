@@ -132,6 +132,8 @@ NOTICES = {
     "coding-unlisted": "Nothing was saved: that code isn't in the cost code workbook any more. Choose another one on the invoice.",
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
     "correct-why": "The category wasn't changed: say in a few words why it was wrong, so the next message can learn from it.",
+    "fraud-held-now": "Nothing was changed: mail this would let go is held as possible payment fraud. It was held since this "
+    "page was loaded, or the page didn't ask. Look at it again, check by phone, then answer.",
     "correct-held": "The category wasn't changed: this email is held as possible payment fraud, and that category would release it. "
     "Check by phone first, then press Not fraud in its fraud check.",
     "task-gone": "That task is no longer there. Its email was removed, or read again, since this page was opened.",

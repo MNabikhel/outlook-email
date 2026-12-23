@@ -587,11 +587,14 @@
       const form = event.target;
       const by = event.submitter;
       let asks = by && by.dataset.asks;
-      let lets = "This email will no longer be held, and its files will open.";
+      let lets = (by && by.dataset.lets) || "This email will no longer be held, and its files will open.";
+      // What the page tells CloseDesk was asked: nothing, until OK.
+      const asked = $("input[data-asked]", form);
+      if (asked && !form.dataset.sure) asked.value = "0";
       // On Fraud check, trusting a domain that held mail is from.
       if (by && form.dataset.heldDomains) {
         const domain = form.elements.domain.value.trim().toLowerCase().replace(/^.*@/, "");
-        if (form.dataset.heldDomains.split(" ").includes(domain)) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
+        if (form.dataset.heldDomains.split(" ").some((held) => held === domain || held.endsWith(`.${domain}`))) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
       }
       if (!asks || form.dataset.sure) return;
       event.preventDefault();
@@ -600,6 +603,7 @@
       sure(`${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
         if (!yes) return;
         form.dataset.sure = "1";
+        if (asked) asked.value = "1";
         form.requestSubmit(by);
       });
     },
@@ -612,7 +616,13 @@
      before anything is sent. The server releases nothing without that yes. */
   const releases = (form) => form.elements.category.value !== "payment_instruction_change";
   function sayRelease(root = document) {
-    $$("form[data-held]", root).forEach((form) => ($("button", form).textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn"));
+    $$("form[data-held]", root).forEach((form) => {
+      const button = $("button", form);
+      button.textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn";
+      // A release is asked first as the fraud check's answers are (``sure``, above), with Cancel where the keys are.
+      if (releases(form)) button.dataset.asks = "Not fraud?";
+      else delete button.dataset.asks;
+    });
   }
   sayRelease();
   window.addEventListener("pageshow", () => sayRelease()); // Back, with another category still chosen
@@ -622,10 +632,8 @@
     if (event.defaultPrevented || !form.hasAttribute("data-held")) return;
     let yes = $("input[name='release']", form);
     if (!yes) form.append((yes = Object.assign(document.createElement("input"), { type: "hidden", name: "release" })));
-    yes.value = "";
-    if (!releases(form)) return;
-    if (!window.confirm("Not fraud? This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.")) return event.preventDefault();
-    yes.value = "1";
+    // Only a press that was asked about reaches here with a release (the question stops the others).
+    yes.value = releases(form) && event.submitter?.dataset.asks ? "1" : "";
   });
   /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
      correction isn't learned from twice. With something else chosen meanwhile, it is sent. */
@@ -1834,7 +1842,9 @@
     const ask = shared().confirmAfterKeys || ((question) => window.confirm(question));
     if (!(await ask("Delete this conversation and the files added to it?"))) return;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
-    if (!response || !response.ok) return toast("That conversation couldn't be deleted.");
+    // Not there any more (deleted in another window): it comes off this list too.
+    if (!response || (!response.ok && response.status !== 404)) return toast("That conversation couldn't be deleted.");
+    if (!response.ok) toast("That conversation was already deleted.");
     if (live && live.id === id) stopAnswer();
     if (id === chatId) {
       rememberChat(null);

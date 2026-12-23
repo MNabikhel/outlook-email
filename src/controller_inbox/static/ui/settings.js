@@ -1232,7 +1232,7 @@ export function createSettings(ctx) {
       "dialog",
       { class: "consent", "aria-labelledby": "consent-title" },
       h("h2", { id: "consent-title" }, "Connect CloseDesk to Outlook?"),
-      h("p", null, `CloseDesk will copy your mail and its attachments from classic Outlook on this computer (${copiedFolders()}), and keep them up to date while CloseDesk is open.`),
+      h("p", null, `CloseDesk will copy your mail and its attachments from classic Outlook on this computer (${copiedFolders()}, mail received in ${data.outlook.days === 365 ? "the last year" : `the last ${data.outlook.days} days`}), and keep them up to date while CloseDesk is open.`),
       h(
         "ul",
         { class: "consent-list" },

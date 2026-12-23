@@ -525,15 +525,49 @@ def _recheck_behind(store: Store, settings: Settings, job, now) -> str:
     return "-going"
 
 
-def trust_domain(store: Store, settings: Settings, domain: str, verdict: str, *, note: str = "", now=None, job=None) -> str:
+def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
+    """Whether mail other than ``but`` is held from the sender (``scope`` "sender") or from the domain or one under it
+    ("domain"): trusting them, or taking a report of them back, can let it go."""
+    who = who.strip().lower().lstrip("@").strip(".")
+    if not who:
+        return False
+    for email in store.list_emails(held=True, limit=1000):
+        sender = (email.sender_email or "").lower()
+        if email.id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
+            return True
+    return False
+
+
+def held_with(store: Store, email) -> dict[str, bool]:
+    """For an email's Trust buttons: whether other mail is held from its sender, or from their domain."""
+    sender = (email.sender_email or "").lower()
+    return {"sender": held_from(store, "sender", sender, but=email.id), "domain": held_from(store, "domain", fraud.domain_of(sender), but=email.id)}
+
+
+def _not_asked(asked: bool | None) -> None:
+    """``asked`` False: the page let the answer go without a question, because nothing was held as far as it showed."""
+    if asked is False:
+        raise Invalid("Nothing was changed: mail this would let go is held as possible payment fraud. It was held since this page was "
+                      "loaded, or the page didn't ask. Look at it again, check by phone, then answer.", notice="fraud-held-now")
+
+
+def trust_domain(store: Store, settings: Settings, domain: str, verdict: str, *, note: str = "", now=None, job=None, asked: bool | None = None) -> str:
     """Trust ("safe") or report ("fraud") a domain, or take it off the list (""). "-going" when its mail is still being
-    checked again in the background, which needs the pages' ``job``; "" when that is done."""
+    checked again in the background, which needs the pages' ``job``; "" when that is done. ``asked``: whether the page
+    asked about held mail first (None: not said)."""
+    if verdict != "fraud" and held_from(store, "domain", domain):
+        reported = any(row["kind"] == "domain" and row["verdict"] == "fraud" and row["value"] == domain.strip().lower() for row in store.trust_entries())
+        if verdict or reported:
+            _not_asked(asked)
     fraud.set_domain_trust(store, settings, domain, verdict=verdict or "safe", note=note, remove=not verdict, now=now, wait=job is None)
     return _rechecked(store, settings, job, now)
 
 
-def forget_sender(store: Store, settings: Settings, sender: str, *, now=None, job=None) -> str:
+def forget_sender(store: Store, settings: Settings, sender: str, *, now=None, job=None, asked: bool | None = None) -> str:
     """Take a sender off the list; answers as ``trust_domain`` does."""
+    reported = any(row["kind"] == "sender" and row["verdict"] == "fraud" and row["value"] == sender.strip().lower() for row in store.trust_entries())
+    if reported and held_from(store, "sender", sender):
+        _not_asked(asked)
     fraud.remove_sender_trust(store, settings, sender, now=now, wait=job is None)
     return _rechecked(store, settings, job, now)
 
@@ -543,11 +577,14 @@ def _rechecked(store: Store, settings: Settings, job, now) -> str:
     return _recheck_behind(store, settings, job, now) if job is not None and fraud.rechecks_waiting(store) else ""
 
 
-def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None, job=None) -> str:
+def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, note: str = "", *, now=None, job=None, asked: bool | None = None) -> str:
     """Record the user's fraud verdict. ``choice`` is the button's value: "safe" or "fraud", with a scope after a
     colon ("safe:domain"); the email alone without one. ``job``: the pages' background job, where much mail to check
     again is gone through (``_recheck_behind``); without it, that is done before this returns."""
     verdict, _, scope = choice.partition(":")
+    if asked is False and verdict == "safe" and (email := store.get_email(email_id)) is not None:
+        if fraud.attachments_locked(email) or held_with(store, email).get(scope):
+            _not_asked(asked)
     try:
         fraud.record_fraud_verdict(store, settings, email_id, verdict=verdict, scope=scope or "email", note=note, now=now, wait=job is None)
     except KeyError:

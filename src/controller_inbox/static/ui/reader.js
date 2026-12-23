@@ -752,6 +752,7 @@ function message(d) {
 /* ---------- Fraud check ---------- */
 
 const RELEASE_WORDS = "This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
+const OTHERS_WORDS = "Held mail from there may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
 
 function fraudPanel(d, ctx) {
   const f = d.fraud;
@@ -761,12 +762,16 @@ function fraudPanel(d, ctx) {
   note.value = left.note || "";
   const verdict = async (choice) => {
     // On a held email these answers can let it go and open its files: asked first.
-    if (choice.startsWith("safe") && (d.locked || f.held)) {
+    // Trusting a sender or domain can also let other held mail go, from an email that isn't held itself.
+    const others = Boolean(f.others_held?.[choice.split(":")[1]]);
+    const releases = choice.startsWith("safe") && (d.locked || f.held || others);
+    if (releases) {
       const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
-      if (!(await askFirst(`${asked} ${RELEASE_WORDS}`))) return;
+      const words = d.locked || f.held ? `${RELEASE_WORDS}${others ? " Other held mail from there may be let go too." : ""}` : OTHERS_WORDS;
+      if (!(await askFirst(`${asked} ${words}`))) return;
     }
     try {
-      const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
+      const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value, release: releases });
       toast(result.message, { tone: "ok", ms: 6000 });
       keep(d.id, "fraud", null);
       // The keys leave the answers for the heading: a second Enter mustn't answer again, or release anything else.
@@ -778,6 +783,7 @@ function fraudPanel(d, ctx) {
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
+      ctx.reload(true); // held since this page was loaded: shown as it is now
     }
   };
   const choices = [];
