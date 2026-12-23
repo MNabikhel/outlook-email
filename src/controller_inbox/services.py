@@ -693,9 +693,18 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
     if email is None:
         raise Missing(email_id)
     # A page opened before it was held still has the buttons: a code confirmed then would stay, and be suggested
-    # for the vendor's next invoice.
-    if fraud.attachments_locked(email):
-        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
+    # for the vendor's next invoice. Held since the page was drawn: nothing is coded until that is checked.
+    if fraud.attachments_locked(email) and marked_fraud(email.flags):
+        raise Invalid(notice="bill-marked")
+    if fraud.attachments_locked(email) or "carries_held_mail" in email.flags:
+        raise Invalid(notice="coding-held")
+    current = store.cost_coding(email_id)
+    if current is None:  # filed otherwise since the page was drawn
+        raise Invalid(notice="coding-gone")
+    # "Confirm code" on a page left open since before the codes were confirmed: what was saved then stays.
+    if codes is None and shown and current and current["status"] == "confirmed":
+        if [cost_codes.code_key(code) for code in shown] != [cost_codes.code_key(item["code"]) for item in current["codes"]]:
+            raise Invalid(notice="coding-already")
     try:
         if codes is None:
             cost_codes.confirm(store, settings, email_id, shown)
@@ -706,6 +715,15 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
         why = "coding-nothing" if codes is None and not shown else "coding-unlisted" if ticked else "coding-none"
         raise Invalid(str(exc), notice=why) from None
     return "coding-confirmed" if codes is None else "coding-revised"
+
+
+def coding_of(store: Store, email: EmailRecord) -> dict | None:
+    """The email's cost coding, for its page. Codes confirmed before it was held as possible payment fraud, or passed
+    one on, stay listed, without what they quote from the files."""
+    coding = store.cost_coding(email.id)
+    if coding is None or not fraud.says_held_words(store, email):
+        return coding
+    return {**coding, "codes": [{**item, "where": "", "evidence": ""} for item in coding["codes"]], "unlisted": []}
 
 
 def findings(store: Store, email: EmailRecord, limit: int = 20) -> list[dict]:

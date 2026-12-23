@@ -502,6 +502,35 @@ def test_stopped_and_started_again_it_goes_on(store, settings, drop, monkeypatch
     assert store.get_state(sort_again.RUN_KEY) == ""
 
 
+def test_closed_half_way_today_offers_to_go_on_and_the_counts_are_kept(store, settings, drop, monkeypatch):
+    """The window closed with no warning (kill -9): nothing on Today said the sorting wasn't finished, and what the
+    first part had changed was left out of the count."""
+    for n in range(1, 6):
+        as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n))
+    monkeypatch.setattr(sort_again, "SAVE_EVERY", 0, raising=False)
+    seen, left_behind = [], []
+
+    def ends_here():
+        if len(seen) < 3:
+            return False
+        left_behind.append(store.get_state(sort_again.RUN_KEY))  # what is on disk if it ends now, after three
+        return True
+
+    sort(store, settings, on_progress=lambda stage, n, total, note: stage == "sorting" and seen.append(n), should_stop=ends_here)
+    assert sort_again.offer(store) is None, "stopped by you: not asked again"
+    store.set_state(sort_again.RUN_KEY, left_behind[0])
+    offered = sort_again.offer(store)
+    assert offered and offered["count"] == 2 and "cut off" in offered["message"]
+    assert sort_again.describe(store)["button"] == "Go on sorting"
+    sort_again.answered(store)  # "Not now"
+    assert sort_again.offer(store) is None
+    # The last note can be a few emails behind what was sorted: the count isn't.
+    store.set_state(sort_again.RUN_KEY, json.dumps({**json.loads(left_behind[0]), "sorted": 1}))
+    done = sort(store, settings)
+    assert done["message"] == "5 emails sorted again. 5 changed folder, 5 tasks went."
+    assert sort_again.offer(store) is None
+
+
 def test_an_email_looked_at_twice_is_counted_once(store, settings, drop):
     """The first email's bill is misread, so the second is looked at once more after it: two emails, never three."""
     receipt = as_a_bill(store, drop("Payment received", RECEIPT, day=16))

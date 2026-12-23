@@ -448,8 +448,8 @@ class Workspace:
         text = str(ref or "").strip().strip("[]#() ").lower().removeprefix("email").strip()
         if not text:
             return self.primary()
-        if text.isdigit():
-            index = int(text) - 1
+        if text.isdecimal():
+            index = int(text) - 1 if len(text) < 10 else -1  # a number too long to be one of them
             return self.sources[index] if 0 <= index < len(self.sources) else None
         email = self.store.get_email(str(ref).strip())
         # The copy the model may read, as ``number`` keeps it: never a reply with the held mail it quotes.
@@ -470,7 +470,7 @@ class Workspace:
             return None
         if not text:
             return files[0] if len(files) == 1 else None
-        if text.isdigit() and 1 <= int(text) <= len(files):
+        if text.isdecimal() and len(text) < 10 and 1 <= int(text) <= len(files):
             return files[int(text) - 1]
         for att in files:
             if att.filename.lower() == text or Path(att.filename).stem.lower() == text:

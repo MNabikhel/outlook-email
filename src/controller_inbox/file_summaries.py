@@ -9,6 +9,7 @@ aren't in it are dropped. Files on mail flagged as possible fraud are never summ
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -105,7 +106,7 @@ def _checked(draft: str, filename: str, text: str) -> str:
     missing = answer_check.doubted(result.checks)
     # A line goes when one of its own figures is missing; "40" missing doesn't drop a line that says "2,140".
     kept = [
-        line for line in result.text.splitlines() if not any(n.shown in missing for n in answer_check.numbers_in(line))
+        line for line in result.text.splitlines() if not any(n.shown in missing for n in answer_check.numbers_in(line)) and not answer_check.check_days(line, [text])
     ]
     return "\n".join(kept[:6])
 
@@ -169,9 +170,11 @@ def summarize_files(
             # Remembered like an empty summary: this file mustn't be first in line, and fail, every night.
             summary = ""
         except httpx.HTTPStatusError as exc:
-            if model_fit.failed_on(store, model, att.id, summary_key(att)) >= FAILED_MOST:
-                store.save_file_summary(att.id, summary_key(att), "", model=model, at=datetime.now(timezone.utc).isoformat())
-                model_fit.done_with(store, model, att.id)
+            code = exc.response.status_code
+            # Not a server that is down or wants a key, nor a model that is gone: that says nothing about this file.
+            gone = code in {401, 403, 404, 429, 502, 503, 504} or re.search(r"unload|reload|no models? |still loading", exc.response.text, re.I)
+            # It does count when other files were just summarized: the server was working until it reached this one.
+            _failed(store, model, att, counts=not gone or (written > 0 and code not in {401, 403, 429}))
             if request_refused(exc.response):  # it said no to this one, and answers: the others may go
                 refused.append(exc)
                 continue
@@ -188,6 +191,9 @@ def summarize_files(
                     notes.append(note)
             break
         except httpx.HTTPError as exc:
+            # An error sent inside a successful reply, or a connection the model dropped: it may be this file.
+            if not isinstance(exc, httpx.ConnectError) and not hung_up():
+                _failed(store, model, att, counts=written > 0)
             _left(notes, exc, len(queue) - index + 1)
             break
         store.save_file_summary(att.id, summary_key(att), summary, model=model, at=datetime.now(timezone.utc).isoformat())
@@ -197,6 +203,14 @@ def summarize_files(
     if refused:
         _left(notes, refused[-1], len(refused))
     return written
+
+
+def _failed(store: Store, model: str, att: AttachmentRecord, *, counts: bool) -> None:
+    """The model gave an error on ``att``: the next run does the other files first, so it never holds them up. When
+    the error ``counts`` against the file, it is given up on the ``FAILED_MOST``th time."""
+    if model_fit.failed_on(store, model, att.id, summary_key(att), counts=counts) >= FAILED_MOST:
+        store.save_file_summary(att.id, summary_key(att), "", model=model, at=datetime.now(timezone.utc).isoformat())
+        model_fit.done_with(store, model, att.id)
 
 
 def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int) -> None:
