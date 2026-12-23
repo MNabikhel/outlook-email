@@ -732,7 +732,7 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     if not dropped and colleague is False:
         if vendor := _passed_on_by_the_customer(email, invoice, ours):
             return vendor, f"from {email.sender_name or email.sender_email}", "", vendors.of_paper(email, ours, ("", ""), vendor)
-        return email.sender_name or email.sender_email, "", "", vendors.of_sender(email, sent)
+        return _as_printed(email, invoice, ours) or email.sender_name or email.sender_email, "", "", vendors.of_sender(email, sent)
     if dropped and email.sender_name not in ("", DROPPED, "Unknown sender"):
         return email.sender_name or "(unknown sender)", "", "", vendors.of_paper(email, ours, ("", ""), email.sender_name)
     # One who only may be a colleague: the name on the invoice says whose it is, theirs too, or that it can't be told.
@@ -746,6 +746,31 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     if name := printed or sent_by:
         return name, who, _place(address), key
     return f"Vendor not read ({who})", "", _place(address), key
+
+
+# A sender's name that is a desk or a machine, not who the bill is from.
+_DESK = when_used(r"(?i)\b(?:accounts?|accounting|billing|ar|invoic\w+|scan(?:ner)?|copier|printer|mfp)\b")
+_MACHINE = when_used(r"(?i)\b(?:scan(?:ner)?|copier|printer|mfp)\b")
+
+
+def _as_printed(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:
+    """The company an invoice's file prints, shown where the sender's name is a person's or a desk's: when the email
+    came from that company's own address, or from a scanner. "" otherwise."""
+    sender = email.sender_name or ""
+    domain = fraud.domain_of(email.sender_email)
+    if invoice.file is None or not sender or not domain or domain in fraud.FREEMAIL:
+        return ""
+    paper = invoice.text if "#" in invoice.key else on_show(invoice.file.extracted_text or "")
+    name = invoices.vendor_name(paper[:MOST_FOR_NAME], company.own_names(email, ours), hint=email.sender_email)
+    if not name or invoices.same_name(name, sender):
+        return ""
+    if _MACHINE.search(sender):
+        return name
+    words = [word for word in re.findall(r"[a-z0-9]+", name.lower()) if len(word) > 2]
+    theirs = set(re.findall(r"[a-z0-9]+", sender.lower()))
+    # The address starts with the name's first word, and the sender's name is a desk's or shares no word with it.
+    own_address = len(words) > 1 and len(words[0]) >= 5 and domain.startswith(words[0])
+    return name if own_address and (_DESK.search(sender) or not theirs & set(words)) else ""
 
 
 def _passed_on_by_the_customer(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:

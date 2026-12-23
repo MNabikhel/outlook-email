@@ -1618,6 +1618,33 @@ def _values_under(text: str, group: list[tuple[re.Match[str], int]], start: int 
     return at, out
 
 
+_DATE_LABEL = r"(?:(?:payment[ \t]+)?due(?:[ \t]+(?:date|by))?|(?:invoice|bill|issue|notice)[ \t]+date|date|tax[ \t]+point)"
+# "Facility | Due date | NOTICE: Dec 15, 2026": the label in one cell, its day in the next behind that column's heading.
+_LABEL_THEN_HEADED = when_used(r"(?:^|\|)[ \t]*(?:[^|:\n]{0,80}:[ \t]*)?(" + _DATE_LABEL + r")[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?(" + _ANY_DATE + r")[ \t]*(?=\||$)", re.IGNORECASE | re.MULTILINE)
+# "Vendor Co: 12 Mill Rd | INVOICE: Date 11/13/2026": label and day in one cell, behind the heading.
+_HEADED_PAIR = when_used(r"\|[ \t]*[^|:\n]{1,60}:[ \t]*(" + _DATE_LABEL + r")[ \t]+(" + _ANY_DATE + r")[ \t]*(?=\||$)", re.IGNORECASE | re.MULTILINE)
+# "DUE BY" as a heading of its own, with the reader's marker between it and the day.
+_LABEL_OVER_MARKER = when_used(r"^[ \t]*(due[ \t]+(?:by|date|on))[ \t]*\n(?:[ \t]*\n)*[ \t]*\[(?:notes|heading|table|facts)\][ \t]*\n[ \t]*(" + _ANY_DATE + r")[ \t]*$", re.IGNORECASE | re.MULTILINE)
+# "PRO number | BH-5510" behind another column's cell, and two numbers' labels stacked over their two values.
+_STACKED_NUMBERS = when_used(r"\b(?:account|policy|customer)[ \t]+(?:number|no\.?)[ \t]+(?:invoice|bill)[ \t]+(?:number|no\.?)[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?(?=[A-Z-]*\d)[\w/.-]+[ \t]+((?=[A-Z-]*\d)[\w/.-]+)[ \t]*(?=\||$)", re.IGNORECASE | re.MULTILINE)
+_PRO_NUMBER = when_used(r"(?:^|[|:])[ \t]*PRO[ \t]+(?:number|no\.?|#)[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?((?=[A-Z-]*\d)[\w-]{5,30})[ \t]*(?=\||$)", re.IGNORECASE | re.MULTILINE)
+# A column named as a program names it: "B2 (invoice_date): 2026-12-01".
+_UNDERSCORED = when_used(r"(?<![^\W_])(invoice|bill|issue|due)_(date|number)(?![^\W_])", re.IGNORECASE)
+
+
+def _said_as_pairs(text: str) -> list[str]:
+    """Lines of "label: value" for what a file's reader set apart from its label."""
+    found = [f"{m.group(1)}: {m.group(2)}" for pattern in (_LABEL_THEN_HEADED, _HEADED_PAIR, _LABEL_OVER_MARKER) for m in pattern.finditer(text)]
+    # A sheet's columns of dates, when every row has the same one: "C2 (due date): 2026-12-31".
+    for label in ("invoice date", "due date"):
+        days = {m.group(1) for m in re.finditer(rf"(?i)(?<![\w])[A-Z]{{1,3}}\d{{1,7}} \({label}\):[ \t]*(\d{{4}}-\d{{2}}-\d{{2}})[ \t]*(?=\||$)", text, re.MULTILINE)}
+        if len(days) == 1:
+            found.append(f"{label.capitalize()}: {days.pop()}")
+    found += [f"Invoice number: {m.group(1)}" for pattern in (_STACKED_NUMBERS, _PRO_NUMBER) for m in pattern.finditer(text)]
+    # "Notice date" is the date of the notice that asks, which is its own.
+    return [re.sub(r"(?i)^notice[ \t]+date", "Date", line) for line in dict.fromkeys(found)]
+
+
 def _one_row_tables(text: str) -> str:
     """The text with a run of headings and the one row under it written as pairs ("Bill date: 12/05/2026 / Due date:
     01/04/2027"), and a worksheet's label and value cells likewise, so each date and number is read as what it is."""
@@ -1633,6 +1660,8 @@ def _one_row_tables(text: str) -> str:
             at = under.end()
         return at, "\n".join(out)
 
+    text = _UNDERSCORED.sub(r"\1 \2", text)
+    apart = _said_as_pairs(text)
     pieces, done = [], 0
     for run in _HEADINGS.finditer(text):
         if run.start() >= done and (read := pairs(run)):
@@ -1650,7 +1679,7 @@ def _one_row_tables(text: str) -> str:
 
     text = _PAIR.sub(pair, text)
     cells = [f"{m.group(1)}: {m.group(2).strip()}" for m in _LABEL_CELL.finditer(text)]
-    return "\n".join([text, *cells])
+    return "\n".join([text, *cells, *apart])
 
 
 def _figure(match: re.Match[str]) -> float | None:
@@ -1831,7 +1860,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
 # "Total TTC" (with all taxes), "Net à payer" and "Gesamtbetrag" say which language it is on their own.
-_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b)", re.IGNORECASE)
+_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|factuur|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b)", re.IGNORECASE)
 _NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _NOT_IN_FULL = when_used(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
 _NO_DISCOUNT = when_used(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)
@@ -1855,7 +1884,7 @@ _FOREIGN_WORDS = (
     (when_used(r"\b(?:rechnungsdatum|date\s+(?:de\s+(?:la\s+)?facture|de\s+facturation|d['\u2019][ée]mission)|fecha\s+(?:de\s+(?:la\s+)?(?:factura|emisi[óo]n))|data\s+(?:fattura|di\s+emissione))\b", re.IGNORECASE), "invoice date"),
     (when_used(r"(?<![^\n|])[ \t]{0,20}\b(?:datum|fecha|data)(?=[ \t]{0,20}[:|][ \t]{0,20}\d)", re.IGNORECASE), "date"),
     # "Facture d'acompte 26-1147", "Factura de exportación E N.º 0002-31": the kind of invoice, and its letter, before its number.
-    (when_used(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*:?\s*(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    (when_used(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*:?\s*(?!\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2})(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
     (when_used(r"\b(?:rechnungs|facture|factura|fattura)" + _NUMBER_SIGN[:-1] + r"\s*:?\s*(?=\|)", re.IGNORECASE), "invoice no. "),  # alone in its cell
     (when_used(r"\b(?:(?:acompte|solde|montant|reste|somme|net|total)(?:[ \t]{1,9}(?:\d{1,3}[ \t]?%|ttc|d[ûu]))?[ \t]{1,9}(?:[àa][ \t]{1,9}(?:payer|r[ée]gler)(?![ \t]{1,9}avant)|d[ûu])(?!\w)|"
                 r"saldo\s+(?:pendiente|a\s+pagar)|importe\s+a\s+pagar)", re.IGNORECASE), "total due"),
@@ -1867,11 +1896,15 @@ _FOREIGN_WORDS = (
                 r"total\s+a\s+pagar|importe\s+total|totale\s+(?:da\s+pagare|fattura))\b", re.IGNORECASE), "total due"),
     (when_used(r"(?<!\w)(?:f[äa]llig(?:keit(?:sdatum)?)?(?:\s+(?:am|bis))?|zahlbar\s+bis(?:\s+zum)?|bis\s+(?:sp[äa]testens\s+)?zum|[àa]\s+(?:r[ée]gler|payer)\s+avant\s+le|"
                 r"(?:date\s+d['’]\s?)?[ée]ch[ée]ance(?:\s+le)?|(?:con\s+|fecha\s+de\s+)?vencimiento(?:\s+el)?|vence\s+el|(?:data\s+di\s+)?scadenza)\s*:?\s*(?=[\d|])", re.IGNORECASE), "due "),
+    (when_used(r"\bfactuurdatum\b", re.IGNORECASE), "invoice date"),
+    (when_used(r"\bfactuur(?:[ \t]{0,3}(?:nummer|nr\.?))[ \t]*:?[ \t]*(?=\|?[ \t]*[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    (when_used(r"\b(?:vervaldatum|uiterste[ \t]{1,9}betaaldatum)\b[ \t]*:?[ \t]*(?=[\d|])", re.IGNORECASE), "due "),
+    (when_used(r"\b(?:totaal[ \t]{1,9})?te[ \t]{1,9}(?:voldoen|betalen)\b(?=[ \t]*[:|]?[ \t]*(?:€|EUR|\d))", re.IGNORECASE), "total due"),
 )
 _FOREIGN_MONTHS = (
-    "january janvier januar jänner enero gennaio", "february février fevrier februar febrero febbraio", "march mars märz maerz marzo",
-    "april avril abril aprile", "may mai mayo maggio", "june juin juni junio giugno", "july juillet juli julio luglio",
-    "august août aout agosto", "september septembre septiembre setiembre settembre", "october octobre oktober octubre ottobre",
+    "january januari janvier januar jänner enero gennaio", "february februari février fevrier februar febrero febbraio", "march maart mars märz maerz marzo",
+    "april avril abril aprile", "may mei mai mayo maggio", "june juin juni junio giugno", "july juillet juli julio luglio",
+    "august augustus août aout agosto", "september septembre septiembre setiembre settembre", "october octobre oktober octubre ottobre",
     "november novembre noviembre", "december décembre decembre dezember diciembre dicembre",
 )
 _IN_ENGLISH = {word: names.split()[0].title() for names in _FOREIGN_MONTHS for word in names.split()}
