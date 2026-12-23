@@ -309,3 +309,35 @@ def test_a_week_across_new_year_says_both_years(desk, page):
     for day, said in (("2026-09-30", "September 28 – October 4, 2026"), ("2026-12-22", "December 21 – 27, 2026")):
         page.goto(f"{desk.url}/app/calendar?view=week&date={day}")
         title.filter(has_text=said).wait_for()
+
+
+def test_a_classic_page_left_open_works_on_after_the_computers_clock_is_set_back(desk, page):
+    """Its waits were counted by the clock: set back a day, a button pressed again did nothing for a day, and the page
+    didn't ask what day it was either."""
+    page.clock.install(time=datetime(2026, 9, 22, 14, tzinfo=timezone.utc))
+    page.goto(f"{desk.url}/")
+    posted = []
+
+    def answer(route):
+        posted.append(route.request.url)
+        route.fulfill(status=204)  # pressed and answered, the page stays
+
+    page.route("**/stays-here", answer)
+    page.evaluate("""() => {
+        const form = Object.assign(document.createElement("form"), { method: "post", id: "again" });
+        form.setAttribute("action", "/stays-here");
+        form.innerHTML = "<button>Press</button>";
+        document.querySelector(".main").prepend(form);
+    }""")
+    page.click("#again button")
+    page.wait_for_timeout(500)
+    assert len(posted) == 1
+    page.clock.set_system_time(datetime(2026, 9, 21, 14, tzinfo=timezone.utc))
+    page.clock.run_for(31000)
+    page.click("#again button")
+    page.wait_for_timeout(500)
+    assert len(posted) == 2
+    desk.day = date(2026, 9, 21)
+    with page.expect_navigation(timeout=8000):
+        page.evaluate("window.dispatchEvent(new Event('focus'))")
+    assert "September 21" in page.inner_text(".page-date")

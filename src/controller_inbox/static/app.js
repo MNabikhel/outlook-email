@@ -619,6 +619,10 @@
     if (!window.confirm("Not fraud? This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.")) return event.preventDefault();
     yes.value = "1";
   });
+  // How long something has been is counted from when the page opened, not by the computer's clock: set back an hour or
+  // a day, that would make every wait here last as long.
+  const tick = () => performance.now();
+
   /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
      correction isn't learned from twice. With something else chosen meanwhile, it is sent. */
   const sent = new Map();
@@ -628,8 +632,8 @@
     const button = event.submitter || form;
     const says = new URLSearchParams(new FormData(form)).toString();
     const before = sent.get(button);
-    if (before && before.says === says && Date.now() - before.at < 30000) return event.preventDefault();
-    sent.set(button, { says, at: Date.now() });
+    if (before && before.says === says && tick() - before.at < 30000) return event.preventDefault();
+    sent.set(button, { says, at: tick() });
   });
   window.addEventListener("pageshow", () => sent.clear()); // Back to this page: its buttons work again
   /* CloseDesk may have been closed while this page stayed open: the browser would put its own error page in this one's
@@ -639,16 +643,16 @@
      usual is told it is still at it. */
   const SLOW = 3000;
   // A page just loaded came from it a moment ago; one that Back brought may be the browser's own copy.
-  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? 0 : Date.now(), asked: null };
+  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? -Infinity : tick(), asked: null };
   const settled = new WeakSet(); // the forms let through after the wait
 
   function askAnswering(now = false) {
     if (server.asked) return server.asked;
-    if (!now && !server.gone && Date.now() - server.at < 3000) return Promise.resolve(true);
+    if (!now && !server.gone && tick() - server.at < 3000) return Promise.resolve(true);
     server.asked = fetch("/static/icon.svg?answering", { method: "HEAD", cache: "no-store" })
       .then(() => false, () => true)
       .then((gone) => {
-        Object.assign(server, { gone, at: Date.now(), asked: null });
+        Object.assign(server, { gone, at: tick(), asked: null });
         return !gone;
       });
     return server.asked;
@@ -710,16 +714,16 @@
   });
 
   let slow = 0;
-  let sentAt = 0; // when a form was sent whose answer isn't here yet
+  let sentAt = -Infinity; // when a form was sent whose answer isn't here yet
   window.addEventListener("submit", (event) => {
     if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
     clearTimeout(slow);
-    sentAt = Date.now();
+    sentAt = tick();
     slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
   });
   window.addEventListener("pagehide", () => {
     clearTimeout(slow);
-    sentAt = 0;
+    sentAt = -Infinity;
   });
 
   document.addEventListener("submit", keepPlace);
@@ -2357,12 +2361,12 @@
      (``shown``), or once nobody has touched it for a minute, never under the pointer. */
   const writtenOn = document.body.dataset.day;
   const mailThen = document.body.dataset.mail; // the mail's mark as the page was written, on a list only
-  let askedDay = 0;
-  let touched = Date.now();
-  for (const name of ["pointermove", "pointerdown", "keydown", "wheel", "scroll"]) window.addEventListener(name, () => (touched = Date.now()), { capture: true, passive: true });
+  let askedDay = -Infinity;
+  let touched = tick();
+  for (const name of ["pointermove", "pointerdown", "keydown", "wheel", "scroll"]) window.addEventListener(name, () => (touched = tick()), { capture: true, passive: true });
   async function followDay(shown = false) {
-    if (!writtenOn || document.hidden || (!shown && Date.now() - askedDay < 5000)) return;
-    askedDay = Date.now();
+    if (!writtenOn || document.hidden || (!shown && tick() - askedDay < 5000)) return;
+    askedDay = tick();
     try {
       const response = await fetch("/api/day", { headers: { "X-CloseDesk": "1" }, cache: "no-store" });
       if (!response.ok) return;
@@ -2371,10 +2375,10 @@
       if (now.today === writtenOn) {
         $("#new-day")?.remove();
         const changed = mailThen && now.mail !== mailThen;
-        const quiet = shown || Date.now() - touched > 60000;
+        const quiet = shown || tick() - touched > 60000;
         // A form on its way, words picked out to copy, an Undo still on the screen, or a run whose end loads the page
         // (_job.html): not now.
-        if (changed && quiet && Date.now() - sentAt > 60000 && !inUse() && getSelection().isCollapsed && !$("#toast:not([hidden]) button, .job.running")) location.reload();
+        if (changed && quiet && tick() - sentAt > 60000 && !inUse() && getSelection().isCollapsed && !$("#toast:not([hidden]) button, .job.running")) location.reload();
         return;
       }
       if (!inUse()) return location.reload();
