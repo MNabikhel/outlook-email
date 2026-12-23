@@ -22,7 +22,7 @@ from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.file_summaries import summarize_files
 from controller_inbox.folder_mail import ingest_folder, list_rereads, reread_attachments
 from controller_inbox.pipeline import finish_filing
-from controller_inbox.local_llm import LocalReader, check_model, llm_active, stoppable
+from controller_inbox.local_llm import LocalReader, check_model, llm_active, server_called, stoppable
 from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
 from controller_inbox.fraud import READ_CUT, as_model_reads, attachments_locked, finish_rechecks, left_out_held, rechecks_waiting
@@ -212,8 +212,9 @@ def _read_waiting(
         store.set_state(READ_CUT + email.id, "1" if left_out_held(given) else "")
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
+    result["model"] = reader.model  # the one in use at the end, if swapped part way
     # How long this model takes an email here, for Settings to suggest a faster one when it is slow.
-    model_choice.record_speed(store, reader.model, reader.stats.typical_seconds, reader.stats.read)
+    model_choice.record_speed(store, reader.model, reader.stats.typical_seconds, reader.stats.read - reader.stats.before_swap)
     if reader.stats.stopped_reason:
         result["note"] = f"Stopped reading: {reader.stats.stopped_reason.rstrip('.')}."
         if reader.stats.last_error:  # what the model or its server said, for the log only
@@ -532,7 +533,7 @@ def _run_overnight(
     # Runs whenever an embedding model answers, even with no chat model loaded.
     indexed = index_mail(store, settings, on_progress=(lambda i, n, _name: on_progress("indexing", i, n, "")) if on_progress else None)
     if indexed < 0:
-        stopped_notes.append("Search by meaning isn't up to date: its model in LM Studio stopped answering. The next run carries on.")
+        stopped_notes.append(f"Search by meaning isn't up to date: its model in {server_called(settings)} stopped answering. The next run carries on.")
         indexed = 0
     ai_linked = 0
     if reading["model"] and not server_failed and settings.overnight_ai_links and not cut_short:
