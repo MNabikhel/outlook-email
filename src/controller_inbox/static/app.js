@@ -160,7 +160,8 @@
     });
 
   /* The same form on the page that comes back: where it goes, and the hidden values that say which row it is. */
-  const formSaid = (form) => [actionOf(form), ...$$("input[type='hidden']", form).filter((field) => field.name !== "next").map((field) => `${field.name}=${field.value}`)].join(" ");
+  // ("was" is the note the form started from, which saving it changes.)
+  const formSaid = (form) => [actionOf(form), ...$$("input[type='hidden']", form).filter((field) => !["next", "was"].includes(field.name)).map((field) => `${field.name}=${field.value}`)].join(" ");
   const buttonsOf = (form) => $$("button, input[type='submit']", form);
 
   function keysAfter(form, action, button) {
