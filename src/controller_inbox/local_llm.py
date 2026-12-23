@@ -1825,8 +1825,16 @@ def _stream_pieces(
     held: list[str] = []  # read as reasoning because the template opened the tag: the answer if it never closes
     sent = ""  # the content as sent, think tags and all
     done = False
+    # Keep-alive lines reset httpx's own time limit: the same limit is held between the lines that carry the reply.
+    request = getattr(response, "_request", None)
+    quiet = _wait_of(request.extensions.get("timeout", {}).get("read")) if request else 0.0
+    heard = time.monotonic()
     for line in response.iter_lines():
         line = line.strip()
+        if line.startswith(("data:", "error:")):
+            heard = time.monotonic()
+        elif quiet and time.monotonic() - heard > quiet:
+            raise httpx.ReadTimeout("only keep-alives came", request=request)
         if line.startswith("error:"):
             _stream_error(line[6:].strip())
         if not line.startswith("data:"):

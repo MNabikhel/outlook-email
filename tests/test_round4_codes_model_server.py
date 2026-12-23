@@ -140,3 +140,27 @@ def test_a_model_that_is_gone_never_marks_a_file_as_summarized(store, settings, 
             notes: list[str] = []
             assert file_summaries.summarize_files(store, settings, limit=10, model="stand-in", notes=notes) == 0
             assert notes and len(_waiting(store)) == 2, "both are still to be summarized"
+
+
+@pytest.mark.parametrize("beat", [": ping\n\n", "\n"])
+def test_a_server_that_only_sends_keep_alives_does_not_hold_the_reading_for_ever(settings, monkeypatch, beat):
+    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.5)
+    settings.llm_timeout = 0.5
+    stop = threading.Event()
+
+    def post(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        ends = time.monotonic() + 8
+        while time.monotonic() < ends and not stop.is_set():
+            handler.wfile.write(beat.encode())
+            handler.wfile.flush()
+            time.sleep(0.1)
+
+    with _server(settings, post=post):
+        started = time.monotonic()
+        with LocalReader(settings) as reader:
+            assert reader.read(PACKET) is None
+        stop.set()
+    assert time.monotonic() - started < 6 and reader.stats.too_slow and reader.stopped
