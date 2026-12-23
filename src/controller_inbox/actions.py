@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from controller_inbox import asked_lists
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
@@ -210,6 +211,8 @@ def extract_actions(
     invitation: str = "",
     meeting_over: bool = False,
     readers: frozenset[str] | set[str] = frozenset(),
+    files: list[str] | None = None,
+    mailbox: str = "",
 ) -> list[ActionItem]:
     """Tasks for a message.
 
@@ -227,6 +230,9 @@ def extract_actions(
 
     ``bills`` are the invoices it brings (``invoices.of``): each gets a task to enter it, with its own number, amount
     and day due.
+
+    ``files`` is the text of what it brings and ``mailbox`` the user's address: a list asked for line by line, each with
+    its day (``asked_lists``), is a task for each line that is theirs.
 
     ``readers`` are the addresses at the user's company it was sent to: what it puts to somebody else by name is no task.
     """
@@ -735,6 +741,14 @@ def extract_actions(
             due_date=day, priority=_due_priority(day, as_of, one.priority),
         )
 
+    listed_asks = [] if held or "fraud_risk" in flags or "carries_held_mail" in flags else asked_lists.asked(body, files or [], mailbox=mailbox, sent=read_from)
+    if listed_asks:
+        # In place of the one "send each item" task.
+        items = [item for item in items if item.source not in ("audit", "look") and not (item.source in ("body", "reply", "deadline") and _THE_LIST.search(item.detail))]
+        who = (sender or "").split("<")[0].strip()
+        for what, day, line in listed_asks:
+            add(f"{what} (from {who})" if who else what, line, day, _due_priority(day, as_of, Importance.MEDIUM), "list")
+
     if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
         # Nobody to answer: the mail system says your own email never arrived.
         for n, item in enumerate(items):
@@ -743,6 +757,9 @@ def extract_actions(
                 items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
 
     return items
+
+
+_THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\s+(?:additional\s+)?(?:items|requests|documents)\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b|close\s+calendar", re.IGNORECASE)
 
 
 # "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
@@ -834,13 +851,24 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
     return not day or len(bills) == 1 or a_part or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
+# What ``follow_ups`` adds to the title of a task whose day a later email moved.
+MOVED_TITLE = when_used(r" \(now \w{3} \w{3} \d{1,2}\)$")
+
+
+def _as_left(item: ActionItem, old: ActionItem) -> ActionItem:
+    """``item`` as the new reading of ``old``. A day a later email moved it to stays, with what says so."""
+    moved = MOVED_TITLE.search(old.title)
+    same = replace(item, id=old.id, status=old.status, created_at=old.created_at)
+    return replace(same, title=f"{MOVED_TITLE.sub('', item.title)}{moved[0]}", due_date=old.due_date, detail=old.detail) if moved else same
+
+
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
     """When an email is read again, a task it still asks for keeps its id and what the user did with it:
     a snoozed task stays snoozed instead of coming back as a new open one. A task
     the user snoozed or finished is kept even when the new reading doesn't ask for it. A task's title carries the
     invoice number and amount, so a file that arrives later can retitle it: as in ``teach._same_tasks``, the one
     task of a kind left over is the same task as the one new task of that kind."""
-    held = {item.title.strip().lower(): item for item in stored}
+    held = {MOVED_TITLE.sub("", item.title).strip().lower(): item for item in stored}
     pairs: dict[int, ActionItem] = {}
     for n, item in enumerate(fresh):
         old = held.pop(item.title.strip().lower(), None)
@@ -856,9 +884,9 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
             continue
         same = [old for old in held.values() if old.source == item.source]
         if len(same) == 1 and sum(1 for m, other in enumerate(fresh) if m not in pairs and other.source == item.source) == 1:
-            pairs[n] = held.pop(same[0].title.strip().lower())
+            pairs[n] = held.pop(MOVED_TITLE.sub("", same[0].title).strip().lower())
     kept = [
-        replace(item, id=pairs[n].id, status=pairs[n].status, created_at=pairs[n].created_at) if n in pairs else item
+        _as_left(item, pairs[n]) if n in pairs else item
         for n, item in enumerate(fresh)
     ]
     return kept + [item for item in held.values() if item.status != ActionStatus.OPEN]

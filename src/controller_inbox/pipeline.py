@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Protocol
 
 from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
+from controller_inbox import follow_ups
 from controller_inbox.actions import asks_to_pay_a_list, extract_actions, held_words, keep_task_status, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, parse_stamp
@@ -280,6 +281,8 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         or _only_reminds(store, me, holders, body_read, as_of=anchor)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ctx.ours),
+        files=[att.extracted_text for att in att_records],
+        mailbox=settings.mailbox,
     )
     if existing is not None:
         actions = keep_task_status(actions, tasks_before(existing))
@@ -1355,6 +1358,7 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
     the invoice's side, and a reply flagged when it shouldn't be are filed again, so each is or isn't a possible duplicate as when read after the invoice.
     Nothing is taken from the invoice's own email, or from any email that brings an invoice file; a task the user
     already finished or snoozed stays."""
+    follow_ups.settle(store, settings, {*conversation, record.id})
     if not conversation or _talk(record) or _doubtful(record) or record.category != DocumentType.AP_INVOICE:
         return
     about = invoice_key(record.extracted.primary_invoice)
@@ -1614,6 +1618,8 @@ def score_again(
         or _paid_word(store, email, ours)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ours),
+        files=[att.extracted_text for att in email.attachments],
+        mailbox=settings.mailbox,
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.
     before = tasks_before(email)
