@@ -355,7 +355,7 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     if email is None:
         raise Missing(email_id)
     if fraud.attachments_locked(email) and mark:
-        raise Invalid(notice="bill-held")
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     found = {one.key: one for one in bills.of_email(store, settings, email, today)}
     bill = bill or (next(iter(found)) if len(found) == 1 else "")
 
@@ -425,7 +425,7 @@ def mark_paying(
     if email is None:
         raise Missing(email_id)
     if fraud.attachments_locked(email):
-        raise Invalid(notice="bill-held")
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
         ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
         if ask is None or not ask["all"]:
@@ -655,7 +655,7 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     held = before is not None and fraud.attachments_locked(before)
     known = {kind.value for kind in DocumentType}
     if held and not release and category in known - {DocumentType.PAYMENT_INSTRUCTION_CHANGE.value}:
-        raise Invalid(notice="correct-held")
+        raise Invalid(notice="correct-marked" if marked_fraud(before.flags) else "correct-held")
     try:
         record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:

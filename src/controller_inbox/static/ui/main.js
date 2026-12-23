@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
-import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
+import { alsoWaiting, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -2247,11 +2247,14 @@ function takeKeys(target) {
 }
 
 const CHECK_FIRST = "Held as possible payment fraud: check it by phone first.";
+const MARKED_HELD = "You marked this email as fraud, so it stays in sight.";
 
 function laterSelected() {
   const { email, item } = underKeys();
   if (!email && !item) return;
-  if (email ? email.locked : item.data.locked || needsReview(item)) return email ? showCheck(CHECK_FIRST) : toast(CHECK_FIRST);
+  const data = email || item.data;
+  const why = data.said_fraud || markedFraud(data) ? MARKED_HELD : CHECK_FIRST;
+  if (email ? email.locked : item.data.locked || needsReview(item)) return email ? showCheck(why) : toast(why);
   askLater(email ? email.id : item.emailId);
 }
 

@@ -1011,7 +1011,7 @@ function correction(d, ctx) {
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
     d.locked
-      ? h("p", { class: "note" }, "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
+      ? h("p", { class: "note" }, markedFraud(d) ? "You marked this email as fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open." : "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
       : null,
     h("div", { class: "correct-form" }, select, reason, button)
   );

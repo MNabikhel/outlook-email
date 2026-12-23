@@ -64,6 +64,10 @@ NOTICES = {
     "later-back": "It is back: on Today, and in its folder.",
     "later-again": "Not done after all, so it is put away again until the day you had picked. It is under Later until then.",
     "later-day": "Pick a day after today, within a year.",
+    "bill-marked": "You marked this one's email as fraud, so there is nothing to pay or mark on it.",
+    "copy-marked": "You marked this email as fraud, so nothing was changed.",
+    "correct-marked": "The category wasn't changed: you marked this email as fraud, and that category would release it. "
+    "To undo your answer, press Not fraud in its fraud check.",
     "later-marked": "You marked this email as fraud, so it stays in sight.",
     "later-held": "This email is held as possible payment fraud, so it stays in sight. Check it by phone first.",
     "bill-done": "Marked done.",
