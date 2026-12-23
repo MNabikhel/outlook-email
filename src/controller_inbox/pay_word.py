@@ -481,6 +481,18 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
     return out
 
 
+def _ok_to_vendor(said: Said, note: Note, held: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+    """The held bills of the one vendor an OK names with no number, sum or anything narrower."""
+    if not held or note.doubted or _someone_elses(said, note) or _MONEY.search(note.text) or _fields(note.text, today).amounts:
+        return []
+    vendors = {bill["vendor"].casefold() for bill in held if _vendor_named(bill, said.clause)}
+    theirs = [bill for bill in held if bill["vendor"].casefold() in vendors and _stamp(bill["received_at"]) <= note.at]
+    if len(vendors) != 1 or not theirs:
+        return []
+    plain = rf"\W*(?:(?:ok|okay|good)\s+(?:to|for)\s+pay(?:ment)?)\s+(?:(?:all|the)\s+)*{_their_name(theirs)}\s*(?:{_THEIR_PAPER}\s*)?(?:(?:now|today|again)\b)?(?:\W+(?:thanks|thank\s+you))?\W*"
+    return theirs if re.fullmatch(plain, said.clause, _I) else []
+
+
 # "Hold Bayou's check", "Hold Bayou invoice 1001", "Put Riverside on hold": whose bill it is, as it is named.
 _WHOSE = when_used(r"\b(?i:hold(?:ing)?(?:\s+off)?(?:\s+on)?|put|pay(?:ing)?|release|releasing|payment\s+to|check\s+to|pull)\s+(?i:the\s+)?((?:[A-Z][\w&.-]*\s?){1,4})(?=(?:'s)?(?:\s|\W*$))")
 
@@ -515,6 +527,8 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
         return [], True
     if len(vendors) == 1 and _all_of_theirs(head, theirs := _from_them(pool, vendors)):
         return theirs, False  # "Hold all Cobalt payments": every bill of theirs, with nothing to ask
+    if said.kind == "lift" and len(vendors) == 1 and _lifts_theirs(said.clause, theirs := _from_them(pool, vendors)):
+        return theirs, False  # "Harbor Rental is off hold"
     if vendors or whose:
         fits = [bill for bill in (_from_them(around, vendors) if vendors else around) if not strange(bill) or vendors]
         if apps:
@@ -534,13 +548,32 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
     return [], True
 
 
+_THEIR_PAPER = r"(?:(?:payments?|checks?|invoices?|bills?|pay\s?apps?)\b)"
+
+
+def _their_name(theirs: list[dict[str, Any]]) -> str:
+    words = {word for bill in theirs for word in {*re.findall(r"\w+", bill["vendor"].lower()), *_vendor_words(bill)}} | _COMPANY_ENDS
+    return rf"(?:(?:{'|'.join(map(re.escape, sorted(words, key=len, reverse=True)))})\b\.?(?:['\u2019]s)?[\s,&]*)+"
+
+
+def _lifts_theirs(clause: str, theirs: list[dict[str, Any]]) -> bool:
+    """Whether the words are only that the hold on a vendor is over: not "the Harbor account is off hold"."""
+    if not theirs:
+        return False
+    name = rf"(?:(?:all|the)\s+)*{_their_name(theirs)}\s*(?:{_THEIR_PAPER}\s*)?"
+    over = r"(?:lifted|released|removed|off|over|cleared)"
+    return bool(re.fullmatch(
+        rf"\W*(?:(?:the\s+)?holds?\s+on\s+{name}(?:(?:is|are|was|has\s+been|have\s+been)\s+)?(?:now\s+)?{over}"
+        rf"|{name}(?:(?:is|are)\s+)?(?:now\s+)?(?:off|no\s+longer\s+on)\s+hold"
+        rf"|(?:(?:please|pls)\s+)?(?:(?:lift|release|remove)\s+the\s+hold\s+on\s+{name}|take\s+{name}off\s+hold))"
+        rf"(?:\s+(?:now|today|again))?(?:\W+(?:thanks|thank\s+you))?\W*", clause, _I))
+
+
 def _all_of_theirs(head: str, theirs: list[dict[str, Any]]) -> bool:
     """Whether the words say all of one vendor's and nothing narrower: not "for all the June work", "on the Cobalt View job"."""
     if not theirs or _AS_A_RULE.search(head):
         return False
-    words = {word for bill in theirs for word in {*re.findall(r"\w+", bill["vendor"].lower()), *_vendor_words(bill)}} | _COMPANY_ENDS
-    name = rf"(?:(?:{'|'.join(map(re.escape, sorted(words, key=len, reverse=True)))})\b\.?(?:['\u2019]s)?[\s,&]*)+"
-    what = r"(?:(?:payments?|checks?|invoices?|bills?|pay\s?apps?)\b)"
+    name, what = _their_name(theirs), _THEIR_PAPER
     end = r"(?=\s*(?:$|[.!;:)\u2014-]|(?:please|pls|on\s+hold|for\s+now|right\s+now|today|now|this\s+week|for\s+the\s+(?:moment|time\s+being)|and)\b))"
     return bool(re.search(
         rf"\b(?:all|every|any)\s+(?:of\s+)?(?:(?:the|their|our)\s+)?{name}\s*(?:{what})?{end}"
@@ -608,7 +641,9 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         unplaced = None
         for said in note.said:
             if said.kind == "ok":
-                tell(_to_pay(said, note, pool, today, talked), said, _RANKS["ok"])
+                # "OK to pay Harbor Rental", from the one who holds their bills: an OK for each they hold.
+                held_by_them = [bill for bill in pool if any(event["kind"] == "hold" and event["person"] == note.sender for event in events[id(bill)])]
+                tell(_to_pay(said, note, pool, today, talked) or _ok_to_vendor(said, note, held_by_them, today), said, _RANKS["ok"])
             elif said.kind in ("hold", "lift"):
                 about, ask = _on_hold(said, note, pool, today)
                 if not ask:
