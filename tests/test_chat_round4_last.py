@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import assistant, services, web
 from test_chat_everyday import Talk
-from test_chat_owed import TODAY, model
+from test_chat_owed import TODAY, model  # noqa: F401 - fixtures
 from test_chat_owed import filled as owed_mail  # noqa: F401 - fixtures
 from test_chat_round4_more import filled, talk  # noqa: F401 - fixtures
 
@@ -52,11 +52,11 @@ def owed_talk(owed_mail, monkeypatch):  # noqa: F811
     return talk
 
 
-def _long_answer(talk, model):
-    model.says = "Ring Summit about the oldest one first. " + "Then the rest in date order. " * 3 + "ENDMARK"
-    said = talk("how much do we owe?")
+def _long_answer(ask, fake):
+    fake.says = "Ring Summit about the oldest one first. " + "Then the rest in date order. " * 3 + "ENDMARK"
+    said = ask("how much do we owe?")
     assert said.startswith("CloseDesk's") and len(said.split("The local model adds:")[0]) > 400, said
-    model.prompts.clear()
+    fake.prompts.clear()
     return said
 
 
