@@ -161,6 +161,7 @@ def test_month_end_is_worked_out_after_the_first_page_has_had_its_turn(store, se
     monkeypatch.setattr(cli.time, "sleep", lambda seconds: order.append(("wait", seconds)))
     monkeypatch.setattr(month_end, "ready", lambda *_a: order.append(("month-end",)))
     monkeypatch.setattr(vendor_page, "index", lambda *_a: order.append(("vendors",)))
+    monkeypatch.setattr(patterns, "make_ready", lambda: None)  # it rests between patterns: not this test's waits
     cli._link_stored_mail(settings, store, settle=cli.FIRST_PAGE_FIRST)
     assert order == [("wait", cli.FIRST_PAGE_FIRST), ("month-end",), ("vendors",)]
     assert cli.FIRST_PAGE_FIRST >= 8
