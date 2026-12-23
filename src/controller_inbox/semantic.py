@@ -29,7 +29,7 @@ except ImportError:
 
 from controller_inbox import documents, memo, pay_accounts
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours
+from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, subject_for_model
 from controller_inbox.local_llm import auth_headers, http_method, lm_studio_root
 from controller_inbox.models import AttachmentRecord, EmailRecord
 from controller_inbox.store import Store
@@ -161,11 +161,11 @@ def _unit(values) -> array:
 
 
 def _items_head(email: EmailRecord) -> list[tuple[str, str]]:
-    head = f"{email.subject}\nFrom {email.sender_name or email.sender_email}"
     if attachments_locked(email):
-        # Held as possible payment fraud: found by its subject and sender only, its text no more read than its files.
-        # A vector made from its text before it was held is made again from these.
-        return [(f"email:{email.id}", head)]
+        # Held as possible payment fraud: the model is given nothing of it, not even who sent it. The words of its
+        # subject and its sender's name still find it (``find_mail``). A vector made before it was held is deleted.
+        return []
+    head = f"{subject_for_model(email)}\nFrom {email.sender_name or email.sender_email}"
     return [(f"email:{email.id}", f"{head}\n{(email.body_text or '')[:EMBED_CHARS]}")]
 
 
@@ -346,15 +346,19 @@ def coverage(store: Store, settings: Settings, *, limit: int = 5_000) -> dict[st
         return out
     have = store.embedding_keys(model)
     near = held_neighbours(store)
-    for email in store.list_emails(order="newest", limit=limit):
+    newest = store.list_emails(order="newest", limit=limit)
+    for email in newest:
+        if attachments_locked(email):
+            continue  # held as possible payment fraud: never indexed, so neither counted nor waited for
         current = [(key, have.get(key) == text_key) for key, text_key in _item_keys(as_model_reads(store, email, near=near))]
         out["emails"] += 1
         out["emails_done"] += all(done for _key_, done in current)
         files = [done for key, done in current if key.startswith("file:")]
         out["sections"] += len(files)
         out["sections_done"] += sum(files)
-    if out["emails"] >= limit:
-        older = store.ids_after(limit)
+    if len(newest) >= limit:
+        held = set(store.held_ids())
+        older = [email_id for email_id in store.ids_after(limit) if email_id not in held]
         out["emails"] += len(older)
         out["emails_done"] += sum(f"email:{email_id}" in have for email_id in older)
         old = set(older)

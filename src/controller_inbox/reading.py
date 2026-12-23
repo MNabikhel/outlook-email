@@ -22,7 +22,7 @@ from controller_inbox.classify import QUOTE_START_RE, read_part
 from controller_inbox.clock import day_words
 from controller_inbox.extract import extraction_failed, on_show, reads_as_credit
 from controller_inbox.file_kinds import not_read
-from controller_inbox.fraud import READ_CUT, attachments_locked
+from controller_inbox.fraud import READ_CUT, attachments_locked, subject_for_model
 from controller_inbox.models import (
     ASKED_FOR_BY,
     CHECK_CANCELLED,
@@ -368,7 +368,7 @@ def build_packet(email: EmailRecord, corrections: list[dict] | None = None) -> d
         )
     return {
         "email_id": email.id,
-        "subject": email.subject,
+        "subject": subject_for_model(email),
         "sender_name": email.sender_name,
         "sender_email": email.sender_email,
         "received_at": email.received_at,

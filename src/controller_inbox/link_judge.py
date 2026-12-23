@@ -31,7 +31,7 @@ import httpx
 
 from controller_inbox import links, model_fit, semantic
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked
+from controller_inbox.fraud import as_model_reads, attachments_locked, subject_for_model
 from controller_inbox.local_llm import (
     HeldSince,
     sending_while_free,
@@ -251,7 +251,7 @@ def shown(email: EmailRecord) -> str:
             f"From: {email.sender_name or ''} <{email.sender_email}>",
             f"To: {to}" if to else "",
             f"Date: {(email.received_at or '')[:10]}",
-            f"Subject: {email.subject}",
+            f"Subject: {subject_for_model(email)}",
             f"Files: {files}" if files else "",
             f"Invoice / PO numbers: {numbers}" if numbers else "",
             f"Text: {body}",

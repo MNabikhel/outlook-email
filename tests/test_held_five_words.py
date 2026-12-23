@@ -178,8 +178,7 @@ def test_where_each_word_of_a_held_email_turns_up(store, settings, monkeypatch, 
     # The subject never reaches the model: its list line says the email is held instead.
     assert not [p for p in seen["subject"] if p.startswith(("MODEL", "chat", "log"))]
     assert not [p for p in seen["sender address"] if p.startswith(("MODEL", "chat", "log"))]
-    assert not [p for p in seen["sender name"] if p.startswith("log")]
+    assert not [p for p in seen["sender name"] if p.startswith(("MODEL", "log"))]
 
     # A held file's name shows on its email's own page, and on Files, listed there as "Not shown" with no link.
     assert seen["filename"] - OWN - WHOLE_DATABASE <= {"GET /inbox/{email_id}/files/{n}", "GET /attachments"}
-    # The sender's name is in search by meaning on purpose (semantic.py): a held email is found by who sent it.

@@ -74,7 +74,8 @@ def test_mail_is_found_by_meaning_when_no_words_match(store, settings, mail, ser
     found = semantic.search(store, settings, "team trip in Portugal")
     assert [email.id for email in found] == [budget.id], "the offsite memo mentions Lisbon, not Portugal"
     assert server.inputs[-1] == "search_query: team trip in Portugal"
-    assert [email.id for email in semantic.search(store, settings, "changed bank account")] == [scam.id]
+    assert semantic.search(store, settings, "changed bank account") == [], "held mail is never given to the model"
+    assert scam.id in {email.id for email in semantic.find_mail(store, settings, "remittance", ["remittance"], limit=5)[0]}, "its words find it"
     assert semantic.search(store, settings, "weather forecast") == [], "nothing close enough"
 
     calls = server.calls
@@ -478,9 +479,9 @@ def test_mail_held_while_the_mail_is_indexed_isnt_given_to_the_model(store, sett
     monkeypatch.setattr(semantic.httpx, "post", post)
     order = sorted(store.list_emails(limit=50), key=lambda email: email.id == budget.id)  # that one last
     semantic.index_mail(store, settings, emails=order)
-    assert len(given) > 3 and not any("SECRETWORD" in text for batch in given for text in batch)
+    assert len(given) >= 3 and not any("SECRETWORD" in text for batch in given for text in batch)
     said = [text for batch in given for text in batch]
-    assert any(fraud.HELD_SUBJECT in text for text in said) and not any(budget.subject in text for text in said), "a subject with a figure in it isn't said"
+    assert not any(budget.subject in text for text in said), "nor its subject"
 
 
 def test_a_vector_made_of_mail_held_meanwhile_isnt_kept(store, settings, mail, server, monkeypatch):
