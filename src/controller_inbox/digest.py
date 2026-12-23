@@ -19,6 +19,7 @@ from typing import Any
 
 from controller_inbox.classify import month_end
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
+from controller_inbox.actions import MARKED_LABEL, marked_fraud
 from controller_inbox.fraud import CHECK_FIRST, attachments_locked, doubted
 from controller_inbox.models import (
     DOCUMENT_LABELS,
@@ -140,7 +141,6 @@ def build_digest(
     marked = store.done_ids()
     held = [e for e in window_emails if _is_fraud(e)]
     critical_alerts = [e for e in held if not ("fraud_confirmed" in e.flags and e.id in marked)]
-    settled = len(held) - len(critical_alerts)
     alert_ids = {e.id for e in critical_alerts}
     for _action, stub in open_actions:
         email = full(stub.id)
@@ -189,7 +189,7 @@ def build_digest(
         "open_actions": len(open_actions),
         "overdue_actions": late,
         "due_today": now_due,
-        "fraud_alerts": len(critical_alerts) + settled,  # all that is held, as the menu counts it
+        "fraud_alerts": store.counts()["fraud_alerts"],  # all that is held, as the menu counts it
         "attachments": sum(len(e.attachments) for e in window_emails),
         # Held mail is never read by the model, so it isn't waiting for it (as Store.counts has it).
         "waiting_on_bionic": sum(1 for e in window_emails if e.model_status == "script_draft" and not attachments_locked(e)),
@@ -278,7 +278,7 @@ def _focus(
         if due == today and not overdue:
             now_due.add(email.id)
         if fraud:
-            score, kind, label = 1000, "fraud", "Verify by phone"
+            score, kind, label = 1000, "fraud", MARKED_LABEL if marked_fraud(email.flags) else "Verify by phone"
         elif back.get(email.id, "") >= today:
             score, kind, label = BACK_TODAY, "back", "Back today"
         elif email.id in asked:
@@ -322,7 +322,7 @@ def _focus(
             continue
         if _tasks_done(email):
             continue
-        kind, label = ("fraud", "Verify by phone") if _is_fraud(email) else ("decide", "New · needs a look")
+        kind, label = ("fraud", MARKED_LABEL if marked_fraud(email.flags) else "Verify by phone") if _is_fraud(email) else ("decide", "New · needs a look")
         score = (1000 if kind == "fraud" else 50) + email.importance_score // 2
         best[email.id] = _focus_row(email, kind, label, score)
 
@@ -457,7 +457,7 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
 
 def _headline(kpis: dict[str, int], since: str) -> str:
     emails = kpis["emails"]
-    if not emails and not kpis["open_actions"]:
+    if not emails and not kpis["open_actions"] and not kpis["fraud_alerts"]:
         return f"Nothing new since {since}, and no open tasks."
     if emails:
         parts = [f"{kpis['need_you']} of {emails} email{'s' if emails != 1 else ''} since {since} need{'s' if kpis['need_you'] == 1 else ''} you"]
@@ -471,6 +471,14 @@ def _headline(kpis: dict[str, int], since: str) -> str:
             f"{kpis['fraud_alerts']} email{'s' if kpis['fraud_alerts'] != 1 else ''} held as possible payment fraud"
         )
     return ". ".join(parts) + "."
+
+
+def alerts_title(alerts: list[dict]) -> str:
+    """The heading over the held mail: "verify by phone" only while every email there waits for that call."""
+    marked = sum(1 for item in alerts if item.get("marked_fraud"))
+    if not marked:
+        return "Do not process — verify by phone"
+    return "Do not process — marked as fraud" if marked == len(alerts) else "Do not process"
 
 
 def _needs_you(email: EmailRecord, done: set[str] | frozenset[str]) -> bool:
@@ -495,6 +503,7 @@ def _email_card(email: EmailRecord, as_of: date | None = None) -> dict[str, Any]
         "subject": email.titled,
         "sender": email.sender_name or email.sender_email,
         "sender_email": email.sender_email,
+        "marked_fraud": marked_fraud(email.flags),
         "received_at": email.received_at,
         "category": email.category.value,
         "category_label": DOCUMENT_LABELS.get(email.category, email.category.value),
@@ -557,7 +566,7 @@ def render_markdown(payload: dict[str, Any]) -> str:
         "",
     ]
     if payload["critical_alerts"]:
-        lines += ["## Do not process — verify by phone", ""]
+        lines += [f"## {alerts_title(payload['critical_alerts'])}", ""]
         for item in payload["critical_alerts"]:
             lines.append(f"- **{item['subject']}** from {item['sender']}. {item['summary']}")
         lines.append("")
@@ -707,7 +716,7 @@ def render_html(payload: dict[str, Any]) -> str:
     if payload["critical_alerts"]:
         above.update(item["id"] for item in payload["critical_alerts"] if item.get("id"))
         alerts = (
-            "<section class='alert'><h2>Do not process — verify by phone</h2><ul class='list'>"
+            f"<section class='alert'><h2>{alerts_title(payload['critical_alerts'])}</h2><ul class='list'>"
             + "".join(line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "") for item in payload["critical_alerts"])
             + "</ul></section>"
         )

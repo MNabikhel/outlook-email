@@ -78,7 +78,7 @@
 
 {% if payload.critical_alerts %}
 <section class="panel alert">
-  <h2 data-icon="fraud">Do not process — verify by phone</h2>
+  <h2 data-icon="fraud">{{ alerts_title(payload.critical_alerts) }}</h2>
   <ul>
     {% for item in payload.critical_alerts %}
     <li>

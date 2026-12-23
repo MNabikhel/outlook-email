@@ -195,7 +195,7 @@ def test_a_saved_digests_copies_say_what_was_held_since(client, loaded, settings
     services.fraud_verdict(loaded, settings, item["id"], "fraud", now=NOW)
     classic = client.get(f"/digest?date={day}").text
     for text in (client.get(f"/api/digest?date={day}", headers=PAGE).json()["markdown"], classic[classic.index('<pre class="body">'):]):
-        check, _, rest = text.partition("## Do not process — verify by phone")[2].partition("## Your focus today")
+        check, _, rest = text.partition("## Do not process\n")[2].partition("## Your focus today")
         assert item["subject"] in check
         # The other email with that invoice is still there to enter.
         assert rest.partition("### Invoices to enter")[2].count(f"- {item['invoice']} ·") == 1

@@ -5,7 +5,7 @@ import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, sa
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
-import { toReview } from "./lists.js";
+import { markedFraud, toReview } from "./lists.js";
 import { findInParts, piecesFound } from "./find.js";
 import { vendorLink } from "./vendor.js";
 
@@ -117,6 +117,20 @@ function header(d) {
 }
 
 function alertBox(d) {
+  if (d.locked && markedFraud(d)) {
+    return h(
+      "div",
+      { class: "rd-alert danger", role: "note" },
+      icon("lock", 18),
+      h(
+        "div",
+        null,
+        h("b", null, "You marked this email as fraud. Don't pay or reply."),
+        h("p", null, "If something was paid already, call your bank right away.", d.files ? " Its files stay locked." : ""),
+        h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
+      )
+    );
+  }
   if (d.locked) {
     return h(
       "div",
@@ -483,7 +497,7 @@ function attachments(d, ctx) {
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
       locked
-        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).")
+        ? h("p", { class: "file-locked" }, d.locked && markedFraud(d) ? "Locked: you marked this email as fraud. Not shown, downloaded or read by Ask CloseDesk." : d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
