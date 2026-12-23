@@ -517,7 +517,7 @@ def test_closed_half_way_today_offers_to_go_on_and_the_counts_are_kept(store, se
         return True
 
     sort(store, settings, on_progress=lambda stage, n, total, note: stage == "sorting" and seen.append(n), should_stop=ends_here)
-    assert sort_again.offer(store) is None, "stopped by you: not asked again"
+    assert "You stopped" in sort_again.offer(store)["message"]
     store.set_state(sort_again.RUN_KEY, left_behind[0])
     offered = sort_again.offer(store)
     assert offered and offered["count"] == 2 and "cut off" in offered["message"]
@@ -528,6 +528,25 @@ def test_closed_half_way_today_offers_to_go_on_and_the_counts_are_kept(store, se
     store.set_state(sort_again.RUN_KEY, json.dumps({**json.loads(left_behind[0]), "sorted": 1}))
     done = sort(store, settings)
     assert done["message"] == "5 emails sorted again. 5 changed folder, 5 tasks went."
+    assert sort_again.offer(store) is None
+
+
+def test_stopped_by_you_today_offers_to_go_on_until_answered(store, settings, drop):
+    """The Stop button left the rest of the mail as it was, and Today said nothing about it: only Settings did."""
+    for n in range(1, 6):
+        as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n))
+    seen = []
+    watch = lambda stage, n, total, note: stage == "sorting" and seen.append(n)
+    sort(store, settings, on_progress=watch, should_stop=lambda: len(seen) == 2)
+    offered = sort_again.offer(store)
+    assert offered and offered["count"] == 3
+    assert offered["message"] == "You stopped sorting your mail again. Go on with the 3 emails still to do?"
+    seen.clear()
+    sort(store, settings, on_progress=watch, should_stop=lambda: len(seen) == 1)  # stopped once more
+    assert sort_again.offer(store)["count"] == 2
+    sort_again.answered(store)  # "Not now"
+    assert sort_again.offer(store) is None and sort_again.describe(store)["button"] == "Go on sorting"
+    assert sort(store, settings)["message"] == "5 emails sorted again. 5 changed folder, 5 tasks went."
     assert sort_again.offer(store) is None
 
 
@@ -786,6 +805,9 @@ def test_stop_and_go_on_from_settings(app, store, drop, monkeypatch):
     go.set()
     result = finished(app)["result"]
     assert result["stopped"] and result["left"] == 1
+    today = app.get("/api/state", headers=PAGE).json()["sort_again"]
+    assert today["count"] == 1 and "You stopped" in today["message"]
+    assert "You stopped" in app.get("/").text.split('id="sort-offer"')[1]
     offered = app.get("/api/settings", headers=PAGE).json()["sort_again"]
     assert offered["button"] == "Go on sorting" and "1 email sorted again so far, 1 still to go." in offered["message"]
     app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE)
@@ -837,3 +859,38 @@ def test_today_asks_in_a_browser_and_says_what_changed(store, settings, drop, pa
         page.wait_for_function("() => location.pathname === '/app/fraud'")
         page.goto(f"{site}/app/settings#set-outlook")
         assert "Your mail was all read by this version." in page.locator("#set-sort-again").inner_text()
+
+
+@pytest.mark.browser
+def test_stopped_in_a_browser_today_offers_to_go_on_without_a_reload(store, settings, drop, page, monkeypatch):
+    import threading
+
+    from playwright.sync_api import expect
+
+    from controller_inbox.web import create_app
+    from liveserver import serving
+
+    for n in range(1, 3):
+        as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n))
+    reading, go = threading.Event(), threading.Event()
+    real = sort_again.read_again
+
+    def slow(*args, **kwargs):
+        reading.set()
+        assert go.wait(20)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sort_again, "read_again", slow)
+    app = create_app(settings, store)
+    with serving(app) as site:
+        page.goto(f"{site}/app")
+        offer = page.locator(".sort-offer:visible")
+        offer.get_by_role("button", name="Sort again").click()
+        assert reading.wait(20)
+        expect(offer).to_have_count(0)
+        assert page.request.post(f"{site}/api/process/stop", headers={**PAGE, "Origin": site}).ok
+        go.set()
+        expect(offer).to_contain_text("You stopped sorting your mail again. Go on with the 1 email still to do?", timeout=20000)
+        offer.get_by_role("button", name="Sort again").click()
+        expect(offer).to_have_count(0)
+        expect(page.locator("body")).to_contain_text("2 emails sorted again.", timeout=20000)
