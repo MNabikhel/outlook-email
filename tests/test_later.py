@@ -63,7 +63,7 @@ def test_an_email_put_away_leaves_today_its_folder_and_the_open_tasks_and_comes_
     # The day before: still away. On the day: back, on Today, though it is older than the digest's window by then.
     assert _digest(loaded, date(2026, 9, 27)) and loaded.counts()["later"] == 1
     row = next(row for row in _digest(loaded, date(2026, 9, 28))["focus"] if row["email_id"] == email.id)
-    assert row["label"] == "Back today" and row["rank"] == 2, "right after the payment-change warning, however much is overdue"
+    assert row["label"].startswith("Back today") and row["rank"] == 2, "right after the payment-change warning, however much is overdue"
     assert loaded.counts() == {**before, "later": 0}
 
 

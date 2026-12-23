@@ -1,9 +1,11 @@
 """A charity treasurer's mail: British wordings, and what still shows after days away."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
+from controller_inbox import later
+from controller_inbox.digest import build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -49,3 +51,18 @@ def test_a_notice_with_the_day_before_the_month_is_work(store, settings, body):
     )
     email = process_message(raw, store, settings, now=datetime(2027, 3, 11, 8, tzinfo=timezone.utc))
     assert email.folder == "important" and "2027-03-24" in {action.due_date for action in email.actions}
+
+
+def test_what_came_back_after_its_day_says_it_is_overdue(store, settings):
+    """A grant offer put away past its last day read only "Back today" at the next look, as if nothing had gone by."""
+    settings.ensure_data_dir()
+    body = "Dear Priya, please sign the attached offer letter and return it by 19 March 2027, or the offer lapses."
+    raw = RawMessage(
+        id="offer", subject="Grant offer", sender_name="Riverside Foundation", sender_email="grants@riversidefdn.org.uk",
+        received_at=datetime(2027, 3, 2, 9, tzinfo=timezone.utc), body_text=body, body_preview=body, has_attachments=False,
+        source="folder", attachments=[],
+    )
+    process_message(raw, store, settings, now=datetime(2027, 3, 4, 8, tzinfo=timezone.utc))
+    later.put_away(store, "offer", "2027-03-29", date(2027, 3, 4))
+    payload = build_digest(store, as_of=date(2027, 3, 29), generated_at=datetime(2027, 3, 29, 8, tzinfo=timezone.utc), tz=settings.tz, save=False)
+    assert [row["label"] for row in payload["focus"]] == ["Back today · 10 days overdue"]

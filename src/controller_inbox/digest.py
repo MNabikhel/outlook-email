@@ -308,6 +308,9 @@ def _focus(
             score, kind, label = 40, "waiting", f"Waiting since {_long_date(came.astimezone(start.tzinfo).date(), short=True)}"
         else:
             continue
+        if kind == "back" and overdue:  # back after its day has gone by (put away past it, or CloseDesk not opened): say both
+            days = (as_of - date.fromisoformat(action.own_day or due)).days
+            label = f"{label} · {days} day{'s' if days != 1 else ''} overdue"
         if kind.startswith("due") and (day := (sooner or {}).get(action.id)):
             label = "Asked for today" if day == today else f"Asked for by {_short_day(day)}"
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10
