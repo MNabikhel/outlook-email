@@ -103,3 +103,35 @@ def test_a_tick_on_one_line_of_a_close_calendar_is_that_lines_alone(store, setti
     month_end.mark(store, settings, today, page["month"], rows[0]["item"], ticked=True)
     after = [row for _section, row in month_end.rows_of(month_end.board(store, settings, today, february))]
     assert [row["ticked"] for row in after] == [True, False]
+
+
+TABLE = "Description | Due date\nINV 100 | 2027-02-01\nINV 101 | 2027-03-05"
+OLD = "Item | Due date\nBank recs | 2026-02-01\nAR aging | 2026-02-05"
+
+
+@pytest.mark.parametrize("body,files", [
+    ("Invoices are due on the dates shown.", [TABLE]),
+    ("See the attached list of items and pricing.", [TABLE]),
+    ("Here is last year's PBC schedule for reference.", [OLD]),
+    ("Close status:\n- Bank recs: done (Dana)\n- Accruals: complete (Dana)\n", []),
+    ("Budget:\n- Rent: $4,000 (Dana)\n- Power: $900 (Dana)\n", []),
+    ("Thanks, noted.\n\nFrom: Lena\nSent: Monday\nTo: Dana\nSubject: Close calendar\n\n- Bank recs: Wed 3/3 (Dana)\n- Flux: Fri 3/5 (Dana)\n", []),
+])
+def test_what_is_no_list_of_asks_makes_none(body, files):
+    from controller_inbox import asked_lists
+
+    assert asked_lists.asked(body, files, mailbox="dana@northbeam.example", sent=ASKED.date()) == []
+
+
+def test_a_long_calendar_in_the_email_is_one_task():
+    from controller_inbox import asked_lists
+
+    body = "Close calendar:\n" + "".join(f"- Step {n}: Wed 3/3 (Dana)\n" for n in range(60))
+    [(what, day, line)] = asked_lists.asked(body, [], mailbox="dana@northbeam.example", sent=ASKED.date())
+    assert what.startswith("60 items") and day == "2027-03-03" and "email" in line
+
+
+def test_a_held_emails_list_makes_nothing(store, settings):
+    mail(store, settings, "x", "Please note our new bank account number for all future payments. Wire today, keep this confidential.\n"
+         "Close calendar:\n- Bank recs: Wed 3/3 (Dana)\n- Flux: Fri 3/5 (Dana)\n", subject="Updated bank details", sender=("Raj Patel", "raj@northbeam-mail.example"))
+    assert not [task for task, _email in store.list_actions(status=None) if task.source == "list"]

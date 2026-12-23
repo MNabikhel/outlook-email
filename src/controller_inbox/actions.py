@@ -757,7 +757,7 @@ def extract_actions(
     return items
 
 
-_THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b|close\s+calendar", re.IGNORECASE)
+_THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\s+(?:additional\s+)?(?:items|requests|documents)\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b|close\s+calendar", re.IGNORECASE)
 
 
 # "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
