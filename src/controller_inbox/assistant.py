@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, limits, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -3000,6 +3000,7 @@ def _plain_wording(store: Store, settings: Settings, question: str, today: date)
     return wordings.plain(question, sorted(name for name in vendors if not name.startswith("Vendor not read")), sorted(people - vendors))
 
 
+@limits.checked
 @warned_when_cited
 def answer_stream(
     store: Store,
@@ -3087,14 +3088,15 @@ def answer_stream(
         yield {"type": "done"}
         return
     if uploads is None and opened is None and (where := morning_asks.pointer(question)):
-        yield {"type": "sources", "sources": [], "mode": "lookup"}
+        yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
         yield {"type": "delta", "text": where}
         yield {"type": "done"}
         return
     if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
         brought = store.get_emails(sent[1])
-        yield {"type": "sources", "sources": source_cards([brought[one] for one in sent[1]], settings), "mode": "lookup"}
+        yield {"type": "sources", "sources": source_cards([brought[one] for one in sent[1]], settings), "mode": "lookup",
+               "applied": [brought[one].sender_name for one in sent[1]]}
         yield {"type": "delta", "text": sent[0]}
         yield {"type": "done"}
         return
@@ -3212,19 +3214,19 @@ def answer_stream(
     mail = [email for email in sources if email.source != "calendar"]
     elsewhere = bool(_ELSEWHERE.search(question)) or stands is not None or about_today or asks_about_meetings(question)
     if held_open is not None and (follows or len(mail) == 1 or on_screen_question(question) or not elsewhere):
-        yield {"type": "sources", "sources": source_cards([held_open], settings), "mode": "lookup", "warning": FRAUD_WARNING}
+        yield {"type": "sources", "sources": source_cards([held_open], settings), "mode": "lookup", "warning": FRAUD_WARNING, "applied": None}
         yield {"type": "delta", "text": held_answer(store, held_open)}
         yield {"type": "done"}
         return
     if held_open is None and uploads is None and (pretended := bills_asked.held_from(
             store, question, follows or [email for email in sources if email.id == email_id])) is not None:
         # "What is Pinnacle's new account number?", "is their email real?", with an email from them held.
-        yield {"type": "sources", "sources": source_cards([pretended], settings), "mode": "lookup", "warning": FRAUD_WARNING}
+        yield {"type": "sources", "sources": source_cards([pretended], settings), "mode": "lookup", "warning": FRAUD_WARNING, "applied": None}
         yield {"type": "delta", "text": f"**Don't use bank details or a phone number from {_who(pretended)}'s email.** Call them on a number you already have before you pay or change anything.\n\n{held_answer(store, pretended)}"}
         yield {"type": "done"}
         return
     if uploads is None and bills_asked.asks_what_did_not_come(question):
-        yield {"type": "sources", "sources": [], "mode": "lookup"}
+        yield {"type": "sources", "sources": [], "mode": "lookup", "applied": None}
         yield {"type": "delta", "text": bills_asked.NOT_COME}
         yield {"type": "done"}
         return
@@ -3234,8 +3236,10 @@ def answer_stream(
         emails = list(brought.values())
         emails.sort(key=lambda email: next(n for n, row in enumerate(found_off) if row["id"] == email.id))
         cards = source_cards(emails, settings)
-        yield {"type": "sources", "sources": cards, "mode": "lookup"}
-        yield {"type": "delta", "text": bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards}, typed, day)}
+        said = bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards}, typed, day)
+        # Its heading says the days it kept to; a vendor named keeps to theirs; a discount is on a bill still unpaid.
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": [said.split("\n- ")[0], "unpaid", *(row["vendor"] for row in found_off)]}
+        yield {"type": "delta", "text": said}
         yield {"type": "done"}
         return
     if uploads is None and asks_to_act(typed):
@@ -3285,11 +3289,12 @@ def answer_stream(
     event["drew_on"] = [one for one in beside if one not in held]
     current = next((email for email in sources if email.id == email_id), None)
     if current is not None and asks_about_locked_files(current, question):
-        event["mode"] = "lookup"
+        event["mode"], event["applied"] = "lookup", None
         yield event
         yield {"type": "delta", "text": locked_files_answer(current)}
         yield {"type": "done"}
         return
+    event["applied"] = _applied(typed, today, searched, came, stands, owed, follows, about_today, calendar is not None or meeting is not None)
     yield event
     if "how" in searched:
         yield {"type": "step", "text": semantic.search_step(searched["how"], settings, searched["meaning_hits"])}
@@ -3534,6 +3539,28 @@ _ABOUT_FILES = when_used(
     r"how much|how many|what'?s in|read)\b|[$€£%]|\d[\d,]*\.\d\d|\d{4,}",
     re.I,
 )
+
+
+def _applied(question: str, today: str, searched: dict[str, Any], came, stands, owed, follows: list, about_today: bool, calendar: bool) -> list[str] | None:
+    """What an answer's list was narrowed to (``limits``); None for a mail search or the open email, which say what
+    they found and nothing more."""
+    listed = searched.get("listed")
+    count = searched.get("count")
+    lists = [one for one in (listed, came, stands, owed) if one is not None]
+    if not (lists or follows or about_today or calendar or (count is not None and count.asked)):
+        return None
+    applied = limits.applied_by(*lists, bills=stands is not None or owed is not None or (listed is not None and listed.bills is not None))
+    if count is not None:
+        applied += searched.get("terms", [])
+    if about_today:
+        applied.append("today")
+    if calendar and (days := asked.period(question, date.fromisoformat(today)) if today else None):
+        applied.append(days[1])
+    if follows and listed is None and came is None and stands is None:
+        applied += limits.applied_by(due_window(question, today), amount_window(question))
+        if _some_of(question, follows)[1]:
+            applied.append(f"not {question[_SOME_OF.search(question).end():]}" if _BUT_NOT.search(question) or _NOT_TOLD.search(question) else question)
+    return applied
 
 
 def _vision_first(
