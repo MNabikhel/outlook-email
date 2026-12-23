@@ -1341,6 +1341,58 @@ def written_on(text: str, *, as_of: date) -> date | None:
 _NAMED_EVE = when_used(r"(?i)\b(by|before)\s+(christmas|new\s+year['\u2019]?s)\s+eve\b")
 
 
+_BANK_HOLIDAY = when_used(r"(?i)\b(?:by|before)\s+(?:the\s+)?(?:(?P<which>easter|good\s+friday|new\s+year(?:['\u2019]?s)?|spring|summer|(?:early|late)\s+may|may|august|christmas)\s+)?(?:bank\s+holiday(?:s|\s+weekend)?|(?<=easter\s)(?:break|weekend|holidays?))\b")
+
+
+def _easter(year: int) -> date:
+    a, b, c = year % 19, year // 100, year % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    m = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    n = h + m - 7 * ((a + 11 * h + 22 * m) // 451) + 114
+    return date(year, n // 31, n % 31 + 1)
+
+
+def _bank_holidays(year: int) -> dict[date, str]:
+    """England and Wales: each day the banks are shut, with the name it is called by."""
+    monday = lambda month, last: date(year, month, last) - timedelta(days=date(year, month, last).weekday())
+    easter = _easter(year)
+    days = {easter - timedelta(days=2): "easter", easter + timedelta(days=1): "easter", monday(5, 7): "may", monday(5, 31): "may", monday(8, 31): "august"}
+    for month, first, name in ((1, 1, "new year"), (12, 25, "christmas"), (12, 26, "christmas")):
+        day = date(year, month, first)
+        while day.weekday() > 4 or day in days:
+            day += timedelta(days=1)
+        days[day] = name
+    return days
+
+
+def _before_the_holiday(which: str, as_of: date) -> date | None:
+    """The last working day before the next bank holiday (or the one named). None when there is none within three weeks
+    and none is named: elsewhere "the bank holiday" is some other day, and none is made up."""
+    shut = _bank_holidays(as_of.year) | _bank_holidays(as_of.year + 1)
+    which = " ".join(which.lower().split())
+    which = {"good friday": "easter", "summer": "august", "spring": "late may"}.get(which, "new year" if which.startswith("new year") else which)
+    name_of, late = which.split()[-1] if which.endswith("may") else which, which.startswith("late")
+    holiday = next((day for day, name in sorted(shut.items()) if day > as_of and (not which or (name == name_of and (not late or day.day > 20)))), None)
+    if holiday is None or (holiday - as_of).days > (60 if which else 21):
+        return None
+    day = holiday - timedelta(days=1)
+    while day.weekday() > 4 or day in shut:
+        day -= timedelta(days=1)
+    return day if day >= as_of else None
+
+
+# "We paid them before the bank holiday": what was done, not a day to do it by.
+_DID_IT = when_used(r"(?i)\b(?:i|we|they|he|she|it|money|payment)(?:'ve|\s+have|\s+has)?\s+(?:already\s+|just\s+)?(?:paid|sent|posted|filed|submitted|processed|went|got|received|did|left|came|ran)\b[^.?!;,]{0,40}$")
+
+
+def bank_holiday(sentence: str, as_of: date) -> tuple[str, int, int] | None:
+    """The day "before the bank holiday" comes to, with where those words start and end, or None."""
+    if not (holiday := _BANK_HOLIDAY.search(sentence)) or _DID_IT.search(sentence[: holiday.start()]):
+        return None
+    day = _before_the_holiday(holiday["which"] or "", as_of)
+    return (day.isoformat(), holiday.start(), holiday.end()) if day else None
+
+
 def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
     """The day a sentence asks for something by ("can you send it by EOD Wednesday"), or None. ``alone``: also "today" or
     "tomorrow" with no "by" ("please reply today")."""
@@ -1354,6 +1406,8 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
                 return day
     if day := within_days(sentence or "", as_of=as_of):
         return day
+    if holiday := bank_holiday(sentence or "", as_of):
+        return holiday[0]
     if eve := _NAMED_EVE.search(sentence or ""):  # "with us before Christmas Eve"
         named = date(as_of.year, 12, 24 if eve[2].lower().startswith("christmas") else 31)
         named -= timedelta(days=eve[1].lower() == "before")
@@ -1465,7 +1519,7 @@ def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bo
     dated = {parse_due_date(match.group(1), as_of=as_of, day_first=day_first, past=True) for match in _BILLS_OWN_DATE.finditer(text[:6000])} - {None}
     if len(dated) == 1:
         since = date.fromisoformat(dated.pop())
-    elif any(not re.search(r"(?i)\b(?:if|once|when|unless|whether|nothing|none)\b|\bno\s+(?:invoice|bill|account|payment|balance|item)s?\b", re.split(r"[\n.;]", text[: match.start()])[-1]) for match in _IS_LATE.finditer(text)):
+    elif any(not re.search(r"(?i)\b(?:if|once|when|unless|whether|nothing|none)\b|\bno\s+(?:(?:invoice|bill|account|payment|balance|item)s?\b|$)", re.split(r"[\n.;]", text[: match.start()])[-1]) for match in _IS_LATE.finditer(text)):
         since = None
     else:
         return day

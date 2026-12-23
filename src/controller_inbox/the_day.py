@@ -96,15 +96,23 @@ def _read(match: re.Match[str], as_of: date) -> str | None:
 def days_said(own: str, *, as_of: date) -> list[Said]:
     """The days to come that the words name (today counts), each with its weight; those that belong to something else are
     left out."""
-    from controller_inbox.extract import meant_day
+    from controller_inbox.extract import bank_holiday, meant_day
 
     found: list[Said] = []
     for part in sentences(unwrap((own or "").replace("\u2019", "'")))[:80]:
         if len(part) > 500:
             continue
+        start = end = -1
+        if holiday := bank_holiday(part, as_of):  # "chase it before the bank holiday"
+            day, start, end = holiday
+            found.append(Said(day, part, 3))
         matches = list(_DAY.finditer(part))[:12]
         choice = len(matches) > 1 and bool(_CHOICE.search(part))
         for match in matches:
+            # "the Good Friday bank holiday", "the bank holiday on Monday 3 May": they name the holiday, not the day.
+            if end >= 0 and match.end() > start and re.fullmatch(r"\W*(?:on\s+)?(?:the\s+)?", part[end : match.start()], re.IGNORECASE):
+                end = max(end, match.end())
+                continue
             # "sat", "sun", "mon" and "may 5" beside other words: a short name counts only with a capital or after a preposition.
             if (short := match.group("weekday")) and short.islower() and short in ("sat", "sun", "mon", "wed", "fri") and not re.search(r"\b(?:on|by|before|next|this|until|til|till)\s+$", part[: match.start()], re.IGNORECASE):
                 continue
