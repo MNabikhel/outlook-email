@@ -58,6 +58,10 @@ def test_the_next_one_due(talk):
     talk("and whats late from them")
     said = talk("when's the next one due")
     assert "QL-130" in said and "BG-204" not in said and "focus list" not in said
+    talk("what do we owe quarry lane")
+    said = talk("oldest one?")
+    assert "QL-101" in said and "QL-130" not in said
+    talk("whats due this week")
     said = talk("whats due next")
     assert "BG-204" in said and "focus list" not in said
 
@@ -112,3 +116,8 @@ def test_two_questions_in_one(talk):
 def test_the_number_of_a_listed_bill(talk):
     talk("show me invoice QL-101")
     assert "[1]" in talk("is it paid")
+
+
+def test_slips_of_the_finger(talk):
+    assert "QL-101" in talk("wats overdu")
+    assert "Dec 27" in talk("discont deadline")
