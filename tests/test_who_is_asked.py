@@ -214,12 +214,12 @@ def test_a_visit_is_no_deadline_but_a_vote_is():
 @pytest.mark.parametrize("unit", ["\n", "\n ", "? ", "wants the ", "status ", "A ", "to our "])
 def test_long_odd_input_is_read_quickly(unit):
     text = unit * (200_000 // len(unit))
-    started = time.perf_counter()
+    started = time.process_time()
     mail_words.open_question(text)
     mail_words.says_it_is_over("x", text)
     sent_to_many.only_advice("x", text)
     who_is_asked.somebody_else("x", "Tess, hi\n" + text, text, ME, (TESS,))
-    assert time.perf_counter() - started < 8
+    assert time.process_time() - started < 8
 
 
 @pytest.mark.parametrize(

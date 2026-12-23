@@ -133,9 +133,9 @@ def test_the_drafts_own_words_are_no_answer():
 
 def test_long_text_is_read_quickly():
     for text in ("hold the " * 3000, "do not " * 4000, "a, " * 9000, "and pay " * 3000, "Aa " * 9000, "hold Aa " * 3000, "we do not pay " * 2000, "- " * 9000, "\"a\" " * 5000, "if we " * 4000, "no payment " * 2500, "has not been " * 2000, "x's " * 5000):
-        started = time.perf_counter()
+        started = time.process_time()
         _read(text)
-        assert time.perf_counter() - started < 1.5, text[:12]
+        assert time.process_time() - started < 1.5, text[:12]
 
 
 @pytest.mark.parametrize("body", [

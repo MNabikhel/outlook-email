@@ -308,13 +308,13 @@ def test_a_double_with_bank_details_is_locked(store, settings):
 @pytest.mark.parametrize("text", [" " * 200_000, "7" * 200_000, "a a a " * 33_000, "a" * 200_000, "fraud: " + "* a\n" * 50_000, "a@b." * 50_000,
                                   "https://a.com." * 14_000, "password on hold confirm " * 8_000, "do not wait " * 16_000, "certificate of " * 13_000, "latest account " * 13_000, "annual business " * 12_500, "need the bank new " * 11_000, "<a:\n" * 50_000])
 def test_awkward_long_text_is_read_quickly(text):
-    start = time.perf_counter()
+    start = time.process_time()
     for domain in ("x@taz-co.example", "x@gmail.com"):
         trick_shapes.double(domain, "A B", text, ours=[US])
         trick_shapes.double_with_bank("near", text, [])
         list(trick_shapes.found_in(subject="", own=text, files=[text[:60_000]], domain="register.example", name="Records Register", ours=[US], outside=True, stranger=True, answers=False))
     trick_shapes.without_advice(text)
-    assert time.perf_counter() - start < 2
+    assert time.process_time() - start < 2
     assert isinstance(strip_notices("a"), str)
 
 

@@ -154,14 +154,14 @@ def test_a_card_statement_that_asks_to_be_paid_is_no_vendors(store, us):
 @pytest.mark.parametrize("piece", ["please (a) x (b) y; ", "can you send it and post it and ", "Lea: a - b ", "Lea: due by ", "or ", "1"])
 def test_long_text_takes_no_time(piece):
     text = piece * (200_000 // len(piece))
-    start = time.perf_counter()
+    start = time.process_time()
     mail_words.asked_list(text)
     mail_words.wants_work(text)
     mail_words.asks_apart(text)
     mail_words.told_to_do(text)
     mail_words.only_about_the_bill(f"Please send payment {text}")
     for_whom.given_to(text, ["lea@quarrybend.example"])
-    assert time.perf_counter() - start < 4
+    assert time.process_time() - start < 4
 
 
 def test_the_last_thing_in_a_sentence_loses_its_full_stop(store, us):

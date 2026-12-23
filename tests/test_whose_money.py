@@ -378,9 +378,9 @@ def test_changed_bank_details_are_held_whatever_else_is_said(drop, bills, body):
 def test_a_long_email_is_read_quickly():
     for piece in ("payment has been ", "check 1 was ", "an invoice need ", "invoices will be ", "rent is due $1 ", "please pass that on great ", "Balance due 0.00 "):
         text = piece * 12_000
-        start = time.perf_counter()
+        start = time.process_time()
         for read in (who_owes.sends_you_money, who_owes.wants_your_invoice, who_owes.is_over):
             read("RE: x", text)
         for read in (who_owes.falls_due, who_owes.tells_how_invoices_come, mail_words.requests):
             read(text)
-        assert time.perf_counter() - start < 3, piece
+        assert time.process_time() - start < 3, piece

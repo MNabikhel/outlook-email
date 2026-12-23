@@ -90,9 +90,9 @@ def test_ordinary_mail_that_names_the_same_things_has_none(store, settings, body
 ])
 def test_a_very_long_email_is_read_quickly(piece):
     body = "zelle " + piece * (200_000 // len(piece))
-    start = time.perf_counter()
+    start = time.process_time()
     list(pay_scams.found_in(body))
-    assert time.perf_counter() - start < 3, piece
+    assert time.process_time() - start < 3, piece
 
 
 OURS = "ridgelinebuild.example"

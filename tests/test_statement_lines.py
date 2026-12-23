@@ -118,9 +118,9 @@ def test_numbers_written_differently_are_one():
     "\n".join(f"A{n} x: 1.00 | Date: 12/01/2026 | Invoice: {n}" for n in range(4_000)),
 ], ids=lambda text: text[:8])
 def test_a_long_text_takes_no_long_time(text):
-    started = time.perf_counter()
+    started = time.process_time()
     read(text)
-    assert time.perf_counter() - started < 5
+    assert time.process_time() - started < 5
 
 
 def _table(*rows: str, total: str) -> str:

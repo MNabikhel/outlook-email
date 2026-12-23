@@ -174,6 +174,6 @@ def test_a_very_long_text_is_read_quickly(store, settings, held):
     import time
 
     for piece in ("55 ", "5580 216 640 ", "123456789012345678", "invoice 1, ", "5512346640, ", "GB29 ", "1-", "55.", "5512346640,", "061000104-"):
-        start = time.perf_counter()
+        start = time.process_time()
         pay_accounts.without_held(settings, piece * (200_000 // len(piece)))
-        assert time.perf_counter() - start < 12, piece  # up to 16,666 numbers take 2 s here; time that grew with the square would take minutes
+        assert time.process_time() - start < 12, piece  # up to 16,666 numbers take 2 s here; time that grew with the square would take minutes

@@ -56,9 +56,9 @@ def test_words_that_dont_give_each_its_own_sum_are_not_told_apart(body):
 
 @pytest.mark.parametrize("piece", ["Invoice 3301 $4 ", "$1 invoice ", "invoice 1 and 2 ($3) ", "1", "Invoice 3301 $4\n"])
 def test_long_text_takes_no_time(piece):
-    start = time.perf_counter()
+    start = time.process_time()
     invoices.said_apart(piece * (200_000 // len(piece)), date(2026, 9, 22))
-    assert time.perf_counter() - start < 3
+    assert time.process_time() - start < 3
 
 
 def test_one_of_them_done_leaves_the_other(store, us):

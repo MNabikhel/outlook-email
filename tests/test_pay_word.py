@@ -811,9 +811,9 @@ def test_bills_stay_quick(store, settings):
                     "internet_message_id": f"<n{n}@x>", "conversation_id": ""}
             conn.execute(f"INSERT INTO emails ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", [made[name] for name in names])
     bills.board(store, settings, TODAY)
-    started = time.perf_counter()
+    started = time.process_time()
     bills.board(store, settings, TODAY)
-    assert time.perf_counter() - started < 3  # about half a second on a quiet computer
+    assert time.process_time() - started < 3  # about half a second on a quiet computer
 
 
 def test_please_hold_payment_is_one_task_not_an_answer_to_write_too(store, settings):

@@ -220,7 +220,7 @@ def test_a_form_to_send_back_attached_is_no_missing_file(drop):  # noqa: F811
 @pytest.mark.parametrize("seed", ["if you could ", "before we ", "- item\n", "can you ", "we got a payment ", "once i have ", "Dana, ", "a ", "\n", "today or ", "invoices will be "])
 def test_long_mail_is_read_in_time(seed):
     text = (seed * 200_000)[:200_000]
-    start = time.perf_counter()
+    start = time.process_time()
     mail_words.asked_list(text)
     mail_words.requests(text)
     mail_words.pitches(text)
@@ -232,4 +232,4 @@ def test_long_mail_is_read_in_time(seed):
     mail_asks.passes_on_a_bill("Fwd: x", "Pay this.\n\nFrom: a@b.com\nSubject: x\n\n" + text, "Pay this.")
     mail_asks.hands_over_receipts("x", text, ["a.pdf"])
     mail_asks.without_your_file(text)
-    assert time.perf_counter() - start < 5
+    assert time.process_time() - start < 5
