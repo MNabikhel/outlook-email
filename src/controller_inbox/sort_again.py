@@ -234,12 +234,16 @@ def run(
             store.set_state(RUN_KEY, json.dumps(so_far))
         answered(store)
         done = Changes()
+        left = len(store.read_before())
+        if so_far.get("going") and "of" in so_far:  # cut off: its last note may be a few emails behind
+            so_far["sorted"] = max(so_far.get("sorted", 0), so_far["of"] - left)
+        of = left + so_far.get("sorted", 0)
 
         def total() -> dict[str, int]:
             return {key: value + int(so_far.get(key, 0)) for key, value in done.count(store).items()}
 
         def note() -> None:
-            store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, "going": True, **total()}))
+            store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, "going": True, "of": of, **total()}))
 
         note()
         try:
@@ -284,7 +288,7 @@ def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, s
                 done.failed += 1
             done.sorted += look == 1
             # Counting reads every email changed so far: less often as that takes longer.
-            if time.monotonic() - noted >= max(SAVE_EVERY, 20 * took):
+            if time.monotonic() - noted >= SAVE_EVERY * (1 + 4 * took):
                 counted = time.monotonic()
                 note()
                 noted = time.monotonic()

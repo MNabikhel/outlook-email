@@ -524,7 +524,8 @@ def test_closed_half_way_today_offers_to_go_on_and_the_counts_are_kept(store, se
     assert sort_again.describe(store)["button"] == "Go on sorting"
     sort_again.answered(store)  # "Not now"
     assert sort_again.offer(store) is None
-    store.set_state(sort_again.RUN_KEY, left_behind[0])
+    # The last note can be a few emails behind what was sorted: the count isn't.
+    store.set_state(sort_again.RUN_KEY, json.dumps({**json.loads(left_behind[0]), "sorted": 1}))
     done = sort(store, settings)
     assert done["message"] == "5 emails sorted again. 5 changed folder, 5 tasks went."
     assert sort_again.offer(store) is None
