@@ -73,6 +73,9 @@ def test_a_replaced_bill_is_not_given_as_what_came(ask):
     ("anything that looks like a scam invoice", "any suspicious emails?"),
     ("do I owe anyone a response", "what needs a reply?"),
     ("what came in?", "what came in today?"),
+    ("did any invoices show up today", "what invoices came in today?"),
+    ("which bills have been signed off", "which bills have been approved?"),
+    ("which payments got flagged as possible fraud", "any suspicious emails?"),
 ])
 def test_it_is_answered_as_the_whole_question(ask, question, same_as):
     assert ask(question) == ask(same_as)

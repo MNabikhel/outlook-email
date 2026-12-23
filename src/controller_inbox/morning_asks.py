@@ -30,9 +30,14 @@ _AS = [
     (_all_of(r"which\s+(?:payment|bill|invoice)\s+is\s+(?:for\s+)?the\s+most(?:\s+money)?"), "what's the biggest bill?"),
     (_all_of(r"what\s+(?:can|should)\s+(?:go|be)\s+(?:in|into|on)\s+(?:the|this|our)\s+(?:next\s+)?(?:payment|pay|check|cheque)\s+run"), "which bills are not on hold?"),
     (_all_of(r"(?:is\s+there\s+)?anything\s+(?:that\s+)?looks?\s+like\s+(?:a\s+)?(?:scam|fraud|fake|phish\w*)(?:\s+(?:invoice|bill|e-?mail))?"), "any suspicious emails?"),
+    (_all_of(r"which\s+(?:bills|invoices)\s+(?:have\s+been|are|were)\s+signed\s+off"), "which bills have been approved?"),
+    (_all_of(r"which\s+(?:payments|bills|invoices)\s+(?:got|were|are|have\s+been)\s+flagged\s+(?:as|for)\s+(?:possible\s+)?fraud"), "any suspicious emails?"),
     (_all_of(r"(?:do|does)\s+(?:i|we)\s+owe\s+(?:anyone|anybody|someone|somebody)\s+(?:a\s+)?(?:response|reply|an\s+answer)"), "what needs a reply?"),
     (_all_of(r"what(?:['’]s)?\s+(?:came|has\s+come|come)\s+in"), "what came in today?"),
 ]
+
+
+_SHOWED_UP = _all_of(r"did\s+any\s+(?P<what>invoices|bills)\s+(?:show|turn)\s+up\s+(?P<when>today|yesterday|this\s+week)")
 
 
 def whole(question: str, today: date) -> str:
@@ -40,6 +45,8 @@ def whole(question: str, today: date) -> str:
     for pattern in _DUE_WHEN:
         if found := pattern.match(question):
             return f"which bills are due {' '.join(found['when'].lower().split())}?"
+    if found := _SHOWED_UP.match(question):
+        return f"what {found['what'].lower()} came in {found['when'].lower()}?"
     if (found := _REST_OF.match(question)) and found["month"].lower() == f"{today:%B}".lower():
         return "which bills are due this month?"
     if today.month == 12 and _YEAR_END.match(question):
