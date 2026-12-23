@@ -33,7 +33,9 @@ from controller_inbox.fraud import (
     attachments_locked,
     domain_matches,
     domain_of,
+    note_quote_cut,
     passes_for,
+    quote_cut,
     reassess_email,
     recheck_passed_on,
     refile_checked,
@@ -177,11 +179,13 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     # One that passes on a held email is filed by what is its own.
     body_read = read_part(body_text)
     said, fields, own_filed = raw_read, merged_fields, filed
-    if check.passes_on:
+    if check.cuts_quote:
         said, fields, own_files = without_held(check, clean.subject, body_text, att_records, anchor=anchor, vendor=_vendor_hint(raw))
         att_classifications = [kind for att, kind in zip(att_records, att_classifications, strict=True) if att in own_files]
         own_filed = [(att, kind) for att, kind in filed if att in own_files]
         whole_said, said = said, read_part(said)
+        if check.quote_only_cut:
+            merged_fields = fields  # nothing on a page is read from the quote
     owed = _said_owed(raw, clean.subject, said, fields, check, att_classifications, ctx.ours, anchor)
     if owed:
         fields = merged_fields = plain_bills.with_bill(fields, owed, own_words(said), as_of=anchor)
@@ -220,7 +224,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         email_id=raw.id,
         subject=clean.subject,
         body=said,
-        whole_body=whole_said if check.passes_on else body_text,
+        whole_body=whole_said if check.cuts_quote else body_text,
         sender_email=raw.sender_email,
         outlook_importance=raw.outlook_importance,
         attachments=att_classifications,
@@ -260,11 +264,11 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     actions = extract_actions(
         email_id=raw.id,
         subject=clean.subject,
-        body=said if check.passes_on else body_text,
+        body=said if check.cuts_quote else body_text,
         category=classified_email.document_type,
         importance=classified_email.importance,
         fields=fields,
-        bills=invoices.of(own_filed, fields, said if check.passes_on else body_read, anchor),
+        bills=invoices.of(own_filed, fields, said if check.cuts_quote else body_read, anchor),
         flags=classified_email.flags,
         as_of=as_of,
         now=now,
@@ -314,7 +318,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     )
     from controller_inbox.reading import assign_script_draft
 
-    assign_script_draft(record, said if check.passes_on else None)
+    assign_script_draft(record, said if check.cuts_quote else None)
     # Reading the files takes a while (a scan is read with OCR), and meanwhile the user may give a fraud verdict on
     # the email, correct it, or put away or finish its tasks. That is read again with the write lock held, so it is kept rather than
     # overwritten from the copy read at the start. (Done is never written here: upsert_email leaves it alone.)
@@ -329,6 +333,8 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         verdict_changed |= store.said_by_user(conn=conn) != ctx.mark
         corrected = latest is not None and existing is not None and latest.model_status == "corrected" != existing.model_status
         store.upsert_email(record, conn=conn)
+        if check.quote_only_cut:
+            note_quote_cut(store, record.id, conn=conn)
         _note_unfiled(store, conn, add=record.id)  # until the steps below are done (finish_filing)
         if not corrected and not verdict_changed:
             save_check(store, record, check, now=now, conn=conn)
@@ -352,7 +358,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
         if existing is None:  # once, when it first comes: put away again after that, it stays away
-            _wake_revised(store, store.get_email(record.id) or record, conversation, said if check.passes_on else body_text, ctx.ours,
+            _wake_revised(store, store.get_email(record.id) or record, conversation, said if check.cuts_quote else body_text, ctx.ours,
                           anchor=anchor, today=now.astimezone(settings.tz).date())
         _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
         _settle_paid_word(store, settings, record)
@@ -451,6 +457,8 @@ def without_held(check, subject: str, body: str, files: list[AttachmentRecord], 
 
     passed = check.carried
     said = passed.own(body)
+    if passed.under and not passed.passes_on:
+        said = f"{said}\n\n{passed.under}".strip()
     kept = [att for att in files if att.id not in passed.files]
     text = said if passed.same_subject else f"{subject}\n{said}"
     fields = merged_files(extract_fields(text, as_of=anchor, extra_vendor=vendor), [(att, att.document_type) for att in kept], sent=anchor)
@@ -1459,11 +1467,15 @@ def score_again(
     conversation."""
     as_of = as_of or (now or datetime.now(timezone.utc)).astimezone(settings.tz).date()
     anchor = sent_date(email.received_at, settings, fallback=as_of)
+    if email.id in quote_cut(store):
+        from controller_inbox import teach
+
+        email.extracted = teach.email_read_again(email, anchor)  # all of it again, should the quote be let go
     # A total you showed on one of its files counts in what it comes to.
     email.extracted = invoices.sum_up(email.extracted, [(att, att.document_type) for att in email.attachments], anchor)
     # One that passes on a held email is filed by what is its own.
     said, fields, files = email.body_text, email.extracted, email.attachments
-    if check.passes_on:
+    if check.cuts_quote:
         said, fields, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
                                            vendor=email.sender_name if email.sender_email else "")
     whole_said, said = said, read_part(said)
@@ -1518,7 +1530,10 @@ def score_again(
     _flag_list_to_pay(classified, email, files, said, ours, check)
     if classified.document_type == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
         email.extracted = invoices.of_words(email.extracted, email.subject, said or "", anchor)  # its files' figures stay with its own
-        fields = fields if check.passes_on else email.extracted
+        fields = fields if check.cuts_quote else email.extracted
+    if check.quote_only_cut:
+        email.extracted = fields
+        note_quote_cut(store, email.id)
     email.category = classified.document_type
     email.category_confidence = classified.confidence
     email.importance = classified.importance
@@ -1555,7 +1570,7 @@ def score_again(
         email.actions += [item for item in before if item.source == payapp.SOURCE and item.id not in there]
     from controller_inbox.reading import assign_script_draft
 
-    assign_script_draft(email, said if check.passes_on else None)
+    assign_script_draft(email, said if check.cuts_quote else None)
     return holders, conversation
 
 

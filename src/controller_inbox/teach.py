@@ -906,10 +906,12 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
 def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
     from controller_inbox import invoices
     from controller_inbox.actions import extract_actions, keep_task_status, local_today
-    from controller_inbox import company
+    from controller_inbox import company, fraud
     from controller_inbox.pipeline import _readers, sent_date
     from controller_inbox.reading import script_summary
 
+    if email.id in fraud.quote_cut(store):
+        return email  # reading its own text again would bring back what it quotes
     today = local_today(settings.tz)
     anchor = sent_date(email.received_at, settings, fallback=today)
     before = email.extracted.to_dict()

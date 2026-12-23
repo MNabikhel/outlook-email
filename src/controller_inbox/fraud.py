@@ -428,6 +428,19 @@ class FraudCheck:
         return self.level != "high" and self.verdict != "safe" and self.carried is not None and bool(self.carried.passes_on)
 
     @property
+    def cuts_quote(self) -> bool:
+        """Whether it is filed by what its sender wrote: it passes a held email on, or has a held email's words in what
+        it quotes, whoever sends it."""
+        if self.level == "high" or self.verdict == "safe" or self.carried is None:
+            return False
+        return bool(self.carried.passes_on or self.carried.quoted_words)
+
+    @property
+    def quote_only_cut(self) -> bool:
+        """Filed without its quote though it passes nothing on, which no flag says (``QUOTE_CUT``)."""
+        return self.cuts_quote and not self.passes_on
+
+    @property
     def flags(self) -> list[str]:
         passed_on = ["quotes_held_mail" if self.carried.own_invoice else "carries_held_mail"] if self.passes_on else []
         if self.level == "high":
@@ -1266,6 +1279,8 @@ class Carried:
     numbers: set[str] = field(default_factory=set)  # the held emails' invoice numbers (``links.number_key``)
     same_subject: bool = False  # its subject is a held email's
     gone: bool = False  # every held email it has something of was deleted in Outlook since
+    quoted_words: bool = False  # a held email's words are in what it quotes
+    under: str = ""  # what its sender wrote below that quote
 
     def own(self, body: str) -> str:
         """What its sender wrote of ``body``."""
@@ -1354,6 +1369,46 @@ def _held_named(text: str, heads: list[HeldText], subject: str = "") -> set[str]
     return found
 
 
+def _spaced(text: str) -> str:
+    words = re.findall(r"[^\W_]+", text.lower())
+    return f" {' '.join(words)} "
+
+
+def _written_under(body: str, held: list[HeldText]) -> str:
+    """What is written under a quote marked with ">" on every line: the sender's own, when they answer below it. "" for
+    a quote with any other line in it, and where a held email's words are down there too."""
+    quote = QUOTE_START_RE.search(body)
+    if not quote:
+        return ""
+    lines = body[quote.start():].split("\n")
+    if not lines[0].lstrip().startswith(">"):
+        lines = lines[1:]  # "On Monday, Dana wrote:"
+    marked = [at for at, line in enumerate(lines) if line.lstrip().startswith(">")]
+    if not marked or any(line.strip() and not line.lstrip().startswith(">") for line in lines[: marked[-1]]):
+        return ""
+    under = "\n".join(lines[marked[-1] + 1 :]).strip()
+    said = _spaced(under)
+    return "" if any(sentence.said in said for text in held for sentence in text.sentences) else under
+
+
+def _held_below(body: str, held: list[HeldText], subject: str, sent: str) -> set[str]:
+    """The held emails whose words are in what ``body`` quotes: named by the quote's header lines, or a sentence of
+    theirs (or all of a short one) below where the quote begins."""
+    quote = QUOTE_START_RE.search(body)
+    if not quote:
+        return set()
+    tail = body[quote.start():]
+    said = _spaced(tail)
+    found = _held_named(tail, held, subject)
+    for text in held:
+        if not text.before(sent):
+            continue
+        whole = f" {' '.join(text.words)} "
+        if any(sentence.said in said for sentence in text.sentences) or (len(text.words) >= 6 and whole in said):
+            found.add(text.id)
+    return found
+
+
 def _held_in(store: "Store", email: "EmailRecord", near: HeldNear | None = None) -> Carried:
     """What an email has of the mail held as possible payment fraud (``_carried``); a held one isn't asked."""
     return Carried() if attachments_locked(email) else _carried(store, email, near)
@@ -1392,8 +1447,12 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
         quoted |= named
         # One with no sentence to know it by ("See attached.") is known by its header lines alone.
         passed |= {text.id for text in held if text.id in named and not text.sentences and text.before(sent)}
-        if quoted:
-            starts.append(quote.start())
+    below = _held_below(body, held, email.subject, sent)
+    out.quoted_words = bool(below)
+    out.under = _written_under(body, held) if below else ""
+    quoted |= below
+    if quote and quoted:
+        starts.append(quote.start())
     out.quotes, out.cut = bool(quoted), min(starts, default=None)
 
     gone = store.held_gone([text.id for text in held if text.gone])
@@ -1422,12 +1481,12 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
             out.files |= {att.id} | {other.id for other in email.attachments if other.filename.startswith(under)}
     out.passes_on = sorted((text for text in held if text.id in passed), key=lambda text: text.came, reverse=True)
     out.gone = bool(quoted) and quoted <= gone.keys()
-    if passed:
-        others = store.get_emails(sorted(passed)).values()
+    if theirs_too := passed | below:
+        others = store.get_emails(sorted(theirs_too)).values()
         numbers = [number for other in others for number in other.extracted.invoice_numbers]
-        numbers += [number for held_id in passed & gone.keys() for number in gone[held_id]["invoices"]]
+        numbers += [number for held_id in theirs_too & gone.keys() for number in gone[held_id]["invoices"]]
         out.numbers = {number_key(number) for number in numbers} - {""}
-        out.same_subject = _plain_subject(email.subject) in {_plain_subject(text.subject) for text in out.passes_on}
+        out.same_subject = _plain_subject(email.subject) in {_plain_subject(text.subject) for text in held if text.id in theirs_too}
         for att in email.attachments:
             if att.id not in out.files and att.document_type == DocumentType.AP_INVOICE:
                 numbers = {number_key(number) for number in att.extracted_fields.invoice_numbers} - {""}
@@ -1454,6 +1513,21 @@ def _held_files_alone(store: "Store", email: "EmailRecord", held: list[HeldText]
             if row["held"] and row["sha256"] not in clean and row["id"] in came and came[row["id"]].before(email.received_at or "")]
 
 
+# The mail filed without what it quotes: checked again whenever a hold changes, so it gets its figures back.
+QUOTE_CUT = "quote_cut_mail"
+
+
+def quote_cut(store: "Store") -> set[str]:
+    return set(json.loads(store.get_state(QUOTE_CUT) or "[]"))
+
+
+def note_quote_cut(store: "Store", email_id: str, cut: bool = True, conn=None) -> None:
+    ids = json.loads(store.get_state(QUOTE_CUT, conn=conn) or "[]")
+    if (email_id in ids) != cut:
+        ids = [*ids, email_id] if cut else [one for one in ids if one != email_id]
+        store.set_state(QUOTE_CUT, json.dumps(ids), conn=conn)
+
+
 # Kept per email: the model's reading of it was made with the quoted thread left out (``as_model_reads``).
 READ_CUT = "read_cut:"
 
@@ -1469,7 +1543,7 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     changed = set(email_ids)
     if not changed:
         return
-    targets = set(store.passing_on_held())
+    targets = set(store.passing_on_held()) | quote_cut(store)
     # A copy of one of their files is cautioned while they are held, and no longer once they aren't (_file_of_held).
     theirs = [att.sha256 for email in store.get_emails(changed).values() for att in email.attachments]
     targets |= {row["id"] for row in store.mail_with_files(theirs) if not row["held"]}
@@ -1484,7 +1558,9 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
             if accounts and accounts & pay_accounts.named(text).keys():
                 targets.add(row["id"])
             if row["id"] not in targets and any(word in low for word in words):
-                if carried(text.replace("\r\n", "\n"), held, sender_email=row["sender_email"], received_at=row["received_at"], colleague=True):
+                said = text.replace("\r\n", "\n")
+                if (carried(said, held, sender_email=row["sender_email"], received_at=row["received_at"], colleague=True)
+                        or _held_below(said, held, "", row["received_at"])):
                     targets.add(row["id"])
         hashes = []
         for text in held:
@@ -1879,7 +1955,8 @@ def reassess_email(store: "Store", settings: "Settings", email: "EmailRecord", *
         held = check.level == "high"
         kept = [flag for flag in email.flags if flag not in CAUTION_FLAGS]
         return bool(
-            held != ("fraud_risk" in email.flags)
+            check.quote_only_cut != (email.id in quote_cut(store))
+            or held != ("fraud_risk" in email.flags)
             or said & set(email.flags) != said & set(check.flags)
             # Marked as fraud when it was held already: it says so now.
             or (held and email.model_status == "script_draft" and email.summary != held_words([*kept, *check.flags]).summary)
@@ -1938,6 +2015,8 @@ def _check_and_file(
                     store.upsert_email(filed, conn=conn)
                 else:
                     store.still_as_read(filed, conn)
+                if changed and not check.quote_only_cut:
+                    note_quote_cut(store, filed.id, False, conn=conn)
                 save_check(store, filed, check, conn=conn, now=now, event=event)
 
         try:
