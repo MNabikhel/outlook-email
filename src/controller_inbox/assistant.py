@@ -3175,26 +3175,27 @@ def answer_stream(
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
-    if plain_talk and (coming := _deadlines(question, earlier or [])):
+    held_out = talk_on.held_left_out(store, settings, question, day) if day and uploads is None and not llm_active(settings) and not talk_on.two_asked(question) else None
+    if held_out is None and plain_talk and (coming := _deadlines(question, earlier or [])):
         if len(coming) == 2:
             yield from talk_on.both([answer_stream(store, settings, one, focus=focus, today=today, past=past, more=more) for one in coming])
             return
         question, before, earlier = coming[0], None, None
         yield {"type": "step", "text": f"Read as: {question}"}
-    if plain_talk and (two := talk_on.two_asked(question)):
-        rest = {"history": history, "today": today, "past": past, "more": more}
+    if held_out is None and plain_talk and (two := talk_on.two_asked(question)):
+        rest = {"history": history, "today": today, "past": past, "more": more, "focus": focus}
         yield from talk_on.both([answer_stream(store, settings, one, **rest) for one in two])
         return
-    if plain_talk and (read_as := talk_on.reworded(store, settings, question, earlier or [], day)):
+    if held_out is None and plain_talk and (read_as := talk_on.reworded(store, settings, question, earlier or [], day)):
         question, before, earlier = read_as, None, None
         yield {"type": "step", "text": f"Read as: {question}"}
-    elif plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day, talk_on.asked_before(earlier or []))) is not None:
-        text, named = said
+    elif held_out is not None or plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day, talk_on.asked_before(earlier or []))) is not None:
+        text, named = held_out or said
         emails = store.get_emails(named)
         cards = source_cards([emails[one] for one in named if one in emails], settings)
         for card in cards:
             text = text.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None}  # only the whole question is answered so
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None, **({"warning": FRAUD_WARNING} if held_out else {})}  # only the whole question is answered so
         yield {"type": "delta", "text": text}
         yield {"type": "done"}
         return
