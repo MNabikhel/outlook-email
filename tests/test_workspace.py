@@ -1107,6 +1107,34 @@ def test_a_sync_that_didnt_work_turns_the_card_red_and_connecting_says_copying_o
         page.wait_for_selector("#set-outlook-banner.error", timeout=20000)
 
 
+def test_copying_is_not_said_when_the_sync_failed_before_connecting_was_answered(loaded, settings, page, monkeypatch):
+    # A slow computer: the run had ended, and the page had seen it, before the answer to Connect arrived.
+    from contextlib import contextmanager
+
+    from liveserver import serving
+
+    from controller_inbox import outlook_desktop
+
+    @contextmanager
+    def offline(**_options):
+        raise outlook_desktop.OutlookError("Outlook couldn't find a message just now (The server is busy.).")
+        yield
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", offline)
+    held: list = []
+    with serving(web.create_app(settings, loaded)) as base:
+        page.route("**/api/settings/outlook/connect", lambda route: held.append((route, route.fetch())))
+        page.goto(f"{base}/app/settings#set-outlook")
+        page.click("#set-outlook button:has-text('Connect to Outlook')")
+        page.click("dialog.consent button:has-text('Connect')")
+        page.wait_for_selector("#set-outlook-banner.error", timeout=30000)
+        route, answer = held[0]
+        route.fulfill(response=answer)
+        page.wait_for_selector("#set-outlook [data-status='outlook']:has-text('Connected')", state="attached")
+        page.wait_for_function("() => !document.querySelector('#set-outlook').innerText.includes('is copying your mail')", timeout=20000)
+
+
 # The calendar and the mail about a meeting ----------------------------------------------------------
 _FOCUS = "() => { const e = document.activeElement; return e ? `${e.tagName}.${e.className}|${e.textContent.trim().slice(0, 60)}|${e.getAttribute('href') || ''}` : ''; }"
 
