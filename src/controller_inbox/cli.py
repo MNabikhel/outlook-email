@@ -21,7 +21,8 @@ from controller_inbox.vision import apply_saved_mode
 from controller_inbox import local_llm, long_scans, shared_folder, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
-from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
+from controller_inbox.actions import marked_fraud
+from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, MARKED_NOTE, _cell, attachments_locked, doubted
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
 from controller_inbox.pipeline import finish_filing, ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
@@ -1267,7 +1268,7 @@ def export_actions_csv(store: Store, today: str = "") -> str:
                 email.category.value,
                 action.source,
                 email.id,
-                HELD_NOTE if attachments_locked(email) else CHECK_FIRST if doubted(email) else "",
+                (MARKED_NOTE if marked_fraud(email.flags) else HELD_NOTE) if attachments_locked(email) else CHECK_FIRST if doubted(email) else "",
             ]
         )
     return buf.getvalue()

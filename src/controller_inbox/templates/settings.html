@@ -77,7 +77,7 @@
       {% for row in lessons %}
       <li>
         <span><b>{{ row.category_label }}</b><small>because you corrected “{{ row.subject }}” from {{ row.sender or 'an unknown sender' }} · {{ row.created_at | shortdt }}{% if row.reason %} · {{ row.reason }}{% endif %}</small></span>
-        <form method="post" action="/lessons/{{ row.id }}/forget"><button type="submit" class="ghost tiny">Remove</button></form>
+        <form method="post" action="/lessons/{{ row.id }}/forget"><input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny"{% if row.frees %} data-asks="Stop filing mail this way?" data-lets="Held mail filed this way may be let go, and its files will open."{% endif %}>Remove</button></form>
       </li>
       {% endfor %}
     </ul>
