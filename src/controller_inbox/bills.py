@@ -948,7 +948,8 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             by_number[key].append(bill)
     done: dict[str, list[tuple[str, str]]] = defaultdict(list)  # by number, where each done one came from and its file
     before = {plain.group(1) for bill in bills if bill["_corrects"] and (plain := _WITH_ENDING.fullmatch(invoice_key(bill["invoice"]) or ""))}
-    known = [one for one in store.done_invoices() if one[0] in by_number or one[0] in before] if by_number else []
+    every_done = store.done_invoices() if by_number else []
+    known = [one for one in every_done if one[0] in by_number or one[0] in before]
     talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
     for number, address, sha256, email_id in known:
         if email_id not in talk:
@@ -1016,7 +1017,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                     bill["note"], bill["_beside"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it", other
     closed = {one[3] for one in store.done_invoices(copies=True) if one[0] in by_number} if by_number else set()
     # "CP-5521-R" marked done: it is read too, to tell whether it took the place of the CP-5521 on the list.
-    ended = {email_id for number, _address, _sha256, email_id in store.done_invoices() if (plain := _WITH_ENDING.fullmatch(number)) and plain.group(1) in by_number} if by_number else set()
+    ended = {email_id for number, _address, _sha256, email_id in every_done if (plain := _WITH_ENDING.fullmatch(number)) and plain.group(1) in by_number}
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed | ended
 
 
