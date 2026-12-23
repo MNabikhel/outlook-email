@@ -479,6 +479,7 @@ src/controller_inbox/
   memo.py           Small caches for work that depends only on its inputs (a file's text or hash)
   profile.py        General / finance inbox profile
   money.py          Amounts of money: read as printed (US or European, credits), and written for pages and messages
+  money_look.py     A line to look at where someone outside names a sum and asks about it, and no task says the sum
   totals.py         Which row of a table is a total, one rule for the file reader and the table questions
   graph.py          Microsoft Graph client (device code or client secret)
   graph_sign_in.py  Signing in to Microsoft 365 from Settings, with a code typed at Microsoft
