@@ -45,7 +45,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from controller_inbox import app_log, mac_window, under_way, updates, version
+from controller_inbox import app_log, mac_window, shared_folder, under_way, updates, version
 from controller_inbox.config import load_settings
 
 ROOT = version.ROOT
@@ -1599,6 +1599,12 @@ def prepare(args, webview) -> App | None:
     if not port:
         tell(NO_PORT.format(port=wanted))
         return None
+    if not running:
+        other = shared_folder.held_elsewhere(settings.data_dir)
+        if other:  # before the database is looked at
+            tell(shared_folder.refusal(other))
+            return None
+        shared_folder.take_over(settings.data_dir)
     if not running and _database_damaged(settings):
         return None
     return App(webview, url=url_for(host, port), port=port, owned=not running, log=log_path(), host=args.host)
@@ -1610,7 +1616,7 @@ def _database_damaged(settings) -> bool:
     from controller_inbox import backups
 
     try:
-        backups.look_if_noted(settings)
+        backups.look_at_start(settings)
         backups.opens(settings)
     except (sqlite3.Error, OSError) as exc:
         if not backups.is_damage(exc):
@@ -1622,7 +1628,7 @@ def _database_damaged(settings) -> bool:
             tell((GONE if gone else DAMAGED).format(day=backups.said_day(copy)))
             open_launcher()
             return True
-        if isinstance(exc, backups.Damaged):
+        if isinstance(exc, backups.Damaged) and not isinstance(exc, backups.Gone):
             return False  # damaged in part, and nothing to put back: it opens as it is
         tell(_cant_start(exc))
         return True

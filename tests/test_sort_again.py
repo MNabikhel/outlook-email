@@ -136,6 +136,26 @@ def test_no_file_is_opened_and_no_model_asked(store, settings, drop, monkeypatch
     assert sort(store, settings)["moved"] == 1
 
 
+def test_bills_to_pay_says_it_holds_older_readings(store, settings, drop):
+    """Until the mail is sorted again a receipt filed as a bill is still counted: nothing is taken out by a guess, and
+    both pages say why it may be there and what to press. A real bill is counted before and after."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+
+    bill = drop("Invoice 7710", INVOICE)
+    as_a_bill(store, drop("Payment received", RECEIPT))
+    client = TestClient(create_app(settings, store))
+    found = client.get("/api/bills", headers=PAGE).json()
+    assert found["count"] == 2  # both still listed and counted
+    assert "older version" in found["older"] and "Settings → Sort my mail again" in found["older"]
+    assert "Settings → Sort my mail again" in client.get("/bills").text
+    sort(store, settings)
+    found = client.get("/api/bills", headers=PAGE).json()
+    assert found["older"] == "" and [row["id"] for group in found["groups"] for row in group["bills"]] == [bill.id]
+    assert "older version" not in client.get("/bills").text
+
+
 def test_an_old_bill_is_not_urgent_because_time_passed(store, settings, drop):
     """How urgent it was is judged by the day it was first read: sorting again isn't what makes last month's mail late."""
     email = drop("Invoice 7710", INVOICE)
