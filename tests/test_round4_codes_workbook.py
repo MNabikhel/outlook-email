@@ -59,3 +59,16 @@ def test_the_blank_workbook_has_nothing_to_say(tmp_path):
 def test_headings_under_a_long_title_block_are_found(tmp_path):
     rows = [[f"Note {n}"] for n in range(14)] + [HEAD, ["Rent", "1100.6110"]]
     assert [code.code for code in _load(tmp_path, rows).codes] == ["1100.6110"]
+
+def test_a_workbook_that_gives_its_own_size_wrong_is_read_whole(tmp_path):
+    _load(tmp_path, [HEAD, ["Rent", "1100.6110"], ["Fuel", "1100.6120"]])
+    path = tmp_path / "AP cost codes.xlsx"
+    with zipfile.ZipFile(path) as made:
+        parts = {name: made.read(name) for name in made.namelist()}
+    sheet = "xl/worksheets/sheet1.xml"
+    parts[sheet] = re.sub(rb'<dimension ref="[^"]*"', b'<dimension ref="A1"', parts[sheet])
+    with zipfile.ZipFile(path, "w") as made:
+        for name, data in parts.items():
+            made.writestr(name, data)
+    book = cost_codes.load(types.SimpleNamespace(cost_codes_folder=tmp_path))
+    assert [code.code for code in book.codes] == ["1100.6110", "1100.6120"]

@@ -256,6 +256,7 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
         numbers = 0
         before, unheaded = len(seen), False
         for sheet in workbook.worksheets:
+            sheet.reset_dimensions()  # some programs write the sheet's size wrong, and only that much would be read
             rows = sheet.iter_rows()
             columns = None
             for _ in range(30):  # under a title, a logo and notes
