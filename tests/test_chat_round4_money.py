@@ -148,3 +148,17 @@ def test_what_to_pay_this_week_is_the_bills_of_this_week(talk, question):
 def test_a_question_that_says_more_keeps_its_own_answer(filled, question):
     settings, store = filled
     assert bills_asked.in_full(store, settings, question, TODAY) != "show me the unpaid bills"
+
+
+@pytest.mark.parametrize("question", ["anything I have to pay?", "is there anything we need to pay?", "what's waiting for payment?", "what is waiting to be paid"])
+def test_more_ways_of_asking_what_there_is_to_pay(talk, question):
+    talk("show me the unpaid bills")
+    page = sorted(talk.ids)
+    said = talk(question)
+    assert sorted(talk.ids) == page and "Bills to pay" in said, said
+
+
+@pytest.mark.parametrize("question", ["anything i have to pay acme?", "anything i have to do?", "what's waiting for approval", "is anyone waiting for payment from us", "anything waiting"])
+def test_waiting_and_anything_that_ask_something_else(filled, question):
+    settings, store = filled
+    assert bills_asked.in_full(store, settings, question, TODAY) != "show me the unpaid bills"
