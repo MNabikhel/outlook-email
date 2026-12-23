@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import _test_settings
-from controller_inbox import services, web
+from controller_inbox import bills_asked, services, web
 from controller_inbox.store import Store
 from test_chat_everyday import Talk
 from test_chat_owed import TODAY, _bill, _take
@@ -112,3 +112,14 @@ def test_the_vendor_left_out_of_what_is_due_is_not_the_one_answered(talk):
     assert "NL-561" not in said, said
     said = talk("what is due this week except acme")
     assert "NL-561" in said, said
+
+
+@pytest.mark.parametrize("question", ["whats on hold except acme", "what is on hold besides acme?", "bills on hold not from acme", "what do we owe exept acme"])
+def test_a_vendor_left_out_of_holds_or_misspelled_is_left_out(question):
+    rest, away, said = bills_asked._left_out(question)
+    assert away == [["acme"]] and "acme" not in rest.lower(), (rest, away, said)
+
+
+@pytest.mark.parametrize("question", ["what is on hold", "which bills are not on hold", "why is acme on hold", "is anything from acme on hold"])
+def test_a_hold_question_that_leaves_no_one_out(question):
+    assert bills_asked._left_out(question)[1] == []

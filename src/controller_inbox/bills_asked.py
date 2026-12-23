@@ -45,7 +45,7 @@ _NO_OK = when_used(
 )
 # "Which bills are not from Summit?", "all bills except Summit and Harbor's": whose are left out.
 _BUT_FROM = when_used(
-    rf"\b(?:{_A_BILL}|owe|owed|payables?|AP|overdue|past\s+due|due)\b[^?.!\n]{{0,60}}?(?P<out>(?:\bnot|n['’]t)\s+(?:from|sent\s+by)\s+|\b(?:except|excluding|besides|other\s+than|apart\s+from|but\s+not|leaving\s+out|not\s+counting|not\s+including|without\s+counting|aside\s+from|(?<=everyone )but|(?<=everybody )but)\s+(?:(?:for|from|the|those|ones|bills|invoices|what\s+we\s+owe)\s+){{0,4}})"
+    rf"\b(?:{_A_BILL}|owe|owed|payables?|AP|overdue|past\s+due|due|(?:on\s+)?hold|holds)\b[^?.!\n]{{0,60}}?(?P<out>(?:\bnot|n['’]t)\s+(?:from|sent\s+by)\s+|\b(?:except|exept|excpet|excluding|besides|other\s+than|apart\s+from|but\s+not|leaving\s+out|not\s+counting|not\s+including|without\s+counting|aside\s+from|(?<=everyone )but|(?<=everybody )but)\s+(?:(?:for|from|the|those|ones|bills|invoices|what\s+we\s+owe)\s+){{0,4}})"
     r"(?P<who>[^?!\n]{2,80})",
     _I,
 )
