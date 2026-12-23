@@ -2124,12 +2124,22 @@ function setBill(item, mark) {
 
 /** A bill to pay after all: Undo, and Put back in "Taken off this list". */
 async function putBillBack(bill, button) {
-  if (button) button.disabled = true;
+  // Busy, not switched off, which would drop the keys.
+  if (button && button.getAttribute("aria-disabled")) return;
+  if (button) button.setAttribute("aria-disabled", "true");
   try {
     billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+    // Pressed from the keys, its button goes with it: on to the restored row, where Enter only opens it. Never to the
+    // next Put back.
+    if (button && document.activeElement === button && S.list?.spec.kind === "bill") {
+      await ensureList(S.list.spec.key, { force: true, quiet: true });
+      S.sel = `${bill.id}#${bill.key || ""}`;
+      updateSelection();
+      focusList();
+    }
     return true;
   } catch (error) {
-    if (button) button.disabled = false;
+    if (button) button.removeAttribute("aria-disabled");
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
