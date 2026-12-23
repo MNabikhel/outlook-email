@@ -1331,7 +1331,7 @@ def as_csv(found: dict[str, Any]) -> str:
     buf = io.StringIO()
     writer = csv.writer(buf)
     writer.writerow(["due", "when", "vendor", "vendor_email", "invoice", "po", "amount", "currency", "in_total", "cost_codes", "cost_code_status", "ok_from", "ok_on", "ok_how", "hold", "credit", "note", "subject", "received", "email_id", "pay_app", "retainage_held", "discount", "discount_until", "discount_as_the_bill_says"])
-    held = [{**bill, "counted": False, "note": fraud.HELD_NOTE} for bill in found["held"]]
+    held = [{**bill, "counted": False, "note": fraud.MARKED_NOTE if bill.get("said_fraud") else fraud.HELD_NOTE} for bill in found["held"]]
     for label, bills in [*((group["label"], group["bills"]) for group in found["groups"]), ("Held", held)]:
         for bill in bills:
             cell = fraud._cell

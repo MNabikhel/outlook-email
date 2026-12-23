@@ -159,6 +159,7 @@ CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "call_first", "gift_c
 # spreadsheets and the chat.
 CHECK_FIRST = "Check before paying"
 HELD_NOTE = "Held as possible payment fraud: verify by phone"  # and beside a held one, in the spreadsheets
+MARKED_NOTE = "Held: you marked it as fraud"
 
 HIGH_AT = 50
 CAUTION_AT = 20
@@ -1181,6 +1182,9 @@ LOCKED_ORIGINAL = (
     "This email is flagged as possible payment fraud, so it doesn't open in your mail app or download: there its "
     "links and files would work. Verify it by phone, then press Not fraud in its fraud check."
 )
+# And for one you said is fraud: there is no call left to ask for.
+LOCKED_FILES_MARKED = "You marked this email as fraud, so its files don't open."
+LOCKED_ORIGINAL_MARKED = "You marked this email as fraud, so it doesn't open in your mail app or download: there its links and files would work."
 # The same for a held email's file, or the whole of it, that another email passes on (``held_files``).
 LOCKED_COPY = (
     "This file is from an email held as possible payment fraud, so it doesn't open here either. "
@@ -1520,10 +1524,16 @@ def hide_held_copies(store: "Store", rows: list[dict]) -> None:
             row.update(held=True, extracted_text=None)
 
 
+def _marked(email: "EmailRecord") -> bool:
+    from controller_inbox.actions import marked_fraud
+
+    return marked_fraud(email.flags)
+
+
 def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):
-        return LOCKED_FILES
+        return LOCKED_FILES_MARKED if _marked(email) else LOCKED_FILES
     held = _held_in(store, email)
     return (LOCKED_COPY_GONE if held.gone else LOCKED_COPY) if att.id in held.files else ""
 
@@ -1532,7 +1542,7 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
     """Why the email itself doesn't open in a mail app or download, or "" when it does: held, or with a held email's
     files in it, which would open from there."""
     if attachments_locked(email):
-        return LOCKED_ORIGINAL
+        return LOCKED_ORIGINAL_MARKED if _marked(email) else LOCKED_ORIGINAL
     held = _held_in(store, email)
     return (LOCKED_COPY_ORIGINAL_GONE if held.gone else LOCKED_COPY_ORIGINAL) if held.files else ""
 
