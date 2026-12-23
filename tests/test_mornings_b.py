@@ -2,6 +2,7 @@
 
 from datetime import date
 
+from controller_inbox import bills_asked
 from controller_inbox.actions import extract_actions
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 
@@ -23,3 +24,10 @@ def test_no_action_required_is_not_a_task():
 def test_do_not_pay_yet_is_the_hold_said_again():
     body = "Dana,\n\nHold Acme pay app 3 until they fix the drywall. Do not pay yet.\n\nMarco"
     assert [item.source for item in tasks("RE: Acme pay app 3", body, flags=["pay_hold"])] == ["pay_hold"]
+
+
+def test_a_question_about_a_change_order_is_not_answered_from_the_bills():
+    for question in ("Is change order 4 approved?", "Has CO #5 been approved?"):
+        assert bills_asked.kind_of(question) == ""
+    assert bills_asked.kind_of("Which bills with a change order are approved?") == "ok"
+    assert bills_asked.kind_of("What is approved to pay?") == "ok"

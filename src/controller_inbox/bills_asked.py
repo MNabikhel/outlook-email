@@ -113,8 +113,14 @@ class Stands:
 _COPIES = when_used(rf"^(?![^?.!\n]*\b(?:pay|paid|payments?)\b(?!\s+app))[^?.!\n]*?(?:\b(?:duplicates?|duplicated|double[- ]billed|billed\s+twice)\b(?=[^?.!\n]*\b{_A_BILL}\b)|\b{_A_BILL}\b[^?.!\n]{{0,40}}\b(?:duplicates?|duplicated|twice)\b)|^\W*(?:any|are\s+there\s+any|show(?:\s+me)?(?:\s+the)?|find)?\s*duplicates\W*$", _I)
 
 
+# "Is change order 4 approved?", "has CO #5 been approved?": a change order is not a bill, and Bills to pay has nothing on it.
+_CHANGE_ORDER = when_used(r"\bchange\s+orders?\b|\bC\.?O\.?\s*#\s*\d", _I)
+
+
 def kind_of(question: str) -> str:
     """What a question asks of Bills to pay; "" when it asks nothing of the kind."""
+    if _CHANGE_ORDER.search(question) and not re.search(rf"\b{_A_BILL}\b", question, _I):
+        return ""
     if _RETAINAGE.search(question):
         return "retainage"
     if _NOT_HOLD.search(question):
