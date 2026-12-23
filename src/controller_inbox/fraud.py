@@ -1099,9 +1099,15 @@ def check_read(store: "Store", settings: "Settings", email: "EmailRecord", read:
     also = [piece for name, text in read for piece in _in_pieces(name, _cut(text))]
     if assess_email(store, ctx, email, also=also).level != "high":
         return False
+    from controller_inbox import pipeline
+
+    with store.transaction() as conn:  # closed on the way, what follows the hold is done at the next start
+        pipeline._note_unfiled(store, conn, add=email.id, key=pipeline.REFILED_KEY)
     email, _check = _check_and_file(store, settings, email, ctx=ctx, now=now, also=also)
     if held := attachments_locked(email):
         recheck_passed_on(store, settings, [email.id], ctx=ctx, now=now)
+    with store.transaction() as conn:
+        pipeline._note_unfiled(store, conn, drop=email.id, key=pipeline.REFILED_KEY)
     return held
 
 
