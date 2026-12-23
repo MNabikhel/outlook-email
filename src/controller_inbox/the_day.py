@@ -123,14 +123,17 @@ def days_said(own: str, *, as_of: date) -> list[Said]:
                 continue  # "before you leave today": as they go, no deadline
             if _NAMES_A_THING.search(before) and _THING.search(after):
                 continue
-            if (match.group("weekday") or re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)", match.group("date") or "", re.IGNORECASE)) and _HAS_BEEN.search(before):
+            if (match.group("weekday") or re.fullmatch(r"\d{1,2}(?:st|nd|rd|th)", match.group("date") or "", re.IGNORECASE)) and _HAS_BEEN.search(re.sub(r"(?<=\d)\.(?=\d)", "", before)):  # not ended by "£42.06"
                 continue
             if match.group("weekday") and not _HARD.search(before) and _THEN_IT_WAS.search(after):
                 continue
             if re.search(r"\bnot\s+(?:until|till?)\s+$", before, re.IGNORECASE):
                 continue
-            otherwise = re.search(r"\b(?:otherwise|or\s+else|will\s+have\s+to)\b", before, re.IGNORECASE)
             hard = _HARD.search(before) or _LIMIT_AFTER.search(after)
+            # "I spent £42 on glue on 2 March", written that day: it tells what was done, it sets no day.
+            if day == as_of.isoformat() and not hard and not match.group("near") and _HAS_BEEN.search(re.sub(r"(?<=\d)\.(?=\d)", "", before)):  # not ended by "£42.06"
+                continue
+            otherwise = re.search(r"\b(?:otherwise|or\s+else|will\s+have\s+to)\b", before, re.IGNORECASE)
             if not hard and not otherwise and (_THEIR_OWN.search(before) or _ELSEWHERE.search(before) or choice):
                 continue
             found.append(Said(day, part, 3 if hard else 2 if _LIMIT_BEFORE.search(before) else 1))

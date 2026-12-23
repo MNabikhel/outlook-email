@@ -19,3 +19,17 @@ def test_a_dispatched_order_asks_nothing(store, settings, word):
     )
     email = process_message(raw, store, settings)
     assert email.actions == [] and email.folder != "important"
+
+
+@pytest.mark.parametrize("told", ["I spent £42.06 on craft supplies", "I bought milk for £4.20", "I paid £12 for stamps"])
+def test_the_day_money_was_spent_is_no_deadline(store, settings, told):
+    """A claim sent the day of the purchase was "Overdue 3 days" at the next look, its day spent read as a day to act by."""
+    settings.ensure_data_dir()
+    body = f"Hello Priya, {told} on 2 March 2027. Please can I have it back?"
+    raw = RawMessage(
+        id="claim", subject="Expenses", sender_name="Bethan Price", sender_email="bethan@yahoo.co.uk",
+        received_at=datetime(2027, 3, 2, 9, tzinfo=timezone.utc), body_text=body, body_preview=body, has_attachments=False,
+        source="folder", attachments=[],
+    )
+    email = process_message(raw, store, settings, now=datetime(2027, 3, 4, 8, tzinfo=timezone.utc))
+    assert email.actions and [action.due_date for action in email.actions if action.due_date] == []
