@@ -367,7 +367,9 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
         response = http_method("get")(base + "/models", headers=auth_headers(settings), timeout=timeout)
         response.raise_for_status()
         payload = response.json()
-        listed = payload.get("data", []) if isinstance(payload, dict) else []
+        if not (isinstance(payload, dict) and "data" in payload):
+            raise ValueError("not a list of models")  # some other program's server
+        listed = payload["data"] or []
         ids = [str(item.get("id")) for item in listed if isinstance(item, dict) and item.get("id")]
         status.reachable = True
         status.models = ids
@@ -439,9 +441,25 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
             # It answered a moment ago: a model server loading a model or reading a long prompt can take longer than
             # this check allows. It is busy, not gone, and the chat still uses it (a later check asks again).
             return before
-        status.error = _short_error(exc)
+        status.error = _not_answering(exc)
     _status_cache[key] = (time.monotonic(), status, 0.0)
     return status
+
+
+def _not_answering(exc: Exception) -> str:
+    """Why the check for a model server found none, for the line on the page: no error as a program writes it."""
+    if isinstance(exc, httpx.ConnectError):
+        return "nothing answered there"
+    if isinstance(exc, httpx.TimeoutException):
+        return "it took too long to answer"
+    code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+    if code in (401, 403):
+        return "it asks for a key CloseDesk doesn't have"
+    if code >= 500:
+        return "it had an error of its own"
+    if isinstance(exc, httpx.TransportError):
+        return "it closed the connection"
+    return "something else answered there, not LM Studio"
 
 
 @dataclass

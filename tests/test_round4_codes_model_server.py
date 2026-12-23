@@ -1,0 +1,89 @@
+"""The model's server misbehaving, played by a stand-in on this computer: what the page says, and that runs end."""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import httpx
+import pytest
+
+from controller_inbox import agent, file_summaries, local_llm
+from controller_inbox.local_llm import LocalReader, check_model, failure_note
+
+PACKET = {"subject": "Invoice 12", "body": "Please pay."}
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        self._play(self.server.get)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self._play(self.server.post)
+
+    def _play(self, answer):
+        try:
+            answer(self)
+        except OSError:
+            pass  # CloseDesk hung up
+
+    def send(self, code, body, kind="application/json"):
+        data = (body if isinstance(body, str) else json.dumps(body)).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def _listing(*ids):
+    def get(handler):
+        if handler.path == "/v1/models":
+            return handler.send(200, {"data": [{"id": item} for item in ids]})
+        handler.send(404, {"error": "not found"})
+
+    return get
+
+
+@contextmanager
+def _server(settings, post=None, get=None):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    server.daemon_threads = True
+    server.post, server.get = post, get or _listing("stand-in")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    settings.llm_base_url, settings.llm = f"http://127.0.0.1:{server.server_address[1]}/v1", None
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+JARGON = ("Errno", "Expecting value", "Client error", "Server error", "http.cat", "developer.mozilla", "char 0", "{")
+
+
+@pytest.mark.parametrize("answer", [
+    lambda h: h.send(404, "<html>Not found</html>", "text/html"),
+    lambda h: h.send(200, "<html>Router sign-in</html>", "text/html"),
+    lambda h: h.send(200, {"status": "ok"}),
+    lambda h: h.send(500, "oops", "text/plain"),
+    lambda h: h.send(401, {"error": "Unauthorized"}),
+])
+def test_another_web_server_on_the_port_is_said_in_plain_words(settings, answer):
+    with _server(settings, get=answer):
+        status = check_model(settings, use_cache=False)
+    assert not status.active and "No local model answering" in status.describe()
+    assert not any(word in status.describe() + status.error for word in JARGON), status.describe()
+
+
+def test_a_server_that_is_off_is_said_in_plain_words(settings):
+    settings.llm_base_url, settings.llm = "http://127.0.0.1:9/v1", None
+    status = check_model(settings, use_cache=False)
+    assert status.error == "nothing answered there" and "Errno" not in status.describe()
