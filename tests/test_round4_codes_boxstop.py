@@ -147,3 +147,57 @@ def test_a_slip_put_right_by_a_box_with_no_label_doesnt_move_later_totals(client
     assert "isn't used for them any more" in reply["message"], reply
     third = _arrive(settings, store, 1003, _pdf([("Invoice Number:", "PH-1003"), (label, "$700.00"), (total, "$800.00")]))
     assert "total" not in third.extracted.taught and third.extracted.primary_amount != 700.0
+
+
+@pytest.mark.parametrize("stage", ["updating", "importing", "scans", "rereading", "loading"])
+def test_stop_before_the_reading_means_the_model_reads_none_of_this_run(settings, store, monkeypatch, stage):
+    ids = _waiting(settings, store)
+    write_msg(settings.inbox_incoming / "new.msg", "Question new", "Can you approve the order by Friday?",
+              sender_email="pat@example.com", message_id="<new@example.com>")
+    job, asked = web.ProcessJob(), []
+    real_scans, real_reread, real_load = overnight._rest_of_scans, overnight.reread_attachments, overnight.model_choice.ready_to_read
+    if stage in ("updating", "importing"):
+        real = getattr(overnight, "list_rereads" if stage == "updating" else "ingest_folder")
+
+        def stop_then(*args, **kwargs):
+            job.request_stop()
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(overnight, "list_rereads" if stage == "updating" else "ingest_folder", stop_then)
+    elif stage == "scans":
+        monkeypatch.setattr(overnight, "_rest_of_scans", lambda *a: (job.request_stop(), real_scans(*a))[1])
+    elif stage == "rereading":
+        monkeypatch.setattr(overnight, "reread_attachments", lambda *a, **k: (job.request_stop(), real_reread(*a, **k))[1])
+    else:
+        monkeypatch.setattr(overnight.model_choice, "ready_to_read", lambda *a: (job.request_stop(), real_load(*a))[1])
+
+    def post(handler):
+        asked.append(handler.path)
+        handler.send(200, {"choices": [{"message": {"content": '{"category":"fyi","folder":"informational","importance":"low","summary":"Read.","actions":[]}'},
+                                        "finish_reason": "stop"}]})
+
+    with _server(settings, post=post):
+        assert services.start_processing(store, settings, job) == "processing"
+        _wait_until(lambda: job.snapshot()["state"] != "running")
+        result = job.snapshot()["result"]
+        assert not job.snapshot()["error"] and not asked, (asked, job.snapshot())
+        assert result["read_by_bionic"] == 0 and result["stop_note"].startswith("You clicked Stop."), result
+        assert "didn't read" in result["stop_note"]
+        assert set(ids) <= {e.id for e in store.list_emails(model_status="script_draft")}
+        assert "local model was off" not in open(result["log_path"], encoding="utf-8").read()
+        # Stop doesn't stick to the next run.
+        monkeypatch.undo()
+        assert services.start_processing(store, settings, job) == "processing"
+        _wait_until(lambda: job.snapshot()["state"] != "running")
+    result = job.snapshot()["result"]
+    assert result["read_by_bionic"] == 3 and not result["stop_note"], result
+
+
+def test_stop_during_a_sync_means_the_model_reads_nothing(settings, store, monkeypatch):
+    _waiting(settings, store)
+    monkeypatch.setattr(overnight, "_sync_outlook", lambda *a, **k: {"new": 2})
+    monkeypatch.setattr("controller_inbox.outlook_sync.changed", lambda _report: True)
+    asked = []
+    with _server(settings, post=lambda handler: asked.append(handler.path)):
+        result = overnight.outlook_run(store, settings, should_stop=lambda: True)
+    assert not asked and result["read_by_bionic"] == 0 and "didn't read 2" in result["stop_note"], result

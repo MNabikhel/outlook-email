@@ -2561,8 +2561,9 @@ function finished(job) {
     const unread = ((result.outlook && result.outlook.failed) || []).length > 0;
     // An automatic sync that found nothing new says nothing.
     if (!result.quiet || !(job.about && job.about.auto) || failed) {
-      const said = `${result.message || "Outlook synced."}${load ? ` ${load.message}` : ""}${stopped}`;
-      toast(said, { tone: failed || unread ? "error" : "ok", ms: load || stopped || unread ? 12000 : 7000 });
+      const halted = result.stop_note ? ` ${result.stop_note}` : "";
+      const said = `${result.message || "Outlook synced."}${load ? ` ${load.message}` : ""}${stopped}${halted}`;
+      toast(said, { tone: failed || unread ? "error" : "ok", ms: load || stopped || halted || unread ? 12000 : 7000 });
     }
     return;
   }
@@ -2579,21 +2580,22 @@ function finished(job) {
   // would leave the person who just put them there guessing.
   const left = result.files_left ? ` ${result.files_left}` : "";
   const gone = result.sample_note ? ` ${result.sample_note}` : "";
-  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}`;
+  const halted = result.stop_note ? ` ${result.stop_note}` : ""; // what Stop left for next time
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}${halted}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
   // No model was running: said only to someone whose mail one has read, as the classic page does.
-  const without = !result.model && !load && S.meta && S.meta.counts && S.meta.counts.read_by_bionic;
+  const without = !result.model && !load && !result.stop_note && S.meta && S.meta.counts && S.meta.counts.read_by_bionic;
   const loaded = load ? ` ${load.message}` : without ? " No local model was running, so your mail was sorted without it." : "";
   // The model stopped reading partway (it ran out of memory, say): why, and what to do, never a toast that says all
   // is well while the mail waits unread.
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped || cloud);
-  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left ? 12000 : 6000 });
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted ? 12000 : 6000 });
   // A file that can't be read is moved aside, not retried: which, and Today says why and what to do.
   toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }
