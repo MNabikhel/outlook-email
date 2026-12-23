@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -355,10 +356,14 @@ def test_long_crafted_bodies_are_read_quickly():
         _runs_away(name, body, lambda words: classify_document(subject="Hello", body=words, extracted_text=words))
 
 
-def test_a_wording_whose_time_runs_away_is_still_caught():
-    slow = lambda words: sum(1 for _ in range(len(words) ** 2 * 16))  # noqa: E731
+def test_a_wording_whose_time_runs_away_is_still_caught(monkeypatch):
+    # The time is made up from the length, so how fast this computer is doesn't matter.
+    monkeypatch.setattr(sys.modules[__name__], "_cpu_seconds", lambda work: work())
     with pytest.raises(AssertionError, match="half of it"):
-        _runs_away("squares", "x" * 3000, slow)
+        _runs_away("squares", "x" * 2000, lambda words: (len(words) / 1000) ** 2)
+    _runs_away("evenly", "x" * 2000, lambda words: len(words) / 500)
+    waits = iter([4.0, 1.0, 4.0, 1.5, 3.0])  # slow once, while something else ran
+    _runs_away("slow once", "x" * 2000, lambda words: next(waits))
 
 
 def test_long_crafted_html_is_read_quickly():
