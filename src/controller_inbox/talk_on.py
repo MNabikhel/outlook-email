@@ -42,8 +42,9 @@ _WHEN = when_used(_LEAD + r"(?:by\s+)?when(?:(?:['’]s|\s+is|\s+are)\s+(?:it|th
 _ONE_VENDOR = when_used(r"\b(?:most|least|largest|biggest|smallest)\b", re.I)
 
 # "Why isn't Northgate in the total?", asked of someone whose mail is held. Every other word has to be their name.
+# "Northgate total" asks what they are owed.
 _LEFT_OUT = when_used(
-    r"\btotal\b|\bsum\b|\bbills\s+to\s+pay\b|\bcounted\b|\bincluded\b|\badded\s+up\b|\bleft\s+(?:out|off)\b|"
+    r"\b(?:in|from|on|part\s+of)\s+(?:the\s+|that\s+|this\s+|my\s+|our\s+)?(?:total|sum|bills\s+to\s+pay)\b|\bcounted\b|\bincluded\b|\badded\s+up\b|\bleft\s+(?:out|off)\b|"
     r"(?:\bwhy\b|\bnot\b|n['’]t\b)[^?.!]*\b(?:count|include|(?:on|in)\s+the\s+list)\b", re.I)
 _MONEY = when_used(r"[$€£]\s?\d[\d,.]*")
 _NOT_A_NAME = set("""why isn isnt wasn wasnt aren arent not total sum counted included added left out off missing happened where show showing
