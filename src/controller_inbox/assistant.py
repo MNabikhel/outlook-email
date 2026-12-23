@@ -1924,6 +1924,7 @@ class CameIn:
     unread: bool = False  # it asks for the ones not read yet, which isn't looked at
     files: bool = False  # it asks for the files that came: each email's are named
     day_not_said: bool = False  # "what did I miss?": answered for yesterday
+    waiting: int = 0  # "what did I miss?": how many have a task still to do, which are listed first
 
     def lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
         said = self._lines(note, numbers, tz, for_model=for_model)
@@ -1948,8 +1949,10 @@ class CameIn:
             lines.append(f"- {_when(email, tz)} · **{email.subject}** · {_who(email)}{f' — {text}' if text else ''} [{numbers[email.id]}]")
             if names:
                 lines.append(f"  - {names}{more}")
+        if self.waiting:
+            lines.append(f"{self.waiting} of them {'has' if self.waiting == 1 else 'have'} a task still to do: listed first, the earliest day first. Today has what needs you.")
         if self.total > len(self.emails):
-            lines.append(f"The {self.order or 'newest'} {len(self.emails)} are listed.")
+            lines.append(f"{len(self.emails)} are listed." if self.waiting else f"The {self.order or 'newest'} {len(self.emails)} are listed.")
         if self.unread:
             lines.append("Which of them you have read isn't looked at.")
         return "\n".join(lines)
@@ -2014,6 +2017,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         return dict(zip(("received_from", "received_before"), (end.astimezone(timezone.utc).isoformat() for end in ends)))
 
     windows = [stamps(*span) for span in when.spans]
+    missed = not order and re.search(r"\bmiss(?:ed)?\b", question, re.I) is not None
     with_files = among is None and _FILES_CAME.search(question) is not None
     they = opened.sender_email.lower() if opened is not None and sent and not terms and asked.THEY.search(question) else ""
     found: dict[str, EmailRecord] = {}
@@ -2029,7 +2033,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         if sent and (theirs := {one: email for one, email in found.items()
                                 if all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), term) for term in terms)}):
             found = theirs
-    elif they or kinds or with_files or limit is not None or order or len(windows) > 1:
+    elif they or kinds or with_files or limit is not None or order or len(windows) > 1 or missed:
         for window in windows:
             found |= {email.id: email for email in store.list_emails(limit=-1, brief=True, **window)}
     else:
@@ -2050,6 +2054,11 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
     rows = sorted(found.values(), key=lambda email: email.received_at or "", reverse=True)
     if order:
         rows.sort(key=lambda email: (email.extracted.primary_amount is None, (email.extracted.primary_amount or 0) * (1 if order == "smallest" else -1)))
+    waiting: dict[str, int] = {}
+    if missed and len(rows) > MAX_DUE:  # too many to list: not the newest newsletters, what still waits
+        for task in store.open_tasks_of([email.id for email in rows]):
+            waiting.setdefault(task["email_id"], len(waiting))
+        rows.sort(key=lambda email: waiting.get(email.id, len(waiting)))
     by_id = store.get_emails([email.id for email in rows[:MAX_DUE]])
     files = " with a file" if with_files else ""
     what = f" with {_joined([_NAMED_KINDS[kind][0] if kind in _NAMED_KINDS else f'the label “{DOCUMENT_LABELS[kind]}”' for kind in kinds], 'or')}" if kinds else ""
@@ -2061,7 +2070,7 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         what += f" from {words}" if sent and (theirs or (not found and _distinctive(terms[0], question))) else f"{' and' if what else ' with'} “{words}”"
     return CameIn(when, [by_id[email.id] for email in rows[:MAX_DUE] if email.id in by_id], len(rows) if total is None else total, what=what,
                   every=0 if rows else sum(store.count_emails(**window) for window in windows), among=len(among) if among is not None else 0, limit=limit, order=order,
-                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files)
+                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files, waiting=len(waiting))
 
 
 def _list_of(store: Store, settings: Settings, question: str, searched: dict[str, Any], today: str) -> Listed | None:
