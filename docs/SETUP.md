@@ -241,7 +241,7 @@ same place, takes it off again.
 
 ## Try it first with sample mail
 
-Click **Load sample mailbox** on the Get started page, the first one CloseDesk shows. The first time your own mail is read, the sample is removed, and CloseDesk says so. What you did on the sample's emails goes with them; senders or domains you trusted or reported while trying it stay (**Fraud check** lists them). Once your own mail is loaded, the sample button is switched off so it can never erase your mail.
+Click **Load sample mailbox** on the Get started page, the first one CloseDesk shows. The first time your own mail is read, the sample is removed, and CloseDesk says so. What you did on the sample's emails goes with them, and so do the files CloseDesk kept for it (its attachments and daily digests); senders or domains you trusted or reported while trying it stay (**Fraud check** lists them). Once your own mail is loaded, the sample button is switched off so it can never erase your mail.
 
 ## Run it before you wake up (optional)
 

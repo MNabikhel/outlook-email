@@ -772,7 +772,9 @@ def ingest_mailbox(
             # The first real message from Outlook replaces the sample mailbox, as one from the drop folder does.
             sample_checked = True
             if not store.real_mail_count():
-                report["sample_cleared"] = store.clear_sample()
+                from controller_inbox.folder_mail import remove_sample
+
+                report["sample_cleared"] = remove_sample(store, settings)
         try:
             record = process_message(raw, store, settings, mailbox, now=now) if filed is None else _add_new_files(store, settings, mailbox, raw, filed, now=now)
             if record is not None:
