@@ -7,7 +7,8 @@ import re
 from collections.abc import Iterable
 from functools import lru_cache
 
-from controller_inbox.mail_words import sentences
+from controller_inbox.mail_words import _DAY_SAID, _STARTS_WITH_WORK, sentences
+from controller_inbox.patterns import when_used
 
 # Words that open a sentence as a name does ("Thanks, ...", "Also, can you ...").
 _NO_NAME = frozenset(
@@ -18,18 +19,41 @@ _NO_NAME = frozenset(
     "company hours balance employees january february march april may june july august september october november december sir madam sirs all ladies gentlemen accounting accounts payable ap ar billing finance office controller "
     "mr mrs ms dr mail phone cell fax tel sent greetings afternoon".split()
 )
-_VOCATIVE = re.compile(
+_VOCATIVE = when_used(
     r"^[\s>*\"'\d.)-]{0,6}(?:(?:and|also|hi|hey|hello|dear)\s+)?(?P<names>[A-Z][a-z]{1,20}(?:(?:\s*,\s*|\s*/\s*|\s+and\s+|\s*&\s*)[A-Z][a-z]{1,20}){0,3})"
     r"(?:\s*[,:]|\s+-+\s|\s*\u2013\s|\s+(?=(?:I|i|we)\s+need\b|(?:can|could|would|will)\s+you\b|(?:please|pls|plz|kindly)\b|you(?:'re|\s+are|\s+can|\s+need)\b|to\s+(?:have|send|get|do|finish|call|review)\b))"
 )
-_HEADER = re.compile(r"(?im)^[ \t>*]*(?P<head>to|cc)\s*:\s*(?P<who>[^\n]{1,300})$")
-_PLACES = re.compile(r"[A-Z][a-z]+")
+# "Marcus / Andre: backlog by month", "Dana - supplier invoices all entered by Wed 30th": a line of a list of who does what.
+_HIS_LINE = when_used(r"^[\s*\u2022\[\]-]{0,6}(?P<names>[A-Z][a-z]{1,20}(?:(?:\s*,\s*|\s*/\s*|\s+and\s+|\s*&\s*)[A-Z][a-z]{1,20}){0,3})(?::|\s+[-\u2013])\s+(?P<job>\S+\s+\S.*)", re.DOTALL)
+# What such a line gives is work, or a thing by a day: not who is off when, who had the chicken, or what was done.
+_BY_A_DAY = when_used(r"^(?!(?:out|off|away|back|here|leav\w+|arriv\w+|cc|fyi|thank\w*|see|done|finished|closed|\d\S*)\b).*?\b(?:by|due)\s+(?:the\s+)?(?:" + _DAY_SAID + ")", re.IGNORECASE | re.DOTALL)
+# "What I need each of you to bring:", above such lines.
+_ASKS_EACH = when_used(r"\b(?:need|bring|action\s+items?|to[\s-]?dos?|responsible)\b[^\n]{0,60}:\s*$", re.IGNORECASE | re.MULTILINE)
+_NO_VERB = when_used(r"\w+\s+of\b")  # "review of August numbers": what is talked about
+_HEADER = when_used(r"(?im)^[ \t>*]*(?P<head>to|cc)\s*:\s*(?P<who>[^\n]{1,300})$")
+_PLACES = when_used(r"[A-Z][a-z]+")
 
 
 def reader_names(readers: Iterable[str]) -> set[str]:
     """The names in the readers' addresses: "dana.reed@..." is dana and reed; a shared mailbox has none."""
     shared = {"accounts", "accounting", "payable", "invoices", "invoice", "billing", "office", "admin", "info", "finance", "mail", "team", "payroll", "bookkeeping", "receivable", "controller", "contact", "inbox", "bills", "statements"}
     return {word for address in readers for word in re.findall(r"[a-z]{3,}", (address or "").lower().partition("@")[0])} - shared
+
+
+_OWNER = when_used(r"(?im)^\W*(?:owner|assigned\s+to|assignee|responsible)\s*:\s*(?P<who>[a-z][^\n]{1,60})$")
+
+
+def is_anothers(own: str, readers: Iterable[str]) -> bool:
+    """Whether the status it tells is of somebody else's work ("Status: Not started / Owner: Lena")."""
+    names, owners = reader_names(readers), [re.findall(r"[a-z]+", match.group("who").lower()) for match in _OWNER.finditer(own)]
+
+    def may_be_the_reader(owner: list[str]) -> bool:
+        # "AP" or "Accounting team" may be the reader's, and "Dana Reed" is who reads dreed@ or danar@.
+        words = set(owner)
+        joined = {f"{one[0]}{other}" for one in owner for other in owner if one != other} | {f"{one}{other[0]}" for one in owner for other in owner if one != other} | {f"{one}{other}" for one in owner for other in owner}
+        return not words or bool(words & (names | _NO_NAME | {"me"}) or joined & names)
+
+    return bool(names and owners) and not any(may_be_the_reader(owner) for owner in owners)
 
 
 def _named(line: str) -> set[str]:
@@ -87,12 +111,18 @@ def for_reader(own: str, body: str, readers: Iterable[str]) -> str:
 
 
 def given_to(own: str, readers: Iterable[str]) -> list[str]:
-    """What a plan or a list of who does what gives the reader: "AP cutoff: Dana to have all invoices entered by Friday"."""
+    """What a plan or a list of who does what gives the reader: "AP cutoff: Dana to have all invoices entered by Friday", or
+    the reader's lines where others have theirs ("Dana: send the forecast", under "Owen: price the steel")."""
     names = reader_names(readers)
     if not names:
         return []
     given = re.compile(rf"(?i:\b(?:{'|'.join(sorted(re.escape(name) for name in names))}))\s+(?:to|will|should|needs?\s+to|must)\s+(?!be\s+(?:out|off|away|there|in)\b)[a-z]{{2,}}")
-    return [part for part in sentences(own)[:80] if len(part) <= 400 and given.search(part)]
+    parts = [part for part in sentences(own)[:80] if len(part) <= 400]
+    asks_each = bool(_ASKS_EACH.search(own))
+    lines = [(part, named, match.group("job")) for part in parts if (match := _HIS_LINE.match(part)) and (named := {name.lower() for name in _PLACES.findall(match.group("names"))}) and not named & _NO_NAME]
+    shared = any(not named & names for _part, named, _job in lines)
+    his = [part for part, named, job in lines if shared and named & names and (asks_each or (_STARTS_WITH_WORK.match(job) and not _NO_VERB.match(job)) or _BY_A_DAY.match(job))]
+    return [part for part in parts if given.search(part) or any(part is line for line in his)]
 
 
 def is_copied(own: str, body: str, readers: Iterable[str]) -> bool:

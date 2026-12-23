@@ -15,6 +15,7 @@ from controller_inbox.config import Settings
 from controller_inbox.extract import extraction_failed
 from controller_inbox.folder_mail import kept_folder, safe_filename
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
+from controller_inbox.patterns import when_used
 from controller_inbox.pipeline import attachment_text
 from controller_inbox.store import Store, shown_text
 
@@ -25,8 +26,8 @@ ACCEPTED = {
     ".pdf", ".docx", ".xlsx", ".xlsm", ".xls", ".csv", ".pptx", ".txt", ".md", ".rtf", ".html", ".htm",
     ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp",
 }
-_ID = re.compile(r"[0-9a-f]{12}")
-_CITE = re.compile(r"\s?\[\d+\]")
+_ID = when_used(r"[0-9a-f]{12}")
+_CITE = when_used(r"\s?\[\d+\]")
 
 
 def new_id() -> str:
@@ -106,6 +107,8 @@ def add_file(
     text = attachment_text(name, content_type, data)
     if extraction_failed(text):
         raise ValueError(f"{name}: {DAMAGED[0].lower() + DAMAGED[1:]}")
+    if _of_held_mail(store, [{"sha256": sha256, "text": text}]):
+        raise ValueError(f"{name} is a file of an email held as possible payment fraud, so it can't be added. Check that email by phone first.")
     folder = files_dir(settings, chat_id)
     folder.mkdir(parents=True, exist_ok=True)
     (folder / name).write_bytes(data)
@@ -137,9 +140,25 @@ def delete(store: Store, settings: Settings, chat_id: str) -> None:
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _of_held_mail(store: Store, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Of these files, the ones that are a held email's (the same file, or one that says the same)."""
+    from controller_inbox.fraud import held_file_marks
+    from controller_inbox.held_text import text_key
+
+    digests, said = held_file_marks(store)
+    return [row for row in rows if row.get("sha256") in digests or (said and text_key(row.get("text")) in said)]
+
+
+def _files(store: Store, chat_id: str) -> list[dict[str, Any]]:
+    """The conversation's files, without any that has turned out to be a held email's since it was added."""
+    rows = store.chat_files(chat_id)
+    held = _of_held_mail(store, rows) if rows else []
+    return [row for row in rows if row not in held]
+
+
 def chat_mail(store: Store, chat_id: str) -> EmailRecord | None:
     """The conversation's files as a stand-in email, so the assistant reads them like any attachment."""
-    rows = store.chat_files(chat_id)
+    rows = _files(store, chat_id)
     if not rows:
         return None
     email_id = f"{PREFIX}{chat_id}"
@@ -182,10 +201,41 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
     """The conversation's turns for the chat pages. Each answer's checks are marked as a warning or not, as a new
     answer's are: one saved before checks were marked has them as plain words (``answer_check.check_items``)."""
     turns = store.chat_turns(chat_id)
-    for turn in turns:
+    for place, turn in enumerate(turns):
+        if turn["role"] == "assistant" and _held_since(store, turn):
+            turns[place] = {"role": "assistant", "text": HELD_SINCE, "at": turn["at"], "mode": "safety", "sources": []}
+            continue
         if turn.get("checks"):
             turn["checks"] = answer_check.check_items(turn["checks"])
     return turns
+
+
+def search(store: Store, query: str) -> list[dict[str, Any]]:
+    """The saved conversations that ``query`` finds, by their title or by what a page would show of them: an answer
+    hidden since an email was held is not found by its words."""
+    from controller_inbox.store import _TERM_CHARS, _fold
+
+    rows = store.list_chats(query, limit=-1)
+    term = _fold(query.strip())[:_TERM_CHARS]
+    if not term or not store.held_ids():
+        return rows
+    return [row for row in rows if term in _fold(row["title"] or "") or any(term in _fold(turn.get("text") or "") for turn in shown_turns(store, row["id"]))]
+
+
+HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown. Check that email by phone first."
+
+
+def _held_since(store: Store, turn: dict[str, Any]) -> bool:
+    """Whether an email this answer was written from has been held since. Not one that was held already when it was
+    asked: what was answered then is the warning itself."""
+    from controller_inbox.fraud import attachments_locked, drew_on_held
+
+    cards = [card for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("id") and not card.get("fraud")]
+    # And not a lookup answer about mail that already carried held mail: it was worked out knowing that (``held_before``).
+    apart = [card["id"] for card in cards if card.get("held_left_out") or card.get("held_before")]
+    if any(attachments_locked(email) for email in store.get_emails(apart).values()):
+        return True
+    return drew_on_held(store, [*(card["id"] for card in cards if card["id"] not in apart), *(turn.get("drew_on") or [])])
 
 
 def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:
@@ -197,7 +247,7 @@ def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:
             "text": bool((row["text"] or "").strip()) and not extraction_failed(row["text"]),
             "href": f"/inbox/{PREFIX}{chat_id}/files/{n}",
         }
-        for n, row in enumerate(store.chat_files(chat_id), start=1)
+        for n, row in enumerate(_files(store, chat_id), start=1)
     ]
 
 

@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_later.html" import later_menu %}
 {% from "_level.html" import level, focus_edge, edge_class, check_first %}
+{% from "_copy.html" import copy_note %}
 {% macro focus_item(row) %}
 <li class="focus-item {{ row.kind }}{{ focus_edge(row) }}" data-email="{{ row.email_id }}">
   <span class="rank">{{ row.rank }}</span>
@@ -12,6 +13,7 @@
       <a href="/inbox/{{ row.email_id }}">{{ row.title }}</a>
     </div>
     <p>{{ row.summary or row.subject }}</p>
+    {{ copy_note(copied.get(row.action_id)) }}
     <small>
       {{ row.sender }}{% if row.title != row.subject %} · {{ row.subject }}{% endif %}
       {% if row.action_id and row.tasks_total > 1 %} · Task {{ row.tasks_done + 1 }} of {{ row.tasks_total }}{% endif %}
@@ -31,7 +33,7 @@
       <button class="tiny ghost" type="submit" data-icon="check" aria-label="Done — {{ row.title }}" title="Mark this email done">Done</button>
     </form>
     {% endif %}
-    {% if not (row.locked or row.kind == 'fraud') %}{{ later_menu(row.email_id, row.due, '/', later_choices(row.due)) }}{% endif %}
+    {% if not (row.locked or row.kind == 'fraud') %}{{ later_menu(row.email_id, row.due, '/', later_choices(row.due), about=row.title) }}{% endif %}
   </div>
 </li>
 {% endmacro %}
@@ -90,6 +92,14 @@
 {% endif %}
 {% include "_not_read.html" %}
 
+{% if day.discounts.rows %}
+<section class="panel day-discounts">
+  <h2>Pay early and save</h2>
+  {% for d in day.discounts.rows %}<p><a href="/inbox/{{ d.id }}">{{ [d.vendor, d.invoice] | select | join(' · ') }}</a><br><b>{{ d.line }}</b></p>{% endfor %}
+  {% if day.discounts.more %}<p>{{ day.discounts.more }} more on <a href="/bills">Bills to pay</a>.</p>{% endif %}
+  <p class="muted small">CloseDesk can't see what has been paid. Check the bill's terms before you take anything off.</p>
+</section>
+{% endif %}
 {% if day.next %}
 <section class="panel day-next">
   <h2>Next</h2>

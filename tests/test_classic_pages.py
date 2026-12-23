@@ -269,11 +269,28 @@ def test_a_find_in_a_file_read_in_part_says_there_may_be_more(client, loaded):
 def test_a_held_email_isnt_said_to_wait_for_the_model(client, loaded):
     held = _page(client, "/inbox/demo-bec-wire")
     assert "Held as possible payment fraud, so the local model doesn't read it." in held
-    assert "it reads this and may refine" not in held and "needs model" not in held
-    assert "it reads this and may refine" in client.get("/inbox/demo-inv-10482").text
+    assert "it reads this too" not in held and "needs model" not in held
+    assert "it reads this too" in client.get("/inbox/demo-inv-10482").text
     row = re.search(r'<tr [^>]*id="mail-demo-bec-wire".*?</tr>', client.get("/folder/important").text, re.S).group(0)
-    assert "Script draft" not in row
-    assert "Script draft" in re.search(r'<tr [^>]*id="mail-demo-inv-10482".*?</tr>', client.get("/folder/important").text, re.S).group(0)
+    assert "Not read by the model yet" not in row
+    # With no model that has read anything, no row says it waits for one.
+    waiting = r'<tr [^>]*id="mail-demo-inv-10482".*?</tr>'
+    assert "Not read by the model" not in client.get("/folder/important").text and "Script draft" not in client.get("/folder/important").text
+    with loaded.connect() as conn:
+        conn.execute("UPDATE emails SET model_status = 'bionic' WHERE id = 'demo-newsletter'")
+    assert "Not read by the model yet" in re.search(waiting, client.get("/folder/important").text, re.S).group(0)
+    assert "Not read by the model yet" not in re.search(r'<tr [^>]*id="mail-demo-bec-wire".*?</tr>', client.get("/folder/important").text, re.S).group(0)
+
+
+def test_the_pills_say_the_cautions_in_words(client, loaded):
+    """No code names as pills. "Asks You" and "Act By" go (the line under the subject says who waits); every caution stays."""
+    with loaded.connect() as conn:
+        conn.execute("""UPDATE emails SET flags = '["asks_you", "act_by", "call_first", "payment_caution", "pay_hold"]' WHERE id = 'demo-newsletter'""")
+    row = re.search(r'<tr [^>]*id="mail-demo-newsletter".*?</tr>', client.get("/inbox").text, re.S).group(0)
+    said = re.findall(r'<span class="flag [a-z_]+">([^<]+)</span>', row)
+    assert said[:3] == ["Call first", "Check before paying", "Asked to hold payment"], said
+    page = client.get("/inbox/demo-newsletter").text
+    assert ">Check before paying</span>" in page and ">payment caution<" not in page
 
 
 def test_a_file_with_no_readable_text_can_be_opened_unless_it_is_held(client, loaded):
@@ -307,9 +324,61 @@ def test_done_says_the_call_before_paying_is_still_to_make(client, loaded):
     wire = "demo-wire-legit"
     done = client.post(f"/inbox/{wire}/done?next=/folder/important")
     assert done.headers["location"] == "/folder/important?closed=1&call=1"
-    assert "Marked done, with its open task. The call to make before paying stays in Action items." in client.get(done.headers["location"]).text
+    assert "Marked done, with its open task. The call to make before paying stays in Tasks." in client.get(done.headers["location"]).text
     assert [action.status.value for action in loaded.get_email(wire).actions if action.source == "caution_rule"] == ["open"]
     client.post(f"/inbox/{wire}/done?undo=1&next=/")
     assert client.post(f"/api/mail/{wire}/done", json={"done": True}).json()["call"] is True
     assert client.post(f"/api/mail/{wire}/done", json={"done": False}).json()["call"] is False
     assert client.post("/api/mail/demo-newsletter/done", json={"done": True}).json()["call"] is False
+
+
+# What is flagged comes first on Fraud check ---------------------------------------------------------------------
+
+
+def test_fraud_check_shows_what_is_flagged_before_its_explanation_and_forms(client):
+    page = client.get("/fraud").text
+    flagged = page.index('id="flagged"')
+    assert flagged < page.index('<p class="lede">') and flagged < page.index('class="trust-form"')
+
+
+# Controls that say what they are --------------------------------------------------------------------------------
+
+
+def test_classic_filters_and_done_buttons_have_names_of_their_own(client):
+    for path in ("/inbox", "/folder/important"):
+        page = client.get(path).text
+        assert '<select name="importance" aria-label="Importance">' in page and '<select name="category" aria-label="Category">' in page
+    for path in ("/actions", "/folder/important", "/inbox/demo-pbc"):
+        buttons = re.findall(r'<button class="tiny"[^>]*>(?:Done|Mark done)</button>', client.get(path).text)
+        buttons = [button for button in buttons if "Mark done" not in button]
+        names = [re.search('aria-label="(Done — [^"]+)"', button) for button in buttons]
+        assert all(names), (path, buttons)
+
+
+def test_an_emails_page_has_one_mark_done_and_its_tasks_a_small_done(client):
+    page = client.get("/inbox/demo-pbc").text
+    assert page.count(">Mark done</button>") == 1
+    assert re.search(r'<button class="tiny" type="submit" aria-label="Done — [^"]+">Done</button>', page)
+
+
+def test_classic_search_hint_is_short_enough_to_read(client):
+    assert 'placeholder="Search mail and files"' in client.get("/inbox").text
+
+
+def test_processing_started_is_said_only_where_no_progress_bar_is(client):
+    job = client.app.state.job
+    over = threading.Event()
+    assert job.start(lambda progress: over.wait(30) and {"ingested": 0})
+    try:
+        today = client.get("/?notice=processing").text
+        assert 'class="job running"' in today and "Processing started" not in re.sub(r"<script.*?</script>|data-said=\"[^\"]*\"", "", today, flags=re.S)
+        assert "Processing started" in client.get("/bills?notice=processing").text  # no bar on that page
+    finally:
+        over.set()
+
+
+def test_how_cost_codes_are_matched_is_folded_inside_the_workbook_card(client):
+    page = client.get("/coding").text
+    card = page[page.index('<section class="coding-top'):page.index('class="toolbar coding-toolbar"')]
+    assert card.count("<article") == 1 and "<details" in card and "<summary>How codes are matched</summary>" in card
+    assert card.index("Nothing is final until you confirm it") < card.index("<details")  # in sight

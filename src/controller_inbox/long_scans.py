@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from controller_inbox import ocr
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -161,8 +162,8 @@ def all_waiting(pages: int) -> str:
     return "\n\n".join([*notes(numbers, []), *(f"[page {number}]\n{NOT_YET}" for number in numbers)])
 
 
-_NOTE = re.compile(r"^\[CloseDesk (?:hasn't|didn't) read scanned pages? [^\]\n]*\]\n*", re.M)
-_OCR_NOTE = re.compile(r"^\[Scanned pages? ([\d, ]+)(?: and (\d+) more)? read with OCR: check figures against the file\.\]\n*", re.M)
+_NOTE = when_used(r"^\[CloseDesk (?:hasn't|didn't) read scanned pages? [^\]\n]*\]\n*", re.M)
+_OCR_NOTE = when_used(r"^\[Scanned pages? ([\d, ]+)(?: and (\d+) more)? read with OCR: check figures against the file\.\]\n*", re.M)
 
 
 def _sections(text: str) -> tuple[str, list[tuple[int, str]]]:

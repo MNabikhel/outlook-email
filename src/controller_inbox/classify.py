@@ -4,12 +4,13 @@ import html
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from functools import lru_cache
 
-from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, who_owes
+from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, sent_to_many, who_is_asked, who_owes
 from controller_inbox.clock import day_words
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
+from controller_inbox.patterns import when_used
 from controller_inbox.sealed import not_opened
 from controller_inbox.the_day import days_said, the_day
 
@@ -53,8 +54,10 @@ _SENT_OR_SUBJECT = (
     r"(?:sent|gesendet|envoy[ée]|enviad[oa](?:\s+el|\s+em)?|inviato|verzonden|sendt|skickat|date|datum|data|fecha|"
     r"subject|betreff|objet|asunto|oggetto|onderwerp|assunto|emne|[äa]mne)"
 )
-QUOTE_START_RE = re.compile(
-    r"^[^\S\n]*(?:-{2,}\s*(?:original|forwarded)\s+message|_{5,}[^\S\n]*$|\*?(?:from|sent):\*?\s|on .{6,120} wrote:|>|begin forwarded message|"
+# "From: Northfork Seed" with "Document type: Invoice" under it is a portal's list of fields, and no email quoted.
+_A_FIELD_NEXT = r"[^\n]{0,200}\n[^\S\n]{0,20}(?:document|invoice|bill|amount|balance|total|due|reference|terms|p\.?o\.?)\b[^\n:]{0,30}:"
+QUOTE_START_RE = when_used(
+    r"^[^\S\n]*(?:-{2,}\s*(?:original|forwarded)\s+message|_{5,}[^\S\n]*$|\*?(?:from|sent):\*?\s(?!" + _A_FIELD_NEXT + r")|on .{6,120} wrote:|>|begin forwarded message|"
     r"\*?(?:von|de|da|van|fra|fr[åa]n)\s?:\*?\s[^\n]{1,200}\n(?:[^\n]{0,300}\n){0,3}?[ \t]*\*?" + _SENT_OR_SUBJECT + r"\s?:|"
     r"on\s(?=[^\n]{0,60}\d)[^\n]{0,250}(?:\n[^\n]{1,250}){0,2}?\bwrote:[ \t]*$|"
     r"\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b[^\n]{0,200}?\b(?:wrote|schrieb|a\s+[ée]crit)\b[^\n]{0,200}?:[ \t]*$|"
@@ -63,7 +66,7 @@ QUOTE_START_RE = re.compile(
     re.I | re.M,
 )
 
-DISCLAIMER_RE = re.compile(
+DISCLAIMER_RE = when_used(
     r"(intended\s+(?:only\s+)?(?:for\s+the\s+)?(?:named\s+)?recipient|received\s+this\s+(?:e-?mail|message|communication)\s+in\s+error|"
     r"confidentiality\s+notice|privileged\s+and\s+confidential|may\s+contain\s+(?:confidential|privileged)|"
     r"this\s+(?:e-?mail|message)\s+(?:and\s+any\s+attachments\s+)?(?:is|are|may\s+be)\s+(?:strictly\s+)?confidential|"
@@ -76,12 +79,12 @@ DISCLAIMER_RE = re.compile(
 # Characters that show nothing but split a word for a pattern ("ba\u200bnk"): the soft hyphen, zero-width
 # spaces and joiners, direction marks, the word joiner and the byte-order mark. Then the accents and other
 # marks that sit on a letter once it is taken apart ("\u00e9" is "e" and a mark).
-_HIDDEN_RE = re.compile(
+_HIDDEN_RE = when_used(
     "[\u00ad\u034f\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
     "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]"
 )
 # Formatting tags left in plain text split a word without showing a space ("b<span></span>ank").
-_INLINE_TAG_RE = re.compile(
+_INLINE_TAG_RE = when_used(
     r"</?(?:a|abbr|b|big|code|del|em|font|i|ins|mark|o:p|s|small|span|strike|strong|sub|sup|u|wbr)(?:\s[^<>]{0,300})?/?>",
     re.I,
 )
@@ -119,7 +122,7 @@ def _comment_spans(text: str) -> list[tuple[int, int]]:
     return spans
 # An HTML entity left in text: numbered ("&#8203;", "&#x200b;") or named with its closing ";" ("&amp;").
 # A bare "&not" or "&copy" in plain text ("Smith&notary", "Print&copy") is written that way, not an entity.
-_ENTITY_RE = re.compile(r"&(?:#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]{1,31};)")
+_ENTITY_RE = when_used(r"&(?:#[0-9]+;?|#[xX][0-9a-fA-F]+;?|[A-Za-z][A-Za-z0-9]{1,31};)")
 # Cyrillic and Greek letters drawn like Latin ones ("b\u0430nk" with a Cyrillic a), curly quotes and dashes.
 _LOOKALIKES = str.maketrans(
     {
@@ -214,7 +217,7 @@ def _drop_spans(text: str, starts: list[int], ends: list[int], spans: list[tuple
     return "".join(pieces), new_starts + starts[pos:], new_ends + ends[pos:]
 
 
-_MEMO_HEAD = re.compile(r"(?im)^[ \t]*(?:to|attn|attention|date|re|subject)[ \t]*:[^\n]*$")
+_MEMO_HEAD = when_used(r"(?im)^[ \t]*(?:to|attn|attention|date|re|subject)[ \t]*:[^\n]*$")
 
 
 def own_words(body: str, *, keep_disclaimers: bool = False) -> str:
@@ -234,7 +237,7 @@ def own_words(body: str, *, keep_disclaimers: bool = False) -> str:
     return "\n\n".join(kept).strip()
 
 
-_CREDIT_WORDS = re.compile(r"\bcredit\s+(?:memo(?:randum)?|note|invoice)s?\b|(?:^|\n)\s*C[MN][-_ ]?\d{2,10}\b", re.IGNORECASE)
+_CREDIT_WORDS = when_used(r"\bcredit\s+(?:memo(?:randum)?|note|invoice)s?\b|(?:^|\n)\s*C[MN][-_ ]?\d{2,10}\b", re.IGNORECASE)
 
 
 def reads_as_credit(text: str) -> bool:
@@ -258,7 +261,7 @@ _BANK_DETAILS = (
     r"|routing\s+(?:and\s+account\s+)?numbers?|account\s+and\s+routing\s+numbers?"
     r"|(?:payment|remittance)\s+instructions|our\s+payment\s+(?:details|information|info))"
 )
-_CHANGED = r"(?:changed|changing|updated|amended|modified|replaced|moved|switched)"
+_CHANGED = r"(?:changed|changing|updated|amended|revised|modified|replaced|moved|switched)"
 # Up to 25 characters inside one sentence, but not across a "no", "not", "nicht", "pas"...: "datos bancarios no han
 # cambiado" says the details have NOT changed.
 _GAP = r"(?:(?!\b(?:no|not|nunca|jamas|pas|jamais|nicht|nie|kein\w*|nao|sin|sem)\b)[^.\n]){0,25}?"
@@ -384,7 +387,7 @@ _ELSEWHERE = (
     # ship: "our new address" on its own is no place to pay.
     r"(?:our|the)\s+(?:(?:mailing|postal|remit\w*)\s+)?address\s+for\s+" + _CHECKS + r"\s+(?:" + _HAS_CHANGED + r"|is\s+(?:now|changing|different))\b|"
     r"(?:send|mail|post|remit|make|address)\b[^.\n]{0,40}?\b(?:checks?|cheques?|payments?|remittances?)\b[^.\n]{0,40}?\bto\s+(?:our|this)\s+new\s+"
-    r"(?:(?:mailing|postal)\s+)?(?:address|p\.?\s?o\.?\s+box)\b|"
+    r"(?:(?:mailing|postal)\s+)?(?:address|lock\s?box|p\.?\s?o\.?\s+box)\b|"
     r"(?<!your )\bnew\s+(?:(?:mailing|postal)\s+)?address\s+for\s+" + _CHECKS + r"\b|"
     # "Our factoring company has changed", "payments should go to Apex Factors from now on". Not "payments should now go
     # to Jamie for approval".
@@ -403,10 +406,11 @@ _DEPOSIT_DETAILS = r"(?:information|info|details|accounts?)"
 _CHANGE_IT = r"(?:chang(?:e|ing)|updat(?:e|ing)|switch(?:ing)?|mov(?:e|ing)|amend(?:ing)?)"
 _PAYROLL = (
     r"" + _CHANGE_IT + r"\s+my\s+(?:payroll\s+)?" + _DEPOSIT + r"\b(?!\s+(?:slips?|stubs?|receipts?|reports?|statements?)\b)|"
-    r"" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following)\b"
+    r"" + _CHANGE_IT + r"\s+(?:the\s+(?:payroll\s+)?|payroll\s+)" + _DEPOSIT + r"\s+(?:" + _DEPOSIT_DETAILS + r"|to\s+the\s+following|for\s+me)\b"
     r"(?![^.\n]{0,40}\b(?:portal|website|self[- ]service|online)\b)|"
     r"my\s+(?:new|updated)\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\b|"
     r"my\s+(?:payroll\s+)?" + _DEPOSIT + r"\s+" + _DEPOSIT_DETAILS + r"\s+" + _HAS_CHANGED + r"\b|"
+    r"payroll\b[^.\n]{0,40}?\bmy\s+new\s+(?:(?:checking|savings|bank)\s+)?account\b|"
     # "Please change the account my paycheck goes to", "can you update where my salary is paid".
     r"" + _CHANGE_IT + r"\s+(?:(?:the|my)\s+)?(?:(?:bank\s+)?(?:account|bank)\s+(?:(?:that|which|where)\s+)?|where\s+)"
     r"my\s+(?:pay|salary|wages?|pay\s?(?:checks?|cheques?)|payroll|" + _DEPOSIT + r")\s+(?:goes|is|gets|should)\b|"
@@ -433,7 +437,7 @@ _THIS_ONE_INSTEAD = (
 # three times quicker on a long email than trying each of them at every character. None repeats that "\b", and the
 # pattern is for text in lower case (``_BankChangePattern``): so one glance at the next letter rules most of them out,
 # three times quicker again.
-PAYMENT_CHANGE_RE = re.compile(
+PAYMENT_CHANGE_RE = when_used(
     r"\b(?=[a-z])(new\s+(?:bank(?:ing)?|routing|account|wire)\s+instruct|"
     r"updated\s+(?:bank(?:ing)?|wire|account|payment)\s+instruct|"
     # "Change of bank details", "changes to our banking information", "notice of change of bank."
@@ -441,7 +445,8 @@ PAYMENT_CHANGE_RE = re.compile(
     r"(?<!not a )(?<!not )\bchange[ds]?\s+(?:in|of|to)\s+(?:(?:our|the|my|its|their)\s+)?"
     r"(?:" + _BANK_DETAILS + r"|bank(?:ing|s)?(?=\s*(?:[.,;:!?)]|\n|$)))|"
     # "Our bank account has changed", "bank details were updated", "our bank is changing".
-    r"(?:" + _BANK_DETAILS + r"|our\s+bank(?:ing|s)?)\s+(?:has|have|had|was|were|is|are)\s+"
+    # "The wire instructions for tomorrow's closing have been revised".
+    r"(?:" + _BANK_DETAILS + r"|our\s+(?:(?:legal\s+|company\s+)?(?:name|address)\s+and\s+)?bank(?:ing|s)?)\s+(?:for\s+(?:[\w']+\s+){1,3}?(?:closings?|settlements?|escrow|transactions?|purchase|sale|deal|payments?|wires?|transfers?|invoices?|orders?)\s+)?(?:has|have|had|was|were|is|are)\s+"
     r"(?:(?:now|just|recently|also|all|since)\s+)?(?:been\s+)?" + _CHANGED + r"\b|"
     # "Our bank account change", "their bank details changed" (not "have your bank details changed?" or an
     # auditor's "the log of bank account changes": the details must be the writer's or the payee's own).
@@ -471,7 +476,7 @@ PAYMENT_CHANGE_RE = re.compile(
     # "Please pay invoice 5521 to the new account", "send this payment to a different account" (not "send the W-9 to
     # the new account manager").
     r"(?:pay|paid|paying|payments?|remit\w*|wire[ds]?|wiring|transfer\w*|deposit\w*|funds)\b[^.\n]{0,60}?"
-    r"\b(?:to|into)\s+(?:the|our|this|a|an)\s+(?:new|different|updated|alternate|alternative)\s+(?:bank\s+|beneficiary\s+)?account\b|"
+    r"\b(?:to|into)\s+(?:the|our|this|a|an|their|his|her|its)\s+(?:new|different|updated|alternate|alternative)\s+(?:bank\s+|beneficiary\s+)?account\b(?!\s+(?:managers?|reps?|representatives?|executives?|team)\b)|"
     # "Our usual bank account is on hold", "our previous account can no longer receive payments". Not a credit
     # notice's "the current account is on hold until the balance is paid": that account is the customer's.
     r"(?:our|the)\s+(?:usual|previous|old|current|existing)\s+(?:bank|beneficiary)\s+account\s+is\s+(?:now\s+)?(?:on\s+hold|closed|"
@@ -533,7 +538,7 @@ PAYMENT_CHANGE_RE = re.compile(
 # A change the sentence says is not happening: "there is no change to our bank details", "we have not made any
 # changes to our bank details", "keine Änderung unserer Bankverbindung", "aucun changement de RIB", "no hay cambio
 # de cuenta bancaria", "sem alteração de dados bancários". Read up to two filler words back, within the clause.
-_NEGATION_BEFORE_RE = re.compile(
+_NEGATION_BEFORE_RE = when_used(
     r"(?:^|[^\w'])(?:no|not|never|without|nor|\w+n't|keine?[nrms]?|nicht|ohne|aucune?|sans|pas\s+de|ni|sin|"
     r"ningun[oa]?|nunca|nao|sem|nenhum[oa]?)"
     r"(?:\s+(?:any|recent|further|other|such|planned|the|a|an|been|made|have|had|has|be|is|are|was|were|there|"
@@ -549,11 +554,11 @@ def _negated(text: str, start: int) -> bool:
 
 
 # "A new bank account" on its own: what comes just before it says whether anyone is asked to pay it.
-_NEW_ACCOUNT_RE = re.compile(r"(?:a|our)\s+new\s+bank(?:ing)?\s+account", re.IGNORECASE)
-_PLANNED_BEFORE_RE = re.compile(r"\b(?:open(?:ing)?|set(?:ting)?\s+up|need|apply(?:ing)?\s+for)\s+(?:up\s+)?$", re.IGNORECASE)
-_OPENED_BEFORE_RE = re.compile(r"\bopened\s+(?:up\s+)?$", re.IGNORECASE)
+_NEW_ACCOUNT_RE = when_used(r"(?:a|our)\s+new\s+bank(?:ing)?\s+account", re.IGNORECASE)
+_PLANNED_BEFORE_RE = when_used(r"\b(?:open(?:ing)?|set(?:ting)?\s+up|need|apply(?:ing)?\s+for)\s+(?:up\s+)?$", re.IGNORECASE)
+_OPENED_BEFORE_RE = when_used(r"\bopened\s+(?:up\s+)?$", re.IGNORECASE)
 # Money to send, an account number, or details to come: then a new account is where someone wants to be paid.
-_PAY_THERE_RE = re.compile(
+_PAY_THERE_RE = when_used(
     r"\b(?:pay|remit|send|wire|transfer|deposit|direct|make|use)\b[^.\n]{0,60}?\b(?:payments?|funds|money|invoices?|balance|remittances?|"
     r"(?:to|into)\s+(?:it|this|that|(?:the|our|this)\s+(?:new\s+)?(?:bank\s+)?account))\b|"
     r"\b(?:future|upcoming|further|all)\s+payments?\b|"
@@ -580,17 +585,25 @@ def account_only_opened(text: str, match: re.Match[str]) -> bool:
 
 # "Do you have a new bank account?", "whether you now have new bank details": a customer asks about the reader's own
 # account. Not "do you have our new bank details?", nor "you have the new bank account details we sent": the sender's.
-_ASKED_OF_YOU_RE = re.compile(
+_ASKED_OF_YOU_RE = when_used(
     r"\b(?:do|did|have|are|whether|if)\s+you\s+(?:(?:now|just|recently|actually|also|guys)\s+){0,2}"
     r"(?:have|got|open(?:ed)?|us(?:e|ing)|set\s+up|(?:switch|mov|chang)(?:ed?|ing)?\s+to)\s+(?:now\s+|got\s+|any\s+){0,2}$",
     re.IGNORECASE,
 )
-_WRITERS_OWN_RE = re.compile(r"\b(?:our|my)\b", re.IGNORECASE)
+_WRITERS_OWN_RE = when_used(r"\b(?:our|my)\b", re.IGNORECASE)
 
 
 def _asked_of_you(text: str, match: re.Match[str]) -> bool:
     before = text[max(0, match.start() - 60) : match.start()]
     return bool(_ASKED_OF_YOU_RE.search(before)) and not _WRITERS_OWN_RE.search(match.group(0))
+
+
+# "If your bank account has changed, bring the form to HR": the reader's own account, and only if it has.
+_IF_YOURS_RE = when_used(r"\b(?:if|whether)\s+(?:any\s+of\s+)?your\s+(?:own\s+)?$", re.IGNORECASE)
+
+
+def _if_yours(text: str, match: re.Match[str]) -> bool:
+    return bool(_IF_YOURS_RE.search(text[max(0, match.start() - 30) : match.start()]))
 
 
 class _BankChangePattern:
@@ -616,7 +629,7 @@ class _BankChangePattern:
         if len(low) != len(text):  # a letter that two make in lower case would move all that follows
             low = "".join(char.lower() if len(char.lower()) == 1 else char for char in text)
         for match in self.compiled.finditer(low):
-            if _negated(text, match.start()) or _asked_of_you(text, match):
+            if _negated(text, match.start()) or _asked_of_you(text, match) or _if_yours(text, match):
                 continue
             planned = _PLANNED_BEFORE_RE.search(text[max(0, match.start() - 20) : match.start()])
             if planned and _NEW_ACCOUNT_RE.fullmatch(match.group(0)) and not pays_there(text):
@@ -629,13 +642,13 @@ class _BankChangePattern:
 
 PAYMENT_CHANGE_RE = _BankChangePattern(PAYMENT_CHANGE_RE)
 
-NEWSLETTER_RE = re.compile(
+NEWSLETTER_RE = when_used(
     r"(unsubscribe|view\s+in\s+browser|you\s+are\s+receiving\s+this|"
     r"weekly\s+roundup|this\s+week\s+in|newsletter)",
     re.IGNORECASE,
 )
 
-REPLY_RE = re.compile(
+REPLY_RE = when_used(
     r"(\b(?:can|could|would)\s+you\b(?:[^.?!\n]|\.(?=\d)){0,120}\?|"
     r"\bplease\s+(?:confirm|advise|reply|respond|get\s+back\s+to\s+me)\b|"
     r"\blet\s+me\s+know\s+(?:by|before|whether|when\s+you|what\s+you|if\s+you\s+(?:can|could|are|agree))\b|"
@@ -645,7 +658,7 @@ REPLY_RE = re.compile(
     re.IGNORECASE,
 )
 
-APPROVAL_RE = re.compile(
+APPROVAL_RE = when_used(
     r"(\bplease\s+sign\b(?!\s*(?:in|up|out|into|on\s+to|onto)\b)|"
     r"^\W*(?:is\s+it\s+)?ok(?:ay)?\s+(?:with\s+you\s+)?(?:if\s+(?:i|we)|to)\s+\w+(?:(?!\bor\b)[^.!?\n]){0,80}\?|\bneeds?\s+(?:an?\s+|your\s+)?(?:second|2nd|final|other)\s+approv(?:al|er)\b|"
     r"\bsign[- ]?off\s+on\b|\byour\s+sign[- ]?off\b|\bneed\s+(?:your\s+)?sign[- ]?off\b|"
@@ -653,12 +666,12 @@ APPROVAL_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-MEETING_SUBJECT_RE = re.compile(
+MEETING_SUBJECT_RE = when_used(
     r"^\s*(?:(?:re|fw|fwd):\s*)?(?:(?:updated\s+)?invitation|accepted|declined|tentative(?:ly\s+accepted)?|canceled|cancelled)\s*:",
     re.IGNORECASE,
 )
 
-MEETING_RE = re.compile(
+MEETING_RE = when_used(
     r"\breschedul\w*\s+(?:the\s+|our\s+|this\s+|my\s+|a\s+)?(?:\w+\s+)?(?:meeting|call|sync|1:1|one-on-one|interview|catch[- ]?up|review)\b",
     re.IGNORECASE,
 )
@@ -688,23 +701,23 @@ SYSTEM_ALERTS = (
 # Words of a tax form that everyday mail uses too ("before the W-2s go out", "we need your W-9"): they make a tax document
 # only beside something else that says so, or in a file's name.
 _WEAK_TAX = {"irs", "w-2", "w-9"}
-_TAX_SIGN = re.compile(
+_TAX_SIGN = when_used(
     r"\btaxpayer\b|\bidentification\s+number\b|\bwage\s+and\s+tax\b|\bwithh(?:o|e)ld(?:ing)?\b|\bpenalt(?:y|ies)\b|\blevy\b|\binternal\s+revenue\b|\bform\s+w-?[29]\b|"
     r"\btax\s+(?:returns?|periods?|years?|due|notices?|forms?|deposits?|liabilit(?:y|ies)|filings?)\b|\bcp\s?\d{2,4}\b|"
     r"\b(?:notice|letter)\b[^.\n]{0,30}\birs\b|\birs\b[^.\n]{0,30}\b(?:notice|letter|audit|agent|payment)\b|\b(?:attached|enclosed)\b[^.\n]{0,40}\bw-?[29]\b",
     re.IGNORECASE,
 )
 # What a bank reconciliation is spoken of with, beside "bank rec" on its own.
-_REC_SIGN = re.compile(r"\b(?:reconcil\w+|unreconciled|outstanding|deposits?\s+in\s+transit|attached|enclosed|finish\w*|cleared)\b", re.IGNORECASE)
+_REC_SIGN = when_used(r"\b(?:reconcil\w+|unreconciled|outstanding|deposits?\s+in\s+transit|attached|enclosed|finish\w*|cleared)\b", re.IGNORECASE)
 # "Auto Pay date" is no payroll's pay date.
-_AUTO_PAY_DATE = re.compile(r"\bauto(?:matic)?[\s-]?pay\s+date\b", re.IGNORECASE)
+_AUTO_PAY_DATE = when_used(r"\bauto(?:matic)?[\s-]?pay\s+date\b", re.IGNORECASE)
 # A bank asks what to do with a check or a debit that doesn't match: it needs an answer the same day.
-POSITIVE_PAY_RE = re.compile(
+POSITIVE_PAY_RE = when_used(
     r"\bpositive\s+pay\b(?:[^.\n]|\.(?=\d)){0,100}\b(?:exceptions?|decision|review|did\s+not\s+match|unmatched)\b|"
     r"\b(?:exceptions?|review|decide|did\s+not\s+match)\b(?:[^.\n]|\.(?=\d)){0,60}\bpositive\s+pay\b",
     re.IGNORECASE,
 )
-_NO_EXCEPTIONS = re.compile(r"\b(?:no|0|zero|without)\s+(?:new\s+|open\s+)?(?:positive\s+pay\s+)?(?:exceptions?|items?)\b", re.IGNORECASE)
+_NO_EXCEPTIONS = when_used(r"\b(?:no|0|zero|without)\s+(?:new\s+|open\s+)?(?:positive\s+pay\s+)?(?:exceptions?|items?)\b", re.IGNORECASE)
 
 # An invoice from a German, French, Spanish or Italian supplier (``extract.in_english`` reads its fields).
 FOREIGN_INVOICES = ("rechnung", "facture", "factura", "fattura")
@@ -715,32 +728,32 @@ BANKS = ("chase.com", "bankofamerica.com", "wellsfargo.com", "pnc.com", "usbank.
 PAYMENT_METHODS = ("wire transfer", "ach payment", "beneficiary bank")
 
 # What only a bank's statement says; "bank details" stand at the foot of any vendor's.
-_BANKS_OWN = re.compile(
+_BANKS_OWN = when_used(
     r"\b(?:ending|beginning|opening|closing)\s+balance\b|\bstatement\s+period\b|\bbank\s+(?:account\s+)?statements?\b|"
     r"\b(?:checking|savings|business\s+checking)\b|\bdeposits\s+and\s+(?:withdrawals|credits)\b",
     re.IGNORECASE,
 )
 # What a vendor's statement of the invoices still open with them says.
-_VENDORS_OWN = re.compile(
+_VENDORS_OWN = when_used(
     r"\bpast[\s-]due\b|\bstatement\s+of\s+account\b|\b(?:open|outstanding|unpaid)\s+invoices?\b|\bplease\s+remit\b|"
     r"\baging\b|\b(?:0|1)\s*-\s*30\b|\b31\s*-\s*60\b",
     re.IGNORECASE,
 )
 # "Statement date" stands on a phone or power bill.
-_STATEMENT = re.compile(r"\b(?:statement|stmt)s?\b(?!\s+date)", re.IGNORECASE)
-_ACCOUNT_STATEMENT = re.compile(r"\b(?:statement\s+of\s+(?:your\s+)?account|account\s+statement)\b", re.IGNORECASE)
-_LISTS_BILLS = re.compile(r"\binvoices?\b|\binv\b|\bpast[\s-]due\b|\baging\b|\b31\s*-\s*60\b", re.IGNORECASE)
+_STATEMENT = when_used(r"\b(?:statement|stmt)s?\b(?!\s+date)", re.IGNORECASE)
+_ACCOUNT_STATEMENT = when_used(r"\b(?:statement\s+of\s+(?:your\s+)?account|account\s+statement)\b", re.IGNORECASE)
+_LISTS_BILLS = when_used(r"\binvoices?\b|\binv\b|\bpast[\s-]due\b|\baging\b|\b31\s*-\s*60\b", re.IGNORECASE)
 # Statements that are reports: "Income_Statement_Nov.xlsx", "statement of cash flows", "statement of work".
-_REPORT_STATEMENT = re.compile(
+_REPORT_STATEMENT = when_used(
     r"\b(?:income|financial|cash\s*flow|p\s?&\s?l|profit\s+and\s+loss)s?\s+statements?\b|\bstatements?\s+of\s+(?:cash|operations|income|work|"
     r"earnings|financial|changes)\b|\b(?:employer|physician|provider|witness|claimant|insured|applicant)(?:'?s)?[\s_]+statements?\b|\bstatements?\s+of\s+(?:claim|facts|disability|compliance|health)\b",
     re.IGNORECASE,
 )
-_MILEAGE_TO_PAY = re.compile(r"\b(?:reimburs\w*|expenses?|receipts?|trips?|drove|driven|miles|(?:my|his|her|our)\s+mileage|mileage\s+(?:log|sheet|report|claim|form|rate|is\s+attached))\b|\$\s?\d|\b\d[\d,.]*\s*mi\b", re.IGNORECASE)
+_MILEAGE_TO_PAY = when_used(r"\b(?:reimburs\w*|expenses?|receipts?|trips?|drove|driven|miles|(?:my|his|her|our)\s+mileage|mileage\s+(?:log|sheet|report|claim|form|rate|is\s+attached))\b|\$\s?\d|\b\d[\d,.]{0,12}\s{0,3}mi\b", re.IGNORECASE)
 
-AUTO_REPLY_RE = re.compile(r"^\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:automatic\s+reply|auto(?:mated)?[\s-]?(?:reply|response)|out\s+of\s+(?:the\s+)?office)\b", re.IGNORECASE)
+AUTO_REPLY_RE = when_used(r"^\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:automatic\s+reply|auto(?:mated)?[\s-]?(?:reply|response)|out\s+of\s+(?:the\s+)?office)\b", re.IGNORECASE)
 # A vendor's receipt for a payment already made.
-PAID_RE = re.compile(
+PAID_RE = when_used(
     r"\bwe(?:'ve|\s+have)?\s+received\s+your\s+(?:recent\s+)?payment\b|\bthank\s+you\s+for\s+your\s+(?:recent\s+)?payment\b|"
     r"\byour\s+payment\b[^.\n]{0,60}?\b(?:has\s+been|was)\s+(?:received|processed|posted|applied)\b|"
     r"\bpayment\s+(?:received|receipt|confirmation)\b",
@@ -748,17 +761,17 @@ PAID_RE = re.compile(
 )
 # A payment on its way to the reader ("Kessler Hardware sent you a payment"), not theirs to the sender ("if your payment is
 # on its way, please disregard this notice").
-PAID_TO_US_RE = re.compile(
+PAID_TO_US_RE = when_used(
     r"\bsent\s+you\s+(?:a|the|another)\s+payment\b|\bpaid\s+you\b|\b(?<!your )payment\b(?:[^.?!\n]|\.(?=\d)){0,60}?\b(?:is|are)\s+on\s+(?:its|the)\s+way\s+to\s+you\b",
     re.IGNORECASE,
 )
 # What an email that brings a bill says of it, or how it sends one.
-_BILLS_RE = re.compile(
+_BILLS_RE = when_used(
     r"\b(?:amount|balance|total|payment)\s+(?:now\s+)?(?:due|payable|owing)\b|\bdue\s+(?:date|on|by|upon|in|\d|january|february|march|april|may|june|july|"
     r"august|september|october|november|december)|\bpast\s+due\b|\bremit\s+to\b|\bbill\s+to\b|\bpayment\s+terms\b|\bnet\s+\d\d\b|\bpay\s+by\b",
     re.IGNORECASE,
 )
-_SENDS_INVOICE_RE = re.compile(
+_SENDS_INVOICE_RE = when_used(
     r"\b(?:your|our|new|the|this|an?)\s+(?:[\w&'.-]+\s+){0,3}?(?:invoice|bill)\s+(?:is|are|for|from|has|was|ready|attached|enclosed|available|below|dated)\b|"
     r"\b(?:view|see|pay|download|open)\s+(?:your\s+|the\s+|this\s+)?(?:invoice|bill)\b|\binvoice\s+(?:from|attached|enclosed|ready)\b|"
     r"\b(?:here\s+is|here's|find|sending|resending|submit\w*|send\s+you)\b[^.\n]{0,30}\binvoices?\b",
@@ -767,16 +780,16 @@ _SENDS_INVOICE_RE = re.compile(
 
 
 # "Invoice INV-7", "invoices 101 and 102": a short number is one here too, beside the word itself.
-_NAMED_INVOICE_RE = re.compile(r"\b(?:invoices?|inv|bill)\b\W{0,3}(?:(?:no|number|num)\b\W{0,3})?[a-z]{0,6}[-/]?\d", re.IGNORECASE)
+_NAMED_INVOICE_RE = when_used(r"\b(?:invoices?|inv|bill)\b\W{0,3}(?:(?:no|number|num)\b\W{0,3})?[a-z]{0,6}[-/]?\d", re.IGNORECASE)
 
 
 # "We will invoice on delivery", "Invoice to: ap@ours.com" on a purchase order, "please send the invoice".
-_NO_INVOICE_YET_RE = re.compile(
+_NO_INVOICE_YET_RE = when_used(
     r"\b(?:will|shall|can|may|to|then)\s+(?:be\s+)?invoiced?\b(?!\s+(?:number|no\b|#|\w*\d))|\binvoices?\s+to\s*:|\binvoice\s+will\s+follow\b|"
     r"\binvoices?\s+(?:will|shall|are\s+to|may)\s+be\s+(?:rendered|issued|submitted|billed|sent|presented|prepared)\b|\bsend\s+(?:us\s+|me\s+)?(?:the|your|an|all)\s+invoices?\b",
     re.IGNORECASE,
 )
-_INVOICE_WORDS_RE = re.compile(r"\b(?:invoices?|rechnung|factur[ea]|fattura|bill|amount\s+due|remit\s+to|payment\s+terms|net\s+\d\d)\b", re.IGNORECASE)
+_INVOICE_WORDS_RE = when_used(r"\b(?:invoices?|rechnung|factur[ea]|fattura|bill|amount\s+due|remit\s+to|payment\s+terms|net\s+\d\d)\b", re.IGNORECASE)
 
 
 def brings_an_invoice(subject: str, body: str) -> bool:
@@ -830,7 +843,7 @@ RULES: tuple[Rule, ...] = (
         95,
         keywords=("cp2000", "irs", "form 941", "form 1099", "w-2", "w-9", "franchise tax", "notice of deficiency", "penalty notice"),
         filename_keywords=("w-9", "w9", "1099", "w-2", "w2", "941", "tax-notice"),
-        regexes=(re.compile(r"\bform\s+(?:1120|1065|1040|1096|94[0-5]|w-?3)\b|\bestimated\s+(?:income\s+)?tax\b", re.IGNORECASE),),
+        regexes=(when_used(r"\bform\s+(?:1120|1065|1040|1096|94[0-5]|w-?3)\b|\bestimated\s+(?:income\s+)?tax\b", re.IGNORECASE),),
         sender_keywords=("irs.gov", "treasury.gov", "ftb.ca.gov"),
         flags=("tax", "deadline"),
         reason="Tax form or notice language",
@@ -858,7 +871,7 @@ RULES: tuple[Rule, ...] = (
         keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
         # "Total due $480.00": the landlord's bill, which never says "invoice".
-        regexes=(mail_words.SUM_DUE, re.compile(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE)),
+        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE)),
         reason="Vendor invoice language",
     ),
     Rule(
@@ -918,7 +931,7 @@ RULES: tuple[Rule, ...] = (
         keywords=("payroll register", "income withholding", "withhold income", "wage garnishment", "pay date", "gross pay", "net pay", "employer taxes", "direct deposit register"),
         filename_keywords=("payroll", "pay-register", "pay_register", "pay register"),
         loose_names=("register",),
-        loose_needs=re.compile(r"\b(?:payroll|gross\s+pay|net\s+pay|pay\s+(?:date|period)|employer\s+tax\w*|wages)\b", re.IGNORECASE),
+        loose_needs=when_used(r"\b(?:payroll|gross\s+pay|net\s+pay|pay\s+(?:date|period)|employer\s+tax\w*|wages)\b", re.IGNORECASE),
         sender_keywords=("adp.com", "paychex.com", "gusto.com", "ukg.com", "paylocity.com"),
         flags=("payroll",),
         reason="Payroll register / payroll provider",
@@ -1076,7 +1089,7 @@ KEYWORD_BONUS = 5
 
 
 # File names with another kind's word in them: a bill of lading is no bill, and prepaid expenses no expense report.
-_NAMED_OTHERWISE = re.compile(r"(?<![a-z])bill[\W_]*of[\W_]*(?:lading|materials?|sale)|(?<![a-z])billing[\W_]*(?:contact|address|code)|(?<![a-z])wireless|prepaid[\W_]*expense|expense[\W_]*(?:account|accrual)")
+_NAMED_OTHERWISE = when_used(r"(?<![a-z])bill[\W_]*of[\W_]*(?:lading|materials?|sale)|(?<![a-z])billing[\W_]*(?:contact|address|code)|(?<![a-z])wireless|prepaid[\W_]*expense|expense[\W_]*(?:account|accrual)")
 
 
 def _name_hit(filename: str, keyword: str) -> bool:
@@ -1220,12 +1233,17 @@ def _score_asks(scores: dict, *, subject: str, own: str, sender: str) -> None:
 
 
 # What says "statement" besides a subject or a file's name: the words "your statement is ready", and a statement's figures.
-_STATEMENT_HERE = re.compile(
+_STATEMENT_HERE = when_used(
     r"\bstatement\s+period\b|\b(?:account|bank|checking|savings|e-?)\s*statements?\b(?!\s+date)|\bstatements?\s+(?:is|are|for|dated|attached|enclosed)\b",
     re.IGNORECASE,
 )
-_OPENS_WITH = re.compile(r"\b(?:beginning|opening)\s+balance\b", re.IGNORECASE)
-_CLOSES_WITH = re.compile(r"\b(?:ending|closing)\s+balance\b", re.IGNORECASE)
+_OPENS_WITH = when_used(r"\b(?:beginning|opening)\s+balance\b", re.IGNORECASE)
+_CLOSES_WITH = when_used(r"\b(?:ending|closing)\s+balance\b", re.IGNORECASE)
+
+
+# A vendor's opens and closes with a balance too, but a bank never asks for its own.
+_WANTS_IT_PAID = when_used(r"\b(?:please|kindly)\s+(?:remit|pay)\b|\bremit(?:tance)?\s+(?:to|by|payment)\b", re.IGNORECASE)
+_A_BANK_ACCOUNT = when_used(r"\b(?:checking|savings|loan|mortgage)\b|\b(?:card|account)\s+ending\b|\bcard\s+statement\b|\bbank\s+(?:account\s+)?statements?\b|\bdeposits\s+and\s+(?:withdrawals|credits)\b", re.IGNORECASE)
 
 
 def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text: str, sender: str) -> None:
@@ -1233,6 +1251,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
     named = re.sub(r"[_\-.]+", " ", name)
     head = f"{subject}\n{named}\n{(text or '')[:300]}"
     everything = f"{own}\n{named}\n{text}"
+    banks_own = bool(_BANKS_OWN.search(everything)) and not (_ACCOUNT_STATEMENT.search(everything) and _WANTS_IT_PAID.search(everything) and not _A_BANK_ACCOUNT.search(everything))
     if DocumentType.BANK_STATEMENT in scores and not _STATEMENT.search(head) and not (
         _STATEMENT_HERE.search(everything) or (_OPENS_WITH.search(everything) and _CLOSES_WITH.search(everything))
     ):
@@ -1244,7 +1263,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
             scores.setdefault(DocumentType.NOTIFICATION, (36, ["A notice from the bank"], []))
     if not _STATEMENT.search(head) and not _ACCOUNT_STATEMENT.search(own):
         return
-    if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not _BANKS_OWN.search(everything) and not (
+    if DocumentType.BANK_STATEMENT in scores and mail_words.owes_by_a_day(text or own) and not banks_own and not (
         (_ACCOUNT_STATEMENT.search(everything) and _LISTS_BILLS.search(everything)) or re.search(r"\b(?:open|outstanding|unpaid)\s+invoices?\b", everything, re.IGNORECASE)
     ):
         # A card's, a tax office's or a store's: what is owed, and by when. There is nothing to reconcile it with. One that
@@ -1256,7 +1275,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
     if DocumentType.BANK_STATEMENT in scores and _REPORT_STATEMENT.search(head) and not _BANKS_OWN.search(f"{own}\n{text}"):
         scores.pop(DocumentType.BANK_STATEMENT)
         return
-    if _BANKS_OWN.search(everything):
+    if banks_own:
         return
     from controller_inbox.extract import INVOICE_RE
 
@@ -1264,7 +1283,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
         scores.pop(DocumentType.BANK_STATEMENT, None)  # an invoice in a file called "Statement 12-2026.pdf"
         return
     due = _ACCOUNT_STATEMENT.search(everything) and re.search(r"\b(?:amount|balance)\s+due\b", everything, re.IGNORECASE)
-    adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b", text, re.IGNORECASE))
+    adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b|\btotal\s+outstanding\b", text, re.IGNORECASE))
     if not _VENDORS_OWN.search(everything) and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
         return
     if any(_sender_hit(sender, needle) for rule in RULES if rule.document_type == DocumentType.BANK_STATEMENT for needle in rule.sender_keywords):
@@ -1304,7 +1323,7 @@ def _settle_invoices(scores: dict, *, subject: str, own: str, name: str, text: s
 
 
 # "Your wire transfer was sent", "a $2,450.00 ACH debit posted to your account": a notice of a payment already made.
-_MONEY_MOVED = re.compile(
+_MONEY_MOVED = when_used(
     r"\b(?:wire(?:\s+transfer)?|ach(?:\s+(?:payment|debit|credit|transfer|deposit))?)\b(?:[^.?!\n]|\.(?=\d)){0,60}?"
     r"(?:\b(?:was|has\s+been|were)\s+(?:successfully\s+)?(?:sent|posted|completed|received|credited|debited|processed|delivered)\b|\bposted\b)",
     re.IGNORECASE,
@@ -1316,7 +1335,7 @@ A_LETTER = "a letter that asks for something by a day"
 BACK_PAY = "A colleague wants to be paid back"
 A_LATE_BILL = "A bill that is late, and no other email brings it"
 NOTHING_OPEN = "a statement that ends at 0.00"
-_BILLED_TO = re.compile(r"\b(?:bill(?:ed)?|sold|invoice|charge)\s*[- ]?to\b\s*:?|\bcustomer(?:\s+name)?\s*:|^[^\S\n]*to[^\S\n]*:", re.IGNORECASE | re.MULTILINE)
+_BILLED_TO = when_used(r"\b(?:bill(?:ed)?|sold|invoice|charge)\s*[- ]?to\b\s*:?|\bcustomer(?:\s+name)?\s*:|^[^\S\n]*to[^\S\n]*:", re.IGNORECASE | re.MULTILINE)
 
 
 def _is_our_invoice(text: str, own_domains: frozenset[str] | set[str]) -> bool:
@@ -1397,6 +1416,38 @@ _CLOSE_PAPERS = (DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, Docum
 _OTHER_PAPERS = (DocumentType.PURCHASE_ORDER, DocumentType.PACKING_SLIP, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.EXPENSE_REPORT)
 
 
+# "The invoice is attached", "view your bill", "your payment is past due": an invoice that is here, or a sum that is owed.
+_HERE_OR_OWED = when_used(
+    r"\b(?:attach\w*|enclos\w*|adjunt\w*|anex\w*|anbei|anhang|ci-joint\w*|allegat\w*|below|send(?:ing)?|sent|view|see|pay|paid|download|open|ready|available|submit\w*|find|forward\w*|new|due|here|heres|status|late|unpaid|outstanding|received?|dated)\b|"
+    r"\b(?:past\s+due|overdue|(?:amount|balance|payment|total)\s+(?:is\s+|was\s+)?(?:due|owed|owing))\b", re.IGNORECASE
+)
+_OWED_WORDS = when_used(r"\b(?:past\s+due|overdue|you\s+owe|unpaid|outstanding|(?:amount|balance|payment|total|invoice|bill)\s+(?:is\s+|was\s+)?(?:now\s+)?(?:due|owed|owing))\b", re.IGNORECASE)
+_BILL_WORD = when_used(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|factur[ae]|fattura|rechnung|charges?)\b(?!\s+(?:address|cop(?:y|ies))\b)", re.IGNORECASE)
+# "$1,950 a push", "$185 per application": what one of something costs.
+_A_RATE = when_used(r"\$\s?\d[\d,]*(?:\.\d\d)?\s*(?:/|\b(?:an?|per|each)\b)", re.IGNORECASE)
+
+
+# "Bill is 7800", "total came to 1,250", "total 2,850.00": a sum said without its mark is still a sum.
+_BILL_IS = when_used(r"\btotal:?[^\S\n]{1,5}\d[\d,]{0,11}\.\d\d\b(?![/%-])|\b(?:bill|invoice|total)\s+(?:is|was|comes?\s+to|came\s+(?:out\s+)?to)\s+(?:\d{1,3}(?:,\d{3})+|\d{2,7})\b(?![/%-])", re.IGNORECASE)
+_NEEDS_INVOICES = when_used(r"\b(?:need|want|missing|looking\s+for|(?:send|get|find)\s+(?:me|us)|waiting\s+(?:on|for)|copies\s+of)\b[^.\n]{0,40}\binvoices?\b", re.IGNORECASE)
+_PAYING = when_used(r"\b(?:pay|payable|payment|remit|due\s+(?:date|by|on|upon)|checks?\s+(?:to|payable)|net\s+\d\d)\b", re.IGNORECASE)
+
+
+def _names_no_bill(subject: str, own: str) -> bool:
+    """Whether an outsider's email that uses an invoice's words names no invoice, no sum but a price for one of something,
+    nothing owed, and doesn't say that one is here either."""
+    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, INVOICE_BARE_RE, INVOICE_RE
+
+    said = _A_RATE.sub(" ", f"{subject}\n{own}")
+    if INVOICE_RE.search(said) or INVOICE_BARE_RE.search(said) or _NAMED_INVOICE_RE.search(said) or _OWED_WORDS.search(said) or _BILL_IS.search(said):
+        return False
+    naming = [part for part in mail_words.sentences(said)[:400] if _BILL_WORD.search(part)]
+    if AMOUNT_RE.search(said) or AMOUNT_AFTER_RE.search(said):
+        # An accountant's questions, with sums in them: "I need the invoices" is all it says of any.
+        return bool(naming) and all(_NEEDS_INVOICES.search(part) for part in naming) and not _PAYING.search(said)
+    return not any(_HERE_OR_OWED.search(part) for part in naming)
+
+
 def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classification], *, colleague: bool, invoice_known: bool) -> None:
     """What an email is when its words use an invoice's (or a statement's, a tax form's) without bringing one: a thank-you,
     a customer about an invoice of ours, a quote, a receipt, a bill that pays itself, a parcel's notice, a vendor asking
@@ -1437,6 +1488,10 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "It is taken back or finished: nothing is left to do")
     if not colleague and scores.keys() & _NAMES_MONEY and who_owes.wants_your_invoice(subject, own):
         return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
+    if not colleague and DocumentType.AP_INVOICE in scores and who_owes.wants_a_copy_elsewhere(own):
+        return only(DocumentType.REPLY_NEEDED, "They want an invoice from you, not one to pay")
+    if not colleague and DocumentType.AP_INVOICE in scores and _names_no_bill(subject, own):
+        scores.pop(DocumentType.AP_INVOICE)  # "thank you for the invoice copy", "payment terms 30/70": a word, and nothing owed
     if (scores.keys() & _NAMES_MONEY or not (scores or attachments)) and who_owes.owed_to_you(subject, own, colleague=colleague):
         return only(DocumentType.REPLY_NEEDED, "About money owed to you, not a bill to pay")
     # A statement stays one: the invoice it lists comes by itself, and would be called a duplicate of it.
@@ -1454,7 +1509,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         scores.pop(DocumentType.REPLY_NEEDED, None)  # "Do you have 15 minutes for a quick demo?"
         if not attachments and not mail_words.states_a_bill(own) and scores.keys() <= _SALES_TALK:
             return only(DocumentType.NEWSLETTER, "Sells something", 40)  # expense reports are what it sells
-    if not attachments and mail_words.asked_list(own).items and DocumentType.AP_INVOICE in scores and not (
+    if mail_words.asked_list(own).items and DocumentType.AP_INVOICE in scores and not (
         mail_words.states_a_bill(own) or mail_words.owes_by_a_day(own) or mail_words.asks_to_be_paid(own) or _SENDS_INVOICE_RE.search(own)
     ):
         scores.pop(DocumentType.AP_INVOICE)  # an invoice is one of the papers it asks for
@@ -1521,8 +1576,8 @@ _SYSTEM_NEWS = {DocumentType.PAYROLL, DocumentType.WORKPAPER, DocumentType.BANK_
 _SALES_TALK = FOR_INFORMATION | {DocumentType.WORKPAPER, DocumentType.BANK_RECONCILIATION, DocumentType.CONTRACT, DocumentType.INSURANCE, DocumentType.NOTIFICATION}
 # How soon a date has to be for a notice about it to need the reader now.
 SOON = 14
-_STATEMENT_READY = re.compile(r"\bstatements?\b.{0,40}\b(?:ready|available|online)\b", re.IGNORECASE)
-_PAYROLL_WORD = re.compile(r"\b(?:payroll|time\s?cards?|time\s?sheets?|paychecks?|direct\s+deposit)\b", re.IGNORECASE)
+_STATEMENT_READY = when_used(r"\bstatements?\b.{0,40}\b(?:ready|available|online)\b", re.IGNORECASE)
+_PAYROLL_WORD = when_used(r"\b(?:payroll|time\s?cards?|time\s?sheets?|paychecks?|direct\s+deposit)\b", re.IGNORECASE)
 
 
 def _asks_in(own: str) -> bool:
@@ -1544,7 +1599,7 @@ def _who_acts(
     fresh = _fresh_subject(subject, own)
     words = f"{fresh}\n\n{own}"
     asks = not to_another and not machine and not bulk and bool(mail_words.open_question(words) or mail_words.requests(words) or mail_words.asks_approval(words))
-    waits = "" if (colleague and not mail_words.not_begun(own)) or bulk or asks else mail_words.duty(subject, own)
+    waits = "" if (colleague and not mail_words.not_begun(own)) or bulk or asks or (machine and mail_words.is_on_its_way(subject, own)) else mail_words.duty(subject, own)
     if waits and not mail_words.must_be_done(waits):
         day = mail_words.duty_day(waits, as_of=as_of) or the_day(own, as_of=as_of)
         if (day is None and not mail_words.tells_you_to(waits)) or (day and (date.fromisoformat(day) - as_of).days > SOON):
@@ -1562,12 +1617,12 @@ def _who_acts(
         return category, ["act_by"]
     if category == DocumentType.OTHER and mail_words.sets_a_time(subject, own):
         return DocumentType.MEETING, []
-    if machine and not colleague and category in _SAY_NOTHING_OF_IT | {DocumentType.NOTIFICATION} and mail_words.leaves_open(subject, own):
+    if machine and not colleague and category in _SAY_NOTHING_OF_IT | {DocumentType.NOTIFICATION, DocumentType.REPLY_NEEDED} and mail_words.leaves_open(subject, own):
         return DocumentType.NOTIFICATION, ["act_by"]
-    if category in _SAY_NOTHING_OF_IT | _ABOUT_A_PAPER and not (to_another or machine or bulk) and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own)) and mail_words.leans_on_you(subject, own):
+    if category in _SAY_NOTHING_OF_IT | _ABOUT_A_PAPER and not (to_another or machine or bulk) and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or sent_to_many.only_advice(subject, own)) and mail_words.leans_on_you(subject, own):
         return category if category in _ABOUT_A_PAPER else DocumentType.REPLY_NEEDED, ["asks_you"]
-    if machine and category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI}:
-        category = DocumentType.NOTIFICATION
+    if machine and (category in {DocumentType.OTHER, DocumentType.INTERNAL_FYI} or (category == DocumentType.REPLY_NEEDED and not mail_words.open_question(own))):
+        category = DocumentType.NOTIFICATION  # nobody reads an answer to it, and nothing in it is open
     if category == DocumentType.OTHER and colleague and not has_files:
         return DocumentType.INTERNAL_FYI, []  # a colleague's news, which asks nothing
     if machine and not (colleague or has_files) and category in _SYSTEM_NEWS and not mail_words.leaves_open(subject, own):
@@ -1592,9 +1647,9 @@ def is_data_file(filename: str, content_type: str = "") -> bool:
     return (filename or "").lower().endswith(DATA_FILE_EXTENSIONS) or "spreadsheet" in ctype or ctype in {"text/csv", "application/csv"}
 
 
-_HEADED_INVOICE = re.compile(r"(?im)^[^\S\n]*invoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d")
+_HEADED_INVOICE = when_used(r"(?im)^[^\S\n]*invoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d")
 # An invoice whose waiver is behind it: "Invoice 311-R ... Due: 1,820.00, Net 30", and only then the waiver's own heading.
-_INVOICE_FIRST = re.compile(r"\A[^\n]{0,80}\binvoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d[\s\S]{0,1500}?\b(?:due|total|net\s+\d\d)\b", re.IGNORECASE)
+_INVOICE_FIRST = when_used(r"\A[^\n]{0,80}\binvoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d[\s\S]{0,1500}?\b(?:due|total|net\s+\d\d)\b", re.IGNORECASE)
 
 
 def _waiver_behind(text: str) -> bool:
@@ -1603,6 +1658,32 @@ def _waiver_behind(text: str) -> bool:
 
 
 _NO_PLAIN_PAPER = _NO_VENDORS_BILL - {DocumentType.APPROVAL_REQUEST, DocumentType.NEWSLETTER, DocumentType.AUDIT_REQUEST} | {DocumentType.AP_INVOICE, DocumentType.PACKING_SLIP}
+
+
+# What only the slip at the foot of a bill says: it is sent back with a payment that hasn't been made.
+_SLIP_TO_SEND_BACK = when_used(
+    r"\bamount\s+(?:enclosed|remitted)\b|\b(?:return|send|include|enclose)\b[^.\n]{0,60}\bwith\s+your\s+(?:payment|remittance|che(?:ck|que))\b",
+    re.IGNORECASE,
+)
+
+
+# The heading of a credit application or a budget: what is printed on one (a bank balance, a year's sales, what may be
+# spent) is no amount that anyone owes.
+_APPLICATION_HEAD = when_used(
+    r"(?:\bcredit\s+(?:account\s+)?application\b|\bapplication\s+for\s+(?:a\s+)?(?:(?:business|commercial|trade)\s+)?credit\b)(?!\s+(?:fee|charge))", re.IGNORECASE)
+# With a year or a word for what it is the budget of: "Budget" alone is also in companies' names.
+_BUDGET_HEAD = when_used(
+    r"^(?!.*\bbudget\s+(?:billing|plan|payment))(?=.*(?:\b(?:FY\s?\d{2,4}|20\d\d)\b|\b(?:operating|annual|departmental?|capital|project|marketing|proposed|draft)\b|\bbudget\s+(?:summary|proposal|request)\b))"
+    r"[\w &'/.-]{0,40}\bbudget\b(?:[\s:-]*(?:FY\s?\d{2,4}|20\d\d|summary|proposal|request|draft|for\s+[\w &-]{1,30}))*\s*$", re.IGNORECASE)
+# What a bill says of itself, whatever its heading.
+_SAYS_BILL = when_used(r"\b(?:amount|balance|total|premium|payment)\s+due\b|\binvoice\s*(?:no\b|number|#|date)|^\W*(?:tax\s+)?invoice\W*$|\bplease\s+(?:remit|pay)\b|\bchecks?\s+payable\b", re.IGNORECASE | re.MULTILINE)
+
+
+def asks_no_sum(text: str) -> bool:
+    """Whether a file is a credit application or a budget, by its heading, and says nothing a bill says."""
+    text = normalize_text(text[:4000])
+    head = [line.strip() for line in text.splitlines() if line.strip() and not re.fullmatch(r"\[[\w ]+\]", line.strip())][:3]  # not "[page 1]"
+    return any(len(line) <= 70 and (_APPLICATION_HEAD.search(line) or _BUDGET_HEAD.search(line)) for line in head) and not _SAYS_BILL.search(text)
 
 
 def classify_document(
@@ -1617,8 +1698,9 @@ def classify_document(
     empty: bool = False,
     payment_rule: bool = True,
     own_domains: frozenset[str] | set[str] = frozenset(),
+    received_at: datetime | str = "",
 ) -> Classification:
-    """``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``. ``empty``: the file has no
+    """``received_at``: when its email came, which a day on it is read against. ``payment_rule=False`` leaves bank-change wording to the fraud check in ``fraud.py``. ``empty``: the file has no
     bytes. ``own_domains``: the user's own mail domains, to tell their company's invoice or pay application from one to pay."""
     if empty and not extracted_text.strip():
         # Its name says what it was meant to be ("statement.pdf"), but there is nothing in it to work on.
@@ -1636,7 +1718,7 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
-    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body)))):
+    if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body))) or (extracted_text.strip() and not _BILL_WORD.search(subject) and _names_no_bill(subject, own_words(normalize_text(body))))):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
             scores.pop(DocumentType.AP_INVOICE)
@@ -1647,11 +1729,18 @@ def classify_document(
             scores.pop(DocumentType.AP_INVOICE)
     # What the email asks is not what its file is.
     scores.pop(DocumentType.REPLY_NEEDED, None)
+    no_sum = asks_no_sum(extracted_text)
+    if no_sum:
+        scores.pop(DocumentType.AP_INVOICE, None)  # "Terms: Net 30" on a credit application
+    if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.REMITTANCE_ADVICE} and _SLIP_TO_SEND_BACK.search(extracted_text) and not PAID_TO_US_RE.search(extracted_text):
+        scores.pop(DocumentType.REMITTANCE_ADVICE)  # a bill with a slip at its foot to send back with the payment
     if scores.keys() >= {DocumentType.AP_INVOICE, DocumentType.TAX_DOCUMENT} and (headed := _HEADED_INVOICE.search(extracted_text[:600])) and not mail_words.is_a_w9("", extracted_text[: headed.end()]) and re.search(r"\bw-?9\b", extracted_text, re.IGNORECASE):
         scores.pop(DocumentType.TAX_DOCUMENT)  # an invoice whose second page is the vendor's W-9
     if (not scores.keys() & _NO_PLAIN_PAPER or scores.keys() in ({DocumentType.AP_INVOICE, DocumentType.VENDOR_STATEMENT}, {DocumentType.AP_INVOICE, DocumentType.BANK_STATEMENT})) and not is_data_file(filename, content_type) and not _is_our_invoice(extracted_text, own_domains) and not _sent_out(sender, body, own_domains):
         if plain_bills.of_paper(normalize_text(subject), own_words(normalize_text(body)), filename, extracted_text):
             return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
+    if not no_sum and _asks_a_sum(scores, subject=subject, body=body, sender=sender, filename=filename, text=extracted_text, content_type=content_type, own_domains=own_domains, as_of=_day_of(received_at)):
+        return Classification(DocumentType.AP_INVOICE, 0.8, [plain_bills.REASON])
     if DocumentType.PAYMENT_INSTRUCTION_CHANGE not in scores:
         if mail_words.is_a_lien_waiver(filename, extracted_text) and not (DocumentType.AP_INVOICE in scores and _waiver_behind(extracted_text)):
             return Classification(DocumentType.CONTRACT, 0.8, [A_WAIVER], importance=Importance.LOW, importance_score=30)
@@ -1681,7 +1770,7 @@ def classify_document(
                 return Classification(DocumentType.SPREADSHEET, 0.4, ["a list of invoices, not an invoice"], importance=Importance.MEDIUM, importance_score=40)
             best_type, (weight, reasons, flags) = max(rest.items(), key=lambda item: item[1][0])
     confidence = min(0.98, 0.35 + weight / 180)
-    if best_type == DocumentType.VENDOR_STATEMENT and who_owes.ends_at_zero(extracted_text):
+    if best_type == DocumentType.VENDOR_STATEMENT and (who_owes.ends_at_zero(extracted_text) or who_owes.nothing_open_by_age(extracted_text)):
         reasons = [*reasons, NOTHING_OPEN]
     if best_type == DocumentType.TAX_DOCUMENT and mail_words.is_a_w9(filename, extracted_text):
         flags = ["vendor_form"]
@@ -1691,6 +1780,35 @@ def classify_document(
         reasons=reasons,
         flags=flags,
     )
+
+
+def _day_of(received_at: datetime | str) -> date:
+    try:
+        return date.fromisoformat(str(received_at)[:10])
+    except ValueError:
+        return date.today()
+
+
+def _asks_a_sum(
+    scores: dict, *, subject: str, body: str, sender: str, filename: str, text: str, content_type: str, own_domains: frozenset[str] | set[str], as_of: date
+) -> bool:
+    """Whether a file no rule takes for a bill asks for a sum all the same (asked_sums.py): a permit's fee, a deposit, a pro forma
+    to be paid before it ships."""
+    from controller_inbox import asked_sums
+
+    none = _NO_PLAIN_PAPER - {DocumentType.AP_INVOICE}
+    if mail_words.is_a_quote("", text):
+        none -= {DocumentType.PACKING_SLIP}  # a pro forma whose email says that the packing list will follow
+    if scores.keys() & none or not text.strip() or is_data_file(filename, content_type) or _sent_out(sender, body, own_domains):
+        return False
+    if DocumentType.AP_INVOICE in scores and _not_an_invoice(subject, body, filename, text) != A_QUOTE:
+        return False  # it is an invoice already, or paid
+    subject, own = normalize_text(subject), own_words(normalize_text(body))
+    colleague = (sender or "").rpartition("@")[2].strip(" >").lower() in own_domains
+    if (colleague and not asked_sums.leaves_it_to_you(own, paper=True)) or mail_words.pays_itself(own) or mail_words.paid_already(subject, own):
+        return False
+    asks = asked_sums.on_paper(filename, normalize_text(text), as_of=as_of, ours=own_domains, need_day=not re.search(r"\b(?:deposit|advance|prepa\w+|paid)\b", own, re.IGNORECASE))
+    return asks is not None
 
 
 def _letter_asks(text: str, name: str) -> bool:
@@ -1726,6 +1844,8 @@ def classify_email(
     readers: frozenset[str] | set[str] = frozenset(),
     filenames: tuple[str, ...] = (),
     owed: plain_bills.PlainBill | None = None,
+    me: str = "",
+    went_to: tuple[str, ...] = (),
 ) -> Classification:
     """Pick the email's category and importance.
 
@@ -1739,7 +1859,8 @@ def classify_email(
     sent to. ``invoice_known``: another email brings the invoice this one names. ``pay_hold``: a colleague asks to hold a
     payment (pay_word.py), which is about a bill and is no bill or credit itself when no file comes with it. ``readers``: the
     addresses at the user's own company that it was sent to. ``filenames``: what its files are called. ``owed``: the bill
-    it is in plain words, without "invoice" and a number (plain_bills.py).
+    it is in plain words, without "invoice" and a number (plain_bills.py). ``me``: the reader's own address, where it is
+    known, and ``went_to`` everyone's it went to, to tell a letter to one of the others (who_is_asked.py).
     """
     if fraud is not None:
         attachments = [item for item in attachments if item.document_type != DocumentType.PAYMENT_INSTRUCTION_CHANGE]
@@ -1758,7 +1879,11 @@ def classify_email(
     # What it puts to somebody else by name is not for the reader.
     ours = for_whom.for_reader(own, normalize_text(body), readers)
     _settle_mail(email_scores, normalize_text(subject), own, attachments, colleague=colleague, invoice_known=invoice_known)
-    to_another = mail_asks.speaks_to_another(own, readers) or (for_whom.only_copied(own, body, readers) and not _asks_in(ours))
+    if not (colleague or attachments or fields.primary_invoice) and mail_words.pitches(own) and not mail_words.states_a_bill(own) and not mail_words.owes_by_a_day(own):
+        for kind in (DocumentType.REPLY_NEEDED, DocumentType.AP_INVOICE):  # "our payment terms", "share your drawings": a stranger's offer
+            email_scores.pop(kind, None)
+    theirs = who_is_asked.somebody_else(normalize_text(subject), own, normalize_text(body), me, went_to)
+    to_another = theirs or mail_asks.speaks_to_another(own, readers) or (for_whom.only_copied(own, body, readers) and not _asks_in(ours))
     if to_another:  # the file it asks somebody else to approve
         attachments = [item for item in attachments if item.document_type not in _ASKS_FOR]
         attachment_types = [item.document_type for item in attachments]
@@ -1775,7 +1900,12 @@ def classify_email(
         email_scores.setdefault(DocumentType.REPLY_NEEDED, (45, ["It gives you something to do"], []))
     if not attachments and mail_asks.passes_on_a_bill(normalize_text(subject), normalize_text(body), own):
         email_scores[DocumentType.AP_INVOICE] = (84, ["It passes on a bill and asks to have it paid"], [])
+    if not colleague and DocumentType.AP_INVOICE in email_scores and DocumentType.AP_INVOICE not in attachment_types and who_owes.answers_your_invoice(sender, normalize_text(body), own):
+        email_scores.pop(DocumentType.AP_INVOICE)
+        email_scores.setdefault(DocumentType.REPLY_NEEDED, (60, ["About an invoice of yours, not a bill to pay"], []))
     blocks = _NO_VENDORS_BILL if colleague else _NO_VENDORS_BILL - {DocumentType.EXPENSE_REPORT}  # an outsider's "mileage" is on their bill
+    if owed and owed.laid_out:
+        blocks = blocks - {DocumentType.NEWSLETTER, DocumentType.AUDIT_REQUEST}
     if owed and not to_another and set(attachment_types) <= _NO_KIND and not (blocks & {max(email_scores, key=lambda kind: email_scores[kind][0])} if email_scores else ()):
         email_scores[DocumentType.AP_INVOICE] = (max([90, *(score[0] + 1 for score in email_scores.values())]), [plain_bills.REASON], [])
     else:
@@ -1786,6 +1916,9 @@ def classify_email(
     else:
         email_type, weight, reasons = DocumentType.OTHER, 0, []
 
+    if DocumentType.AP_INVOICE in attachment_types:
+        # A vendor's W-9 sent along with their bill: the email is the bill, to be paid.
+        attachment_types = [item.document_type for item in attachments if not (item.document_type == DocumentType.TAX_DOCUMENT and "vendor_form" in item.flags)]
     if attachment_types:
         ranked = _rank_types(attachment_types)
         primary = ranked[0]
@@ -1805,8 +1938,9 @@ def classify_email(
         category = email_type
         confidence = min(0.9, 0.3 + weight / 180) if weight else 0.25
 
+    to_act = ours if _asks_in(ours) else mail_words.NOT_BEGUN.sub("", own) if for_whom.is_anothers(own, readers) else own
     kind, told = _who_acts(
-        category, email_type, normalize_text(subject), ours if _asks_in(ours) else own, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
+        category, email_type, normalize_text(subject), to_act, sender=sender, colleague=colleague, has_files=bool(attachments), as_of=as_of, to_another=to_another
     )
     if given and not told and not to_another:
         told = ["asks_you"]
@@ -1818,16 +1952,23 @@ def classify_email(
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
             kind in _SAY_NOTHING_OF_IT and not (colleague or invitation or mail_words.BULK_ADDRESS.search(sender) or AUTO_REPLY_RE.search(subject)) and len(own.split()) >= 7
-            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or mail_words.says_nothing_is_wanted(subject, own))
+            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or sent_to_many.only_advice(subject, own) or mail_words.says_nothing_is_wanted(subject, own))
             and (len(own.split()) >= 25 or not mail_words.is_news(subject, own) or any(one.weight == 3 for one in days_said(own, as_of=as_of)))
         ):
             told = ["asks_you"]  # someone outside writes to the reader and it doesn't sound like news: better read than missed
-    if to_another and not told and category in _SAY_NOTHING_OF_IT | {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO} and not (set(attachment_types) & INVOICE_DOCUMENTS):
+    if theirs and set(attachment_types) <= _NO_KIND | _ASKS_FOR:
+        told = ["for_information"]
+        kind = kind if kind not in INVOICE_DOCUMENTS | {DocumentType.REPLY_NEEDED} else DocumentType.INTERNAL_FYI
+    elif to_another and not told and category in _SAY_NOTHING_OF_IT | {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO} and not (set(attachment_types) & INVOICE_DOCUMENTS):
         told = ["for_information"]
         kind = kind if kind not in INVOICE_DOCUMENTS else DocumentType.INTERNAL_FYI
     if not (mail_words.open_question(own) or mail_words.leans_on_you(subject, own)) and any(
         NOTHING_OPEN in item.reasons or (A_RECEIPT in item.reasons and len(attachments) == 1 and not colleague) for item in attachments
     ) and category in {DocumentType.VENDOR_STATEMENT, DocumentType.BANK_STATEMENT, *_LOOSE_TYPES}:
+        told = ["for_information"]
+    if colleague and category == DocumentType.VENDOR_STATEMENT and not _asks_in(own) and who_owes.checked_by_a_colleague(own):
+        told = ["for_information"]
+    if colleague and category == DocumentType.BANK_RECONCILIATION and not (told or attachments or _asks_in(own)) and mail_words.found_and_ties(subject, own):
         told = ["for_information"]
     if not told and category in _SAY_NOTHING_OF_IT | {DocumentType.CONTRACT} and not mail_words.from_a_machine(sender) and mail_asks.answers_what_waits(body, own, readers):
         told = ["answers_you"]

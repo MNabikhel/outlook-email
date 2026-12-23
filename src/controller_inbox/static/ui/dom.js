@@ -35,6 +35,18 @@ export function saveFrom(href) {
   link.remove();
 }
 
+/* The second click of a double-click: a download link, or a button that opens something on the computer (marked
+   data-once), would do it twice. A key press counts no clicks, so it is never held back. */
+globalThis.document?.addEventListener(
+  "click",
+  (event) => {
+    if (event.detail < 2 || !event.target.closest?.("a[download], [data-once]")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  },
+  true
+);
+
 export function append(el, children) {
   for (const child of [children].flat(Infinity)) {
     if (child === null || child === undefined || child === false || child === "") continue;
@@ -65,6 +77,27 @@ export function keepTabIn(box, event) {
   return true;
 }
 
+const KEYS_KEY = "closedesk-keys";
+
+/** Before the page loads again because of a button: the page that comes takes the keys (keysWereAsked). */
+export function keysAfterReload() {
+  try {
+    sessionStorage.setItem(KEYS_KEY, "1");
+  } catch (error) {
+    /* no storage: the keys start at the top of the page */
+  }
+}
+
+export function keysWereAsked() {
+  try {
+    const asked = sessionStorage.getItem(KEYS_KEY);
+    sessionStorage.removeItem(KEYS_KEY);
+    return Boolean(asked);
+  } catch (error) {
+    return false;
+  }
+}
+
 export const escapeHtml = (text) =>
   String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -79,6 +112,31 @@ export function isTyping(target, { text = false } = {}) {
   if (target.isContentEditable || target.tagName === "TEXTAREA") return true;
   if (target.tagName === "INPUT") return !text || TEXT_INPUTS.has((target.getAttribute("type") || "").toLowerCase());
   return !text && target.tagName === "SELECT";
+}
+
+/* A question in the computer's own window (window.confirm) has OK chosen: Enter still held, or pressed again, would
+   answer it before it was read. Asked from the keys, it waits until Enter is let go and quiet for a moment; a second
+   press meanwhile is the same question, not another. */
+let enterDown = false;
+let enterAt = -Infinity;
+let asking = false;
+const QUIET = 400; // ms
+globalThis.window?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") [enterDown, enterAt] = [true, performance.now()];
+}, true);
+for (const name of ["keyup", "blur"]) globalThis.window?.addEventListener(name, (event) => {
+  if (name === "blur" || event.key === "Enter") enterDown = false;
+}, true);
+
+export async function confirmAfterKeys(question) {
+  if (asking) return false;
+  asking = true;
+  try {
+    while (enterDown || performance.now() - enterAt < QUIET) await new Promise((resolve) => setTimeout(resolve, 50));
+    return window.confirm(question);
+  } finally {
+    asking = false;
+  }
 }
 
 export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -112,6 +170,7 @@ const PATHS = {
   info: `${ring(12, 12, 10)}M12 16v-4M12 8h.01`,
   later: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
   calendar: "M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM16 2v4M8 2v4M3 10h18",
+  month: "M9 3h6v4H9zM15 5h3a1 1 0 0 1 1 1v15H5V6a1 1 0 0 1 1-1h3M9 14l2 2 4-4",
   file: "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6",
   table: "M3 3h18v18H3zM3 9h18M3 15h18M9 3v18",
   text: "M17 10H3M21 6H3M21 14H3M17 18H3",
@@ -227,4 +286,30 @@ export function skeletonReader() {
     h("div", { class: "sk-block" }, h("span", { class: "sk sk-box" }), h("span", { class: "sk sk-box" }), h("span", { class: "sk sk-box" })),
     ...Array.from({ length: 6 }, (_, i) => h("span", { class: "sk sk-line sk-faint", style: { width: `${60 + ((i * 13) % 35)}%` } }))
   );
+}
+
+/* A question before something that can't be taken back with one press, with the safe answer where the keys are. A held
+   or repeated Enter, or the second click of a double-click, never says yes. */
+export function askFirst(words) {
+  if (document.querySelector("dialog.sure")) return Promise.resolve(false);
+  const from = document.activeElement;
+  const no = h("button", { type: "button", class: "btn", onclick: () => box.close() }, "Cancel");
+  const yes = h("button", { type: "button", class: "btn btn-danger", onclick: (event) => event.detail < 2 && box.close("yes") }, "OK");
+  const box = h("dialog", { class: "sure", role: "alertdialog", "aria-labelledby": "sure-words" }, h("p", { id: "sure-words" }, words), h("div", { class: "row-actions" }, no, yes));
+  // A click beside the buttons (the second of a double-click) leaves the keys on Cancel.
+  box.addEventListener("mousedown", (event) => event.target.closest("button") || (event.preventDefault(), no.focus()));
+  box.addEventListener("keydown", (event) => {
+    event.stopPropagation(); // the page behind doesn't take these keys
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
+  return new Promise((resolve) => {
+    box.addEventListener("close", () => {
+      box.remove();
+      if (from && from.isConnected) from.focus({ preventScroll: true });
+      resolve(box.returnValue === "yes");
+    });
+    document.body.append(box);
+    box.showModal();
+    no.focus();
+  });
 }

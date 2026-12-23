@@ -1,3 +1,4 @@
+{% from "_copy.html" import copy_note %}
 <article class="preview" data-email-id="{{ email.id }}">
   <p class="preview-meta">
     <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
@@ -7,7 +8,7 @@
   <p class="muted">{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
   {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
   {% if locked %}
-  <p class="warn-box">Held as possible payment fraud. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you mark it safe.{% endif %}</p>
+  <p class="warn-box">Held as possible payment fraud. Verify by phone using a number you already have. Don't pay, and don't reply with account details.{% if email.attachments %} Its files are locked until you have checked by phone and pressed Not fraud.{% endif %}</p>
   {% elif 'payment_caution' in email.flags %}
   <p class="note">Worth a second look before any money moves. <a data-full href="/inbox/{{ email.id }}#fraud">See why</a></p>
   {% endif %}
@@ -26,10 +27,11 @@
         <div>
           <strong>{{ action.title }}</strong>
           <small>{{ action.priority.value | label_imp }}{% if action.due_date %} · {{ action | task_day('due ') }}{% endif %} · {{ action.status.value }}</small>
+          {{ copy_note(copied.get(action.id)) }}
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
-          <button class="tiny" type="submit">Done</button>
+          <button class="tiny" type="submit" aria-label="Done — {{ action.title }}">Done</button>
         </form>
         {% endif %}
       </li>
@@ -76,7 +78,7 @@
     {% if locked %}
     <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
     {% endif %}
-    <form method="post" action="/inbox/{{ email.id }}/correct">
+    <form method="post" action="/inbox/{{ email.id }}/correct"{% if locked %} data-held{% endif %}>
       <input type="hidden" name="next" value="{{ back }}"/>
       <label>Correct category
         <select name="category">
@@ -88,7 +90,7 @@
       <label>Why was this wrong?
         <textarea name="reason" required minlength="3" rows="2" placeholder="Example: Friday files from this vendor are remittances, not invoices."></textarea>
       </label>
-      <button class="tiny" type="submit">Save correction</button>
+      <button class="tiny" type="submit">Save and learn</button>
     </form>
   </details>
   <p class="preview-foot"><a data-full href="/inbox/{{ email.id }}">Full page: files, fraud check, why it was flagged →</a></p>

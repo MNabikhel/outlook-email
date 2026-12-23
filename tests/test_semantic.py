@@ -237,15 +237,15 @@ def test_the_pages_show_what_is_indexed_and_index_on_request(store, settings, ma
     setup = client.get("/settings").text
     assert "Search by meaning" in setup and MODEL in setup and "Index all mail now" in setup and "Last indexed <b>never</b>" in setup
     page = client.get(f"/inbox/{budget.id}").text
-    assert "Index for search" in page and page.count("Not indexed yet") == 2 and "✓ Indexed" not in page
+    assert "Add to search by meaning" in page and page.count("Not in search by meaning yet") == 2
     assert set(semantic.file_states(store, settings, scam).values()) == {"locked"}
-    assert "Index for search" not in client.get(f"/inbox/{scam.id}").text, "flagged mail's files are never indexed"
+    assert "Add to search by meaning" not in client.get(f"/inbox/{scam.id}").text, "flagged mail's files are never indexed"
 
     done = client.post(f"/inbox/{budget.id}/index", follow_redirects=False)
     assert done.status_code == 303 and done.headers["location"] == f"/inbox/{budget.id}?notice=indexed#files"
     page = client.get(f"/inbox/{budget.id}").text
-    assert page.count("✓ Indexed") == 2 and "Index for search" not in page, "no button once everything is indexed"
-    assert "✓ Indexed" in client.get(f"/inbox/{budget.id}/files/1").text
+    assert "search-state" not in page and "Add to search by meaning" not in page, "no button once everything is indexed, and no mark"
+    assert "search-state" not in client.get(f"/inbox/{budget.id}/files/1").text
     coverage = semantic.coverage(store, settings)
     assert coverage["emails_done"] == 1 and coverage["waiting"] == coverage["emails"] - 1 and coverage["indexed_at"] == ""
 
@@ -264,7 +264,7 @@ def test_the_pages_show_what_is_indexed_and_index_on_request(store, settings, ma
     memo.extracted_text += "\nA late addition."
     store.upsert_email(budget)
     page = client.get(f"/inbox/{budget.id}").text
-    assert "Changed since indexed" in page and "Index for search" in page
+    assert "Changed since it was added" in page and "Add to search by meaning" in page
 
 
 def test_a_long_file_is_read_where_it_matches_in_meaning(store, settings, mail, server):
@@ -479,7 +479,8 @@ def test_mail_held_while_the_mail_is_indexed_isnt_given_to_the_model(store, sett
     order = sorted(store.list_emails(limit=50), key=lambda email: email.id == budget.id)  # that one last
     semantic.index_mail(store, settings, emails=order)
     assert len(given) > 3 and not any("SECRETWORD" in text for batch in given for text in batch)
-    assert any(budget.subject in text for batch in given for text in batch), "by its subject and sender only"
+    said = [text for batch in given for text in batch]
+    assert any(fraud.HELD_SUBJECT in text for text in said) and not any(budget.subject in text for text in said), "a subject with a figure in it isn't said"
 
 
 def test_a_vector_made_of_mail_held_meanwhile_isnt_kept(store, settings, mail, server, monkeypatch):

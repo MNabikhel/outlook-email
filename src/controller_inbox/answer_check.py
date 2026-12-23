@@ -23,37 +23,38 @@ from typing import Any
 
 from controller_inbox import memo, totals
 from controller_inbox.documents import PAGE_MARKER_RE
+from controller_inbox.patterns import when_used
 
 # "€1.234,56" is European style: dots group the thousands and a comma marks the decimals.
 _EUROPEAN = r"\d{1,3}(?:\.\d{3})+,\d{1,2}(?!\d)"
 # Under a thousand only the comma shows it, so only beside a euro sign: "€447,15", "447,15 €" (a plain "3,12" is a list).
 _EURO_CENTS = r"(?:(?<=€)|(?<=€ ))\d{1,3},\d{2}(?!\d)|\d{1,3},\d{2}(?=\s?€)"
-NUMBER_RE = re.compile(
+NUMBER_RE = when_used(
     r"(?<![\w.,\[])(?P<cur>[$€£])?(?P<num>" + _EUROPEAN + "|" + _EURO_CENTS + r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?P<suf>%| ?percent\b| ?(?:k|K|m|M|bn)\b| (?:thousand|million|billion)\b)?(?![\w\]])"
 )
-_EUROPEAN_RE = re.compile(_EUROPEAN)
+_EUROPEAN_RE = when_used(_EUROPEAN)
 _SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "bn": 1e9, "billion": 1e9}
-_REFERENCE_BEFORE = re.compile(r"(?:\bpages?|\bp\.|\bsections?|\brows?|\bsheets?|\bsteps?|\bitems?|\bfinding|#|\bno\.)\s*$", re.I)
-_SENTENCE_RE = re.compile(r"(?:[^\n.!?]|[.!?](?!\s|$))+(?:[.!?]+|\n|$)")
-PAGE_RE = re.compile(r"\b(?P<word>pages?|p\.)\s?(?P<page>\d{1,4})\b", re.I)
-CELL_RE = re.compile(r"(?:(?P<sheet>'[^'\n]+'|\"[^\"\n]+\"|[A-Za-z][\w]*)!)?\b(?P<cell>[A-Z]{1,3}\d{1,6})\b")
-_SHEET_SPLIT = re.compile(r'^\[sheet "([^"]+)"[^\]]*\]\s*$', re.M)
-_CELL_VALUE = re.compile(r"(?:^|\| )([A-Z]{1,3}\d{1,6})(?: \((?:[^()\n]|\([^()\n]*\))*\))?: ([^|\n]*)")
-_WORKED_OUT_BEFORE = re.compile(
+_REFERENCE_BEFORE = when_used(r"(?:\bpages?|\bp\.|\bsections?|\brows?|\bsheets?|\bsteps?|\bitems?|\bfinding|#|\bno\.)\s*$", re.I)
+_SENTENCE_RE = when_used(r"(?:[^\n.!?]|[.!?](?!\s|$))+(?:[.!?]+|\n|$)")
+PAGE_RE = when_used(r"\b(?P<word>pages?|p\.)\s?(?P<page>\d{1,4})\b", re.I)
+CELL_RE = when_used(r"(?:(?P<sheet>'[^'\n]+'|\"[^\"\n]+\"|[A-Za-z][\w]*)!)?\b(?P<cell>[A-Z]{1,3}\d{1,6})\b")
+_SHEET_SPLIT = when_used(r'^\[sheet "([^"]+)"[^\]]*\]\s*$', re.M)
+_CELL_VALUE = when_used(r"(?:^|\| )([A-Z]{1,3}\d{1,6})(?: \((?:[^()\n]|\([^()\n]*\))*\))?: ([^|\n]*)")
+_WORKED_OUT_BEFORE = when_used(
     r"\b(?:increas(?:e|es|ed|ing)|decreas(?:e|es|ed|ing)|difference|chang(?:e|es|ed)|total(?:s|ed|led|ing|ling)?|sum(?:med)?|"
     r"gap|variance|ris(?:e|es|en|ing)|drop(?:s|ped|ping)?|fall(?:s|en|ing)?|growth|grow(?:s|n)?|up|down|rose|fell|grew|"
     r"shr(?:ank|unk)|more|less|higher|lower)\b(?: \w+){0,2}\s*(?:of|by|is|was|=|:)?\s*[−-]?$",
     re.I,
 )
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
-_MONTH_AFTER = re.compile(r"^(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b", re.I)
-_MONTH_BEFORE = re.compile(r"\b" + _MONTH + r"\s+$", re.I)
-_DAY_NEXT = re.compile(r"/\d{1,2}(?![\d/%.,]\d|[\d/%])")
-_DAY_BEFORE = re.compile(r"(?<![\d/])(?:1[3-9]|2\d|3[01])/$")
-_WORD_RE = re.compile(r"[A-Za-z][A-Za-z-]{5,}")
+_MONTH_AFTER = when_used(r"^(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b", re.I)
+_MONTH_BEFORE = when_used(r"\b" + _MONTH + r"\s+$", re.I)
+_DAY_NEXT = when_used(r"/\d{1,2}(?![\d/%.,]\d|[\d/%])")
+_DAY_BEFORE = when_used(r"(?<![\d/])(?:1[3-9]|2\d|3[01])/$")
+_WORD_RE = when_used(r"[A-Za-z][A-Za-z-]{5,}")
 # 2026-10-05, 11/14/2026, 14.11.2026
-_DATE = re.compile(r"(?<![\d.,/])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}([/.])\d{1,2}\1(?:\d{4}|\d{2}))(?![\d]|[.,/]\d)")
+_DATE = when_used(r"(?<![\d.,/])(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}([/.])\d{1,2}\1(?:\d{4}|\d{2}))(?![\d]|[.,/]\d)")
 # When something is or came, in what was read: such a date, or a clock time ("14:45", "2pm"). Its day, year and minutes
 # are no money and no percentage.
 _DAY = r"\d{1,2}(?:st|nd|rd|th)?"
@@ -61,7 +62,7 @@ _MONTH_NAME = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|"
     r"dec(?:ember)?)\b\.?"
 )
-_WHEN = re.compile(
+_WHEN = when_used(
     _DATE.pattern + rf"|\b{_MONTH_NAME}\s+(?:{_DAY}(?:,?\s+(?:19|20)\d\d)?|(?:19|20)\d\d)(?![\d%]|[.,/]\d|\s?%)"
     rf"|(?<![\w.,$€£]){_DAY}\s+(?:of\s+)?{_MONTH_NAME}(?:,?\s+(?:19|20)\d\d(?![\d,.]\d))?"
     r"|(?<![\d:.,])\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?!\d|[.,]\d)"
@@ -111,7 +112,7 @@ def check_items(checks: list) -> list[dict[str, Any]]:
     return items
 
 
-_DOUBTED = re.compile(r"^(.+?) (?:isn't in the emails or files I read|leaves out|isn't what the rows above it add up to)\b")
+_DOUBTED = when_used(r"^(.+?) (?:isn't in the emails or files I read|leaves out|isn't what the rows above it add up to)\b")
 
 
 def doubted(checks: list[str]) -> set[str]:
@@ -233,9 +234,9 @@ def _format_like(value: float, like: Number) -> str:
     return (shown[0] if shown[0] in "$€£" else "") + body + (suffix.group(1) if suffix else "")
 
 
-_FALL = re.compile(r"\b(?:fell|fall(?:s|en|ing)?|drop(?:s|ped|ping)?|decreas(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|down|lower|less|"
+_FALL = when_used(r"\b(?:fell|fall(?:s|en|ing)?|drop(?:s|ped|ping)?|decreas(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|down|lower|less|"
                    r"shr(?:ank|unk|ink|inks)|reduc(?:e|es|ed|ing|tion))\b", re.I)
-_RISE = re.compile(r"\b(?:rose|ris(?:e|es|en|ing)|increas(?:e|es|ed|ing)|up|grew|grow(?:s|n|th)?|higher|more|gain(?:s|ed)?|"
+_RISE = when_used(r"\b(?:rose|ris(?:e|es|en|ing)|increas(?:e|es|ed|ing)|up|grew|grow(?:s|n|th)?|higher|more|gain(?:s|ed)?|"
                    r"jump(?:s|ed)?)\b", re.I)
 
 
@@ -446,18 +447,18 @@ def _left_out(target: Number, values: list[float]) -> tuple[int, ...]:
 
 
 # A line of an answer that starts "Total", whatever follows; a table's total row is totals.py's.
-_TOTAL_LINE = re.compile(r"^[\s*_#>|-]*(?:grand\s+)?total\b[^\n]*$", re.I)
+_TOTAL_LINE = when_used(r"^[\s*_#>|-]*(?:grand\s+)?total\b[^\n]*$", re.I)
 # "Total:", "**Total Due:**", "Grand total owed:": a total of the list itself. "Total owed to all four vendors:" can be
 # a total of more than the lines listed (the top three of four), so a sum that differs is flagged, not rewritten.
-_PLAIN_TOTAL = re.compile(
+_PLAIN_TOTAL = when_used(
     r"^[\s*_#>|-]*(?:grand\s+)?total(?:\s+(?:due|owed|outstanding|amount|payable|balance|cost|costs|spend|value)){0,2}\W*$", re.I
 )
-_ITEM_LINE = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
+_ITEM_LINE = when_used(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
 _MAX_ITEMS = 8  # up to here every choice of a list's lines is tried
-_CREDIT_SIGN = re.compile(r"[-−(][$€£]?$")
+_CREDIT_SIGN = when_used(r"[-−(][$€£]?$")
 # A line that may take away from the total though it has no minus ("Less payment received 10/2: $300.00"). A line
 # that merely names a payment ("Payment to Harbor Steel LLC: $48,500.00") adds up like any other.
-_CREDIT_WORD = re.compile(
+_CREDIT_WORD = when_used(
     r"^\s*(?:less|credits?|refunds?|discounts?|payments?\s+received)\b|\b(?:less|minus)\s", re.I
 )
 
@@ -538,7 +539,7 @@ def _cells(line: str) -> list[str]:
     return line.strip().removeprefix("|").removesuffix("|").split("|")
 
 
-_RULE_LINE = re.compile(r"^[\s|:-]+$")
+_RULE_LINE = when_used(r"^[\s|:-]+$")
 
 
 def _table_total(one: _Said, answer: str, known) -> None:
@@ -595,8 +596,8 @@ def _made_of(target: Number, x: Number, y: Number, direction: str | None) -> boo
 
 
 # A sentence that gives a figure worked out from others: "Over by: $31,500", "that is 37.5% more", "together $9,300".
-_ADDS = re.compile(r"\b(?:total(?:s|led|ed|ling|ing)?|sum|add(?:s|ed)?|altogether|combined|together|both|comes? to|came to|plus|in all)\b", re.I)
-_COMPARES = re.compile(
+_ADDS = when_used(r"\b(?:total(?:s|led|ed|ling|ing)?|sum|add(?:s|ed)?|altogether|combined|together|both|comes? to|came to|plus|in all)\b", re.I)
+_COMPARES = when_used(
     r"\b(?:over|under|above|below|more|less|higher|lower|short|differ\w*|chang\w*|increas\w*|decreas\w*|variance|gap|ris(?:e|es|en|ing)|"
     r"rose|fell|fall\w*|drop\w*|grew|grow\w*|up|down|left|leaves|leaving|remain\w*|balance|net|sav\w+|margin|minus|reduc\w*|overrun|overspend|excess)\b",
     re.I,
@@ -820,8 +821,8 @@ def _is_contents(body: str) -> bool:
 
 
 # "pages 1-2", "pages 2 to 3", "pages 1, 2": a range or list of pages, which a one-page correction would break.
-_PAGE_RANGE_AFTER = re.compile(r"\s*(?:[-–—,]|to|through|and)\s*\d", re.I)
-_CELL_WORD_BEFORE = re.compile(r"\bcells?\s+(?:[A-Z]{1,3}\d{1,6}\s*(?:,|and|to|:)\s*)*$", re.I)
+_PAGE_RANGE_AFTER = when_used(r"\s*(?:[-–—,]|to|through|and)\s*\d", re.I)
+_CELL_WORD_BEFORE = when_used(r"\bcells?\s+(?:[A-Z]{1,3}\d{1,6}\s*(?:,|and|to|:)\s*)*$", re.I)
 
 
 def _is_cell_ref(chunk: str, match: re.Match) -> bool:

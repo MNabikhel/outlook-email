@@ -7,7 +7,7 @@ import re
 import pytest
 from test_pay_word import CONCRETE, MARCUS, NOW, TODAY, _bill, _file, _mail
 
-from controller_inbox import bills, fraud, on_hold, services, statements
+from controller_inbox import assistant, bills, fraud, on_hold, services, statements
 from controller_inbox.cli import export_actions_csv
 from controller_inbox.models import DocumentType
 from helpers import PAGE
@@ -130,7 +130,7 @@ def test_both_views_say_it(store, settings):
     for path in ("/actions", "/", f"/inbox/bill-{NUMBER}", f"/inbox/bill-{NUMBER}/preview", "/api/tasks", f"/api/mail/bill-{NUMBER}"):
         page = client.get(path, headers=PAGE).text
         assert title in page, path
-    assert re.search(r'<a data-full class="pay-link" href="/inbox/[^"]+#paying">', client.get("/bills").text)
+    assert re.search(r'<a data-full class="pay-link" href="/inbox/[^"]+#paying"[^>]*>', client.get("/bills").text)
 
 
 def test_nothing_is_worked_out_again_while_nothing_changed(store, settings, monkeypatch):
@@ -151,3 +151,40 @@ def test_an_email_that_oks_some_and_holds_another_gets_a_task_that_goes_with_the
     assert not [title for title in _tasks(store, settings) if "please hold" in title.lower()]
     services.mark_paying(store, settings, "bill-GS-102", "", "lifted", TODAY)
     assert _hold_task(store, settings) == []
+
+
+def test_the_task_of_another_copy_of_a_bill_says_so(store, settings):
+    # A bill with no number and its reminder: Bills to pay counts it once, and each got a task to enter it.
+    _mail(store, settings, "rent", "Invoice RC-4471", "Invoice number: RC-4471\nAmount due: $8,450.00\nDue date: December 25, 2026", sender=CONCRETE, days=5.0)
+    _mail(store, settings, "again", "Re: rent", "Hi, a reminder that rent RC-4471, $8,450.00, is due Friday. We are closed that day, so please send it by Thursday.", sender=CONCRETE, days=1.0)
+    titles = sorted(_tasks(store, settings))
+    assert len(titles) == 2 and titles[0].startswith("Another copy: Code and enter ") and titles[1].startswith("Code and enter "), titles
+    # Also once the first is paid and marked done: what is left is no second bill to enter.
+    services.mark_done(store, "rent", True)
+    (left,) = _tasks(store, settings)
+    assert left.startswith("Another copy: "), left
+    (said,) = bills.copies(store, settings, TODAY, [action for action, _email in store.list_actions()]).values()
+    assert said == {"words": bills.COPY_OF_DONE, "id": "rent"}
+
+
+def test_ask_closedesk_lists_a_bill_on_hold_as_on_hold(store, settings):
+    _bill(store, settings)
+    services.mark_paying(store, settings, f"bill-{NUMBER}", "", "hold", TODAY, reason="waiver missing")
+    events = list(assistant.answer_stream(store, settings, "What is due by December 31?", today=TODAY.isoformat()))
+    said = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert f"On hold: Code and enter invoice {NUMBER}" in said, said
+    assert store.get_email(f"bill-{NUMBER}").actions[0].title.startswith("Code and enter")
+
+
+def test_what_is_owed_by_a_day_says_which_bills_have_no_due_date(store, settings):
+    _bill(store, settings)
+    _bill(store, settings, "TCC-20500", "40,500.00", due="")
+    events = list(assistant.answer_stream(store, settings, "What do we owe by December 31?", today=TODAY.isoformat()))
+    said = "".join(event["text"] for event in events if event["type"] == "delta")
+    assert "1 bill has no due date and isn't counted: ask *which bills have no due date?* to see it. It comes to $40,500.00." in said, said
+
+
+def test_next_months_rent_is_still_a_bill_when_its_reminder_names_last_months(store, settings):
+    _mail(store, settings, "may", "Invoice RC-4471", "Invoice number: RC-4471\nAmount due: $8,450.00\nDue date: December 1, 2026", sender=CONCRETE, days=30.0)
+    _mail(store, settings, "june", "Rent reminder", "Hi, a reminder that January rent of $8,450.00 is due January 1, 2027. We have not yet received payment for RC-4471 either.", sender=CONCRETE, days=1.0)
+    assert not [title for title in _tasks(store, settings) if title.startswith("Another copy")]

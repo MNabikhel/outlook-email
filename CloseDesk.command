@@ -17,12 +17,6 @@
 cd "$(dirname "$0")" || exit 1
 OS="$(uname -s)"
 
-# macOS marks a download from the internet, and then wants an administrator to approve each double-click.
-# These files are yours: taking the mark off needs no rights, and the asking stops.
-if [ "$OS" = "Darwin" ] && xattr -p com.apple.quarantine CloseDesk.command >/dev/null 2>&1; then
-  xattr -dr com.apple.quarantine . 2>/dev/null || true
-fi
-
 # Where --get-python keeps the one tool it downloads (uv, which fetches Python): in your own folder.
 if [ "$OS" = "Darwin" ]; then
   TOOLS="$HOME/Library/Application Support/CloseDesk"
@@ -51,6 +45,12 @@ if [ ! -f scripts/launch.py ]; then
   echo "CloseDesk from the extracted folder. If you moved this file, put it back in CloseDesk's folder."
   echo
   finish 1
+fi
+
+# macOS marks a download from the internet, and then wants an administrator to approve each double-click.
+# Only once this is known to be CloseDesk's own folder. These files are yours: taking the mark off needs no rights, and the asking stops.
+if [ "$OS" = "Darwin" ] && xattr -p com.apple.quarantine CloseDesk.command >/dev/null 2>&1; then
+  xattr -dr com.apple.quarantine . 2>/dev/null || true
 fi
 
 python_ok() {
@@ -116,6 +116,11 @@ managed_environment() {
 
 make_managed() {
   local tmp made
+  # The environment there is isn't replaced under a CloseDesk that runs from it.
+  if [ -x .venv/bin/python ]; then
+    .venv/bin/python -c 'import sys; from controller_inbox import doctor; sys.exit(3 if doctor.open_here() else 0)' >/dev/null 2>&1
+    if [ $? -eq 3 ]; then return 3; fi
+  fi
   get_uv || return 1
   echo "Downloading a Python for CloseDesk into your user folder (no admin rights needed). This takes a minute..."
   # One elsewhere first: it fetches all that is needed, so a download that fails leaves the environment there is.
@@ -124,8 +129,16 @@ make_managed() {
   made=$?
   rm -rf "$tmp"
   [ "$made" -eq 0 ] || return 1
+  # The one there is steps aside until the new one is made (a full disk can stop it), and comes back if it isn't.
+  rm -rf .venv-before
+  if [ -d .venv ]; then mv .venv .venv-before || return 1; fi
+  if managed_environment .venv; then
+    rm -rf .venv-before
+    return 0
+  fi
   rm -rf .venv
-  managed_environment .venv
+  if [ -d .venv-before ]; then mv .venv-before .venv; fi
+  return 1
 }
 
 # --get-python is for this script, not for CloseDesk: taken out of what is passed on.
@@ -156,14 +169,28 @@ no_python() {
   finish 1
 }
 
+# A --get-python closed half way left the set-up there was beside its own: it goes back.
+if [ ! -x .venv/bin/python ] && [ -x .venv-before/bin/python ]; then
+  rm -rf .venv
+  mv .venv-before .venv
+fi
+
 tries=0
 while [ "$tries" -lt 3 ]; do
   tries=$((tries + 1))
   if [ -n "$get_python" ]; then
     # Asked for: the environment is made again, with the downloaded Python.
-    if ! make_managed; then
+    make_managed
+    made_it=$?
+    if [ "$made_it" -eq 3 ]; then
       echo
-      echo "The download didn't work. Check the internet connection and try again."
+      echo "Close CloseDesk first: it is open, and its set-up can't be replaced meanwhile."
+      echo "Nothing was changed."
+      finish 1
+    fi
+    if [ "$made_it" -ne 0 ]; then
+      echo
+      echo "The download didn't work. Check the internet connection, and that the disk isn't full, then try again."
       echo "Nothing was changed."
       finish 1
     fi

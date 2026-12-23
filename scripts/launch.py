@@ -65,6 +65,7 @@ import threading
 import time
 import tomllib
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -79,6 +80,7 @@ LOG = VENV / "closedesk-setup.log"
 REBUILD = 76
 UPDATE = 75
 UPDATE_UNDER_WAY = 77
+CANT_WRITE_HERE = -1  # ``ensure_packages``'s own, never an exit code: CloseDesk's folder takes no new files, as said
 
 WINDOWS = os.name == "nt"
 # The app (``--app``): set for what it runs, so none of it opens a console window. The names are
@@ -133,9 +135,20 @@ STORE_PYTHON = (
     "install Python from python.org (Install for me only needs no admin rights), then delete the .venv folder in "
     "CloseDesk's folder and double-click CloseDesk.bat again."
 )
-SETUP_FAILED = (
-    "CloseDesk couldn't install what it needs. Most often the internet connection (or a company proxy) stopped a "
-    "download: try again when it is back. What went wrong is written in {log}."
+SETUP_FAILED = "CloseDesk couldn't install what it needs. {why} What went wrong is written in {log}."
+NO_DOWNLOAD = "Most often the internet connection (or a company proxy) stopped a download: try again when it is back."
+# Windows makes no file whose whole name passes about 260 characters, and what is installed goes some 150 deeper.
+DEEPEST_FOLDER = 110
+PATH_TOO_LONG = (
+    "The folder's path is very long ({length} characters), and Windows can't make files that deep inside it. Move the "
+    "CloseDesk folder to a shorter place, such as C:\\Users\\you\\CloseDesk, and open it there. If it still stops there, "
+    "check the internet connection."
+)
+
+# The disk is full: closing windows or waiting for the internet doesn't help (it said so before).
+NO_ROOM = (
+    "This computer's disk is full. Free some space (empty the Recycle Bin or the Trash, say; 1 GB is plenty), then try "
+    "again."
 )
 
 # CloseDesk.app on a Mac (controller_inbox/shortcut.py): where it is kept for the tests and the launcher check, and the
@@ -165,7 +178,7 @@ REPO = "MNabikhel/outlook-email"
 BRANCH = "main"
 # What an update never touches: the mail, the settings and the environment. (Anything else the new version
 # doesn't have, such as a folder you made, is left alone too.)
-KEPT = {"data", "inbox", ".env", ".venv", "AP cost codes", ".previous", ".git"}
+KEPT = {"data", "inbox", ".env", ".venv", "AP cost codes", ".previous", ".git", "kept from updates"}
 # The files an update replaces are kept in here until the next one. While they are being replaced, a file in it says so
 # (UNFINISHED): found by a later start, that update was stopped half way, and what is kept goes back.
 PREVIOUS = ".previous"
@@ -568,22 +581,59 @@ def find_uv() -> str:
 def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None) -> bool:
     """Run a set-up command. Its output goes to the set-up log (shown when a step fails), not the window. ``until``
     (time.monotonic): stopped then, as one that failed."""
+    global _met_full_disk
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8", errors="replace") as log:
             log.write(f"\n$ {' '.join(cmd)}\n")
             log.flush()
+            begins = log.tell()
             done = subprocess.run(
                 cmd, cwd=ROOT, stdout=log if quiet else None, stderr=subprocess.STDOUT if quiet else None, **_quiet(),
                 timeout=None if until is None else max(1.0, until - time.monotonic()),
             )
+        if done.returncode != 0:
+            with LOG.open("rb") as log:
+                log.seek(begins)
+                _met_full_disk |= bool(FULL_IN_WORDS.search(log.read().decode("utf-8", "replace")))
         return done.returncode == 0
     except subprocess.TimeoutExpired:
         say(f"{cmd[0]} took too long: it was stopped.")
         return False
     except OSError as exc:
+        _met_full_disk |= _no_room(exc)  # the log itself can't be written
         say(f"Couldn't run {cmd[0]}: {exc}")
         return False
+
+
+def _no_room(exc: BaseException) -> bool:
+    """Whether the disk (or this person's share of it) is full."""
+    full = (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC))
+    return isinstance(exc, OSError) and (exc.errno in full or getattr(exc, "winerror", None) in (39, 112))
+
+
+FULL_IN_WORDS = re.compile(r"No space left on device|not enough space on the disk|os error 112|quota exceeded", re.IGNORECASE)
+# Less than this left, and nothing CloseDesk needs can be installed.
+NO_ROOM_LEFT = 20_000_000
+# Whether a command of the last ``install`` met a full disk (``_run``).
+_met_full_disk = False
+
+
+def _installing_met_a_full_disk() -> bool:
+    """Whether the last ``install`` failed for a full disk: uv or pip said so, or it is as good as full now (then the
+    set-up log can't be written either, and says nothing)."""
+    if _met_full_disk:
+        return True
+    try:
+        return shutil.disk_usage(ROOT).free < NO_ROOM_LEFT
+    except OSError:
+        return False
+
+
+def _why_install_failed() -> str:
+    if WINDOWS and len(str(ROOT)) > DEEPEST_FOLDER:
+        return PATH_TOO_LONG.format(length=len(str(ROOT)))
+    return NO_DOWNLOAD
 
 
 def _log_tail(lines: int = 15) -> str:
@@ -606,6 +656,8 @@ def _console_python(executable: str | None = None) -> str:
 def install(*what: str, longest: float | None = None) -> bool:
     """Install into this environment: with ``uv`` when the launcher has it (much faster, and it keeps what it
     downloaded for the next set-up), else with pip. ``longest``: given up on after that many seconds."""
+    global _met_full_disk
+    _met_full_disk = False
     until = None if longest is None else time.monotonic() + longest
     python = _console_python()
     uv = find_uv()
@@ -706,6 +758,10 @@ def ensure_packages() -> int:
     if not here and not wrong:
         say(moved)
         here = point_at_this_folder()
+    if (wrong or not here) and cant_write():
+        # Nothing installs there: said as it is, not as the internet's doing, and the environment is left alone.
+        (tell if app_mode() else say)(CANT_WRITE.format(folder=ROOT))
+        return CANT_WRITE_HERE
     if wrong or not here:
         installed = True
         if app_mode() and not _after_update:
@@ -720,16 +776,21 @@ def ensure_packages() -> int:
         if not install("-e", "."):
             # Made again only where a package is missing or too old: something in the environment may be in the way. With
             # all it needs there, a download that failed is no reason to remove it: without the internet, nothing could
-            # take its place.
-            if wrong and not os.environ.get("CLOSEDESK_REBUILT"):
+            # take its place. Nor is a full disk.
+            full = _installing_met_a_full_disk()
+            if wrong and not full and not os.environ.get("CLOSEDESK_REBUILT"):
                 return REBUILD
             say()
             say(_log_tail())
             say()
             say("CloseDesk couldn't install what it needs. The lines above say why; the whole log is in")
             say(f"  {LOG}")
-            say("Most often the internet connection (or a company proxy) stopped a download: try again when it is back.")
-            if sys.version_info[:2] > (3, 12):
+            if full:
+                say(NO_ROOM)
+                return 1
+            why = _why_install_failed()
+            say(why)
+            if why == NO_DOWNLOAD and sys.version_info[:2] > (3, 12):
                 say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
             return 1
     extras = project["project"].get("optional-dependencies", {})
@@ -819,6 +880,21 @@ def only_one_sets_up(argv: list[str]) -> int | None:
         return _start_again(argv) if waited else None
 
 
+def _locked_elsewhere() -> bool:
+    """Whether another program holds ``SETUP_LOCK`` now: an update does from its start to the end of the check after it."""
+    if _setup_lock is not None:
+        return False  # this one holds it
+    try:
+        with open(ROOT / SETUP_LOCK, "r+b") as handle:  # not there: nothing was set up here
+            try:
+                _lock(handle)
+            except OSError as exc:
+                return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+    except OSError:
+        pass
+    return False
+
+
 def _start_again(argv: list[str]) -> int:
     """This launch.py, as the folder has it now, in this one's place."""
     if _after_update:
@@ -891,7 +967,11 @@ def create_environment(args: list[str]) -> int:
         shutil.rmtree(VENV, ignore_errors=True)
         say((made.stdout + made.stderr).strip()[-800:])
         say(f"Python {version[0]}.{version[1]} couldn't make CloseDesk's environment. The lines above say why.")
-        if sys.platform.startswith("linux"):
+        if FULL_IN_WORDS.search(made.stdout + made.stderr):
+            say(NO_ROOM)
+        elif _why_install_failed() != NO_DOWNLOAD:
+            say(_why_install_failed())
+        elif sys.platform.startswith("linux"):
             say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
         return 1
     return _hand_over(here)
@@ -937,7 +1017,7 @@ _refused = ""
 def _fetch(url: str, dest: Path) -> bool:
     """Download with curl (it trusts what the computer trusts, a company proxy's certificate included), else
     with Python. Both together within ``DOWNLOAD_LONGEST``: one that stalls is given up on. When the server answered
-    with an error, ``_refused`` says which."""
+    with an error, ``_refused`` says which. A full disk is raised (``_no_room``)."""
     global _refused
     _refused = ""
     until = time.monotonic() + DOWNLOAD_LONGEST
@@ -979,6 +1059,8 @@ def _fetch(url: str, dest: Path) -> bool:
                 out.write(chunk)
         return True
     except Exception as exc:
+        if _no_room(exc):
+            raise
         if isinstance(exc, urllib.error.HTTPError):
             _refused = str(exc.code)
         say(f"Couldn't download {url}: {exc}")
@@ -1153,6 +1235,8 @@ def _held(exc: OSError) -> str:
 
 
 def _why_not_in_place(exc: OSError) -> str:
+    if _no_room(exc):
+        return f"The update couldn't be put in place. {NO_ROOM}"
     held = _held(exc)
     if not held:
         return f"The update couldn't be put in place ({exc}). Close any other CloseDesk window, then try again."
@@ -1205,11 +1289,36 @@ def undo_stopped_update(argv: list[str]) -> int | None:
     return _start_again(argv)
 
 
+# Where a file of the person's own goes before the .previous that holds it is deleted.
+OWN_FILES = "kept from updates"
+
+
+def _keep_their_own(old: Path) -> None:
+    """A file a person saved in one of CloseDesk's folders went to ``old`` with an update. One CloseDesk has nothing by
+    that name for, and that isn't program code, is moved out to ``OWN_FILES`` before ``old`` is deleted."""
+    for file in sorted(path for path in old.rglob("*") if path.is_file() and not path.is_symlink()):
+        part = file.relative_to(old)
+        code = part.parts[0] in ("src", "tests", ".github") or "__pycache__" in part.parts
+        if code or file.suffix in (".py", ".pyc", ".part") or file.name == UNFINISHED or (ROOT / part).exists():
+            continue
+        place = ROOT / OWN_FILES / part
+        for number in range(2, 100):
+            if not place.exists():
+                break
+            place = place.with_name(f"{file.stem} ({number}){file.suffix}")
+        try:
+            place.parent.mkdir(parents=True, exist_ok=True)
+            _move(file, place)
+        except OSError:
+            pass  # open in another program: it stays where it is, and so does its folder
+
+
 def _room_for_previous() -> Path:
     """An empty folder for the files an update replaces: ``.previous``, or one beside it when something in the one from
     before can't be deleted yet (a file that is open). What older ones left goes when it can."""
     for old in ROOT.glob(PREVIOUS + "*"):
         if _real_folder(old):
+            _keep_their_own(old)
             shutil.rmtree(old, ignore_errors=True)
     for number in range(1, 100):
         folder = ROOT / (PREVIOUS if number == 1 else f"{PREVIOUS}-{number}")
@@ -1261,8 +1370,14 @@ def update(stopped: str = "") -> int:
                 if len(top) != 1 or unsafe:
                     raise ValueError("not a CloseDesk download")
                 bundle.extractall(Path(tmp) / "new")
-        except (zipfile.BadZipFile, ValueError, OSError) as exc:
+        except (zipfile.BadZipFile, zlib.error, ValueError) as exc:
             say(f"The download isn't a CloseDesk update ({exc}). Nothing was changed.")
+            return 1
+        except OSError as exc:  # this computer's doing (an antivirus, a path too long for Windows), not the download's
+            if _no_room(exc):
+                raise
+            say(f"The update couldn't be unpacked in CloseDesk's folder ({exc}). Nothing was changed; try again. If it "
+                "happens again, move the CloseDesk folder somewhere with a shorter path, such as your home folder.")
             return 1
         new = Path(tmp) / "new" / top.pop()
         try:
@@ -1438,7 +1553,9 @@ def update_under_way() -> bool:
         pid, started = 0, 0.0
     # Whose update it was: this person's unless another person's mark says so (an older CloseDesk's doesn't say).
     mine = str(said.get("user") or _me()) == _me()
-    if pid and 0 <= time.time() - started < UPDATE_LONGEST and _alive(pid, started, mine=mine):
+    # Older than an update takes (or from a clock since set back), it still counts while the set-up's lock is held: a
+    # laptop that slept in the middle goes on with it.
+    if pid and (0 <= time.time() - started < UPDATE_LONGEST or _locked_elsewhere()) and _alive(pid, started, mine=mine):
         return True
     left = Path(str(said.get("folder") or "")).name
     if left.startswith(".update-"):
@@ -1500,8 +1617,10 @@ def app(args: list[str]) -> int:
         say("CloseDesk's environment has to be made again: the double-click launcher does that, in its window.")
         open_launcher()
         return 0
+    if code == CANT_WRITE_HERE:  # said already
+        return 1
     if code:
-        tell(SETUP_FAILED.format(log=LOG))
+        tell(f"CloseDesk couldn't install what it needs. {NO_ROOM}" if _installing_met_a_full_disk() else SETUP_FAILED.format(why=_why_install_failed(), log=LOG))
         return code
     # The window acts on CloseDesk's UPDATE exit code itself, so CloseDesk offers its Update button.
     os.environ["CLOSEDESK_LAUNCHER"] = "1"
@@ -1591,6 +1710,11 @@ def main(argv: list[str]) -> int:
             # Windows it takes this program's place, and what it said about the update with it: stale once it ends.)
             os.environ[AFTER_UPDATE_ENV] = "1"
             return _hand_over([sys.executable, str(Path(__file__).resolve()), "--check", *args])
+        except OSError as exc:
+            if not _no_room(exc):
+                raise
+            say(f"The update couldn't be downloaded, and nothing was changed. {NO_ROOM}")
+            return 1
         finally:
             os.environ.pop(AFTER_UPDATE_ENV, None)
             _end_update()
@@ -1612,7 +1736,7 @@ def main(argv: list[str]) -> int:
         return started
     code = ensure_packages()
     if code:
-        return code
+        return 1 if code == CANT_WRITE_HERE else code
     module = [sys.executable, "-m", "controller_inbox"]
     if "--check" in args:
         return _hand_over([*module, "doctor"])

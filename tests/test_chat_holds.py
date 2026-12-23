@@ -144,3 +144,13 @@ def test_a_pay_app_that_doesnt_match_is_named(store, settings):
     assert check in said, said
     said, _ = ask(store, settings, "Does pay app 3 add up?", day=TODAY)
     assert "Adds up" in said and check not in said, said
+
+
+def test_no_ok_says_what_a_colleague_did_write(store, settings):
+    """"The delivery checked out, OK to pay" isn't counted as an OK (more is said in its sentence), but the answer
+    mustn't read as if nothing was written: it is what Bills to pay shows under the bill."""
+    _bill(store, settings, "SE-2204", "77.00")
+    _mail(store, settings, "checked", "SE-2204", "The delivery checked out, OK to pay SE-2204.")
+    for question in ("did Mike OK anything?", "which bills have an OK?"):
+        said, _ = ask(store, settings, question)
+        assert "No bill has an OK" in said and "Mike Reyes wrote about this" in said and "checked out" in said, (question, said)

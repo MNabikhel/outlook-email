@@ -450,7 +450,9 @@ def wait_for_shortcuts(folder: Path, shortcuts: Path, *, wait: float = 120, more
     be found too (Windows' copy of it pinned to the taskbar)."""
     places = [*shortcuts_made(shortcuts), *more]
     if not places:
-        assert not shortcuts.exists() or not any(shortcuts.iterdir()), "no CloseDesk shortcut on Linux"
+        # computer-id is CloseDesk's note of which computer this is, kept with its shortcuts' things: not a shortcut.
+        others = [one for one in shortcuts.iterdir() if one.name != "computer-id"] if shortcuts.exists() else []
+        assert not others, "no CloseDesk shortcut on Linux"
         print("--- no CloseDesk shortcut here (Linux), as it should be", flush=True)
         return
     deadline = time.monotonic() + wait

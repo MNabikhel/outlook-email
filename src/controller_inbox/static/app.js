@@ -128,6 +128,10 @@
     const row = form.closest("tr, li");
     const named = row ? $(".subj, .focus-top a, strong", row) : $("h2", form.closest(".preview, .detail") || main);
     const what = form.dataset.what || named?.textContent.trim();
+    // "Close this copy" and "keep the other" mark this email done: taken back as Done is. Not the answer that closes the
+    // other emails, which this Undo wouldn't open again.
+    const copy = action.pathname.match(/^(\/inbox\/[^/]+)\/copy$/);
+    if (copy && what) return ["same", "other"].includes(button?.value) ? { what, copy: true, undo: `${copy[1]}/done?undo=1` } : null;
     if (!item || !what) return null;
     if (how === "mark") {
       const mark = (button?.name === "mark" ? button : form.elements.mark)?.value || "";
@@ -141,12 +145,90 @@
     return { what, undo: back ? "" : how === "done" ? `${item}/done?undo=1` : `${item}/reopen` };
   }
 
+  /* Sent from the keys (Enter, or a screen reader's press), the page it comes back to gives them on: to the same button
+     of the next row, or back to the row an Undo restored. After a fraud answer, to what is said about it, never to
+     another button: a second Enter would release another held email. */
+  const ROW_ACTION = /^\/(?:inbox|actions|bills)\/([^/]+)\/(done|complete|reopen|mark|later)$/;
+  const actionOf = (form) => new URL(form.getAttribute("action") || "", location.href).pathname;
+  const sameButtons = (kind, mark, inRow) =>
+    $$(kind === "later" ? "details.later > summary" : "form button", main).filter((button) => {
+      const form = kind === "later" ? $("form", button.parentElement) : button.closest("form");
+      const [, , how] = actionOf(form).match(ROW_ACTION) || [];
+      const shut = button.closest("[hidden], details:not([open]) > :not(summary)"); // out of sight
+      if (!how || shut || Boolean(button.closest("tr, li")) !== inRow) return false;
+      return (how === "complete" ? "done" : how) === kind && (kind !== "mark" || button.value === mark);
+    });
+
+  /* The same form on the page that comes back: where it goes, and the hidden values that say which row it is (not
+     the note it started from, which a save changes). */
+  const formSaid = (form) => [actionOf(form), ...$$("input[type='hidden']", form).filter((field) => !["next", "was"].includes(field.name)).map((field) => `${field.name}=${field.value}`)].join(" ");
+  const buttonsOf = (form) => $$("button, input[type='submit']", form);
+
+  function keysAfter(form, action, button) {
+    if (/\/fraud(\/|$)|\/correct$/.test(action.pathname)) return { say: true };
+    // Buttons that change the whole page (the sample, new mail, today's digest, the cost codes): to what it says, else its heading.
+    // Loading the sample comes back on the dashboard, also when it was pressed in Settings.
+    if (/^\/(demo\/reload|process|digest\/rebuild|coding\/check)$/.test(action.pathname)) return { say: true, anywhere: true };
+    const [, item, how] = action.pathname.match(ROW_ACTION) || [];
+    // Any other form (a setting, a month-end tick or note): back to what sent it. Paying and statement rows see to
+    // their own (KEYS_AT).
+    if (!item) return action.pathname === "/bills/pay" || /\/statement$/.test(action.pathname) || form.hidden ? null : { same: formSaid(form), at: buttonsOf(form).indexOf(button) };
+    if (form.hidden) return { item }; // an Undo from the message
+    const later = button?.closest("details.later");
+    const kind = later ? "later" : how === "complete" ? "done" : how;
+    const control = later ? $("summary", later) : button;
+    const mark = button?.value;
+    const inRow = Boolean(control?.closest("tr, li"));
+    const row = (action.searchParams.get("next") || "").split("#")[1];
+    return { kind, mark, inRow, row, at: sameButtons(kind, mark, inRow).indexOf(control) };
+  }
+
+  function giveKeys({ say, same, item, row, kind, mark, inRow, at }) {
+    let to = null;
+    if (same) {
+      const form = $$("form", main).find((one) => !one.hidden && formSaid(one) === same);
+      to = form && buttonsOf(form)[Math.max(0, at)];
+      // In a part that is shut again (a note): its heading.
+      const shut = to?.closest("details:not([open])");
+      if (shut) to = $("summary", shut);
+      // What happened is read with it.
+      const notice = $(".main > .notice");
+      if (to && notice) {
+        notice.id ||= "what-happened";
+        to.setAttribute("aria-describedby", notice.id);
+      }
+    } else if (say) to = $("#fraud .notice", main) || $(".main > .notice") || $("#fraud h3", main);
+    else if (item) {
+      const form = $$("form", main).find((one) => !one.hidden && actionOf(one).includes(`/${item}/`));
+      const later = form?.closest("details.later");
+      to = form && (later ? $("summary", later) : $("button", form));
+    } else {
+      const list = sameButtons(kind, mark, inRow);
+      const beside = row && document.getElementById(row);
+      const there = beside && (list.find((button) => beside.contains(button)) || $("button, a.review-warning", beside));
+      to = there || (at >= 0 && list[Math.min(at, list.length - 1)]);
+    }
+    to = to || $("h1", main);
+    if (!to.matches("button, a, summary")) to.tabIndex = -1;
+    to.focus();
+  }
+
+  // A key held down on a button presses it once, not again on each row that takes its place.
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.repeat && event.target.closest?.("button, summary")) event.preventDefault();
+  }, true);
+
+  $(".skip")?.addEventListener("click", (event) => {
+    event.preventDefault(); // no "#main" left in the address
+    main.focus();
+  });
+
   function keepPlace(event) {
     const form = event.target;
     if (event.defaultPrevented || !main || form.getAttribute("method") !== "post") return;
     const action = new URL(form.getAttribute("action") || "", location.href);
     try {
-      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), ...pointer, done: doneBy(form, action, event.submitter) }));
+      sessionStorage.setItem(PLACE_KEY, JSON.stringify({ ...placeNow(), ...pointer, done: doneBy(form, action, event.submitter), keys: "x" in pointer ? null : keysAfter(form, action, event.submitter) }));
     } catch (error) {
       return; // no storage here: the row in the form's address does
     }
@@ -186,7 +268,7 @@
     const tasks = closed ? `, with its ${closed === 1 ? "open task" : `${closed} open tasks`}` : "";
     const off = billsOff ? `Its ${billsOff === 1 ? "bill is" : `${billsOff} bills are`} off Bills to pay too` : "";
     // A task that ends in "?" or "!" needs no full stop before what follows (static/ui/main.js: stop).
-    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Action items", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
+    const said = [`Marked done${tasks}: ${what}`, callLeft && "The call to make before paying stays in Tasks", LAST, off].filter(Boolean).reduce((all, next) => `${all}${/[.?!…]$/.test(all) ? "" : "."} ${next}`);
     toast(mark === "not_bill" ? `Taken off, not a bill: ${what}` : said, 8000, () =>
       sendUndo(`${undo}${undo.includes("?") ? "&" : "?"}next=${encodeURIComponent(here())}`, what, mark ? [["bill", bill], ["mark", ""]] : [])
     );
@@ -201,22 +283,81 @@
       return;
     }
     if (!place || !main) return;
+    // Once the page is up and has gone to what its address names.
+    if (place.keys && arrived.redirectCount && (place.keys.anywhere || place.at.split("?")[0] === location.pathname)) window.addEventListener("load", () => setTimeout(() => giveKeys(place.keys)));
     // Only on the page the form's answer sent the browser to: a form CloseDesk never got did nothing.
     const aBill = Boolean(place.done) && place.done.mark !== undefined && noticed === BILL_SAID[place.done.mark];
     // Put away, or back; not what an Undo made of it, nor a day that was refused.
     const putAway = Boolean(place.done?.later) && !place.done.undone && ["later-away", "later-past-due", "later-back"].includes(noticed);
     if (putAway && arrived.redirectCount) sayLater(place.done);
-    else if (place.done && !place.done.later && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
-    if (aBill || putAway) forgetNotice(); // said once, with its name
+    else if (place.done && !place.done.later && !place.done.copy && arrived.redirectCount && (!noticed || aBill)) sayDone(place.done);
+    const closedCopy = Boolean(place.done?.copy) && noticed === "copy-closed" && arrived.redirectCount;
+    if (closedCopy) toast(document.body.dataset.said, 8000, () => sendUndo(`${place.done.undo}&next=${encodeURIComponent(here())}`, place.done.what));
+    if (aBill || putAway || closedCopy) forgetNotice(); // said once, with its name
     // An address that points at a part of this page goes there: what happened is said in it.
     if (place.at !== here() || document.getElementById(decodeURIComponent(location.hash.slice(1)))) return;
-    const said = noticed && !aBill && !putAway && document.body.dataset.said;
+    const said = noticed && !aBill && !putAway && !closedCopy && document.body.dataset.said;
     const notice = said && $$(".main > .notice").find((el) => el.textContent.trim() === said);
     // The notice at the top of the page pushes the rest down by its own height.
     goTo(place, notice ? notice.nextElementSibling.offsetTop - notice.offsetTop : 0);
     if (said && !(notice && notice.getBoundingClientRect().top >= 0)) toast(said, Math.max(6000, said.length * 60));
   }
   backToPlace();
+
+  /* Month-end: what is typed in a note and not saved stays when the page is loaded again (a tick, another row's note,
+     the new day's link, a save that was refused). */
+  const NOTES_KEY = "closedesk-month-notes";
+  const noteForms = $$(".month-noting form");
+  const fieldOf = (form, name) => form.elements.namedItem(name);
+  const asKept = (text) => text.replace(/\r/g, "").trim();
+  const typedNotes = () => noteForms.filter((form) => $("textarea", form).value !== $("textarea", form).defaultValue);
+  const month = $(".month-nav")?.dataset.month;
+  if (month) {
+    let sent = null;
+    let kept = {};
+    try {
+      kept = JSON.parse(sessionStorage.getItem(NOTES_KEY)) || {};
+    } catch (error) {
+      /* no storage here */
+    }
+    for (const form of noteForms) {
+      const note = kept[month]?.[fieldOf(form, "item").value];
+      const area = $("textarea", form);
+      if (!note || asKept(note.words) === asKept(area.value)) continue;
+      area.value = note.words;
+      // Not sent yet: it is still written over the note it started from. Sent and come back: the note there now is seen.
+      if (!note.sent) fieldOf(form, "was").value = note.was;
+      for (let fold = form.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
+    }
+    // A note whose row has gone from the page: its words are shown, to copy or throw away.
+    const on = new Set(noteForms.map((form) => fieldOf(form, "item").value));
+    for (const [item, note] of Object.entries(kept[month] || {})) {
+      if (on.has(item)) continue;
+      const lost = document.createElement("p");
+      lost.className = "notice";
+      lost.id = "month-lost";
+      lost.textContent = `This note wasn't saved, as its row isn't on the page any more: ${note.words} `;
+      const away = document.createElement("button");
+      Object.assign(away, { type: "button", className: "tiny ghost", textContent: "Throw it away" });
+      away.addEventListener("click", () => {
+        delete kept[month][item];
+        lost.remove();
+      });
+      lost.append(away);
+      $(".main .top").after(lost);
+    }
+    document.addEventListener("submit", (event) => (sent = event.target));
+    window.addEventListener("pagehide", () => {
+      const now = Object.fromEntries(typedNotes().map((form) => [fieldOf(form, "item").value, { words: $("textarea", form).value, was: fieldOf(form, "was").value, sent: form === sent }]));
+      // A note whose row isn't on this page is kept until it is thrown away.
+      for (const [item, note] of Object.entries(kept[month] || {})) if (!on.has(item)) now[item] = note;
+      try {
+        sessionStorage.setItem(NOTES_KEY, JSON.stringify({ ...kept, [month]: now }));
+      } catch (error) {
+        /* no storage here */
+      }
+    });
+  }
 
   /* Back (from an email's full page, say) and Reload come back to where the page was left. The browser does that by
      itself only where the window scrolls; on a wide one the list scrolls inside it. */
@@ -313,6 +454,7 @@
     try {
       drawerBody.innerHTML = html;
       bringBackReplies(drawerBody);
+      sayRelease(drawerBody);
       drawerBody.scrollTop = 0;
       $(".drawer-close", drawer).focus({ preventScroll: true });
     } catch (error) {
@@ -337,7 +479,7 @@
 
   // A refused request says why in "detail" (for example, files open only on the computer running CloseDesk).
   const refusal = (response, data) =>
-    typeof data.detail === "string" && data.detail ? data.detail : `That didn't work (the server said ${response.status}).`;
+    typeof data.detail === "string" && data.detail ? data.detail : `That didn't work (CloseDesk had error ${response.status}).`;
 
   /* A download as a link with "download" is one: the page stays, and the CloseDesk window saves it (going to it
      instead, the macOS window would show a file it can show, with no way back). */
@@ -409,6 +551,82 @@
   document.addEventListener("change", (event) => {
     const say = event.target.name === "codes" && $("[data-code-pick]", event.target.form);
     if (say) say.hidden = true;
+  });
+  /* An answer that can let a held email go (``data-asks``) is asked first, with Cancel where the keys are. A held or
+     repeated Enter, or the second click of a double-click, never says yes. */
+  function sure(words, from) {
+    const button = (text, style) => Object.assign(document.createElement("button"), { type: "button", textContent: text, className: style });
+    const box = Object.assign(document.createElement("dialog"), { className: "sure" });
+    box.setAttribute("role", "alertdialog");
+    box.setAttribute("aria-labelledby", "sure-words");
+    const said = Object.assign(document.createElement("p"), { id: "sure-words", textContent: words });
+    const no = button("Cancel", "ghost");
+    const yes = button("OK", "danger");
+    no.addEventListener("click", () => box.close());
+    yes.addEventListener("click", (event) => event.detail < 2 && box.close("yes"));
+    // A click beside the buttons (the second of a double-click) leaves the keys on Cancel.
+    box.addEventListener("mousedown", (event) => event.target.closest("button") || (event.preventDefault(), no.focus()));
+    box.addEventListener("keydown", (event) => {
+      event.stopPropagation();
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    });
+    box.append(said, no, " ", yes);
+    return new Promise((resolve) => {
+      box.addEventListener("close", () => {
+        box.remove();
+        if (from && from.isConnected) from.focus({ preventScroll: true });
+        resolve(box.returnValue === "yes");
+      });
+      document.body.append(box);
+      box.showModal();
+      no.focus();
+    });
+  }
+  window.addEventListener(
+    "submit",
+    (event) => {
+      const form = event.target;
+      const by = event.submitter;
+      let asks = by && by.dataset.asks;
+      let lets = "This email will no longer be held, and its files will open.";
+      // On Fraud check, trusting a domain that held mail is from.
+      if (by && form.dataset.heldDomains) {
+        const domain = form.elements.domain.value.trim().toLowerCase().replace(/^.*@/, "");
+        if (form.dataset.heldDomains.split(" ").includes(domain)) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
+      }
+      if (!asks || form.dataset.sure) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if ($("dialog.sure")) return;
+      sure(`${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
+        if (!yes) return;
+        form.dataset.sure = "1";
+        form.requestSubmit(by);
+      });
+    },
+    true
+  );
+  // The yes counts until the press has gone past everything that holds one back to send it again.
+  document.addEventListener("submit", (event) => delete event.target.dataset.sure);
+
+  /* "Wrong category?" on a held email: another category marks it Not fraud too, so the button says so, and it is asked
+     before anything is sent. The server releases nothing without that yes. */
+  const releases = (form) => form.elements.category.value !== "payment_instruction_change";
+  function sayRelease(root = document) {
+    $$("form[data-held]", root).forEach((form) => ($("button", form).textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn"));
+  }
+  sayRelease();
+  window.addEventListener("pageshow", () => sayRelease()); // Back, with another category still chosen
+  document.addEventListener("change", (event) => event.target.closest("form[data-held]") && sayRelease());
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !form.hasAttribute("data-held")) return;
+    let yes = $("input[name='release']", form);
+    if (!yes) form.append((yes = Object.assign(document.createElement("input"), { type: "hidden", name: "release" })));
+    yes.value = "";
+    if (!releases(form)) return;
+    if (!window.confirm("Not fraud? This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.")) return event.preventDefault();
+    yes.value = "1";
   });
   /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
      correction isn't learned from twice. With something else chosen meanwhile, it is sent. */
@@ -486,13 +704,32 @@
     else sayGone();
   });
 
+  /* A button whose work takes a while says so once it is pressed, and can't be pressed again. */
+  const loading = new Map(); // button: what it said before
+  window.addEventListener("submit", (event) => {
+    const button = event.submitter;
+    if (event.defaultPrevented || !button?.dataset.loading) return;
+    loading.set(button, button.textContent);
+    button.disabled = true;
+    button.textContent = button.dataset.loading;
+  });
+  window.addEventListener("pageshow", () => {
+    loading.forEach((said, button) => ((button.disabled = false), (button.textContent = said))); // Back to this page
+    loading.clear();
+  });
+
   let slow = 0;
+  let sentAt = 0; // when a form was sent whose answer isn't here yet
   window.addEventListener("submit", (event) => {
     if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
     clearTimeout(slow);
+    sentAt = Date.now();
     slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
   });
-  window.addEventListener("pagehide", () => clearTimeout(slow));
+  window.addEventListener("pagehide", () => {
+    clearTimeout(slow);
+    sentAt = 0;
+  });
 
   document.addEventListener("submit", keepPlace);
 
@@ -617,7 +854,7 @@
     const note = $(".draft-note", box);
     const back = $("[data-action='undo-draft']", box);
     box.hidden = false;
-    // A reply is there already: back to it, as it was left. Redo asks for another.
+    // A reply is there already: back to it, as it was left. Write it again asks for another.
     // The request to a vendor (about a statement) is another text: what is there can be brought back.
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
@@ -640,7 +877,7 @@
         const why = await response.json().catch(() => null);
         const said = why && typeof why.detail === "string" ? why.detail : "";
         // A letter asked for (a statement's, say) says why in whole sentences of its own.
-        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `the server said ${response.status}.`}`);
+        throw new Error(said && button.dataset.about ? said : `Couldn't write a draft: ${said || `CloseDesk had an error (${response.status}).`}`);
       }
       const data = await response.json();
       fillReply(box, {
@@ -872,6 +1109,33 @@
 
   const nearBottom = () => chatLog.scrollHeight - chatLog.scrollTop - chatLog.clientHeight < 80;
 
+  /* "Today", "Yesterday", "Sep 22", or "Sep 22, 2025" in another year. */
+  function dayWord(stamp) {
+    const when = new Date(stamp);
+    const days = Math.round((zoneDay(new Date()) - zoneDay(when)) / 86400000);
+    if (days === 0) return "Today";
+    if (days === 1) return "Yesterday";
+    const year = zoneParts(when).year === zoneParts(new Date()).year ? undefined : "numeric";
+    return when.toLocaleDateString("en-US", { timeZone: displayZone, month: "short", day: "numeric", year });
+  }
+
+  function timeWord(stamp) {
+    const parts = zoneParts(new Date(stamp));
+    return shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
+  }
+
+  /* A line above a question says its day, when it isn't the day of the line before. */
+  function dayLine(turn) {
+    if (turn.role !== "user" || !turn.at) return;
+    const last = [...chatLog.querySelectorAll(".msg-day")].pop();
+    if (last && last.dataset.day === dayWord(turn.at)) return;
+    const line = document.createElement("p");
+    line.className = "msg-day";
+    line.dataset.day = dayWord(turn.at);
+    line.textContent = `${dayWord(turn.at)}, ${timeWord(turn.at)}`;
+    chatLog.append(line);
+  }
+
   function renderTurn(turn, bubble) {
     const el = bubble || document.createElement("div");
     // An answer being written is followed only from the end of the chat, not away from what is being read above.
@@ -920,6 +1184,7 @@
             .map(
               (s) =>
                 `<li><a class="cite" href="${mailHref(s)}">[${s.n}] ${escapeHtml(s.subject)}</a> <small>${escapeHtml(s.sender)}</small>` +
+                (s.vendor ? ` <small>· <a href="/vendor/${encodeURIComponent(s.vendor.key)}">Vendor page: ${escapeHtml(s.vendor.where)}</a></small>` : "") +
                 (s.caution ? ' <span class="tag caution">Check before paying</span>' : "") +
                 (s.files || [])
                   .filter((file) => turn.text.toLowerCase().includes(file.name.toLowerCase()))
@@ -946,7 +1211,10 @@
         $("summary", box).addEventListener("click", () => (thought.open = !box.open));
       }
     }
-    if (!bubble) chatLog.append(el);
+    if (!bubble) {
+      dayLine(turn);
+      chatLog.append(el);
+    }
     if (follow) chatLog.scrollTop = chatLog.scrollHeight;
     return el;
   }
@@ -1154,7 +1422,7 @@
     openChat(false);
     if (!turns.length) chatLog.innerHTML = "";
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
-    for (const turn of [{ role: "user", text: question }, answer]) {
+    for (const turn of [{ role: "user", text: question, at: new Date().toISOString() }, answer]) {
       turns.push(turn);
       bubbles.set(turn, renderTurn(turn));
     }
@@ -1244,7 +1512,8 @@
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
       if (error.name === "AbortError") answer.stopped = true;
-      else if (error.status === 409) refused = error.message; // another answer is being written: nothing was asked
+      // Another answer is being written (409), or the database couldn't take the question (503): nothing was asked.
+      else if (error.status === 409 || error.status === 503) refused = error.message;
       // CloseDesk not answering says so, and what to do, in its own words: not in brackets, nor with "Try again".
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + (error.status === 0 ? error.message : `Something went wrong (${error.message}). Try again.`);
     }
@@ -1305,7 +1574,7 @@
         body: JSON.stringify({ model: form.dataset.model, minutes: $("input", form).value.trim() }),
       });
       const reply = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(reply.detail || `the server said ${response.status}`);
+      if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Saved.";
       // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
       ask(form.dataset.question, form.dataset.email || null);
@@ -1362,7 +1631,7 @@
         body: JSON.stringify({ model: box.dataset.model, size: Number(box.dataset.size), chat_id: chatId }),
       });
       const reply = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(reply.detail || `the server said ${response.status}`);
+      if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Reloaded.";
       buttons.forEach((each) => each.remove());
       settled();
@@ -1400,7 +1669,7 @@
       const response = await fetch(button.dataset.href, { method: "POST", headers: { "X-CloseDesk": "1" } });
       const reply = await response.json().catch(() => ({}));
       if (!reply.started) {
-        say(reply.message || `It didn't start (the server said ${response.status}).`);
+        say(reply.message || `It didn't start (CloseDesk had error ${response.status}).`);
         button.disabled = false;
         return;
       }
@@ -1486,7 +1755,7 @@
     const query = historySearch.value.trim();
     const response = await fetch(`/chats?q=${encodeURIComponent(query)}&limit=${limit}`).catch(() => null);
     if (!response || !response.ok) {
-      const why = response ? `Past conversations couldn't be loaded (the server said ${response.status}).` : NOT_ANSWERING;
+      const why = response ? `Past conversations couldn't be loaded (CloseDesk had error ${response.status}).` : NOT_ANSWERING;
       historyList.innerHTML = `<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`;
       return;
     }
@@ -1500,8 +1769,7 @@
       .map((item) => {
         const label = dayLabel(item.updated_at);
         const heading = label !== group ? `<li class="chat-history-day">${escapeHtml((group = label))}</li>` : "";
-        const parts = zoneParts(new Date(item.updated_at));
-        const time = shared().clockTime ? shared().clockTime(`2000-01-01T${parts.hour}:${parts.minute}`) : "";
+        const time = `${dayWord(item.updated_at)}, ${timeWord(item.updated_at)}`;
         const bits = [`${item.questions} question${item.questions === 1 ? "" : "s"}`];
         if (item.files) bits.push(`${item.files} file${item.files === 1 ? "" : "s"}`);
         return (
@@ -1509,7 +1777,7 @@
           `<li class="chat-history-item${item.id === chatId ? " current" : ""}">` +
           `<button type="button" class="chat-history-open" data-chat-open="${escapeHtml(item.id)}">` +
           `<b>${escapeHtml(item.title || "Files only")}</b><small>${escapeHtml(time)} · ${bits.join(" · ")}</small></button>` +
-          `<button type="button" class="icon chat-history-delete" data-chat-delete="${escapeHtml(item.id)}" title="Delete this conversation" aria-label="Delete this conversation">` +
+          `<button type="button" class="icon chat-history-delete" data-chat-delete="${escapeHtml(item.id)}" title="Delete this conversation" aria-label="Delete conversation: ${escapeHtml(item.title || "Files only")}">` +
           '<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>' +
           "</button></li>"
         );
@@ -1527,6 +1795,7 @@
     if (!historyPanel) return;
     historyPanel.hidden = !historyPanel.hidden;
     $("[data-action='chat-history']", chat).classList.toggle("on", !historyPanel.hidden);
+    $("[data-action='chat-history']", chat).setAttribute("aria-expanded", String(!historyPanel.hidden));
     if (!historyPanel.hidden) {
       showHistory();
       historySearch.focus();
@@ -1535,13 +1804,18 @@
 
   function closeHistory() {
     if (!historyPanel || historyPanel.hidden) return false;
+    const inside = historyPanel.contains(document.activeElement);
     historyPanel.hidden = true;
-    $("[data-action='chat-history']", chat).classList.remove("on");
+    const button = $("[data-action='chat-history']", chat);
+    button.classList.remove("on");
+    button.setAttribute("aria-expanded", "false");
+    if (inside) button.focus(); // not left on something out of sight
     return true;
   }
 
   async function deleteChat(id) {
-    if (!window.confirm("Delete this conversation and the files added to it?")) return;
+    const ask = shared().confirmAfterKeys || ((question) => window.confirm(question));
+    if (!(await ask("Delete this conversation and the files added to it?"))) return;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
     if (!response || !response.ok) return toast("That conversation couldn't be deleted.");
     if (live && live.id === id) stopAnswer();
@@ -1549,7 +1823,11 @@
       rememberChat(null);
       loadChat(null);
     }
-    showHistory();
+    const at = $$("[data-chat-delete]", historyList).findIndex((button) => button.dataset.chatDelete === id);
+    await showHistory();
+    // The keys go to the conversation that took its place, else to the search box.
+    const rows = $$("[data-chat-open]", historyList);
+    if (!historyPanel.hidden) (rows[Math.min(Math.max(at, 0), rows.length - 1)] || historySearch).focus();
   }
 
   /* Files added to the conversation */
@@ -1578,13 +1856,20 @@
   }
 
   /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
+  // A request the chat couldn't make, in CloseDesk's own words when it sent some (the database is busy, the disk full).
+  async function notTaken(response) {
+    const data = await response.json().catch(() => ({}));
+    const why = typeof data.detail === "string" ? data.detail : "";
+    return Object.assign(new Error(why || `CloseDesk had error ${response.status}`), { said: Boolean(why) });
+  }
+
   function ensureChat() {
     if (chatId) return Promise.resolve(chatId);
     const round = chatRound;
     if (making && making.round === round) return making.id;
     const made = (async () => {
       const response = await fetch("/chats", { method: "POST", headers: JSON_HEADERS });
-      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      if (!response.ok) throw await notTaken(response);
       const { id } = await response.json();
       for (const upload of adding) if (!upload.id && upload.round === round) upload.id = id;
       if (!chatId && round === chatRound) rememberChat(id);
@@ -1614,7 +1899,7 @@
       const form = new FormData();
       files.forEach((file) => form.append("files", file, file.name));
       const response = await fetch(`/chats/${encodeURIComponent(id)}/files`, { method: "POST", headers: { "X-CloseDesk": "1" }, body: form });
-      if (!response.ok) throw new Error(`the server said ${response.status}`);
+      if (!response.ok) throw await notTaken(response);
       const result = await response.json();
       added = result.files || [];
       if (live && live.id === id) live.files = added;
@@ -1624,7 +1909,9 @@
       said = told.length ? told.join(" ") : `Added ${what}. Ask away.`;
     } catch (error) {
       trouble = true;
-      said = `The files weren't added (${error.message}).`;
+      // A fetch that got no answer at all fails with a TypeError in the browser's own words.
+      const why = error instanceof TypeError ? NOT_ANSWERING : error.said ? error.message : "";
+      said = why ? `The files weren't added. ${why}` : `The files weren't added (${error.message}).`;
     }
     const here = isHere(upload);
     adding = adding.filter((other) => other !== upload);
@@ -1800,6 +2087,7 @@
       const open = event.target.closest("[data-chat-open]");
       if (open) {
         closeHistory();
+        chatInput.focus(); // to go on with it
         return loadChat(open.dataset.chatOpen);
       }
       const more = event.target.closest("[data-chat-more]");
@@ -1834,6 +2122,18 @@
   }
 
   /* ---------- One click handler for the whole page ---------- */
+
+  /* The second click of a double-click: it would open the program or folder again, or save a second copy. */
+  const ONCE = "a[download], [data-action^='open-']";
+  window.addEventListener(
+    "click",
+    (event) => {
+      if (event.detail < 2 || !event.target.closest?.(ONCE)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
 
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0) return;
@@ -1966,6 +2266,10 @@
     return open[0];
   };
   document.addEventListener("click", (event) => closeMenus(event.target instanceof Element ? event.target.closest("details.later") : null), true);
+  // One that opens below the window's edge is scrolled into sight.
+  document.addEventListener("toggle", (event) => {
+    if (event.target.matches?.("details.later[open]")) $(".later-pop", event.target).scrollIntoView({ block: "nearest" });
+  }, true);
 
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -1984,6 +2288,15 @@
         return;
       }
       const inChat = !chatWindow && chat?.contains(event.target);
+      // In a field of the preview (a reply draft, what it should say, why the category was wrong), Esc leaves the field,
+      // not the preview, as in /app. The keys stay with what the field is part of, so the next Esc closes.
+      if (!inChat && drawer?.contains(event.target) && shared().isTyping(event.target, { text: true })) {
+        event.preventDefault();
+        const around = event.target.closest(".draft-box, form") || $(".drawer-close", drawer);
+        if (!around.matches("button")) around.tabIndex = -1;
+        around.focus({ preventScroll: true });
+        return;
+      }
       if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
       return;
     }
@@ -2036,17 +2349,29 @@
   window.addEventListener("focus", followColors);
 
   /* A page is written for the day it was opened on: left open overnight (or on a laptop that slept), "Due today" is
-     yesterday's. When the day has changed the page is loaded again, or, while it is being used, says so. */
+     yesterday's. When the day has changed the page is loaded again, or, while it is being used, says so. A list is
+     loaded again too when the mail changed meanwhile (new mail, one marked done in another tab): as it is come back to
+     (``shown``), or once nobody has touched it for a minute, never under the pointer. */
   const writtenOn = document.body.dataset.day;
+  const mailThen = document.body.dataset.mail; // the mail's mark as the page was written, on a list only
   let askedDay = 0;
-  async function followDay() {
-    if (!writtenOn || document.hidden || Date.now() - askedDay < 5000) return;
+  let touched = Date.now();
+  for (const name of ["pointermove", "pointerdown", "keydown", "wheel", "scroll"]) window.addEventListener(name, () => (touched = Date.now()), { capture: true, passive: true });
+  async function followDay(shown = false) {
+    if (!writtenOn || document.hidden || (!shown && Date.now() - askedDay < 5000)) return;
     askedDay = Date.now();
     try {
       const response = await fetch("/api/day", { headers: { "X-CloseDesk": "1" }, cache: "no-store" });
       if (!response.ok) return;
       const now = await response.json();
-      if (now.today === writtenOn) return;
+      if (now.today === writtenOn) {
+        const changed = mailThen && now.mail !== mailThen;
+        const quiet = shown || Date.now() - touched > 60000;
+        // A form on its way, words picked out to copy, an Undo still on the screen, or a run whose end loads the page
+        // (_job.html): not now.
+        if (changed && quiet && Date.now() - sentAt > 60000 && !inUse() && getSelection().isCollapsed && !$("#toast:not([hidden]) button, .job.running")) location.reload();
+        return;
+      }
       if (!inUse()) return location.reload();
       if ($("#new-day")) return;
       const said = document.createElement("p");
@@ -2056,6 +2381,9 @@
       said.innerHTML = `It is ${escapeHtml(now.today_long)} now, and this page is from an earlier day. <a href="">Show it as it is today</a>`;
       $("a", said).addEventListener("click", (event) => {
         event.preventDefault();
+        // Month-end with no month in its address moves on after the 20th: not from under a note that was typed.
+        const [typed] = typedNotes();
+        if (typed && !new URLSearchParams(location.search).has("month")) return location.assign(`/month-end?month=${fieldOf(typed, "month").value}`);
         location.reload();
       });
       $(".main .top").after(said);
@@ -2064,9 +2392,9 @@
     }
   }
   if (writtenOn) {
-    window.addEventListener("focus", followDay);
-    window.addEventListener("pageshow", (event) => event.persisted && followDay());
-    document.addEventListener("visibilitychange", followDay);
+    window.addEventListener("focus", () => followDay());
+    window.addEventListener("pageshow", (event) => event.persisted && followDay(true));
+    document.addEventListener("visibilitychange", () => followDay(true));
     setInterval(followDay, 60000);
   }
 
@@ -2085,5 +2413,15 @@
         ` · ${escapeHtml(name)} is ${escapeHtml(option.dataset.now)} right now${daylight}.`;
     };
     tzSelect.addEventListener("change", showZone);
+  }
+
+  /* Headings in order for a screen reader: a panel's title is an h3 for its look, one step under the page's h1. */
+  const above = [];
+  for (const heading of $$(".main :is(h1, h2, h3, h4, h5, h6)")) {
+    const tag = Number(heading.tagName[1]);
+    while (above.length && above[above.length - 1].tag >= tag) above.pop();
+    const level = above.length ? above[above.length - 1].level + 1 : 1;
+    above.push({ tag, level });
+    if (level !== tag) heading.setAttribute("aria-level", String(level));
   }
 })();

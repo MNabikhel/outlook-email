@@ -308,7 +308,7 @@ def test_a_corrected_invoice_tells_both_and_the_reply_neither(drop, box, reply):
     drop("Revised invoice 77002", "Attached, corrected.", sender=HARBOR, day=4, files=invoice("77002", "$700.00", "Due Date: 01/15/2027"))
     email = drop("Invoice 77002", "When will invoice 77002 ($700.00) be paid?", sender=HARBOR)
     line, = box(email)["lines"]
-    assert line["text"] == "came in Dec 1, due Dec 5 (16 days late), on your bills. Another came in Dec 4: $700.00, due Jan 15, 2027. Check which one holds"
+    assert line["text"] == "came in Dec 1, due Dec 5 (16 days late), on your bills. Another came in Dec 4: $700.00, due Jan 15, 2027. Check which one is right"
     answer = reply(email)
     assert "We're checking 77002 and will get back to you by [day]." in answer["text"] and "Dec" not in answer["text"]
     assert "Look at 77002 in What you know first." in answer["note"]

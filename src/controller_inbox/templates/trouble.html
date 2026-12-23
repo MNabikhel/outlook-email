@@ -1,5 +1,6 @@
-{# Shown when the computer itself is in the way (a full disk, the database in use: web.computer_trouble). Nothing here
-   is read from the database, which may not open: no menu, no counts. #}
+{# Shown when the computer itself is in the way (a full disk, the database in use: web.computer_trouble), or
+   CloseDesk itself failed (web.own_fault). Nothing here is read from the database, which may not open: no menu, no
+   counts. #}
 <!doctype html>
 <html lang="en">
 <head>
@@ -16,10 +17,21 @@
     <p>{{ said }}</p>
     {% if pressed %}<p>What you pressed may not have been saved. Go back, see whether it shows, and press it again if it doesn't.</p>{% endif %}
     <p class="refused-links">
-      {% if back %}<a class="ghost" href="{{ back }}">Go back</a>{% endif %}
+      {% if back %}<a class="ghost" href="{{ back }}" data-back>Go back</a>{% endif %}
       <a class="ghost" href="{{ again }}">Try again</a>
     </p>
   </section>
 </main>
+{% if back and pressed %}
+<script>
+  // Back through the browser's own history, which puts what was typed back in its boxes. The link alone loads the
+  // page afresh, empty.
+  document.querySelector("[data-back]").addEventListener("click", function (event) {
+    if (history.length < 2) return;
+    event.preventDefault();
+    history.back();
+  });
+</script>
+{% endif %}
 </body>
 </html>

@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
-from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, long_scans, model_choice, on_hold, statements, trouble
+from controller_inbox import backups, calendar_events, cost_codes, link_judge, links, long_scans, model_choice, month_end, on_hold, statements, trouble
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
@@ -246,6 +246,7 @@ def run_overnight(
     should_stop: Callable[[], bool] | None = None,
     start_outlook: bool = True,
     before_reading: Callable[[], None] | None = None,
+    page_ahead: bool = True,
 ) -> dict:
     """One full pass. Raises ``RunBusy`` instead of racing another run over the same drop folder. ``vision_minutes``:
     how long it may spend reading scanned pages with the vision model (default ``Settings.vision_minutes_per_run``);
@@ -253,17 +254,20 @@ def run_overnight(
     mail from classic Outlook first; None does when automatic sync is on in Settings. ``start_outlook``: start Outlook
     for it when it isn't running (CloseDesk starting); the scheduled morning run passes False, as nobody is there.
     ``before_reading``: called once the new mail is in and before the model reads it (CloseDesk starting has LM Studio
-    load a model then, so the mail isn't held back while it loads)."""
+    load a model then, so the mail isn't held back while it loads). ``page_ahead``: work out the month-end page before it
+    is asked for (CloseDesk starting does that afterwards: cli._link_stored_mail)."""
     with run_lock(settings) as locked, store.kept_open():
         if not locked:
             raise RunBusy()
+        had_sample = store.only_sample()
         checked_again(store, settings, now, on_progress)
         result = _run_overnight(
             store, settings, now=now, limit=limit, sync_graph=sync_graph, sync_outlook=sync_outlook, reader=reader,
             on_progress=on_progress, vision_minutes=vision_minutes, should_stop=should_stop, start_outlook=start_outlook,
-            before_reading=before_reading,
+            before_reading=before_reading, page_ahead=page_ahead,
         )
         backups.daily(store, settings)  # after the day's first run: with what it read
+        result["sample_note"] = _sample_note(store, had_sample)
         return result
 
 
@@ -281,6 +285,7 @@ def outlook_run(
             raise RunBusy()
         from controller_inbox import outlook_sync
 
+        had_sample = store.only_sample()
         checked_again(store, settings, now, on_progress)
         with long_scans.stopped_by(should_stop):
             report = _sync_outlook(store, settings, True, now, on_progress, start=not auto)
@@ -288,7 +293,8 @@ def outlook_run(
         # CloseDesk left open overnight makes the day's copy here. Before the model reads: that can take long.
         backups.daily(store, settings)
         unsaid = _not_said_yet(store, report)
-        result = {"kind": "outlook", "outlook": report, "message": _outlook_message(report)}
+        gone = _sample_note(store, had_sample)
+        result = {"kind": "outlook", "outlook": report, "message": " ".join(filter(None, (_outlook_message(report), gone)))}
         note = report.get("note") or ""
         said_before = store.get_state(OUTLOOK_NOTE_KEY) or ""
         store.set_state(OUTLOOK_NOTE_KEY, note)
@@ -297,11 +303,11 @@ def outlook_run(
             return result
         reading = read_queue(store, settings, now=now, on_progress=on_progress)
         cost_codes.refresh(store, settings)
-        if on_progress:
-            on_progress("digest", 1, 1, "Writing the digest")
         as_of = board_day(store, settings, now)
-        statements.refresh(store, settings)
-        on_hold.refresh(store, settings)
+        _statements_and_holds(store, settings, on_progress)
+        month_end.ready(store, settings, as_of)
+        if on_progress:
+            on_progress("digest", 1, 1, "")
         payload = build_digest(
             store,
             as_of=as_of,
@@ -318,6 +324,16 @@ def outlook_run(
         if reading.get("load"):
             result["model_load"] = model_choice.load_said(reading["load"], stopped=stopped)
         return result
+
+
+def _statements_and_holds(store: Store, settings: Settings, on_progress: Progress | None) -> None:
+    """What the tasks and the digest say of vendors' statements and bills on hold, each step named on the page as it is done."""
+    if on_progress:
+        on_progress("statements", 0, 0, "")
+    statements.refresh(store, settings, on_progress=(lambda i, n: on_progress("statements", i, n, "")) if on_progress else None)
+    if on_progress:
+        on_progress("holds", 0, 0, "")
+    on_hold.refresh(store, settings)
 
 
 def checked_again(store: Store, settings: Settings, now: datetime | None = None, on_progress: Progress | None = None) -> None:
@@ -394,6 +410,14 @@ def _rest_of_scans(store: Store, settings: Settings, on_progress: Progress | Non
         return 0
 
 
+SAMPLE_REMOVED = "The sample mailbox was removed, so only your own mail is here now."
+
+
+def _sample_note(store: Store, had_sample: bool) -> str:
+    """Said by the run that took the sample mailbox away for your own mail, which otherwise just vanishes."""
+    return SAMPLE_REMOVED if had_sample and not store.only_sample() and store.real_mail_count() else ""
+
+
 def _outlook_message(report: dict) -> str:
     from controller_inbox import outlook_sync
 
@@ -418,9 +442,12 @@ def _run_overnight(
     sync_outlook: bool | None = None,
     start_outlook: bool = True,
     before_reading: Callable[[], None] | None = None,
+    page_ahead: bool = True,
 ) -> dict:
     now = now or datetime.now(timezone.utc)
     settings.ensure_data_dir()
+    if on_progress:
+        on_progress("updating", 0, 0, "")
     # Which files are to be read again for a new reader version: listed first, so the mail read below (with this version)
     # isn't read twice, and read again after it, so new mail doesn't wait for them.
     list_rereads(store, settings)
@@ -510,11 +537,12 @@ def _run_overnight(
         with stoppable():  # and on the question being asked
             ai_linked = link_judge.judge_recent(store, settings, limit=settings.overnight_ai_links, now=now, notes=stopped_notes)
 
-    if on_progress:
-        on_progress("digest", 1, 1, "Writing the digest")
     as_of = board_day(store, settings, now)
-    statements.refresh(store, settings)
-    on_hold.refresh(store, settings)
+    _statements_and_holds(store, settings, on_progress)
+    if page_ahead:
+        month_end.ready(store, settings, as_of)
+    if on_progress:
+        on_progress("digest", 1, 1, "")  # the stage's label says it all
     payload = build_digest(
         store,
         as_of=as_of,

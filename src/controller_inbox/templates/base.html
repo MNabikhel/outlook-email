@@ -25,8 +25,9 @@
   {# Without scripts, a button that only a script answers would do nothing. #}
   <noscript><style>[data-action], #chat-toggle { display: none !important; }</style></noscript>
 </head>
-<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
+<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% if page in ('home', 'important', 'informational', 'reference', 'inbox', 'actions', 'later', 'bills', 'coding', 'fraud', 'attachments') and not email %} data-mail="{{ mail_mark() }}"{% endif %}{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
+    <a class="skip" href="#main">Skip to the page</a>
     <aside class="rail">
       <a class="brand" href="/">
         <span class="mark">CD</span>
@@ -42,7 +43,7 @@
         <a href="/digests" class="{{ 'on' if page == 'digests' else '' }}" data-icon="history">Past digests</a>
         <span class="nav-label">Folders</span>
         <a href="/folder/important" class="{{ 'on' if page == 'important' else '' }}" data-icon="important">Important <i>{{ counts.important }}</i></a>
-        <a href="/actions" class="{{ 'on' if page == 'actions' else '' }}" data-icon="tasks">Action items <i>{{ counts.open_actions }}</i></a>
+        <a href="/actions" class="{{ 'on' if page == 'actions' else '' }}" data-icon="tasks">Tasks <i>{{ counts.open_actions }}</i></a>
         <a href="/later" class="{{ 'on' if page == 'later' else '' }}" data-icon="later">Later{% if counts.later %} <i>{{ counts.later }}</i>{% endif %}</a>
         <a href="/folder/informational" class="{{ 'on' if page == 'informational' else '' }}" data-icon="informational">Informational <i>{{ counts.informational }}</i></a>
         <a href="/folder/reference" class="{{ 'on' if page == 'reference' else '' }}" data-icon="reference">Reference <i>{{ counts.reference }}</i></a>
@@ -51,6 +52,7 @@
         <a href="/attachments" class="{{ 'on' if page == 'attachments' else '' }}" data-icon="clip">Attachments</a>
         <a href="/coding" class="{{ 'on' if page == 'coding' else '' }}" data-icon="coding">AP coding{% if coding_counts.review and not coding_counts.waiting %} <i>{{ coding_counts.review }}</i>{% endif %}</a>
         <a href="/bills" class="{{ 'on' if page == 'bills' else '' }}" data-icon="bills">Bills to pay</a>
+        <a href="/month-end" class="{{ 'on' if page == 'month-end' else '' }}" data-icon="month">Month-end</a>
         <a href="/fraud" class="{{ 'on' if page == 'fraud' else '' }}" data-icon="fraud">Fraud check{% if counts.fraud_alerts %} <i>{{ counts.fraud_alerts }}</i>{% endif %}</a>
         <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}" data-icon="settings">Settings</a>
       </nav>
@@ -73,7 +75,7 @@
         {% endif %}
       </div>
     </aside>
-    <div class="main">
+    <main class="main" id="main" tabindex="-1">
       <header class="top">
         <div class="page-heading">
           <h1>{% block heading %}Inbox{% endblock %}</h1>
@@ -101,16 +103,18 @@
           {% else %}
           <a class="kpi-link" href="/actions"><span>Due today</span><b>{{ due_today() if due_today is defined else 0 }}</b></a>
           {% endif %}
-          <a class="kpi-link {{ 'hot' if counts.fraud_alerts else '' }}" href="/fraud"><span>Fraud flags</span><b>{{ counts.fraud_alerts }}</b></a>
+          <a class="kpi-link {{ 'hot' if counts.fraud_alerts else '' }}" href="/fraud"><span>Held for fraud</span><b>{{ counts.fraud_alerts }}</b></a>
         </div>
       </header>
+      {% for warning in folder_warnings | default([]) %}<p class="notice folder-warning" role="alert">{{ warning }}</p>{% endfor %}
       {# A page that goes back to the section that was changed says so there, in sight (settings.html). #}
       {% set shortcut_new = shortcut_note() if shortcut_note is defined else "" %}
       {% if shortcut_new %}<p class="notice" role="status">{{ shortcut_new }}</p>{% endif %}
-      {% if notice and notice_key not in (notices_in_place | default([])) %}<p class="notice">{{ notice }}</p>{% endif %}
+      {# Today shows the progress bar while mail is processed: "Processing started" above it would say it twice. #}
+      {% if notice and notice_key not in (notices_in_place | default([])) and not (notice_key == 'processing' and page == 'home' and job.state == 'running') %}<p class="notice">{{ notice }}</p>{% endif %}
       {% if done_said %}<noscript><p class="notice">{{ done_said }}</p></noscript>{% endif %}
       {% block body %}{% endblock %}
-    </div>
+    </main>
   </div>
 
   <div class="drawer-backdrop" id="drawer-backdrop" hidden></div>

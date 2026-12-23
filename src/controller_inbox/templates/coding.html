@@ -2,7 +2,8 @@
 {% block title %}AP coding · CloseDesk{% endblock %}
 {% block heading %}AP coding{% endblock %}
 {% block body %}
-<section class="split coding-top">
+{% set sender_page = senders_page() %}
+<section class="coding-top">
   <article class="panel">
     <h3>{{ 'Add your cost codes to start' if coding_counts.waiting else 'Your cost code workbook' }}</h3>
     <p class="workbook-path"><code>{{ workbook }}</code></p>
@@ -16,15 +17,16 @@
       <button type="button" data-action="open-codes">Open workbook</button>
       <form method="post" action="/coding/check"><button type="submit" class="ghost">Check invoices again</button></form>
     </div>
-  </article>
-  <article class="panel">
-    <h3>How codes are matched</h3>
+    <p class="muted">Nothing is final until you confirm it.</p>
+    <details class="coding-how">
+    <summary>How codes are matched</summary>
     <ul class="plain">
       <li><b>On the invoice</b>: a code from your workbook stamped or typed on the invoice or in the email, even where a scan read a period as a comma or an O for a zero.</li>
       <li><b>You used it for this sender</b>: no code printed, so the code you last confirmed for the same sender.</li>
       <li><b>Description matches</b>: otherwise, a description whose words are on the invoice.</li>
     </ul>
-    <p class="muted">Nothing is final until you confirm it. Revise lets you pick other codes, or several for a split invoice. Search all mail finds an invoice by its code or description.</p>
+    <p class="muted">Revise lets you pick other codes, or several for a split invoice. Search all mail finds an invoice by its code or description.</p>
+    </details>
   </article>
 </section>
 
@@ -58,7 +60,7 @@
       {% for row in rows %}
       <tr data-email="{{ row.email_id }}">
         <td class="nowrap">{{ row.received_at | shortdt }}</td>
-        <td class="words">{{ row.sender_name or row.sender_email }}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
+        <td class="words">{% set key = sender_page(row.email_id) %}{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ row.sender_name or row.sender_email }}</a>{% else %}{{ row.sender_name or row.sender_email }}{% endif %}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
         <td class="words"><a href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a>{% if row.extracted.invoice_label %}<br/><small class="muted">{{ row.extracted.invoice_label }}</small>{% endif %}</td>
         <td class="nowrap">{{ row.extracted.primary_amount_text or '—' }}</td>
         <td class="words">
@@ -71,7 +73,7 @@
         <td>{% set state = 'waiting' if coding_counts.waiting and row.status == 'unmatched' else row.status %}<span class="coding-state {{ state }}">{{ {'waiting': 'Waiting for your codes', 'confirmed': 'Confirmed', 'suggested': 'Suggested', 'unmatched': 'No code found'}[state] }}</span></td>
       </tr>
       {% else %}
-      <tr><td colspan="6" class="muted">{% if coding_q %}No AP invoice matches “{{ coding_q }}”.{% elif status == 'review' %}Nothing waiting: every AP invoice is confirmed.{% else %}No AP invoices here yet.{% endif %}</td></tr>
+      <tr><td colspan="6" class="muted">{% if coding_q %}No AP invoice matches “{{ coding_q }}”.{% elif status == 'review' and coding_counts.all %}Nothing waiting: every AP invoice is confirmed.{% else %}No AP invoices here yet.{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>

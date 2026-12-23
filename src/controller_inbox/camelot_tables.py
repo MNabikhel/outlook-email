@@ -41,6 +41,7 @@ import warnings
 from collections import Counter
 
 from controller_inbox import tables, vision
+from controller_inbox.patterns import when_used
 
 log = logging.getLogger(__name__)
 
@@ -84,7 +85,9 @@ def read(data: bytes, pages: list[int]) -> dict[int, list[list[list[str]]]]:
             out.write(data)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            found = camelot.read_pdf(path, pages=",".join(map(str, pages)), flavor="stream")
+            # Without "boxes_flow" it doesn't work out in which order a reader would go through the page's blocks of
+            # text, half of its time and more on a full page: "stream" goes by where each line sits, and never asks.
+            found = camelot.read_pdf(path, pages=",".join(map(str, pages)), flavor="stream", layout_kwargs={"boxes_flow": None})
     except Exception as exc:  # noqa: BLE001 - the page keeps CloseDesk's own reading
         log.info("Camelot couldn't read the PDF's tables: %s", exc)
         return {}
@@ -149,10 +152,10 @@ def _figure(cell: str) -> bool:
 
 
 # An amount, however small, or two set in one cell, or a time: "$ 40", "(3)", "8,162 7,962", "12.5%", "—", "12:04".
-_AMOUNTS = re.compile(r"[\s$€£¥(),.\-–—%]*\d[\d\s$€£¥(),.:\-–—%]*|[-–—]")
+_AMOUNTS = when_used(r"[\s$€£¥(),.\-–—%]*\d[\d\s$€£¥(),.:\-–—%]*|[-–—]")
 
 
-_MONEY_IN = re.compile(r"[$€£¥]\s?\d|\d\s?%")
+_MONEY_IN = when_used(r"[$€£¥]\s?\d|\d\s?%")
 
 
 def _amount(cell: str) -> bool:
@@ -160,7 +163,7 @@ def _amount(cell: str) -> bool:
 
 
 # A page number in a table of contents: "12", "F-2", "A-14", "ii".
-_PAGE_REF = re.compile(r"(?:[A-Z]{1,2}-?)?\d{1,4}|[ivxlc]{1,6}", re.I)
+_PAGE_REF = when_used(r"(?:[A-Z]{1,2}-?)?\d{1,4}|[ivxlc]{1,6}", re.I)
 
 
 def _number(cell: str) -> bool:
@@ -269,11 +272,11 @@ def as_text(grid: list[list[str]]) -> str:
     return f"[heading]\n{chr(10).join(printed)}\n\n{table}" if printed else table
 
 
-_BLOCK = re.compile(r"(?m)^\[table\]\n(?:(?!\n\n).)*", re.S)
+_BLOCK = when_used(r"(?m)^\[table\]\n(?:(?!\n\n).)*", re.S)
 
 
 # Numbers that are part of an ID, not figures: a masked tax ID or account ("**-***4821"), a code ("R-01", "V1001").
-_ID = re.compile(r"\S*[*#]\S*|\b[A-Za-z]+[-/]?\d+[\w-]*")
+_ID = when_used(r"\S*[*#]\S*|\b[A-Za-z]+[-/]?\d+[\w-]*")
 
 
 def _figures_of(rows: list[list[str]]) -> set:
@@ -310,6 +313,13 @@ def combine(page_text: str, grids: list[list[list[str]]]) -> str:
     table of contents, a list by date), and aren't the page's own rows over again with its letterhead."""
     if not grids:
         return page_text
+    # Fullest first. Many a page's are all CloseDesk's own rows over again: its tables then needn't be read back.
+    known = _as_read(page_text)
+    others = [
+        index for index in sorted(range(len(grids)), key=lambda i: -grid_keys(grids[i]).total()) if not _repeats(grids[index], *known)
+    ]
+    if not others:
+        return page_text.strip()
     blocks = [match.group(0) for match in _BLOCK.finditer(page_text)]
     # A page that is one table is written without a [table] line: its rows come before any marked part.
     unmarked = re.split(r"(?m)^\[[a-z]+\]$", page_text, maxsplit=1)[0]
@@ -320,14 +330,15 @@ def combine(page_text: str, grids: list[list[list[str]]]) -> str:
     checked = set().union(*(_figures_of(rows) for rows, block in zip(ours, blocks) if _adds_up(block)))
     read = [row for rows in ours for row in rows]
     added: list[int] = []
-    known = _as_read(page_text)
-    for index in sorted(range(len(grids)), key=lambda i: -grid_keys(grids[i]).total()):
+    for index in others:
         grid = grids[index]
-        if _repeats(grid, *known):
-            continue
+        figures = _figures_of(read)
         # Renamed rows count in a table of several columns; two (a label and a value) are a block of details.
-        renames = len(grid[0]) >= 3 and len(_figures_of(grid) & checked) < 2 and _adds_named_rows(grid, read)
-        if _adds_figures(grid, read) or _mostly_new(grid, read) or renames:
+        if (
+            _adds_figures(grid, figures)
+            or _mostly_new(grid, read, figures)
+            or (len(grid[0]) >= 3 and len(_figures_of(grid) & checked) < 2 and _adds_named_rows(grid, read))
+        ):
             added.append(index)
             read += grid
     text = page_text.strip()
@@ -430,18 +441,17 @@ def _adds_named_rows(grid: list[list[str]], read: list[list[str]]) -> bool:
     return new >= NAMED_MIN and new >= NAMED_SHARE * len(mine)
 
 
-def _adds_figures(grid: list[list[str]], read: list[list[str]]) -> bool:
-    """Whether a table reads figures not read yet: at least ``ADD_MIN`` of them, and ``ADD_SHARE`` of its own."""
+def _adds_figures(grid: list[list[str]], read: set) -> bool:
+    """Whether a table has figures not among those read: at least ``ADD_MIN`` of them, and ``ADD_SHARE`` of its own."""
     figures = _figures_of(grid)
-    new = figures - _figures_of(read)
+    new = figures - read
     return len(new) >= ADD_MIN and len(new) >= ADD_SHARE * len(figures)
 
 
-def _mostly_new(grid: list[list[str]], read: list[list[str]]) -> bool:
+def _mostly_new(grid: list[list[str]], read: list[list[str]], figures: set) -> bool:
     """Whether a table is mostly rows not read yet: at least ``MIN_NEW`` new rows, at most ``MAX_SEEN`` of its rows
     read already. A row of figures is read when all its figures are among those read; a row without figures (a
-    table of contents, a list by date) when the same row was read."""
-    figures = _figures_of(read)
+    table of contents, a list by date) when the same row was read. ``figures``: those in the rows read."""
     keys = {row_key(row, loose=True) for row in read}
     rows = [row for row in grid if row_key(row, loose=True)]
     if not rows:

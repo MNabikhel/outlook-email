@@ -14,7 +14,9 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -22,14 +24,17 @@ from functools import cached_property
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import bills, company, fraud, invoices, links, on_hold, payapp, statement_lines
+from controller_inbox import bills, cancelled, company, fraud, invoices, links, on_hold, payapp, statement_lines
 from controller_inbox.actions import received_day, statement_task
+from controller_inbox.cancelled import core as _core
+from controller_inbox.cancelled import pattern as _pattern
 from controller_inbox.config import Settings
-from controller_inbox.extract import currencies_in, extraction_failed
+from controller_inbox.extract import _ANY_DATE, currencies_in, extraction_failed, on_show, parse_due_date, reads_day_first
 from controller_inbox.file_kinds import not_read
 from controller_inbox.later import day_label
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
 from controller_inbox.senders import billing_service
 from controller_inbox.services import Invalid, board_day
 from controller_inbox.statement_lines import Line, key_of
@@ -52,7 +57,7 @@ _FIRST = (MISSING, NAMED, OTHER, LOOK, HELD)
 _CAN_HAVE = {MISSING, NAMED, LOOK, BEFORE}
 # A file that wasn't told to be anything in particular may be the invoice; an order, a remittance or a credit never is.
 _MAY_BE = {DocumentType.OTHER, DocumentType.IMAGE_SCAN}
-_READABLE = re.compile(r"\.(?:pdf|tiff?|docx?)$", re.I)
+_READABLE = when_used(r"\.(?:pdf|tiff?|docx?)$", re.I)
 
 
 @dataclass
@@ -61,6 +66,14 @@ class _Mail:
 
     store: Store
     settings: Settings
+    # Emails already read, kept for the next statement: for a run that only looks. None: read each time.
+    kept: dict[str, EmailRecord] | None = None
+
+    def emails(self, ids: list[str]) -> dict[str, EmailRecord]:
+        if self.kept is None:
+            return self.store.get_emails(ids)
+        self.kept.update(self.store.get_emails([one for one in ids if one not in self.kept]))
+        return {one: self.kept[one] for one in ids if one in self.kept}
 
     @cached_property
     def near(self) -> fraud.HeldNear:
@@ -79,6 +92,14 @@ class _Mail:
         """The pay app that takes the place of each one that was revised, by its email and file."""
         every = payapp.known(self.store, self.settings, near=self.near)
         return {(one.email_id, one.key): newer for one in every if (newer := payapp.replaced_by(one, every)) is not None}
+
+    @cached_property
+    def superseded(self) -> tuple[set[tuple[str, str]], set[str]]:
+        """The invoices a corrected one replaced, by email and number (Bills to pay), and the emails you closed as
+        another copy of a bill: none of them is what a statement's line is compared with."""
+        found = bills.board(self.store, self.settings, board_day(self.store, self.settings))
+        replaced = {(bill["id"], bill["key"]) for group in found["groups"] for bill in group["bills"] if bill["replaced"]}
+        return replaced, self.store.closed_copies()
 
     @cached_property
     def since(self) -> date | None:
@@ -109,7 +130,7 @@ class _Vendor:
 class _Hit:
     """An invoice of the statement found in an email."""
 
-    rank: int  # how good a find it is
+    rank: float  # how good a find it is
     state: str
     text: str
     email: EmailRecord
@@ -130,10 +151,14 @@ class _Read:
     forward: Decimal | None = None
     file_n: int = 0  # the file that couldn't be read
     currency: str = ""
+    dated: date | None = None  # the day it says it was drawn up
 
     @property
     def owed(self) -> dict[str, Line]:
         return {key_of(line.number): line for line in self.lines if line.kind == "invoice"}
+
+
+_DRAWN_UP = when_used(rf"\b(?:statement\s+date|statement\s+as\s+(?:of|at)|as\s+(?:of|at))\b[\s:|]{{0,20}}({_ANY_DATE})", re.I)
 
 
 def _is_statement(email: EmailRecord) -> bool:
@@ -144,7 +169,7 @@ def _read(email: EmailRecord) -> _Read | None:
     """The statement an email brings (``email`` as ``fraud.as_model_reads`` gives it): its files filed as one, or its
     own words when it has none. None when it brings nothing to say anything about."""
     files = [(n, att) for n, att in enumerate(email.attachments, 1) if att.document_type == _STATEMENT and att.extracted_text != fraud.HELD_FILE]
-    texts = [(n, "" if extraction_failed(att.extracted_text) else att.extracted_text or "") for n, att in files]
+    texts = [(n, "" if extraction_failed(att.extracted_text) else on_show(att.extracted_text or "")) for n, att in files]
     if not files and email.category == _STATEMENT:
         texts = [(0, email.body_text or "")]
     read = [(n, text, statement_lines.read(text)) for n, text in texts]
@@ -157,7 +182,17 @@ def _read(email: EmailRecord) -> _Read | None:
     lines = {(line.kind, key_of(line.number) or (line.amount, line.date, line.words)): line for _n, _text, found in reversed(read) for line in found.lines} if len(read) > 1 else None
     everything = list(reversed(lines.values())) if lines is not None else read[0][2].lines
     marks = {mark for _n, text, _found in read for mark in currencies_in(text).values()}
-    return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "")
+    sent = date.fromisoformat((email.received_at or date.today().isoformat())[:10])
+    newest = max((day for line in everything if (day := _day_of(line, sent))), default=None)
+    # "New address as of January 1" is no day of the statement: it was drawn up after its newest line, and shortly before it came.
+    dated = max((day for _n, text, _found in read for day in _drawn_up(text, sent) if (newest is None or day >= newest) and day >= sent - timedelta(days=45)), default=None)
+    return _Read(everything, {key for _n, _text, found in read for key in found.named}, currency=marks.pop() if len(marks) == 1 else "", dated=dated)
+
+
+def _drawn_up(text: str, sent: date) -> list[date]:
+    """The days a statement may print as its own ("Statement Date: April 30, 2027", "as of 04/30/27")."""
+    found = [parse_due_date(match.group(1), as_of=sent, day_first=reads_day_first(text, sent), past=True) for match in _DRAWN_UP.finditer(text)]
+    return [date.fromisoformat(day) for day in found if day]
 
 
 def listed(email: EmailRecord) -> int:
@@ -193,12 +228,6 @@ def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
 # Finding each invoice -------------------------------------------------------------------------------------------
 
 
-def _core(number: str) -> str:
-    """The number without "INV" before it, Sage's "-IN" after it, or zeros in front."""
-    plain = re.sub(r"(?i)^inv(?:oice)?[\s#.:-]*(?=\d)", "", number.strip())
-    return re.sub(r"^0+(?=\d)", "", re.sub(r"(?i)(?<=\d)-(?:in|inv)$", "", plain))
-
-
 def _digits(number: str) -> str:
     return max(re.findall(r"\d+", number), key=len, default="").lstrip("0")
 
@@ -207,12 +236,6 @@ def _searchable(number: str) -> bool:
     """Long enough to be known in a text: "118" and "VL-31", not "31" or "NG-7"."""
     core = _core(number)
     return sum(char.isdigit() for char in core) >= 3 or (core[:2].isalpha() and sum(char.isalnum() for char in core) >= 4)
-
-
-def _pattern(number: str) -> re.Pattern[str]:
-    """The number standing alone in a text: not part of a longer number, a date or a price."""
-    body = r"[\s_-]{0,3}".join(re.escape(part) for part in re.split(r"[\s_-]+", _core(number)) if part)
-    return re.compile(rf"(?<![\w.,$/-])(?:inv(?:oice)?[\s#.:_-]{{0,3}})?0{{0,8}}{body}(?:-in\b)?(?![\w/-]|[.,]\d)", re.I)
 
 
 def _cents(amount: float | Decimal | None) -> Decimal | None:
@@ -239,6 +262,7 @@ class _Finder:
         self.found: dict[str, _Hit] = {}
         self.held: dict[str, EmailRecord] = {}
         self.other_names: set[str] = set()  # the numbers, as the invoices have them, of those the statement writes short
+        self.cancelled: dict[str, EmailRecord] = {}  # what their own last word on a number says is cancelled
         self.unread = 0  # the vendor's files that couldn't be read, where an invoice may be
 
     def look(self) -> None:
@@ -251,7 +275,7 @@ class _Finder:
         for at in range(0, len(ids), 200):
             chunk = ids[at : at + 200]
             done, marks = store.done_times(chunk), store.bill_marks(chunk)
-            emails = store.get_emails(chunk)
+            emails = self.mail.emails(chunk)
             for email_id in chunk:
                 if email_id in emails:
                     self._in(emails[email_id], done.get(email_id, ""), marks.get(email_id, {}))
@@ -277,6 +301,12 @@ class _Finder:
         received = received_day(other.received_at, self.mail.settings.tz, fallback=self.today)
         brought = [one for one in invoices.of_email(other, received) if one.file is not None]
         for key in keys:
+            if theirs and other.id != self.email.id and key in self.patterns:
+                said = cancelled.says(self.patterns[key], other)
+                if said:
+                    self.cancelled[key] = other
+                elif said is not None:
+                    self.cancelled.pop(key, None)  # they write of it again since
             hit = self._numbered(key, other, brought, theirs, received, done, marks)
             if hit is None and theirs:
                 hit = self._written(key, other, brought, received, done, marks)
@@ -296,6 +326,10 @@ class _Finder:
         for one in brought:
             if key_of(one.number) == key:
                 hit = self._compared(key, one, other, received, done, marks)
+                replaced, copies = self.mail.superseded
+                if (other.id, one.key) in replaced or other.id in copies:
+                    # Below the invoice that took its place, whatever each one's amount; above an email that only names it.
+                    return replace(hit, rank=1.5)
                 if theirs or hit.state == SAME:
                     return hit
                 if not links.one_senders(one.number):
@@ -428,7 +462,7 @@ def check(store: Store, settings: Settings, email: EmailRecord, today: date, *, 
     counts = _counted(rows, symbol)
     for row in rows:
         del row["amount"]  # said in ``amount_label``
-    not_on_it, more = _not_on_it(store, settings, email, vendor, wanted.keys() | read.named | finder.other_names, today) if bills_too else ([], 0)
+    not_on_it, more = _not_on_it(store, settings, email, vendor, wanted.keys() | read.named | finder.other_names, today, read.dated) if bills_too else ([], 0)
     return {
         "why": "",
         "file_n": 0,
@@ -471,6 +505,12 @@ def _row(store: Store, key: str, line: Line, finder: _Finder, have: str, since: 
         state, text, other = LOOK, "Not found, but its number is too short to look for in every file: look for it yourself", None
     else:
         state, text, other = MISSING, f"Not in your mail since {_short(since, today)}" if since else "Not in your mail", None
+    # Cancelled by their own email: not asked for, and said to look at. Not when the invoice was sent again since.
+    void = finder.cancelled.get(key)
+    if void is not None and state != HELD and not (hit is not None and hit.rank > 1 and (hit.email.received_at or "") > (void.received_at or "")):
+        came = received_day(void.received_at, finder.mail.settings.tz, fallback=today)
+        wrote = f"They wrote {_short(came, today)} that it was cancelled: open that email"
+        state, text, other = LOOK, f"{text}. {wrote}" if hit is not None and hit.rank > 1 else wrote, void
     can_have = state in _CAN_HAVE
     if have and can_have:
         state, text, other = HAVE, f"You said you have it ({_short(date.fromisoformat(have), today)})", None
@@ -561,9 +601,17 @@ def _short(day: date, today: date) -> str:
     return f"{day:%b} {day.day}" + ("" if day.year == today.year else f", {day.year}")
 
 
-def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Vendor, listed: set[str], today: date) -> tuple[list[dict[str, str]], int]:
+def _raised_later(store: Store, settings: Settings, bill: dict[str, Any], dated: date, today: date) -> bool:
+    """Whether a bill's own date is after the day the statement was drawn up, so it couldn't be on it."""
+    email = store.get_email(bill["id"])
+    received = received_day(email.received_at, settings.tz, fallback=today)
+    return any(one.key == bill["key"] and (day := invoices.invoice_date(one.text, received, one.number)) is not None and day > dated
+               for one in bills.of_email(store, settings, email, today))
+
+
+def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Vendor, listed: set[str], today: date, dated: date | None = None) -> tuple[list[dict[str, str]], int]:
     """This vendor's bills to pay, received before the statement, that it doesn't list: the first few, and how many more.
-    One on hold is owed all the same.
+    One on hold is owed all the same. Not one dated after the statement was drawn up (``dated``).
     Not those due so long ago that Bills to pay sets them apart as most likely paid."""
     ids = set(vendor.ids)
     if not ids:
@@ -573,6 +621,7 @@ def _not_on_it(store: Store, settings: Settings, email: EmailRecord, vendor: _Ve
         for group in bills.board(store, settings, today, only=ids)["groups"] for bill in group["bills"]
         if bill["id"] in ids and bill["counted"] and bill["group"] != "old" and bill["invoice"] and key_of(bill["invoice"]) not in listed
         and (bill["received_at"] or "") < (email.received_at or "")
+        and not (dated and _raised_later(store, settings, bill, dated, today))
     ]
     return found[:MOST_BILLS], max(0, len(found) - MOST_BILLS)
 
@@ -604,23 +653,36 @@ def title(found: dict[str, Any] | None) -> tuple[str, str] | None:
     return f"{who}: {said}", f"Checked against the mail here{since}. Open the email to see each invoice."
 
 
-def refresh(store: Store, settings: Settings) -> None:
+# One check of the statements at a time: a second would only work the same out beside it.
+_CHECKING = threading.Lock()
+
+
+def refresh(store: Store, settings: Settings, *, wait: bool = True, on_progress: Callable[[int, int], None] | None = None) -> None:
     """Give the task of every statement not dealt with the title of what its check finds now. Its id and status stay.
-    Nothing is worked out again while no mail came, was filed or was read otherwise."""
+    Nothing is worked out again while no mail came, was filed or was read otherwise. ``wait``: False for a page, which
+    shows the titles as they are rather than wait for a check already under way. ``on_progress(done, total)``."""
+    if not _CHECKING.acquire(blocking=wait):
+        return
     try:
         tasks = store.statement_tasks()
         if not tasks:
             return
         today = board_day(store, settings)
 
-        def marker(rows) -> str:
-            return hashlib.sha256(repr([store.invoices_marker(), today.year, [tuple(row) for row in rows]]).encode()).hexdigest()
+        # The mail as it was before the check: what comes in or is held while it goes on is checked the next time.
+        mail_then = store.invoices_marker()
 
-        if store.get_state(STATE_KEY) == marker(tasks):
+        def marker(said: str, rows) -> str:
+            return hashlib.sha256(repr([said, today.year, [tuple(row) for row in rows]]).encode()).hexdigest()
+
+        if store.get_state(STATE_KEY) == marker(mail_then, tasks):
             return
-        mail = _Mail(store, settings)
+        # Each email is read once for all the statements, not again for each.
+        mail = _Mail(store, settings, kept={})
         emails = store.get_emails([task["email_id"] for task in tasks])
-        for task in tasks:
+        for at, task in enumerate(tasks):
+            if on_progress and not at % 25:
+                on_progress(at, len(tasks))
             email = emails.get(task["email_id"])
             if email is None:
                 continue
@@ -628,9 +690,11 @@ def refresh(store: Store, settings: Settings) -> None:
             now = (now[0].strip()[:180], now[1])
             if now != (task["title"], task["detail"]):
                 store.retitle_task(task["id"], *now)
-        store.set_state(STATE_KEY, marker(store.statement_tasks()))
+        store.set_state(STATE_KEY, marker(mail_then, store.statement_tasks()))
     except Exception:  # the page or digest is shown either way, with the titles as they were
         log.warning("Couldn't check the vendor statements against the mail", exc_info=True)
+    finally:
+        _CHECKING.release()
 
 
 def forget(store: Store) -> None:

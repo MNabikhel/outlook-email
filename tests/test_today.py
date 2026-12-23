@@ -400,3 +400,9 @@ def test_a_held_email_whose_task_is_ticked_is_named_and_not_counted_as_dealt_wit
     assert found["line"] == "12 left today. 1 more is held as possible payment fraud." and found["dealt_with"] == 0
     clear(loaded, settings)
     assert stand()["line"] == "That's today done, but 1 email is still held as possible payment fraud. 12 dealt with."
+
+
+def test_what_is_held_on_the_list_and_off_it_is_said_once():
+    from controller_inbox.today import first_line
+
+    assert first_line(12, held=1, held_off=1)[1] == "2 are held as possible payment fraud."

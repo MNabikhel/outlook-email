@@ -152,3 +152,14 @@ def test_finishing_an_emails_tasks_takes_it_out_of_focus_the_same_day(loaded, se
     ids = [row["email_id"] for row in payload["focus"]]
     assert "demo-bec-wire" not in ids
     assert "demo-inv-10482" not in ids
+
+
+def test_the_digest_page_does_not_say_nothing_overdue_beside_one_overdue_check(loaded, settings):
+    """The check of a held email counts with the overdue tasks and is listed with the warnings, not under Overdue."""
+    for action, stub in loaded.list_actions(status="open"):
+        if action.source != "fraud_rule":
+            loaded.set_action_status(action.id, "done")
+    made = build_digest(loaded, as_of=date(2026, 10, 6), generated_at=datetime(2026, 10, 6, 11, tzinfo=timezone.utc))
+    assert made["kpis"]["overdue_actions"] >= 1 and made["overdue_actions"] == []
+    page = TestClient(create_app(settings, loaded)).get("/digest?date=2026-10-06").text
+    assert "Nothing overdue" not in page and "the check of held email, listed above" in page

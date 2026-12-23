@@ -27,6 +27,7 @@ button, so closing on purpose says so first.
 
 from __future__ import annotations
 
+import errno
 import io
 import json
 import os
@@ -44,7 +45,7 @@ from html import escape
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from controller_inbox import app_log, mac_window, under_way, updates, version
+from controller_inbox import app_log, mac_window, shared_folder, under_way, updates, version
 from controller_inbox.config import load_settings
 
 ROOT = version.ROOT
@@ -162,6 +163,8 @@ GONE_FOR_GOOD = 30
 UPDATE_LONGEST = 30 * 60
 # An update says it is under way in this file in CloseDesk's folder (launch.py's UPDATING_MARK).
 UPDATING_MARK = ".closedesk-updating"
+# An update also holds this file's lock while it runs (launch.py's SETUP_LOCK).
+SETUP_LOCK = ".closedesk-setup.lock"
 # The pages a form sent back, which can't be loaded again as they are: shown again as the page they belong to.
 SENT_BACK = {"/settings/update": "/settings#update"}
 # What isn't a page to show again: CloseDesk's answers to the pages' scripts.
@@ -793,7 +796,30 @@ def update_running(root: Path | None = None) -> bool:
         mine = str(said.get("user") or me) == me
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    return 0 <= time.time() - started < UPDATE_LONGEST and process_runs(pid, started, mine=mine)
+    # Older than an update takes (or from a clock since set back), it still counts while the set-up's lock is held: a
+    # laptop that slept in the middle goes on with it.
+    recent = 0 <= time.time() - started < UPDATE_LONGEST
+    return (recent or _set_up_locked(root or ROOT)) and process_runs(pid, started, mine=mine)
+
+
+def _set_up_locked(root: Path) -> bool:
+    """Whether a program holds ``SETUP_LOCK`` now. The system lets go of it when its program ends."""
+    try:
+        with open(root / SETUP_LOCK, "r+b") as handle:  # not there: nothing was set up here
+            try:
+                try:
+                    import msvcrt
+                except ImportError:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError as exc:
+                return exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK)
+    except OSError:
+        pass
+    return False
 
 
 def _said(exc: BaseException) -> str:
@@ -1573,6 +1599,12 @@ def prepare(args, webview) -> App | None:
     if not port:
         tell(NO_PORT.format(port=wanted))
         return None
+    if not running:
+        other = shared_folder.held_elsewhere(settings.data_dir)
+        if other:  # before the database is looked at
+            tell(shared_folder.refusal(other))
+            return None
+        shared_folder.take_over(settings.data_dir)
     if not running and _database_damaged(settings):
         return None
     return App(webview, url=url_for(host, port), port=port, owned=not running, log=log_path(), host=args.host)
@@ -1584,7 +1616,7 @@ def _database_damaged(settings) -> bool:
     from controller_inbox import backups
 
     try:
-        backups.look_if_noted(settings)
+        backups.look_at_start(settings)
         backups.opens(settings)
     except (sqlite3.Error, OSError) as exc:
         if not backups.is_damage(exc):
@@ -1596,7 +1628,7 @@ def _database_damaged(settings) -> bool:
             tell((GONE if gone else DAMAGED).format(day=backups.said_day(copy)))
             open_launcher()
             return True
-        if isinstance(exc, backups.Damaged):
+        if isinstance(exc, backups.Damaged) and not isinstance(exc, backups.Gone):
             return False  # damaged in part, and nothing to put back: it opens as it is
         tell(_cant_start(exc))
         return True

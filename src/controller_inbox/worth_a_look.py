@@ -19,9 +19,10 @@ from collections.abc import Iterable
 from functools import lru_cache
 from pathlib import Path
 
-from controller_inbox import mail_words
+from controller_inbox import mail_words, sent_to_many
 from controller_inbox.mail_asks import names_of
 from controller_inbox.models import DocumentType, ExtractedFields
+from controller_inbox.patterns import when_used
 
 FLAG = "worth_a_look"
 REASON = "It reads like mail that needs you, though it asks nothing plainly"
@@ -30,14 +31,14 @@ WEIGHTS = Path(__file__).with_name("worth_a_look.json")
 BODY_CHARS, FILE_CHARS = 4000, 1500
 
 # "I can approve it myself", "leave it with me", "here is what we covered on the call".
-_THEIRS_TO_DO = re.compile(
+_THEIRS_TO_DO = when_used(
     r"\b(?:i|we)(?:'ll|\s+will|\s+can)\b(?:(?!\b(?:but|if|unless|until|once|you)\b)(?:[^.?!\n]|\.(?=\d))){0,120}\b(?:myself|ourselves)\b|\bleave\s+(?:it|this|that)\s+(?:with|to)\s+(?:me|us)\b|"
     r"\bhere(?:'s|\s+is)\s+what\s+we\s+(?:covered|discussed|went\s+over|talked\s+about)\b", re.IGNORECASE)
 # What a copier writes over every scan it sends, whatever the scan says.
-_COPIERS_NOTE = re.compile(
+_COPIERS_NOTE = when_used(
     r"\byou\s+have\s+received\s+a\s+scan(?:ned\s+(?:document|file|image))?\s+from\b|\bscanned\s+and\s+sent\s+to\s+you\s+(?:using|from|by)\b", re.IGNORECASE)
-_WEB = re.compile(r"(?:https?://|www\.)\S{1,300}|\S{1,80}@\S{1,80}", re.IGNORECASE)
-_TOKEN = re.compile(r"\$\s?\d[\d,.]*|\d[\d,.:/-]*|[a-z]+(?:'[a-z]+)?|\?")
+_WEB = when_used(r"(?:https?://|www\.)\S{1,300}|\S{1,80}@\S{1,80}", re.IGNORECASE)
+_TOKEN = when_used(r"\$\s?\d[\d,.]*|\d[\d,.:/-]*|[a-z]+(?:'[a-z]+)?|\?")
 _KINDS_OF_WORD = {
     **dict.fromkeys(("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "mon", "tue", "tues", "wed", "thu", "thur", "thurs", "fri"), "weekday_"),
     **dict.fromkeys(("january", "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
@@ -100,14 +101,18 @@ def signs(
     return found | {f"={name}" for name, true in said.items() if true}
 
 
-def settled(*, subject: str, own: str, files: Iterable[str], flags: list[str]) -> bool:
+def settled(*, subject: str, own: str, files: Iterable[str], flags: list[str], colleague: bool = True) -> bool:
     """Whether the rules know there is nothing to do, not only that they saw nothing: a thank-you, a receipt, news of what
     is done or on its way, a bill that pays itself, a signed waiver, what
-    the sender does alone. How it reads counts for nothing then."""
+    the sender does alone, advice sent to many, a stranger's sales letter. How it reads counts for nothing then."""
+    if sent_to_many.only_advice(subject, own) and (sent_to_many.bulletin(own) or not (mail_words.open_question(own) or mail_words.requests(own))):
+        return True  # a newsletter's advice, a letter to all customers
+    if not colleague and mail_words.pitches(own[:BODY_CHARS]):
+        return True
     own = own[:BODY_CHARS]
     return "for_information" in flags or bool(_THEIRS_TO_DO.search(own.replace("\u2019", "'"))) or any(
-        says(subject, own) for says in (mail_words.only_thanks, mail_words.ends_the_thread, mail_words.paid_already, mail_words.tells_only, mail_words.not_here_yet, mail_words.pays_you)
-    ) or mail_words.pays_itself(own) or any(mail_words.is_a_lien_waiver(name, text) for name, _line, text in (file[:FILE_CHARS].partition("\n") for file in files))
+        says(subject, own) for says in (mail_words.only_thanks, mail_words.ends_the_thread, mail_words.paid_already, mail_words.tells_only, mail_words.says_it_is_over, mail_words.not_here_yet, mail_words.pays_you)
+    ) or mail_words.paid_and_told(own) or mail_words.pays_itself(own) or any(mail_words.is_a_lien_waiver(name, text) for name, _line, text in (file[:FILE_CHARS].partition("\n") for file in files))
 
 
 @lru_cache(maxsize=1)

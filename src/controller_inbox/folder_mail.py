@@ -30,6 +30,7 @@ from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
 from controller_inbox.models import RawAttachment, RawMessage
+from controller_inbox.patterns import when_used
 from controller_inbox.pipeline import attachment_text, process_message
 from controller_inbox.store import Store
 
@@ -561,7 +562,7 @@ def _eml_content(message, prefix: str = "", depth: int = 0) -> tuple[str, list[R
     return unsealed(body, attachments, prefix, depth)
 
 
-_UNQUOTED_NAME = re.compile(r"(?i)(?:^|[;\s])(?:file)?name ?= ?([^\"';][^\";]*)")
+_UNQUOTED_NAME = when_used(r"(?i)(?:^|[;\s])(?:file)?name ?= ?([^\"';][^\";]*)")
 
 
 def _part_name(part) -> str:
@@ -1310,6 +1311,9 @@ _NEW_IN_22 = {
     ".xlsb", ".ppt", ".heic", ".heif", ".rar", ".7z",
 }
 _REREAD = {".pdf", ".pptx", ".xlsx", ".xlsm", ".xls", ".csv", ".tsv"} | _NEW_IN_22
+# What version 24 reads differently: words a Word file hides, and a workbook's days that were numbers (2015 to 2040).
+_HIDES_WORDS = {".docx", ".docm", ".dotx"}
+_A_DAY_AS_A_NUMBER = when_used(r"(?<![\d.,])(?:4[2-9]|5[01]),?\d{3}(?![.,]?\d)")
 _MAX_REREAD_BYTES = 40_000_000
 
 
@@ -1452,13 +1456,23 @@ def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
     """Whether a file read by version ``before`` of the reader reads the same now, so it isn't read again: reading every
     file can take an hour. Version 20 only cuts a very long file elsewhere (sheet by sheet); version 21 only reads the
     euro sign that was lost from some PDFs, whose figures then had no sign at all; version 22 only reads Word files, web
-    pages saved as .xls and the kinds in ``_NEW_IN_22`` differently. A later version that reads files differently must
-    leave this out."""
+    pages saved as .xls and the kinds in ``_NEW_IN_22`` differently; version 23 only parts the cells of a .tsv elsewhere
+    (and reads turned pages, which a file's old text can't tell); version 24 says which words a Word file hides, and writes
+    a day that a workbook has as a number ("46374") as a day. A later version that reads files differently must leave this
+    out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    if READER_VERSION != "22" or before not in ("19", "20", "21"):
+    if READER_VERSION != "24" or before not in ("19", "20", "21", "22", "23"):
         return False
     suffix = Path(filename).suffix.lower()
+    if suffix in _HIDES_WORDS or (suffix in (".xlsx", ".xlsm", ".xls") and _A_DAY_AS_A_NUMBER.search(text)):
+        return False
+    if before == "23":
+        return True
+    if suffix == ".tsv":
+        return False
+    if before == "22":
+        return True
     if suffix in _NEW_IN_22 or (suffix == ".xls" and not text.startswith("Workbook with")):
         return False
     if before == "21":
@@ -1492,7 +1506,7 @@ MAX_NAME_CHARS = 150
 # The longest path the other programs on Windows open; None: no limit.
 LONGEST_PATH = 259 if os.name == "nt" else None
 # Windows keeps these names for devices, with any ending: "AUX.pdf" can't be saved.
-_DEVICES = re.compile(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)")
+_DEVICES = when_used(r"(?i)(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*(?:\.|$)")
 # Most file systems take 255 bytes in a file name; a Japanese or Cyrillic name reaches that well before 150 characters.
 MAX_NAME_BYTES = 255
 

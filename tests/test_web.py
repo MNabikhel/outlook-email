@@ -52,7 +52,8 @@ def test_dashboard_after_demo(store, settings, as_of_now):
     assert "Assistant controller" not in home.text
     assert "INV-10482" in home.text
     assert "Updated wiring instructions" in home.text
-    assert "Fraud flags" in home.text
+    assert "Held for fraud" in home.text and "Fraud flags" not in home.text
+    assert "Action items" not in home.text and "Action items" not in client.get("/actions").text
 
     detail = client.get("/inbox/demo-bec-wire")
     assert detail.status_code == 200
@@ -83,7 +84,7 @@ def test_dashboard_after_demo(store, settings, as_of_now):
     important = client.get("/folder/important")
     assert important.status_code == 200
     assert "INV-10482" in important.text
-    assert "Script draft" in important.text
+    assert "Script draft" not in important.text
 
     informational = client.get("/folder/informational")
     assert informational.status_code == 200
@@ -837,6 +838,36 @@ def test_a_form_refused_with_nowhere_to_go_back_to_is_a_page_too(client):
     assert refused.status_code == 400 and "Unknown time zone" in refused.text and 'id="rail-nav"' in refused.text
 
 
+def test_a_held_email_says_to_call_first_and_names_the_button(client, loaded):
+    """No page asks for a "mark it safe" that no button is called: the call comes first, then Not fraud."""
+    held = {"category": "payment_instruction_change", "reason": "It asks for new details."}  # one with a file
+    client.post("/inbox/demo-inv-10482/correct", data=held)
+    for where in ("/inbox/demo-bec-wire", "/inbox/demo-inv-10482", "/inbox/demo-inv-10482/preview", "/inbox/demo-inv-10482/file/1"):
+        said = client.get(where).text
+        assert "safe in the fraud check" not in said and "until you mark" not in said and "mark the email safe" not in said, where
+    assert "until you have checked by phone and pressed Not fraud" in client.get("/inbox/demo-inv-10482/preview").text
+    for words in (fraud.LOCKED_FILES, fraud.LOCKED_ORIGINAL, fraud.LOCKED_COPY, fraud.LOCKED_COPY_ORIGINAL, fraud.LOCKED_COPY_GONE):
+        assert "mark it safe" not in words and "by phone" in words and "Not fraud" in words
+
+
+def test_the_downloads_are_named_for_what_they_hold(client, loaded):
+    """Every task, done ones too, is downloaded from Tasks, not from beside a mail list's Filter."""
+    for where in ("/inbox", "/folder/important"):
+        assert "/export/actions.csv" not in client.get(where).text, where
+    assert "Download all tasks as a spreadsheet (CSV)</a>" in client.get("/actions").text
+    client.post("/digest/rebuild")
+    digest = client.get("/digest").text
+    assert "Text to paste into an email or notes</summary>" in digest and "Markdown copy" not in digest
+
+
+def test_no_bare_numbers_beside_the_importance_or_a_files_kind(client, loaded):
+    page = client.get("/inbox/demo-inv-10482").text
+    assert not re.search(r'class="pill \w+">\w+ · \d', page), "no score"
+    assert "% sure</span>" in page and "% sure</small>" in client.get("/attachments").text
+    client.post("/digest/rebuild")
+    assert "Nothing undated is open." not in client.get("/digest").text
+
+
 def test_an_old_notice_isnt_carried_to_the_next_action(client, loaded):
     """The page a form goes back to: its own address, without the notice of the action before."""
     task = loaded.list_actions(status="open")[0][0].id
@@ -936,6 +967,16 @@ def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loa
     listed = set(re.findall(r'data-email="([^"]+)"', first)) | set(re.findall(r'data-email="([^"]+)"', second))
     assert len(listed) == total and "Previous 200" in second
     assert len(client.get("/api/fraud", headers=PAGE).json()["flagged"]) == total
+
+
+def test_a_row_you_cleared_says_cleared_not_held(client, loaded):
+    """Held rows say "Held", the word the lists use. One you let go isn't held any more."""
+    assert ">Held</span>" in client.get("/fraud").text
+    client.post("/inbox/demo-bec-wire/fraud", data={"choice": "safe"})
+    loaded.save_fraud_check("demo-bec-wire", level="high", score=90, signals=[], at="2026-09-22T12:00:00+00:00")
+    page = client.get("/fraud").text
+    (row,) = [row for row in page.split("<tr")[1:] if 'data-email="demo-bec-wire"' in row]
+    assert ">Cleared</span>" in row and "Held" not in row.split("</td>")[0] and "Blocked" not in page
 
 
 def test_mail_from_an_earlier_year_says_the_year(settings, loaded):

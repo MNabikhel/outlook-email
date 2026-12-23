@@ -395,3 +395,47 @@ def test_a_model_on_another_computer_is_said_to_be_there(settings, store, monkey
     package = Path(controller_inbox.__file__).parent
     card = (package / "static/ui/settings.js").read_text(encoding="utf-8")
     assert 'm.elsewhere ? `It is set to run at' in card
+
+
+def test_a_saved_chat_page_leaves_out_what_is_held_since(store, settings):
+    """Asked about while it wasn't held, then held: the page of that conversation gives none of the answer again."""
+    email = process_message(RawMessage(
+        id="c1", subject="Invoice 55", sender_name="Cora", sender_email="cora@cascade.example", received_at=NOW,
+        body_text="Please pay $41,882.19 to our new office. The code word is MARZIPANWORD.", body_preview="Please pay", has_attachments=False, source="folder",
+    ), store, settings, now=NOW)
+    assert not attachments_locked(email)
+    from controller_inbox.web import create_app
+
+    settings.llm = False
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    chat = client.post("/chats").json()["id"]
+    client.post("/chat", json={"message": "What does this email say?", "chat_id": chat, "email_id": "c1"})
+    assert "41,882" in client.get(f"/chats/{chat}").text
+    services.fraud_verdict(store, settings, "c1", "fraud", now=NOW)
+    page = client.get(f"/chats/{chat}").text
+    assert "41,882" not in page and "MARZIPANWORD" not in page and chats.HELD_SINCE in page
+    services.fraud_verdict(store, settings, "c1", "safe", now=NOW)
+    assert "41,882" in client.get(f"/chats/{chat}").text, "and it is back after Not fraud"
+
+
+def test_a_looked_up_calendar_answer_is_left_out_once_its_invitation_is_held(store, settings):
+    from controller_inbox.web import create_app
+
+    invite = (b"BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//x//y\nMETHOD:REQUEST\nBEGIN:VEVENT\nUID:z-1@x\nDTSTART:20261223T150000Z\n"
+              b"DTEND:20261223T153000Z\nSUMMARY:MARZIPANCALL\nORGANIZER:mailto:cora@cascade.example\nEND:VEVENT\nEND:VCALENDAR\n")
+    soon = (NOW + timedelta(days=2)).strftime("%Y%m%d").encode()
+    invite = invite.replace(b"20261223", soon)
+    process_message(RawMessage(
+        id="c2", subject="Hello", sender_name="Cora", sender_email="cora@cascade.example", received_at=NOW, body_text="See attached.",
+        body_preview="See attached.", has_attachments=True, source="folder",
+        attachments=[RawAttachment(id="1", filename="invite.ics", content_type="text/calendar", size_bytes=len(invite), content=invite)],
+    ), store, settings, now=NOW)
+    settings.llm = False
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    chat = client.post("/chats").json()["id"]
+    client.post("/chat", json={"message": "When is my next meeting?", "chat_id": chat})
+    before = client.get(f"/chats/{chat}").text
+    assert "MARZIPANCALL" in before, before[:600]
+    services.fraud_verdict(store, settings, "c2", "fraud", now=NOW)
+    assert "MARZIPANCALL" not in client.get(f"/chats/{chat}").text
+    assert "MARZIPANCALL" not in str(chats.history_for_model(store, store.chat_turns(chat)))

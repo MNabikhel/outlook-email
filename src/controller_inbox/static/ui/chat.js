@@ -3,10 +3,11 @@
    POST /chat, the same endpoint and events the classic chat uses. The question is about the open email unless you
    un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). */
 
-import { h, icon, append, replace, toast, plural, reducedMotion } from "./dom.js";
+import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
-import { formatAnswer, mailHref, fileHref, lookedAt, whenSaid } from "./format.js";
+import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
+import { vendorUrl } from "./vendor.js";
 
 const CHAT_KEY = "closedesk-chat-id";
 const OPEN_KEY = "closedesk-ws-chat";
@@ -53,7 +54,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   const title = h("strong", { class: "chat-name" }, "Ask CloseDesk");
   const status = h("small", { class: "chat-status" });
-  const historyBtn = h("button", { type: "button", class: "icon-btn", title: "Past conversations", "aria-label": "Past conversations", onclick: () => toggleHistory() }, icon("history"));
+  const historyBtn = h("button", { type: "button", class: "icon-btn", title: "Past conversations", "aria-label": "Past conversations", "aria-expanded": "false", onclick: () => toggleHistory() }, icon("history"));
   const head = h(
     "header",
     { class: "chat-head" },
@@ -98,6 +99,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
             null,
             h("a", { href: mailHref(source), dataset: source.chat ? {} : { nav: "" }, target: source.chat ? "_blank" : null }, `[${source.n}] ${source.subject}`),
             source.sender ? h("small", null, ` · ${source.sender}`) : null,
+            source.vendor ? h("small", null, " · ", h("a", { href: vendorUrl(source.vendor.key), dataset: { nav: "" } }, `Vendor page: ${source.vendor.where}`)) : null,
             source.fraud ? h("span", { class: "chip chip-danger" }, "fraud check") : source.caution ? h("span", { class: "chip chip-warn" }, "Check before paying") : null
           )
         )
@@ -454,12 +456,15 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       );
       return;
     }
+    let day = ""; // a line says the day above the first question of each
     replace(
       log,
-      turns.map((turn) => {
+      turns.flatMap((turn) => {
         const el = turnEl(turn);
         elements.set(turn, el);
-        return el;
+        if (turn.role !== "user" || !turn.at || dayWord(turn.at) === day) return [el];
+        day = dayWord(turn.at);
+        return [h("p", { class: "msg-day" }, chatWhen(turn.at)), el];
       })
     );
     log.scrollTop = log.scrollHeight;
@@ -708,7 +713,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     clearTimeout(lookTimer);
     // null: about all mail, whatever is open; none given: the email in scope.
     const about = emailId === null ? null : emailId || (scope && !scopeOff ? scope.id : null);
-    turns.push({ role: "user", text: question });
+    turns.push({ role: "user", text: question, at: new Date().toISOString() });
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     turns.push(answer);
     const talk = (live = { id: chatId, title: title.textContent, turns, files });
@@ -818,7 +823,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
       if (error.name === "AbortError") answer.stopped = true;
-      else if (error.status === 409) refused = error.message; // another answer is being written: nothing was asked
+      // Another answer is being written (409), or the database could not take the question (503): nothing was asked.
+      else if (error.status === 409 || error.status === 503) refused = error.message;
       else answer.text = (answer.text ? answer.text + "\n\n" : "") + inSentence(error, (why) => `Something went wrong (${why}). Try again.`);
     }
     // Stopped, out of time or failed while it still thought: the box closes and keeps how long it thought, rather
@@ -906,20 +912,27 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       saved.map((item) =>
         h(
           "li",
-          { class: `chat-history-item${item.id === chatId ? " current" : ""}` },
+          { class: `chat-history-item${item.id === chatId ? " current" : ""}`, dataset: { id: item.id } },
           h(
             "button",
-            { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); load(item.id); } },
+            { type: "button", class: "chat-history-open", onclick: () => { closeHistory(); input.focus({ preventScroll: true }); load(item.id); } },
             h("b", null, item.title || "Files only"),
-            h("small", null, `${whenSaid(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
+            h("small", null, `${chatWhen(item.updated_at)} · ${plural(item.questions, "question")}${item.files ? ` · ${plural(item.files, "file")}` : ""}`)
           ),
-          h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": "Delete this conversation", onclick: () => remove(item.id) }, icon("x", 14))
+          h("button", { type: "button", class: "icon-btn", title: "Delete this conversation", "aria-label": `Delete conversation: ${item.title || "Files only"}`, onclick: () => remove(item.id) }, icon("x", 14))
         )
       ),
       total > saved.length
         ? h("li", { class: "chat-history-empty" }, `The newest ${saved.length} of ${total}. `, h("button", { type: "button", class: "btn btn-sm", onclick: () => showMore(limit) }, "Show more"))
         : null
     );
+  }
+
+  // A conversation deleted: the keys go to the one that took its place, else to the search box.
+  function focusRow(at) {
+    if (history.hidden) return;
+    const rows = historyList.querySelectorAll(".chat-history-open");
+    (rows[Math.min(Math.max(at, 0), rows.length - 1)] || historySearch).focus();
   }
 
   // The first conversation it brings has the focus, as the button pressed is gone.
@@ -930,7 +943,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   }
 
   async function remove(id) {
-    if (!window.confirm("Delete this conversation and the files added to it?")) return;
+    if (!(await confirmAfterKeys("Delete this conversation and the files added to it?"))) return;
     try {
       await postJSON(`/chats/${encodeURIComponent(id)}/delete`);
     } catch (error) {
@@ -939,13 +952,16 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     // An answer being written in another conversation goes on.
     const other = Boolean(live && live.id !== id);
     if (live && !other) stop();
+    const at = [...historyList.querySelectorAll(".chat-history-item")].findIndex((row) => row.dataset.id === id);
     if (id === chatId) newChat({ keepAnswer: other });
-    showHistory();
+    await showHistory();
+    focusRow(at);
   }
 
   function toggleHistory() {
     history.hidden = !history.hidden;
     historyBtn.classList.toggle("on", !history.hidden);
+    historyBtn.setAttribute("aria-expanded", String(!history.hidden));
     if (!history.hidden) {
       showHistory();
       historySearch.focus();
@@ -954,8 +970,11 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   function closeHistory() {
     if (history.hidden) return false;
+    const inside = history.contains(document.activeElement);
     history.hidden = true;
     historyBtn.classList.remove("on");
+    historyBtn.setAttribute("aria-expanded", "false");
+    if (inside) historyBtn.focus(); // not left on something out of sight
     return true;
   }
 

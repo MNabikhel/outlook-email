@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from email.message import EmailMessage
 from email.utils import formataddr, format_datetime
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 from pathlib import Path
 from types import SimpleNamespace
@@ -42,8 +42,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, version, vision,
+    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
+    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -110,6 +110,8 @@ def _shortdt(context, value) -> str:
 
 templates.env.filters["shortdt"] = _shortdt
 templates.env.filters["opening"] = documents.opening
+# A vendor's key in a link: a "/" of its own is encoded too, or a browser drops "/./" and opens another vendor.
+templates.env.filters["key_in_path"] = lambda key: quote(key, safe="~@")
 
 
 @pass_context
@@ -127,8 +129,10 @@ def _task_day(context, action, plain: str = "") -> str:
     """The day of a task: "Mon Dec 28", or "Asked for by Tue Dec 22" for a bill its sender asks for before it falls due."""
     today = context.get("today")
     if today and action.status == ActionStatus.OPEN and (day := action.asked_for(today)):
-        return f"{'asked' if plain else 'Asked'} for by {_shortday(context, day)}"
-    return f"{plain}{_shortday(context, action.due_on(today) if today and action.status == ActionStatus.OPEN else action.due_date) or ('unspecified' if plain else '—')}"
+        late = action.late(today)
+        said = f"{'asked' if plain or late else 'Asked'} for by {_shortday(context, day)}"
+        return f"{'overdue' if plain else 'Overdue'} · {said}" if late else said
+    return f"{plain}{_shortday(context, action.due_on(today) if today else action.due_date) or ('unspecified' if plain else '—')}"
 
 
 templates.env.filters["task_day"] = _task_day
@@ -417,7 +421,11 @@ class ProcessJob:
             with local_llm.stop_slot(self._slot):
                 result, state, error = target(self.progress), "done", ""
         except Exception as exc:  # the page shows the error instead of a dead spinner
-            result, state, error = None, "error", trouble.said(exc) or str(exc)
+            result, state, error = None, "error", trouble.said(exc) or trouble.folder_blocked(exc)
+            if not error:
+                error = str(exc)
+                if self.about is None:  # Process new mail: the computer's known troubles say what to do, this one doesn't
+                    error = f"{error.rstrip('. ')}. Press Process new mail to try again. If it stops again, close CloseDesk and open it again."
         self._finish(state, result, error)
 
     def _finish(self, state: str, result: dict | None, error: str) -> None:
@@ -462,6 +470,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     # What was done about the CloseDesk shortcut as this one opened, for the first page that asks (cli._serve).
     app.state.shortcut_note = shortcut.Note()
 
+    # Said on every page: the folder is synced or on a network drive; another computer has turned up (cli.py).
+    app.state.mark = None
+    place_warnings = shared_folder.warnings(settings)
+
+    def folder_warnings() -> list[str]:
+        other = app.state.mark.other if app.state.mark else ""
+        return ([shared_folder.opened_elsewhere(other)] if other else []) + place_warnings
+
+    app.state.folder_warnings = folder_warnings
+
     def board_date(sample: bool | None = None):
         """Today, or the sample's date when only the sample mailbox is loaded (``sample``: whether it is, when
         already known). What was put away until this day (later.py) is brought back before anything is shown."""
@@ -482,11 +500,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         base_job = job.snapshot()
         base = {
             "request": request,
+            "folder_warnings": folder_warnings(),
             "settings": settings,
             "display_tz": settings.tz,
             "counts": counts,
             # Read by the strip at the top when no model runs, which shows it in the place of what waits for one.
-            "due_today": lambda: sum(1 for action, _email in store.list_actions(status="open", due_on_or_before=today.isoformat()) if action.due_on(today.isoformat()) == today.isoformat()),
+            "due_today": lambda: sum(1 for action, _email in store.list_actions(status="open", due_on_or_before=today.isoformat()) if action.due_on(today.isoformat()) == today.isoformat() and not action.late(today.isoformat())),
             **services.today_fields(today, sample=sample),
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
@@ -509,6 +528,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice_key": request.query_params.get("notice", ""),
             "workspace_url": _in_workspace(request),
             "done_said": _done_said(request.query_params),
+            # The vendors' pages (vendor_page.py): of the sender of an email in a list, by its id.
+            "senders_page": lambda: vendor_page.index(store, settings).sender_link,
             # Whether marking this email done takes a bill off Bills to pay.
             "brings_bill": lambda email_id: bool(services.bills_leaving(store, settings, email_id, date.fromisoformat(base["today"]))),
             # This page's own address, for a form on it to come back to: as it is now, without that notice.
@@ -518,6 +539,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "finance": profile == "finance",
             "graph_sign_in": app.state.graph_sign_in.view(store, settings),
             "coding_counts": services.coding_counts(store, settings),
+            "mail_mark": lambda: services.mail_mark(store, settings),
             "closedesk": updates.status(store, settings),
             "appearance": appearance.current(store),
             # Update waits for mail the person asked to be processed, not for what CloseDesk reads by itself.
@@ -566,15 +588,26 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise exc
         backups.note_damage(settings, exc)
         logging.getLogger(__name__).warning("Couldn't answer %s: %s", request.url.path, exc)
+        return cant_show(request, said, 503)
+
+    async def own_fault(request: Request, exc: Exception):
+        """A fault of CloseDesk's own, or CloseDesk-Update put another version's files under this one: said in words, not
+        as "Internal Server Error" alone on a page. (The error itself is raised again after this, and logged.)"""
+        if trouble.said(exc, settings.data_dir):  # met while a page saying what was refused was made
+            return await computer_trouble(request, exc)
+        return cant_show(request, trouble.UPDATED_UNDER if version.replaced() else trouble.OWN_FAULT, 500)
+
+    def cant_show(request: Request, said: str, status: int):
         if not _wants_page(request):
-            return JSONResponse({"detail": said}, status_code=503)
+            return JSONResponse({"detail": said}, status_code=status)
         # The page itself reads nothing from the database. A form isn't sent again by "Try again".
         here = _local_path(f"{request.url.path}?{request.url.query}", "/") if request.method == "GET" else "/"
         html = templates.env.get_template("trouble.html").render(said=said, back=_came_from(request), again=here, pressed=request.method != "GET")
-        return HTMLResponse(html, status_code=503, headers={"Cache-Control": "no-store"})
+        return HTMLResponse(html, status_code=status, headers={"Cache-Control": "no-store"})
 
     app.add_exception_handler(sqlite3.DatabaseError, computer_trouble)
     app.add_exception_handler(OSError, computer_trouble)
+    app.add_exception_handler(Exception, own_fault)
 
     def refused_page(request: Request, status: int, said: str):
         return render(request, "error.html", page="", status_code=status, status=status, said=said, back=_came_from(request))
@@ -584,11 +617,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not store.list_emails(limit=1):
             return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
         today = board_date()
-        payload = services.digest_now(store, settings, today, whole=True)
+        payload = services.digest_now(store, settings, today, whole=True, wait=False)
         return render(
             request,
             "morning.html",
             day=today_page.board(store, settings, today, payload),
+            copied=services.focus_copies(store, settings, today, payload["focus"]),
             first_rows=FOCUS_LIMIT,
             # A mailbox with thousands of open tasks made this page five megabytes: the first of them, and a link to all.
             most_rows=None if all else today_page.FOCUS_SHOWN,
@@ -748,13 +782,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             filter_importance=importance,
             filter_category=category,
             query=q,
+            vendors_found=vendor_page.find(store, settings, q) if q else [],
             heading="Filtered mail" if any([importance, category, flag, q]) else "All mail",
             **more_link(request, emails, store.count_emails(**filters), limit),
         )
 
     @app.get("/inbox/{email_id}", response_class=HTMLResponse)
     def email_detail(request: Request, email_id: str):
-        statements.refresh(store, settings)  # before the email is read: its task's title may change
+        statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
         email = store.get_email(email_id)
         if not email:
@@ -785,7 +820,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             locked=fraud.attachments_locked(email),
             findings=services.findings(store, email),
             tasks=on_hold.titled(store, email.actions),
+            copied=bills.copies(store, settings, board_date(), email.actions),
             paying=paying,
+            vendor_links=vendor_page.links_of(store, settings, email.id, paying),
             read=bills.read_facts(email, paying, company.ours(store, settings)),
             said=pay_word.said_in(store, settings, email),
             today=board_date().isoformat(),
@@ -805,9 +842,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
         return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
 
-    def drawn(att) -> bool:
-        """Whether its page shows the file as it looks, as in the workspace (static/ui/preview.js)."""
-        return sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") and not why_unreadable(att)
+    def drawn(att) -> str:
+        """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or
+        another picture the browser can't show, "sheet" for a workbook, document, deck or zip; "" for none."""
+        if why_unreadable(att):
+            return ""
+        if vision.readable_file(att.filename) and Path(att.filename).suffix.lower() not in agent.VIEWABLE:
+            return "pages" if vision.can_render() else ""
+        return "sheet" if sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") else ""
 
     def file_cards(email) -> list[dict]:
         cards = []
@@ -857,7 +899,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "file.html",
             # Finding in a file and an answer's source go by its text, so the page shows that instead then.
-            look=not locked and kept and email.source != "chat" and drawn(att),
+            look=drawn(att) if not locked and kept and email.source != "chat" else "",
             page="inbox",
             email=email,
             att=att,
@@ -972,6 +1014,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "fraud.html",
             page="fraud",
+            # Trusting one of these can let held mail go, so the page asks first.
+            held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000)})),
             configured=settings.trusted_domain_list,
             domains=[row for row in entries if row["kind"] == "domain"],
             senders=[row for row in entries if row["kind"] == "sender"],
@@ -1033,6 +1077,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "_preview.html",
             email=email,
             tasks=on_hold.titled(store, email.actions),
+            copied=bills.copies(store, settings, board_date(), email.actions),
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
             sent_to=open_email.sent_to(email),
@@ -1264,7 +1309,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/chats")
     def chat_list(q: str = "", limit: int = 100):
         """The past conversations, the newest ``limit`` of them, and how many there are (``total``)."""
-        rows = store.list_chats(q[:100], limit=-1)
+        rows = chats.search(store, q[:100])
         return JSONResponse({"chats": rows[: max(1, limit)], "total": len(rows)})
 
     @app.post("/chats")
@@ -1328,6 +1373,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     problems.append(str(exc))
                 except Exception as exc:  # a damaged file is reported, the others still go in
                     why = trouble.said(exc, settings.data_dir)
+                    if not why and isinstance(exc, PermissionError):
+                        why = "CloseDesk isn't allowed to save it in its data folder. Check that the folder isn't read-only, then add it again."
                     problems.append(f"{name} wasn't added. {why}" if why else f"{name}: couldn't be read ({type(exc).__name__}).")
         for upload in files[chats.MAX_FILES :]:
             problems.append(f"{upload.filename or 'file'} wasn't added: up to {chats.MAX_FILES} files can be added at once.")
@@ -1350,10 +1397,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return render(request, "chat_window.html", page="chat", email=store.get_email(email) if email else None)
 
     @app.post("/inbox/{email_id}/correct")
-    def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form("")):
+    def correct_category(email_id: str, category: str = Form(...), reason: str = Form(""), next: str = Form(""), release: str = Form("")):
         fallback = f"/inbox/{email_id}"
         with service_errors(invalid=400, back=lambda why: _with_notice(next, fallback, why, "correct")):
-            notice = services.correct_category(store, settings, email_id, category, reason, now=board_now())
+            notice = services.correct_category(store, settings, email_id, category, reason, now=board_now(), release=release == "1")
         return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
     @app.post("/lessons/{correction_id}/forget")
@@ -1415,9 +1462,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             **pages,
         )
 
+    @app.get("/vendor/{key:path}", response_class=HTMLResponse)
+    def vendor(request: Request, key: str):
+        """All that is known of one vendor (vendor_page.py)."""
+        found = vendor_page.page(store, settings, key, board_date())
+        if found is None:
+            raise HTTPException(404, vendor_page.NOBODY)
+        return render(request, "vendor.html", page="bills", v=found)
+
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
-        return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED)
+        return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED,
+                      older=sort_again.older_said(store))
 
     @app.post("/bills/pay")
     def pay_mark(
@@ -1456,6 +1512,30 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             content="\ufeff" + bills.as_csv(bills.board(store, settings, board_date())),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-bills.csv"},
+        )
+
+    @app.get("/month-end", response_class=HTMLResponse)
+    def month_end_page(request: Request, month: str = Query("")):
+        today = board_date()
+        return render(request, "month_end.html", page="month-end", found=month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today))))
+
+    @app.post("/month-end/mark")
+    def mark_month_end(month: str = Form(""), item: str = Form(""), tick: str = Form(""), note: str = Form(""), amount: str = Form(""), was: str = Form("")):
+        """Tick ("1") or untick ("0") a row, or keep a note on it."""
+        back = f"/month-end?{urlencode({'month': month})}"
+        with service_errors(invalid=400, back=lambda why: _with_notice(back, "/month-end", why, month_end.place(item))):
+            # "=" goes before the note the form started from, so that "no note" can be told from nothing sent.
+            month_end.mark(store, settings, board_date(), month, item, ticked={"1": True, "0": False}.get(tick), note=None if tick else note, amount=amount, was=was[1:] if was.startswith("=") else None)
+        return RedirectResponse(_with_notice(back, "/month-end", {"1": "month-ticked", "0": "month-unticked"}.get(tick, "month-noted"), month_end.place(item)), status_code=303)
+
+    @app.get("/month-end.csv")
+    def month_end_csv(month: str = Query("")):
+        today = board_date()
+        found = month_end.board(store, settings, today, month_end.month_of(month, today))
+        return Response(
+            content="\ufeff" + month_end.as_csv(found),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=closedesk-month-end-{found['month']}.csv"},
         )
 
     @app.post("/coding/check")
@@ -1498,17 +1578,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def actions_page(request: Request, status: str = "open"):
         status = status if status in ("open", "done", "all") else "open"
         today = board_date()
-        statements.refresh(store, settings)
+        statements.refresh(store, settings, wait=False)
         on_hold.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        before = store.list_actions(status="open", due_on_or_before=(today - timedelta(days=1)).isoformat())
-        overdue = [action for action, _email in before if (action.due_on(today.isoformat()) or "") < today.isoformat()]
+        overdue = [action for action, _email in store.list_actions(status="open") if action.late(today.isoformat())]
         return render(
             request,
             "actions.html",
             page="actions",
             rows=rows,
+            copied=bills.copies(store, settings, today, [action for action, _email in rows]),
             status=status,
             overdue_count=len(overdue),
         )
@@ -1884,7 +1964,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         statements.refresh(store, settings)
         on_hold.refresh(store, settings)
         return Response(
-            content=export_actions_csv(store).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
+            content=export_actions_csv(store, board_date().isoformat()).encode("utf-8-sig"),  # with the mark that says it is UTF-8, for Excel (bills.csv)
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-actions.csv"},
         )
@@ -1911,7 +1991,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         model = check_model(settings)
         try:
             emails = store.counts()["emails"]
-        except sqlite3.OperationalError:  # the disk is full, say: CloseDesk is open all the same, and says it is this one
+        except sqlite3.Error:  # the disk is full, or the database damaged: CloseDesk is open all the same, and says it is this one
             emails = None
         return {
             "ok": True,
@@ -2052,25 +2132,30 @@ def _done_said(params) -> str:
     if "notice" in params:
         return ""
     if params.get("last") in _TICKED:
-        return f"Task done.{_TICKED[params['last']]} It is under Action items, Done, if you want it back."
+        return f"Task done.{_TICKED[params['last']]} It is under Tasks, Done, if you want it back."
     if not params.get("closed", "").isdigit():
         return ""
     tasks, bills = int(params["closed"]), params.get("bills", "")
     along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
     off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
-    call = " The call to make before paying stays in Action items." if params.get("call") == "1" else ""
+    call = " The call to make before paying stays in Tasks." if params.get("call") == "1" else ""
     return f"Marked done{along}.{call}{off} It is in All mail, where Undo done puts it back."
 
 
 def _in_workspace(request: Request) -> str:
     """The workspace's page of what this classic page shows; its Today for what only the classic view has."""
-    path, asked = request.url.path.rstrip("/"), request.query_params
+    # The path as it was asked, read once: request.url would cut it at a "?" or "#" that is part of a vendor's key.
+    path, asked = request.scope["path"].rstrip("/"), request.query_params
     if found := re.fullmatch(r"/inbox/([^/]+)(?:/files/(\d+))?", path):
         return f"/app/mail/{found[1]}" + (f"/file/{found[2]}" if found[2] else "")
     if path == "/inbox":
         return "/app/all" + (f"?{urlencode({'q': asked['q']})}" if asked.get("q") else "")
+    if path.startswith("/vendor/"):
+        return f"/app/vendor/{quote(path.removeprefix('/vendor/'), safe='@~')}"
     if path.removeprefix("/folder/") in FOLDER_LABELS:
         return f"/app{path}" + ("?done=1" if asked.get("done") == "1" else "")
+    if path == "/month-end":
+        return "/app/month-end" + (f"?{urlencode({'month': asked['month']})}" if asked.get("month") else "")
     if path in ("/actions", "/coding"):
         return {"/actions": "/app/tasks", "/coding": "/app/coding"}[path] + (f"?{urlencode({'status': asked['status']})}" if asked.get("status") else "")
     return f"/app{path}" if path in ("/later", "/fraud", "/bills", "/digest", "/settings") else "/app"

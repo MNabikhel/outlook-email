@@ -11,12 +11,14 @@ from __future__ import annotations
 import re
 from decimal import Decimal, InvalidOperation
 
+from controller_inbox.patterns import when_used
+
 _CURRENCY = r"(?:(?:US|CA?|MX|AU?|NZ)\$|[$€£]|USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
 # A minus: the hyphen, or the minus sign a spreadsheet or a PDF prints (U+2212).
 _MINUS = "-\N{MINUS SIGN}"
 _SIGNS = r"\-\u2212"
 # What may stand round the figure: brackets, signs, a currency mark; then "CR" or "DR".
-_SHAPE = re.compile(
+_SHAPE = when_used(
     r"(?i)^\s*(?P<lead>(?:[(+" + _SIGNS + r"\s]|" + _CURRENCY + r")*?)"
     r"(?P<figure>[.,]?\d(?:[\d.,]*\d)?)"
     r"(?P<tail>(?:[)" + _SIGNS + r"\s]|" + _CURRENCY + r")*?)"
@@ -24,12 +26,22 @@ _SHAPE = re.compile(
 )
 # A figure with its thousands mark (group 1) and, after it, the other mark for the decimals: 1,234.56 or 1.234,56.
 # A figure with one mark and three figures after it ("1,234", "1.234") is in thousands.
-_GROUPED = re.compile(r"\d{1,3}(?:([.,])\d{3})+(?:(?!\1)[.,](\d+))?")
-_PLAIN = re.compile(r"\d*(?:[.,](\d+))?")
+_GROUPED = when_used(r"\d{1,3}(?:([.,])\d{3})+(?:(?!\1)[.,](\d+))?")
+_PLAIN = when_used(r"\d*(?:[.,](\d+))?")
 # Currencies printed with a decimal point: there "3.459" is three and a bit, not three thousand.
-_POINT_CURRENCY = re.compile(r"(?i)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP")
+_POINT_CURRENCY = when_used(r"(?i)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP")
 # Thousands apart by a space, as in France and the Nordics: "3 480,00". Only with its cents, so "2 500 pcs" isn't one.
-_SPACED = re.compile(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?=,\d{2}(?!\d))")
+_SPACED = when_used(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?=,\d{2}(?!\d))")
+# Thousands apart by an apostrophe, as in Switzerland: "12'480.00", "CHF 12'480", "12'480.-". Only with its cents or its
+# currency, so feet and inches are none.
+_APOSTROPHES = when_used(
+    r"(?<![\w.,'\u2019])\d{1,3}(?:['\u2019]\d{3})+(?=\.(?:\d{2}(?!\d)|[-\u2013\u2014])|\s?CHF\b)|(?:(?<=CHF)|(?<=CHF[ \u00a0])|(?<=Fr\.\s))\d{1,3}(?:['\u2019]\d{3})+(?![\d'\u2019])"
+)
+
+
+def with_commas(text: str) -> str:
+    """The text with a Swiss figure's apostrophes written as commas: "12'480.00" is 12,480.00, not 480.00."""
+    return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), text)
 
 
 def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | None:
@@ -37,7 +49,7 @@ def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | N
 
     ``decimal`` is the decimal mark when the caller knows it ("." for figures read as US style): the other mark
     then only groups the figures, wherever it stands ("1,23,456" is 123456), and "1.234" is one and a bit."""
-    text = _SPACED.sub(lambda spaced: re.sub(r"\s", "", spaced.group(0)), text or "")
+    text = _SPACED.sub(lambda spaced: re.sub(r"\s", "", spaced.group(0)), with_commas(text or ""))
     shape = _SHAPE.match(text)
     if not shape:
         return None

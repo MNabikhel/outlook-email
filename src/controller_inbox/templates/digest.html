@@ -47,7 +47,7 @@
 <p class="lede">
   {{ payload.date_long or payload.date }}.
   {% if payload.window %}Covers mail since {{ payload.window.since_label }}; open tasks carry over until you mark them done.{% endif %}
-  {% if payload.kpis.waiting_on_bionic and payload.kpis.read_by_bionic %}{{ payload.kpis.waiting_on_bionic }} were sorted by the scripts alone; no local model had read them yet.{% endif %}
+  {% if payload.kpis.waiting_on_bionic and payload.kpis.read_by_bionic %}{{ payload.kpis.waiting_on_bionic }} were sorted by CloseDesk's own rules; no local model had read them yet.{% endif %}
 </p>
 {% if written %}
 <p class="muted digest-written">{{ written }}.{% if payload.date == as_of %} <span class="written-hint">What you have done since is still on it: <b>Rebuild today's digest</b> writes it again.</span>{% endif %}</p>
@@ -87,7 +87,7 @@
 
 {% if payload.new_mail is defined %}
 <h2 class="section-title">What came in since {{ payload.window.since_label }} <small>{{ payload.kpis.emails }} email{{ '' if payload.kpis.emails == 1 else 's' }}{% if payload.kpis.dealt_with %}, {{ payload.kpis.dealt_with }} done or put away{% endif %}</small></h2>
-<section class="split three">
+<section class="split three own-height">
   {% for folder, heading in [('important', 'Needs you'), ('informational', 'Worth knowing'), ('reference', 'Filed for reference')] %}
   <article class="panel">
     <h3>{{ heading }} <small class="muted">{{ payload.new_mail[folder] | length }}</small></h3>
@@ -97,12 +97,12 @@
 </section>
 {% endif %}
 
-<section class="split">
+<section class="split own-height">
   <article class="panel">
     <h3>Overdue</h3>
-    {{ item_list(payload.overdue_actions, 'Nothing overdue.', False) }}
+    {{ item_list(payload.overdue_actions, 'Only the check of held email, listed above.' if payload.kpis.overdue_actions else 'Nothing overdue.', False) }}
     <h3>Due today</h3>
-    {{ item_list(payload.due_today, 'Nothing due today.', False) }}
+    {{ item_list(payload.due_today, 'Only the check of held email, listed above.' if payload.kpis.due_today else 'Nothing due today.', False) }}
     <h3>Also coming up in the next 7 days</h3>
     {% include "_coming_up.html" %}
   </article>
@@ -121,7 +121,7 @@
   <article class="panel">
     {% set undated = payload.undated_actions or [] %}
     <h3>Open tasks with no due date{% if undated %} <small>{{ undated | length }}</small>{% endif %}</h3>
-    {{ item_list(undated[:8], 'Nothing undated is open.', False) }}
+    {{ item_list(undated[:8], 'None.', False) }}
     {% if undated | length > 8 %}
     <details><summary>Show {{ undated | length - 8 }} more</summary>{{ item_list(undated[8:], '', False) }}</details>
     {% endif %}
@@ -130,7 +130,7 @@
 </section>
 
 <details class="panel">
-  <summary>Markdown copy (paste into an email or notes)</summary>
+  <summary>Text to paste into an email or notes</summary>
   <pre class="body">{{ digest.markdown }}</pre>
 </details>
 {% else %}

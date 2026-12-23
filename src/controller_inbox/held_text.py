@@ -15,29 +15,30 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from controller_inbox import memo
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.store import Store
 
-_WORD = re.compile(r"[^\W_]+")
+_WORD = when_used(r"[^\W_]+")
 # Where a sentence ends: not at a line's end, which a mail program puts anywhere.
-_END = re.compile(r"[.!?:]+(?=\s|$)|\n[^\S\n]*\n")
+_END = when_used(r"[.!?:]+(?=\s|$)|\n[^\S\n]*\n")
 # Shorter ones ("Thank you for your business.") are said by everyone.
 MIN_WORDS = 6
 # And so are these, however long.
-_COMMON = re.compile(
+_COMMON = when_used(
     r"\b(?:any\s+(?:\w+\s+)?questions?|hope\s+(?:you|this|all|everything)|thank(?:s|\s+you)\s+(?:for|in|so|again|very)|(?:please\s+)?(?:find|see)\s+(?:the\s+)?attached|"
     r"(?:is|are)\s+attached\s+for\s+your|hesitate\s+to|let\s+(?:me|us)\s+know|look(?:ing)?\s+forward|have\s+a\s+(?:great|good|nice|lovely)|"
     r"at\s+your\s+(?:earliest\s+)?convenience|get\s+back\s+to\s+(?:me|us|you)|feel\s+free)\b",
     re.I,
 )
 # Below it comes the signature, which stands under every email of that sender's.
-_CLOSING = re.compile(
+_CLOSING = when_used(
     r"^[^\S\n]*(?:(?:best|kind|warm|with\s+kind)\s+)?(?:regards|wishes|best|sincerely|yours\s+\w+|cheers|thanks|thank\s+you|many\s+thanks)[ ,.!]*$",
     re.I | re.M,
 )
 # A number, an amount or a masked account: four digits or more that are no year and no date.
-_FIGURE = re.compile(r"(?<![\d/.,-])(?!(?:19|20)\d\d(?![\d/.,-]*\d))(?!\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b)\d(?:[,.]?\d){3,}")
+_FIGURE = when_used(r"(?<![\d/.,-])(?!(?:19|20)\d\d(?![\d/.,-]*\d))(?!\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}\b)\d(?:[,.]?\d){3,}")
 
 
 @dataclass(frozen=True)
@@ -199,7 +200,7 @@ def begins(body: str, held: HeldText) -> int | None:
     return _with_header(body, start, held)
 
 
-_TIME = re.compile(r"\d{1,2}[:.h]\d{2}|\b(?:19|20)\d\d\b")
+_TIME = when_used(r"\d{1,2}[:.h]\d{2}|\b(?:19|20)\d\d\b")
 
 
 def _with_header(body: str, start: int, held: HeldText) -> int:

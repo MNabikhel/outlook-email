@@ -15,7 +15,7 @@
   {% if locked_copy %}
   <p class="warn-box">{{ locked }}</p>
   {% elif locked %}
-  <p class="warn-box">This email may be payment fraud, so its files don't open: not their text, and not for Ask CloseDesk. Verify it by phone, then <a data-full href="/inbox/{{ email.id }}#fraud">mark the email safe</a>.</p>
+  <p class="warn-box">This email may be payment fraud, so its files don't open: not their text, and not for Ask CloseDesk. Verify it by phone, then <a data-full href="/inbox/{{ email.id }}#fraud">mark the email Not fraud</a>.</p>
   {% else %}
   <div class="mail-tools">
     <form method="get" action="/inbox/{{ email.id }}/files/{{ n }}#found" class="file-search" role="search">
@@ -64,7 +64,7 @@
   {% set drawn = look and not found and target is none %}
   {% if drawn %}
   {# Drawn by static/ui/classic.js; until it is, or when it can't be, the text below is open. #}
-  <section class="file-look" data-look data-id="{{ email.id }}" data-n="{{ n }}" aria-label="The file as it looks" hidden></section>
+  <section class="file-look" data-look="{{ look }}" data-id="{{ email.id }}" data-n="{{ n }}" aria-label="The file as it looks" hidden></section>
   {% elif look %}
   <p><a href="/inbox/{{ email.id }}/files/{{ n }}">See the file as it looks</a></p>
   {% endif %}

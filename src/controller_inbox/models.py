@@ -7,6 +7,8 @@ from enum import Enum
 from typing import Any
 
 from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.patterns import when_used
+from controller_inbox.trick_shapes import NOT_A_BILL
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
@@ -314,7 +316,7 @@ class AttachmentRecord:
 
 # In the detail of the task to enter a bill, after "Due Dec 24, 2026.": the day its sender asks for it (actions.py).
 ASKED_FOR_BY = " They ask for it by "
-_OWN_DAY = re.compile(r"\bDue ([A-Z][a-z]{2} \d{1,2}, \d{4})\b")
+_OWN_DAY = when_used(r"\bDue ([A-Z][a-z]{2} \d{1,2}, \d{4})\b")
 
 
 @dataclass
@@ -346,12 +348,21 @@ class ActionItem:
         only after that is it overdue."""
         return self.own_day if self.own_day and self.due_date < today else self.due_date
 
+    def late(self, today: str) -> bool:
+        """Whether it is overdue. A bill goes by its own day, also when its sender names a later day to pay by."""
+        day = self.own_day or self.due_date
+        return bool(day) and day < today
+
+    def shown_day(self, today: str) -> str:
+        """The day to give beside it where nothing else says "asked for by": its own once that is what counts."""
+        return (self.own_day if self.late(today) and self.own_day else self.due_on(today)) or ""
+
     def asked_for(self, today: str) -> str:
         """The day its sender asks for a bill by, until the bill's own day has come; "" when they don't."""
         return self.due_date if self.own_day and (self.due_date >= today or self.own_day > today) else ""
 
 
-# How "Why it was flagged" starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
+# How "Why it is here" (or "Why it was flagged") starts a reason the local model gave, and what CloseDesk's own check of its reading changed.
 MODEL_SAID = "Local model: "
 CHECK_SAID = "Checked: "
 # As these were written before: mail read then shows today's words (``plain_reasons``).
@@ -432,10 +443,15 @@ class EmailRecord:
     @property
     def due_day(self) -> str:
         """When it falls due: the day printed on it, else the one its invoice's terms come to, which its task to enter
-        it has (``invoices.terms_due``); "" for none. The first, when it brings several invoices."""
+        it has (``invoices.terms_due``); "" for none. The first, when it brings several invoices. A trick's deadline is
+        none of yours; an email that only asks you to sign in keeps its day when it names an invoice."""
+        if NOT_A_BILL & set(self.flags) or ("sign_in_asked" in self.flags and not self.extracted.primary_invoice):
+            return ""
         days = sorted(task.own_day or task.due_date for task in self.actions if task.source == "invoice" and task.due_date)
         if self.extracted.several and days:
             return days[0]
+        if not days and any(task.source == "invoice" and task.title.startswith((CHECK_CREDIT, CHECK_CANCELLED)) for task in self.actions):
+            return ""  # its total is a credit, or it is cancelled: no day to pay by
         printed = self.extracted.primary_due
         # The day the email asks for a bill by isn't the day on the bill.
         return next((task.own_day for task in self.actions if task.own_day and task.due_date == printed), printed) or (days[0] if days else "")
@@ -469,6 +485,11 @@ class EmailRecord:
     def amount_shown(self) -> str:
         return "" if self.amount_unclear else self.extracted.primary_amount_text
 
+
+# How the task for an invoice whose total is a credit starts.
+CHECK_CREDIT = "Check credit"
+# And the task for an email that only says an invoice is cancelled.
+CHECK_CANCELLED = "Check cancelled"
 
 EVERYDAY_CATEGORIES = frozenset(
     {

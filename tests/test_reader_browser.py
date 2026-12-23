@@ -105,11 +105,11 @@ def test_redo_keeps_the_reply_until_the_new_one_has_come_and_can_be_undone(site,
         waiting.set()
 
     page.route("**/draft", slowly)
-    page.click(".draft button:has-text('Redo')")
+    page.click(".draft button:has-text('Write it again')")
     page.wait_for_function("() => document.querySelector('.draft-note').textContent.startsWith('Writing')")
     # Nothing typed now could be written over: the box waits.
     assert page.input_value(DRAFT) == MINE and page.get_attribute(DRAFT, "readonly") is not None
-    assert page.is_disabled(".draft button:has-text('Redo')")
+    assert page.is_disabled(".draft button:has-text('Write it again')")
     answers.pop().fulfill(json={"mode": "model", "text": "A new draft.", "mailto": "mailto:a@b.com?subject=Re&body=A%20new%20draft.", "note": ""})
     page.wait_for_function(f"() => document.querySelector('{DRAFT}').value === 'A new draft.'")
     assert page.get_attribute(DRAFT, "readonly") is None
@@ -117,11 +117,11 @@ def test_redo_keeps_the_reply_until_the_new_one_has_come_and_can_be_undone(site,
     assert page.input_value(DRAFT) == MINE and _mail_link(page)[2] == MINE
 
     # One that fails leaves it alone.
-    page.click(".draft button:has-text('Redo')")
+    page.click(".draft button:has-text('Write it again')")
     page.wait_for_function("() => document.querySelector('.draft-note').textContent.startsWith('Writing')")
     answers.pop().fulfill(status=500, json={"detail": "The model stopped."})
     page.wait_for_function("() => document.querySelector('.draft-note').textContent.startsWith('Couldn')")
-    assert page.input_value(DRAFT) == MINE and page.is_enabled(".draft button:has-text('Redo')")
+    assert page.input_value(DRAFT) == MINE and page.is_enabled(".draft button:has-text('Write it again')")
 
 
 def test_a_closed_reply_can_be_brought_back_and_does_not_come_back_by_itself(site, page):
@@ -167,6 +167,7 @@ def test_a_reply_to_mail_since_held_as_fraud_waits_until_it_is_marked_safe(site,
 
     # Marked safe, it is there again.
     page.click("#rd-fraud button:has-text('Not fraud')")
+    page.click("dialog.sure button:has-text('OK')")
     alert.wait_for(state="detached")
     assert page.input_value(DRAFT) == MINE and link.is_visible()
 
@@ -382,3 +383,25 @@ def test_a_zipped_file_opens_and_an_empty_one_says_so(files, page):
     zipped.locator("a:has-text('Page')").click()
     page.locator(".pv-where", has_text="Page 1 of 1").wait_for()
     page.locator(".pv-box[aria-label='Came in a zip']").wait_for()
+
+
+def test_what_the_keyboard_reaches_going_back_up_is_not_under_the_bar(site, page):
+    """A small laptop at 200%: the bar stays at the top of the pane, and Shift+Tab went to controls hidden under it."""
+    page.set_viewport_size({"width": 683, "height": 384})
+    _drafted(page, site)
+    page.focus("#reader .rd-tasks button, #reader .rd-tasks a, #reader summary >> nth=0")
+    page.locator(".reader-pane").evaluate("pane => pane.scrollTop = 420")
+    hidden = []
+    for _ in range(14):
+        page.keyboard.press("Shift+Tab")
+        covered = page.evaluate(
+            """() => {
+              const at = document.activeElement, bar = document.querySelector('.reader-pane .rd-bar');
+              if (!at.closest('.reader-pane') || bar.contains(at)) return null;
+              const top = at.getBoundingClientRect().top;
+              return top < bar.getBoundingClientRect().bottom ? (at.getAttribute('aria-label') || at.textContent || at.tagName) : null;
+            }"""
+        )
+        if covered:
+            hidden.append(covered)
+    assert hidden == []

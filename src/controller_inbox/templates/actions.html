@@ -1,7 +1,9 @@
 {% extends "base.html" %}
-{% block title %}Action items · CloseDesk{% endblock %}
-{% block heading %}Action items{% endblock %}
+{% from "_copy.html" import copy_note %}
+{% block title %}Tasks · CloseDesk{% endblock %}
+{% block heading %}Tasks{% endblock %}
 {% block body %}
+{% set sender_page = senders_page() %}
 <section class="toolbar">
   <div class="tabs">
     <a class="{{ 'on' if status == 'open' else '' }}" href="/actions?status=open">Open</a>
@@ -9,16 +11,16 @@
     <a class="{{ 'on' if status == 'all' else '' }}" href="/actions?status=all">All</a>
   </div>
   <p class="muted">{{ overdue_count }} overdue · open items stay here until you mark them done.</p>
-  <a class="ghost" href="/export/actions.csv" download>Download CSV</a>
+  <a class="ghost" href="/export/actions.csv" download>Download all tasks as a spreadsheet (CSV)</a>
 </section>
 <section class="table-wrap">
   <table class="mail">
     <thead>
       <tr>
-        <th></th>
+        <th aria-label="Done"></th>
         <th>Priority</th>
         <th>Due</th>
-        <th>Action</th>
+        <th>Task</th>
         <th>From email</th>
         <th>Category</th>
       </tr>
@@ -32,7 +34,7 @@
         <td>
           {% if action.status.value != 'done' %}
           <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
-            <button class="tiny" type="submit">Done</button>
+            <button class="tiny" type="submit" aria-label="Done — {{ action.title }}">Done</button>
           </form>
           {% else %}
           <form method="post" action="/actions/{{ action.id }}/reopen?next={{ back | urlencode }}">
@@ -46,12 +48,13 @@
           <strong>{{ action.title }}</strong>
           {% if email is doubted %}<span class="tag caution">Check before paying</span>{% endif %}
           <small class="why">{{ action.detail }}</small>
+          {{ copy_note(copied.get(action.id)) }}
         </td>
-        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/><small>{{ email.sender_name }}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small>{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="6" class="muted">No action items in this view.</td></tr>
+      <tr><td colspan="6" class="muted">No tasks here.</td></tr>
       {% endfor %}
     </tbody>
   </table>

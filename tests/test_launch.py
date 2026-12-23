@@ -3,6 +3,7 @@ self-check (``doctor``), a dashboard port that is taken, and the one-step update
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import json
 import os
@@ -52,6 +53,7 @@ def launch(tmp_path, monkeypatch):
         module.installs.append(what)
         return module.install_works
 
+    module.really_install = module.install
     monkeypatch.setattr(module, "install", install)
     return module
 
@@ -200,6 +202,47 @@ def test_a_python_download_that_stops_half_way_leaves_the_set_up_as_it_was(tmp_p
     done = start()
     assert done.returncode == 0 and f"ran by {folder / '.venv'}" in done.stdout, done.stdout + done.stderr
     assert not (folder / ".venv" / "mine.txt").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in uv is a shell script")
+def test_a_second_environment_that_cant_be_made_leaves_the_one_there_was(tmp_path):
+    """The Python arrives and then there is no room for the environment: the old one had been removed already, under
+    "Nothing was changed"."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv").mkdir(parents=True)
+    (folder / ".venv" / "mine.txt").write_text("the set-up there is", encoding="utf-8")
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("raise SystemExit('nothing to start')\n", encoding="utf-8")
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text(
+        f'#!/bin/sh\nfor last; do :; done\n[ "$last" = .venv ] && {{ mkdir -p .venv; exit 1; }}\n'
+        f'exec "{sys.executable}" -m venv --without-pip "$last"\n', encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command"), "--get-python"], cwd=folder, text=True, capture_output=True,
+                          env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}, stdin=subprocess.DEVNULL, timeout=300)
+    assert done.returncode == 1 and "Nothing was changed." in done.stdout, done.stdout
+    assert "disk isn't full" in done.stdout, done.stdout
+    assert (folder / ".venv" / "mine.txt").exists()
+    assert not (folder / ".venv-before").exists()
+
+
+def test_a_persons_own_file_in_closedesks_folders_outlives_the_next_updates(launch, monkeypatch, tmp_path):
+    """Saved in docs or scripts, it went to .previous with one update and was deleted with the next."""
+    _whole_folder(launch)
+    (launch.ROOT / "docs" / "My vendor notes.xlsx").write_text("mine", encoding="utf-8")
+    (launch.ROOT / "scripts" / "my list.txt").write_text("also mine", encoding="utf-8")
+    for number in (1, 2, 3):
+        version = {**FULL, "outlook-email-main/scripts/launch.py": f"# launcher {number}\n",
+                   "outlook-email-main/.git_archival.txt": f"commit: {str(number) * 40}\n"}
+        monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=version).as_uri())
+        assert launch.update() == 0
+    kept = launch.ROOT / launch.OWN_FILES
+    assert (kept / "docs" / "My vendor notes.xlsx").read_text(encoding="utf-8") == "mine"
+    assert (kept / "scripts" / "my list.txt").read_text(encoding="utf-8") == "also mine"
+    assert not (kept / "scripts" / "gone.py").exists(), "CloseDesk's own old code isn't the person's"
+    assert not (kept / "docs" / "guide.pptx").exists(), "a file the new version has isn't either"
 
 
 def test_runs_this_folder_only_when_the_installed_code_is_this_folders(launch, monkeypatch, tmp_path):
@@ -426,6 +469,81 @@ def test_an_update_that_meets_an_open_file_changes_nothing_and_names_it(launch, 
     assert "scripts/gone.py" not in after and after[".previous/scripts/gone.py"] == "# old\n"
     assert after[".previous/scripts/launch.py"] == "# old\n" and after["scripts/launch.py"] == "# the new launcher\n"
     assert after["data/closedesk.db"] == "my mail" and not any("unfinished" in name for name in after)
+
+
+@pytest.mark.parametrize("where", ["download", "unpacking", "in place"])
+def test_an_update_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, tmp_path, capsys, where):
+    """It said to try again "when the internet is back", that the download "isn't a CloseDesk update", or to close other
+    windows: none of them frees the disk."""
+    before = _whole_folder(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path, extra=FULL).as_uri())
+
+    def full(*_args, **_options):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    if where == "download":
+        monkeypatch.setattr(launch.shutil, "which", lambda name: None)
+        monkeypatch.setattr("urllib.request.urlopen", full)
+    elif where == "unpacking":
+        monkeypatch.setattr(launch.zipfile.ZipFile, "extractall", full)
+    else:
+        monkeypatch.setattr(launch.shutil, "copyfile", full)
+    assert launch.main(["--update"]) == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and ("nothing was changed" in out or "CloseDesk is as it was." in out), out
+    assert not any(wrong in out for wrong in ("internet", "isn't a CloseDesk", "Close any other", "Traceback")), out
+    assert {name: text for name, text in _files(launch).items() if not name.startswith(".closedesk")} == before
+
+
+FULL_DISK = "error: [Errno 28] No space left on device"
+LOG_FULL = OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize("uv", ["uv", ""], ids=["with uv", "pip alone"])
+@pytest.mark.parametrize("full", [FULL_DISK, LOG_FULL], ids=["said in the log", "the log can't be written either"])
+def test_an_install_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, capsys, uv, full):
+    """It blamed the internet, also where the disk was so full that the set-up log couldn't say why; and yesterday's
+    full disk, further up in the log, was taken for today's."""
+    monkeypatch.setattr(launch, "install", launch.really_install)
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "find_uv", lambda: uv)
+    monkeypatch.setattr(launch.importlib.util, "find_spec", lambda name: name)
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 0, 10**12))
+    says = [full]
+
+    def run(cmd, stdout=None, **_options):
+        if isinstance(says[0], OSError):
+            raise says[0]
+        stdout.write(says[0] + "\n")
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(launch.subprocess, "run", run)
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and "Most often the internet" not in out, out
+    says[0] = "Could not connect"  # freed; now it is the internet
+    assert launch.ensure_packages() == 1
+    out = capsys.readouterr().out
+    assert "Most often the internet" in out and "disk is full" not in out, out
+    # So full that nothing at all is left: whatever the installers said, or couldn't.
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 10**12, 4096))
+    assert launch.ensure_packages() == 1 and "disk is full. Free some space" in capsys.readouterr().out
+
+
+def test_a_full_disk_never_has_the_environment_made_again(launch, monkeypatch, capsys):
+    """An update needs a new package and the disk is full: the environment there was removed to be made again, every
+    package with it, on a disk without room for one."""
+    (launch.ROOT / "pyproject.toml").write_text('[project]\nname = "controller-inbox"\ndependencies = ["surely-not-installed>=1"]\n', encoding="utf-8")
+    launch.install_works = False
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10**12, 10**12, 4096))
+    assert launch.ensure_packages() == 1 and "disk is full. Free some space" in capsys.readouterr().out
+
+
+def test_a_first_set_up_on_a_full_disk_says_to_free_some_space(launch, monkeypatch, capsys):
+    monkeypatch.setattr(launch.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, 1, "", "Error: [Errno 28] No space left on device"))
+    assert launch.create_environment([]) == 1
+    out = capsys.readouterr().out
+    assert "disk is full. Free some space" in out and "python3-venv" not in out, out
 
 
 class _SwitchedOff(BaseException):
@@ -1136,3 +1254,155 @@ def test_the_batch_files_are_ascii_and_never_let_windows_download_a_python_unask
     text = (ROOT / "CloseDesk.bat").read_text(encoding="ascii")
     # Python's install manager installs one when "python" or "py" is run and it has none.
     assert text.index('set "PYTHON_MANAGER_AUTOMATIC_INSTALL=false"') < text.index("call :try")
+
+
+@pytest.mark.parametrize("started", [-31 * 60, 5 * 60], ids=["asleep over half an hour", "the clock set back"])
+def test_an_update_still_running_after_the_laptop_slept_is_left_alone(launch, monkeypatch, started):
+    """The laptop slept in the middle of an update (or its clock was put right): a second double-click took the update
+    for a stale one, removed what it had downloaded and put its files back under it. It still holds the set-up's lock."""
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys, time; sys.path.insert(0, sys.argv[1]); import launch; "
+         "handle = open(sys.argv[2], 'a+b'); launch._lock(handle); print('held', flush=True); time.sleep(60)",
+         str(ROOT / "scripts"), str(launch.ROOT / launch.SETUP_LOCK)],
+        stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        # Running since before it said so (asked of the system, this stand-in started only now).
+        monkeypatch.setattr(launch, "_alive", lambda pid, started=0.0, **_: pid == holder.pid and holder.poll() is None)
+        download = launch.ROOT / ".update-abc"
+        download.mkdir()
+        mark = launch.ROOT / launch.UPDATING_MARK
+        mark.write_text(json.dumps({"pid": holder.pid, "started": time.time() + started, "folder": download.name}),
+                        encoding="utf-8")
+        assert launch.update_under_way()
+        assert download.is_dir() and mark.is_file()
+    finally:
+        holder.kill()
+        holder.wait()
+    # Ended (its window closed): no lock and no program, and what it left goes.
+    assert not launch.update_under_way()
+    assert not download.exists() and not mark.exists()
+
+
+def _damaged(path: Path) -> Path:
+    """The same ZIP with what one file's compressed bytes are spoiled: its list of files still reads."""
+    with zipfile.ZipFile(path, "a", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr("outlook-email-main/big.txt", "a line of text\n" * 2000)
+    with zipfile.ZipFile(path) as bundle:
+        info = bundle.getinfo("outlook-email-main/big.txt")
+    data = bytearray(path.read_bytes())
+    start = info.header_offset + 30 + len(info.filename)
+    data[start:start + 8] = b"\xff" * 8
+    path.write_bytes(bytes(data))
+    return path
+
+
+def test_a_damaged_download_is_said_not_to_be_an_update_rather_than_a_traceback(launch, monkeypatch, tmp_path, capsys):
+    _installed(launch)
+    before = _files(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _damaged(_download(tmp_path)).as_uri())
+    assert launch.update() == 1
+    assert "isn't a CloseDesk update" in capsys.readouterr().out
+    assert {name: text for name, text in _files(launch).items() if not name.startswith(".closedesk")} == before
+
+
+@pytest.mark.parametrize("refused", [PermissionError(errno.EACCES, "Access is denied"),
+                                     FileNotFoundError(errno.ENOENT, "No such file or directory")],
+                         ids=["held by an antivirus", "a path too long for Windows"])
+def test_a_good_download_that_cant_be_unpacked_isnt_called_a_bad_download(launch, monkeypatch, tmp_path, capsys, refused):
+    _installed(launch)
+    before = _files(launch)
+    monkeypatch.setenv("CLOSEDESK_UPDATE_URL", _download(tmp_path).as_uri())
+
+    def cant(*_args, **_options):
+        raise refused
+
+    monkeypatch.setattr(launch.zipfile.ZipFile, "extractall", cant)
+    assert launch.update() == 1
+    out = capsys.readouterr().out
+    assert "couldn't be unpacked" in out and "Nothing was changed" in out and "isn't a CloseDesk update" not in out, out
+    assert {name: text for name, text in _files(launch).items() if not name.startswith(".closedesk")} == before
+
+
+@pytest.mark.parametrize("name", ["CloseDesk.bat", "CloseDesk-Update.bat"])
+def test_a_windows_launcher_calls_itself_so_a_percent_sign_in_the_folder_is_kept(name):
+    """``call`` reads its line a second time: written out there, a folder such as "100% done" or "a^b" lost its sign,
+    and the update (and the start after Update now) said "The system cannot find the path specified"."""
+    text = (ROOT / name).read_text(encoding="ascii")
+    code = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().lower().startswith("rem")]
+    calls = [line for line in code if line.lower().startswith("call ") and ".bat" in line.lower() or
+             line.lower().startswith("call ") and "%~" in line and not line.startswith("call :")]
+    assert not calls, "name it through a variable: call \"%%CLOSEDESK_BAT%%\""
+    assert any(line.startswith('call "%%CLOSEDESK_BAT%%"') for line in code)
+    assert any(line.startswith('set "CLOSEDESK_BAT=%~') for line in code)
+
+
+@pytest.mark.parametrize("app", [False, True], ids=["launcher", "app"])
+def test_a_set_up_folder_moved_where_nothing_can_be_written_says_so(launch, monkeypatch, capsys, app):
+    """Moved to a read-only share (or a folder of another person's) after it was set up, the install that the move asks
+    for failed: it blamed the internet, and with a package missing went on to remove the environment."""
+    told: list = []
+    monkeypatch.setattr(launch, "runs_this_folder", lambda: False)
+    monkeypatch.setattr(launch, "cant_write", lambda: True)
+    monkeypatch.setattr(launch, "install", lambda *what, **k: False)
+    monkeypatch.setattr(launch, "in_venv", lambda: True)
+    monkeypatch.setattr(launch, "tell", lambda text, **k: told.append(text))
+    monkeypatch.setattr(launch, "notice", lambda text, **k: None)
+    monkeypatch.setattr(launch, "APP_LOGS", False)
+    monkeypatch.delenv("CLOSEDESK_APP", raising=False)
+    (launch.ROOT / "pyproject.toml").write_text(
+        '[project]\nname = "controller-inbox"\ndependencies = ["surely-not-installed>=1"]\n', encoding="utf-8")
+    assert launch.main(["--app"] if app else []) == 1
+    said = " ".join(told) if app else capsys.readouterr().out
+    assert "can't write in its folder" in said and "internet" not in said, said
+    os.environ.pop("CLOSEDESK_APP", None)
+
+
+def test_the_mac_mark_is_only_taken_off_once_this_is_closedesks_own_folder():
+    """CloseDesk.command moved on its own into Downloads took the mark off everything there."""
+    text = (ROOT / "CloseDesk.command").read_text(encoding="utf-8")
+    assert text.index('echo "CloseDesk\'s other files aren\'t beside this one."') < text.index("xattr -dr com.apple.quarantine")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in Python is a shell script")
+def test_asking_for_a_python_while_closedesk_is_open_is_refused(tmp_path):
+    """--get-python moved the environment out from under the CloseDesk that was running from it."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv" / "bin").mkdir(parents=True)
+    (folder / ".venv" / "bin" / "python").write_text('#!/bin/sh\ncase "$*" in *open_here*) exit 3 ;; esac\nexit 1\n', encoding="utf-8")
+    (folder / ".venv" / "bin" / "python").chmod(0o755)
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("raise SystemExit('nothing to start')\n", encoding="utf-8")
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text(f"#!/bin/sh\ntouch '{tmp_path / 'fetched'}'\nexit 1\n", encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command"), "--get-python"], cwd=folder, text=True, capture_output=True,
+                          env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}, stdin=subprocess.DEVNULL, timeout=300)
+    assert done.returncode == 1 and "Close CloseDesk first" in done.stdout, done.stdout
+    assert (folder / ".venv" / "bin" / "python").exists() and not (tmp_path / "fetched").exists()
+
+
+def test_open_here_is_only_this_folders_closedesk(monkeypatch):
+    from controller_inbox import doctor
+
+    monkeypatch.setattr(doctor, "listening", lambda host, port: True)
+    for found, moved, expected in (("mine", False, True), ("other", True, True), ("other", False, False), ("", False, False)):
+        monkeypatch.setattr(doctor, "closedesk_on", lambda host, port, found=found: found)
+        monkeypatch.setattr(doctor, "next_port", lambda host, port, moved=moved: (port + 1, moved))
+        assert doctor.open_here() is expected, (found, moved)
+    monkeypatch.setattr(doctor, "listening", lambda host, port: False)
+    monkeypatch.setattr(doctor, "can_open", lambda host, port: True)
+    assert doctor.open_here() is False
+
+
+@pytest.mark.parametrize(("windows", "deep", "said"), [(True, True, True), (True, False, False), (False, True, False)])
+def test_an_install_that_fails_in_a_very_deep_windows_folder_says_that(launch, monkeypatch, capsys, tmp_path, windows, deep, said):
+    """Windows makes no file past about 260 characters, and it was blamed on the internet."""
+    monkeypatch.setattr(launch, "WINDOWS", windows)
+    monkeypatch.setattr(launch, "ROOT", Path("C:/Users/someone") / ("folder " * 20 if deep else "CloseDesk"))
+    assert ("path is very long" in launch._why_install_failed()) is said
+    assert launch._why_install_failed().startswith("Most often the internet") is not said

@@ -2,17 +2,18 @@
 {% block title %}{{ heading }} · CloseDesk{% endblock %}
 {% block heading %}{{ heading }}{% endblock %}
 {% block body %}
+{% set sender_page = senders_page() %}
 {% if blurb %}<p class="lede">{{ blurb }}</p>{% endif %}
 <section class="toolbar">
   <form class="filters" method="get" action="/inbox">
-    <input type="search" name="q" value="{{ query }}" placeholder="Search subject, sender, text, attachments…"/>
-    <select name="importance">
+    <input type="search" name="q" value="{{ query }}" placeholder="Search mail and files" aria-label="Search mail and files"/>
+    <select name="importance" aria-label="Importance">
       <option value="">All importance</option>
       {% for key in ['critical','high','medium','low'] %}
       <option value="{{ key }}" {{ 'selected' if filter_importance == key else '' }}>{{ key | label_imp }}</option>
       {% endfor %}
     </select>
-    <select name="category">
+    <select name="category" aria-label="Category">
       <option value="">All categories</option>
       {% for key, label in doc_labels.items() %}
       <option value="{{ key.value }}" {{ 'selected' if filter_category == key.value else '' }}>{{ label }}</option>
@@ -24,21 +25,23 @@
   {% if showing_done %}<a class="ghost" href="/folder/{{ folder_name }}">Back to open mail</a>
   {% elif done_count %}<a class="ghost" href="/folder/{{ folder_name }}?done=1">Show {{ done_count }} done</a>{% endif %}
   {% endif %}
-  <a class="ghost" href="/export/actions.csv" download>Export actions CSV</a>
 </section>
 
+{% if vendors_found %}<p class="lede">Vendor: {% for one in vendors_found %}<a href="/vendor/{{ one.key | key_in_path }}">{{ one.name }}</a>{% if one.name != one.where %} <span class="muted">{{ one.where }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+{# Where every row is of one category, the column saying it is left out. #}
+{% set one_kind = emails | length > 1 and emails | map(attribute='category') | unique | list | length == 1 %}
 <section class="table-wrap">
-  <table class="mail">
+  <table class="mail{{ ' one-kind' if one_kind }}">
     <thead>
       <tr>
+        {% if folder_name is defined %}<th aria-label="Done"></th>{% endif %}
         <th>Importance</th>
         <th>Received</th>
         <th>From</th>
         <th>Subject / why it flagged</th>
-        <th>Category</th>
+        <th class="col-kind">Category</th>
         <th>Amount</th>
         <th>Files</th>
-        {% if folder_name is defined %}<th></th>{% endif %}
       </tr>
     </thead>
     <tbody>
@@ -47,44 +50,7 @@
       {% set beside = loop.nextitem or loop.previtem %}
       {% set back = here ~ ('#mail-' ~ beside.id if beside else '') %}
       <tr class="{{ email.importance.value }}" id="mail-{{ email.id }}" data-email="{{ email.id }}">
-        <td><span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span></td>
-        <td class="nowrap">{{ email.received_at | shortdt }}</td>
-        <td class="words">
-          <div class="from">{{ email.sender_name or email.sender_email }}</div>
-          <small>{{ email.sender_email }}</small>
-        </td>
-        <td class="words long">
-          <a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>
-          {% set flags = email.flags | reject('equalto', 'needs_model') | list %}
-          {% if flags %}
-          <div class="flags">
-            {% for flag in flags %}
-            <span class="flag {{ flag }}">{{ flag.replace('_', ' ') }}</span>
-            {% endfor %}
-          </div>
-          {% endif %}
-          {% if email.summary %}
-          <small class="summary">{{ email.summary }}</small>
-          {% elif email.importance_reasons %}
-          <small class="why">{{ email.importance_reasons[0] }}</small>
-          {% endif %}
-          {# On a line of its own with room above it, not against the summary's last line. A held email is no draft for
-             the model to finish: it never reads it. #}
-          {% if email.model_status in ('bionic', 'corrected') or (email.model_status == 'script_draft' and email is not held) %}
-          <div class="flags model-flags">
-          {% if email.model_status == 'script_draft' %}
-          <span class="flag needs_model">Script draft</span>
-          {% elif email.model_status == 'bionic' %}
-          <span class="flag bionic">Read by local model</span>
-          {% else %}
-          <span class="flag user_trained">{{ 'Corrected by you' if email is corrected_by_you else 'Filed as you taught' }}</span>
-          {% endif %}
-          </div>
-          {% endif %}
-        </td>
-        <td>{{ email.category.value | label_doc }}</td>
-        <td class="nowrap">{{ email.amount_shown }}</td>
-        <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
+        {# The button first, as in Action items: at the end it was off the right edge with large text or zoom. #}
         {% if folder_name is defined %}
         <td>
           {% if showing_done %}
@@ -95,14 +61,54 @@
           <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
           {% else %}
           <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}">
-            <button class="tiny" type="submit" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
+            <button class="tiny" type="submit" aria-label="Done — {{ email.titled }}" title="Mark as done and remove it from this list. A bill it brings goes off Bills to pay too.">Done</button>
           </form>
           {% endif %}
         </td>
         {% endif %}
+        <td><span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span></td>
+        <td class="nowrap">{{ email.received_at | shortdt }}</td>
+        <td class="words">
+          {% set key = sender_page(email.id) %}<div class="from">{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}</div>
+          <small>{{ email.sender_email }}</small>
+        </td>
+        <td class="words long">
+          <a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>
+          {# Who waits is in the line under the subject; the cautions are said in words. #}
+          {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'call_this_number', 'release_fee', 'own_reply_outside', 'favour_asked'] + (['call_first'] if 'call_this_number' in email.flags or 'release_fee' in email.flags or 'own_reply_outside' in email.flags else [])) | list %}
+          {% if flags %}
+          <div class="flags">
+            {% for flag in flags %}
+            <span class="flag {{ flag }}">{{ {'call_first': 'Call first', 'payment_caution': 'Check before paying', 'pay_hold': 'Asked to hold payment'}.get(flag) or flag.replace('_', ' ') }}</span>
+            {% endfor %}
+          </div>
+          {% endif %}
+          {% if email.summary %}
+          <small class="summary">{{ email.summary }}</small>
+          {% elif email.importance_reasons %}
+          <small class="why">{{ email.importance_reasons[0] }}</small>
+          {% endif %}
+          {# On a line of its own with room above it, not against the summary's last line. A held email is no draft for
+             the model to finish: it never reads it. #}
+          {% set waiting = email.model_status == 'script_draft' and counts.read_by_bionic and email is not held %}
+          {% if email.model_status in ('bionic', 'corrected') or waiting %}
+          <div class="flags model-flags">
+          {% if waiting %}
+          <span class="flag needs_model">Not read by the model yet</span>
+          {% elif email.model_status == 'bionic' %}
+          <span class="flag bionic">Read by local model</span>
+          {% else %}
+          <span class="flag user_trained">{{ 'Corrected by you' if email is corrected_by_you else 'Filed as you taught' }}</span>
+          {% endif %}
+          </div>
+          {% endif %}
+        </td>
+        <td class="col-kind">{{ email.category.value | label_doc }}</td>
+        <td class="nowrap">{{ email.amount_shown }}</td>
+        <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
       </tr>
       {% else %}
-      <tr><td colspan="{{ 8 if folder_name is defined else 7 }}" class="muted">{{ 'Nothing marked done yet.' if showing_done else 'No mail matches this filter.' }}</td></tr>
+      <tr><td colspan="{{ 8 if folder_name is defined else 7 }}" class="muted">{{ 'Nothing marked done yet.' if showing_done else 'Nothing in this folder needs you.' if folder_name is defined else 'No mail yet. Process new mail to fill it.' if heading == 'All mail' else 'No mail matches this filter.' }}</td></tr>
       {% endfor %}
     </tbody>
   </table>

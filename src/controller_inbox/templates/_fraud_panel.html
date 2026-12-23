@@ -40,13 +40,13 @@
     </label>
     <div class="verdict-row">
       {% if check.verdict != 'safe' and (check.level != 'none' or check.verdict == 'fraud' or check.held) %}
-      <button type="submit" name="choice" value="safe:email">Not fraud</button>
+      <button type="submit" name="choice" value="safe:email"{% if check.held or locked %} data-asks="Not fraud?"{% endif %}>Not fraud</button>
       {% endif %}
       {% if email.sender_email and 'trusted_sender' not in signal_keys %}
-      <button type="submit" class="ghost" name="choice" value="safe:sender">Trust {{ email.sender_email }}</button>
+      <button type="submit" class="ghost" name="choice" value="safe:sender"{% if check.held or locked %} data-asks="Trust {{ email.sender_email }}?"{% endif %}>Trust {{ email.sender_email }}</button>
       {% endif %}
       {% if sender_domain and not freemail and 'trusted_domain' not in signal_keys %}
-      <button type="submit" class="ghost" name="choice" value="safe:domain">Trust everyone at @{{ sender_domain }}</button>
+      <button type="submit" class="ghost" name="choice" value="safe:domain"{% if check.held or locked %} data-asks="Trust everyone at @{{ sender_domain }}?"{% endif %}>Trust everyone at @{{ sender_domain }}</button>
       {% endif %}
       {% if check.verdict != 'fraud' %}
       <button type="submit" class="danger" name="choice" value="fraud:email">This is fraud</button>

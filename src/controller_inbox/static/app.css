@@ -4,6 +4,7 @@
   --paper: #f6f4ef;
   --card: #fffefa;
   --line: #e4dccb;
+  --field-edge: #7f8997; /* fields: 3:1, where card lines stay faint */
   --navy: #1b365d;
   --navy-2: #12243f;
   --gold: #c4a15a;
@@ -62,8 +63,12 @@ a:hover { text-decoration: underline; }
 code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 
 :focus-visible { outline: 2px solid var(--navy); outline-offset: 3px; }
-.rail :focus-visible, .panel.alert :focus-visible { outline-color: #fff; }
+.rail :focus-visible, .panel.alert :focus-visible, .toast :focus-visible, .chat-head :focus-visible { outline-color: #fff; }
 .ic { flex: none; }
+/* For the keys: past the menu to the page. In sight only while it has them. */
+.skip { position: absolute; left: -999em; z-index: 80; background: #fff; padding: 8px 12px; border: 1px solid var(--navy); border-radius: 8px; }
+.skip:focus { left: 8px; top: 8px; }
+.main:focus { outline: none; }
 .shell { display: grid; grid-template-columns: calc(230px * var(--size)) minmax(0, 1fr); height: 100vh; overflow: hidden; }
 .rail { background: var(--navy-2); color: #e8eadf; padding: 24px 14px; display: flex; flex-direction: column; gap: 26px; height: 100vh; overflow: auto; }
 .brand { display: flex; gap: 12px; align-items: center; padding-left: 8px; color: #f4efe4; }
@@ -112,13 +117,15 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 .panel { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; border-radius: 12px; box-shadow: 0 1px 0 rgba(27, 36, 22, 0.03); }
 table.mail tr:hover td { background: #fbf8f1; }
 .correct textarea, .correct select { width: 100%; margin-top: 6px; border-radius: 8px; }
-.correct textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--line); min-height: 88px; resize: vertical; }
+.correct textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--field-edge); min-height: 88px; resize: vertical; }
 .correct label { display: block; font-size: calc(13px * var(--size)); margin: 10px 0; }
 .note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 10px; margin: 8px 0 0; }
 .panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: calc(18px * var(--size)); font-weight: 600; }
 .panel .day-h { margin: 14px 0 2px; font-size: calc(14px * var(--size)); font-weight: 650; }
 .panel h3 + .day-h { margin-top: 0; }
 .panel.not-read { margin: 16px 0; overflow-wrap: anywhere; }
+/* Today's boxes stand apart, the payment warning from what follows it most of all. */
+.panel.alert + .panel, .day-discounts, .day-next { margin-top: 16px; }
 .panel.alert { background: var(--danger); color: #fff; border-color: var(--danger-deep); }
 .panel.alert a { color: #fff; }
 .panel.alert small, .panel.alert .muted { color: #f3c5cc; }
@@ -131,12 +138,13 @@ table.mail tr:hover td { background: #fbf8f1; }
 .toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 8px 0 14px; flex-wrap: wrap; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; }
 input, select, button { font: inherit; padding: 8px 10px; border: 1px solid var(--line); background: #fff; border-radius: 8px; }
+input, select, textarea { border: 1px solid var(--field-edge); }
 button { background: var(--navy); color: #fff; border-color: var(--navy); cursor: pointer; }
 button:hover { background: #152a49; }
 button.tiny { padding: 4px 8px; font-size: calc(12.5px * var(--size)); }
-button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); padding: 8px 10px; }
+button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); padding: 8px 10px; border-radius: 8px; }
 .tabs, .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.tabs a, .chips a { border: 1px solid var(--line); padding: 6px 10px; background: #fff; color: var(--ink); }
+.tabs a, .chips a { border: 1px solid var(--line); padding: 6px 10px; background: #fff; color: var(--ink); border-radius: 8px; }
 .tabs a.on, .chips a.on { background: var(--navy); color: #fff; border-color: var(--navy); text-decoration: none; }
 
 .table-wrap { overflow: auto; border: 1px solid var(--line); background: var(--card); border-radius: 12px; }
@@ -158,6 +166,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .subj { font-weight: 600; color: var(--ink); }
 .why { display: block; color: var(--muted); margin-top: 4px; }
 .muted { color: var(--muted); }
+.muted a:not(.button, .ghost) { text-decoration: underline; } /* not told apart by color alone */
 
 .pill { display: inline-block; font-size: calc(12px * var(--size)); letter-spacing: 0.04em; text-transform: uppercase; padding: 3px 7px; background: var(--chip); }
 .pill.critical { background: var(--imp-critical); color: #fff; }
@@ -193,10 +202,12 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.month_end, .flag.audit, .flag.tax { background: var(--navy); color: #fff; }
 /* Waiting for the local model: a dashed outline, apart from the High pill's amber on the same row. */
 .flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 1px 5px; }
+.flag.needs_model, .flag.call_first, .flag.pay_hold, .flag.payment_caution { text-transform: none; }  /* said as a sentence */
 .flag.bionic { background: var(--green); color: #fff; }
 .flag.user_trained { background: var(--navy); color: #fff; }
 .summary { display: block; color: var(--muted); margin-top: 4px; }
 .lede { margin: 0 0 16px; color: var(--muted); max-width: 68ch; }
+#flagged + .lede { margin-top: 16px; }
 .detail-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
 .detail-head h2 { font-family: var(--serif); margin: 8px 0 4px; font-size: calc(28px * var(--size)); }
 .facts { display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 8px; min-width: 280px; }
@@ -206,6 +217,7 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .facts .also summary { cursor: pointer; }
 /* Columns as wide as their share whatever is in them: a long link or file name breaks onto the next line. */
 .split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0; }
+.split.own-height { align-items: start; } /* the digest's: no tall empty box beside a long list */
 .detail-head > div, .file-parts, .trust-list li > span, .file-list li > span, .actions li > div, .stack li > div, .signals li > span { min-width: 0; }
 .detail-head, .crumb, .facts b, .panel li, .panel p, .preview, .file-parts, .file-nav, .trust-list, .search-stats, .models-table td { overflow-wrap: anywhere; }
 .panel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
@@ -446,7 +458,7 @@ table.mail tr.is-open td { background: #f1ead9; }
 .draft-box.safety { border-color: var(--danger); background: var(--danger-soft); }
 .draft-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
 .draft-note { font-size: calc(12.5px * var(--size)); }
-.draft-text { width: 100%; font: calc(14px * var(--size))/1.45 var(--sans); padding: 10px; border: 1px solid var(--line); border-radius: 8px; resize: vertical; }
+.draft-text { width: 100%; font: calc(14px * var(--size))/1.45 var(--sans); padding: 10px; border: 1px solid var(--field-edge); border-radius: 8px; resize: vertical; }
 .draft-row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .draft-row .draft-ask { flex: 1; min-width: 200px; }
 
@@ -481,7 +493,7 @@ button.icon { display: inline-grid; place-items: center; width: 30px; height: 30
 .chat-history { position: absolute; inset: 0; z-index: 3; background: var(--card); display: flex; flex-direction: column; animation: chat-slide 0.16s ease-out; }
 @keyframes chat-slide { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .chat-history-head { padding: 12px 14px 8px; border-bottom: 1px solid var(--line); }
-.chat-history-head input { width: 100%; font: calc(14px * var(--size)) var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.chat-history-head input { width: 100%; font: calc(14px * var(--size)) var(--sans); padding: 8px 10px; border: 1px solid var(--field-edge); border-radius: 10px; background: #fff; }
 .chat-history-list { list-style: none; margin: 0; padding: 6px 8px 12px; overflow: auto; flex: 1; }
 .chat-history-day { padding: 10px 8px 4px; font-size: calc(12px * var(--size)); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .chat-history-item { display: flex; align-items: center; gap: 2px; border-radius: 10px; }
@@ -517,6 +529,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .chat-about button { flex: none; }
 .chat-log { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .msg { max-width: 88%; padding: 9px 12px; border-radius: 14px; font-size: calc(14px * var(--size)); line-height: 1.45; overflow-wrap: anywhere; }
+.msg-day { align-self: center; margin: 0; font-size: calc(12px * var(--size)); color: var(--muted); }
 .msg.user { align-self: flex-end; background: var(--navy); color: #fff; border-bottom-right-radius: 4px; white-space: pre-wrap; }
 .msg.assistant { align-self: flex-start; background: #f3eee3; border-bottom-left-radius: 4px; }
 .msg .cite { font-weight: 600; }
@@ -544,7 +557,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .chat.has-turns .chat-suggest { display: none; }
 .chat-suggest .ghost { border-radius: 999px; padding: 4px 10px; font-size: calc(12.5px * var(--size)); background: #fff; }
 .chat-form { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
-.chat-form textarea { flex: 1; resize: none; font: calc(14px * var(--size))/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.chat-form textarea { flex: 1; resize: none; font: calc(14px * var(--size))/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--field-edge); border-radius: 10px; }
 .chat-hint { flex: none; margin: 0; padding: 0 14px 8px; max-height: 84px; overflow-y: auto; font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .chat-hint:empty { padding: 0; }
 .chat-hint.over { color: var(--danger); }
@@ -673,6 +686,7 @@ table.weights td.down { color: var(--green); font-weight: 600; }
 .msg-reading.fallback b { color: var(--warn); }
 @keyframes reading-pulse { 50% { opacity: 0.25; } }
 @media (prefers-reduced-motion: reduce) { .msg-reading.running b::after { animation: none; } .msg-reading .reading-bar i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .drawer, .chat-history { animation: none; } .chat { transition: none; } }
 /* The answer's checks, as in the workspace: a correction made has the tick, and its box the green of done (blue-green
    with the colors for color blindness); a figure to check before relying on it has the warning sign, and makes the
    box amber. */
@@ -762,7 +776,8 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .code-pick label.likely { background: #fbf6e9; }
 .code-pick label small { margin-left: auto; color: var(--muted); font-size: calc(12px * var(--size)); }
 .code-pick input { margin: 0; }
-.coding-top { margin-top: 0; }
+.coding-top { margin: 0 0 12px; }
+.coding-how summary { cursor: pointer; color: var(--navy); font-weight: 600; }
 .workbook-path code { overflow-wrap: anywhere; }
 .coding-buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
 .coding-buttons form { margin: 0; }
@@ -914,6 +929,8 @@ table.bills td.num { font-weight: 600; }
 table.bills td small { display: block; overflow-wrap: anywhere; }
 table.bills .bill-note { color: var(--warn); font-weight: 600; }
 table.bills .bill-note.bad { color: var(--danger); }
+.copy-note { display: block; color: var(--warn); font-weight: 600; overflow-wrap: anywhere; }
+.copy-note a { color: inherit; }
 /* What colleagues wrote about paying a bill. */
 .bill-said { color: var(--muted); overflow-wrap: anywhere; }
 .bill-said.hold { color: var(--warn); font-weight: 600; }
@@ -997,6 +1014,8 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
 
 /* The invoice, amount and due day under the sender; the first lines of a long message; a file's other actions. */
 .detail > .panel + .panel { margin-top: 12px; }
+/* Settings: the same gap under Sync inbox, which comes first, as between all its cards. */
+#outlook ~ .panel { margin-top: 12px; }
 .in-short { font-weight: 600; font-variant-numeric: tabular-nums; }
 pre.body { max-height: none; }
 .preview pre.body:has(+ .show-all:not([open])), pre.body:has(+ .show-all:not([open])) { max-height: calc(14 * 1.45em); overflow: hidden; }
@@ -1019,3 +1038,60 @@ pre.body { max-height: none; }
 .file-look .grid .num { text-align: right; }
 .file-text > summary { margin: 12px 0; cursor: pointer; font-weight: 600; }
 @media print { .file-text:not([open]) { display: none; } .file-look .grid-wrap { overflow: visible; } }
+
+/* Month-end (month_end.html): a list to work down, a tick and a note on each row. */
+.month-nav { display: flex; gap: 16px; margin-bottom: 10px; }
+.month-section { margin-top: 16px; }
+.month-section details { margin-top: 10px; }
+.month-section details > summary { cursor: pointer; font-weight: 600; }
+.month-rows li.ticked .month-words > b { color: var(--muted); font-weight: 500; }
+.month-rows li { justify-content: flex-start; }
+.month-rows .month-tick { flex: none; }
+.month-rows .month-tick button { min-width: 62px; }
+.month-rows .month-words { flex: 1; min-width: 0; }
+.month-amount { font-variant-numeric: tabular-nums; font-weight: 600; margin-left: 8px; }
+.panel li small.month-changed { font-weight: 600; color: inherit; }
+.month-note { margin: 4px 0 0; padding-left: 8px; border-left: 2px solid var(--line); white-space: pre-wrap; }
+.month-section .month-noting { margin-top: 4px; }
+.month-section .month-noting > summary { font-weight: 400; font-size: calc(12.5px * var(--size)); color: var(--muted); }
+.month-noting textarea { width: 100%; box-sizing: border-box; font: inherit; margin: 6px 0; }
+/* All that is known of one vendor (vendor.html). */
+.vendor { max-width: 860px; overflow-wrap: anywhere; }
+.vendor .panel { margin-bottom: 14px; }
+.vendor .panel p { margin: 0 0 8px; }
+.vendor .panel ul { margin: 0 0 10px; padding: 0; list-style: none; }
+.vendor .panel li { padding: 5px 0; border-top: 1px solid var(--line); }
+.vendor .panel li:first-child { border-top: 0; }
+.vendor .panel li small { display: block; }
+.vendor-h { font-weight: 650; }
+.vendor-sum { font-size: calc(19px * var(--size)); font-weight: 650; font-variant-numeric: tabular-nums; }
+.vendor-late { color: var(--danger); }
+.vendor-fact, .vendor-said { color: var(--warn); font-weight: 600; }
+.vendor-alert.stop { border-left: 3px solid var(--danger); }
+.vendor-alert.stop p:first-child { color: var(--danger); }
+.vendor-alert.check { border-left: 3px solid var(--warn); }
+.vendor summary { cursor: pointer; margin: 10px 0; }
+.vendor-bills td small { display: block; }
+.vendor-bills .num { text-align: right; font-variant-numeric: tabular-nums; }
+.vendor-bills td.num { font-weight: 600; }
+.vendor-bills .uncounted td.num { color: var(--muted); font-weight: normal; }
+.vendor-earlier li > span:first-child { display: inline-block; min-width: 96px; color: var(--muted); }
+@media (max-width: 640px) {
+  table.vendor-bills tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  table.vendor-bills td.words { grid-column: 1; grid-row: 2; }
+  table.vendor-bills td.num { grid-column: 2; grid-row: 1 / 3; }
+}
+
+/* The question before a held email is let go. */
+dialog.sure { max-width: min(420px, 92vw); margin: auto; padding: 18px 20px; border-radius: 12px; background: var(--card); color: var(--ink); border: 1px solid var(--line); }
+dialog.sure::backdrop { background: rgba(10, 16, 28, 0.55); }
+dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
+
+table.mail.one-kind .col-kind { display: none; }
+/* On a phone the discounts take little room: a line for each name, in smaller letters. */
+@media (max-width: 640px) {
+  .panel.day-discounts { padding: 10px 12px; font-size: calc(14px * var(--size)); }
+  .day-discounts h2 { margin-bottom: 4px; font-size: calc(16px * var(--size)); }
+  .day-discounts p { margin: 4px 0; }
+  .day-discounts a[href^="/inbox/"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}

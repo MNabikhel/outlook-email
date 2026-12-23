@@ -47,7 +47,7 @@ def test_held_mail_has_no_amount_to_pay_under_its_sender(store, client):
 
 def test_the_message_comes_after_the_tasks_and_before_the_files_and_the_codes(client):
     page = client.get("/inbox/demo-inv-10482").text
-    places = [page.index(words) for words in ("<h3>Action items</h3>", "<h3>Email body</h3>", 'id="files"', 'id="coding"', "<h3>Why this was flagged</h3>", 'id="correct"')]
+    places = [page.index(words) for words in ("<h3>Tasks</h3>", "<h3>Email body</h3>", 'id="files"', 'id="coding"', "<h3>Why it is here</h3>", 'id="correct"')]
     assert places == sorted(places)
 
 
@@ -59,3 +59,14 @@ def test_only_a_long_message_is_cut_to_its_first_lines(store, client):
     email.body_text = "a line\n" * 30
     store.upsert_email(email)
     assert client.get("/api/mail/demo-fyi").json()["long"] is True and "Show all" in client.get("/inbox/demo-fyi").text
+
+
+def test_only_held_or_cautioned_mail_is_said_to_be_flagged(client, store):
+    """An ordinary invoice with nothing wrong isn't "flagged": it says why it is here."""
+    page = client.get("/inbox/demo-inv-10482").text
+    assert "<h3>Why it is here</h3>" in page and "flagged</h3>" not in page
+    assert "<h3>Why this was flagged</h3>" in client.get("/inbox/demo-bec-wire").text
+    email = store.get_email("demo-fyi")
+    email.flags.append("payment_caution")
+    store.upsert_email(email)
+    assert "<h3>Why this was flagged</h3>" in client.get("/inbox/demo-fyi").text

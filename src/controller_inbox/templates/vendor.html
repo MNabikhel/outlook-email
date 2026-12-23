@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{# All that is known of one vendor (vendor_page.py): the words are the workspace's own (static/ui/vendor.js). #}
+{% block title %}{{ v.heading }} · CloseDesk{% endblock %}
+{% block heading %}{{ v.heading }}{% endblock %}
+{% macro mail(id, label) %}<a data-full href="/inbox/{{ id }}">{{ label }}</a>{% endmacro %}
+{% block body %}
+<div class="vendor">
+<p class="lede">{% if v.where != v.heading %}<b class="vendor-where">{{ v.where }}</b>{% if v.heard %} · {% endif %}{% endif %}{{ v.heard }}</p>
+{% if v.signs_as %}<p class="vendor-said">{{ v.signs_as }}</p>{% endif %}
+{% if v.service %}<p class="vendor-said">{{ v.service }}</p>{% endif %}
+{% for alert in v.alerts %}
+<section class="panel vendor-alert {{ alert.tone }}">
+  <p><b>{{ alert.text }}</b></p>
+  {% if alert.why %}<p>{{ alert.why | join('. ') }}.</p>{% endif %}
+  <p class="vendor-links">{% for one in alert.mail %}<a data-full class="review-warning" href="/inbox/{{ one.id }}#fraud">{{ one.label }}</a> {% endfor %}</p>
+</section>
+{% endfor %}
+<section class="panel" aria-labelledby="v-owed">
+  <h3 id="v-owed">Owed now</h3>
+  <p class="vendor-sum">{{ v.owed.line }}</p>
+  {% if v.owed.weeks %}<p>{% for week in v.owed.weeks %}<span{% if week.late %} class="vendor-late"{% endif %}>{{ week.label }} <b>{{ week.total }}</b></span>{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
+  {% for line in v.owed.more %}<p>{{ line }}</p>{% endfor %}
+  {% if v.two_names %}<p>{{ v.two_names }}</p>{% endif %}
+  {% if v.apart %}
+  <p class="vendor-h">Kept apart, and not in this sum</p>
+  <ul>{% for one in v.apart %}<li><a href="/vendor/{{ one.key | key_in_path }}">{{ one.text }}</a></li>{% endfor %}{% if v.apart_more %}<li class="muted">and {{ v.apart_more }} more</li>{% endif %}</ul>
+  {% endif %}
+  {% if v.bills %}
+  <div class="table-wrap"><table class="mail vendor-bills">
+    <thead><tr><th>Due</th><th>Invoice</th><th class="num">Amount</th></tr></thead>
+    <tbody>
+      {% for bill in v.bills %}
+      <tr{% if not bill.counted %} class="uncounted"{% endif %}>
+        <td class="nowrap"><b{% if bill.late %} class="vendor-late"{% endif %}>{{ bill.due }}</b>{% if bill.due_in %}<small class="muted">{{ bill.due_in }}</small>{% endif %}</td>
+        <td class="words">{{ mail(bill.id, bill.number) }}{% if bill.via %}<small class="muted">{{ bill.via }}</small>{% endif %}{% for fact in bill.facts %}<small class="vendor-fact">{{ fact }}</small>{% endfor %}</td>
+        <td class="nowrap num">{{ bill.amount }}{% if bill.hold %}<small>on hold</small>{% elif not bill.counted %}<small>not counted</small>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+  {% for one in v.twice %}<p>{{ mail(one.id, one.text) }}</p>{% endfor %}
+  {% if v.old or v.earlier %}
+  <details>
+    <summary>Earlier bills ({{ v.old | length + v.earlier | length }}{% if v.earlier_more %}, and {{ v.earlier_more }} before them{% endif %})</summary>
+    <ul class="vendor-earlier">{% for bill in v.old + v.earlier %}<li><span>{{ bill.came }}</span> {{ mail(bill.id, bill.number) }} <b>{{ bill.amount }}</b> <span class="muted">{{ bill.state }}</span></li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  <p><a href="/bills">Bills to pay</a></p>
+</section>
+<section class="panel" aria-labelledby="v-statement">
+  <h3 id="v-statement">Their last statement</h3>
+  {% if v.statement %}
+  <p>It came {{ v.statement.came }}. {{ v.statement.text }}</p>
+  {% if v.statement.facts %}<ul>{% for fact in v.statement.facts %}<li>{{ fact }}</li>{% endfor %}</ul>{% endif %}
+  <p><a data-full href="/inbox/{{ v.statement.id }}#statement">Open the statement</a></p>
+  {% else %}<p class="muted">No statement from them is in your mail.</p>{% endif %}
+</section>
+<section class="panel" aria-labelledby="v-writes">
+  <h3 id="v-writes">Who writes for them</h3>
+  {% if v.writers %}<ul>{% for one in v.writers %}<li><b>{{ one.address }}</b>{% if one.name %} {{ one.name }}{% endif %}<small class="muted">{{ one.text }}</small></li>{% endfor %}{% if v.writers_more %}<li class="muted">and {{ v.writers_more }} more</li>{% endif %}</ul>
+  <p{% if v.bank.tone %} class="vendor-fact"{% endif %}>Bank details: {{ v.bank.text }}{% if v.bank.id %} {{ mail(v.bank.id, 'Open it') }}{% endif %}</p>
+  {% else %}<p class="muted">No email straight from them is here.</p>{% endif %}
+  {% if v.answers.text %}<p class="vendor-fact">{{ v.answers.text }} {{ mail(v.answers.id, 'Open it') }}</p>{% endif %}
+</section>
+<section class="panel" aria-labelledby="v-open">
+  <h3 id="v-open">Still open</h3>
+  {% if v.tasks %}<p class="vendor-h">Tasks</p><ul>{% for task in v.tasks %}<li>{{ mail(task.id, task.title) }}{% if task.due %} <small class="{{ 'vendor-late' if task.late else 'muted' }}">{{ task.due }}</small>{% endif %}</li>{% endfor %}{% if v.tasks_more %}<li class="muted">and {{ v.tasks_more }} more</li>{% endif %}</ul>{% endif %}
+  {% if v.asked %}<p class="vendor-h">They asked, and you haven't marked it done</p><ul>{% for one in v.asked %}<li>{{ mail(one.id, one.subject) }} <small class="muted">{{ one.when }}</small></li>{% endfor %}{% if v.asked_more %}<li class="muted">and {{ v.asked_more }} more</li>{% endif %}</ul>{% endif %}
+  {% if not v.tasks and not v.asked %}<p class="muted">No open task, and nothing they asked is waiting.</p>{% endif %}
+  {% if v.last %}<p class="vendor-h">Last emails</p><ul>{% for one in v.last %}<li>{{ mail(one.id, one.subject) }} <small class="muted">{{ one.sender }}, {{ one.when }}</small></li>{% endfor %}</ul>{% endif %}
+</section>
+<p class="muted small">{{ v.foot }}</p>
+</div>
+{% endblock %}

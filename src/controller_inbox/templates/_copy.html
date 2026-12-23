@@ -1,0 +1,2 @@
+{# A task whose bill is another copy (bills.copies): what Bills to pay says of it, and the other one. #}
+{% macro copy_note(copy) %}{% if copy %}<small class="copy-note"><a data-full href="/inbox/{{ copy.id }}">{{ copy.words }}</a></small>{% endif %}{% endmacro %}

@@ -7,6 +7,8 @@ from __future__ import annotations
 import re
 from html import unescape
 
+from controller_inbox.patterns import when_used
+
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # how a Word, Excel or PowerPoint 97-2003 file starts, and a protected newer one
 
 PROTECTED = "[This file is password-protected, so CloseDesk can't read it. Open it with its password to see what it says.]"
@@ -85,7 +87,7 @@ def protected(data: bytes) -> bool:
         return False
 
 
-_PAGE_START = re.compile(
+_PAGE_START = when_used(
     r"(?is)\s*(?:(?:<!--(?:(?!-->).)*-->|<\?xml\b[^>]*>)\s*)*<(?:!doctype\s+html|html|head|body|meta|title|link|style|table|div|p|center|font|span|h[1-6])\b"
 )
 
@@ -113,7 +115,7 @@ def saved_page(data: bytes) -> str:
 
 # XML ------------------------------------------------------------------------------------------
 
-_WORD_XML = re.compile(r"<w:t(?:\s[^<>]*)?>([^<]*)</w:t>|(</w:p>|<w:br\b[^<>]*>|<w:cr\b[^<>]*>)|(</w:tc>)|(<w:(?:tab|noBreakHyphen)\s*/>)")
+_WORD_XML = when_used(r"<w:t(?:\s[^<>]*)?>([^<]*)</w:t>|(</w:p>|<w:br\b[^<>]*>|<w:cr\b[^<>]*>)|(</w:tc>)|(<w:(?:tab|noBreakHyphen)\s*/>)")
 
 
 def word_xml_text(text: str) -> str:
@@ -124,8 +126,8 @@ def word_xml_text(text: str) -> str:
     return re.sub(r"\n(?= \| )|(?: \| )+(?=\n|$)", "", "".join(out)).strip()
 
 
-_XML_TAG = re.compile(r"<([^<>]*)>|([^<]+)")
-_XML_FIELD = re.compile(r"""(?<![\w.:-])([\w.:-]{1,100})\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+_XML_TAG = when_used(r"<([^<>]*)>|([^<]+)")
+_XML_FIELD = when_used(r"""(?<![\w.:-])([\w.:-]{1,100})\s*=\s*(?:"([^"]*)"|'([^']*)')""")
 _LONG_VALUE = 2_000
 
 

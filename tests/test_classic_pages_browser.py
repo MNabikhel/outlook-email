@@ -3,6 +3,7 @@ is in a mail, say what a button did in sight and once, and come back to the same
 
 from __future__ import annotations
 
+import io
 import sqlite3
 import unicodedata
 import threading
@@ -12,10 +13,14 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from PIL import Image
 
-from controller_inbox import documents, fraud, web
+from controller_inbox import documents, fraud, services, web
+from controller_inbox import store as store_module
 from controller_inbox.digest import build_digest
-from controller_inbox.models import AttachmentRecord, DocumentType
+from controller_inbox.folder_mail import write_extracted
+from controller_inbox.models import AttachmentRecord, DocumentType, RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
 from liveserver import serving
 from test_classic_pages import FINDS, LINES
 
@@ -62,7 +67,7 @@ def test_today_shows_the_new_mail_by_itself_when_nobody_is_using_it(desk, page):
     page.goto(f"{desk.url}/settings")
     with running(desk.job) as over:
         page.goto(f"{desk.url}/?notice=processing")
-        assert "Processing started" in page.inner_text(".notice")
+        assert page.locator(".job.running").is_visible() and page.locator(".notice").count() == 0  # said once, by the bar
         over()
         page.wait_for_selector(".job.done")
     assert "Read 2 new files" in page.inner_text(".job.done") and page.locator(".notice").count() == 0
@@ -91,7 +96,11 @@ def test_today_isnt_loaded_again_under_what_is_being_typed(desk, page, using):
         page.wait_for_timeout(AFTER_POLL)
         assert field.input_value() == "Friday files from this vendor are"
         assert page.locator("#drawer").is_visible() == (using == "preview")
+    if using == "preview":
+        page.keyboard.press("Escape")  # out of the field: the preview stays
+        assert page.locator("#drawer").is_visible() and field.input_value() == "Friday files from this vendor are"
     page.keyboard.press("Escape")
+    assert not page.locator("#drawer").is_visible()
     page.click(".job.done a")
     page.wait_for_selector(".job.done:has-text('Read 2 new files')")
 
@@ -349,7 +358,7 @@ def test_without_scripts_done_says_what_it_did_and_no_button_does_nothing(browse
     page.locator("#focus-rest > summary").click()
     page.locator("li[data-email=demo-inv-10482] form[action*='/complete'] button").click()
     page.wait_for_url("**/?last=*")
-    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Action items, Done, if you want it back."]
+    assert page.locator("noscript .notice").all_inner_texts() == ["Task done. The bill stays in Bills to pay until you mark it done there. It is under Tasks, Done, if you want it back."]
     page.goto(f"{desk.url}/inbox/demo-missing-att")
     assert "off Bills to pay" in page.locator(".preview-done").first.inner_text()
     shown = [button.inner_text() for button in page.locator("button[type=button]").all() if button.is_visible()]
@@ -432,7 +441,7 @@ def test_a_reply_typed_in_the_preview_is_kept_and_is_what_the_mail_app_gets(desk
     page.wait_for_timeout(300)
     assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co.", "back to it, not a new draft over it"
 
-    page.click(f"{box} button:has-text('Redo')")
+    page.click(f"{box} button:has-text('Write it again')")
     page.wait_for_function("box => document.querySelector(box + ' .draft-text').value === 'Second draft.'", arg=box)
     page.click(f"{box} button:has-text('Bring back what I had')")
     assert page.input_value(f"{box} .draft-text") == "My own words, Dana & co."
@@ -513,6 +522,9 @@ def test_a_form_pressed_twice_is_sent_once(desk, page, path, button, gap, again)
     # The answer takes a second to come, as with a big mailbox.
     page.context.new_cdp_session(page).send("Network.emulateNetworkConditions", {"offline": False, "latency": 1000, "downloadThroughput": -1, "uploadThroughput": -1})
     _twice(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, gap, again)
+    if "Not fraud" in button:  # a held email: it is asked first, and nothing is sent until the OK
+        assert sent == []
+        page.locator("dialog.sure button", has_text="OK").click()
     page.wait_for_timeout(2500)
     assert len(sent) == 1, sent
 
@@ -715,11 +727,65 @@ def _later(page):
     page.locator(".preview .later-menu button").first.click()
 
 
+def _held(desk):
+    return fraud.attachments_locked(desk.store.get_email("demo-bec-wire"))
+
+
+@pytest.mark.parametrize("where", ["page", "drawer"])
+def test_a_correction_that_releases_a_held_email_says_so_and_asks(desk, page, where):
+    if where == "page":
+        page.goto(desk.url + "/inbox/demo-bec-wire")
+        form = page.locator("#correct form")
+    else:
+        page.goto(desk.url + "/folder/important")
+        page.locator("tbody a.subj[href*='demo-bec-wire']").click()
+        page.locator(".preview summary:has-text('Wrong category?')").click()
+        form = page.locator(".preview .correct form")
+    button = form.locator("button")
+    form.locator("select").select_option("payment_instruction_change")
+    assert button.inner_text() == "Save and learn"
+    form.locator("select").select_option("vendor_statement")
+    assert button.inner_text() == "Not fraud: save and learn"
+    form.locator("textarea").fill("It is their statement.")
+    asked = []
+    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
+    button.click()
+    page.wait_for_timeout(500)
+    assert "Not fraud?" in asked[0] and "by phone" in asked[0] and _held(desk)
+    page.once("dialog", lambda d: d.accept())
+    with page.expect_navigation():
+        button.click()
+    assert not _held(desk)
+
+
+def test_a_page_loaded_before_the_email_was_held_releases_nothing(desk, page):
+    page.goto(desk.url + "/inbox/demo-fyi")
+    services.correct_category(desk.store, desk.settings, "demo-fyi", "payment_instruction_change", "It asks for new details")
+    page.select_option("#correct select", "vendor_statement")
+    page.fill("#correct textarea", "It is their statement.")
+    page.locator("#correct button:has-text('Save and learn')").click()
+    page.wait_for_url("**notice=correct-held**")
+    assert fraud.attachments_locked(desk.store.get_email("demo-fyi"))
+    assert "press Not fraud" in page.inner_text("#correct .notice")
+
+
+def test_a_correction_without_scripts_releases_nothing(desk, browser):
+    context = browser.new_context(java_script_enabled=False)
+    page = context.new_page()
+    page.goto(desk.url + "/inbox/demo-bec-wire")
+    page.select_option("#correct select", "vendor_statement")
+    page.fill("#correct textarea", "It is their statement.")
+    page.click("#correct button:has-text('Save and learn')")
+    page.wait_for_url("**notice=correct-held**")
+    assert _held(desk)
+    context.close()
+
+
 def _correct(page):
     page.click(".preview summary:has-text('Wrong category?')")
     page.select_option(".preview select[name=category]", "newsletter")
     page.fill(".preview textarea[name=reason]", "It is a newsletter.")
-    page.click(".preview button:has-text('Save correction')")
+    page.click(".preview button:has-text('Save and learn')")
 
 
 @pytest.mark.parametrize("width", [1280, 390])
@@ -1014,7 +1080,7 @@ def test_a_list_printed_sideways_has_every_row(desk, page):
     from pypdf import PdfReader
 
     page.goto(f"{desk.url}/actions")
-    rows = page.locator("tbody tr td.words a").all_inner_texts()
+    rows = page.locator("tbody tr td.words a:not([href^='/vendor/']):not(.copy-note a)").all_inner_texts()  # each row's own link, not its vendor's or the other copy's
     assert len(rows) == page.locator("tbody tr").count()
     sheets = PdfReader(io.BytesIO(page.pdf(format="Letter", landscape=True))).pages
     assert len(sheets) > 1, "the list runs over the first sheet"
@@ -1059,6 +1125,32 @@ def test_a_workbook_is_drawn_as_it_looks_with_its_text_folded_away(desk, page):
     assert page.locator(".file-part").first.is_visible()
 
 
+@pytest.mark.parametrize("path", ["/inbox/{}/files/1", "/app/mail/{}/file/1"])
+def test_a_fax_cut_short_shows_the_pages_before_the_damage_in_both_views(desk, page, path):
+    fax, png = io.BytesIO(), io.BytesIO()
+    Image.new("RGB", (30, 20), "white").save(png, "PNG")
+    Image.new("RGB", (300, 200), "white").save(fax, "TIFF", save_all=True, append_images=[Image.new("RGB", (300, 200), "white")])
+    now = datetime.now(timezone.utc)
+    whole = fax.getvalue()
+    for name, data in (("whole", whole), ("cut", whole[: len(whole) * 7 // 10])):
+        file = RawAttachment(id="a", filename="fax.tif", content_type="image/tiff", size_bytes=len(data), content=data)
+        raw = RawMessage(id=f"fax-{name}", subject="Fax", sender_name="Harbor Steel", sender_email="ar@harbor.example", received_at=now, body_text="Our fax is attached.", body_preview="",
+                         has_attachments=True, attachments=[file], internet_message_id=f"<fax-{name}@x>")
+        write_extracted(desk.settings, raw)
+        process_message(raw, desk.store, desk.settings, now=now)
+    page.goto(desk.url + path.format("fax-whole"))
+    page.wait_for_function("() => [...document.querySelectorAll('.pvw-page')].filter((img) => img.naturalWidth).length === 2")
+    page.goto(desk.url + path.format("fax-cut"))
+    page.wait_for_selector(".pvw-pages:has-text(\"Couldn't draw the pages after page 1\")")
+    assert page.locator(".pvw-page").count() == 1
+    # Only the first thirty pages are drawn; what is said of the rest fits the view.
+    page.route("**/api/mail/fax-whole/files/1", lambda route: route.fulfill(json={**(got := route.fetch().json()), "file": {**got["file"], "pages": 31}}))
+    page.route("**/pages/*.png", lambda route: route.fulfill(body=png.getvalue(), content_type="image/png"))
+    page.goto(desk.url + path.format("fax-whole"))
+    page.wait_for_selector(".pvw-pages:has-text('1 more page not drawn here')")
+    assert ("see the Page tab" in page.inner_text(".pvw-pages")) == path.startswith("/app"), "the classic page has no such tab"
+
+
 def test_a_printed_workbook_names_its_sheet_and_the_others_and_has_every_column(desk, page):
     email = desk.store.get_email("demo-payroll")
     row = {"n": 1, "cells": [{"c": n, "v": f"col{n}"} for n in range(1, 17)]}
@@ -1083,3 +1175,225 @@ def test_a_printed_workbook_names_its_sheet_and_the_others_and_has_every_column(
     assert "It is too wide for the paper: the columns from C18 on may be cut off. Download the file to print them." in said.inner_text()
     fits = page.locator(".xl-grid thead th").nth(17).bounding_box()
     assert fits["x"] + fits["width"] <= frame["x"] + frame["width"] + 1
+
+
+# The Done column is in sight ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("folder", ["important", "informational", "reference"])
+def test_done_in_a_folder_list_is_never_off_the_right_edge(desk, page, folder):
+    page.set_viewport_size({"width": 1100, "height": 700})
+    page.goto(f"{desk.url}/folder/{folder}")
+    button = page.locator(".mail tbody tr :is(button, a.review-warning)").first
+    wrap = page.locator(".table-wrap").bounding_box()
+    box = button.bounding_box()
+    assert box["x"] >= wrap["x"] and box["x"] + box["width"] <= wrap["x"] + wrap["width"], (box, wrap)
+
+
+# The keys: past the menu, and kept at the next row ------------------------------------------------------------------
+
+
+HAS_KEYS = """() => { const at = document.activeElement; return {
+  tag: at.tagName, words: at.innerText.trim(), row: (at.closest('[id^=task-], [id^=mail-], [data-email]') || {}).id
+    || (at.closest('[data-email]') || {dataset: {}}).dataset.email || '' }; }"""
+
+
+def press_and_wait(page, control):
+    control.focus()
+    with page.expect_navigation():
+        page.keyboard.press("Enter")
+    page.wait_for_load_state()
+    page.wait_for_timeout(200)
+    return page.evaluate(HAS_KEYS)
+
+
+def test_the_first_tab_skips_past_the_menu(desk, page):
+    page.goto(f"{desk.url}/inbox")
+    page.keyboard.press("Tab")
+    assert page.evaluate(HAS_KEYS)["words"] == "Skip to the page"
+    assert page.locator(":focus").is_visible() and page.locator(":focus").bounding_box()["x"] >= 0
+    page.keyboard.press("Enter")
+    assert page.evaluate("document.activeElement.matches('main#main')") and page.url == f"{desk.url}/inbox"
+
+
+@pytest.mark.parametrize("path, rows", [("/actions", ".mail tbody tr"), ("/folder/important", ".mail tbody tr[id]")])
+def test_done_from_the_keyboard_goes_on_to_the_next_rows_button(desk, page, path, rows):
+    page.goto(desk.url + path)
+    first = page.locator(rows).filter(has=page.locator("form button"))
+    after = first.nth(1).get_attribute("id")
+    at = press_and_wait(page, first.nth(0).locator("form button"))
+    assert (at["tag"], at["words"], at["row"]) == ("BUTTON", "Done", after)
+    # Undo from the message goes back to the row it puts back.
+    was = page.url
+    at = press_and_wait(page, page.locator("#toast").get_by_role("button", name="Undo"))
+    assert page.url == was and (at["tag"], at["words"]) == ("BUTTON", "Done") and at["row"] != after
+
+
+@pytest.mark.parametrize("path, button, words", [
+    ("/", ".focus-list > .focus-item form[action*='/done'] button, .focus-list > .focus-item form[action*='/complete'] button", "Done"),
+    ("/bills", ".mail.bills button[value=not_bill]", "Not a bill"),
+    ("/bills", ".mail.bills button[value=done]", "Done"),
+    ("/", "details.later > summary", "Later"),
+])
+def test_the_keys_go_to_the_same_button_of_the_next_row(desk, page, path, button, words):
+    page.goto(desk.url + path)
+    buttons = page.locator(button).filter(visible=True)
+    count = buttons.count()
+    assert count > 1
+    if words == "Later":
+        buttons.first.focus()
+        page.keyboard.press("Enter")
+        at = press_and_wait(page, page.locator("details.later[open] .later-menu button").first)
+    else:
+        at = press_and_wait(page, buttons.first)
+    assert at["words"] == words and at["tag"] in ("BUTTON", "SUMMARY"), at
+    assert page.evaluate("s => [...document.querySelectorAll(s)].filter(e => e.checkVisibility()).indexOf(document.activeElement)", button) == 0
+
+
+def test_a_held_enter_marks_one_row_done(desk, page):
+    page.goto(f"{desk.url}/actions")
+    before = page.locator(".mail tbody tr").count()
+    press_and_wait(page, page.locator(".mail tbody tr button").first)
+    page.keyboard.down("Enter")
+    page.wait_for_load_state()
+    page.wait_for_timeout(600)
+    for _ in range(4):
+        page.keyboard.down("Enter")  # the key still held: each of these is a repeat
+    page.wait_for_timeout(600)
+    page.keyboard.up("Enter")
+    assert page.locator(".mail tbody tr").count() == before - 2
+
+
+@pytest.mark.parametrize("answer", ["Not fraud", "Trust everyone at", "Trust "])
+def test_after_a_fraud_answer_the_keys_are_on_no_button(desk, page, answer):
+    """A second Enter must not release another held email, or this one twice."""
+    page.goto(f"{desk.url}/inbox/demo-bec-wire")
+    page.locator(".verdict-form button", has_text=answer).first.focus()
+    page.keyboard.press("Enter")  # asked first, with Cancel where the keys are
+    at = press_and_wait(page, page.locator("dialog.sure button", has_text="OK"))
+    assert at["tag"] in ("P", "H1", "H3"), at
+    logged = len(desk.store.fraud_log(limit=100))
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(500)
+    assert len(desk.store.fraud_log(limit=100)) == logged
+
+
+def test_after_trusting_a_domain_on_fraud_check_the_keys_are_on_no_button(desk, page):
+    page.goto(f"{desk.url}/fraud")
+    page.locator("input[aria-label='Domain to trust']").fill("example.org")
+    at = press_and_wait(page, page.locator(".trust-form button", has_text="Trust domain"))
+    assert at["tag"] in ("P", "H1", "H3"), at
+
+
+def test_after_a_correction_from_the_keys_they_are_on_what_is_said_at_the_top(desk, page):
+    page.goto(f"{desk.url}/inbox/demo-newsletter")
+    page.locator("#correct textarea").fill("It is from the bank.")
+    at = press_and_wait(page, page.locator("#correct button[type=submit]"))
+    assert at["tag"] == "P" and "Category corrected" in at["words"], at
+
+
+def test_the_focus_ring_shows_on_the_dark_strips(desk, page):
+    page.goto(f"{desk.url}/actions")
+    page.click("#chat-toggle")
+    close = page.locator("#chat [data-action='close-chat']")
+    close.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    assert close.evaluate("el => getComputedStyle(el).outlineColor") == "rgb(255, 255, 255)"
+    page.evaluate("""() => { const box = document.querySelector('#toast'); box.hidden = false;
+      box.innerHTML = '<span>Done.</span><button type="button">Undo</button>'; box.querySelector('button').focus(); }""")
+    assert page.locator("#toast button").evaluate("el => getComputedStyle(el).outlineColor") == "rgb(255, 255, 255)"
+
+
+def test_nothing_slides_for_those_who_ask_for_less_movement(desk, page):
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(f"{desk.url}/actions")
+    page.click("#chat-toggle")
+    page.evaluate("""() => { for (const name of ['drawer', 'chat-history']) { const el = document.createElement('div');
+      el.className = name; el.id = `moves-${name}`; document.body.append(el); } }""")
+    for selector in ("#moves-drawer", "#moves-chat-history"):
+        assert page.locator(selector).evaluate("el => getComputedStyle(el).animationName") == "none"
+    assert page.locator("#chat").evaluate("el => getComputedStyle(el).transitionDuration") == "0s"
+
+
+@pytest.mark.parametrize("path", ["/settings", "/coding", "/bills", "/fraud"])
+def test_headings_are_in_order_for_a_screen_reader(desk, page, path):
+    page.goto(f"{desk.url}{path}")
+    levels = page.locator(".main :is(h1,h2,h3,h4,h5,h6)").evaluate_all(
+        "all => all.map(h => Number(h.getAttribute('aria-level') || h.tagName[1]))")
+    assert levels[0] == 1 and all(after <= before + 1 for before, after in zip(levels, levels[1:])), levels
+
+
+def test_a_link_within_grey_text_is_underlined(desk, page):
+    for address in ("/settings", "/app/settings", "/app/calendar"):
+        page.goto(f"{desk.url}{address}")
+        page.wait_for_selector("h1")
+        page.evaluate("""document.body.insertAdjacentHTML('beforeend', '<p class="muted">See <a id="grey-link" href="#x">this</a>.</p>')""")
+        line = page.locator("#grey-link").evaluate("el => getComputedStyle(el).textDecorationLine")
+        assert line == "underline", address
+
+
+# Settings ----------------------------------------------------------------------------------------------------------
+
+
+def test_settings_cards_are_stacked_with_sync_inbox_first_and_one_gap_between_all(desk, page):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(f"{desk.url}/settings")
+    boxes = page.eval_on_selector_all(".main .panel", "all => all.map(e => { const b = e.getBoundingClientRect(); return [e.id, b.left, b.top, b.bottom, e.parentElement.className]; })")
+    assert boxes[0][0] == "outlook" and boxes[0][1] == boxes[1][1], boxes[:2]
+    gaps = [round(later[2] - earlier[3]) for earlier, later in zip(boxes, boxes[1:]) if later[1] == earlier[1]]
+    assert gaps and min(gaps) == max(gaps) == 12, (gaps, boxes)
+
+
+# Loading the sample -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path, full", [("/", False), ("/settings", True)])
+def test_loading_the_sample_says_so_on_its_button(settings, store, request, page, path, full):
+    app = web.create_app(settings, request.getfixturevalue("loaded") if full else store)
+    with serving(app) as base:
+        page.goto(base + path)
+        page.route("**/demo/reload", lambda route: route.fulfill(status=204))  # no new page: this one, as it is while it loads
+        button = page.locator("form[action='/demo/reload'] button")
+        button.click()
+        page.wait_for_timeout(300)
+        assert button.inner_text() == "Loading the sample…" and button.is_disabled()
+
+
+def test_laters_menu_is_scrolled_into_sight_where_it_opens_below_the_window(desk, page):
+    page.set_viewport_size({"width": 1366, "height": 768})
+    page.goto(desk.url)
+    opener = page.locator(".focus-list details.later > summary").first
+    opener.evaluate("e => { const main = document.querySelector('.main'); main.scrollTop += e.getBoundingClientRect().bottom - (innerHeight - 20); }")
+    opener.click()
+    page.wait_for_timeout(200)
+    box = page.locator("details.later[open] .later-pop").bounding_box()
+    assert box["y"] + box["height"] <= 769, box  # a part of a pixel over is in sight
+
+
+def test_classic_link_buttons_and_tabs_have_the_round_corners_of_buttons(desk, page):
+    for path, selector in (("/actions", ".tabs a"), ("/actions", ".toolbar a.ghost"), ("/coding", ".chips a")):
+        page.goto(desk.url + path)
+        assert page.locator(selector).first.evaluate("e => getComputedStyle(e).borderTopLeftRadius") == "8px", (path, selector)
+
+
+# Another program has the database when something is pressed ----------------------------------------------------
+
+
+def test_going_back_after_the_database_was_in_use_keeps_what_was_typed(desk, page, monkeypatch):
+    monkeypatch.setattr(store_module, "BUSY_TIMEOUT_SECONDS", 0.5)
+    address = f"{desk.url}/inbox/demo-chase-stmt"
+    page.goto(address)
+    reason = page.locator("textarea[name=reason]")
+    reason.fill("This one is a remittance, not a statement")
+    other = sqlite3.connect(desk.settings.db_path, isolation_level=None)
+    try:
+        other.execute("BEGIN EXCLUSIVE")
+        page.locator('form[action$="/correct"] button[type=submit]').click()
+        page.get_by_text("may not have been saved").wait_for()
+        page.get_by_role("link", name="Go back").click()  # still in use: reading the page isn't held up by it
+        reason.wait_for()
+    finally:
+        other.close()
+    assert page.url == address
+    assert reason.input_value() == "This one is a remittance, not a statement"

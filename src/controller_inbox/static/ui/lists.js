@@ -108,7 +108,7 @@ export function listSpec(key) {
         { id: "all", label: "All" },
         { id: "late", label: "Overdue", test: (d) => d.overdue },
         { id: "high", label: "High+", test: (d) => d.priority === "critical" || d.priority === "high" },
-        { id: "dated", label: "Dated", test: (d) => Boolean(d.due) },
+        { id: "dated", label: "With a date", test: (d) => Boolean(d.due) },
       ],
       empty: status === "done" ? "No finished tasks yet." : "No open tasks. Everything is done.",
       items: (data) =>
@@ -139,7 +139,7 @@ export function listSpec(key) {
       kind: "fraud",
       filters: [
         { id: "all", label: "All" },
-        { id: "high", label: "Blocked", test: (d) => d.level === "high" && !d.cleared },
+        { id: "high", label: "Held", test: (d) => d.level === "high" && !d.cleared },
         { id: "caution", label: "Caution", test: (d) => d.level === "caution" && !d.cleared },
         { id: "cleared", label: "Cleared", test: (d) => d.cleared },
       ],
@@ -292,12 +292,15 @@ function mailRow(d) {
       d.due ? chip(`Due ${d.due_label}`) : null,
       d.files ? chip(String(d.files), "", "clip") : null,
       d.open_tasks ? chip(plural(d.open_tasks, "task"), "", "tasks") : null,
-      h("span", { class: "item-cat" }, d.category_label)
+      h("span", { class: "item-cat item-kind" }, d.category_label)
     ),
   ];
 }
 
 const several = (d) => Boolean(d.action_id) && d.tasks_total > 1;
+
+/** A task whose bill is another copy (bills.copies), in one line; ``data-other`` is the other email (main.js). */
+const copyLine = (copy) => h("div", { class: "bill-said copy", dataset: { other: copy.id }, title: "Open the other one" }, h("span", null, copy.words));
 
 function focusRow(d) {
   return [
@@ -310,6 +313,7 @@ function focusRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, d.sender, d.title !== d.subject ? ` · ${d.subject}` : ""),
+    d.copy ? copyLine(d.copy) : null,
     several(d) || d.files || d.locked || d.caution
       ? h(
           "div",
@@ -332,20 +336,21 @@ function taskRow(d) {
     ),
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, `${d.sender} · ${d.subject}`),
+    d.copy ? copyLine(d.copy) : null,
     d.caution ? h("div", { class: "item-meta" }, cautionChip(d)) : null,
   ];
 }
 
-// A Caution row says its importance when asked, as the other lists do; a Blocked one held as possible fraud doesn't
-// say "Held for fraud" beside "Blocked".
+// A Caution row says its importance when asked, as the other lists do; a held one doesn't say "Held for fraud"
+// beside "Held".
 function fraudRow(d) {
   return [
     h(
       "div",
       { class: "item-row1" },
-      h("span", { class: `tag ${d.level === "high" ? "tag-fraud" : "tag-due_soon"}` }, d.level === "high" ? "Blocked" : "Caution"),
+      h("span", { class: `tag ${d.level === "high" && !d.cleared ? "tag-fraud" : "tag-due_soon"}` }, d.level !== "high" ? "Caution" : d.cleared ? "Cleared" : "Held"),
       d.level === "high" && d.locked ? null : levelTag(d),
-      d.cleared ? h("span", { class: "chip" }, "you cleared it") : null,
+      d.cleared && d.level !== "high" ? h("span", { class: "chip" }, "you cleared it") : null,
       h("span", { class: "item-when" }, `score ${d.score} · ${d.when}`)
     ),
     h("div", { class: "item-subj" }, d.subject),
@@ -388,6 +393,10 @@ const saidLine = (one) =>
     h("span", null, one.line)
   );
 
+/** What comes off for paying early, with the bill's own words. */
+const discountLine = (one) =>
+  h("div", { class: "bill-discount" }, h("b", null, one.line), h("small", null, `${one.how}. The bill says: “${one.quote}”`));
+
 function billRow(d) {
   const late = d.group === "overdue" || d.group === "old";
   return [
@@ -404,6 +413,7 @@ function billRow(d) {
     h("div", { class: "item-subj" }, d.vendor),
     h("div", { class: "item-snip" }, [d.pay_app, d.invoice, d.po_label, d.file || d.subject, d.who].filter(Boolean).join(" · ")),
     [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
+    d.discount ? discountLine(d.discount) : null,
     d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length
       ? h(
           "div",
@@ -476,7 +486,7 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
         // Tab stops at the chosen row's buttons only (e does the same), not at every row's on its way to the email.
         tabindex: selected ? "0" : "-1",
         title: act === onDone ? `${label} (e)` : label,
-        "aria-label": [label, d.title || (item.kind === "bill" && (d.pay_app || d.invoice)) || d.subject, d.sender || d.vendor].filter(Boolean).join(", "),
+        "aria-label": [label, d.title || (item.kind === "bill" && (d.pay_app || d.invoice)) || d.subject, d.sender || d.vendor, d.which].filter(Boolean).join(", "),
         onclick: (event) => {
           event.preventDefault();
           event.stopPropagation();

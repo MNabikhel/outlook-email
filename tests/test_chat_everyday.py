@@ -316,7 +316,7 @@ def test_what_is_due_is_still_about_all_mail_with_an_invoice_open(talk):
     assert "Your focus list" in talk("what's due?", "HS")
     assert "Nothing is due today" in talk("what's due today?", "HS")
     assert "GR" in [talk("how much is due this week?", "HS"), *talk.ids]
-    assert "Your focus list" in talk("how much is due?", "NEWS"), "a newsletter has no amount and no day"
+    assert "$155,702.90 in all" in talk("how much is due?", "NEWS"), "a newsletter has no amount and no day"
     assert "held as possible payment fraud" in talk("how much is due?", "HELD") and talk.ids == ["HELD"]
 
 
@@ -382,14 +382,14 @@ def test_who_we_owe_in_two_currencies_is_not_compared_and_one_vendor_is_one(monk
     def changed(*args, **kwargs):
         board = real(*args, **kwargs)
         for bill in (bill for group in board["groups"] for bill in group["bills"]):
-            bill |= {"LT": {"currency": "EUR"}, "MW": {"amount": None}, "GR": {"vendor": "Tri-County Concrete Inc", "vendor_email": ""}, "PR": {"vendor": "Vendor not read (from Nina)", "vendor_email": ""}}.get(bill["id"], {})
+            bill |= {"LT": {"currency": "EUR"}, "MW": {"amount": None}, "GR": {"vendor": "Tri-County Concrete Inc", "vendor_email": "", "vendor_key": "tricountyconcrete.example"}, "PR": {"vendor": "Vendor not read (from Nina)", "vendor_email": ""}}.get(bill["id"], {})
         return board
 
     monkeypatch.setattr(bills, "board", changed)
     said = talk("who do we owe the most?")
-    assert "**Tri-County Concrete** · $23,400.00 · 2 bills" in said
+    assert "**Tri-County Concrete Inc** · $23,400.00 · 2 bills" in said  # one place, under the newest bill's name
     assert "different currencies aren't compared" in said and "**Metro Waste** · no amount could be read" in said
-    assert "in no vendor's sum:" in said and _vendors(said)[:2] == ["Summit Electrical", "Tri-County Concrete"]
+    assert "in no vendor's sum:" in said and _vendors(said)[:2] == ["Summit Electrical", "Tri-County Concrete Inc"]
 
 
 def test_the_model_is_given_who_we_owe_and_nothing_a_held_email_says(filled, monkeypatch):
@@ -789,3 +789,26 @@ def test_what_has_no_ok_is_not_what_has_one(talk, question):
 def test_the_plain_question_is_read_as_before(talk, question, ids):
     said = talk(question)
     assert set(talk.ids) - {"HOLD", "OK"} == ids, said
+
+
+@pytest.mark.parametrize("question", ["how much do we owe Summit right now, and is anything overdue?", "what do we owe Summit and is any of it late?"])
+def test_what_we_owe_and_whether_it_is_late_is_still_answered_with_what_we_owe(talk, question):
+    said = talk(question)
+    assert "$101,200.00 on 2 bills" in said and "overdue" in said, said
+
+
+# "As of today" is now, not a due date --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question", [
+    "what do we owe Harbor Steel as of today?", "What do we owe Lakeside Tooling as of now?", "what do we still owe Pinnacle as of this morning?",
+])
+def test_what_we_owe_as_of_today_is_not_only_what_is_due_today(talk, question):
+    said = talk(question)
+    assert "due today" not in said and ("12,640.00" in said or "2,310.00" in said or "27,980.50" in said), said
+
+
+@pytest.mark.parametrize("question", ["did the Harbor Steel payment go out?", "Has the check to Lakeside Tooling gone out?"])
+def test_asked_whether_a_payment_went_out_it_says_it_cant_see_that(talk, question):
+    said = talk(question)
+    assert "can't see from the mail what has been paid" in said, said

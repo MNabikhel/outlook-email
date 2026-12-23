@@ -13,6 +13,8 @@ import shutil
 import sys
 import threading
 
+from controller_inbox.patterns import when_used
+
 MAX_CHARS = 20_000
 # A letter-size page scanned at 600 dpi is 34 million pixels. A picture far larger than any scan (a small file can
 # declare a huge blank picture) would take gigabytes of memory to read, so it isn't.
@@ -47,6 +49,7 @@ def missing_note(version: tuple[int, int] | None = None, *, why_only: bool = Fal
 
 # Pages read from one TIFF; a fax or a scanner's batch is a few, past this it is not a document to read whole.
 MAX_PICTURE_PAGES = 200
+NOT_WHOLE = "(this page couldn't be read: the file is damaged or cut short)"
 
 
 def picture_pages(data: bytes) -> int:
@@ -82,15 +85,18 @@ def image_text(data: bytes) -> str:
 
     pages = picture_pages(data) if engine_name() else 1
     if pages > 1:
-        read, waiting = [], []
-        try:
-            for page in range(1, pages + 1):
-                if page > 1 and (waiting or long_scans.over(page - 1)):  # other mail is waiting
-                    waiting.append(page)
-                    read.append(long_scans.NOT_YET)
-                else:
-                    read.append(_page_text(picture_page(data, page)))
-        except Exception:
+        read, waiting, broken = [], [], 0
+        for page in range(1, pages + 1):
+            if page > 1 and (waiting or long_scans.over(page - 1)):  # other mail is waiting
+                waiting.append(page)
+                read.append(long_scans.NOT_YET)
+                continue
+            try:
+                read.append(_page_text(picture_page(data, page)))
+            except Exception:  # cut short on its way, say: the pages before it still count
+                broken += 1
+                read.append(NOT_WHOLE)
+        if broken == pages:
             return ""
         return "\n\n".join([*long_scans.notes(waiting, []), *(f"[page {page}]\n{text or '(no text on this page)'}" for page, text in enumerate(read, start=1))])
     return _page_text(data)
@@ -167,11 +173,31 @@ def line_boxes(data: bytes) -> list[dict] | None:
     return out
 
 
+def _quarters(image, lines: list) -> int:
+    """How many quarter turns to the left set the page upright: a sheet fed sideways or upside down has its longest lines
+    of text running that way, as RapidOCR's own check of each line tells. 0 when most of them are level."""
+    import numpy as np
+
+    crops_of, look = getattr(_engine, "get_crop_img_list", None), getattr(_engine, "text_cls", None)
+    if crops_of is None or look is None or len(lines) < 4:
+        return 0
+    boxes = sorted((np.array(line[0], dtype=np.float32) for line in lines), key=lambda box: -max(np.ptp(box[:, 0]), np.ptp(box[:, 1])))[:15]
+    crops = crops_of(np.array(image), boxes)  # each set level: a tall one by a quarter turn to the left
+    turns = [(np.ptp(box[:, 1]) >= 1.5 * np.ptp(box[:, 0])) + 2 * (label == "180") for box, (label, _sure) in zip(boxes, look(crops)[1])]
+    most = max(set(turns), key=turns.count)
+    return int(most) if turns.count(most) > 0.6 * len(turns) else 0
+
+
 def _rapid(data: bytes) -> str:
-    result = _read(data)
     from PIL import Image
 
+    result = _read(data)
     image = Image.open(io.BytesIO(data)).convert("RGB")
+    if turn := _quarters(image, result or []):
+        image = image.rotate(90 * turn, expand=True)
+        out = io.BytesIO()
+        image.save(out, "PNG")
+        result = _read(out.getvalue())
     hits = [cell for line in result or [] for cell in _cells(line)]
     hits += _missed_lines(_engine, image, hits)
     hits = [_reread_empty_parens(_engine, image, hit) for hit in hits]
@@ -226,9 +252,9 @@ def _level(hits: list[tuple], lines: list) -> list[tuple]:
 
 
 # On JPEG scans RapidOCR tends to drop spaces ("Duedate:15October2026"); put back the ones that are certain.
-_JOINS = re.compile(r"(?<=[A-Za-z][a-z]{2})(?=\d)|(?<=\d)(?=[A-Z][a-z]{2})|(?<=[A-Za-z]:)(?=\w)")
+_JOINS = when_used(r"(?<=[A-Za-z][a-z]{2})(?=\d)|(?<=\d)(?=[A-Z][a-z]{2})|(?<=[A-Za-z]:)(?=\w)")
 # ...and to read the O of October as a zero once the space is gone: "150ctober", "200ct 2026".
-_OCTOBER = re.compile(r"(?<![\d.,$])([1-9]|[12]\d|3[01])0(?=ctober|ct\.?\s*\d{4})")
+_OCTOBER = when_used(r"(?<![\d.,$])([1-9]|[12]\d|3[01])0(?=ctober|ct\.?\s*\d{4})")
 
 
 def _already(text: str, known: list[str]) -> bool:
@@ -349,7 +375,7 @@ def _heads_figures(rows: list[list[tuple[float, float, float, str]]], index: int
 
 
 # A date with its day, as an invoice's box prints it; and a value with a figure in it (an ID, "Net 30").
-_FULL_DATE = re.compile(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}|(?=.*[A-Za-z]{3})(?=.*\d{1,2}\b).*\b(?:19|20)\d{2}")
+_FULL_DATE = when_used(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{2,4}|(?=.*[A-Za-z]{3})(?=.*\d{1,2}\b).*\b(?:19|20)\d{2}")
 
 
 def _heads_values(rows: list[list[tuple[float, float, float, str]]], index: int) -> bool:
@@ -375,8 +401,8 @@ def _named_values(head: list[tuple[float, float, float, str]], row: list[tuple[f
 
 
 # A figure with one dot before its last three digits: 412.600 gallons, or 7,792 with its comma read as a dot.
-_DOTTED = re.compile(r"\(?[$€£]?(\d{1,3}(?:,\d{3})*)\.(\d{3})\)?")
-_THOUSANDS = re.compile(r"[-−]?\(?[$€£]?\d{1,3}(?:,\d{3})+\)?")
+_DOTTED = when_used(r"\(?[$€£]?(\d{1,3}(?:,\d{3})*)\.(\d{3})\)?")
+_THOUSANDS = when_used(r"[-−]?\(?[$€£]?\d{1,3}(?:,\d{3})+\)?")
 
 
 def _commas(cells: list[tuple[float, float, float, str]]) -> list[tuple[float, float, float, str]]:
@@ -437,8 +463,8 @@ def _row_has_amount(row: list[tuple[float, float, float, str]]) -> bool:
     return any(_is_amount(text) for _t, _l, _r, text in row)
 
 
-_AMOUNT = re.compile(r"^[-−]?[$€£]?[-−]?\(?\d[\d,.]*%?\)?$")
-_YEAR = re.compile(r"^(?:19|20)\d{2}$")
+_AMOUNT = when_used(r"^[-−]?[$€£]?[-−]?\(?\d[\d,.]*%?\)?$")
+_YEAR = when_used(r"^(?:19|20)\d{2}$")
 
 
 def _is_amount(text: str) -> bool:
@@ -480,7 +506,7 @@ def _amount_columns(rows: list[list[tuple[float, float, float, str]]], head: lis
 
 
 # A full date, an ID or a label ending in ":" is one of a page's details, not a heading over a table's columns.
-_HEAD_FIGURES = re.compile(
+_HEAD_FIGURES = when_used(
     r"(?i)\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s*\d{0,2}\b|\b(?:19|20)\d{2}\b|\b(?:q|fy)\s?\d+\b|\b\d+(?:st|nd|rd|th)?[\s-]+(?:weeks?|months?|days?|years?|quarter)\b"
 )
 
@@ -565,7 +591,7 @@ def _unique_labels(labels: list[str]) -> list[str]:
     return out
 
 
-_NIL = re.compile(r"^(?:[-–—]+|n/?a|nil|none|free)$", re.IGNORECASE)
+_NIL = when_used(r"^(?:[-–—]+|n/?a|nil|none|free)$", re.IGNORECASE)
 
 
 def _emit(row: list[tuple[float, float, float, str]], columns: list[float], labels: list[str]) -> str:

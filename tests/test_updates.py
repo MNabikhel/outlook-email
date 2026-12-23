@@ -4,6 +4,7 @@ part. (tests/launcher_smoke.py runs the real launcher through a whole update.)""
 
 from __future__ import annotations
 
+import html
 import importlib.util
 import json
 import re
@@ -17,7 +18,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import cli, updates, version, web
+from controller_inbox import cli, doctor, trouble, updates, version, web
 from controller_inbox.config import Settings
 from helpers import PAGE
 
@@ -594,7 +595,7 @@ def test_the_windows_launcher_updates_and_starts_again_from_one_block_read_whole
         # The update replaces this file: the start of the new one, and the end, are in the block cmd has read already.
         # (The drive letter a network folder was lent goes back first: the new file lends itself its own.)
         assert lines[0] == r"call %PY% scripts\launch.py --update" and lines[1] == "popd"
-        assert lines[2].startswith('call "%~f0"') and lines[3] == "exit /b"
+        assert lines[2].startswith('call "%%CLOSEDESK_BAT%%"') and lines[3] == "exit /b"
 
 
 # Subroutines, reached with call: their exit /b goes back to the line that called them, not out of the file.
@@ -622,7 +623,7 @@ def test_the_windows_launcher_works_from_a_folder_on_a_network_share():
     assert len(ways_out) >= 9, ways_out
     # CloseDesk-Update.bat doesn't go into the folder itself: it runs CloseDesk.bat by its whole path, which does.
     update = (ROOT / "CloseDesk-Update.bat").read_bytes().decode("ascii")
-    assert "cd /d" not in update and 'call "%~dp0CloseDesk.bat" --update' in update
+    assert "cd /d" not in update and 'set "CLOSEDESK_BAT=%~dp0CloseDesk.bat"' in update and 'call "%%CLOSEDESK_BAT%%" --update' in update
 
 
 @pytest.mark.browser
@@ -648,3 +649,26 @@ def test_the_workspace_says_an_update_is_ready_and_waits_for_the_new_version(dow
         version.remember_running()  # the CloseDesk answering is the new one
         page.wait_for_function("() => (document.querySelector('.rail-version') || {}).textContent === 'CloseDesk 2026.11.16 (bbbbbbb)'", timeout=20000)
         assert page.query_selector("#top-update") is None, "this copy is main's now"
+
+
+def test_a_page_that_fails_after_closedesk_update_ran_under_it_says_to_close_and_open_it(download, settings, store, monkeypatch):
+    """The open CloseDesk read the new version's page layouts, and Today and every email were "Internal Server Error"."""
+    client = TestClient(web.create_app(settings, store), raise_server_exceptions=False)
+    monkeypatch.setattr(type(store), "counts", lambda self: {}["brings_bill"])
+    page = client.get("/inbox", headers={"accept": "text/html"})
+    assert page.status_code == 500 and trouble.OWN_FAULT in html.unescape(page.text) and "Try again" in page.text
+    (download / ".git_archival.txt").write_text(f"commit: {NEWER}\ndate: 2026-11-16\n", encoding="utf-8")
+    page = client.get("/inbox", headers={"accept": "text/html"})
+    assert page.status_code == 500 and trouble.UPDATED_UNDER in page.text and "Internal Server Error" not in page.text
+    api = client.get("/api/state", headers={"X-CloseDesk": "1"})
+    assert api.status_code == 500 and api.json()["detail"] == trouble.UPDATED_UNDER
+
+
+def test_the_check_after_closedesk_update_says_to_close_the_closedesk_that_is_open(download, settings, monkeypatch):
+    """It said "Everything CloseDesk needs is in order", and that CloseDesk is running, not that it is the old one."""
+    monkeypatch.setattr(doctor, "listening", lambda host, port: True)
+    monkeypatch.setattr(doctor, "health_on", lambda host, port: {"app": "closedesk", "commit": MINE, "version": "CloseDesk 2026.11.13", **version.whose()})
+    assert doctor._port(settings).todo == ""
+    (download / ".git_archival.txt").write_text(f"commit: {NEWER}\ndate: 2026-11-16\n", encoding="utf-8")
+    check = doctor._port(settings)
+    assert "already running" in check.text and "still CloseDesk 2026.11.13, from before the update. Close it" in check.todo

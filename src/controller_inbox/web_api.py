@@ -31,8 +31,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
-    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, version, vision,
+    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
@@ -73,6 +73,7 @@ CLIP_CHARS = 280
 RUN_STATES = {"last_run": "last_overnight_at", "last_folder": "last_folder_ingest", "last_sync": "last_sync_at"}
 STAGES = {
     "starting": "Starting",
+    "updating": "Bringing stored mail up to date",
     "waiting": "Waiting for the run before to end",
     "model": "Loading a model in LM Studio",
     "outlook": "Copying mail from Outlook",
@@ -87,6 +88,8 @@ STAGES = {
     "sorting": "Sorting your mail again",
     "rechecking": "Checking mail for fraud again",
     "linking": "Looking for related mail",
+    "statements": "Checking vendor statements against the mail",
+    "holds": "Working out which bills are on hold",
     "digest": "Writing the digest",
 }
 
@@ -149,11 +152,12 @@ def written_at(value: str, tz) -> str:
 
 def task_day(action: ActionItem, today: date) -> tuple[str, str, bool]:
     """A task's day, how it is said, and whether it is overdue. A bill its sender asks for sooner says so until its own
-    day, and is overdue only after that."""
+    day, and is overdue only after that. One already late that they give a last day for says both."""
     due, open_ = action.due_on(today.isoformat()) or "", action.status == ActionStatus.OPEN
     if open_ and (asked := action.asked_for(today.isoformat())):
         said = "Asked for today" if asked == today.isoformat() else f"Asked for by {day_words(asked, today)}"
-        return due, said, False
+        late = action.late(today.isoformat())
+        return due, f"Overdue · {said[0].lower()}{said[1:]}" if late else said, late
     return due, due_label(due, today, done=not open_ and action.status == ActionStatus.DONE), bool(due and due < today.isoformat() and open_)
 
 
@@ -371,15 +375,17 @@ def register_workspace(
 
     @api.get("/day")
     def the_day():
-        """The day it is, in words too: a classic page left open asks whether it is still the one it was written on."""
+        """The day it is, in words too, and a mark that changes with the mail: a classic page left open asks whether it is
+        still as it was written."""
         fields = services.today_fields(board_date(), sample=False)
-        return {"today": fields["today"], "today_long": fields["today_long"]}
+        return {"today": fields["today"], "today_long": fields["today_long"], "mail": services.mail_mark(store, settings)}
 
     @api.get("/focus")
     def focus():
         today = board_date()
-        payload = services.digest_now(store, settings, today, whole=True)
-        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today)} for row in payload["focus"]]
+        payload = services.digest_now(store, settings, today, whole=True, wait=False)
+        copied = services.focus_copies(store, settings, today, payload["focus"])
+        rows = [{**row, "when": short_when(row["received_at"], settings.tz, today), "copy": copied.get(row["action_id"])} for row in payload["focus"]]
         # Plain values already: sent as they are, without FastAPI encoding every one of thousands of rows.
         return JSONResponse({
             "headline": payload["headline"],
@@ -391,8 +397,6 @@ def register_workspace(
             "focus": rows,
             "more": payload["more"],
             "alerts": payload["critical_alerts"],
-            "overdue": payload["overdue_actions"],
-            "due_today": payload["due_today"],
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
@@ -518,7 +522,7 @@ def register_workspace(
 
     @api.get("/mail/{email_id}")
     def mail_detail(email_id: str):
-        statements.refresh(store, settings)  # before the email is read: its task's title may change
+        statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
         email = known(email_id)
         cost_codes.refresh(store, settings, email_ids=[email.id])
@@ -562,6 +566,7 @@ def register_workspace(
                 )
             files.append(item)
         coding = store.cost_coding(email.id)
+        copied = bills.copies(store, settings, today, email.actions)
         paying = bills.paying(store, settings, email, today)
         if coding is not None:
             book = cost_codes.load(settings)
@@ -616,6 +621,7 @@ def register_workspace(
                     "priority": action.priority.value,
                     "priority_label": IMPORTANCE_LABELS.get(action.priority, action.priority.value),
                     "status": action.status.value,
+                    "copy": copied.get(action.id),
                 }
                 for action in on_hold.titled(store, email.actions)
             ],
@@ -637,6 +643,7 @@ def register_workspace(
             "coding": coding,
             # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
             "paying": paying,
+            "vendor_links": vendor_page.links_of(store, settings, email.id, paying),
             "board_day": today.isoformat(),
             "said": pay_word.said_in(store, settings, email),
             # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
@@ -765,7 +772,7 @@ def register_workspace(
                 "pages": page_count(email, att) if show == "pages" else 0,
                 "unreadable": unreadable,
             },
-            "parts": [{"label": part.label, "text": part.text} for part in documents.split_parts(text)] if text.strip() else [],
+            "parts": documents.shown_parts(text) if text.strip() else [],
             "in_part": documents.read_in_part(text),
             "tables": [table_json(table, number) for number, table in enumerate(found[:MAX_TABLES], start=1)],
             "more_tables": max(0, len(found) - MAX_TABLES),
@@ -1069,10 +1076,12 @@ def register_workspace(
     def tasks(status: str = "open"):
         status = status if status in {"open", "done", "all"} else "open"
         today = board_date()
-        statements.refresh(store, settings)
+        statements.refresh(store, settings, wait=False)
         on_hold.refresh(store, settings)
         items = []
-        for action, email in store.list_actions(status=None if status == "all" else status):
+        listed = store.list_actions(status=None if status == "all" else status)
+        copied = bills.copies(store, settings, today, [action for action, _email in listed])
+        for action, email in listed:
             items.append(
                 {
                     "id": action.id,
@@ -1086,6 +1095,7 @@ def register_workspace(
                     "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
                     "caution": fraud.doubted(email),
+                    "copy": copied.get(action.id),
                     **_category(email.category),
                 }
             )
@@ -1179,10 +1189,30 @@ def register_workspace(
         cost_codes.refresh(store, settings, force=True)
         return {"ok": True, "message": NOTICES["coding-checked"], "counts": services.coding_counts(store, settings)}
 
+    @api.get("/vendor-of/{email_id}")
+    def vendor_of(email_id: str):
+        """The vendor page of an email's vendor: ``{"key"}``, "" when it has none."""
+        email = known(email_id)
+        links_ = vendor_page.links_of(store, settings, email.id, bills.paying(store, settings, email, board_date()))
+        return {"key": links_["vendor"] or links_["sender"]}
+
+    @api.get("/vendors")
+    def find_vendors(q: str = ""):
+        """The vendors a few words name, for the search box: ``{"items": [{key, name, where}]}``."""
+        return {"items": vendor_page.find(store, settings, q[:200])}
+
+    @api.get("/vendor/{key:path}")
+    def vendor(key: str):
+        """All that is known of one vendor (vendor_page.py)."""
+        found = vendor_page.page(store, settings, key, board_date())
+        if found is None:
+            raise HTTPException(404, vendor_page.NOBODY)
+        return found
+
     @api.get("/bills")
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
-        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED}
+        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store)}
 
     @api.post("/bills/old/done")
     def old_bills_done(data: dict = Depends(json_body)):
@@ -1199,6 +1229,21 @@ def register_workspace(
         with service_errors(missing="That email isn't here any more."):
             said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
         return {"ok": True, **said, "call": said["email_done"] and store.call_left(str(data["id"])), "counts": store.counts()}
+
+    @api.get("/month-end")
+    def month_end_page(month: str = ""):
+        """What to look at before a month is closed: not here yet, came later, still open (month_end.py)."""
+        today = board_date()
+        return month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today)))
+
+    @api.post("/month-end/mark")
+    def mark_month_end(data: dict = Depends(json_body)):
+        """Tick a row of a month's page, or keep a note on it: ``{"month": "2026-11", "item": the row's, "ticked": true or
+        false, "note", "was": the note the writing started from, "amount": the one the row showed}``; what is left out stays."""
+        ticked, note, amount, was = data.get("ticked"), data.get("note"), data.get("amount"), data.get("was")
+        with service_errors():
+            found = month_end.mark(store, settings, board_date(), str(data.get("month") or ""), str(data.get("item") or ""), ticked=ticked if isinstance(ticked, bool) else None, note=note if isinstance(note, str) else None, amount=amount if isinstance(amount, str) else None, was=was if isinstance(was, str) else None)
+        return {"ok": True, **found}
 
     @api.post("/bills/pay")
     async def pay_mark(request: Request):
@@ -1309,7 +1354,8 @@ def register_workspace(
     def mail_category(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.correct_category(
-                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now()
+                store, settings, email_id, str(data.get("category") or ""), str(data.get("reason") or "")[:500], now=board_now(),
+                release=data.get("release") is True,
             )
         return answer(notice)
 
@@ -1833,7 +1879,8 @@ def register_workspace(
         return templates.TemplateResponse(
             request,
             "app.html",
-            {"ui_version": UI_VERSION, "import_map": ui_import_map(), "tz": settings.tz.key, "appearance": appearance.current(store)},
+            {"ui_version": UI_VERSION, "import_map": ui_import_map(), "tz": settings.tz.key, "appearance": appearance.current(store),
+             "folder_warnings": request.app.state.folder_warnings()},
             headers={"Cache-Control": "no-store"},
         )
 

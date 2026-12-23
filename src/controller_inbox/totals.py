@@ -16,15 +16,17 @@ from __future__ import annotations
 
 import re
 
+from controller_inbox.patterns import when_used
+
 # "Total Revenue", "Grand total", "Subtotal", "Sub-total", "Sub total", "Totals".
-PREFIX = re.compile(r"^(?:grand\s+|sub-?\s?)?totals?\b", re.I)
+PREFIX = when_used(r"^(?:grand\s+|sub-?\s?)?totals?\b", re.I)
 # A label can name its total last ("Finance Subtotal", "Company Total"); a description can't, so only the end counts.
-_LAST = re.compile(r"\b(?:sub-?)?totals?$", re.I)
+_LAST = when_used(r"\b(?:sub-?)?totals?$", re.I)
 _OWED = r"(?:due|owing|payable)"
 # A label that is only the word for a total: such a row is a total whatever its figures. The short ones ("Sum", "TTL",
 # "G/T") count only alone: "TTL Logistics" is a vendor.
-_WORD = re.compile(r"^(?:(?:grand\s+|sub-?\s?)?totals?(?:\s+" + _OWED + r")?|sum|ttl|g/t|gesamt(?:summe|betrag)?):?$", re.I)
-_DUE = re.compile(r"^(?:amount|balance)\s+" + _OWED + r":?$", re.I)
+_WORD = when_used(r"^(?:(?:grand\s+|sub-?\s?)?totals?(?:\s+" + _OWED + r")?|sum|ttl|g/t|gesamt(?:summe|betrag)?):?$", re.I)
+_DUE = when_used(r"^(?:amount|balance)\s+" + _OWED + r":?$", re.I)
 
 
 def is_total_word(label: str, *, due: bool = True, percent: bool = False) -> bool:

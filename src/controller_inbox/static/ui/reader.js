@@ -1,12 +1,13 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, saveFrom, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
 import { toReview } from "./lists.js";
 import { findInParts, piecesFound } from "./find.js";
+import { vendorLink } from "./vendor.js";
 
 const enc = encodeURIComponent;
 
@@ -21,6 +22,17 @@ function btn(label, attrs = {}, iconName = "") {
 /** A click handler that leaves out the second click of a double-click: the first has done it, and what is under the
     mouse by then is another email's button, or the one that undoes it. */
 const once = (act) => (event) => (event.detail > 1 ? undefined : act(event));
+
+/* The bar stays at the top of the reading pane, over what scrolls under it: the keyboard reaching something there
+   (Shift+Tab, going back up) scrolls it out from under. Not while the mouse is pressing it. */
+document.addEventListener("focusin", (event) => {
+  const at = event.target;
+  const pane = at.closest?.(".reader-pane");
+  const bar = pane?.querySelector(".rd-bar");
+  if (!bar || bar.contains(at) || !at.matches(":focus-visible") || at.matches(":active")) return;
+  const under = bar.getBoundingClientRect().bottom + 6 - at.getBoundingClientRect().top;
+  if (under > 6) pane.scrollTop -= under;
+});
 
 /* ---------- Header and toolbar ---------- */
 
@@ -67,7 +79,7 @@ function toolbar(d, ctx) {
     btn("Draft reply", { class: "btn-quiet", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
     // files would work.
-    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", onclick: () => openOriginal(d) }, "mail"),
+    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: () => openOriginal(d) }, "mail"),
     d.original_locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
     h("span", { class: "rd-bar-gap" }),
     place
@@ -93,7 +105,7 @@ function header(d) {
     h(
       "p",
       { class: "rd-from" },
-      h("b", null, d.sender_name || (d.sender_email || "").toLowerCase()),
+      h("b", null, vendorLink(d.vendor_links.sender, d.sender_name || (d.sender_email || "").toLowerCase())),
       // In lower case, as addresses are compared: a capital I in "acmesteeI-billing.com" looks like an l.
       d.sender_name && d.sender_email ? h("span", { class: "muted" }, ` <${d.sender_email.toLowerCase()}>`) : null,
       h("span", { class: "muted" }, ` · ${d.when_full}`),
@@ -114,7 +126,7 @@ function alertBox(d) {
         "div",
         null,
         h("b", null, "Possible payment fraud. Verify by phone before anything else."),
-        h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you mark it safe in the fraud check below." : ""),
+        h("p", null, "Use a number you already have. Don't pay, and don't reply with account details.", d.files ? " Its files stay locked until you have checked by phone and pressed Not fraud in the fraud check below." : ""),
         kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
         h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
       )
@@ -136,13 +148,31 @@ function copyBox(d, ctx) {
   const c = d.copy;
   if (!c) return null;
   const say = async (answer, button) => {
-    button.disabled = true;
+    // Busy, not switched off: switching it off would drop the keyboard off the page.
+    if (button.getAttribute("aria-disabled") === "true") return;
+    button.setAttribute("aria-disabled", "true");
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/copy`, { answer });
-      toast(result.message, { tone: "ok", ms: 7000 });
+      // The question goes once answered: the keys go to the heading, never to another button (a second Enter).
+      const heading = button.contains(document.activeElement) && button.closest(".rd")?.querySelector(".rd-subject");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
+      // Closing this copy marks this email done, so it can be taken back. Closing the others can't be, from here.
+      const undo = async () => {
+        try {
+          const back = await postJSON(`/api/mail/${enc(d.id)}/done`, { done: false });
+          toast(back.message || "Back in its list.", { tone: "ok" });
+          ctx.reload(true);
+        } catch (error) {
+          toast(error.message, { tone: "error", ms: 8000 });
+        }
+      };
+      toast(result.message, answer === "same" || answer === "other" ? { tone: "ok", ms: 8000, action: "Undo", onAction: undo } : { tone: "ok", ms: 7000 });
       ctx.reload(true);
     } catch (error) {
-      button.disabled = false;
+      button.removeAttribute("aria-disabled");
       toast(error.message, { tone: "error", ms: 8000 });
     }
   };
@@ -175,8 +205,8 @@ function copyBox(d, ctx) {
                 ? null
                 : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
             // With another amount, which of the two is to be paid is for the user to say.
-            c.which ? btn("Same bill: this one holds", { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
-            c.which && c.bills <= 1 ? btn("Same bill: the other one holds", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
+            c.which ? btn(`Same bill: keep this one, close the ${c.others.length + c.more > 1 ? "others" : "other"}`, { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
+            c.which && c.bills <= 1 ? btn("Same bill: keep the other, close this one", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
             btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
           )
     )
@@ -239,7 +269,7 @@ function facts(d, ctx) {
     [f.amount || taught.total ? "Also on it" : "Amounts on it", figures(f.also)],
     ["Invoice date", taught.invoice_date ? taught.invoice_date.shown : ""],
     ["Due", shown("due_date", f.due_dates, (day) => f.due_labels[day] || day) || (d.due_label && [d.due_label, f.due_note ? ` (${f.due_note})` : ""])],
-    ["Vendor", shown("vendor", f.vendors)],
+    ["Vendor", shown("vendor", f.vendors) && vendorLink(d.vendor_links.vendor, shown("vendor", f.vendors))],
     ["Account", f.accounts.join(", ")],
     ["Cost code", coding && coding.codes.length ? coding.codes.map((c) => c.code).join(", ") : ""],
   ].filter((row) => row && row[1]);
@@ -255,11 +285,11 @@ function facts(d, ctx) {
     ? h("ul", { class: "rd-why" }, d.reasons.map((reason) => h("li", null, reason)))
     : h("p", { class: "muted" }, "No particular reason: filed by its category.");
   const lesson = d.lesson ? h("div", { class: "rd-lesson" }, h("p", { class: "muted small" }, d.lesson.said), btn("Stop filing mail this way", { class: "btn-sm btn-quiet", onclick: () => forgetLesson(d, ctx) })) : null;
-  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts", "call_first", "user_trained", "worth_a_look"].includes(flag));
+  const flags = (d.flags || []).filter((flag) => !["needs_model", "asks_you", "act_by", "for_information", "pay_hold", "answers_you", "receipts", "call_first", "user_trained", "worth_a_look", "call_this_number", "release_fee", "own_reply_outside", "favour_asked"].includes(flag));
   return h(
     "div",
     { class: "rd-grid2" },
-    section("Why it was flagged", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag.replace(/_/g, " ")))) : null),
+    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
     rows.length
       ? section(
           "What was read from it",
@@ -303,7 +333,8 @@ function tasks(d, ctx) {
             null,
             h("b", null, task.title),
             h("small", { class: task.overdue ? "late" : "" }, `${task.priority_label}${task.due_label ? ` · ${task.due_label}` : ""}`),
-            task.detail && task.detail !== task.title ? h("p", null, task.detail) : null
+            task.detail && task.detail !== task.title ? h("p", null, task.detail) : null,
+            task.copy ? h("p", { class: "bill-said copy" }, h("a", { href: ctx.mailUrl(task.copy.id), dataset: { nav: "" } }, task.copy.words)) : null
           )
         );
       })
@@ -384,7 +415,7 @@ function statementCheck(d, ctx) {
 
 // The files whose pages can be pictures of text (agent.file_kind); any other without text is no scan.
 const PICTURED = /^(pdf|picture|heic|heif|webp)$/i;
-const SEARCH_STATE = { indexed: "Indexed for search", waiting: "Not indexed yet", changed: "Changed since indexed" };
+const SEARCH_STATE = { waiting: "Not in search by meaning yet", changed: "Changed since it was added" };
 
 /** What can be done with a file: to look at it and to download it in sight, the rest under More. */
 function fileActions(d, file, base, ctx) {
@@ -452,7 +483,7 @@ function attachments(d, ctx) {
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
       locked
-        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark the email safe." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).")
+        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
@@ -653,6 +684,7 @@ function payingBill(d, bill, ctx) {
   const standing = new Set(now.map((one) => one.line));
   const earlier = bill.said.filter((one) => !standing.has(one.line)).reverse();
   return [
+    bill.discount ? h("p", { class: "bill-discount" }, h("b", null, bill.discount.line), h("small", null, `${bill.discount.how}. The bill says: “${bill.discount.quote}”`)) : null,
     now.length || bill.credit
       ? h("ul", { class: "pay-said" }, now.map((one) => saidRow(one, ctx)), bill.credit ? saidRow({ ...bill.credit, kind: "credit" }, ctx) : null)
       : null,
@@ -719,6 +751,8 @@ function message(d) {
 
 /* ---------- Fraud check ---------- */
 
+const RELEASE_WORDS = "This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
+
 function fraudPanel(d, ctx) {
   const f = d.fraud;
   const level = f.level || "none";
@@ -726,10 +760,21 @@ function fraudPanel(d, ctx) {
   const left = kept(d.id, "fraud") || {};
   note.value = left.note || "";
   const verdict = async (choice) => {
+    // On a held email these answers can let it go and open its files: asked first.
+    if (choice.startsWith("safe") && (d.locked || f.held)) {
+      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
+      if (!(await askFirst(`${asked} ${RELEASE_WORDS}`))) return;
+    }
     try {
       const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
       toast(result.message, { tone: "ok", ms: 6000 });
       keep(d.id, "fraud", null);
+      // The keys leave the answers for the heading: a second Enter mustn't answer again, or release anything else.
+      const heading = panel.contains(document.activeElement) && panel.closest(".rd")?.querySelector(".rd-subject");
+      if (heading) {
+        heading.tabIndex = -1;
+        heading.focus({ preventScroll: true });
+      }
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
@@ -921,12 +966,15 @@ function correction(d, ctx) {
       reason.focus();
       return toast("Say briefly why the category was wrong.", { tone: "error" });
     }
+    if (clears() && !(await askFirst(`Not fraud? ${RELEASE_WORDS}`))) return;
     try {
-      toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value })).message, { tone: "ok", ms: 6000 });
+      toast((await postJSON(`/api/mail/${enc(d.id)}/category`, { category: select.value, reason: reason.value, release: clears() })).message, { tone: "ok", ms: 6000 });
       keep(d.id, "correction", null);
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
+      reason.focus(); // the keys leave the button: the page drawn again may have another category chosen
+      ctx.reload(true); // held since this page was loaded: it is shown as it is now, and what was typed is kept
     }
   };
   const fold = h(
@@ -988,7 +1036,7 @@ function newReply(id, name, left) {
   const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
   const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
   const note = h("span", { class: "draft-note muted small", "aria-live": "polite" });
-  const redo = btn("Redo", { class: "btn-sm", onclick: () => box.write() });
+  const redo = btn("Write it again", { class: "btn-sm", onclick: () => box.write() });
   // The address and subject for the mail app; the link always carries the words in the box, not the first draft's.
   let mail = left.mail || "";
   let locked = false;
@@ -1108,12 +1156,12 @@ export function draftReply(d, root) {
   const box = replyBox(d, { open: true });
   if (!box.isConnected) $(".rd-head", root).after(box);
   const text = $(".draft-text", box);
-  // A reply is there already: back to it, as it was left. Redo asks for another.
+  // A reply is there already: back to it, as it was left. Write it again asks for another.
   const there = text.value.trim();
   // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
   text.focus({ preventScroll: true });
   if (!there) box.write();
-  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  box.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
 /** The request for what the statement check didn't find, in the reply box; one being written comes back with Undo. */
@@ -1122,6 +1170,8 @@ function askVendor(d, root) {
   if (!box.isConnected) $(".rd-head", root).after(box);
   $(".draft-text", box).focus({ preventScroll: true });
   box.write({ about: "statement" });
+  // The button is left far below the draft: the keyboard goes with what it asked for.
+  $(".draft-text", box).focus({ preventScroll: true });
   box.scrollIntoView({ block: "center" });
 }
 
@@ -2186,7 +2236,7 @@ export function fileView(data, tab, ctx) {
     { class: "tabs", role: "tablist" },
     file.show ? h("a", { class: `tab${tab === "preview" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "preview"), href: ctx.fileUrl(file.n, "preview"), dataset: { nav: "", replace: "" } }, icon("file", 14), "Preview") : null,
     file.preview ? h("a", { class: `tab${tab === "page" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "page"), href: ctx.fileUrl(file.n, "page"), dataset: { nav: "", replace: "" } }, icon("eye", 14), "Page") : null,
-    h("a", { class: `tab${tab === "tables" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "tables"), href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "", replace: "" } }, icon("table", 14), `Tables (${data.tables.length})`),
+    data.tables.length ? h("a", { class: `tab${tab === "tables" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "tables"), href: ctx.fileUrl(file.n, "tables"), dataset: { nav: "", replace: "" } }, icon("table", 14), `Tables (${data.tables.length})`) : null,
     h("a", { class: `tab${tab === "text" ? " on" : ""}`, role: "tab", "aria-selected": String(tab === "text"), href: ctx.fileUrl(file.n, "text"), dataset: { nav: "", replace: "" } }, icon("text", 14), `Text (${data.parts.length})`)
   );
   let content;

@@ -8,10 +8,11 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import for_whom, mail_asks, mail_words, payapp, plain_bills, who_owes
+from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
-from controller_inbox.extract import asked_by, due_days_listed, within_days, written_on
+from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
+from controller_inbox.invoices import reads_as_credit_total
 from controller_inbox.the_day import the_day
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -22,13 +23,14 @@ from controller_inbox.models import (
     ExtractedFields,
     Importance,
 )
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.invoices import Invoice
 
 
-ACTION_RE = re.compile(
-    r"(please\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|pay|code|post|reconcile|"
+ACTION_RE = when_used(
+    r"(please\s+(?:(?:also|then|just|kindly)\s+)*(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|pay(?!\s+(?:only\s+)?(?:from\s+(?:(?:the|our|your)\s+)?(?:\w+\s+)?invoices?|off\s+(?:of\s+)?invoices)\b)|code|post|reconcile|"
     r"respond|provide|complete|enter|forward|flag|verify)|"
     r"kindly\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|provide)|"
     r"(?:need|needs|needed)\s+you\s+to|"
@@ -41,17 +43,22 @@ ACTION_RE = re.compile(
 )
 
 # "If we had it by this Thursday that would be great".
-_HAD_IT_BY = re.compile(r"\b(?:it|them|both|those|these)\s+by\b", re.IGNORECASE)
+_HAD_IT_BY = when_used(r"\b(?:it|them|both|those|these)\s+by\b", re.IGNORECASE)
 # "Also send me your certificate of insurance", beside the rent: the rent's day is not its day.
-_A_PAPER_OF_OURS = re.compile(r"\b(?:certificates?|coi|insurance|w-?9|licen[cs]e|permit)\b", re.IGNORECASE)
+_A_PAPER_OF_OURS = when_used(r"\b(?:certificates?|coi|insurance|w-?9|licen[cs]e|permit)\b", re.IGNORECASE)
+# "We need a signed copy of Exhibit C back", "could you send a current W-9": wanted beside a bill, which paying it doesn't give them.
+_A_PAPER_BACK = when_used(_A_PAPER_OF_OURS.pattern + r"|\bsigned\s+(?:copy|original)|\bcounter-?sign", re.IGNORECASE)
 # What says no more than that something waits for you.
-_FOR_YOUR = re.compile(r"\bfor\s+your\s+(?:approval|review)\b|\baction\s+required\b", re.IGNORECASE)
+_FOR_YOUR = when_used(r"\bfor\s+your\s+(?:approval|review)\b|\baction\s+required\b", re.IGNORECASE)
+
+# "Also the petty cash tin is nearly empty, can you top it up by Thursday?": "also" says it is something else.
+_ALSO_CAN_YOU = when_used(r"^\W*(?:also|and\s+also|oh,?\s+and|separately|one\s+more\s+thing)\b[^?\n]{0,160}\b(?:can|could)\s+you\b[^?\n]*\?", re.IGNORECASE)
 
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
-PAYING_RE = re.compile(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
+PAYING_RE = when_used(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
 
 # The same, and handing the bill on to be entered: what a colleague asks about an email that is held waits for its check.
-HANDING_ON_RE = re.compile(
+HANDING_ON_RE = when_used(
     PAYING_RE.pattern + r"|\b(?:code|enter|book|post|approve|release|schedule|check|cheque|vendor\s+(?:file|master|record))\b", re.IGNORECASE
 )
 
@@ -127,10 +134,10 @@ _FOR_THE_HELD = {
     DocumentType.AUDIT_REQUEST, DocumentType.TAX_DOCUMENT, DocumentType.WIRE_ACH_REQUEST, DocumentType.WORKPAPER,
     DocumentType.APPROVAL_REQUEST,
 }
-_ANSWERS_RE = re.compile(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:", re.IGNORECASE)
+_ANSWERS_RE = when_used(r"\s*(?:\[[^\]\n]{1,30}\]\s*)?(?:re|fwd?|aw|wg|tr|sv|vs|rv|antw)\s*:", re.IGNORECASE)
 
 # "Please process.", "Kindly pay the attached invoice": on a bill, the task to enter it says as much, with its number.
-BARE_ASK_RE = re.compile(
+BARE_ASK_RE = when_used(
     r"\W*(?:(?:please|kindly|(?:can|could)\s+you)\s+)+(?:process|pay|enter|code|post)"
     r"(?:\s+(?:and|process|pay|enter|code|post|it|this|the|our|attached|enclosed|above|invoice|bill|payment|for|to|accordingly|"
     r"promptly|asap|soon|when|you|can|at|your|earliest|convenience|thanks?|thank))*\W*",
@@ -152,7 +159,11 @@ _LOOSELY_DATED = {DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST, Docu
 _SAID_BETTER = frozenset({"audit", "tax", "payroll", "bank_rec", "close", "bank_statement"})
 
 
-_SET_UP_RE = re.compile(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
+_SET_UP_RE = when_used(r"\bset(?:ting)?\s+(?:(?:him|her|them|us|me|it|this|the\s+\w+)\s+)?up\b|\badd\s+(?:him|her|them|us|me)\s+(?:as\s+a|to\s+the)\s+vendor", re.IGNORECASE)
+
+
+_BOUNCED = when_used(r"\s*(?:undeliverable|undelivered mail|delivery status notification \(failure\)|returned mail)\b\s*:?", re.IGNORECASE)
+_MAIL_SYSTEM = when_used(r"postmaster|mailer-daemon|mail delivery|microsoft outlook", re.IGNORECASE)
 
 
 def _only_sets_up(sentence: str, items: list[ActionItem]) -> bool:
@@ -162,7 +173,7 @@ def _only_sets_up(sentence: str, items: list[ActionItem]) -> bool:
     return bool(said and any(item.source == "vendor_form" for item in items) and not re.search(r"\b(?:and|also)\b", sentence[said.end() :], re.IGNORECASE))
 
 
-_ABOUT_THE_LIST = re.compile(r"\b(?:send|upload|e-?mail|return|provide|submit|reply|get|need|have|bring|attach)\b[^.?!\n]{0,40}\b(?:the\s+(?:documents?|items?|records?|files?|forms?|information|above)|these|those|them|everything|all\s+(?:three|two|of))\b", re.IGNORECASE)
+_ABOUT_THE_LIST = when_used(r"\b(?:send|upload|e-?mail|return|provide|submit|reply|get|need|have|bring|attach)\b[^.?!\n]{0,40}\b(?:the\s+(?:documents?|items?|records?|files?|forms?|information|above)|these|those|them|everything|all\s+(?:three|two|of))\b", re.IGNORECASE)
 _NO_LIST = {DocumentType.NEWSLETTER, DocumentType.MEETING, DocumentType.AP_INVOICE, DocumentType.WIRE_ACH_REQUEST}
 
 
@@ -248,9 +259,11 @@ def extract_actions(
     elif "bank_change_caution" in flags and not waits:
         # Cleared as not fraud, or from someone you trust: no block, but changed bank details still get a call,
         # first, and as urgent as the email.
+        another_way = "paid_another_way" in flags
         add(
-            "Confirm the bank-detail change by phone before paying",
-            "Bank details on this email changed. Call a number you already have before paying the new account.",
+            "Confirm the new way of paying by phone first" if another_way else "Confirm the bank-detail change by phone before paying",
+            "This email asks for payment to go another way than before. Call a number you already have before you send money, bank details or a payment form."
+            if another_way else "Bank details on this email changed. Call a number you already have before paying the new account.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",
@@ -267,13 +280,16 @@ def extract_actions(
         )
 
     if "call_first" in flags and not held and not waits:
+        trick = trick_shapes.words_for(flags)
         add(
-            CALL_TITLE,
-            "Something about this email doesn't fit: its fraud check says what. Don't use a number from the email itself.",
+            trick.title if trick else CALL_TITLE,
+            trick.detail if trick else "Something about this email doesn't fit: its fraud check says what. Don't use a number from the email itself.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",
         )
+        if trick and trick.alone:
+            return items  # to answer, or to sign in, is what the trick wants: its other tasks come back with Not fraud
 
     if "duplicate_invoice" in flags and fields.primary_invoice and not held:  # a held email is checked by phone, not as a copy
         add(
@@ -356,12 +372,30 @@ def extract_actions(
         for bill in bills or [None]:
             number, figure, day, note, key = (bill.number, bill.amount_text, bill.due, bill.due_note, bill.key) if bill else (invoice, fields.primary_amount_text, due, "", "")
             app = payapp.label(bill.pay_app) if bill else ""
-            if app:
+            if not app and (bill is None or bill.file is None) and cancelled.takes_back(number or "", subject or "", body, flags):
+                add(
+                    _named("Check", "cancelled invoice", number, subject),
+                    "This email says the invoice is cancelled. Check it, and don't pay it if it is.",
+                    None, Importance.MEDIUM, "invoice", key,
+                )
+                continue
+            if bill and not app and reads_as_credit_total(on_show(bill.text), bill.amount):
+                add(
+                    _named("Check", "credit", number, bill.file_name if len(bills) > 1 else subject) + (f" ({figure})" if figure else ""),
+                    "Its total reads as a credit, not money to pay. Check it, and apply it against the vendor account.",
+                    None, Importance.MEDIUM, "invoice", key,
+                )
+                continue
+            if bill and bill.part:
+                title = f"Code and enter the {bill.part} from {_billed_by(who, body, readers)}: {mail_words.without_lead(subject) or subject}"
+            elif app:
                 title = f"Code and enter {app}{f', invoice {number}' if number else ''}{f', {bill.file_name}' if len(bills) > 1 else ''}"
             elif mail_words.wants_money_back(own):
                 title = f"Pay back {who}: {mail_words.without_lead(subject)}"
             elif not number and mail_words.charge_failed(subject, own):
                 title = f"Pay what couldn't be charged: {mail_words.without_lead(subject)}"
+            elif bill and bill.account:
+                title = f"Code and enter the bill from {_billed_by(who, body, readers)} for account {bill.account}"
             elif not number and len(bills or ()) == 1 and "invoice" not in subject.lower():
                 title = f"Code and enter the bill from {_billed_by(who, body, readers)}: {mail_words.without_lead(subject) or subject}"
             else:
@@ -450,6 +484,19 @@ def extract_actions(
             asked = list(dict.fromkeys([*mail_words.told_to_do(own), *asked]))  # "Accrue the invoice for December. Reverse it on January 4."
         if not asked and category == DocumentType.REPLY_NEEDED and "asks_you" in flags and not mail_words.open_question(own) and not mail_words.leans_on_you(subject, own):
             asked = mail_words.told_to_do(own)
+        # "Can you move the temp power to electrical?" is a task when it isn't all there is: alone, it is to be answered.
+        if category == DocumentType.AP_INVOICE and not told and items:
+            asked += [part for part in _sentences(own) if _A_PAPER_BACK.search(part) and (mail_words.wants_work(part) or mail_words.asks_for_something(part)) and part not in asked]
+            # "Also the petty cash tin is nearly empty, can you top it up by Thursday?": work of its own with a day of its own,
+            # which is not the bill's.
+            asked += [
+                part for part in _sentences(own)
+                if part not in asked and (mail_words.wants_work(part) or _ALSO_CAN_YOU.search(part)) and day_asked(part)
+                and not (mail_words.only_about_the_bill(part) or PAYING_RE.search(part))
+            ]
+        work = [part for part in _sentences(own) if mail_words.wants_work(part)] if open_kind and not told else []
+        if len({piece for part in [*asked, *work] for piece in mail_words.asks_apart(part)}) > 1:
+            asked = list(dict.fromkeys([*asked, *work]))
         asked_day = mail_asks.day_for_it(own, as_of=read_from, asked=asked, written=written) if not told else None
         if asked_day is None and not told and not theirs and not any(day_asked(part) for part in _sentences(own) if part in asked or ACTION_RE.search(part)):
             handed_on = len(own.split()) < 40 and _ANSWERS_RE.match(subject or "") and not mail_words.REPLY_SUBJECT.match(subject or "")
@@ -457,11 +504,12 @@ def extract_actions(
         listed = mail_words.AskedList()
         if not (told or theirs or waits or "bank_change_caution" in flags or category in _NO_LIST or any(item.source in ("invoice", "deadline") for item in items)):
             listed = mail_words.asked_list(own)
+        own_days = {day for item in listed.items if (day := day_asked(item))}
         for item in listed.items:
             if _only_sets_up(item, items):
                 continue
             whole = next((day for part in (listed.lead, *listed.about_all) if (day := day_asked(part))), None)
-            day = day_asked(item) or whole or asked_day or due
+            day = day_asked(item) or whole or next((day for day in (asked_day, due) if day and day not in own_days), None)  # "Send me the WIP by Thursday" is only that one's
             add(_title_from_sentence(mail_words.item_title(item, who)), f"{listed.lead} {item}", day, _due_priority(day, as_of, importance), "body")
         if asked_day and items and items[-1].source == "vendor_form":
             items[-1] = replace(items[-1], due_date=asked_day)
@@ -471,11 +519,13 @@ def extract_actions(
             asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
         found = _sentences(own if theirs else f"{subject}.\n{own}")
         reports: set[str] = set()  # whose expense report the task for one is about
-        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and (day := day_asked(part))}
+        # "Please reply by Monday" is the day for what was asked, not a day of its own.
+        answer_by = category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST)
+        days = {day for part in found if (part in asked or ACTION_RE.search(part)) and not (answer_by and mail_words.only_wants_an_answer(part)) and (day := day_asked(part))}
         before = ""
         for sentence in found:
             earlier, before = before, sentence
-            if not ACTION_RE.search(sentence) and sentence not in asked:
+            if sentence not in asked and (not ACTION_RE.search(sentence) or mail_words.only_in_case(sentence)):
                 continue
             if sentence not in plain and not ACTION_RE.search(_FOR_YOUR.sub(" ", sentence)) and sentence not in asked and (
                 plain or any(item.source == "expense" for item in items)
@@ -487,6 +537,8 @@ def extract_actions(
                 continue  # "Please upload the documents": those on the list
             if listed.items and re.sub(r"^\W*(?:\d{1,2}[.)]\s*)?|[\s.;,]+$", "", " ".join(sentence.replace("\u2019", "'").split())) in listed_words:
                 continue  # on the list above
+            if listed.items and all(item in " ".join(sentence.replace("\u2019", "'").split()) for item in listed.items[:2]):
+                continue  # the sentence that holds the list
             if _only_sets_up(sentence, items):
                 continue  # to set the vendor up is the task it has
             if mail_words.wants_a_call(sentence):
@@ -497,6 +549,11 @@ def extract_actions(
                 continue  # its own task above
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
+            statement = next((n for n, item in enumerate(items) if item.source == "vendor_statement"), None)
+            if statement is not None and mail_words.only_about_the_bill(sentence):
+                # "Kindly remit", "please pay from invoices": to check the statement comes first, by the day they give.
+                items[statement] = replace(items[statement], due_date=items[statement].due_date or day_asked(sentence) or (due if due not in days else None))
+                continue
             if any(item.source == "invoice" for item in items) and mail_words.only_about_the_bill(sentence):
                 # "Please enter it today" is the vendor's wish, not when the bill falls due; "please pay it today" is a day.
                 if _sooner(items, asked_by(sentence, as_of=received_on or as_of, alone=bool(PAYING_RE.search(sentence))), as_of, importance):
@@ -505,7 +562,7 @@ def extract_actions(
                 continue  # the task to enter the invoice, or to decide on the quote, says as much
             whose = mail_words.expense_report_of(sentence) if "receipts" not in flags else None
             report = next((n for n, item in enumerate(items) if item.source == "expense"), None)
-            if whose is None and report is not None and "receipts" not in flags and mail_words.approves_it(sentence) and re.search(r"\bexpenses?\b", earlier, re.IGNORECASE):
+            if whose is None and report is not None and "receipts" not in flags and mail_words.approves_it(sentence) and re.search(r"\b(?:expenses?|mileage)\b", earlier, re.IGNORECASE):
                 whose = next(iter(reports), "")  # "Attached is my expense report. Please approve it by Friday."
             if whose is not None and report is not None and whose in (reports := reports or {whose}):
                 # "Could you please approve my expense report for November?" is the task it has, for the day it gives.
@@ -531,14 +588,18 @@ def extract_actions(
                 sent_due = (received_on or as_of).isoformat()
             if sent_due in (None, due) and BARE_ASK_RE.fullmatch(sentence) and any(item.source in ("invoice", "wire") for item in items):
                 continue
-            add(
-                _title_from_sentence(f"{mail_words.without_lead(subject)}: {sentence}" if mail_words.says_nothing_alone(sentence) and subject and sentence not in subject else sentence),
-                sentence.strip(),
-                # Another sentence's day is that sentence's.
-                sent_due or (None if _A_PAPER_OF_OURS.search(sentence) and any(item.source == "invoice" for item in items) else (due if due not in days else None) or asked_day),
-                importance if importance != Importance.LOW else Importance.MEDIUM,
-                "body",
-            )
+            # Another sentence's day is that sentence's.
+            day = sent_due or (None if _A_PAPER_BACK.search(sentence) and any(item.source == "invoice" for item in items) else (due if due not in days else None) or asked_day)
+            for piece in (pieces := mail_words.asks_apart(sentence)):
+                if len(pieces) > 1 and re.search(r"\bapprove\b", piece, re.IGNORECASE) and any(item.source == "expense" for item in items):
+                    continue  # to approve the report is the task it has
+                add(
+                    _title_from_sentence(f"{mail_words.without_lead(subject)}: {piece}" if mail_words.says_nothing_alone(piece) and subject and piece not in subject else piece),
+                    sentence.strip(),
+                    day_asked(piece) or day,
+                    importance if importance != Importance.LOW else Importance.MEDIUM,
+                    "body",
+                )
 
         papers_by = next((day for part in found if (said := _HAD_IT_BY.search(part)) or mail_words.sends_the_w9(part) if (day := day_asked(f"Please send {part[said.start():]}" if said else part))), None) or next(iter(sorted(days)), None) or asked_day if billing else None
         if len(bills or ()) == 1 and not (told or waits or theirs) and any(item.source == "invoice" and (not item.due_date or item.due_date < read_from.isoformat()) for item in items):
@@ -556,16 +617,24 @@ def extract_actions(
             if items[first].due_date is None and due and due not in days:
                 items[first] = replace(items[first], due_date=due)
             items[first] = replace(items[first], priority=max(items[first].priority, general.priority, key=_RANK.index))
+        # "We need the waiver signed. We would need it by Thursday." The second asks for the same: its day is the only task's.
+        only = [n for n, item in enumerate(items) if item.source == "body"]
+        said_days = {day for part in asked if (day := day_asked(part))} if len(only) == 1 and not items[only[0]].due_date and not told else set()
+        if len(said_days) == 1:
+            day = said_days.pop()
+            items[only[0]] = replace(items[only[0]], due_date=day, priority=_due_priority(day, as_of, items[only[0]].priority))
         if due and due < read_from.isoformat() and category in _LOOSELY_DATED:
             due = None  # "it was due the 21st": no day to answer by
         due = due or (asked_day if category != DocumentType.MEETING else None)  # a meeting's day is when it is, not when to answer
-        if not billing and len(listed := {day for day in due_days_listed(own, as_of=read_from) if day}) > 1:
+        # Of invoices told apart in the email's words, one with no day of its own isn't given another's.
+        dated = bool(bills and bills[0].key.startswith("email#") and any(bill.due for bill in bills))
+        if not billing and not dated and len(listed := {day for day in due_days_listed(own, as_of=read_from) if day}) > 1:
             # A statement's list: the first of its bills to fall due.
             items = [replace(item, due_date=min(listed)) if item.due_date is None and item.source == "invoice" else item for item in items]
         if asked_day:
             # On a bill with no number the day has to be one to pay by, not that of the work ("swapped it on Friday").
             pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from)
-            items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
+            items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and not (dated and item.source == "invoice") and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
     body_tasks = any(item.source in ("body", "w9") for item in items)
     if "asks_you" in flags and not body_tasks and not held and not waits and [item.source for item in items] in (["tax"], ["audit"], ["payroll"]) and mail_words.open_question(own):
         # "Do I just pay it or is it wrong?", with the notice: the question is the work.
@@ -621,11 +690,43 @@ def extract_actions(
             if question not in asked and not any(question.strip() in item.detail for item in items):
                 add(f"Answer: {_title_from_sentence(question)}", question.strip(), day_asked(question), importance if importance != Importance.LOW else Importance.MEDIUM, "reply")
 
+    if "pay_list" in flags and not items and not held and not waits:
+        add(f"Pay what is listed in the file from {who}: {subject}", "The email asks for payment of what is on its list. Open the file: these are not added to Bills to pay.",
+            due, _due_priority(due, as_of, Importance.HIGH), "body")
+
     if "worth_a_look" in flags and not items and not held and not waits:
         add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
             due, _due_priority(due, as_of, Importance.MEDIUM), "look")
 
+    if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
+        # Nobody to answer: the mail system says your own email never arrived.
+        for n, item in enumerate(items):
+            if item.source == "reply":
+                about = subject[lost.end():].strip() or "your email"
+                items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
+
     return items
+
+
+# "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
+_PAY_A_LIST = when_used(
+    r"\bpayment\s+(?:run|list|batch)\b|\bneeds?\s+(?:paying|to\s+be\s+paid)\b|\b(?:invoices|vendors|bills|these|items)\s+(?:\w+\s+){0,2}?to\s+(?:be\s+)?(?:paid|pay)\b|\bpay\s+when\s+you\s+can\b",
+    re.IGNORECASE,
+)
+# It is told of, or kept from being paid.
+_PAYS_NONE = when_used(
+    r"\b(?:no\s+(?:action|need)|(?:your|my|our)\s+(?:records|reference|information)|for\s+(?:reference|information)|fyi|paid\s+(?:last|yesterday|on)|(?:we|i|was|were|been)\s+paid|"
+    r"went\s+(?:out|through)|already|done|complete\w*|processed|released|review|check(?:ed)?\s+(?:the|this|these|it)|reconcil\w+|before\s+(?:i|we)|from\s+(?:mon|tues|wednes|thurs|fri)day|no\s+\w+\s+to\s+pay|pay\s+attention|last\s+(?:week|month)|do\s*n[o'\u2019]?t|not\s+(?:yet\s+)?(?:to\s+)?(?:be\s+)?(?:pay|paid)|hold\s+off|nothing)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_to_pay_a_list(own: str) -> bool:
+    """Whether an email's own words ask for what is on a list to be paid."""
+    said = _sentences(own)
+    if any(re.search(r"(?i)\b(?:no\s+action|do\s*n[o'\u2019]?t\s+pay|hold\s+off)\b", one) for one in said):
+        return False
+    return any(_PAY_A_LIST.search(one) and not _PAYS_NONE.search(one) and not one.rstrip().endswith("?") for one in said)
 
 
 def tasks_before(email: EmailRecord) -> list[ActionItem]:
@@ -647,7 +748,7 @@ def statement_task(subject: str) -> tuple[str, str]:
     return title, "Compare it with AP: invoices that never arrived, amounts that differ, and what is past due."
 
 
-_ASKS_TO_RE = re.compile(r"\b(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|need\s+you\s+to)\s+([a-z]+)", re.IGNORECASE)
+_ASKS_TO_RE = when_used(r"\b(?:please|kindly|(?:can|could|would|will)\s+you(?:\s+please)?|need\s+you\s+to)\s+([a-z]+)", re.IGNORECASE)
 _SMALL_WORDS = frozenset("a an and are as at be by can could for from i in is it me my need now of on or our please kindly re fw fwd that the their this to us we will with would you your".split())
 
 
@@ -691,7 +792,9 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
             detail = f"{bill.detail.partition(ASKED_FOR_BY)[0]}{ASKED_FOR_BY}{day_words(day)}."
             priority = _due_priority(day, as_of, importance)
             items[bills[0]] = replace(bill, due_date=day, detail=detail, priority=max(priority, bill.priority, key=_RANK.index) if late else priority)
-    return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
+    # A bill payable in parts: "please pay the deposit by the 18th" is said on the part that is due then.
+    a_part = any("#part" in items[n].bill and items[n].due_date == day for n in bills)
+    return not day or len(bills) == 1 or a_part or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:

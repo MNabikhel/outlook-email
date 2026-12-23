@@ -3,6 +3,7 @@ reading is, and what the vision model read in the same place. A file held as pos
 
 from __future__ import annotations
 
+import copy
 import json
 
 import pytest
@@ -58,10 +59,9 @@ def _scan_png() -> bytes:
     return vision.render(_invoice(), "invoice.pdf", 1, reader=page_view.VIEW)
 
 
-@pytest.fixture
-def files(store, settings, monkeypatch):
+def _write_and_read(settings, store, patch):
     # Reading the picture while it arrives isn't what these tests are about.
-    monkeypatch.setattr(ocr, "image_text", lambda _data: "")
+    patch.setattr(ocr, "image_text", lambda _data: "")
     settings.trusted_domains = "taz.com"
     settings.ensure_data_dir()
     write_msg(
@@ -92,6 +92,24 @@ def files(store, settings, monkeypatch):
         attachments=[("new bank letter.pdf", _invoice(), PDF)],
     )
     return {email.subject: email for email in ingest_folder(store, settings)}
+
+
+@pytest.fixture(scope="module")
+def _files_read(read_once):
+    return read_once(_write_and_read)
+
+
+@pytest.fixture
+def files(_files_read, copy_of, settings, monkeypatch):
+    """Three emails with files, read once for this file of tests; each test works on its own copy."""
+    read, emails = _files_read
+    monkeypatch.setattr(ocr, "image_text", lambda _data: "")
+    settings.trusted_domains = "taz.com"
+    copy_of(read)
+    emails = copy.deepcopy(emails)
+    for email in emails.values():
+        email.source_path = email.source_path.replace(str(read.data_dir), str(settings.data_dir))
+    return emails
 
 
 @pytest.fixture
@@ -773,5 +791,7 @@ def test_a_tiffs_page_count_comes_with_the_file(store, settings, monkeypatch):
     write_msg(settings.inbox_incoming / "fax.msg", "Faxed invoice", "Fax attached.", sender_name="Harbor Steel", sender_email="ar@taz.com",
               attachments=[("fax.tif", _tiff("Invoice 5521 page one", "Total due 9,876.54"), "image/tiff")])
     [email] = ingest_folder(store, settings)
-    got = TestClient(web.create_app(settings, store)).get(f"/api/mail/{email.id}/files/1", headers=PAGE).json()
+    client = TestClient(web.create_app(settings, store))
+    got = client.get(f"/api/mail/{email.id}/files/1", headers=PAGE).json()
     assert got["file"]["show"] == "pages" and got["file"]["pages"] == 2, got["file"]
+    assert 'data-look="pages"' in client.get(f"/inbox/{email.id}/files/1").text, "the classic page draws them too"

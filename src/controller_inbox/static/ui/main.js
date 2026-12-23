@@ -2,16 +2,18 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
+import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
 import { traceView } from "./trace.js";
+import { vendorUrl, vendorView } from "./vendor.js";
 import { calendarView, isDay, rangeOf } from "./calendar.js";
+import { monthEndView, unsaved } from "./month_end.js";
 import { OTHER_HERE, SLOW, askOnOpening, isMine, waitForCloseDesk } from "./update_ask.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
@@ -78,6 +80,10 @@ function parse() {
   else if (first === "bills") route.list = "bills";
   else if (first === "coding") route.list = `coding:${q.get("status") || "review"}`;
   else if (first === "digest" || first === "settings") route.list = null;
+  else if (first === "month-end") {
+    route.list = null;
+    route.month = q.get("month") || "";
+  }
   else if (first === "calendar") {
     route.list = null;
     route.calView = q.get("view") || "week";
@@ -85,6 +91,9 @@ function parse() {
   } else if (first === "trace" && second) {
     route.list = null;
     route.traceId = second;
+  } else if (first === "vendor" && second) {
+    route.list = null;
+    route.vendor = second;
   }
   else if (first === "mail") {
     route.emailId = second;
@@ -103,7 +112,9 @@ function classicUrl() {
   const { view, emailId, file, traceId, list, date } = S.route || {};
   const [key, value = ""] = (list || "").split(":");
   if (emailId || traceId) return `/inbox/${enc(emailId || traceId)}${file ? `/files/${file}` : ""}`;
+  if (view === "vendor") return `/vendor/${enc(S.route.vendor)}`;
   if (view === "digest") return date ? "/digests" : "/digest";
+  if (view === "month-end") return `/month-end${S.route.month ? `?month=${enc(S.route.month)}` : ""}`;
   if (key === "search") return `/inbox?q=${enc(list.slice(7))}`;
   if (view === "folder") return `/folder/${enc(value)}${list.endsWith(":done") ? "?done=1" : ""}`;
   if (view === "tasks") return `/actions?status=${enc(value)}`;
@@ -147,6 +158,7 @@ const NAV = [
   { id: "fraud", label: "Fraud check", icon: "fraud", url: "/app/fraud", count: (m) => m.counts.fraud_alerts, tone: "danger" },
   { id: "coding", label: "AP coding", icon: "coding", url: "/app/coding", count: (m) => (m.coding.waiting ? 0 : m.coding.review) },
   { id: "bills", label: "Bills to pay", icon: "bills", url: "/app/bills" },
+  { id: "month-end", label: "Month-end", icon: "month", url: "/app/month-end" },
   { heading: "" },
   { id: "digest", label: "Daily digest", icon: "digest", url: "/app/digest" },
   { id: "settings", label: "Settings", icon: "settings", url: "/app/settings" },
@@ -168,6 +180,15 @@ function buildRail() {
     )
   );
   replace($(".rail-toggle"), icon("sidebar", 17));
+  nameRailToggle();
+}
+
+/** What the side bar's button would do now, as its name. */
+function nameRailToggle() {
+  const button = $(".rail-toggle");
+  const said = root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar";
+  button.setAttribute("aria-label", said);
+  button.title = `${said} ( [ )`;
 }
 
 function updateRail(active) {
@@ -177,6 +198,8 @@ function updateRail(active) {
     const link = $(`.rail-item[data-id="${item.id}"]`);
     if (!link) continue;
     const on = item.id === active;
+    // A short window (or zoom) shows only part of the menu: the place just gone to is brought into it.
+    if (on && !link.classList.contains("on")) link.scrollIntoView({ block: "nearest" });
     link.classList.toggle("on", on);
     if (on) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
@@ -201,6 +224,7 @@ function toggleRail() {
   const collapsed = root.dataset.rail !== "collapsed";
   if (collapsed) root.dataset.rail = "collapsed";
   else delete root.dataset.rail;
+  nameRailToggle();
   try {
     localStorage.setItem("closedesk-rail", collapsed ? "collapsed" : "open");
   } catch (error) {
@@ -256,7 +280,8 @@ function renderTop() {
   const job = meta.job;
   const running = job.state === "running";
   const button = $("#process-btn");
-  button.disabled = running;
+  // Not "disabled", which would drop the keys: a second press is refused where it is pressed (COMMANDS).
+  button.setAttribute("aria-disabled", String(running));
   nameProcess(running ? "Processing…" : "Process new mail");
   $("#top").toggleAttribute("data-busy", running);
   // How long the step has taken, once it is a minute: a file's summary can keep the same line up for many minutes.
@@ -492,7 +517,7 @@ function listHeader(spec) {
   );
   let extra = null;
   if (spec.kind === "task") {
-    extra = h("div", { class: "segs small" }, ["open", "done", "all"].map((status) => h("a", { class: `seg${spec.status === status ? " on" : ""}`, href: listSpec(`tasks:${status}`).url, dataset: { nav: "" } }, status.charAt(0).toUpperCase() + status.slice(1))));
+    extra = h("div", { class: "segs small" }, ["open", "done", "all"].map((status) => h("a", { class: `seg${spec.status === status ? " on" : ""}`, href: listSpec(`tasks:${status}`).url, dataset: { nav: "" }, "aria-current": spec.status === status ? "true" : null }, status.charAt(0).toUpperCase() + status.slice(1))));
   } else if (spec.kind === "coding") {
     const counts = (data && data.counts) || (S.meta && S.meta.coding) || {};
     const labels = { review: "To review", suggested: "Suggested", unmatched: "No code", confirmed: "Confirmed", all: "All" };
@@ -532,7 +557,17 @@ function renderList() {
   const spec = S.list.spec;
   if (S.headerKey !== spec.key || !$(".list-head", listPane)) {
     S.headerKey = spec.key;
+    const at = document.activeElement;
+    const had = at !== listPane && listPane.contains(at);
+    const link = had ? at.getAttribute("href") : "";
+    const chip = had ? at.dataset.filter : "";
     replace(listPane, listHeader(spec), h("div", { class: "list-body" }));
+    // The keys were on the list: on the same tab or filter of the new one, else on the list once its rows are here.
+    if (had) {
+      const again = (link && $(`.list-head a[href="${CSS.escape(link)}"]`, listPane)) || (chip && $(`.list-head [data-filter="${CSS.escape(chip)}"]:not([hidden])`, listPane));
+      S.toList = !again;
+      (again || listPane).focus({ preventScroll: true });
+    }
   }
   renderItems();
 }
@@ -631,7 +666,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(S.list.data, S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -648,15 +683,21 @@ function renderItems() {
           spec.kind === "coding" ? " to filter them too." : " or search to narrow."
         )
       : null);
-  // What came in, where the overview that says it isn't beside the list.
-  const foot = spec.kind === "focus" && S.list.data && !empty && whole ? h("div", { class: "list-foot" }, cameIn(S.list.data, todayActions)) : null;
+  // Today's meetings and what came in, where the overview that says them isn't beside the list.
+  const foot = spec.kind === "focus" && S.list.data && !empty ? h("div", { class: "list-foot" }, meetingsCard(S.list.data.meetings_today || []), whole ? cameIn(S.list.data, todayActions) : null) : null;
   if (!shown.length) {
     const none =
       !items.length && S.filter === "all"
-        ? spec.kind === "focus" && S.list.data.today.finished
+        ? empty
+          ? "No mail yet."
+          : spec.kind === "coding" && !S.list.data.counts.all
+          ? "No AP invoices here yet."
+          : spec.kind === "focus" && S.list.data.today.finished
           ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
+          : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
+          ? "No tasks yet. They show here once your mail is in."
           : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
@@ -672,7 +713,8 @@ function renderItems() {
   const undrawn = shown.length - S.rows;
   const ul = h(
     "ul",
-    { class: "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
+    // Where every row is of one category, saying it on each tells nothing.
+    { class: shown.length > 1 && shown.every((item) => item.data.category_label && item.data.category_label === shown[0].data.category_label) ? "items one-kind" : "items", role: "listbox", "aria-label": spec.title(S.list.data), tabindex: "0" },
     shown.slice(0, S.rows).map((item) => rowEl(item, spec, { selected: item.key === S.sel, open: item.emailId === openId && (item.kind !== "task" || item.key === S.sel || !S.sel), onDone: doneItem, onNotBill: (bill) => setBill(bill, "not_bill") }))
   );
   ul.addEventListener("focus", () => {
@@ -681,7 +723,8 @@ function renderItems() {
       updateSelection();
     }
   });
-  const hadFocus = body.contains(document.activeElement);
+  const hadFocus = body.contains(document.activeElement) || (S.toList && document.activeElement === listPane);
+  S.toList = false;
   const scrolled = body.scrollTop;
   const rest = undrawn > 0 && spec.kind === "focus"
     ? h("div", { class: "list-more" }, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, `and ${undrawn} more after these`))
@@ -695,6 +738,16 @@ function renderItems() {
   if (hadFocus) ul.focus({ preventScroll: true });
   updateSelection(false);
   drawPosition();
+}
+
+/** Today's data for the cards above its list in a narrow window. Meetings go under the list. The red box is left out
+    only while every held email in it is a held row drawn right now: a search, a quick filter or a row not drawn yet
+    brings it back. */
+function narrowBrief(data, shown) {
+  const rows = Math.max(S.rows, shown.findIndex((item) => item.key === S.sel) + 1); // the chosen row is always drawn
+  const held = new Set(shown.slice(0, rows).filter((item) => item.data.locked || item.data.kind === "fraud").map((item) => item.emailId));
+  const listed = S.filter === "all" && !S.query.trim() && (data.alerts || []).every((alert) => held.has(alert.id));
+  return { ...data, alerts: listed ? [] : data.alerts, meetings_today: [] };
 }
 
 /** Where the open email stands in the list ("4 of 12"), as the list loads and changes. */
@@ -712,8 +765,7 @@ function updateSelection(scroll = true) {
   const choose = (li, on) => {
     li.classList.toggle("is-sel", on);
     li.setAttribute("aria-selected", String(on));
-    const button = $(".item-done", li);
-    if (button) button.tabIndex = on ? 0 : -1;
+    for (const button of li.querySelectorAll(".item-done, .item-off")) button.tabIndex = on ? 0 : -1;
   };
   for (const li of ul.querySelectorAll(".is-sel")) if (li !== chosen) choose(li, false);
   if (chosen) choose(chosen, true);
@@ -813,6 +865,8 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     else {
       S.list.error = inSentence(error, (why) => `Couldn't load this list (${why}).`);
       renderItems();
+      // The list says so: no grey shapes go on beside it as if the page were still on its way.
+      if (S.route && !S.route.emailId && S.route.list) showOverview();
     }
   }
   return S.list;
@@ -836,7 +890,7 @@ function loadMore(spec) {
   return ensureList(spec.key, { force: true, quiet: true });
 }
 
-const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
+const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
 
 /* ---------- Moving and opening ---------- */
 
@@ -895,13 +949,16 @@ function closeEmail() {
     S.focus = { emailId: S.route.traceId, at: "matter" };
     return navigate(`/app/mail/${enc(S.route.traceId)}`);
   }
-  if (S.route.view === "calendar" || S.route.view === "settings" || S.route.view === "digest") {
+  if (S.route.view === "vendor" && openedFrom()) return history.back(); // to the email, bill or answer it was opened from
+  if (["vendor", "calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
     // The back arrow on a page of its own: to the list left open behind it.
     return navigate(S.list ? S.list.spec.url : "/app");
   }
   if (S.route.emailId) {
     // Opened from the daily digest: back to it, where it was being read.
     if (openedFrom().startsWith("/app/digest")) return history.back();
+    // Opened from the month's list or a vendor's page: back to it, where it was being read.
+    if (["/app/month-end", "/app/vendor/"].some((page) => openedFrom().startsWith(page))) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");
@@ -933,7 +990,9 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
   // again).
   if (S.updating && key !== "updating" && key !== "another-here") return;
   const top = reader.scrollTop;
-  const giveBack = keys ? keysIn() : null;
+  const at = document.activeElement;
+  // The keys were on something drawn here: given back once there is a page again (not the placeholder before it).
+  if (at !== reader && reader.contains(at)) S.lostKeys = keysAcross(at, keys);
   S.shown = key;
   // A Page tab's card is for a box in what is shown now: with that gone, its box can't close it.
   closeTip();
@@ -944,7 +1003,11 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
     S.returning = false;
     reader.scrollTop = S.readAt.get(placeOf(key)) || 0;
   }
-  if (giveBack) giveBack();
+  if (S.lostKeys && !node.classList.contains("sk-reader")) {
+    // Unless they have gone somewhere else meanwhile.
+    if (document.activeElement === document.body) S.lostKeys();
+    S.lostKeys = null;
+  }
   if (animate && !same && !reducedMotion()) {
     node.classList.add("enter");
     node.addEventListener("animationend", () => node.classList.remove("enter"), { once: true });
@@ -953,7 +1016,21 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
 
 /** What the reading pane shows, as its place is remembered: an email, the digest of a day, a whole matter, or the page
     beside a list, whatever has changed on it since. "" for the others. */
-const placeOf = (key) => (/^(email|digest|trace):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+
+/** How to give the keys back after ``at``'s page is drawn over: to the same control, else to the page's heading. On
+    another page only links, the arrows to the next one and the calendar's own buttons count as the same: never a
+    button that changes something, such as another held email's Not fraud. */
+function keysAcross(at, samePage) {
+  const same = samePage || at.matches("a[href], summary, .rd-pos button, .cal-bar button") ? keysIn() : null;
+  const file = (S.shown.match(/^file:.*:(\d+):[^:]*$/) || [])[1];
+  return () => {
+    // Back from a file: on the link that opened it.
+    const opened = file && $(`.file-actions a[href*="/file/${file}"]`, reader);
+    if (opened) return opened.focus({ preventScroll: true });
+    if (!same || !same()) takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
+  };
+}
 
 /** The control of the reading pane that has the keys, before what it is on is drawn again; returns how to give them to
     the one that takes its place: a field with its cursor, a link by its address, a button by its words, and one whose
@@ -971,9 +1048,10 @@ function keysIn() {
   return () => {
     const found = like();
     const again = found[nth] || found[0];
-    if (!again) return;
+    if (!again) return false;
     again.focus({ preventScroll: true });
     if (cursor) again.setSelectionRange(...cursor);
+    return document.activeElement === again;
   };
 }
 
@@ -983,9 +1061,10 @@ function showOverview() {
   chat.setScope(null);
   const { spec, data } = S.list;
   document.title = `${spec.title(data)} · CloseDesk`;
-  const key = `overview:${spec.key}:${data ? "data" : "none"}:${S.meta ? S.meta.version : ""}`;
+  const failed = !data && S.list.error;
+  const key = `overview:${spec.key}:${data ? "data" : failed ? "failed" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
-  if (!data) return setReader(skeletonReader(), key, { animate: false });
+  if (!data) return setReader(failed ? h("div") : skeletonReader(), key, { animate: false });
   // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.
   const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
   if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
@@ -1123,7 +1202,11 @@ function visionDone(result) {
 
 function drawEmail({ keepScroll = false } = {}) {
   // Changed under the reader (a task ticked, a run read it): where it was being read, with the cursor where it was.
+  // A reply being written is one box, moved into the new view as that is built: where the keys and the cursor were is
+  // noted before. Lost, what is typed next would be the list's keys (e is Done).
+  const give = keepScroll ? keysIn() : null;
   setReader(emailView(S.email, ctx), `email:${S.email.id}`, { same: keepScroll });
+  if (give && document.activeElement === document.body) give();
 }
 
 async function showEmail(id, file, tab) {
@@ -1255,25 +1338,29 @@ function showDigest(date) {
       if (wanted()) setReader(digestView(data, { rebuild: rebuildDigest }), key);
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted()) setReader(errorView(error.message, () => showDigest(date)), "error");
     });
 }
 
 /** AP coding's workbook, opened in Excel. */
 async function openCodes(button) {
-  button.disabled = true;
+  // Busy, not switched off: switching it off would drop the keyboard off the page.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const reply = await postJSON("/coding/open");
     toast(reply.message, { tone: reply.ok ? "ok" : "error", ms: 8000 });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.disabled = false;
+  button.removeAttribute("aria-disabled");
 }
 
 /** The workbook read again, and its codes looked for on every invoice. */
 async function checkCoding(button) {
-  button.disabled = true;
+  // Busy, not switched off: switching it off would drop the keyboard off the page.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const reply = await postJSON("/api/coding/check");
     toast(reply.counts.waiting ? "There are no codes in the workbook yet." : reply.message, { ms: 6000 });
@@ -1282,7 +1369,7 @@ async function checkCoding(button) {
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
   }
-  button.disabled = false;
+  button.removeAttribute("aria-disabled");
 }
 
 /** Write today's digest again: what was done since it was written comes off it. */
@@ -1358,8 +1445,42 @@ function showTrace(id) {
       setReader(traceView(data), key);
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted()) setReader(errorView(error.message, () => showTrace(id)), "error");
     });
+}
+
+function showVendor(vendor, { again = false, quiet = false } = {}) {
+  const key = `vendor:${vendor}`;
+  if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
+  const wanted = () => S.route.view === "vendor" && S.route.vendor === vendor;
+  const drawn = S.shown === key;
+  getJSON(`/api/vendor/${enc(vendor)}`)
+    .then((data) => {
+      if (!wanted() || (quiet && JSON.stringify(data) === drawnFrom)) return;
+      drawnFrom = JSON.stringify(data);
+      document.title = `${data.heading} · CloseDesk`;
+      // Drawn over itself: what was unfolded stays unfolded, and the place stays.
+      const over = again && S.shown === key;
+      const opened = over ? [...reader.querySelectorAll("details")].map((one) => one.open) : [];
+      const top = over ? $(".rd-scroll", reader)?.scrollTop || 0 : 0;
+      setReader(vendorView(data, closeEmail), key, { same: over });
+      reader.querySelectorAll("details").forEach((one, n) => (one.open = Boolean(opened[n])));
+      if (over && $(".rd-scroll", reader)) $(".rd-scroll", reader).scrollTop = top;
+      if (!drawn && !S.back && !isTyping(document.activeElement)) $(".rd-subject", reader).focus({ preventScroll: true });
+    })
+    .catch((error) => {
+      if (wanted() && !quiet) setReader(errorView(error.message), "error");
+    });
+}
+
+/** The page of the vendor of the email that is open, or of the row chosen (v). */
+async function vendorSelected() {
+  const { email, item } = underKeys();
+  if (!email && !item) return;
+  let key = email ? email.vendor_links.vendor || email.vendor_links.sender : item.data.vendor_key;
+  if (key === undefined) key = (await getJSON(`/api/vendor-of/${enc(item.emailId)}`).catch(() => ({ key: "" }))).key;
+  if (key) return navigate(vendorUrl(key));
+  toast("There is no vendor page for this one: it is held, or CloseDesk can't tell whose it is.");
 }
 
 let calendarPage = null;
@@ -1398,7 +1519,82 @@ function showCalendar(route) {
       if (route.meeting) calendarPage.focusMeeting();
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message), "error");
+      if (wanted()) setReader(errorView(error.message, () => showCalendar(route)), "error");
+    });
+}
+
+// What was being written on the Month-end page and isn't saved, and what was folded away, by month: kept while other pages are open.
+const monthNotes = new Map();
+const monthFolds = new Map();
+const ofMonth = (kept, month) => kept.get(month) || kept.set(month, new Map()).get(month);
+
+// Closing the tab would drop a note that isn't saved: the browser asks first.
+window.addEventListener("beforeunload", (event) => {
+  if (![...monthNotes.values()].some((notes) => [...notes.values()].some(unsaved))) return;
+  event.preventDefault();
+  event.returnValue = "";
+});
+
+// What the Month-end page and a vendor's page were last drawn from, and how many notes and ticks have been sent.
+let drawnFrom = "";
+let monthSaves = 0;
+
+/** Opened without a month, the page moves on to the next one after the 20th: not from under a note being written. */
+function keepMonth() {
+  if (S.route.month || ![...(monthNotes.get(S.monthShown) || new Map()).values()].some(unsaved)) return;
+  history.replaceState(history.state || {}, "", `/app/month-end?month=${enc(S.monthShown)}`);
+  S.route = parse();
+  S.shown = `month-end:${S.monthShown}`; // the same page still: no placeholder over the note on the way
+}
+
+/** ``again``: the page shown is drawn over, keeping the place. ``quiet``: only if something on it changed (new mail). */
+function showMonthEnd(route, { again = false, quiet = false } = {}) {
+  document.title = "Month-end · CloseDesk";
+  const key = `month-end:${route.month}`;
+  if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
+  const wanted = () => S.route.view === "month-end" && S.route.month === route.month;
+  const saves = monthSaves;
+  getJSON(`/api/month-end${route.month ? `?month=${enc(route.month)}` : ""}`)
+    .then((data) => {
+      if (!wanted()) return;
+      // A note or tick on its way: asked again, so an answer from before it isn't drawn over it.
+      if (quiet && (saves !== monthSaves || sending.size)) return void setTimeout(() => wanted() && showMonthEnd(route, { again, quiet }), 1000);
+      if (quiet && JSON.stringify(data) === drawnFrom) return;
+      drawnFrom = JSON.stringify(data);
+      if (data.empty) return setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key);
+      document.title = `Month-end: ${data.label} · CloseDesk`;
+      S.monthShown = data.month;
+      // Drawn again under your hands (a new day): the keys stay where they were, in a note at the same letter.
+      const active = document.activeElement;
+      const held = again && active && active.closest && active.closest(".month-row");
+      const at = held ? held.dataset.item : "";
+      const caret = held && active.tagName === "TEXTAREA" ? [active.selectionStart, active.selectionEnd] : null;
+      // A box that is open with nothing typed yet stays open too.
+      if (again && S.shown === key) {
+        for (const area of reader.querySelectorAll(".month-row textarea")) {
+          const notes = ofMonth(monthNotes, data.month);
+          const item = area.closest(".month-row").dataset.item;
+          if (!notes.has(item)) notes.set(item, { words: area.value, was: area.value });
+        }
+      }
+      const save = (change) => {
+        monthSaves += 1;
+        return onItsWay(postJSON("/api/month-end/mark", change));
+      };
+      const say = (error) => {
+        toast(error.message, { tone: "error" });
+        if (error.status === 400 && wanted()) showMonthEnd(route, { again: true }); // the row went: the page as it is now
+      };
+      setReader(monthEndView(data, { save, say, notes: ofMonth(monthNotes, data.month), open: ofMonth(monthFolds, data.month) }), key, { same: again && S.shown === key });
+      const row = at && [...reader.querySelectorAll(".month-row")].find((el) => el.dataset.item === at);
+      const area = row && caret && row.querySelector("textarea");
+      if (area) {
+        area.focus({ preventScroll: true });
+        area.setSelectionRange(...caret);
+      } else if (row && !row.contains(document.activeElement)) row.querySelector("input").focus({ preventScroll: true });
+    })
+    .catch((error) => {
+      if (wanted() && !quiet) setReader(errorView(error.message), "error");
     });
 }
 
@@ -1409,6 +1605,15 @@ function showSettings() {
 
 /* ---------- Rendering what the address says ---------- */
 
+/** The panes the address asks for. A page of its own (``true``) has no list beside it. */
+function shape(route) {
+  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
+  ws.classList.toggle("doc", doc);
+  ws.classList.toggle("wide", Boolean(route.file));
+  ws.classList.toggle("reading", Boolean(route.emailId) || doc);
+  return doc;
+}
+
 async function sync() {
   if (S.updating) return; // the updating page stays (setReader), and nothing is fetched from a CloseDesk that is down
   const route = parse();
@@ -1418,10 +1623,7 @@ async function sync() {
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
   if (!route.emailId) S.emailToken += 1;
-  const doc = route.view === "digest" || route.view === "settings" || route.view === "trace" || route.view === "calendar";
-  ws.classList.toggle("doc", doc);
-  ws.classList.toggle("wide", Boolean(route.file));
-  ws.classList.toggle("reading", Boolean(route.emailId) || doc);
+  const doc = shape(route);
   $(".top-back").hidden = !(route.emailId || doc);
   fitTop(); // the way back takes room from the rest
   if (doc) {
@@ -1429,7 +1631,9 @@ async function sync() {
     chat.setScope(null);
     updateRail(route.view);
     if (route.view === "trace") return showTrace(route.traceId);
+    if (route.view === "vendor") return showVendor(route.vendor);
     if (route.view === "calendar") return showCalendar(route);
+    if (route.view === "month-end") return showMonthEnd(route);
     return route.view === "digest" ? showDigest(route.date) : showSettings();
   }
   if (before && (before.view === "digest" || before.view === "settings") && S.list) {
@@ -1803,7 +2007,9 @@ function taskSaid({ left, closed, bill, held }, title) {
 
 /** One of Today's changes, with Undo, and Today read again after both. */
 async function onToday(button, ask, undo, said) {
-  button.disabled = true;
+  // Busy, not switched off: the keys stay on it until Today is drawn again.
+  if (button.getAttribute("aria-disabled") === "true") return;
+  button.setAttribute("aria-disabled", "true");
   try {
     const done = await onItsWay(ask());
     afterChange(done.counts);
@@ -1819,7 +2025,7 @@ async function onToday(button, ask, undo, said) {
       }
     }, 8000);
   } catch (error) {
-    button.disabled = false;
+    button.removeAttribute("aria-disabled");
     toast(error.message, { tone: "error" });
   }
 }
@@ -2000,8 +2206,16 @@ function showCheck(said = "") {
   if (said) toast(said);
   const box = $("#rd-fraud", reader);
   if (!box) return;
-  box.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  bringUp(box);
   takeKeys(box);
+}
+
+/** Scrolled to the top of what shows it: in the reading pane, under the button bar, which stays there and is one to
+    three rows tall. */
+function bringUp(target) {
+  const bar = $(".rd-bar", reader);
+  if (bar && reader.contains(target)) target.style.scrollMarginTop = `${bar.offsetHeight + 8}px`;
+  target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
 }
 
 /** The keys go on from here: a part of the page that isn't a control itself, or a closed part's line, opened. */
@@ -2186,6 +2400,11 @@ function refreshData() {
   S.files.clear();
   refreshLists();
   refreshEmail();
+  // The two pages made from the mail that are neither a list nor an email.
+  if (S.route?.view === "month-end" && S.shown.startsWith("month-end:")) {
+    keepMonth();
+    showMonthEnd(S.route, { again: true, quiet: true });
+  } else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
 }
 
 /** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or
@@ -2198,7 +2417,12 @@ function newDay(was, today) {
     else showCalendar(S.route);
   }
   else if (S.route.view === "digest") showDigest(S.route.date);
+  else if (S.route.view === "month-end") {
+    keepMonth();
+    showMonthEnd(S.route, { again: true });
+  }
   else if (S.route.view === "trace") showTrace(S.route.traceId);
+  else if (S.route.view === "vendor") showVendor(S.route.vendor, { again: true });
 }
 
 // The run whose end this browser has said, so a run that went wrong is said once to a page opened after it.
@@ -2284,7 +2508,8 @@ function finished(job) {
   // Files still in the drop folder (waiting for their message, or open in another program): why, or "No new files."
   // would leave the person who just put them there guessing.
   const left = result.files_left ? ` ${result.files_left}` : "";
-  const processed = `${read ? `Processed. ${read}` : "Processed."}${left}`;
+  const gone = result.sample_note ? ` ${result.sample_note}` : "";
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
@@ -2325,6 +2550,7 @@ async function loadSample(event) {
   event.currentTarget.disabled = true;
   try {
     await postJSON("/api/settings/sample");
+    keysAfterReload();
     // The whole mailbox changed: start again on Today, as Settings does.
     location.assign("/app");
   } catch (error) {
@@ -2499,6 +2725,7 @@ const overlays = createOverlays({
   localMail,
   ask: (question) => chat.ask(question),
   openMail: (id) => navigate(mailUrl(id)),
+  openVendor: (key) => navigate(vendorUrl(key)),
   commands: () => [
     ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
@@ -2517,11 +2744,18 @@ const COMMANDS = {
   "toggle-rail": toggleRail,
   "back-to-list": closeEmail,
   palette: () => overlays.palette(),
-  process: processMail,
+  process: () => $("#process-btn").getAttribute("aria-disabled") === "true" || processMail(),
   theme: () => setTheme(isDark() ? "light" : "dark"),
   help: () => overlays.help(),
   chat: () => chat.toggle(),
 };
+
+// Undo (or x) pressed in a message takes the message, and the keys, with it: they go back to the list.
+$("#toasts").addEventListener("click", (event) => {
+  if (!event.target.closest("button") || !$("#toasts").contains(document.activeElement)) return;
+  if ($(".items", listPane)?.offsetParent) focusList();
+  else takeKeys($(".rd-subject, .page-title", reader) || reader);
+});
 
 document.addEventListener("click", (event) => {
   const command = event.target.closest("[data-cmd]");
@@ -2538,7 +2772,7 @@ document.addEventListener("click", (event) => {
     if (target) {
       event.preventDefault();
       if (target.tagName === "DETAILS") target.open = true;
-      target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+      bringUp(target);
       // The keys go on from there; on a page of its own (Settings, the digest) there is no list to skip to.
       takeKeys(target === listPane && !target.offsetParent ? reader : target);
     }
@@ -2555,6 +2789,9 @@ document.addEventListener("click", (event) => {
     S.focus = { emailId: said.dataset.said, at: "said" };
     return navigate(mailUrl(said.dataset.said));
   }
+  // On a task's row, "Another copy of ..." opens the other email.
+  const other = anchor.dataset.key ? event.target.closest("[data-other]") : null;
+  if (other) return navigate(mailUrl(other.dataset.other));
   const mail = url.pathname.match(/^\/app\/mail\/([^/]+)$/);
   if (mail && reader.contains(anchor)) {
     const id = decodeURIComponent(mail[1]);
@@ -2564,7 +2801,14 @@ document.addEventListener("click", (event) => {
 });
 
 let goPending = 0;
-const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", b: "/app/bills", d: "/app/digest", s: "/app/settings" };
+const GO = { t: "/app", m: "/app/calendar", i: "/app/folder/important", n: "/app/folder/informational", r: "/app/folder/reference", a: "/app/all", k: "/app/tasks", l: "/app/later", f: "/app/fraud", c: "/app/coding", b: "/app/bills", e: "/app/month-end", d: "/app/digest", s: "/app/settings" };
+
+// A key held down on a button presses it once, not again on what is drawn in its place (as on the classic pages). The
+// arrows to the next email and the calendar's own buttons only move, so they go on while the key is down.
+document.addEventListener("keydown", (event) => {
+  const button = event.key === "Enter" && event.repeat && event.target.closest?.("button, summary");
+  if (button && !button.closest(".rd-pos, .cal-bar")) event.preventDefault();
+}, true);
 
 document.addEventListener("keydown", (event) => {
   if (S.updating) return; // nothing to go to or start while CloseDesk is down to update
@@ -2586,6 +2830,14 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (event.key === "Escape") {
+    // A file's More menu is closed first, not the email under it.
+    const more = event.target.closest && event.target.closest("details.file-more[open]");
+    if (more) {
+      event.preventDefault();
+      more.open = false;
+      $("summary", more).focus();
+      return;
+    }
     if (chat.closeHistory()) return event.preventDefault();
     if (chatCovers() || (document.activeElement && document.activeElement.closest("#chat"))) {
       if (chat.busy()) return;
@@ -2598,10 +2850,13 @@ document.addEventListener("keydown", (event) => {
     // email. A ticked checkbox or a chosen option keeps focus but holds nothing typed, so Esc closes as usual.
     if (isTyping(event.target, { text: true })) {
       event.preventDefault();
-      event.target.blur();
+      // The keys stay with what the field is part of (a reply's box, a form), so Tab goes on from there.
+      const around = event.target.closest("form, section, .rd");
+      if (around) takeKeys(around);
+      else event.target.blur();
       return;
     }
-    if (S.route && S.route.view === "trace") {
+    if (S.route && (S.route.view === "trace" || S.route.view === "vendor")) {
       event.preventDefault();
       closeEmail();
       return;
@@ -2629,7 +2884,7 @@ document.addEventListener("keydown", (event) => {
   // The calendar's own keys: t today, d / w / m the view, ← / → back and on.
   if (S.route && S.route.view === "calendar" && calendarPage && calendarPage.isConnected && calendarPage.keys(event)) return;
   // On a full page (the digest, Setup), the list behind it is hidden: its keys mustn't act on it.
-  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l"].includes(key)) return;
+  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v"].includes(key)) return;
   const inList = listPane.contains(document.activeElement) || document.activeElement === document.body;
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
@@ -2662,6 +2917,9 @@ document.addEventListener("keydown", (event) => {
     case "l":
       event.preventDefault();
       return laterSelected();
+    case "v":
+      event.preventDefault();
+      return vendorSelected();
     case "/": {
       const search = $(".list-search", listPane);
       event.preventDefault();
@@ -2688,9 +2946,28 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+/* One top heading for a screen reader. Beside a list, the list's title is it, and what is in the reading pane (a
+   page's lead, an email's subject, and the headings under it) is told one level down. Where the list is out of sight
+   (a page of its own, a narrow window) the reading pane's own stands. The headings look the same either way. */
+function levelHeadings() {
+  const under = listPane.getClientRects().length > 0 && Boolean($("h1", listPane));
+  for (const heading of reader.querySelectorAll("h1, h2, h3, h4, h5")) {
+    if (under) heading.setAttribute("aria-level", String(Number(heading.tagName[1]) + 1));
+    else heading.removeAttribute("aria-level");
+  }
+}
+
+function followHeadings() {
+  const watch = new MutationObserver(levelHeadings);
+  for (const pane of [listPane, reader]) watch.observe(pane, { childList: true, subtree: true });
+  watch.observe(ws, { attributes: true, attributeFilter: ["class"] });
+  window.addEventListener("resize", levelHeadings);
+}
+
 /* ---------- Start ---------- */
 
 async function boot() {
+  followHeadings();
   buildRail();
   themeButton();
   replace($(".palette-icon"), icon("search", 15));
@@ -2698,6 +2975,7 @@ async function boot() {
   replace($(".top-back"), icon("back", 17));
   replace($(".chat-icon"), icon("chat", 16));
   replace($(".process-icon"), icon("refresh", 16));
+  shape(parse()); // before CloseDesk answers, so no column is drawn and then taken away
   try {
     S.meta = await getJSON("/api/state");
   } catch (error) {
@@ -2713,6 +2991,8 @@ async function boot() {
   chat.setModel(S.meta.model);
   modelDot(S.meta.model);
   await sync();
+  // Loaded again by a button pressed on the page before: the keys start at this page's heading, not at nothing.
+  if (keysWereAsked() && document.activeElement === document.body) takeKeys($(".rd-subject, .page-title", reader) || reader);
   countToday();
   S.poll = setTimeout(poll, S.meta.job.state === "running" ? 1500 : 15000);
   document.body.classList.add("ready");

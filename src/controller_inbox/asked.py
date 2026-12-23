@@ -12,6 +12,8 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from controller_inbox.patterns import when_used
+
 # A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
 _A_MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|"
@@ -20,17 +22,17 @@ _A_MONTH = (
 MONTH = _A_MONTH.replace("(?:jan", "(jan", 1)  # the same, as a group
 WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 # "What meetings did I have", "what was on my calendar": a date gone by is this year's, a weekday the last one.
-_PAST = re.compile(r"\b(?:did|was|were|had|yesterday|last)\b", re.I)
+_PAST = when_used(r"\b(?:did|was|were|had|yesterday|last)\b", re.I)
 
 MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 MONTHS_ALL = "january february march april may june july august september october november december".split()
 DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 _DATE_PATTERNS = (
-    re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b"),  # 2026-12-01
-    re.compile(rf"\b{MONTH}\s*(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(20\d\d)\b)?", re.I),  # Nov 23, December 1st, Dec 1, 2026
-    re.compile(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{MONTH}(?:,?\s+(20\d\d)\b)?", re.I),  # 23 November, the 23rd of November
-    re.compile(r"\b(\d{1,2})/(\d{1,2})\b(?:/(\d{4}|\d{2})\b)?"),  # 12/1, 12/1/26
-    re.compile(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I),  # the 23rd
+    when_used(r"\b(\d{4})-(\d{2})-(\d{2})\b"),  # 2026-12-01
+    when_used(rf"\b{MONTH}\s*(\d{{1,2}})(?:st|nd|rd|th)?\b(?:,?\s+(20\d\d)\b)?", re.I),  # Nov 23, December 1st, Dec 1, 2026
+    when_used(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?{MONTH}(?:,?\s+(20\d\d)\b)?", re.I),  # 23 November, the 23rd of November
+    when_used(r"\b(\d{1,2})/(\d{1,2})\b(?:/(\d{4}|\d{2})\b)?"),  # 12/1, 12/1/26
+    when_used(r"\bthe\s+(\d{1,2})(?:st|nd|rd|th)\b", re.I),  # the 23rd
 )
 MONTHS_BACK = 3  # a month named with no year that is this short a time gone by is that one
 DAYS_BACK = 7  # a date gone by this recently is that one, not next year's
@@ -42,16 +44,18 @@ _SHORTHAND = {
     "yesterday": "yday|yest|yestarday|yesteday|yesterdy|yesturday|ysterday", "monday": "monady|mondya", "tuesday": "tuseday|teusday|tuesady",
     "wednesday": "wensday|wednsday|wendsday|wedensday", "thursday": "thurdsay|thrusday|thurday|thursady", "friday": "firday|friady|fridya",
     "invoice": "invocie|invioce|invoce|inovice", "invoices": "invocies|invioces|invoces|inovices", "received": "recieved|recived",
-    "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
+    "receive": "recieve", "overdue": "over-due|ovedue|overdeu", "what": "wat|wut|waht", "statement": "stmt|statment", "statements": "stmts|statments", "approved": "aproved|approvd",
 }
 _SHORT = {short: word for word, shorts in _SHORTHAND.items() for short in shorts.split("|")}
 # Not in a number or a file's name: "STMT-1101", "stmt.pdf".
-_SHORT_WORD = re.compile(rf"(?<![\w.#/-])(?:{'|'.join(sorted(_SHORT, key=len, reverse=True))})(?![\w#/-]|\.\w)", re.I)
-_WK = re.compile(r"\b(this|next|last)(\s+)wk\b", re.I)
-_BEFORE_DAY = re.compile(r"\bb4(?=\s+(?:the\s+)?(?:next|this|end|tomorrow|today|noon|\d|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|christmas|xmas|new\s+year)))")
+_SHORT_WORD = when_used(rf"(?<![\w.#/-])(?:{'|'.join(sorted(_SHORT, key=len, reverse=True))})(?![\w#/-]|\.\w)", re.I)
+_WK = when_used(r"\b(this|next|last)(\s+)wk\b", re.I)
+_NXT = when_used(r"\bnxt(?=\s+(?:wk|week|month|quarter|year|mon|tue|wed|thu|fri|sat|sun))", re.I)  # "NXT Logistics" stays
+_BEFORE_DAY = when_used(r"\bb4(?=\s+(?:the\s+)?(?:next|this|end|tomorrow|today|noon|\d|(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|christmas|xmas|new\s+year)))")
+_NTH_MOST = when_used(r"\b(?:2nd|3rd)(?=\s+(?:most\s+expensive|biggest|largest|highest|smallest|lowest|cheapest)\b)", re.I)  # no day of the month
 # A holiday where a question names a day by it: "due after new years", not "the Christmas party".
 _HOLIDAYS = tuple(
-    (re.compile(rf"\b(on|by|before|after|until|till|due|since|over)(\s+)(?:{name})(?=\W*(?:$|(?:and|or|to|in|at|from)\b))", re.I), rf"\1\2{day}")
+    (when_used(rf"\b(on|by|before|after|until|till|due|since|over)(\s+)(?:{name})(?=\W*(?:$|(?:and|or|to|in|at|from)\b))", re.I), rf"\1\2{day}")
     for name, day in (
         (r"(?:xmas|christmas)\s+eve", "December 24"), (r"(?:xmas|christmas)(?:\s+day)?", "December 25"),
         (r"new\s+year['\u2019]?s?\s+eve", "December 31"), (r"(?:the\s+)?new\s+year['\u2019]?s?(?:\s+day)?", "January 1"),
@@ -64,7 +68,8 @@ def spelled_out(question: str) -> str:
     "due b4 friday" as "due before friday", "due after new years" as "due after January 1". A cell ("B4") and what is
     called after a holiday ("the xmas party") stay."""
     text = _SHORT_WORD.sub(lambda match: _SHORT[match.group(0).lower()], question or "")
-    text = _WK.sub(r"\1\2week", _BEFORE_DAY.sub("before", text))
+    text = _WK.sub(r"\1\2week", _NXT.sub("next", _BEFORE_DAY.sub("before", text)))
+    text = _NTH_MOST.sub(lambda match: {"2nd": "second", "3rd": "third"}[match.group(0).lower()], text)
     for pattern, day in _HOLIDAYS:
         text = pattern.sub(day, text)
     return text
@@ -165,6 +170,8 @@ def period(question: str, today: date) -> tuple[list[date], str] | None:
         return span(monday + timedelta(days=12), monday + timedelta(days=13), "next weekend")
     if re.search(r"\bweekend\b", lower):
         return span(monday + timedelta(days=5), monday + timedelta(days=6), "this weekend")
+    if re.search(r"\bweek after next\b", lower):
+        return span(monday + timedelta(days=14), monday + timedelta(days=20), "the week after next")
     if re.search(r"\blast week\b", lower):
         return span(monday - timedelta(days=7), monday - timedelta(days=1), "last week")
     if re.search(r"\bnext week\b", lower):
@@ -235,6 +242,7 @@ _A_PERIOD = (
     r"(?:month|quarter|year|week)[\s-]+end\b|(?:eod|cob|eow|eom|eoq|eoy|close\s+of\s+business)\b|"
     rf"(?:the\s+)?(?:next|coming|following)\s+{_COUNTED}|{_COUNTED}(?:\s+from\s+(?:now|today))?|"
     rf"the\s+week\s+of\s+{_A_DATE}|"
+    rf"the\s+week\s+after(?:\s+(?:next|that)\b|\s+{_A_DATE}|(?=\s*(?:$|[?.!,;]|(?:and|or|from|for)\b)))|"
     rf"(?:this|the\s+next|next|the\s+coming|this\s+coming|the\s+current|current|the|last)\s+{_UNIT}\b|"
     rf"(?:(?:next|this)\s+)?{_A_MONTH}(?:\s+20\d\d\b)?|q[1-4]\b(?:\s+20\d\d\b)?)"
 )
@@ -268,26 +276,32 @@ _JOINING = (
     r"are|is|do|we|i|have|has|got|there|coming|falling|set|sometime|any\s*time|either)\b)*"
 )
 # Someone did something on the day named, so it isn't a deadline: "due on the invoice Maya sent on Friday".
-_DONE_THEN = re.compile(r"\b(?:sent|received|got|came|dated|e-?mailed|wrote|arrived|issued|asked|said|mentioned)\b", re.I)
+_DONE_THEN = when_used(r"\b(?:sent|received|got|came|dated|e-?mailed|wrote|arrived|issued|asked|said|mentioned)\b", re.I)
 _NAMED_DUE = (
     # "due Friday", "due for payment next week", "deadlines this month"
-    re.compile(rf"{_ANCHOR}{_JOINING}\s+(?P<when>{_LIST})", re.I),
+    when_used(rf"{_ANCHOR}{_JOINING}\s+(?P<when>{_LIST})", re.I),
     # "due to the auditors by Friday", "due from Maya this week"
-    re.compile(rf"{_ANCHOR}(?P<between>[^.?!;]{{0,60}}?)\s(?P<when>(?=(?:{_UP_TO}|within|between|in\s+the\s+next)\s){_LIST})", re.I),
-    re.compile(rf"{_ANCHOR}(?P<between>\s+(?:from|to|for)(?:\s+[^\s.?!;]+){{1,4}}?)\s+(?P<when>{_LIST})", re.I),
+    when_used(rf"{_ANCHOR}(?P<between>[^.?!;]{{0,60}}?)\s(?P<when>(?=(?:{_UP_TO}|within|between|in\s+the\s+next)\s){_LIST})", re.I),
+    when_used(rf"{_ANCHOR}(?P<between>\s+(?:from|to|for)(?:\s+[^\s.?!;]+){{1,4}}?)\s+(?P<when>{_LIST})", re.I),
     # "By Friday, what is due?"
-    re.compile(rf"^\W*(?:and\s+|so\s+|what\s+about\s+)?(?P<when>{_LIST})[\s,:]+(?P<between>[^.?!;]{{0,60}}?){_ANCHOR}", re.I),
+    when_used(rf"^\W*(?:and\s+|so\s+|what\s+about\s+)?(?P<when>{_LIST})[\s,:]+(?P<between>[^.?!;]{{0,60}}?){_ANCHOR}", re.I),
 )
 # "What do we owe by Friday?", "what do I need to do before Thursday?": a deadline without the word.
 _MEANT_DUE = (
-    re.compile(
+    when_used(
         r"\b(?P<anchor>pay|paid|owe[ds]?|do|done|finish(?:ed)?|completed?|submit(?:ted)?|filed?|send|handled?|reply|approved?|signed?|need(?:s|ed)?)\b"
         rf"(?P<between>[^.?!;]{{0,40}}?)\s(?P<when>(?={_UP_TO}\s){_LIST})",
         re.I,
     ),
-    re.compile(rf"\b(?P<anchor>(?:to|must|should\s+(?:i|we)|(?:i|we)\s+(?:must|should))\s+pay|(?:i|we)\s+owe)\s+(?P<when>{_LIST})", re.I),
+    when_used(rf"\b(?P<anchor>(?:to|must|should\s+(?:i|we)|(?:i|we)\s+(?:must|should))\s+pay|(?:i|we)\s+owe)\s+(?P<when>{_LIST})", re.I),
+    # "My tasks for Thursday", "any to-dos tomorrow?", "what's on my plate Friday": all that is due then.
+    when_used(
+        rf"\b(?P<anchor>(?:(?:my|our|any)\s+)?(?:tasks|to-?dos)|on\s+my\s+plate)\b"
+        rf"(?P<between>(?:\s+(?:do\s+(?:i|we)\s+have|are\s+there|have\s+(?:i|we)\s+got))?)\s+(?P<when>{_LIST})",
+        re.I,
+    ),
 )
-_LATE = re.compile(
+_LATE = when_used(
     rf"\b(?P<late>(?:(?P<how>(?:more|longer)\s+than|over|at\s+least)\s+(?P<days>{_COUNT})\s+days?\s+)?(?:overdue|past[\s-]+due)|"
     rf"(?:(?P<how_late>(?:more|longer)\s+than|over|at\s+least)\s+(?P<days_late>{_COUNT})\s+days?\s+late)|"
     r"(?<!too\s)(?<!as\s)(?<!running\s)(?<!of\s)late(?!\s+(?:fees?|charges?|penalt\w+|interest|notices?|"
@@ -295,14 +309,14 @@ _LATE = re.compile(
     re.I,
 )
 # "What is overdue on this statement?": the document's own lines, not the mail that falls due.
-_ON_A_DOCUMENT = re.compile(
+_ON_A_DOCUMENT = when_used(
     r"\b(?:on|in|from|per|of)\s+(?:this|that|these|those|the|my|our|their|its|his|her|an?)\b[^?.!,;]{0,60}?(?<!to-do )(?<!to do )(?<!todo )"
     r"\b(?:statement|aging|ageing|report|ledger|schedule|register|list(?:ing)?|file|workbook|spreadsheet|sheet|attachment|document|pdf|table|tab|"
     r"letter|contract|memo)s?\b",
     re.I,
 )
-_WHEN_IS_IT = re.compile(r"\bwhen(?:['’]?s| is| are| was| were| do| does| will)?\b[^?.!]*\b(?:due|payable|deadlines?|pay)\b", re.I)
-_OR_NEXT = re.compile(r"\b(this|last)(\s+)(week|month|quarter|year)(\s+(?:or|and)\s+(?:the\s+)?next)\b(?!\s+\w)", re.I)
+_WHEN_IS_IT = when_used(r"\bwhen(?:['’]?s| is| are| was| were| do| does| will)?\b[^?.!]*\b(?:due|payable|deadlines?|pay)\b", re.I)
+_OR_NEXT = when_used(r"\b(this|last)(\s+)(week|month|quarter|year)(\s+(?:or|and)\s+(?:the\s+)?next)\b(?!\s+\w)", re.I)
 
 
 def on_a_document(question: str) -> bool:
@@ -328,8 +342,8 @@ def _due_found(text: str) -> tuple[re.Match | None, re.Match | None]:
 
 
 # "Which are not overdue?", "the ones that aren't due this week"; not "not due by Friday" nor "not due until May", which mean days after.
-_NOT_THEN = re.compile(r"(?:\bnot|n['\u2019]t)\s+(?:(?:yet|already|currently)\s+)?$", re.I)
-_NOT_BEFORE = re.compile(r"(?:until|till?|before|prior\s+to)\s+", re.I)
+_NOT_THEN = when_used(r"(?:\bnot|n['\u2019]t)\s+(?:(?:yet|already|currently)\s+)?$", re.I)
+_NOT_BEFORE = when_used(r"(?:until|till?|before|prior\s+to)\s+", re.I)
 
 
 def _not_until(text: str, match: re.Match, piece: str, today: date) -> date | None:
@@ -340,11 +354,11 @@ def _not_until(text: str, match: re.Match, piece: str, today: date) -> date | No
     return period[0] if period and period[0] > today else None
 
 
-_IS_ONE = re.compile(r"\W*is\s+(?!any|there\b)", re.I)  # "is TC-20418 not overdue?": whether that one is
+_IS_ONE = when_used(r"\W*is\s+(?!any|there\b)", re.I)  # "is TC-20418 not overdue?": whether that one is
 
 
 # "Which bills don't have a due date?", "bills with no due date".
-_NO_DATE = re.compile(r"(?:\b(?:no|without(?:\s+an?y?)?|missing(?:\s+an?|\s+the(?:ir)?)?|lack\w*(?:\s+an?)?)|(?:n['\u2019]?t|\bnot)\s+(?:have|show|say|list|got)(?:\s+(?:an?y?|the(?:ir)?))?)\s+due\s+dates?\b", re.I)
+_NO_DATE = when_used(r"(?:\b(?:no|without(?:\s+an?y?)?|missing(?:\s+an?|\s+the(?:ir)?)?|lack\w*(?:\s+an?)?)|(?:n['\u2019]?t|\bnot)\s+(?:have|show|say|list|got)(?:\s+(?:an?y?|the(?:ir)?))?)\s+due\s+dates?\b", re.I)
 
 
 def _undated(text: str) -> re.Match | None:
@@ -386,7 +400,7 @@ def due(question: str, today: date) -> Due | None:
     return Due(tuple(spans), words, up_to=late is None and any(up_to or first == today < last for first, last, _said, up_to in parts)) if spans else None
 
 
-_EACH = re.compile(rf"(?:{_NEXT_ONE})?(?P<one>{_ONE})", re.I)
+_EACH = when_used(rf"(?:{_NEXT_ONE})?(?P<one>{_ONE})", re.I)
 
 
 def _pieces(text: str) -> Iterator[str]:
@@ -395,6 +409,9 @@ def _pieces(text: str) -> Iterator[str]:
     while (match := _EACH.match(text, at)) is not None:
         yield match.group("one")
         at = match.end()
+
+
+_WEEKS_END = when_used(r"eow|week[\s-]+end|(?:the\s+)?(?:very\s+)?end\s+of\s+(?:(?:the|this)\s+)?week", re.I)
 
 
 def _day(day: date) -> str:
@@ -412,6 +429,8 @@ def _part(text: str, today: date, before: str, *, past: bool, to_come: bool = Fa
     if match is None or (text == "may" and not before):  # "is anything due, may I ask"
         return None
     prep, when = match.group("prep") or before or "", match.group("when")
+    if not past and prep in {"", "at"} and _WEEKS_END.fullmatch(when):
+        prep = "by"  # "due end of week" is all of it up to then, not what falls on the Sunday
     ahead = to_come or prep in {"before", "prior to", "ahead of"} or bool(re.fullmatch(_UP_TO, prep))
     if (found := _days(when, today, past=past, to_come=ahead)) is None:
         return None
@@ -502,6 +521,10 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
             return None
         first = day - timedelta(days=day.weekday())
         return first, first + timedelta(days=6), f"in the week of {_day(first)}", False
+    if text.startswith("the week after"):  # next week's, or a date's: "the week after Christmas"
+        if (dated := re.sub(r"^the week after ?(?:next|that)?", "", text)) and (day := named_day(dated, today, deadline=True)):
+            return day + timedelta(days=1), day + timedelta(days=7), f"in the week after {_day(day)}", False
+        return sunday + timedelta(days=8), sunday + timedelta(days=14), f"in the week of {_day(sunday + timedelta(days=8))}", False
     if unit := re.fullmatch(rf"(this|next|the|last|the coming|this coming|current|the current) ({_UNIT})", text):
         which = unit.group(1) if unit.group(1) in {"next", "last"} else "this"
         step = {"last": -1, "this": 0, "next": 1}[which]
@@ -574,15 +597,15 @@ def said_together(said: list[str], joint: str = "and") -> str:
     return f"{', '.join(words[:-1])} {joint} {words[-1]}" if len(words) > 1 else "".join(words)
 
 
-_THIS_DAY = re.compile(r"\bthis\s+(?:morning|afternoon|evening)\b", re.I)
+_THIS_DAY = when_used(r"\bthis\s+(?:morning|afternoon|evening)\b", re.I)
 # "Oct 5 and 6": the second one's month is the first one's.
-_AND_THE_DAY = re.compile(rf"\b({_A_MONTH})(\s*\d{{1,2}}{_NTH})(\s+(?:and|or|&)\s+)(?=\d{{1,2}}{_NTH}\s*(?:[?!.;,]|$))", re.I)
-_GONE_BY = re.compile(rf"\b(?:last|past|previous)\s+(?P<count>{_COUNT}\s+(?P<unit>day|week|month)s?)\b", re.I)
-_NAMED_DAYS = re.compile(rf"(?<![\w$€£/.-]){_LIST}(?!\w|-[a-z])", re.I)
-_A_WEEKDAY = re.compile(rf"(?:(?P<which>this|next|last|coming|this coming)\s+)?(?P<day>{WEEKDAY})s?", re.I)
-_THE_WEEK = re.compile(r"(?:this|next|last|the|the coming|this coming|the current|current)\s+week|the\s+week\s+of\s.+", re.I)
+_AND_THE_DAY = when_used(rf"\b({_A_MONTH})(\s*\d{{1,2}}{_NTH})(\s+(?:and|or|&)\s+)(?=\d{{1,2}}{_NTH}\s*(?:[?!.;,]|$))", re.I)
+_GONE_BY = when_used(rf"\b(?:last|past|previous)\s+(?P<count>{_COUNT}\s+(?P<unit>day|week|month)s?)\b", re.I)
+_NAMED_DAYS = when_used(rf"(?<![\w$€£/.-]){_LIST}(?!\w|-[a-z])", re.I)
+_A_WEEKDAY = when_used(rf"(?:(?P<which>this|next|last|coming|this coming)\s+)?(?P<day>{WEEKDAY})s?", re.I)
+_THE_WEEK = when_used(r"(?:this|next|last|the|the coming|this coming|the current|current)\s+week|the\s+week\s+of\s.+", re.I)
 # "Tuesday or Wednesday next week", "next week on Monday": the days of that week.
-_DAY_OF_WEEK = re.compile(rf"\b{WEEKDAY}s?\s+(?:(?:in|of)\s+)?(?:this|next|last|the)\s+week\b|\b(?:this|next|last)\s+week\s+(?:on\s+)?{WEEKDAY}\b", re.I)
+_DAY_OF_WEEK = when_used(rf"\b{WEEKDAY}s?\s+(?:(?:in|of)\s+)?(?:this|next|last|the)\s+week\b|\b(?:this|next|last)\s+week\s+(?:on\s+)?{WEEKDAY}\b", re.I)
 
 
 def days(question: str, today: date) -> Days | None:
@@ -680,6 +703,23 @@ def names_due(question: str) -> str:
     return "due" if match is not None or late is not None else ""
 
 
+def deadline(question: str) -> tuple[str, str]:
+    """The days a question names as when something is due, said or not ("due by Friday", "the January bills", "overdue"),
+    and the question less them; ("", the question) when it names none, or says more of them than that."""
+    text = re.sub(r"\b(week|month|quarter|year)['\u2019]?s\b", r"\1", _plain(question), flags=re.I)
+    match, late = _due_found(text)
+    if match is not None and late is not None:
+        return "", question
+    when = match.group("when") if match is not None else late.group("late") if late is not None else ""
+    if not when and (found := _NAMED_DAYS.search(text)):
+        when, text = found.group(0), _cut(text, [found.span()])
+    elif when:
+        text = without_due(text)
+    if re.match(r"over\s+\d+\s+days\b", when, re.I):
+        return f"{when} overdue", text  # "bills over 60 days"
+    return re.sub(r"^(?:for|on|in|of|over|during)\s+(?:the\s+(?=next|coming))?", "", when.strip(), flags=re.I), text if when else question
+
+
 def without_due(question: str) -> str:
     """The question less the days its deadline names, and the "due", "overdue" or "deadline" they go with."""
     text = _plain(question)
@@ -740,22 +780,23 @@ _UNDER = rf"(?:under|below|{_LESS}\s+than|beneath|<)"
 _NOT = r"(?:not|no|isn['’]?t|aren['’]?t|don['’]?t|doesn['’]?t)"
 _AT_LEAST = rf"(?:at\s+least|{_NOT}\s+{_UNDER}|(?:a\s+)?minimum\s+(?:of\s+)?|starting\s+(?:at|from)|>=|≥)"
 _AT_MOST = rf"(?:at\s+most|up\s+to|{_NOT}\s+{_OVER}|(?:a\s+)?max(?:imum)?\s+(?:of\s+)?|<=|≤)"
-_OR_MORE = r"(?:\s*\+|\s+(?:or|and)\s+(?:more|up|upwards?|over|above|higher|greater)\b|\s+plus\b)"
-_OR_LESS = r"(?:\s+(?:or|and)\s+(?:less|under|below|lower|smaller)\b)"
+# Not the "under" of "over 10k and under 50k", which goes with the next figure.
+_OR_MORE = r"(?:\s*\+|\s+(?:or|and)\s+(?:more|up|upwards?|over|above|higher|greater)\b(?!\s+(?:than\s+)?(?:[$€£]|[A-Z]{2,3}\$?\s*\d|\d))|\s+plus\b)"
+_OR_LESS = r"(?:\s+(?:or|and)\s+(?:less|under|below|lower|smaller)\b(?!\s+(?:than\s+)?(?:[$€£]|[A-Z]{2,3}\$?\s*\d|\d)))"
 _LIMITS = (
-    ("between", re.compile(rf"\b(?:between|from)\s+(?P<a>{_FIGURE})\s+(?:and|to)\s+(?P<b>{_FIGURE})", re.I)),
-    ("between", re.compile(rf"(?<![\w.,/-])(?P<a>{_FIGURE})\s*(?:[-–—]|\sto\s)\s*(?P<b>{_FIGURE})", re.I)),
-    ("at most", re.compile(rf"(?<!\w){_AT_MOST}\s*(?P<a>{_FIGURE})", re.I)),
-    ("at least", re.compile(rf"(?<!\w){_AT_LEAST}\s*(?P<a>{_FIGURE})", re.I)),
-    ("at least", re.compile(rf"(?<![\w.,/-])(?:from\s+)?(?P<a>{_FIGURE}){_OR_MORE}", re.I)),
-    ("at most", re.compile(rf"(?<![\w.,/-])(?P<a>{_FIGURE}){_OR_LESS}", re.I)),
-    ("over", re.compile(rf"(?<!\w){_OVER}\s*(?P<a>{_FIGURE})", re.I)),
-    ("under", re.compile(rf"(?<!\w){_UNDER}\s*(?P<a>{_FIGURE})", re.I)),
+    ("between", when_used(rf"\b(?:between|from)\s+(?P<a>{_FIGURE})\s+(?:and|to)\s+(?P<b>{_FIGURE})", re.I)),
+    ("between", when_used(rf"(?<![\w.,/-])(?P<a>{_FIGURE})\s*(?:[-–—]|\sto\s)\s*(?P<b>{_FIGURE})", re.I)),
+    ("at most", when_used(rf"(?<!\w){_AT_MOST}\s*(?P<a>{_FIGURE})", re.I)),
+    ("at least", when_used(rf"(?<!\w){_AT_LEAST}\s*(?P<a>{_FIGURE})", re.I)),
+    ("at least", when_used(rf"(?<![\w.,/-])(?:from\s+)?(?P<a>{_FIGURE}){_OR_MORE}", re.I)),
+    ("at most", when_used(rf"(?<![\w.,/-])(?P<a>{_FIGURE}){_OR_LESS}", re.I)),
+    ("over", when_used(rf"(?<!\w){_OVER}\s*(?P<a>{_FIGURE})", re.I)),
+    ("under", when_used(rf"(?<!\w){_UNDER}\s*(?P<a>{_FIGURE})", re.I)),
 )
 # Something a sum is told of: beside one of these a bare "over 500" is an amount.
-_MONEY_WORDS = re.compile(
+_MONEY_WORDS = when_used(
     r"\b(?:invoices?|bills?|payments?|amounts?|expenses?|charges?|purchases?|balances?|totals?|costs?|prices?|wires?|vendors?|statements?|receipts?|"
-    r"remittances?|orders?|POs?|refunds?|credits?|owe[ds]?|pay|spend|spent|money)\b",
+    r"remittances?|orders?|POs?|refunds?|credits?|owe[ds]?|pay|spend|spent|money|overdue|past\s+due)\b",
     re.I,
 )
 
@@ -827,6 +868,11 @@ def _shown(value: float, currency: str | None) -> str:
     return fmt_money(value, symbol=symbol_for(currency or "")).removesuffix(".00")
 
 
+def limits_typed(question: str) -> str:
+    """The limits a question puts on an amount, as it has them: "over 10000"."""
+    return " and ".join(match.group(0) for _kind, match, _figures in sorted(_limits(question), key=lambda limit: limit[1].start()))
+
+
 def without_amount(question: str) -> str:
     """The question less the limits it puts on an amount."""
     return _cut(question or "", [match.span() for _kind, match, _figures in _limits(question)])
@@ -834,10 +880,10 @@ def without_amount(question: str) -> str:
 
 # The largest and the smallest -----------------------------------------------------------------------------------
 
-_HOW_FEW = r"(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten)"
+_HOW_FEW = r"(?:\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|second|2nd|third|3rd)"  # "the second biggest": the two biggest, in order
 _ORDER = (
-    ("smallest", re.compile(rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:smallest|lowest|cheapest|littlest|least\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?", re.I)),
-    ("largest", re.compile(
+    ("smallest", when_used(rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:smallest|lowest|cheapest|littlest|least\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?", re.I)),
+    ("largest", when_used(
         rf"\btop\s+(?:(?P<few3>{_HOW_FEW})\b|(?=bills?\b|invoices?\b|payments?\b))(?:\s+(?:biggest|largest|highest))?|"
         rf"\b(?:(?P<few>{_HOW_FEW})\s+)?(?:biggest|largest|highest|greatest|costliest|priciest|(?:the\s+)?most\s+expensive)\b(?:\s+(?P<few2>{_HOW_FEW})\b)?|"
         r"\bthe\s+most\s+(?=(?:we|i)\s+(?:still\s+)?(?:owe|have\s+to\s+pay|need\s+to\s+pay|must\s+pay)\b)|\b(?:sorted\s+|ordered\s+|ranked\s+)?by\s+(?:amount|size)\b", re.I)),
@@ -850,7 +896,7 @@ def order(question: str) -> tuple[str, int]:
     for which, pattern in _ORDER:
         if match := pattern.search(question or ""):
             few = next((value for key, value in match.groupdict().items() if value), "").lower()
-            return which, int(few) if few.isdigit() else _COUNTS.get(few, 0)
+            return which, int(few) if few.isdigit() else {"second": 2, "2nd": 2, "third": 3, "3rd": 3}.get(few) or _COUNTS.get(few, 0)
     return "", 0
 
 
@@ -879,45 +925,45 @@ _MISSED = (
     r"\b(?:i|we)(?:['\u2019]ve)?\s+(?:(?:might\s+|may\s+)?have\s+)?miss(?:ed)?\b(?!\s+(?!(?:any|some|every)thing\b|during\b|morning\b|evening\b)\w+ing\b)"
     r"(?!\s+(?:(?:an?|the|any|my|our|some|this|that)\s+)+(?!(?:(?:new|important)\s+)?(?:e-?mails?|mail|messages?|invoices?|bills)\b|(?:week|month|morning|afternoon|evening|weekend)\b|(?:last|past)\b))"
 )
-_MISSED_THINGS = re.compile(r"\b(?:deadlines?|due\s+dates?|tasks?|to-?dos?|calls?|discounts?|appointments?|visits?|events?)\s+(?:that\s+)?(?:(?:did|have)\s+)?(?:i|we)(?:['\u2019]ve)?\s+(?:have\s+)?miss", re.I)
-_MISSED_WHAT = re.compile(r"\b(miss(?:ed)?\s+(?:any|some)thing)\s+(?:important|urgent)\b", re.I)
+_MISSED_THINGS = when_used(r"\b(?:deadlines?|due\s+dates?|tasks?|to-?dos?|calls?|discounts?|appointments?|visits?|events?)\s+(?:that\s+)?(?:(?:did|have)\s+)?(?:i|we)(?:['\u2019]ve)?\s+(?:have\s+)?miss", re.I)
+_MISSED_WHAT = when_used(r"\b(miss(?:ed)?\s+(?:any|some)thing)\s+(?:important|urgent)\b", re.I)
 _WHILE_OUT = r"(?:while|when)\s+(?:(?:i|we)\s+(?:was|were)\s+)?(?:out\s+(?:sick|of\s+(?:the\s+)?office)|(?:(?:out|away|off|gone)\s+)?on\s+(?:vacation|holiday|leave|pto)|out|away|off|gone|sick)\b"
-_WHAT_I_MISSED = re.compile(
+_WHAT_I_MISSED = when_used(
     r"\W*(?:(?:hi|hello|hey|so|and|ok|okay|please|show\s+me|tell\s+me|catch\s+me\s+up\s+on)\W+)*"
     r"(?:(?:(?:what|which)(?:\s+(?:all|e-?mails?|mail|messages?))?|(?:is\s+there\s+)?anything|everything)\s+(?:that\s+)?(?:(?:did|have)\s+)?(?:i|we)(?:['\u2019]ve)?(?:\s+have)?\s+miss(?:ed)?|"
     r"(?:did|have)\s+(?:i|we)\s+miss(?:ed)?\s+(?:anything|something|much|any\s+(?:e-?mails?|mail|messages?)))"
     rf"(?:\s+{_WHILE_OUT})?\W*",
     re.I,
 )
-_CAME_IN = re.compile(
+_CAME_IN = when_used(
     rf"{_MISSED}|"
     r"\b(?:c[ao]me|arrived?|received|landed)(?:\s+(?:in|through))?\b|\b(?:did|have|has)\s+(?:i|we|you)\s+(?:\w+\s+)?(?:get|got|gotten|receive)\b|\b(?:i|we)(?:['\u2019]ve)?\s+(?:just\s+)?got(?:ten)?\b",
     re.I,
 )
 # "What did Lakeside send last week?", not what we sent.
-THEY = re.compile(r"\b(?:did|have|has)\s+(?:they|he|she)\b", re.I)  # whoever sent the open email
-THEY_SENT = re.compile(r"\bdid\s+(?!(?:i|we|you)\b)[^?.!]{1,60}?\s(?:send|e-?mail|write|forward)\b|(?<!\bi\s)(?<!\bwe\s)(?<!\byou\s)(?<!['\u2019]ve\s)(?<!\bi\shave\s)(?<!\bwe\shave\s)\b(?:sent|e-?mailed)(?:\s+(?:me|us|in|over))?\b", re.I)
+THEY = when_used(r"\b(?:did|have|has)\s+(?:they|he|she)\b", re.I)  # whoever sent the open email
+THEY_SENT = when_used(r"\bdid\s+(?!(?:i|we|you)\b)[^?.!]{1,60}?\s(?:send|e-?mail|write|forward)\b|(?<!\bi\s)(?<!\bwe\s)(?<!\byou\s)(?<!['\u2019]ve\s)(?<!\bi\shave\s)(?<!\bwe\shave\s)\b(?:sent|e-?mailed)(?:\s+(?:me|us|in|over))?\b", re.I)
 _THE_MAIL = r"(?:e-?mails?|mail|messages?)"
 _THE_BILLS = r"(?:invoices?|bills)"
-_NEW_SINCE = re.compile(r"\b(?:new|anything|everything|what['\u2019]?s\s+(?:new|come))\b", re.I)
+_NEW_SINCE = when_used(r"\b(?:new|anything|everything|what['\u2019]?s\s+(?:new|come))\b", re.I)
 # "How much did we receive last week?" and "payments received" ask for money, "did this come yesterday?" for one email.
-_NOT_MAIL = re.compile(r"\b(?:how\s+much|payments?|money|cash|deposits?|checks?|cheques?|goods|deliver(?:y|ies))\b|\b(?:sent|send|write|wrote|e-?mail(?:ed)?)\s+to\b", re.I)
+_NOT_MAIL = when_used(r"\b(?:how\s+much|payments?|money|cash|deposits?|checks?|cheques?|goods|deliver(?:y|ies))\b|\b(?:sent|send|write|wrote|e-?mail(?:ed)?)\s+to\b", re.I)
 # "The November aging", "the December 13 invoice", "the pay app for November", "mail from April Jones": a month or a day
 # that says which paper or who is meant, not when mail came. After the day mail came there is nothing, or one of these.
-_AFTER_THE_DAY = re.compile(
+_AFTER_THE_DAY = when_used(
     r"\s*(?:$|[^\w\s]|(?:from|about|with|without|that|which|who|and|or|in|on|over|under|above|below|more|less|by|regarding|concerning|is|are|was|were|do|does|did|has|have|had|not|but|so|please|"
     r"sent|early|late|morning|afternoon|evening|night|we|i|you|they|it|still|yet|then|at|as|only|any|all|e-?mails|messages|mail)\b)",
     re.I,
 )
-_A_MONTH_OR_DAY = re.compile(rf"\b(?:{_A_MONTH}|{WEEKDAY}s?|q[1-4]|quarter)|\d[/.-]\d", re.I)
-_LAST_NIGHT = re.compile(r"\b(?:last\s+night|overnight)\b", re.I)
-_THE_PAST = re.compile(r"\b(?:in|over|during|within|from)?\s*(?:the\s+past|the\s+last|past)\s+(week|month)\b", re.I)
-_OF_THE_DAY = re.compile(rf"\b(today|yesterday|{WEEKDAY}|(?:this|last)\s+(?:week|month|{WEEKDAY}))['\u2019]?s\s+(?:new\s+)?(?={_THE_MAIL}\b|{_THE_BILLS}\b)", re.I)
+_A_MONTH_OR_DAY = when_used(rf"\b(?:{_A_MONTH}|{WEEKDAY}s?|q[1-4]|quarter)|\d[/.-]\d", re.I)
+_LAST_NIGHT = when_used(r"\b(?:last\s+night|overnight)\b", re.I)
+_THE_PAST = when_used(r"\b(?:in|over|during|within|from)?\s*(?:the\s+past|the\s+last|past)\s+(week|month)\b", re.I)
+_OF_THE_DAY = when_used(rf"\b(today|yesterday|{WEEKDAY}|(?:this|last)\s+(?:week|month|{WEEKDAY}))['\u2019]?s\s+(?:new\s+)?(?={_THE_MAIL}\b|{_THE_BILLS}\b)", re.I)
 
 
 # "December 1 to December 10", read as "from December 1 to December 10".
-_DAY_TO_DAY = re.compile(rf"(?<!from\s)(?<!between\s)\b(?={_A_MONTH}\s*\d{{1,2}}{_NTH}\s+(?:to|through|thru|until|till)\s+{_A_MONTH}\s*\d)", re.I)
-_WEEKEND_GONE = re.compile(r"\b(?:(?:over|during|on|at|in|from)\s+)?(?P<which>the\s+past|the\s+last|past|last|the|this)\s+weekend\b(?!\s+(?!from\b|about\b|and\b|that\b)\w)", re.I)
+_DAY_TO_DAY = when_used(rf"(?<!from\s)(?<!between\s)\b(?={_A_MONTH}\s*\d{{1,2}}{_NTH}\s+(?:to|through|thru|until|till)\s+{_A_MONTH}\s*\d)", re.I)
+_WEEKEND_GONE = when_used(r"\b(?:(?:over|during|on|at|in|from)\s+)?(?P<which>the\s+past|the\s+last|past|last|the|this)\s+weekend\b(?!\s+(?!from\b|about\b|and\b|that\b)\w)", re.I)
 
 
 def _weekend(match: re.Match, today: date) -> str:
@@ -1037,12 +1083,12 @@ def names_came(question: str) -> bool:
 # A short question that goes on from the one before -----------------------------------------------------------------
 
 # What may stand beside the new day or amount of "and Friday?", "what about the ones under $1,000?", "only over $4,000".
-_GOING_ON = re.compile(
+_GOING_ON = when_used(
     r"\W*(?:(?:and|or|so|but|ok|okay|then|now|only|just|also|instead|please|again|what\s+about|how\s+about|what\s+if|the\s+ones?|ones?|the|"
     r"(?:that|which|they)(?:\s+are|['\u2019]re)|due|payable|for|which(?:\s+one)?\s+is(?:\s+the)?(?=\W*$))\b\W*)*",
     re.I,
 )
-_A_LONGER_TIME = re.compile(r"\b(?:week|month|quarter|year|q[1-4])|" + _A_MONTH + r"\s*(?:20\d\d)?$", re.I)
+_A_LONGER_TIME = when_used(r"\b(?:week|month|quarter|year|q[1-4])|" + _A_MONTH + r"\s*(?:20\d\d)?$", re.I)
 
 
 def goes_on(last: str, question: str, *, listing: bool = False) -> str:
@@ -1057,16 +1103,16 @@ def goes_on(last: str, question: str, *, listing: bool = False) -> str:
     limits = [match for _kind, match, _figures in _limits(f"{text} amount")]  # "and under 5000?": of an amount, too
     amounts = " and ".join(match.group(0) for match in sorted(limits, key=re.Match.start))
     rest = _cut(text, [match.span() for match in limits])
-    wanted, _few = order(rest)
+    wanted, few = order(rest)
     rest = without_order(rest) if wanted else rest
     when = _LATE.search(rest) or _GONE_BY.search(rest) or _NAMED_DAYS.search(rest)
     rest = _cut(rest, [when.span()]) if when else rest
     if not (amounts or wanted or when) or not _GOING_ON.fullmatch(rest):
         return ""
-    before = " and ".join(match.group(0) for _kind, match, _figures in sorted(_limits(last), key=lambda limit: limit[1].start()))
+    before = limits_typed(last)
     if not (listing or before or names_due(last) or order(last)[0]):
         return ""
-    whole = re.sub(r"\s*,\s*the\s+(?:largest|smallest)\s+first\b", "", _plain(last), flags=re.I) if wanted else _plain(last)
+    whole = re.sub(r"\s*,\s*the\s+(?:\d+\s+)?(?:largest|smallest)\s+first\b", "", _plain(last), flags=re.I) if wanted else _plain(last)
     if when is not None:
         named, late = _due_found(whole)
         day = when.group(0).strip()
@@ -1082,5 +1128,5 @@ def goes_on(last: str, question: str, *, listing: bool = False) -> str:
         else:
             whole = f"{whole[:days_of.start()]}{day}{whole[days_of.end():]}"
     if wanted:
-        whole = f"{without_order(whole)}, the {wanted} first"
+        whole = f"{without_order(whole)}, the {f'{few} ' if few else ''}{wanted} first"
     return " ".join(f"{whole} {amounts or before}".split()).replace(" ,", ",") + "?"

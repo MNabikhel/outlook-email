@@ -7,7 +7,7 @@
 <p class="lede">Mail you put away. Each one is back on Today by itself, on its day.</p>
 <section class="table-wrap">
   <table class="mail later-list">
-    <thead><tr><th>Back on</th><th>From</th><th>Subject</th><th>Amount</th><th>Due</th><th></th></tr></thead>
+    <thead><tr><th>Back on</th><th>From</th><th>Subject</th><th>Amount</th><th>Due</th><th aria-label="Bring back"></th></tr></thead>
     <tbody>
       {% for email, day in rows %}
       <tr class="{{ email.importance.value }}" data-email="{{ email.id }}">

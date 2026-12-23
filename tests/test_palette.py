@@ -407,3 +407,29 @@ def test_a_payment_to_check_first_is_flagged_in_the_amber_of_a_warning():
             fill = pm.rule_colour(pm.CLASSIC_CSS, f".flag.{flag}", "background", tokens)
             assert fill == tokens["--warn"], (colors, flag, fill)
             assert min(pm.delta_e(fill, plain, vision) for vision in pm.VISIONS) >= 20, (colors, flag)
+
+
+@pytest.mark.parametrize(("ui", "colors", "theme"), pm.LOOKS)
+def test_field_and_circle_edges_can_be_seen(ui, colors, theme):
+    """3:1 against every surface a field or a task circle sits on (card lines stay as faint as they were)."""
+    tokens = pm.tokens_of(ui, colors, theme)
+    grounds = ("--bg", "--surface", "--surface-2", "--surface-3") if ui == "workspace" else ("--paper", "--card")
+    for ground in grounds:
+        assert pm.contrast(tokens["--field-edge"], tokens[ground]) >= 3, ground
+
+
+@pytest.mark.parametrize(("ui", "selectors"), [
+    ("workspace", [".list-search-wrap", ".item-done", ".task-check", ".verdict input", ".draft-row input", ".find", ".chat-form", ".set-select", ".set-minutes", ".pay-field input"]),
+    ("classic", ["input, select, textarea", ".draft-text", ".chat-form textarea", ".chat-history-head input"]),
+])
+def test_fields_take_the_field_edge(ui, selectors):
+    css = pm.WORKSPACE_CSS if ui == "workspace" else pm.CLASSIC_CSS
+    for selector in selectors:
+        rule = re.search(rf"^{re.escape(selector)} \{{([^}}]*)\}}", css.read_text(encoding="utf-8"), re.M)
+        assert rule and "var(--field-edge)" in rule.group(1), selector
+
+
+def test_the_workspace_s_placeholders_are_the_readable_grey():
+    # The faint text color is 5.5:1 on every surface; a browser's own placeholder grey is under 4.5:1 on some.
+    css = pm.WORKSPACE_CSS.read_text(encoding="utf-8")
+    assert re.search(r"^::placeholder \{ color: var\(--faint\); opacity: 1; \}", css, re.M)

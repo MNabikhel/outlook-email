@@ -38,6 +38,7 @@ import httpx
 from controller_inbox import long_scans, memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
 from controller_inbox.local_llm import (
+    CutShort,
     EmptyReply,
     check_model,
     forget_reader_failures,
@@ -47,6 +48,7 @@ from controller_inbox.local_llm import (
     stream_text,
     strip_thinking,
 )
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -482,7 +484,7 @@ def _doubtful_pages(text: str) -> list[int]:
 
 
 # Written after a PDF's last page read (documents.py): kept after that page, never part of it.
-_TAIL = re.compile(r"\n*(\[CloseDesk read the first \d+ of \d+ pages\.\])\s*$")
+_TAIL = when_used(r"\n*(\[CloseDesk read the first \d+ of \d+ pages\.\])\s*$")
 
 
 def page_bodies(text: str) -> list[tuple[int, str]]:
@@ -663,7 +665,7 @@ def _transcribe_once(
 # "**Routing:** 021000021", or an HTML table's "<td>Account No.</td><td>123456789012</td>"): only the number is
 # masked, so the table keeps its cells. The number is one word, or groups of digits ("1234 5678 9012"): not the words
 # and amount after it ("account 987654321 for 4,750.00").
-_SECRET = re.compile(
+_SECRET = when_used(
     r"(\b(?:routing(?:\s+(?:number|no\.?))?|aba|sort\s+code|iban|account(?:\s+(?:number|no\.?|#))?|"
     r"acct\.?(?:\s+(?:number|no\.?))?|a/c)\b(?P<between>(?:[\s#:*_|.]|</?t[dhr]\b[^>]*>)*))(?P<number>[A-Z]{2}\d{2}[A-Z0-9]{10,30}|(?=(?:[A-Z]*[ -]?\d){6})[A-Z0-9]+(?:[ -]\d+)*(?![\d,.]\d))\b",
     re.IGNORECASE,
@@ -671,8 +673,8 @@ _SECRET = re.compile(
 
 
 # Where one table row ends and the next begins.
-_ROW_BREAK = re.compile(r"</?tr\b|\|[ \t]*\n[ \t]*\|", re.IGNORECASE)
-_BOOKS = re.compile(r"\b(?:g\s*/?\s*l|general\s+ledger|ledger|expense|cost|nominal)\b", re.IGNORECASE)
+_ROW_BREAK = when_used(r"</?tr\b|\|[ \t]*\n[ \t]*\|", re.IGNORECASE)
+_BOOKS = when_used(r"\b(?:g\s*/?\s*l|general\s+ledger|ledger|expense|cost|nominal)\b", re.IGNORECASE)
 
 
 def _under_its_label(match: re.Match[str]) -> bool:
@@ -686,7 +688,7 @@ def _under_its_label(match: re.Match[str]) -> bool:
 
 
 # A column heading naming a bank account or routing number; a plain "Account" column holds GL codes.
-_SECRET_HEADING = re.compile(
+_SECRET_HEADING = when_used(
     r"\b(?:bank\s+accounts?|account\s*(?:number|no\b|#)|acct\.?\s*(?:number|no\b|#)|a/c\s*(?:number|no\b|#)|"
     r"routing|aba|iban|sort\s+code)(?![a-z])",
     re.IGNORECASE,
@@ -695,7 +697,7 @@ _SECRET_HEADING = re.compile(
 
 # A whole date, or an amount: no account number is written so. "Account No" joined to the heading beside it says nothing
 # of these.
-_DATE_OR_AMOUNT = re.compile(
+_DATE_OR_AMOUNT = when_used(
     r"\s*(?:(?:0?[1-9]|[12]\d|3[01])/(?:0?[1-9]|[12]\d|3[01])/(?:\d{2}|(?:19|20)\d\d)|(?:19|20)\d\d-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])|"
     r"[A-Za-z]{3,9}\.?\s+\d{1,2},?\s+(?:19|20)\d\d|\d{1,2}[- ][A-Za-z]{3,9}[- ](?:19|20)?\d\d|"
     r"[-(]?\s*[$€£]?\s*[-(]?(?:\d{1,3}(?:,\d{3})+|\d{1,9})\.\d{2}\s*\)?-?|[-(]?[$€£]\s*\d{1,3}(?:,\d{3})*\)?)\s*"
@@ -755,7 +757,7 @@ def _blank_row(line: str) -> bool:
 # The same few characters over and over at the end of the reading: empty cells written across one line without
 # end ("|  |  |  …"). Sixty in a row is more columns than any printed table has. A run of nothing but dots, dashes,
 # underscores and spaces is the page's own (a line to sign on, a dot leader), not a loop.
-_RUN = re.compile(r"(?!(?:[^\w|<>]|_)*$)(.{1,12}?)\1{59,}$", re.S)
+_RUN = when_used(r"(?!(?:[^\w|<>]|_)*$)(.{1,12}?)\1{59,}$", re.S)
 # A longer run written on one line: OvisOCR2 writes a whole table on one line, so a loop on an empty row is
 # "<tr><td></td><td></td></tr>" over and over. Thirty in a row, as for empty markdown rows.
 LONG_RUN = (13, 160, LOOP_BLANK_ROWS)
@@ -834,13 +836,13 @@ class Refused(Exception):
     """The model wrote that it can't read the page, not what is on it."""
 
 
-_REFUSAL = re.compile(
+_REFUSAL = when_used(
     r"\bI(?:['’]m| am)? (?:sorry|can['’]?t|cannot|can not|could ?n['’]t|unable to|not able to|don['’]t see|do not see)\b"
     r"|\b(?:image|picture|page|photo|scan|text|document) (?:is|appears(?: to be)?|seems(?: to be)?) (?:too |very |completely |mostly )*"
     r"(?:blurry|blurred|unreadable|illegible|unclear|low[- ]resolution|dark)\b",
     re.IGNORECASE,
 )
-_THE_PAGE = re.compile(r"\b(?:image|picture|page|photo|scan|text|document|read|transcribe)\b", re.IGNORECASE)
+_THE_PAGE = when_used(r"\b(?:image|picture|page|photo|scan|text|document|read|transcribe)\b", re.IGNORECASE)
 
 
 def refused(text: str) -> bool:
@@ -870,6 +872,8 @@ def why_failed(exc: Exception) -> str:
         return STOPPED_ANSWERING
     if isinstance(exc, httpx.ReadTimeout):
         return "the model took too long"
+    if isinstance(exc, CutShort):
+        return str(exc)
     if isinstance(exc, httpx.HTTPError):
         return "LM Studio didn't take the page. Its model may be too small for a picture this size, or can't look at pictures"
     if isinstance(exc, (CutOff, Refused, EmptyReply)):
@@ -889,15 +893,15 @@ def busy() -> bool:
 # The model's markdown as a page CloseDesk reads ------------------------------------------------
 
 
-_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
-_RULE_ROW = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
+_TABLE_ROW = when_used(r"^\s*\|.*\|\s*$")
+_RULE_ROW = when_used(r"^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$")
 # Bold and code marks; a run of four asterisks is a masked number ("****9012"), not formatting.
-_FORMATTING = re.compile(r"(?<!\*)\*\*(?!\*)|__|`")
+_FORMATTING = when_used(r"(?<!\*)\*\*(?!\*)|__|`")
 
 
-_TABLE_TAG = re.compile(r"<(/?)table\b[^>]*>", re.I)
-_STRAY_TAG = re.compile(r"</?(?:table|thead|tbody|tfoot|tr|td|th)\b[^>]*>", re.I)
-_PICTURE = re.compile(r"^\s*<img\b[^>]*>\s*$", re.M | re.I)  # a region the model saw as a picture (OvisOCR2)
+_TABLE_TAG = when_used(r"<(/?)table\b[^>]*>", re.I)
+_STRAY_TAG = when_used(r"</?(?:table|thead|tbody|tfoot|tr|td|th)\b[^>]*>", re.I)
+_PICTURE = when_used(r"^\s*<img\b[^>]*>\s*$", re.M | re.I)  # a region the model saw as a picture (OvisOCR2)
 
 
 def _html_table_spans(text: str) -> list[tuple[int, int]]:
@@ -1058,7 +1062,7 @@ def _html_grid(table: str) -> tuple[list[str], list[list[str]], int]:
 
 
 # An amount, as a heading row can't hold one ("1-30", "Oct 2026" and "10/09/26" are labels there).
-_AMOUNT = re.compile(r"[-−(]?\s?[$€£]?\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\)?%?")
+_AMOUNT = when_used(r"[-−(]?\s?[$€£]?\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\)?%?")
 
 
 def _heading_figure(text: str) -> bool:
@@ -1175,7 +1179,7 @@ def _cells(line: str) -> list[str]:
     return [_FORMATTING.sub("", cell).strip() for cell in re.split(r"(?<!\\)\|", inner)]
 
 
-_YEAR_LABEL = re.compile(r"^(19|20)\d\d$")
+_YEAR_LABEL = when_used(r"^(19|20)\d\d$")
 
 
 def _second_heading(header: list[str], row: list[str]) -> bool:
@@ -1260,12 +1264,12 @@ def _unique(labels: list[str]) -> list[str]:
 # Two readings compared ------------------------------------------------------------------------
 
 
-_DATE = re.compile(r"\b\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b")
+_DATE = when_used(r"\b\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}\b")
 # A sign before ("-", "−", "–", "(") or a minus after ("3,400.00-", as SAP prints it, but not the dash of a range
 # "$1,000-$2,000"); a currency code glued on ("USD1,234.00"), a "%" after a space ("6.25 %") and a trailing CR/DR are
 # part of the figure, and no match starts inside a digit group. "2.673,54" and "425,50" are 2673.54 and 425.50, as most
 # of Europe prints them.
-_FIGURE = re.compile(
+_FIGURE = when_used(
     r"(?<![\w.])(?<!\d,)([-−–(]?)\s?(?:USD|CAD|EUR|GBP|AUD|NZD|CHF|JPY|MXN|INR|Rs\.?)?[$€£]?\s?(\d{1,3}(?:\.\d{3})+,\d\d(?![.,]?\d)|\d+,\d\d(?![.,]?\d)|\d{1,3}(?:,\d{3})+|\d+)"
     r"(\.\d+)?(\)?)(?:\s?(%))?([-−](?![\d.$€£]))?(?:\s?(?:CR|DR)\b)?(?![\w])"
 )
@@ -1308,7 +1312,7 @@ def figures(text: str) -> dict[Decimal, list[str]]:
 
 
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?"
-_WRITTEN_DATE = re.compile(
+_WRITTEN_DATE = when_used(
     rf"(?<!\d)(?:\d{{1,4}}([/.-])\d{{1,2}}\1\d{{2,4}}|{_MONTH}\s*\d{{1,2}}(?:st|nd|rd|th)?,?\s*\d{{4}}|\d{{1,2}}(?:st|nd|rd|th)?[\s-]*{_MONTH},?[\s-]*\d{{4}})(?!\d)", re.I
 )
 
@@ -1346,7 +1350,7 @@ def dates_differ(model_page: str, first: str) -> list[tuple[str, str]]:
 
 
 # Where a reading splits into cells: a new line, a markdown table's bar, an HTML tag.
-_CELL_BREAK = re.compile(r"\n|\||<[^>]*>")
+_CELL_BREAK = when_used(r"\n|\||<[^>]*>")
 MAX_CONFIDENCE_ITEMS = 3000
 
 
@@ -1453,7 +1457,7 @@ def compare(first: str, model_page: str, *, ocr: bool = True, trusted: bool = Fa
     return comparison
 
 
-_TOTAL_LINE = re.compile(r"\b(?:total|balance|amount)\s*(?:now\s*)?(?:due|payable|owed|owing)\b|\bgrand\s*total\b|\binvoice\s*total\b|\btotal\b", re.I)
+_TOTAL_LINE = when_used(r"\b(?:total|balance|amount)\s*(?:now\s*)?(?:due|payable|owed|owing)\b|\bgrand\s*total\b|\binvoice\s*total\b|\btotal\b", re.I)
 
 
 def _stops_early(first: str, model_page: str, comparison: Comparison) -> bool:
@@ -1640,10 +1644,10 @@ def _reader_page(first: str, model_page: str, comparison: Comparison, *, first_n
     return "\n".join(lines)
 
 
-_ONLY_MODEL = re.compile(r"^\[Read only by the vision model: (.+)\]$", re.M)
-_DIFFER = re.compile(r"^\[Where the two readings differ \(the vision model / ([^)]+)\): (.+)\]$", re.M)
-_READER_DIFFER = re.compile(r"^\[([^\]:\n]+) read differently: (.+)\]$", re.M)
-_DIFFER_FIRST = re.compile(r"^\[Where the two readings differ \(([^)]+) / the vision model\): (.+)\]$", re.M)
+_ONLY_MODEL = when_used(r"^\[Read only by the vision model: (.+)\]$", re.M)
+_DIFFER = when_used(r"^\[Where the two readings differ \(the vision model / ([^)]+)\): (.+)\]$", re.M)
+_READER_DIFFER = when_used(r"^\[([^\]:\n]+) read differently: (.+)\]$", re.M)
+_DIFFER_FIRST = when_used(r"^\[Where the two readings differ \(([^)]+) / the vision model\): (.+)\]$", re.M)
 
 
 def _differences(text: str) -> list[tuple[str, str, str]]:
@@ -1701,7 +1705,7 @@ def shown_text(text: str, rows: dict[int, dict]) -> str:
 
 
 # What a file's text says of a scan that no OCR was there for. Once its pages are read there is nothing to add.
-_NO_OCR_NOTE = re.compile(r"(?<=read it\.\]) \[(?:To read scanned pages, install the OCR add-on: [^\n]*?\"\]|The OCR reader [^\]\n]*\])")
+_NO_OCR_NOTE = when_used(r"(?<=read it\.\]) \[(?:To read scanned pages, install the OCR add-on: [^\n]*?\"\]|The OCR reader [^\]\n]*\])")
 
 
 def _with_pages(text: str, rows: dict[int, dict], page_for: Callable[[str, dict], str]) -> str:

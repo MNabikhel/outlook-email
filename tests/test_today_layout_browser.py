@@ -103,18 +103,20 @@ def test_today_shows_seven_rows_and_the_rest_when_asked(site, page):
 
 def test_a_ticked_row_keeps_its_place_and_the_last_tick_can_be_undone(site, page, loaded):
     _today(page, site)
-    row = page.locator(ROWS, has_text="Please provide by September 25")
+    row = page.locator(ROWS, has_text="August and September bank recs")
     row.wait_for()
     key = row.get_attribute("data-key")
     row = page.locator(f'{ROWS}[data-key="{key}"]')
-    place = page.locator(ROWS).evaluate_all("(rows, key) => rows.findIndex((r) => r.dataset.key === key)", key)
-    assert "Task 1 of 2" in row.inner_text()
-    row.hover()
-    row.locator(".item-done").click()
-    page.locator(".toast", has_text="1 more task on this email.").wait_for()
-    row.get_by_text("Task 2 of 2").wait_for()
-    assert page.locator(ROWS).evaluate_all("(rows, key) => rows.findIndex((r) => r.dataset.key === key)", key) == place
-    assert not loaded.is_done(key)
+    where = "(rows, key) => rows.findIndex((r) => r.dataset.key === key)"
+    place = page.locator(ROWS).evaluate_all(where, key)
+    assert "Task 1 of 4" in row.inner_text()  # the auditor's three things, and where to send them
+    for task, left in ((2, "3 more tasks"), (3, "2 more tasks"), (4, "1 more task")):
+        row.hover()
+        row.locator(".item-done").click()
+        page.locator(".toast", has_text=f"{left} on this email.").wait_for()
+        row.get_by_text(f"Task {task} of 4").wait_for()
+        assert page.locator(ROWS).evaluate_all(where, key) == place
+        assert not loaded.is_done(key)
     row.hover()
     row.locator(".item-done").click()
     said = page.locator(".toast", has_text="so the email is done too")
@@ -205,3 +207,76 @@ def test_due_today_is_one_number_on_the_workspaces_today(site, page, loaded):
                          (f"more-{n}", mail.id, f"One more {n}", today, first.created_at))
     page.reload()
     page.locator(".kpis .kpi", has_text="Tasks due today").wait_for()
+
+
+# ---------- A narrow window: the list first ----------
+
+PHONE_SIZE = {"width": 390, "height": 844}
+MEETING = {"id": "m1", "subject": "Close review call", "start": "2026-09-22T10:00:00", "end": "2026-09-22T10:30:00",
+           "all_day": False, "cancelled": False, "off_calendar": False,
+           "caution": "", "join_url": "", "location": "", "organizer": ""}
+
+
+def _with_focus(page, change):
+    """Today's data as the server sends it, changed by ``change`` on its way to the page."""
+    def answer(route):
+        reply = route.fetch()
+        data = reply.json()
+        change(data)
+        route.fulfill(response=reply, json=data)
+
+    page.route("**/api/focus*", answer)
+
+
+def test_on_a_phone_the_red_box_is_left_out_only_while_every_held_email_is_a_row(site, page):
+    page.set_viewport_size(PHONE_SIZE)
+    _with_focus(page, lambda data: data.update(meetings_today=[MEETING]))
+    _today(page, site)
+    box = page.locator("#list .list-brief .card-danger")
+    assert page.locator(f"{ROWS}.is-locked").count()
+    assert box.count() == 0
+    # Meetings come after the list, not before it.
+    assert page.locator("#list .list-brief .meetings").count() == 0
+    meetings = page.locator("#list .list-foot .meetings")
+    assert meetings.bounding_box()["y"] > page.locator(ROWS).last.bounding_box()["y"]
+    # A search brings the box back: its rows may not be the ones shown.
+    page.locator("#list .list-search").fill("northwind")
+    assert box.is_visible()
+    page.locator("#list .list-search").fill("")
+    assert box.count() == 0
+    # So does a quick filter.
+    page.locator("#list button.fchip[data-filter='fraud']").click()
+    assert box.is_visible()
+
+
+def test_on_a_phone_a_held_email_that_is_no_row_keeps_the_red_box(site, page):
+    page.set_viewport_size(PHONE_SIZE)
+
+    def change(data):
+        # One more held email, not on the list: the box must still say it.
+        data["alerts"].append({**data["alerts"][0], "id": "not-on-the-list", "subject": "Another held one"})
+
+    _with_focus(page, change)
+    _today(page, site)
+    assert "Another held one" in page.locator("#list .list-brief .card-danger").inner_text()
+
+
+def test_on_a_phone_a_held_email_past_the_first_rows_keeps_the_red_box(site, page):
+    page.set_viewport_size(PHONE_SIZE)
+
+    def change(data):
+        held = [row for row in data["focus"] if row.get("locked")]
+        data["focus"] = [row for row in data["focus"] if not row.get("locked")] + held
+
+    _with_focus(page, change)
+    _today(page, site)
+    box = page.locator("#list .list-brief .card-danger")
+    assert box.is_visible()
+    page.get_by_role("button", name="more after these").click()
+    assert box.count() == 0
+
+
+def test_the_wide_overview_still_has_the_red_box(site, page):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    _today(page, site)
+    assert page.locator(".today-overview .card-danger").is_visible()

@@ -15,7 +15,7 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
      ```
 
      It puts CloseDesk in a `CloseDesk` folder in your home folder and starts it. Downloaded this way, macOS doesn't ask an administrator to approve it.
-   - **Windows:** green **Code** button → **Download ZIP**, unzip it somewhere permanent (for example `Documents`), and double-click **`CloseDesk.bat`**. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
+   - **Windows:** green **Code** button → **Download ZIP**, unzip it somewhere permanent that OneDrive does not copy to the cloud (your user folder, `C:\Users\you`, say; `Documents` and `Desktop` often are copied), and double-click **`CloseDesk.bat`**. If Windows shows "Windows protected your PC", click **More info → Run anyway**.
 3. **The first start sets itself up** in a minute or two and opens the dashboard. Click **Load sample mailbox** to look around. It also adds a **CloseDesk** shortcut, with CloseDesk's icon, that opens CloseDesk in a window of its own: on your Desktop and in the Start menu (Windows), in Applications (Mac: Spotlight finds it, and it can be kept in the Dock). Closing that window closes CloseDesk. `CloseDesk.command` (Mac) and `CloseDesk.bat` (Windows) still work as before, in your browser. Every start checks the set-up and puts right what isn't, so after an update you just open it. After moving the folder, double-click `CloseDesk.bat` / `CloseDesk.command` once in its new place: that start points the shortcut there, and puts it back if Windows deleted it ([the shortcut and window](docs/SETUP.md#the-closedesk-shortcut-and-window)). When a newer version is out, CloseDesk asks as it opens (**Update now** or **Not now**), Settings says so too, and either Update fetches it and opens CloseDesk again; **`CloseDesk-Update`** does the same from the folder. Both keep your mail and settings.
 4. **Add your mail:** on Windows with classic Outlook, click **Open the new workspace →** at the bottom of the side bar, then **Settings → Sync inbox → Connect to Outlook**. After you agree, it copies your mail and attachments (and your calendar, if you like) and keeps them up to date, and never changes anything in Outlook. Otherwise drag emails from Outlook into the `inbox/incoming` folder and click **Process new mail**. ([New Outlook, web, and Mac](docs/SETUP.md#every-morning))
 5. **Optional local AI:** in [LM Studio](https://lmstudio.ai/), download a chat model (a 3B–8B instruct model is plenty; a bigger one works if the computer has the memory) and start the server (Developer tab → **Start server**). CloseDesk finds it on its own, and loads a model itself when none is loaded.
@@ -23,12 +23,15 @@ Drag emails out of Outlook into a folder and open **CloseDesk**. You get a ranke
 **Using it:**
 - **Open an email:** click it, and it opens right there. **Open in Outlook** opens the original.
 - **Ask a question:** use **Ask CloseDesk** at the top of the page or email preview, for example *what's urgent today?* On an email, ask about it and its attachments: *summarize the draft*, *is the Q4 total right?*
-- **Read an attachment:** on the email page, **Open** shows a workbook, Word document or deck as it looks, with the text read from it below, and **Read text** every page of any other file; **Summarize** and **Ask…** send it to the chat.
+- **Read an attachment:** on the email page, **Open** shows a workbook, Word document or deck as it looks, with the text read from it below, and **Read text** every page of any other file; **Summarize** and **Ask…**, under **More**, send it to the chat. (In the workspace: **Preview** shows the file as it came, and **Summarize** is under **More**.)
 - **Fraud check:** a flagged email says why, with points per signal. Answer **Not fraud**, **Trust** the sender or their domain, or **This is fraud**; it learns from that, and everything is logged on the **Fraud check** page.
 - **Later:** puts an email away until a day you pick (tomorrow, next week, after the month closes, the day before it is due, or any date). It leaves Today, its folder and the open tasks, and is back on Today by itself on that day. **Undo**, after **Done** or **Later**, puts the email and its tasks back exactly as they were. Mail held as possible payment fraud can't be put away.
+- **Pay early and save:** a bill that says "2% 10, net 30" or "pay by Dec 26 and take $84 off" says so on Bills to pay, with the bill's own words, and Today names the ones ending within a week. A last day is shown only when the bill prints it, or prints the date it is counted from. A figure worked out from a percentage is "up to", as tax or freight may not count. CloseDesk can't see what has been paid.
 - **Bills to pay:** the invoices vendors sent you, by the week they are due, with what each week adds up to. A bill in plain words counts too ("Two trees down and hauled, $900, mail it to the shop"). Another copy of a bill is counted once, currencies are added up separately, and mail held as possible payment fraud is never counted. CloseDesk can't see what has been paid, so mark a bill done once it is. Every invoice of an email has its own row. **Not a bill** takes a receipt, a quote or your own invoice off the list; it can be put back. What someone at your own company wrote about paying a bill ("OK to pay", "hold this one") is shown on it, with who, when and a link to the email; a bill on hold leaves the week totals and has a sum of its own. You can put a bill on hold or note an OK yourself. CloseDesk approves nothing. **Download as a spreadsheet** gives the list as a CSV file. A subcontractor's **pay application** (AIA G702 style) is listed for the payment it asks for this month, never its contract sum. Its lines are on the email, added up again and compared with the pay app before it in your mail; one whose figures don't match is on Today. The retainage held is one line at the foot of the page.
+- **Month-end:** a list to work down before a month is closed, from the mail already read, with no model. Vendors who bill every month and haven't yet, with their last bills to open (no amount is ever worked out); bills that came after the month and say they are for it, in their own words; and what is still open from the month. Each row takes a tick and a note, kept on this computer, and the list downloads as a spreadsheet.
+- **A vendor's page:** click a vendor's name (on Bills to pay, an open email's sender, a task, the search box or a chat answer) for one page: what you owe them now, what is on hold, their bills and last statement, who writes for them, what is still open, and safety lines to read before paying. A look-alike address has its own page.
 - **Search:** press `/` to search everything.
-- **Draft a reply:** open an email and click **Draft a reply**.
+- **Draft a reply:** open an email and click **Draft a reply** (**Draft reply** in the workspace).
 - **"Where is our payment?":** an email that asks opens with **What you know**: each invoice it names, when it came in, when it is due, and whether it is on your bills or marked done, or that it never came. The reply starts from that, with a blank for the pay day. It never has an amount or a colleague's words, and somebody the invoices aren't from is told nothing.
 - **Choose your inbox type:** **Settings** → *General* or *Finance*.
 
@@ -75,12 +78,12 @@ The digest covers mail since the start of the previous working day (Friday, on a
 
 A second view of the same mailbox that works like a mail app: nothing reloads as you move around. Open it at `http://127.0.0.1:8765/app` (use your dashboard's address and port), or click **Open the new workspace →** in the classic side bar. **Classic view** at the bottom of the workspace's side bar goes back. Each opens the same email or page in the other view, or Today when only one view has it. Both views read and change the same data.
 
-- **Side bar:** Today (the ranked focus list), Tasks, Later, the calendar, the Important / Informational / Reference folders and All mail with their counts, Fraud check, AP coding, Bills to pay, the daily digest and Settings.
+- **Side bar:** Today (the ranked focus list), Tasks, Later, the calendar, the Important / Informational / Reference folders and All mail with their counts, Fraud check, AP coding, Bills to pay, Month-end, the daily digest and Settings.
 - **List and reading pane:** pick an email to read it beside the list: why it was flagged, what was read from it (amounts, vendor, dates), its tasks (tick them off), its attachments, the fraud check and category correction. An email held as possible payment fraud never shows its files, and doesn't open in your mail app.
 - **Preview:** each attachment on an email shows a small picture of itself (a PDF's first page, the picture, the top of a workbook's first sheet, the start of a Word document); click it, or **Preview**, to see the whole file as it came. A PDF opens in the browser's own viewer (every page, zoom, find, print); a workbook or CSV as a grid like Excel's, with its sheet tabs, number formats, merged cells and fills (click a cell to see its formula); a Word document as its headings, paragraphs and tables. Nothing in the file runs.
 - **Teach a field:** on a PDF or scan's **Page** tab, pick **Teach a field…** (invoice number, total, due date, invoice date, PO number or vendor) and drag a box round the value on the page. The email uses it at once (its total, due date and tasks follow), and CloseDesk remembers the label printed beside it ("Ref #", "Balance payable") for that sender (for that vendor, when a billing service or a scanner sent it): their other emails here are read again, and their next invoice is read the same way, marked *learnt* on the email page. The label is only remembered when it leads to the value you showed on that same file (a "Total" that also heads the line items' column is taken at the foot), and what one vendor's file taught doesn't replace what another vendor's bill, sent from the same address, says itself. Click the green box on the page to take it back.
 - **Tables:** an attachment's **Tables** button shows each table CloseDesk read as a grid, with a badge saying whether its printed totals add up. A total that doesn't is highlighted, with the difference spelled out.
-- **Page view:** a PDF or picture attachment opens on its **Page** tab: the page itself, with a box over every piece of text CloseDesk read there. Point at a box (or tab to it) to see what was read. On a PDF made by a program the text is the file's own, so it is exact. On a scan or photo the box shows OCR's reading and how sure OCR was (for example *99% sure*), and, once the vision model has read the page, what OvisOCR2 read there, how sure it was, and whether the two agree. Green means they agree or the text is exact, amber (a dotted edge) means OCR was less than 80% sure, the vision model was less than 90% sure, or its reading doesn't clearly cover the box, and red (a heavier edge) means the vision model read a different figure. How sure the vision model was comes from the chance it gave each word as it wrote it (a figure is as sure as its least sure digit). CloseDesk asks the model server for those chances (`logprobs`); llama.cpp sends them, and a server that doesn't still reads the page, with agreement with OCR shown instead. Above the page, **Key details** lists the invoice number, dates, PO, vendor, subtotal, tax and total; click one to jump to it on the page. Tables CloseDesk read are outlined; click one to see it as a table, and point at a cell to see where it sits on the page. **Next to check** steps through the amber and red boxes, and the page zooms to fit, 100% or 150%. On a scan, tables are found where the text lines up in columns, or by a small layout model once you download it in Settings (see *Finding tables on a page*), and anything read wrong can be fixed right there (see *Fixing what was read*).
+- **Page view:** a PDF or picture attachment opens as it came, on its **Preview** tab, and its **Page** tab shows the page itself, with a box over every piece of text CloseDesk read there. Point at a box (or tab to it) to see what was read. On a PDF made by a program the text is the file's own, so it is exact. On a scan or photo the box shows OCR's reading and how sure OCR was (for example *99% sure*), and, once the vision model has read the page, what OvisOCR2 read there, how sure it was, and whether the two agree. Green means they agree or the text is exact, amber (a dotted edge) means OCR was less than 80% sure, the vision model was less than 90% sure, or its reading doesn't clearly cover the box, and red (a heavier edge) means the vision model read a different figure. How sure the vision model was comes from the chance it gave each word as it wrote it (a figure is as sure as its least sure digit). CloseDesk asks the model server for those chances (`logprobs`); llama.cpp sends them, and a server that doesn't still reads the page, with agreement with OCR shown instead. Above the page, **Key details** lists the invoice number, dates, PO, vendor, subtotal, tax and total; click one to jump to it on the page. Tables CloseDesk read are outlined; click one to see it as a table, and point at a cell to see where it sits on the page. **Next to check** steps through the amber and red boxes, and the page zooms to fit, 100% or 150%. On a scan, tables are found where the text lines up in columns, or by a small layout model once you download it in Settings (see *Finding tables on a page*), and anything read wrong can be fixed right there (see *Fixing what was read*).
 - **Ask CloseDesk:** the chat docks on the right and shows its sources, steps and checks as it answers; on an email it asks about that email.
 - **Keys:** `j`/`k` move, `Enter` opens, `e` marks done (a held message goes to its fraud check instead), `z` undoes the last one (again, the one before it), `l` puts away until later, `/` filters the list, `c` opens the chat, `Ctrl/Cmd+K` searches mail and jumps anywhere, `?` lists them all.
 - **Light or dark:** follows the computer, or pick one with the moon/sun button or in Settings.
@@ -121,7 +124,7 @@ Supported attachments: PDF, Excel (`.xlsx`, `.xlsm`, `.xls`), Word (`.docx`, wit
 ## Scripts extract. The local model decides.
 
 - **Scripts** read every file and pull invoice numbers, amounts, due dates, and the payment-instruction check. They also draft a folder and a summary, so the board works before — or without — a model. A "please wire this to the new account" message stays critical even if a model would call it routine.
-- **The local model** (LM Studio / Bionic, or Ollama) reads a short plain-text packet — never the raw PDF — and chooses the category, the folder, a one-line summary, and the action items. The most important mail is read first.
+- **The local model** (LM Studio / Bionic, or Ollama) reads a short plain-text packet — never the raw PDF — and chooses the category, the folder, a one-line summary, and the tasks. The most important mail is read first.
 - **Learning** is the correction box on each message. Say what it should be and why. Mail like it from that sender is classified that way next time, the model never overwrites the message you fixed, and the example is appended to `data/training/corrections.jsonl`. A saved correction does not silence a new payment-instruction warning, and never files away an invoice, a request or a question as a newsletter. An address that sends many companies' mail (QuickBooks, Bill.com, a scanner, a colleague passing mail on) isn't taken for one vendor. An email filed by a correction of another one says which, with **Stop filing mail this way**; **Settings → Teaching it** lists them all, each with **Remove**.
 
 ### Built for a small model on a laptop
@@ -156,7 +159,7 @@ A question can take a few minutes on a laptop without a graphics card, because t
 | Treating a bank change as routine | Fraud stays in Important as critical; "update the vendor's bank account" tasks are removed and the summary becomes a verify-by-phone warning. |
 | Slow or crashed server | The model is resolved once per run and its reply read as it is written, so a slow model isn't cut off. If the server stops answering, is still loading the model after 10 minutes, or the model sends nothing for twice the wait worked out for it (at least 5 minutes), the run stops asking, says which, and the mail stays filed. |
 
-Every correction a guard makes is shown on the message under **Why this was flagged**.
+Every correction a guard makes is shown on the message under **Why it is here** (**Why this was flagged** on mail that is held or to be checked first).
 
 ### Attachments and Ask CloseDesk
 
@@ -182,7 +185,7 @@ The overnight run also summarizes the longest attachments (`CONTROLLER_INBOX_OVE
 
 Search by meaning: load an embedding model in LM Studio next to the chat model (LM Studio ships **nomic-embed-text**) and the overnight run indexes every email and every section of its files on the laptop. Ask CloseDesk and its search tool then also find mail that says the same thing in other words ("the team trip in Portugal" finds the memo about the Lisbon offsite). A match in meaning has to stand out from the rest of the mail to count; an email with every word of the question still comes first. Without an embedding model, or when it doesn't answer, search is keyword-only, and the chat says so. A text longer than the model reads at once is found by its beginning. `CONTROLLER_INBOX_EMBEDDING_MODEL` picks one (or `off`), and `CONTROLLER_INBOX_EMBEDDING_BASE_URL` points to another server.
 
-An email flagged as possible payment fraud is never given to the model: neither its text nor its files, whether you ask about it, it turns up in a search, or the overnight reading reaches it. Search by meaning finds it by its subject and sender only, and a reply or forward that quotes it (a colleague's "can you confirm?" above it) is given to the model with only what that sender wrote and the figures in that, without the held email's files. Asked about it, Ask CloseDesk says why it is held and to verify it by phone. Its files don't download, and it doesn't open in your mail app or download as an email, where its links and files would work. You can still read its text on the page; its files' text isn't shown until it is cleared. Marking it **Not fraud** (or trusting its sender) lifts all of this.
+An email flagged as possible payment fraud is never given to the model: neither its text nor its files, whether you ask about it, it turns up in a search, or the overnight reading reaches it. Search by meaning finds it by its sender, and by its subject when that has no figure in it (a sum, an account, an invoice number), and a reply or forward that quotes it (a colleague's "can you confirm?" above it) is given to the model with only what that sender wrote and the figures in that, without the held email's files. Asked about it, Ask CloseDesk says why it is held and to verify it by phone. Its files don't download, and it doesn't open in your mail app or download as an email, where its links and files would work. You can still read its text on the page; its files' text isn't shown until it is cleared. Marking it **Not fraud** (or trusting its sender) lifts all of this.
 
 ### Scanned pages read two ways
 
@@ -297,7 +300,18 @@ It also remembers the account a sender is paid to, by its last four digits (the 
 
 An email that passes on a held one (a forward, a reply that quotes it, or its file sent on) waits with it: its one task is to check the held email by phone, and its own tasks are back when you mark the held email **Not fraud**. Deleting the held email in Outlook, or reporting it there as junk, doesn't open its copies: mark the email that passes it on **Not fraud** once you have checked. A follow-up from the held email's sender in the same conversation ("did you get to the update?") gets the note and one task, to check the held email first, and so does another email that gives a held email's account number again, retyped or not.
 
-Some scams change no bank details. An email gets the note and a call to make, and is never held for it, when it asks to be paid by Zelle, Venmo or Cash App, in crypto or by prepaid debit card, asks for a card number with its security code, says to pay on a new site through its link from now on, or wants you to sign in with your email password to see a file. A list of ways to pay ("check, ACH or Zelle") is none of these.
+An account that no earlier email named gets the same note when a colleague asks you to pay it ("Pay the Harlan bill to their new account today, 55512345"), when the email says it isn't the usual one, when a vendor whose earlier bills had no account gives one, or when a colleague passes on a known vendor's bill with another account on it. A new vendor's bank details on its bill, and an account you marked Not fraud, get none.
+
+Some scams change no bank details. An email gets the note and a call to make, and is never held for it, when it asks to be paid by Zelle, Venmo or Cash App, in crypto or by prepaid debit card, asks for a card number with its security code, says to pay on a new site through its link from now on, wants you to sign in with your email or bank password or to scan a code to see a file, or says you were sent too much and are to wire some back. So does a new address that writes of a bill under the name of a company you hear from, at a free mail service or with a word added (`harborsteel-billing.com`). A list of ways to pay ("check, ACH or Zelle") is none of these.
+
+Other tricks show by their shape, with no word of money. These get the note too, and a task that says what to do:
+
+- A short email from a free or outside address that wants something it doesn't name and says not to call (someone posing as a boss).
+- An address almost like your own company's, or like the one in the conversation it quotes (`acme-supply.com` for `acmesupply.com`). With bank details in the email or its files, it is **held**.
+- A request for a password together with a code or bank details, or else an account stops; or a link that starts with a company's whole domain and belongs to somebody else (`acme.com.sign-in.net`).
+- A fee from a private register, directory or records office you never heard from. Mail from a government site, and dues of an association, are none of these.
+
+A list that tells how fraud is done, in a bank's or a colleague's warning about it, asks for nothing and gets no note.
 
 The note, **Check before paying**, stands beside the email wherever it is offered as work: the lists, Today, the tasks, the digest (also printed), Bills to pay and the spreadsheets (the last column, `note`). Ask CloseDesk says it above an answer that rests on such an email, and tells the model which address it came from. **Draft reply** then says only that you have the email and will come back to them.
 
@@ -339,7 +353,7 @@ Open [http://127.0.0.1:8765](http://127.0.0.1:8765). The sample is a September 2
 | `python -m controller_inbox serve` | Dashboard |
 | `python -m controller_inbox digest` | Rebuild today's digest (`--date`, `--json`, `--history`) |
 | `python -m controller_inbox demo` | Load the sample mailbox and print a digest |
-| `python -m controller_inbox export` | CSV of action items |
+| `python -m controller_inbox export` | CSV of open tasks |
 | `python -m controller_inbox watch` | Keep running: drop folder (and Outlook if connected), digest each morning |
 | `python -m controller_inbox status` | Counts, model status (`--json`) |
 | `python -m controller_inbox tool …` | JSON tools for the Bionic agent: `queue_status`, `prepare_queue`, `save_reading`, `list_folder`, `build_digest`, `focus`, `digest_history` |
@@ -351,9 +365,9 @@ When a message arrives, CloseDesk:
 1. Reads the body and attachments from the drop folder or from Microsoft Graph.
 2. Extracts text from PDF, Excel, Word, PowerPoint, CSV, and HTML. Account and routing numbers are stored as last-4 only.
 3. Drafts a category, a folder (important, informational, or reference), and a one-line summary from those facts. This step is fast and never waits on a model.
-4. When a local model is answering, it reads the waiting messages — Important first — and replaces the draft: category, folder, importance, summary, and action items. The guard rails above apply to every reading.
+4. When a local model is answering, it reads the waiting messages — Important first — and replaces the draft: category, folder, importance, summary, and tasks. The guard rails above apply to every reading.
 5. Scores importance from due dates, dollar amount, sender, month-end proximity, and Outlook’s own importance flag when the model has not read the message yet.
-6. Turns the message into action items you can complete in the dashboard or export to Excel.
+6. Turns the message into tasks you can complete in the dashboard or export to Excel.
 7. Leaves the message in Outlook as it was: nothing is written back.
 8. Builds the daily focus digest you can open locally, print, email to yourself, or leave for the morning from `overnight`.
 
@@ -464,6 +478,8 @@ src/controller_inbox/
   store.py          The SQLite database: mail, files, tasks, corrections, chats, fixes
   memo.py           Small caches for work that depends only on its inputs (a file's text or hash)
   profile.py        General / finance inbox profile
+  money.py          Amounts of money: read as printed (US or European, credits), and written for pages and messages
+  totals.py         Which row of a table is a total, one rule for the file reader and the table questions
   graph.py          Microsoft Graph client (device code or client secret)
   graph_sign_in.py  Signing in to Microsoft 365 from Settings, with a code typed at Microsoft
   outlook_desktop.py Classic Outlook on this Windows computer, read only (COM)
@@ -481,12 +497,16 @@ src/controller_inbox/
   extract.py        Attachment text + invoice/amount/due-date parsing
   classify.py       Finance document rules + importance
   for_whom.py       Which part of an email is for you, and which is put to somebody else by name
+  who_is_asked.py   An email to several people that is put to one of the others: theirs, unless it asks the reader or everybody
   the_day.py        The one day an email's work is for, when the sentence that asks names none
   who_owes.py       Who owes whom, and whether anything is still owed: paid, taken back, ending at 0.00, money a customer owes you
   mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
   worth_a_look.py   Mail the rules would file away that reads like mail needing someone: small weights for its words (worth_a_look.json, learned from made-up mail by scripts/train_worth_a_look.py) bring it up
   plain_bills.py    Bills that never say "invoice" with a number: what a vendor says you owe, by when, and what makes it no bill (a quote, a paid one, your own money)
+  part_payments.py  A bill in words alone that is payable in parts (deposit now, balance later): one bill and task for each
+  asked_sums.py     Mail and papers that ask for a sum under any name: a portal notice, a table of accounts, a fee or deposit with its day
   mail_words.py     What an email's own words say it is for: a question, a request, a thank-you, a receipt, a quote
+  sent_to_many.py   Mail sent to many at once: its general advice is no work for you, what it says of your own account is
   actions.py        Action-item extraction
   learn.py          Corrections that teach the classifier
   company.py        Which company is your own, and who is a colleague: the one rule, used everywhere
@@ -495,13 +515,22 @@ src/controller_inbox/
   fraud.py          Fraud score, trusted domains and senders, verdicts that teach, the fraud log
   held_text.py      Finds a held email's own sentences in another email that passes it on
   pay_scams.py      Common scams that change no bank details: Zelle or crypto, a card's security code, a new site to pay on
+  trick_shapes.py   Tricks known by their shape: a favour with no phone, an address almost like the real one, a sign-in
+                    page on somebody else's site, a fee nobody ordered, a charge to ring about, an account passed on
+                    in other words; and lists of advice about fraud, which ask nothing
   pay_accounts.py   The account a sender is paid to, by its last four digits, and whether an email gives another
                     than before; a held email's account number is cut to those four in all the local model is given
   cost_codes.py     AP invoice cost coding against your own workbook of JDE codes
   invoices.py       The invoices an email brings: each one's number, amount, day due by its terms, and vendor
+  bill_lines.py     What a bill's lines say by where they stand: where another invoice starts, what a last figure adds up to,
+                    which of several payments is next
   payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
                     it, the task to check one that doesn't match, and the retainage held
+  discounts.py      What a bill says you may take off for paying early, and by when
+  vendors.py        Who is one vendor: the place its mail comes from, never the name it signs
+  vendor_page.py    One vendor's page: what is owed and on hold, their bills and statement, who writes, warnings and open tasks
   bills.py          Bills to pay: the invoices not marked done, by when they are due, added up a week at a time; kept until the mail, a mark, a setting or the day changes (the database says so: store.py, `_watch_bills`)
+  patterns.py       Text patterns made ready when first used, so CloseDesk opens sooner
   pay_word.py       What colleagues wrote about paying a bill, and the holds and OKs set by hand
   open_email.py     What stands under an open email's subject, and how much of a long message shows at first
   unread_files.py   Dropped files that couldn't be read, on Today until OK, and Outlook archives, which aren't read
@@ -511,6 +540,7 @@ src/controller_inbox/
   payment_questions.py  "Where is our payment?": what is known about the invoices it names, and the reply that starts from it
   asked_numbers.py  Which invoices such an email names, one by one, in a list or by a pay app's number, and what it says each is
   statements.py     A vendor's statement checked against the mail: which of its invoices are here, with the request for the rest
+  cancelled.py      Whether a vendor's email says that an invoice of theirs is cancelled
   statement_lines.py  The lines of a vendor's statement, read only when they add up to the total it prints
   later.py          Emails put away until a day, and brought back on it
   documents.py      Attachments to navigable text (pages, sheets, slides), search, exact cells, formula tracing
@@ -538,8 +568,12 @@ src/controller_inbox/
   agent.py          Ask CloseDesk's read-only tools, notepad, and context budget
   assistant.py      Ask CloseDesk chat and reply drafts (local model, or lookups without one)
   asked.py          The days and amounts a question names: "by Friday", "over $5,000", "in the next 7 days", the days mail came, and "and Friday?" after another question
+  month_end.py      The Month-end page: monthly bills that aren't here, bills that came later for the month, and what is still open, with ticks, notes and a spreadsheet
+  monthly_bills.py  Which vendors send a bill or a statement once a month, by what day, and whether this month's is here
+  billing_period.py The time a bill says it is for ("Service period 11/01 - 11/30", "November rent")
   bills_asked.py    What is on hold, whom we owe the most, who said OK, the retainage and the pay apps that don't match, asked of Ask CloseDesk: as Bills to pay has it
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
+  wordings.py       The many ways an everyday question is typed to Ask CloseDesk, read as one; anything it is not sure of stays as typed
   answer_check.py   Checks a finished answer's figures and citations against what was read
   chats.py          Ask CloseDesk conversations kept with their files, to reopen and to inform later answers
   file_summaries.py Overnight summaries of long attachments, checked against the file
@@ -554,6 +588,7 @@ src/controller_inbox/
   appearance.py     How the pages look: how large the text is, the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
+  shared_folder.py  Two computers and one folder: the warning for a synced folder or network drive, the refusal while another has it open
   trouble.py        A full disk or a database in use, told from a file that can't be read and said in plain words
   sort_again.py     Sort my mail again: after an update, the mail an older version read is read as this one reads it,
                     from what is stored, keeping what you did with it (asked once on Today; a button in Settings)
@@ -599,7 +634,7 @@ tests/launcher_smoke.py             The launchers run as a person runs them (CI)
 tests/stand_in_window/              A stand-in for pywebview, for the window's check on Linux, where no window opens
 ```
 
-Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`. The first start or run of a day copies the database to `data/backups/closedesk-YYYY-MM-DD.db` (the newest 7 are kept, and only files with exactly such a name are ever removed; when most of the mail is gone from the newer ones, the newest copy from before stays too, until CloseDesk holds about as much again). When the database is damaged, or empty or gone while a copy holds mail, a start from the launcher asks whether to put the newest copy in order back, and keeps a damaged file as `data/closedesk-damaged-….db`; `docs/SETUP.md` has the steps by hand.
+Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`. The first start or run of a day copies the database to `data/backups/closedesk-YYYY-MM-DD.db` (the newest 7 are kept, and only files with exactly such a name are ever removed; when most of the mail is gone from the newer ones, the newest copy from before stays too, until CloseDesk holds about as much again). When the database is damaged, empty or gone where CloseDesk has been used, a start from the launcher asks whether to put the newest copy in order back (with none in order, whether to start with an empty board; nothing is begun without a yes), and keeps the old file as `data/closedesk-damaged-….db`. A database under 100 MB is looked over whole at every start; `docs/SETUP.md` has the steps by hand.
 
 ## Tests
 
@@ -628,7 +663,7 @@ from the window). On Linux
 it checks the same with a stand-in for the window (`tests/stand_in_window`). Screenshots and the app's log are kept with
 CI's run. It closes only what it opened, and on a Mac it won't run while a CloseDesk is open.
 
-Some 180 tests drive the pages in a real Chromium through Playwright. They are marked `browser`, and need the
+Some 900 tests drive the pages in a real Chromium through Playwright. They are marked `browser`, and need the
 `browser` extra and Playwright's Chromium:
 
 ```bash

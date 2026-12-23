@@ -16,10 +16,12 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone, tzinfo
 from functools import cached_property
 
-from controller_inbox import answer_check, documents, table_lookup
+from controller_inbox import answer_check, documents, table_lookup, trick_shapes
 from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, FOLLOWS_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
+from controller_inbox.extract import extraction_failed, on_show, reads_as_credit
+from controller_inbox.file_kinds import not_read
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -36,6 +38,7 @@ from controller_inbox.models import (
     Importance,
     plain_reasons,
 )
+from controller_inbox.patterns import when_used
 
 # Per attachment in the overnight packet: the section list, the opening, and what matches the email.
 PACKET_FILE_CHARS = 1500
@@ -91,7 +94,7 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"  # what it asks isn't known: only Outlook opens it
     if {"bank_change_caution", "gift_card_request", "call_first", "follows_held_mail"} & set(flags):
         return "important"  # there is a call to make before any money goes
-    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you"} & set(flags):
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you", "pay_list"} & set(flags):
         return "important"  # whatever it is about, someone waits for the reader
     if "worth_a_look" in flags:
         return "important"  # the rules saw nothing to do, and its words read otherwise (worth_a_look.py)
@@ -115,6 +118,74 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
 
 
 def script_summary(email: EmailRecord, said: str | None = None) -> str:
+    """One line on the email (``_line``), then the files of it that couldn't be read, so Today and the digest say so."""
+    line = _line(email, said)
+    if (
+        {"fraud_risk", "carries_held_mail", "follows_held_mail", "bank_change_caution", "gift_card_request", "not_read"} & set(email.flags)
+        or email.category in {DocumentType.PAYMENT_INSTRUCTION_CHANGE, DocumentType.NEWSLETTER, DocumentType.NOTIFICATION}
+        or trick_shapes.words_for(email.flags)
+    ):
+        return line
+    if why := _why_no_amount(email):
+        line = f"{line}{'' if line.endswith(('.', '!', '?', '…')) else '.'} {why}".lstrip(". ")
+    unread = []
+    for att in email.attachments:
+        inside = _damaged_inside(att.extracted_text)
+        unread += inside
+        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _locked_zip(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip()):
+            unread.append(att.filename)
+    if not unread:
+        return line
+    what, them = (unread[0], "it") if len(unread) == 1 else (f"{len(unread)} of its files", "them")
+    end = "" if line.endswith((".", "!", "?", "…")) else "."
+    return f"{line}{end} Couldn't read {what}: open {them} to check.".lstrip(". ")
+
+
+def _locked_zip(text: str) -> bool:
+    """A zip's own text, naming a file in it that wasn't opened for its password (``extract.zip_text``)."""
+    return (text or "").startswith("[Zip file with ") and "(password-protected)" in text
+
+
+_DAMAGED_ENTRY = when_used(r"(?m)^- (.+) \(damaged\)$")
+
+
+def _damaged_inside(text: str) -> list[str]:
+    """The files a zip's own text says are damaged, so weren't unpacked (``extract.zip_text``)."""
+    text = text or ""
+    return _DAMAGED_ENTRY.findall(text) if text.startswith("[Zip file with ") else []
+
+
+_A_TOTAL = r"(?:grand total|invoice total|total ttc|total(?: amount)?(?: due)?|amount due|balance due)"
+_CELL_NAME = r"[A-Z]{1,3}\d{1,7}"
+# A total a sheet shows only as its formula: after its label (blank cells between them), or under it as a heading.
+_NAMED_CELL = _CELL_NAME + r"(?: \([^)\n]*\))?:[ \t]*"
+_TOTAL_UNWORKED = when_used(
+    r"(?im)(?:(?:^|\|)[ \t]*" + _NAMED_CELL + _A_TOTAL + r"[ \t]*:?[ \t]*(?:\|[ \t]*" + _NAMED_CELL + r"not listed[ \t]*)*\|[ \t]*" + _NAMED_CELL
+    + r"|(?:^|\|)[ \t]*" + _CELL_NAME + r" \(" + _A_TOTAL + r"\):[ \t]*)=[^|\n]*(?=\||$)"
+)
+# A credit's total in brackets: "Total Credit (405.94)".
+_CREDIT_IN_BRACKETS = when_used(
+    r"(?i)(?<![\w-])(?<!sub )(?:credit total|total(?: credit)?(?: amount)?|amount of credit)[ \t]*:?[ \t]*"
+    r"(?:\|[ \t]*(?:" + _CELL_NAME + r"(?: \([^)\n]*\))?:[ \t]*)?)?\([ \t]*([$€£]?[ \t]?\d[\d,]*\.\d\d)[ \t]*\)"
+)
+
+
+def _why_no_amount(email: EmailRecord) -> str:
+    """Why a bill or credit memo shows no amount, where its files say why."""
+    bills = {DocumentType.AP_INVOICE, DocumentType.AR_INVOICE, DocumentType.CREDIT_MEMO}
+    if email.category not in bills or email.extracted.primary_amount is not None:
+        return ""
+    texts = [(att.filename, on_show(att.extracted_text or "")) for att in email.attachments]
+    for name, text in texts:
+        if _TOTAL_UNWORKED.search(text):
+            return f"No amount: the total in {name} is a formula with no saved value. Open it, save it and ask for that copy."
+    for _name, text in texts:
+        if reads_as_credit(text) and len(found := set(_CREDIT_IN_BRACKETS.findall(text))) == 1:
+            return f"No amount to pay: it is a credit of ({found.pop()})."
+    return ""
+
+
+def _line(email: EmailRecord, said: str | None) -> str:
     """One line on the email. ``said``: what its sender wrote, where that is known better than from the text itself (an
     email that passes on a held one)."""
     if "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE:
@@ -126,6 +197,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
     if "follows_held_mail" in email.flags:
         return FOLLOWS_SUMMARY
+    if "paid_another_way" in email.flags:
+        return "Asks for payment to go another way than before. Confirm by phone with a number you already have before any money or bank details are sent."
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     if "not_read" in email.flags:
@@ -134,6 +207,8 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return "Asks for gift cards. Call the person on a number you already have before you buy any or send codes."
     from controller_inbox import statements
 
+    if trick := trick_shapes.words_for(email.flags):
+        return trick.summary
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     lead = lead_sentence(email.body_text)
     # A certificate's figures are limits of cover, not an amount to show.
@@ -172,26 +247,26 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
     return line
 
 
-_GREETING = re.compile(
+_GREETING = when_used(
     r"^(?:(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\b[^.!?,\n]{0,40}[,!:.]?|"
     r"(?:team|all|folks|everyone|everybody)\s*[,!:.]?)\s*$",
     re.I,
 )
 # Several people greeted at once: "Hi Maya, Tom and Priya," and, on a line of its own, "Maya / Tom,".
 _A_NAME = r"[A-Z][\w.'’-]{1,20}"
-_NAMES_LINE = re.compile(
+_NAMES_LINE = when_used(
     r"^(?:(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+)?" + _A_NAME + r"(?:\s*(?:,\s*and|,|/|&|\sand)\s*" + _A_NAME + r"){1,8}\s*[,:!\u2014\u2013-]\s*$"
 )
-_NAMES_FIRST = re.compile(
+_NAMES_FIRST = when_used(
     r"^(?i:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening))\s+" + _A_NAME + r"(?:\s*[,/]\s*" + _A_NAME + r"){0,8}\s*(?:,\s*and|/|&|\sand)\s*" + _A_NAME + r"\s*[,:!\u2014\u2013-]+\s*"
 )
 # A few words that are the whole answer, though they are short.
-_ANSWER = re.compile(
+_ANSWER = when_used(
     r"^(?:approved|declined|denied|rejected|yes|no|not\s+yet|not\s+approved|(?:ok(?:ay)?|fine|good)\s+to\s+pay|do\s+not\s+pay|don['’]t\s+pay|agreed|confirmed|correct|done|paid|on\s+hold)[.!]?$", re.I
 )
-_THANKS = re.compile(r"^(?:many\s+)?thank(?:s|\s+you)\b(?!.*\b(?:but|however|please|still|need|can|could|would|once|if|when|will|until|except)\b)[^?]*$", re.I)
-_SIGNS_OFF = re.compile(r"^(?:best|kind|warm|regards|sincerely|cheers|thank|thanks|sent\s+from|get\s+outlook)\b", re.I)
-_FILLER = re.compile(
+_THANKS = when_used(r"^(?:many\s+)?thank(?:s|\s+you)\b(?!.*\b(?:but|however|please|still|need|can|could|would|once|if|when|will|until|except)\b)[^?]*$", re.I)
+_SIGNS_OFF = when_used(r"^(?:best|kind|warm|regards|sincerely|cheers|thank|thanks|sent\s+from|get\s+outlook)\b", re.I)
+_FILLER = when_used(
     r"^(?:please\s+(?:find|see)\s+(?:the\s+)?attached|(?:see|find)\s+attached|"
     r"(?:i\s+)?hope\s+(?:you|this|all)|thanks?(?:\s+you)?(?:\s+(?:so\s+much|again))?[,.!]|"
     r"thank\s+you\s+for\s+your\s+(?:email|message|note)|happy\s+(?:monday|friday))",
@@ -443,7 +518,7 @@ def overlay_reading(
                 email.importance = Importance.MEDIUM
                 email.importance_score = _score(Importance.MEDIUM, False)
             guard_notes.append(f"Kept in Important: “{pressing[0].title}” is due {day_words(pressing[0].due_date)}.")
-    if not fraud and {"bank_change_caution", "gift_card_request", "follows_held_mail"} & set(email.flags) and "carries_held_mail" not in email.flags and any(
+    if not fraud and {"bank_change_caution", "gift_card_request", "follows_held_mail", *trick_shapes.TRICKS} & set(email.flags) and "carries_held_mail" not in email.flags and any(
         item.source == "caution_rule" and item.status != ActionStatus.DONE for item in email.actions
     ):
         email.summary = script_summary(email)  # the call to make, until it is made: not the model's line instead
@@ -505,7 +580,7 @@ def _score(importance: Importance, fraud: bool) -> int:
 
 _DATE_NOTE = "Model suggested due"
 # A piece of the reply format sent back as it was given ("<one sentence>"), not filled in.
-_NOT_FILLED_IN = re.compile(r"\s*<[^<>]{1,40}>?\s*")
+_NOT_FILLED_IN = when_used(r"\s*<[^<>]{1,40}>?\s*")
 
 
 def _said(value) -> str:
@@ -522,8 +597,8 @@ def _clean_sentence(value, *, limit: int = 240) -> str:
     return text
 
 
-_WARN_PHONE = re.compile(r"\b(?:phone|call|known\s+number|number\s+on\s+file)\b", re.I)
-_WARN_HOLD = re.compile(
+_WARN_PHONE = when_used(r"\b(?:phone|call|known\s+number|number\s+on\s+file)\b", re.I)
+_WARN_HOLD = when_used(
     r"\b(?:do\s+not|don'?t|never)\s+(?:pay|change|update|release|send|wire|act)\b|\bbefore\s+(?:any|paying|a)\s+payment\b",
     re.I,
 )
@@ -536,14 +611,14 @@ def _warns(summary: str) -> bool:
 
 
 _CODES = r"USD|EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF|JPY"
-_CODE_THEN_FIGURE = re.compile(rf"\b({_CODES})(?=\d)", re.I)
-_MONEY_BEFORE = re.compile(rf"(?:\b(?:{_CODES})|(?:\b(?:US|CA?|MX|AU?|NZ))?[$€£¥])\s?$", re.I)
-_MONEY_AFTER = re.compile(rf"\s?(?:(?:{_CODES}|dollars?|euros?|pounds?)\b|[€£¥])", re.I)
+_CODE_THEN_FIGURE = when_used(rf"\b({_CODES})(?=\d)", re.I)
+_MONEY_BEFORE = when_used(rf"(?:\b(?:{_CODES})|(?:\b(?:US|CA?|MX|AU?|NZ))?[$€£¥])\s?$", re.I)
+_MONEY_AFTER = when_used(rf"\s?(?:(?:{_CODES}|dollars?|euros?|pounds?)\b|[€£¥])", re.I)
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
-_NAMES_A_DAY = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?:day)?s?\b", re.I)
-_DAYS_ON = re.compile(r"\b(\d{1,3})[ -](?:\w{1,12} )?(day|week)s?\b", re.I)  # "within 10 business days", "2 weeks"
-_MONTH_ENDS = re.compile(r"\bend of\b|\b(?:month|year|quarter)[ -]?end\b|\bEO[MY]\b", re.I)
-_THE_NTH = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
+_NAMES_A_DAY = when_used(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?:day)?s?\b", re.I)
+_DAYS_ON = when_used(r"\b(\d{1,3})[ -](?:\w{1,12} )?(day|week)s?\b", re.I)  # "within 10 business days", "2 weeks"
+_MONTH_ENDS = when_used(r"\bend of\b|\b(?:month|year|quarter)[ -]?end\b|\bEO[MY]\b", re.I)
+_THE_NTH = when_used(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
 
 
 class _Message:
@@ -711,7 +786,7 @@ def _is_deadline(item: ActionItem) -> bool:
 
 
 # "No action required", "None", "N/A", "Nothing to do": the model saying there is no task, in a task's place.
-_NO_TASK = re.compile(
+_NO_TASK = when_used(
     r"\W*(?:n/?a|null|(?:there\s+(?:is|are)\s+)?(?:none|nothing|no(?:\s+(?:further|immediate|specific|other|manager))?\s+"
     r"(?:actions?|tasks?|reply|response|follow[- ]?up)(?:\s+items?)?)"
     r"(?:\s+(?:(?:is|are)\s+)?(?:required|needed|necessary|requested|identified|to\s+do))?(?:\s+(?:at\s+this\s+time|for\s+now|from\s+you))?)\W*",

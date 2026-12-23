@@ -35,11 +35,12 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 from controller_inbox import tables, totals
+from controller_inbox.patterns import when_used
 
-_CID = re.compile(r"\(cid:\d+\)")
+_CID = when_used(r"\(cid:\d+\)")
 
 
 @dataclass
@@ -73,6 +74,11 @@ class Line:
     piece_gap: float = 0.0
     # The column edges of the table region this line is in, outer bounds included (empty when none were found).
     grid: tuple[float, ...] = ()
+
+    @cached_property
+    def figures(self) -> int:
+        """How many of its words are figures, counted once: finding a page's columns asks it of each row again and again."""
+        return sum(_amount_cell(word.text) for word in self.words)
 
     @property
     def bold(self) -> bool:
@@ -122,7 +128,7 @@ def know_euro_width() -> None:
             widths.setdefault("€", 600 if name.startswith("Courier") else 500 if name.startswith("Times") else 556)
 
 
-def glyphs_of(layout) -> list[Glyph]:
+def glyphs_of(layout, turn: int | None = None) -> list[Glyph]:
     """Characters of a pdfminer page (``extract_pages(..., laparams=None)``).
 
     A name turned on its side (a schedule's column headings) is not upright. Those letters
@@ -130,26 +136,30 @@ def glyphs_of(layout) -> list[Glyph]:
     other names, so the row is readable instead of dropped.
 
     A page whose text mostly runs up (or down) the page is a sheet printed sideways without the
-    page saying so: it is read turned upright (see ``_page_turn``).
+    page saying so: it is read turned upright (``turn``, else what ``page_turn`` says).
     """
     from pdfminer.layout import LTChar
 
     out: list[Glyph] = []
     turned: list[_Turned] = []
-    turn = _page_turn(layout)
+    heavy: dict[str, bool] = {}  # each font, and whether it is a bold one
+    if turn is None:
+        turn = page_turn(layout)
 
     def walk(item) -> None:
         if isinstance(item, LTChar):
             text = item.get_text()
             if text and item.x1 > item.x0 and item.y1 > item.y0:
-                font = (item.fontname or "").lower()
-                bold = any(mark in font for mark in ("bold", "black", "heavy", "semibold", "demi"))
+                font = item.fontname or ""
+                bold = heavy.get(font)
+                if bold is None:
+                    bold = heavy[font] = any(mark in font.lower() for mark in ("bold", "black", "heavy", "semibold", "demi"))
                 if not turn:
-                    x0, x1, y0, y1, upright, upward, size = item.x0, item.x1, item.y0, item.y1, item.upright, item.matrix[1] > 0, item.size
+                    x0, x1, y0, y1, upright, upward, size = item.x0, item.x1, item.y0, item.y1, _upright(*item.matrix[:4]), item.matrix[1] > 0, item.size
                 else:
                     x0, y0, x1, y1 = _turn_box(layout, turn, item.x0, item.y0, item.x1, item.y1)
                     a, b, c, d = _turn_matrix(turn, *item.matrix[:4])
-                    upright, upward, size = a * d > 0 and b * c <= 0, b > 0, y1 - y0 if a * d > 0 and b * c <= 0 else x1 - x0
+                    upright, upward, size = _upright(a, b, c, d), b > 0, y1 - y0 if _upright(a, b, c, d) else x1 - x0
                 if upright:
                     out.append(Glyph(text, x0, x1, (y0 + y1) / 2, max(size, 1.0), bold))
                 else:
@@ -167,7 +177,13 @@ def glyphs_of(layout) -> list[Glyph]:
     return out
 
 
-def _page_turn(layout) -> int:
+def _upright(a: float, b: float, c: float, d: float) -> bool:
+    """Whether a character's text matrix sets it level. Turned a quarter by a program, ``a`` and ``d`` can be a rounding
+    error and not 0."""
+    return a * d > abs(b * c)
+
+
+def page_turn(layout) -> int:
     """Which way a page printed sideways must be turned to read it: 0 for a page that reads upright, 90 when most
     of its letters run up the page (it is turned a quarter clockwise), -90 when they run down it, 180 when they
     are upside down.
@@ -183,7 +199,7 @@ def _page_turn(layout) -> int:
         if isinstance(item, LTChar):
             if item.get_text().strip():
                 a, b, c, d = item.matrix[:4]
-                level = a * d > 0 and b * c <= 0
+                level = _upright(a, b, c, d)
                 counts[(180 if a < 0 else 0) if level else 90 if b > 0 else -90] += 1
             return
         try:
@@ -364,13 +380,14 @@ class Rule:
     y1: float
 
 
-def rules_of(layout) -> list[Rule]:
+def rules_of(layout, turn: int | None = None) -> list[Rule]:
     """The vertical borders drawn on a pdfminer page: thin lines and rectangles running down it
-    (down the page as it reads, for a page printed sideways; see ``_page_turn``)."""
+    (down the page as it reads, for a page printed sideways; see ``page_turn``)."""
     from pdfminer.layout import LTCurve
 
     found: list[Rule] = []
-    turn = _page_turn(layout)
+    if turn is None:
+        turn = page_turn(layout)
 
     def walk(item) -> None:
         if isinstance(item, LTCurve):
@@ -572,7 +589,7 @@ def _word(glyphs: list[Glyph]) -> Word:
 # A spreadsheet's accounting format draws the currency sign at the cell's left edge and the figure at
 # its right, with a dash for zero: "$       1,845.20" and "$      -".
 _CURRENCY = {"$", "US$", "C$", "A$", "€", "£", "¥"}
-_FIGURE = re.compile(r"^\(?-?[\d.,]*\d[\d.,]*-?\)?%?$|^[-–—]$")
+_FIGURE = when_used(r"^\(?-?[\d.,]*\d[\d.,]*-?\)?%?$|^[-–—]$")
 # A zero in the accounting format, alone or with its currency sign (see ``_with_currency``).
 _ZERO_DASHES = {"-", "–", "—", *(f"{sign}0" for sign in _CURRENCY)}
 
@@ -598,7 +615,7 @@ def _with_currency(words: list[Word]) -> list[Word]:
 # Column edges ----------------------------------------------------------------------------------
 
 
-_PROSE_WORD = re.compile(r"^[a-z][a-z'’-]*[,.;:!?]?$")
+_PROSE_WORD = when_used(r"^[a-z][a-z'’-]*[,.;:!?]?$")
 
 
 def _row_like(line: Line) -> bool:
@@ -806,7 +823,7 @@ def _first_figure_row(lines: list[Line], rows: list[int]) -> int | None:
     """Where the rows of figures start (a position in ``rows``): the first row with at least half as many
     figures as the rows with figures usually have. A date in a heading ("Balance 12/31/26" over twelve
     months of figures) or on a note above the table ("As of: August 31, 2026") does not start them."""
-    counts = [sum(_amount_cell(word.text) for word in lines[index].words) for index in rows]
+    counts = [lines[index].figures for index in rows]
     usual = statistics.median([count for count in counts if count] or [0])
     return next((pos for pos, count in enumerate(counts) if count and count >= 0.5 * usual), None)
 
@@ -885,7 +902,7 @@ def _same_columns(lines: list[Line], region: list[int]) -> list[list[int]]:
 
 def _body_rows(lines: list[Line], rows: list[int]) -> list[int]:
     """The rows of figures (two or more; a dated note above a table has one)."""
-    return [index for index in rows if sum(_amount_cell(word.text) for word in lines[index].words) >= 2]
+    return [index for index in rows if lines[index].figures >= 2]
 
 
 def _in_gaps(lines: list[Line], rows: list[int], others: list[int]) -> float:
@@ -1402,7 +1419,7 @@ def _columns(block: list[Line]) -> list[tuple[float, float]]:
 
 # "Amount Due" or "Total" under the figures: a label written across the narrow columns beside the amount it names.
 # A bare "Amount" or "Balance" is one here too, which a row's label isn't (``totals.is_total_label``).
-_SUMMARY = re.compile(r"^(?:(?:grand\s+|sub-?)?total|amount|balance)(?:\s+(?:due|owing|payable))?:?$", re.I)
+_SUMMARY = when_used(r"^(?:(?:grand\s+|sub-?)?total|amount|balance)(?:\s+(?:due|owing|payable))?:?$", re.I)
 
 
 def _summary_label(segment: list[Word]) -> bool:
@@ -1475,9 +1492,9 @@ def _place(segment: list[Word], columns: list[tuple[float, float]]) -> int:
     return min(range(len(columns)), key=lambda i: min(abs(centre - columns[i][0]), abs(centre - columns[i][1])))
 
 
-_YEAR = re.compile(r"^(?:19|20)\d{2}$")
-_DATE_CELL = re.compile(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?")
-_MONTH_WORD = re.compile(r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*", re.I)
+_YEAR = when_used(r"^(?:19|20)\d{2}$")
+_DATE_CELL = when_used(r"\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?")
+_MONTH_WORD = when_used(r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*", re.I)
 
 
 def _amount_cell(cell: str) -> bool:
@@ -1512,7 +1529,7 @@ def _label_row(row: list[str]) -> bool:
 
 
 # A bucket of days on an aging ("1-30", "31 - 60", "91+", "> 90").
-_DAY_RANGE = re.compile(r"\d{1,3}\s*[-–]\s*\d{1,3}|\d{1,3}\s*\+|[<>]\s*\d{1,3}")
+_DAY_RANGE = when_used(r"\d{1,3}\s*[-–]\s*\d{1,3}|\d{1,3}\s*\+|[<>]\s*\d{1,3}")
 
 
 def _span_labels(header_rows: list[list[tuple[float, float, str]]], columns: list[tuple[float, float]]) -> list[str]:
@@ -2029,7 +2046,7 @@ def _absorbed(rows: list[list[str]], index: int) -> bool:
     return False
 
 
-_SAYS_ONE_THING = re.compile(r"[A-Za-z][^:|]{0,40}:\s*\S.*")
+_SAYS_ONE_THING = when_used(r"[A-Za-z][^:|]{0,40}:\s*\S.*")
 
 
 def _segment_text(segment) -> str:
@@ -2468,7 +2485,7 @@ def _side_by_side(grid: list[list[str]]) -> bool:
 _PAPER = r"(?:invoice|inv\.?|bill|statement|credit(?:\s+(?:memo|note))?|document|doc\.?|(?:sales\s+|purchase\s+|work\s+)?order|quote|estimate|contract|receipt)"
 _PARTY = r"(?:account|acct\.?|customer|cust\.?|client|vendor|supplier|job|project|reference|ref\.?|(?:customer\s+)?p\.?\s?o\.?|tax|tracking)"
 _NUMBER = r"(?:no\.?|num\.?|number|nbr\.?|#|id|code|ref\.?|reference)"
-_DETAIL = re.compile(
+_DETAIL = when_used(
     rf"(?i)(?:{_PAPER}\s*{_NUMBER}|{_PARTY}(?:\s*{_NUMBER})?"
     rf"|(?:(?:{_PAPER}|billing|issued?|due|payment(?:\s+due)?|ship(?:ping|ment|ped)?|delivery|service|posting|closing)\s+)?date(?:\s+(?:due|issued|of\s+(?:issue|invoice)))?"
     r"|due(?:\s+(?:on|by))?|payment\s+due|pay\s+(?:by|before)|issued(?:\s+on)?|(?:payment\s+)?terms|ship\s+via|sales\s*(?:rep\.?|person)|(?:billing\s+|service\s+)?period"
@@ -2559,10 +2576,10 @@ def _fact_lines(lines: list[str]) -> bool:
     return len(hits) >= 0.7 * len(lines)
 
 
-_FACT = re.compile(r"^[A-Za-z][^:]{0,40}: \S")
-_PAGE_MARK = re.compile(r"^page\s+\d{1,4}(?:\s+of\s+\d{1,4})?$", re.I)
+_FACT = when_used(r"^[A-Za-z][^:]{0,40}: \S")
+_PAGE_MARK = when_used(r"^page\s+\d{1,4}(?:\s+of\s+\d{1,4})?$", re.I)
 # "2/14" alone on a line is a page count; in a row it is a date ("10/1").
-_PAGE_COUNT = re.compile(r"^\d{1,4}\s*/\s*\d{1,4}$")
+_PAGE_COUNT = when_used(r"^\d{1,4}\s*/\s*\d{1,4}$")
 
 
 def _prose_chunks(lines: list[Line]) -> list[tuple[str, list[str]]]:

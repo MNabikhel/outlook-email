@@ -1,9 +1,10 @@
 {% extends "base.html" %}
+{% from "_copy.html" import copy_note %}
 {# A change made in one of these parts goes back to that part (/inbox/...#coding): what happened is said there, in sight. #}
 {% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing"] if coding else [] %}
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-safe-going", "fraud-reported-going", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
-{% set correct_said = ["correct-why"] %}
+{% set correct_said = ["correct-why", "correct-held"] %}
 {% set paying_said = ["bill-on-hold", "bill-lifted", "bill-ok", "bill-undone", "bill-nothing", "bill-who", "bill-day", "bill-changed"] if paying else [] %}
 {% set statement_said = ["statement-have", "statement-have-not", "statement-refused"] if statement else [] %}
 {% set notices_in_place = coding_said + paying_said + fraud_said + files_said + correct_said + statement_said %}
@@ -15,9 +16,9 @@
 <article class="detail">
   <header class="detail-head">
     <div>
-      <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }} · {{ email.importance_score }}</span>
+      <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
       <h2>{{ email.titled }}</h2>
-      <p>{{ email.sender_name or email.sender_email }}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
+      <p>{% if vendor_links.sender %}<a href="/vendor/{{ vendor_links.sender | key_in_path }}" title="All that is known of this vendor">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
       {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
       {% if summary %}<p class="summary">{{ summary }}</p>{% endif %}
     </div>
@@ -33,7 +34,7 @@
   {% for app in pay_apps %}{% include "_pay_app.html" %}{% endfor %}
   {% if wrote.any %}{% include "_paying_panel.html" %}{% endif %}
   <section class="panel">
-    <h3>Action items</h3>
+    <h3>Tasks</h3>
     {% if tasks %}
     <ul class="actions">
       {% for action in tasks %}
@@ -42,17 +43,18 @@
           <strong>{{ action.title }}</strong>
           <small>{{ action.priority.value | label_imp }} · {{ action | task_day('due ') }} · {{ action.status.value }}</small>
           <p>{{ action.detail }}</p>
+          {{ copy_note(copied.get(action.id)) }}
         </div>
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next=/inbox/{{ email.id }}">
-          <button type="submit">Mark done</button>
+          <button class="tiny" type="submit" aria-label="Done — {{ action.title }}">Done</button>
         </form>
         {% endif %}
       </li>
       {% endfor %}
     </ul>
     {% else %}
-    <p class="muted">No action items extracted.</p>
+    <p class="muted">No tasks found in this email.</p>
     {% endif %}
   </section>
   <section class="panel" id="message">
@@ -65,13 +67,13 @@
     <div class="files-head">
       <h3>Attachments{% if files %} <small>{{ files | length }} file{{ '' if files | length == 1 else 's' }}</small>{% endif %}</h3>
       {% if files | selectattr('search', 'in', ['waiting', 'changed']) | list %}
-      <form method="post" action="/inbox/{{ email.id }}/index"><button type="submit" class="tiny ghost">Index for search</button></form>
+      <form method="post" action="/inbox/{{ email.id }}/index"><button type="submit" class="tiny ghost">Add to search by meaning</button></form>
       {% endif %}
     </div>
     {{ say(files_said) }}
     {% if files %}
     {% if locked %}
-    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. Verify by phone, then mark it safe in the fraud check.</p>
+    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. Verify by phone, then press Not fraud in the fraud check.</p>
     {% endif %}
     <div class="file-grid">
       {% for card in files %}
@@ -83,12 +85,12 @@
           {% include "_search_state.html" %}
         </div>
         <p class="file-type">
-          <span class="tag">{{ att.document_type.value | label_doc }} · {{ '%.0f'|format(att.document_confidence * 100) }}%</span>
+          <span class="tag">{{ att.document_type.value | label_doc }} · {{ '%.0f'|format(att.document_confidence * 100) }}% sure</span>
           {% if att.number_label %}<span class="tag">{{ '' if att.extracted_fields.several or att.extracted_fields.pay_app or att.document_type.value == 'credit_memo' else 'Invoice ' }}{{ att.number_label }}</span>{% endif %}
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
         </p>
         {% if card.locked %}
-        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you mark that email safe (or this one Not fraud, once that email is no longer in your mail).' }}</p>
+        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).' }}</p>
         {% else %}
         <pre class="clip">{{ (att.extracted_text | opening(320)) if card.chars else card.no_text }}</pre>
         {% if card.left_out %}<p class="small">{{ card.left_out }}</p>{% endif %}
@@ -122,7 +124,7 @@
 
   <div class="split">
     <section class="panel">
-      <h3>Why this was flagged</h3>
+      <h3>{{ 'Why this was flagged' if locked or 'payment_caution' in email.flags else 'Why it is here' }}</h3>
       {% if email.importance_reasons %}
       <ul class="plain">
         {% for reason in email.importance_reasons %}
@@ -133,18 +135,18 @@
       <p class="muted">No particular reason: filed by its category.</p>
       {% endif %}
       {# The reasons above say who waits for an answer, in words. #}
-      {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information', 'pay_hold', 'answers_you', 'receipts', 'call_first', 'user_trained', 'worth_a_look']) | list %}
+      {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'for_information', 'pay_hold', 'answers_you', 'receipts', 'call_first', 'user_trained', 'worth_a_look', 'call_this_number', 'release_fee', 'own_reply_outside', 'favour_asked']) | list %}
       {% if flags %}
       <div class="flags big">
         {% for flag in flags %}
-        <span class="flag {{ flag }}">{{ flag.replace('_', ' ') }}</span>
+        <span class="flag {{ flag }}">{{ {'call_first': 'Call first', 'payment_caution': 'Check before paying', 'pay_hold': 'Asked to hold payment'}.get(flag) or flag.replace('_', ' ') }}</span>
         {% endfor %}
       </div>
       {% endif %}
       {% if email.model_status == 'script_draft' and locked %}
-      <p class="note">Held as possible payment fraud, so the local model doesn't read it. Its folder and summary are from the fast scripts.</p>
+      <p class="note">Held as possible payment fraud, so the local model doesn't read it. Its folder and summary are from CloseDesk's own rules.</p>
       {% elif email.model_status == 'script_draft' %}
-      <p class="note">Sorted by the fast scripts. When a local model is running, it reads this and may refine the folder and summary.</p>
+      <p class="note">Sorted by CloseDesk's own rules. When a local model is running, it reads this too and may change the folder and summary.</p>
       {% elif email.model_status == 'bionic' %}
       <p class="note">Read by the local model.</p>
       {% elif email.model_status == 'corrected' %}
@@ -160,7 +162,7 @@
         {% if email.extracted.po_numbers %}<div><span>PO</span><b>{{ email.extracted.po_numbers | join(', ') }}</b></div>{% endif %}
         <div><span>{{ 'To pay' if read.to_pay else 'Amount' }}</span><b>{{ read.amount or '—' }}</b>{% if read.also %}<details class="also"><summary>{{ read.also | length }} more on it</summary>{{ read.also | join(', ') }}</details>{% endif %}</div>
         <div><span>Due</span><b>{{ email.due_day | shortday or '—' }}</b>{% if read.due_note %} <small>{{ read.due_note }}</small>{% endif %}</div>
-        {% if read.vendors %}<div><span>Vendor</span><b>{{ read.vendors | join(', ') }}</b></div>{% endif %}
+        {% if read.vendors %}<div><span>Vendor</span><b>{% if vendor_links.vendor %}<a href="/vendor/{{ vendor_links.vendor | key_in_path }}">{{ read.vendors | join(', ') }}</a>{% else %}{{ read.vendors | join(', ') }}{% endif %}</b></div>{% endif %}
         {% if coding %}
         <div><span>Cost code</span><b>{{ coding.codes | map(attribute='code') | join(', ') or '—' }}</b> <a class="tiny-link" href="#coding">{{ 'Confirmed' if coding.status == 'confirmed' else 'Review' }}</a></div>
         {% endif %}
@@ -201,7 +203,7 @@
     {% if locked %}
     <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
     {% endif %}
-    <form method="post" action="/inbox/{{ email.id }}/correct">
+    <form method="post" action="/inbox/{{ email.id }}/correct"{% if locked %} data-held{% endif %}>
       <label>Correct category
         <select name="category">
           {% for key, label in doc_labels.items() %}

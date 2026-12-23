@@ -8,6 +8,7 @@ into its own reply.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -119,12 +120,13 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
 MOST_NOT_READ = 10
 
 
-def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False) -> dict:
+def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = False, wait: bool = True) -> dict:
     """Today's digest as of ``as_of``, built fresh and not saved: the chat's focus list, and (``whole``: all of it, with
-    where the mail that came in went) the Today pages'."""
+    where the mail that came in went) the Today pages'. ``wait``: False for the Today page, which
+    doesn't wait for a check of the statements already under way (statements.refresh)."""
     from controller_inbox import on_hold, statements
 
-    statements.refresh(store, settings)
+    statements.refresh(store, settings, wait=wait)
     on_hold.refresh(store, settings)
     return build_digest(
         store,
@@ -256,6 +258,12 @@ def _say_which_to_check(store: Store, payload: dict) -> None:
     for email_id, item in rows:
         if email_id in emails:
             item["caution"] = fraud.doubted(emails[email_id])
+
+
+def mail_mark(store: Store, settings: Settings) -> str:
+    """Changes with the mail, what was done with it and its cost codes: a classic list left open asks whether it is still
+    as it was written (static/app.js: followDay)."""
+    return hashlib.sha256(repr([store.marker(), coding_counts(store, settings)]).encode()).hexdigest()[:12]
 
 
 def coding_counts(store: Store, settings: Settings) -> dict:
@@ -467,6 +475,15 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
             continue
 
 
+def focus_copies(store: Store, settings: Settings, today: date, rows: list[dict]) -> dict[str, dict[str, str]]:
+    """``bills.copies`` of the tasks on Today's rows."""
+    from controller_inbox import bills
+
+    shown = {row["email_id"] for row in rows if row.get("action_id")}
+    emails = store.get_emails(list(shown & bills.copy_emails(store, settings, today))) if shown else {}
+    return bills.copies(store, settings, today, [action for email in emails.values() for action in email.actions])
+
+
 def set_task_status(store: Store, settings: Settings, action_id: str, status: str, today: date) -> dict:
     """Tick a task off ("done") or put it back ("open"). The email is marked done with its last task, unless it is held
     as possible payment fraud (and you haven't said it is) or brings a bill that is still to pay; putting the task back puts the email back. What
@@ -541,18 +558,23 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
     return ("fraud-safe" if verdict == "safe" else "fraud-reported") + going
 
 
-def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None) -> str:
+def correct_category(store: Store, settings: Settings, email_id: str, category: str, reason: str, *, now=None, release: bool = False) -> str:
+    """``release``: the page's button said that saving this also marks a held email Not fraud. Without it, a correction
+    that would let one go is refused."""
     from controller_inbox.learn import record_correction
 
     before = store.get_email(email_id)
     held = before is not None and fraud.attachments_locked(before)
+    known = {kind.value for kind in DocumentType}
+    if held and not release and category in known - {DocumentType.PAYMENT_INSTRUCTION_CHANGE.value}:
+        raise Invalid(notice="correct-held")
     try:
         record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:
         raise Missing(email_id) from None
     except ValueError as exc:
         # A category that isn't one is no slip of the person's: the pages offer the ones there are.
-        raise Invalid(str(exc), notice="correct-why" if category in {kind.value for kind in DocumentType} else "") from None
+        raise Invalid(str(exc), notice="correct-why" if category in known else "") from None
     refresh_digest(store, settings)
     after = store.get_email(email_id) if held else None
     return "corrected-safe" if after is not None and not fraud.attachments_locked(after) else "corrected"
@@ -591,7 +613,7 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
 def findings(store: Store, email: EmailRecord, limit: int = 20) -> list[dict]:
     """What Ask CloseDesk noted while reading an email's files, for its page. None while it is held as possible payment
     fraud, or passes on one that is: the notes say what those files say (the account to pay, say)."""
-    if fraud.attachments_locked(email) or fraud.carries_held_mail(store, email):
+    if fraud.says_held_words(store, email):
         return []
     return store.findings(email.id, limit=limit)
 

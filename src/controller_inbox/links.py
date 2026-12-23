@@ -32,6 +32,7 @@ from email.utils import getaddresses
 
 from controller_inbox.fraud import attachments_locked, held_files
 from controller_inbox.models import AttachmentRecord, EmailRecord
+from controller_inbox.patterns import when_used
 
 KEYS_VERSION = "6"  # changed whenever keys() files emails differently, so stored mail is filed again
 COMMON = 25  # a key shared by more emails than this links none of them
@@ -40,24 +41,24 @@ MAX_CONVERSATION = 1000  # emails one conversation is followed to
 MAX_PER_REASON = 12
 MIN_FILE_BYTES = 1024
 
-_MESSAGE_ID = re.compile(r"<([^<>\s]{3,250})>")
-_GENERIC_STEM = re.compile(
+_MESSAGE_ID = when_used(r"<([^<>\s]{3,250})>")
+_GENERIC_STEM = when_used(
     r"(?i)^(image|img|att|attachment|untitled|document|doc|scan|scanned|file|picture|photo|outlook|logo|"
     r"signature|invoice|statement|noname|unnamed|winmail|smime|part|text|mail|message|copy|download)[\s_-]*\d*$"
 )
 # Excel's, Word's and Google's own names for a new file: two colleagues' "Book1.xlsx" are two files.
-_DEFAULT_NAME = re.compile(
+_DEFAULT_NAME = when_used(
     r"(?i)^((book|sheet|workbook|presentation|drawing|chart)[\s_-]*\d*|(new )?microsoft (office )?(excel|word|powerpoint)"
     r"( (worksheet|document|presentation|macro-enabled worksheet))?|untitled (spreadsheet|document|presentation|form|drawing))$"
 )
 # Parts of the message itself, which Outlook names: "ATT00001.htm", "image001.png", "winmail.dat".
-_MESSAGE_PART = re.compile(r"(?i)^(att|image|img|part|noname|unnamed|winmail|smime|outlook|text|mail|message)[\s_-]*\d*$")
+_MESSAGE_PART = when_used(r"(?i)^(att|image|img|part|noname|unnamed|winmail|smime|outlook|text|mail|message)[\s_-]*\d*$")
 # An invoice number that only puts a word like "INV" before its digits is one sender's, as digits alone are.
-_GENERIC_PREFIX = re.compile(r"^(INVOICE|INV|IN|BILL|NO|NR)(?=\d+$)")
-_PICTURE = re.compile(r"(?i)\.(png|jpe?g|gif|bmp|emz|wmz|ico|svg)$")
+_GENERIC_PREFIX = when_used(r"^(INVOICE|INV|IN|BILL|NO|NR)(?=\d+$)")
+_PICTURE = when_used(r"(?i)\.(png|jpe?g|gif|bmp|emz|wmz|ico|svg)$")
 # Version marks in a file's name: "v2", "rev 3", "final", "draft", "(1)", "- Copy", dates, "updated", "revised".
 MAX_FILE_NAME = 255  # characters of a file's name read for its versions
-_VERSION_MARKS = re.compile(
+_VERSION_MARKS = when_used(
     r"(?i)([\s_-]+copy(\s*\(\d+\))?|\s*\(\d+\)|[\s_-]*\bv(er(sion)?)?\s*\.?\s*\d+(\.\d+)*\b|[\s_-]*\brev(ision)?\s*\.?\s*\d+\b|"
     r"[\s_-]*\b(final|draft|updated|revised|latest|clean|redline|signed|new|old)\b|"
     r"[\s_-]*\b(?P<dmy>\d{1,2}[-./]\d{1,2}[-./]\d{2,4})\b|[\s_-]*\b(?P<ymd>(19|20)\d{2}(?P<sep>[-_.]?)\d{2}(?P=sep)\d{2})\b)"
@@ -716,18 +717,18 @@ def trace(store, email: EmailRecord) -> dict:
 # A change to payment details between two versions of a file is to be checked by phone, whoever sent it. "Account"
 # alone is no bank detail (a GL account column, "Account balance"): it counts as an account number's label
 # ("Account no.", "Acct #") or before a long run of digits.
-_PAYMENT_WORDS = re.compile(
+_PAYMENT_WORDS = when_used(
     r"(?i)\b(bank|iban|routing|aba|swift|bic|sort code|remit|wire|ach|beneficiary)\b|"
     r"\b(account|acct)\b\.?\s*(number|num|no\b|#)|\b(account|acct)\b[^|\n\d]{0,20}\d[\d\s-]{6,}"
 )
 # A bank reconciliation's own words ("Balance per bank 9/30", "Adjusted bank balance", "Bank fees") name no bank detail.
-_RECONCILING = re.compile(
+_RECONCILING = when_used(
     r"\b(?:per\s+(?:the\s+)?bank(?:\s+statement)?|adjusted\s+bank|bank\s+(?:balances?|rec|recs|reconciliations?|statements?|fees?|charges?|interest|errors?))\b",
     re.I,
 )
 # A date, or an amount written as one (with its currency or its cents), is none either. A number alone may be an
 # account's, and "20-45-12" a sort code.
-_DATE_OR_AMOUNT = re.compile(
+_DATE_OR_AMOUNT = when_used(
     r"(?<![\w/.,-])(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/(?:\d{4}|\d{2}))?|\d{1,2}[.-]\d{1,2}[.-]\d{4}|"
     r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}\.?\s+\d{1,2}(?:,?\s+\d{4})?|"
     r"\(?-?[$€£]\s?-?\d[\d,]*(?:\.\d+)?\)?|\(?-?\d[\d,]*\.\d{1,2}\)?)(?![\w/-]|[.,]\d)",
@@ -804,7 +805,7 @@ def _column_before(letters: str) -> str:
 
 
 # The heading is read up to the "): " that ends it, so one with brackets of its own ("Amount (USD)") is read whole.
-_CELL_LINE = re.compile(r"^([A-Z]{1,3})(\d+)(?: \((.*?)\))?: (.*)$")
+_CELL_LINE = when_used(r"^([A-Z]{1,3})(\d+)(?: \((.*?)\))?: (.*)$")
 
 
 def changes(old: str, new: str, *, limit: int = MAX_CHANGES) -> tuple[list[str], int]:

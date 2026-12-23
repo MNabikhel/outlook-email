@@ -1,5 +1,5 @@
 """What is wrong with the computer, not with an email or a file: its disk is full, another program holds the database,
-or the database is damaged. Said in plain words wherever it shows, and never taken for a file that can't be read."""
+the database can't be written to, or it is damaged. Said in plain words wherever it shows, and never taken for a file that can't be read."""
 
 from __future__ import annotations
 
@@ -10,9 +10,21 @@ from pathlib import Path
 
 FULL = "This computer's disk is full. Free some space and try again. The mail already in CloseDesk is safe."
 BUSY = "Another program is using CloseDesk's database. Try again in a moment."
+READ_ONLY = (
+    "CloseDesk can't write to its database: the file or its folder is read-only, so nothing new can be saved. Check "
+    "that the CloseDesk data folder isn't set to read-only, then try again."
+)
 NOT_ANSWERING = (
     "CloseDesk couldn't reach its database on the disk just now. Try again in a moment; if it stays, restart the "
     "computer and check that its disk isn't full."
+)
+UPDATED_UNDER = (
+    "CloseDesk was updated while it was open, and this needs the new version. Close CloseDesk (its window, or the black "
+    "window it runs in), then open it again. Your mail and settings are kept."
+)
+OWN_FAULT = (
+    "Something went wrong in CloseDesk itself, so this couldn't be shown or done. Your mail is safe. Try again; if it "
+    "stays, close CloseDesk and open it again."
 )
 
 _NO_ROOM = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
@@ -26,20 +38,36 @@ def said(exc: BaseException, folder: Path | None = None) -> str:
     from controller_inbox import backups
 
     if backups.is_damage(exc):
-        return backups.damage_said()
+        return backups.damage_said(exc)
     if isinstance(exc, sqlite3.OperationalError):
         text = str(exc).lower()
         if "disk is full" in text:
             return FULL
         if "is locked" in text:
             return BUSY
+        if "readonly database" in text:
+            return READ_ONLY
         # On a full disk SQLite can't make the files it keeps beside the database, and says one of these instead.
         if "disk i/o error" in text or "unable to open database file" in text:
             return FULL if _no_room(folder) else NOT_ANSWERING
         return ""
     if isinstance(exc, OSError) and (exc.errno in _NO_ROOM or getattr(exc, "winerror", None) in _NO_ROOM_WINDOWS):
         return FULL
+    if isinstance(exc, OSError) and exc.errno == errno.EROFS:
+        return READ_ONLY
     return ""
+
+
+def folder_blocked(exc: BaseException) -> str:
+    """What to say when a folder CloseDesk needs can't be made because a file has its name, or "" otherwise."""
+    if not isinstance(exc, (NotADirectoryError, FileExistsError)) or not exc.filename:
+        return ""
+    wanted = Path(exc.filename)
+    # A folder's name has no ending: an ending means it was a file that was in the way of another file.
+    blocker = next((one for one in (wanted, *wanted.parents) if one.is_file()), None)
+    if blocker is None or blocker.suffix:
+        return ""
+    return f"CloseDesk needs a folder here and there is a file by that name instead: {blocker}. Rename that file, then try again."
 
 
 def _no_room(folder: Path | None) -> bool:

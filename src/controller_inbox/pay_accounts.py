@@ -8,11 +8,13 @@ bank words stand beside it: a routing number, "ACH", "wire", "bank".
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from controller_inbox import company, memo
+from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -20,23 +22,23 @@ if TYPE_CHECKING:
     from controller_inbox.store import Store
 
 # "account ****4417", "IBAN ****4417", "Acct. no. xxxx4417", "account ending in 4417": all as stored.
-_ENDING = re.compile(
+_ENDING = when_used(
     r"\b(?:(?P<iban>iban)|account|acct|a/c)\b[^\n\d*]{0,30}?(?:[*xX•]{2,12}[ -]?|\bending(?:[ ]+(?:in|with))?[ ]*[:#*]*[ ]*)(?P<last4>\d{4})(?!\d)",
     re.IGNORECASE,
 )
-_ROUTING = re.compile(r"\b(?:routing|aba|sort\s+code|swift|bic|iban)\b", re.IGNORECASE)
-_BANK = re.compile(
+_ROUTING = when_used(r"\b(?:routing|aba|sort\s+code|swift|bic|iban)\b", re.IGNORECASE)
+_BANK = when_used(
     r"\b(?:routing|aba|sort\s+code|swift|bic|iban|ach|eft|wir(?:e|es|ing)|bank(?:ing)?|beneficiary|remit(?:tance)?|electronic\s+(?:payments?|transfers?))\b",
     re.IGNORECASE,
 )
 # Another account than the sender's: the customer's own with the vendor, the one money came from, or one of the books.
-_THEIRS = re.compile(
+_THEIRS = when_used(
     r"\b(?:your|customer|client|member|policy|tenant|subscriber|utility|service|loan|from|debit(?:ed)?|payer(?:'s)?|our\s+customer|g/?l|ledger|expense|cod(?:e|ed|ing)(?:\s+(?:it|this))?\s+to)"
     r"(?:\s+(?!bank\b)[\w&'.-]+){0,2}\s*$",
     re.IGNORECASE,
 )
 # Money that moved already is a bank's or a customer's news, no request to pay an account.
-_MOVED = re.compile(
+_MOVED = when_used(
     r"\b(?:(?:was|were|has\s+been|have\s+been|is\s+being)\s+(?:sent|debited|credited|deposited|withdrawn|transferred|posted|paid|initiated|processed|received)|"
     r"we\s+(?:have\s+)?(?:sent|paid|deposited|transferred)|withdrawal|deposited\s+(?:in)?to|transfer(?:red)?\s+from|(?:payment|remittance)\s+advice)\b",
     re.IGNORECASE,
@@ -89,6 +91,11 @@ def given(email: EmailRecord, own: str, *, leave_out: Iterable[str] = ()) -> lis
     return found or [got for got in [endings(own)] if got]
 
 
+def _bill_numbers(email: EmailRecord) -> set[str]:
+    """The invoice numbers its files give, as compared."""
+    return {number.upper() for att in email.attachments for number in att.extracted_fields.invoice_numbers}
+
+
 def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), leave_out: Iterable[str] = (), own: str | None = None) -> str:
     """Why an email's account isn't the one its sender's earlier mail gave ("Asks for payment to an account ending 7788.
     The last 3 from this sender gave 4417."), or "" when it is, or when that can't be told.
@@ -110,6 +117,7 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
     ids = store.account_mail_before(email.received_at or "", exclude=email.id, **({"sender": sender} if domain in FREEMAIL or not domain else {"domain": domain}))
     known: set[str] = set()
     before: list[list[str]] = []  # the latest first
+    reissued: tuple[str, str] | None = None
     earlier = store.get_emails(ids)
     for email_id in ids:
         other = earlier.get(email_id)
@@ -117,41 +125,163 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
             continue
         if "fraud_cleared" not in other.flags and {"fraud_risk", "payment_caution", "do_not_process"} & set(other.flags):
             continue
-        before += given(other, own_words(other.body_text or ""))
+        theirs = given(other, own_words(other.body_text or ""))
+        before += theirs
+        # The same invoice again, to be paid somewhere else: one earlier copy is enough.
+        again = _bill_numbers(email) & _bill_numbers(other)
+        had = {last4 for one in theirs for last4 in one}
+        if again and had and not now & had and not now & known:
+            reissued = reissued or (min(again), " or ".join(sorted(had)))
         # Every account it names, whatever for: the customer's own number with the vendor is no new account either.
         for text in [other.body_text, *(att.extracted_text for att in other.attachments)]:
             known |= {match["last4"] for match in _ENDING.finditer(text or "")}
     if not before or (now | set(endings(own))) & (known | {last4 for one in before for last4 in one}):
         return ""
+    if reissued:
+        return f"Invoice {reissued[0]} came before with an account ending {reissued[1]}. This copy asks for one ending {' or '.join(sorted(now))}."
     count, usual = 0, ""
     for last4 in before[0]:
         same = next((n for n, one in enumerate(before) if last4 not in one), len(before))
         count, usual = max((count, usual), (same, last4))
     if count < 2:
         return ""
-    return f"Asks for payment to an account ending {' or '.join(sorted(now))}. The last {count} from this sender gave {usual}."
+    misread = any(sum(a != b for a, b in zip(one, usual)) == 1 for one in now)
+    hint = " Only one digit differs, as a file read wrongly would: open it and look." if misread else ""
+    return f"Asks for payment to an account ending {' or '.join(sorted(now))}. The last {count} from this sender gave {usual}.{hint}"
 
 
 # A long number beside a word about sending money is an account too, though nobody wrote "account" before it ("switch
 # the remit-to to 1212009944"). Not an amount, a date, a phone number, or an invoice's own number.
-_LONG = re.compile(r"(?<![\w.,$€£/#*-])\d{8,17}(?![\w/-]|[.,]\d)")
-_SENDING = re.compile(r"\b(?:pay(?:ment|ing)?|wir(?:e|es|ing)|money|funds|bank(?:ing)?|acct|accounts?|remit(?:tance|-to)?|routing|deposit|ach|switch(?:ed)?)\b", re.IGNORECASE)
-_NOT_AN_ACCOUNT = re.compile(
-    r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|office|desk|direct\s+(?:line|dial)|routing|aba)"
+_LONG = when_used(r"(?<![\w.,$€£/#*-])\d{8,17}(?![\w/-]|[.,]\d)")
+_SENDING = when_used(r"\b(?:pay(?:ment|ing)?|wir(?:e|es|ing)|money|funds|bank(?:ing)?|acct|accounts?|remit(?:tance|-to)?|routing|deposit|ach|switch(?:ed)?)\b", re.IGNORECASE)
+_NOT_AN_ACCOUNT = when_used(
+    r"\b(?:invoices?|inv|bill|p\.?o\.?|orders?|job|ticket|tracking|permit|parcel|check|cheque|ref(?:erence)?|confirmation|case|tel|phone|call|cell|mobile|fax|text|office|desk|direct\s+(?:line|dial)|routing|aba)"
     r"(?:\s+(?:number|no\.?|at|on|me))*\s*[:#.]?\s*$", re.IGNORECASE)
-_ROUTED = re.compile(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
+_ROUTED = when_used(r"\brouting\s+\*{4}(\d{4})\b", re.IGNORECASE)
 
 
 def named(text: str) -> dict[str, str]:
     """The accounts a text names, by their last four digits: with the whole number where it was written out without the
     word that hides it (``extract.redact_financial_secrets``), else ""."""
-    text = text or ""
-    found = {match["last4"]: "" for match in _ENDING.finditer(text) if not _THEIRS.search(text, max(0, match.start() - 60), match.start())}
+    found: dict[str, str] = {}
+    for _match, last4, whole in _places(text or ""):
+        found.setdefault(last4, whole)
+    return found
+
+
+def _places(text: str, *, sending: bool = True) -> Iterator[tuple[re.Match[str], str, str]]:
+    """Where ``named`` finds each: the last four digits, and the whole number or "". ``sending``: only a long number
+    beside a word about sending money."""
+    for match in _ENDING.finditer(text):
+        if not _THEIRS.search(text, max(0, match.start() - 60), match.start()):
+            yield match, match["last4"], ""
     for match in _LONG.finditer(text):
         start, end = match.span()
-        if _SENDING.search(text, max(0, start - _NEAR), min(len(text), end + 60)) and not _NOT_AN_ACCOUNT.search(_without_list(text[max(0, start - _MOST_IN_LIST) : start], end - start)[-40:]):
-            found.setdefault(match.group(0)[-4:], match.group(0))
-    return found
+        if (not sending or _SENDING.search(text, max(0, start - _NEAR), min(len(text), end + 60))) and not _NOT_AN_ACCOUNT.search(_without_list(text[max(0, start - _MOST_IN_LIST) : start], end - start)[-40:]):
+            yield match, match.group(0)[-4:], match.group(0)
+
+
+# What says that the account beside it isn't the usual one, or is where somebody's money is to go from now on.
+_ANOTHER = when_used(
+    r"\b(?:new|different|another|other|alternat(?:e|ive)|second(?:ary)?|personal|correct(?:ed)?|right|holding)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct|bank(?:ing)?|details)\b"
+    r"|\b(?:accounts?|acct|bank)\b[^.\n]{0,40}?\b(?:wrong|incorrect|closed|(?:has|have|is)\s+(?:now\s+)?(?:moved|with|at))\b"
+    r"|\bclosed\s+(?:our|my|the)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct)\b|\bno\s+longer\s+(?:us(?:e|ing)|with|bank\w*|at)\b"
+    r"|\bprepaid\s+card\b|\bresend\b|\binstead\b(?!\s+of\s+(?:(?:by|a|paper)\s+){0,2}(?:checks?|cheques?|cards?|cash)\b)|\bfollowing\s+(?:bank\s+)?account\s*,?\s+not\b"
+    r"|\b(?:disregard|ignore|do\s+not\s+use|don't\s+use)\s+(?:the|our|any|all|that)\s+(?:[\w-]+\s+){0,2}?(?:accounts?|acct|bank(?:ing)?|details)\b"
+    r"|\b(?:chang|switch|mov|updat)(?:e|ed|ing)\s+(?:[\w-]+\s+){0,3}?(?:banks?|accounts?|deposits?|dd|payroll)\b",
+    re.IGNORECASE,
+)
+_PAY = r"\b(?:pay|paid|send|sent|wire|transfer|remit|deposit|switch|direct|resend|refund|return)\b"
+_ASKS_TO_PAY = when_used(_PAY + r"|\b(?:pay(?:roll|check|day)|wages|salary|put|update|change|use|key|set|release|process|issue)\b", re.IGNORECASE)
+# "Pay the bill to their new account today, 55512345": no bank words, and still where the money goes.
+_PAY_INTO = when_used(_PAY + r"[^.\n]{0,100}?(?<!\d{7} )\b(?:to|into)\s+(?:(?:[\w'-]+\s+){0,4}?(?:account|acct|bank)\b[^.\n]{0,40})?$", re.IGNORECASE)
+# "55512345 is Harlan's new acct, pay them there".
+_IS_NEW = when_used(r"^\s+is\s+(?:[\w'’]+\s+){1,4}?new\s+(?:bank\s+)?(?:account|acct)\b[^.\n]{0,40}?" + _PAY, re.IGNORECASE)
+# "Did the transfer to 0044120112 go out?" and "We opened the new payroll account" ask for no payment.
+_ASKS_WHETHER = when_used(r"^\W*(?:did|has|was|were)\s+(?:the|that|this|my|our|your)\b", re.IGNORECASE)
+_OPENED = when_used(r"\bwe(?:'ve|\s+have)?\s+(?:just\s+|also\s+)?opened\b", re.IGNORECASE)
+_NINE = when_used(r"(?<!\d)\d{9}(?!\d)")
+_BOOKS = when_used(r"\b(?:g/?l|ledger|cod(?:e|ed|ing)|post(?:ed|ing)?|book(?:ed)?|expensed|expense\s+(?:it|this|them|to|accounts?)|charged?|reclass\w*|journal|accru\w*|cost\s+code)\b", re.IGNORECASE)
+
+
+def _routing_number(digits: str) -> bool:
+    """Nine digits that begin and add up as a US bank's routing number does."""
+    return len(digits) == 9 and digits != "0" * 9 and (digits[:2] <= "12" or "21" <= digits[:2] <= "32" or "61" <= digits[:2] <= "72" or digits[:2] == "80") and sum(int(one) * weight for one, weight in zip(digits, (3, 7, 1) * 3)) % 10 == 0
+
+
+def _heard(store: Store, address: str, email: EmailRecord) -> str:
+    """What an address, or its company, sent before this email: "account" when it gave one, "bills" when it sent two or
+    more and never did, else ""."""
+    from controller_inbox.fraud import FREEMAIL, domain_of
+
+    if not address:
+        return ""
+    domain = domain_of(address)
+    who = {"sender": address} if domain in FREEMAIL or not domain else {"domain": domain}
+    before = email.received_at or ""
+    if store.account_mail_before(before, exclude=email.id, **who, limit=1):
+        return "account"
+    return "bills" if store.bills_before(before, **who) >= 2 else ""
+
+
+_UNSEEN = "Gives an account ending {} to pay, which no earlier email has."
+
+
+def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colleague: bool, ours: Collection[str] = (), leave_out: Iterable[str] = ()) -> str:
+    """"Gives an account ending 2345 to pay, which no earlier email has.", or "". The account is one that no ordinary mail
+    named before this email, and the email says it isn't the usual one, or a colleague asks to pay it or passes on a
+    known vendor's bill with it, or a vendor whose earlier bills had none gives one, here or in a file. No list of
+    wordings: a bill's own bank details, with nothing said of another account, stay quiet. ``own``: what the sender
+    wrote; ``everything``: the thread below it too, where a colleague's "please key it in" has the vendor's letter."""
+    from controller_inbox.fraud import domain_of
+    from controller_inbox.invoices import forwarded_from
+
+    heard = lru_cache(maxsize=1)(lambda: _heard(store, email.sender_email, email))
+
+    def first() -> bool:
+        return heard() == "bills"
+
+    def known(last4: str, whole: str = "") -> bool:
+        came = email.received_at or ""
+        return store.account_was_known(last4, came, exclude=email.id) or bool(whole and store.number_was_known({whole}, came))
+
+    @lru_cache(maxsize=1)
+    def passed_on() -> bool:
+        vendor = forwarded_from(email.body_text or "", {*ours, domain_of(email.sender_email)})[1] if colleague else ""
+        return bool(_heard(store, vendor, email)) and not any(known(last4) for last4 in endings(everything))
+
+    for text, asked in ((own, colleague), (everything, False)):
+        read = set()
+        for match, last4, whole in _places(text, sending=False):
+            start, end = match.span()
+            if (last4, whole) in read or len(read) > 50:
+                continue
+            before, after = text[max(0, start - 240) : start], text[end : end + 80]
+            sentence = re.split(r"[.!?]\s|\n[ \t]*\n", before)[-1]
+            # "Ally 124003116, 1103384421": a routing number beside it that nobody called one.
+            # Not a PO or a permit number that happens to add up as one.
+            nines = [(start - 25 + one.start(), one.group(0)) for one in _NINE.finditer(before[-25:].rjust(25))] + [(end + one.start(), one.group(0)) for one in _NINE.finditer(after[:25])]
+            beside = [number for at, number in nines if (label := _NOT_AN_ACCOUNT.search(text[max(0, at - 40) : at])) is None or _ROUTING.search(label.group(0))]
+            if _routing_number(whole) and any(8 <= len(number) <= 17 for number in re.findall(r"\d+", before[-25:] + " " + after[:25])):
+                continue
+            routed = any(map(_routing_number, beside))
+            says_new = bool(asked and _IS_NEW.search(after))
+            banked = routed or says_new or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
+            if not banked or (_BOOKS.search(before[-_NEAR:]) and not routed) or _MOVED.search(sentence + after) or _ASKS_WHETHER.search(sentence):
+                continue
+            if colleague and _OPENED.search(sentence) and not re.search(_PAY, before + after, re.IGNORECASE):
+                continue
+            # A vendor whose account is known is ``changed``'s, but not a number typed bare, which that doesn't read.
+            if not (says_new or _ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after))
+                    or (text is own and (first() or (whole and routed and heard()))) or (text is not own and passed_on())):
+                continue
+            read.add((last4, whole))
+            if not known(last4, whole):
+                return _UNSEEN.format(last4)
+    for last4 in {last4 for one in given(email, "", leave_out=leave_out) for last4 in one}:
+        if first() and not known(last4):
+            return _UNSEEN.format(last4)
+    return ""
 
 
 def _without_list(before: str, digits: int) -> str:
@@ -205,23 +335,23 @@ def of_held(store: Store, email: EmailRecord, own: str, *, colleague: bool) -> s
 
 # A number as long as an account's, whole or in groups ("5580 216 640", "5580.216.640"), or an IBAN; not part of a word, a
 # code or an amount. After a comma, seven digits or more are no part of an amount ("061000104,5580216640").
-_TYPED = re.compile(
+_TYPED = when_used(
     r"(?<![A-Za-z0-9$\u20ac\u00a3+])(?<![$\u20ac\u00a3] )(?<!\d\.)(?:(?P<iban>[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?)|\d{7,17}|(?<!\d,)(?:\d{2,6}(?:[ \u00a0\u2010-\u2014-]\d{2,6}){1,7}|\d{2,6}(?:\.\d{2,6}){2,7}))(?![A-Za-z0-9]|\.\d|,\d(?!\d{6})|-(?!\d{9}(?![\d-]))\d)"
 )
-_CODE_BEFORE = re.compile(r"(?:\b(?!(?:ACH|ACCT|BANK|WIRE|ABA|RTN)\b)[A-Z]{1,5}|\w*\d\w*)[-_/]$")  # "INV-5512346640"; not "routing 061000104/5580216640"
-_ROUTING_BEFORE = re.compile(r"(?<!\d)\d{9}[/-]$")
+_CODE_BEFORE = when_used(r"(?:\b(?!(?:ACH|ACCT|BANK|WIRE|ABA|RTN)\b)[A-Z]{1,5}|\w*\d\w*)[-_/]$")  # "INV-5512346640"; not "routing 061000104/5580216640"
+_ROUTING_BEFORE = when_used(r"(?<!\d)\d{9}[/-]$")
 # "12-22-2026", "2026.12.22", "1.556.640": a day, or an amount as written abroad.
-_DAY_OR_AMOUNT = re.compile(r"(?:\d{1,2}([-. ])\d{1,2}\1(?:19|20)\d\d|(?:19|20)\d\d([-. ])\d{1,2}\2\d{1,2}|\d{1,3}(?:\.\d{3})+)$")
+_DAY_OR_AMOUNT = when_used(r"(?:\d{1,2}([-. ])\d{1,2}\1(?:19|20)\d\d|(?:19|20)\d\d([-. ])\d{1,2}\2\d{1,2}|\d{1,3}(?:\.\d{3})+)$")
 # What a number is when it is no account. "invoice_numbers: 5512346640" is how CloseDesk itself writes it.
-_LABEL = re.compile(
+_LABEL = when_used(
     r"(?:\b(?:invoices?|inv|bill|p\.?o\.?|purchase\s+orders?|orders?|job|ticket|tracking|ref(?:erences?)?|confirmation|case|permit|policy|g/?l|ledger|tel|phone|mobile|cell|fax)(?:[\s_-]*(?:numbers?|nos?|id|is|at|on)\b)*"
     r"|\b(?:check|cheque)[\s_-]*(?:#|numbers?\b|no\b)"
     r"|\b(?:call|text|phone|reach)\s+(?:(?:me|us|him|her|them|\w+)\s+)?(?:at|on)"
     r"|(?:^|[\n|,;]\s*|\s)[tcmpofwd][:.])[\s:#.=\"'\[(-]*$",
     re.IGNORECASE,
 )
-_EARLIER_IN_LIST = re.compile(r"(\d{7,17})(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)$")
-_ABROAD = re.compile(r"\+\d[\d\s()-]{0,14}$")
+_EARLIER_IN_LIST = when_used(r"(\d{7,17})(?:\s*[,;&]\s*(?:and\s+)?|\s+and\s+)$")
+_ABROAD = when_used(r"\+\d[\d\s()-]{0,14}$")
 _PHONE_GROUPS = {(3, 3, 4), (3, 4), (5, 4)}  # and a ZIP+4
 _MOST_IN_LIST = 400  # characters
 _STORES = memo.LRU(4)

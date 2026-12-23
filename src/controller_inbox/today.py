@@ -34,6 +34,28 @@ FOCUS_SHOWN = 100
 _CAUTIONS = CAUTION_FLAGS
 
 
+# How many early-payment discounts Today names; the rest are on Bills to pay.
+_DISCOUNTS_SHOWN = 3
+
+
+def discounts_soon(store: Store, settings: Settings, as_of: date) -> dict[str, Any]:
+    """The discounts for paying early that end within a week, the first first (bills.py says which)."""
+    from controller_inbox import bills, discounts
+
+    # Working out the bills takes a moment: it isn't done for Today when no bill's mail speaks of a discount.
+    if not store.any_speaks_of(store.unpaid_invoice_ids(), discounts.WORDS):
+        return {"rows": [], "more": 0}
+    found = bills.board(store, settings, as_of)
+    soon = sorted(
+        (bill for group in found["groups"] for bill in group["bills"] if bill["discount"] and bill["discount"]["soon"] and not bill["later"]),
+        key=lambda bill: (bill["discount"]["day"], -(bill["discount"]["saving"] or 0)),
+    )
+    return {
+        "rows": [{"id": bill["id"], "vendor": bill["vendor"], "invoice": bill["invoice"], "line": bill["discount"]["line"]} for bill in soon[:_DISCOUNTS_SHOWN]],
+        "more": max(0, len(soon) - _DISCOUNTS_SHOWN),
+    }
+
+
 def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]) -> dict[str, Any]:
     """The day's line and bar, what comes next once it is done, and the line on what came in. ``payload``: the digest as
     of ``as_of``, whole (``services.digest_now``)."""
@@ -42,7 +64,8 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
     ids = [row["email_id"] for row in left]
     record = _seen(store, as_of, ids)
     held_off = store.undecided_ids() - {row["email_id"] for row in rows}  # its task ticked, and still held: not dealt with
-    put_away, dealt = _dealt_with(store, [one for one in record["seen"] if one not in set(ids) and one not in held_off])
+    here = set(ids)  # once: asked of everything seen today, thousands in a big mailbox
+    put_away, dealt = _dealt_with(store, [one for one in record["seen"] if one not in here and one not in held_off])
     finished = not left and bool(put_away or dealt)
     late_bills, following = _what_next(store, settings, as_of) if not left else (0, [])
     lead, rest = first_line(
@@ -64,6 +87,7 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
         "finished": finished,
         "held_off": len(held_off),
         "next": following if finished else [],
+        "discounts": discounts_soon(store, settings, as_of),
         "came_in": came_in(store, payload),
         "undo": len(store.done_ids() & set(record["filed"])) if record["filed"] else 0,
     }
@@ -76,8 +100,10 @@ def first_line(
     """Today's first line, and the sentences after it."""
     if left:
         lead = f"New since you finished: {left}." if new else f"{left} left today."
-        said = [f"{overdue} {_are(overdue)} overdue." if overdue else "", f"{held} {_are(held)} held as possible payment fraud." if held else "",
-                f"{held_off} more {_are(held_off)} held as possible payment fraud." if held_off else ""]
+        # One sentence for all that is held, on the list or off it (its task ticked, the question not answered).
+        kept = held + held_off
+        said = [f"{overdue} {_are(overdue)} overdue." if overdue else "",
+                f"{kept}{' more' if not held else ''} {_are(kept)} held as possible payment fraud." if kept else ""]
     else:
         still = [
             f"{_count(held_off, 'email')} {_are(held_off)} still held as possible payment fraud" if held_off else "",

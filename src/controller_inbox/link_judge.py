@@ -42,6 +42,7 @@ from controller_inbox.local_llm import (
     reply_budget,
 )
 from controller_inbox.models import EmailRecord
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
 log = logging.getLogger(__name__)
@@ -52,7 +53,7 @@ WINDOW_DAYS = 45
 RECENT_DAYS = 30
 MAX_SECONDS = 180
 
-_REPLY_PREFIX = re.compile(r"^\s*((re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
+_REPLY_PREFIX = when_used(r"^\s*((re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
 _STOP = frozenset(
     """a an and are as at be by for from has have in is it of on or our please re fw fwd the this to we with you your
     hi hello thanks thank regards attached attachment see below email message update urgent""".split()

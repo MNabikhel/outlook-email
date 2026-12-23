@@ -3,7 +3,7 @@
    Each change goes to the same server code as the classic form; the page is then drawn again from what the
    server says now, with a line under the change saying what happened. */
 
-import { $, $$, h, icon, plural, replace, saveFrom, skeletonReader, toast } from "./dom.js";
+import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast, confirmAfterKeys } from "./dom.js";
 import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
@@ -17,7 +17,7 @@ const SHORTCUTS = [
   ["c", "Show or hide Ask CloseDesk"],
   ["u or Esc", "Back to the list"],
   ["[", "Collapse the side bar"],
-  ["g then t, i, n, r, a, k, l, m, f, c, b, d, s", "Go to Today, Important, Informational, Reference, All mail, Tasks, Later, Calendar, Fraud, AP coding, Bills, Digest, Settings"],
+  ["g then t, i, n, r, a, k, l, m, f, c, b, e, d, s", "Go to Today, Important, Informational, Reference, All mail, Tasks, Later, Calendar, Fraud, AP coding, Bills, Month-end, Digest, Settings"],
   ["?", "All shortcuts"],
 ];
 
@@ -411,7 +411,7 @@ export function createSettings(ctx) {
       "form",
       { class: "set-form", onsubmit: submit },
       choices("profile", options, data.profile.current, { label: "What kind of inbox is this?" }),
-      actions("profile", h("button", { type: "submit", id: "set-profile-save", class: "btn btn-primary btn-sm" }, "Save"))
+      actions("profile", h("button", { type: "submit", id: "set-profile-save", class: "btn btn-primary btn-sm", "aria-label": "Save inbox kind" }, "Save"))
     );
     return section(
       "profile",
@@ -449,7 +449,7 @@ export function createSettings(ctx) {
         },
       },
       field("Time zone", "set-tz", select, preview),
-      actions("timezone", h("button", { type: "submit", id: "set-timezone-save", class: "btn btn-primary btn-sm" }, "Save"))
+      actions("timezone", h("button", { type: "submit", id: "set-timezone-save", class: "btn btn-primary btn-sm", "aria-label": "Save time zone" }, "Save"))
     );
     return section(
       "timezone",
@@ -518,7 +518,7 @@ export function createSettings(ctx) {
       "model",
       "Local model",
       "chat",
-      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the short packet the scripts pull from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
+      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the text CloseDesk takes from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
         (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
       h("div", { class: "set-banner-row" }, banner, recheck),
       status("model"),
@@ -531,7 +531,7 @@ export function createSettings(ctx) {
         "details",
         { class: "set-more" },
         h("summary", null, "How CloseDesk uses the model"),
-        h("p", null, "The fast scripts pull text, amounts, dates, and file types, then file a draft. The model reads that short packet — never the raw files — and writes the category, folder, a one-line summary, and tasks. The most important mail is read first."),
+        h("p", null, "CloseDesk first reads the text, amounts and dates itself and files the email. The model is then given that text, never the files, and writes the category, folder, a one-line summary, and tasks. The most important mail is read first."),
         h("p", null, "In ", b("Ask CloseDesk"), ", the model reads the text pulled from attachments (PDF pages, workbook cells and formulas, Word drafts with tracked changes, slides) and can open other emails and their files to answer. It notes what it finds and checks its answer against those notes. Files on an email flagged as possible fraud are never given to it."),
         h("p", null, "Guard rails that hold even with a small model:"),
         h(
@@ -647,7 +647,7 @@ export function createSettings(ctx) {
       },
       h("h3", { class: "set-sub" }, "Context and wait"),
       h("p", { class: "set-fit", id: "set-fit-line" }, fit.line),
-      h("div", { class: "set-inline" }, h("label", { class: "set-label", for: "set-wait-minutes" }, "Wait up to"), minutes, h("span", null, "minutes"), h("button", { type: "submit", id: "set-model-wait-save", class: "btn btn-primary btn-sm" }, "Save"),
+      h("div", { class: "set-inline" }, h("label", { class: "set-label", for: "set-wait-minutes" }, "Wait up to"), minutes, h("span", null, "minutes"), h("button", { type: "submit", id: "set-model-wait-save", class: "btn btn-primary btn-sm", "aria-label": "Save the wait" }, "Save"),
         fit.yours ? h("button", { type: "button", id: "set-model-wait-auto", class: "btn btn-sm", onclick: (event) => save("wait", "/api/settings/model-wait", { model: fit.model, minutes: null }, event.currentTarget) }, "Automatic") : null),
       h("p", { class: "set-help", id: "set-wait-help" }, "How long CloseDesk waits for this model: for Ask CloseDesk to read a question and its files before it writes a word, and between words while it reads new mail. A file's summary or a related-mail check is written whole before anything comes back, so it waits at least this long, and longer when the model needs it. CloseDesk works the wait out from how fast the model has been on this computer, or from its size; a wait you set is kept for this model."),
       h("div", { class: "set-actions" }, status("wait"))
@@ -713,7 +713,7 @@ export function createSettings(ctx) {
       slider,
       h("div", { class: "set-ticks", "aria-hidden": "true" }, steps.map((step) => h("span", null, step.tokens ? `${step.tokens / 1024}k` : "Off"))),
       capacity,
-      actions("context", h("button", { type: "submit", id: "set-context-save", class: "btn btn-primary btn-sm" }, "Save")),
+      actions("context", h("button", { type: "submit", id: "set-context-save", class: "btn btn-primary btn-sm", "aria-label": "Save context length" }, "Save")),
       h("p", { class: "set-help" }, "A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.")
     );
     return section(
@@ -784,7 +784,7 @@ export function createSettings(ctx) {
       h("div", { class: "set-label" }, "Read scans with the model"),
       choices("vision-mode", modes, v.mode, { stack: true, label: "Read scans with the model" }),
       select ? field("Model that reads pages", "set-vision-model", select) : null,
-      actions("vision", h("button", { type: "submit", id: "set-vision-save", class: "btn btn-primary btn-sm" }, "Save"), v.pages_read ? h("span", { class: "set-help" }, `${plural(v.pages_read, "page")} read both ways so far.`) : null)
+      actions("vision", h("button", { type: "submit", id: "set-vision-save", class: "btn btn-primary btn-sm", "aria-label": "Save reading scans" }, "Save"), v.pages_read ? h("span", { class: "set-help" }, `${plural(v.pages_read, "page")} read both ways so far.`) : null)
     );
     return section(
       "vision",
@@ -900,7 +900,7 @@ export function createSettings(ctx) {
         pathRow("Attachments saved apart", `${f.attachments}/<same name as the message>/`),
       ]),
       h("p", { class: "set-help" }, "Anything that cannot be read goes to the folder above with a note saying why."),
-      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-primary btn-sm", disabled: running, onclick: () => ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
+      h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
     );
   }
 
@@ -924,14 +924,21 @@ export function createSettings(ctx) {
     const c = data.cost_codes;
     const open = async (event) => {
       const button = event.currentTarget;
-      button.disabled = true;
+      // Busy, not switched off: switching it off would drop the keyboard off the page.
+      if (button.getAttribute("aria-disabled") === "true") return;
+      button.setAttribute("aria-disabled", "true");
+      const keys = document.activeElement === button;
       try {
         const reply = await postJSON("/coding/open");
         flash = { id: "cost-codes", tone: reply.ok ? "ok" : "error", text: reply.message };
       } catch (error) {
         flash = { id: "cost-codes", tone: "error", text: `${inSentence(error, (why) => `Couldn't open the workbook from here (${why}).`)} It is at ${c.workbook}.` };
       }
-      if (ctx.isShown()) draw();
+      button.removeAttribute("aria-disabled");
+      if (!ctx.isShown()) return;
+      draw();
+      // The page is drawn again: the keys go to the same button.
+      if (keys) [...root.querySelectorAll("button")].find((one) => one.textContent === button.textContent)?.focus({ preventScroll: true });
     };
     return section(
       "cost-codes",
@@ -940,7 +947,7 @@ export function createSettings(ctx) {
       "",
       h("p", null, "Keep your JDE cost codes in the workbook below: one row each, with ", b("Description"), " and ", b("Cost Code"), " (for example ", code("1100.6110.100"), "). Every AP invoice is checked against it, and the email page shows the code with ", b("Confirm"), " and ", b("Revise"), "."),
       facts([pathRow("Workbook", c.workbook), ["To review", `${c.counts.review || 0} · confirmed ${c.counts.confirmed || 0}`]]),
-      actions("cost-codes", h("button", { type: "button", class: "btn btn-sm", onclick: open }, icon("external", 14), "Open workbook"), h("a", { class: "btn btn-sm btn-quiet", href: "/app/coding", dataset: { nav: "" } }, "Go to AP coding", icon("right", 14)))
+      actions("cost-codes", h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: open }, icon("external", 14), "Open workbook"), h("a", { class: "btn btn-sm btn-quiet", href: "/app/coding", dataset: { nav: "" } }, "Go to AP coding", icon("right", 14)))
     );
   }
 
@@ -1149,7 +1156,7 @@ export function createSettings(ctx) {
       h("label", { class: "set-check" }, subfolders, h("span", { class: "set-check-text" }, "Include the subfolders of the folders picked")),
       actions(
         "outlook-more",
-        h("button", { type: "submit", id: "set-outlook-more-save", class: "btn btn-primary btn-sm" }, "Save"),
+        h("button", { type: "submit", id: "set-outlook-more-save", class: "btn btn-primary btn-sm", "aria-label": "Save Outlook choices" }, "Save"),
         h("button", { type: "button", id: "set-outlook-check", class: "btn btn-sm", onclick: check }, icon("refresh", 14), folders.length ? "Check Outlook again" : "Check Outlook")
       )
     );
@@ -1159,9 +1166,10 @@ export function createSettings(ctx) {
       checked: o.calendar,
       saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box, { settled }),
     });
-    const disconnect = (event) => {
-      if (!window.confirm("Stop reading Outlook? The mail CloseDesk copied stays here. Meetings read from your Outlook calendar are removed from CloseDesk's calendar (not from Outlook). Connecting again asks again.")) return;
-      save("outlook", "/api/settings/outlook/disconnect", {}, event.currentTarget, { busyText: "Disconnecting…", after: () => (draft = null) });
+    const disconnect = async (event) => {
+      const button = event.currentTarget;
+      if (!(await confirmAfterKeys("Stop reading Outlook? The mail CloseDesk copied stays here. Meetings read from your Outlook calendar are removed from CloseDesk's calendar (not from Outlook). Connecting again asks again."))) return;
+      save("outlook", "/api/settings/outlook/disconnect", {}, button, { busyText: "Disconnecting…", after: () => (draft = null) });
     };
     return section(
       "outlook",
@@ -1255,7 +1263,9 @@ export function createSettings(ctx) {
     });
     document.body.append(dialog);
     dialog.showModal();
-    $("button[value=connect]", dialog).focus();
+    // Cancel has the keys, as "Not now" does on the update question: Enter pressed twice on "Connect to Outlook"
+    // mustn't agree to it.
+    $("button[value=cancel]", dialog).focus();
   }
 
   function sample() {
@@ -1264,7 +1274,10 @@ export function createSettings(ctx) {
       save("sample", "/api/settings/sample", {}, event.currentTarget, {
         busyText: "Loading…",
         // The whole mailbox changed: start the workspace again on Today, as the classic page goes to its dashboard.
-        after: () => setTimeout(() => location.assign("/app"), 600),
+        after: () => {
+          keysAfterReload();
+          setTimeout(() => location.assign("/app"), 600);
+        },
       });
     return section(
       "sample",

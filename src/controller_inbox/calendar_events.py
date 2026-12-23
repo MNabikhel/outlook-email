@@ -31,6 +31,8 @@ from functools import cache
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from controller_inbox.patterns import when_used
+
 WINDOW_BACK = timedelta(days=90)
 WINDOW_AHEAD = timedelta(days=180)
 MAX_OCCURRENCES = 400  # of one repeating meeting in the window
@@ -133,7 +135,7 @@ def from_ics(
     return out[:limit]
 
 
-_MIDNIGHT = re.compile(r"(\d{8})T0000(?:00)?Z?")
+_MIDNIGHT = when_used(r"(\d{8})T0000(?:00)?Z?")
 
 
 def _as_all_day(event: dict, zones: dict) -> None:
@@ -1232,7 +1234,7 @@ def utc_range(first: date, last: date, tz) -> tuple[str, str]:
 
 _TITLE_NOISE = frozenset("""meeting call sync review weekly daily monthly catch up catchup check in checkin with and the for
 of on re fw fwd invitation invite updated accepted tentative declined canceled cancelled zoom teams all""".split())
-_TITLE_WORD = re.compile(r"[A-Za-z][A-Za-z0-9&'-]{2,}|\d{3,}")
+_TITLE_WORD = when_used(r"[A-Za-z][A-Za-z0-9&'-]{2,}|\d{3,}")
 
 
 def _title_words(text: str) -> list[str]:
