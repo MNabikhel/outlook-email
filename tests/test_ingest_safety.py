@@ -205,7 +205,7 @@ def test_run_command_end_to_end(settings, monkeypatch, capsys):
 
     assert main(["tool", "focus"]) == 0
     focus = json.loads(capsys.readouterr().out)
-    assert focus["do_not_process"][0]["subject"] == "Updated banking instructions"
+    assert focus["do_not_process"][0]["subject"] == "Held as possible payment fraud", "a model reads this: not the subject itself"
     assert focus["focus"][0]["label"] == "Verify by phone"
 
     assert main(["llm-check"]) == 1
