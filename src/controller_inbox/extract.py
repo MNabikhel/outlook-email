@@ -32,7 +32,7 @@ _ID_TAIL = r"(?:(?!_(?:19|20)\d{2}(?:-\d{2}-\d{2}|[01]\d[0-3]\d)(?!\d))[-_](?=[A
 # "Invoice Number: 12345", "PO No. 4500123", "Invoice-No. 12345", "Invoice: No. 4711", "Invoice N. 4433": the label
 # word is read whole, also after a separator, and the separators are no letters, so a number's own N or O stays
 # ("NW-88001", "ON-7731", "NO-7788"). "No" is the label only before a space, a dot, a colon, a "#" or a digit.
-_NUMBER_WORD = r"(?:[\s#:._-]*(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.))\.?)?"
+_NUMBER_WORD = r"(?:[\s#:._-]*(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|ref(?:erence)?(?![^\W_]))\.?)?"
 # Numbers with a slash: "2026/1187", "INV/2026/00412". Only after a year or a word of letters: "10482/10483" is two
 # invoices, and "2026/12/18" a date.
 _SLASHED = r"(?:19|20)\d{2}/\d{2,8}(?![\d/])|[A-Z]{2,6}(?:/\d{2,8}){1,3}(?![\d/])"
@@ -194,14 +194,14 @@ AMOUNT_CELL_RE = when_used(
 # A workbook's own row for what is owed, "A10: Total Due | B10: not listed | D10: 510". Excel writes 510 and 4500.5
 # without the cents, so here a whole figure counts: after one of these labels, and as the last thing on its row.
 _SHEET_OWED_RE = when_used(
-    r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|net[ \t]+due[ \t]+this[ \t]+(?:request|application|draw)|invoice[ \t]+total|grand[ \t]+total)[ \t]*:?[ \t]*"
+    r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|net[ \t]+due[ \t]+this[ \t]+(?:request|application|draw)|invoice[ \t]+total|grand[ \t]+total|total[ \t]*\(?(?:£|€|\$|gbp\b)\)?)[ \t]*:?[ \t]*"
     r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
-    r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9])?|[0-9]{1,9}(?:\.[0-9])?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
+    r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
 _SHEET_ONE_DECIMAL = when_used(
-    r"(\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*(?:(?:grand|invoice)[ \t]+)?(?:total|(?:amount|balance)[ \t]+due)[ \t]*:?[ \t]*"
+    r"(\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*(?:(?:grand|invoice)[ \t]+)?(?:total(?:[ \t]*\(?(?:£|€|\$|gbp\b)\)?)?|(?:amount|balance)[ \t]+due)[ \t]*:?[ \t]*"
     r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*[0-9][0-9,]{0,11}\.[0-9])(?=[ \t]*(?:\||\(=|$))",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -404,7 +404,7 @@ _HEADINGS = when_used(r"(?<![\w#])(?:(?:" + "|".join(label for label, _under in 
 # named after the worksheet's ("A3: Due date | B3: 2027-01-08") or the block's first row ("Ref #: Pay by | KP-1: 11/15/2026").
 _PAIR = when_used(r"^(?:[^|:\n]{1,60}:[ \t]*)?([A-Za-z][A-Za-z.# /-]{2,40}?)[ \t]*:?[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?([^|\n:]{1,60})$", re.MULTILINE)
 _PAIR_LABEL = when_used(
-    r"(?:invoice|inv\.?|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|"
+    r"(?:invoice|inv\.?|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|(?:invoice|inv\.?)\s+ref(?:erence)?\.?|"
     r"(?:(?:invoice|inv\.?|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+(?:date|by|on))?|date\s+due|"
     r"(?:pay(?:ment)?|remit|respond)\s+by|(?:sub-?\s?|grand\s+|invoice\s+)?total(?:\s+(?:amount\s+)?(?:due|payable))?|"
     r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)(?:\s+by\s+you)?|balance\s+to\s+pay|now\s+(?:payable|to\s+pay)|pay\s+this\s+amount|"
@@ -415,7 +415,7 @@ _PAIR_LABEL = when_used(
 _MONEY_LABEL = when_used(r"(?i)total|amount|balance|limit|received|year|net\s|minimum")
 # A worksheet's label in one cell and its value in the next, with more cells after: "A1: Invoice number | B1: SF-11802 | …".
 _LABEL_CELL = when_used(
-    r"(?:^|\|)[ \t]*[A-Z]{1,3}\d{1,6}:[ \t]*(inv(?:oice|\.)?[ \t]*(?:number|no\.?|num\.?|#)|(?:payment[ \t]+)?due[ \t]+date|date[ \t]+due|p\.?o\.?[ \t]*(?:number|no\.?|#))"
+    r"(?:^|\|)[ \t]*[A-Z]{1,3}\d{1,6}:[ \t]*(inv(?:oice|\.)?[ \t]*(?:number|no\.?|num\.?|#|ref(?:erence)?\b\.?)|(?:payment[ \t]+)?due[ \t]+date|date[ \t]+due|p\.?o\.?[ \t]*(?:number|no\.?|#))"
     r"[ \t]*:?[ \t]*\|[ \t]*[A-Z]{1,3}\d{1,6}:[ \t]*([^|\n]{1,60})",
     re.IGNORECASE | re.MULTILINE,
 )

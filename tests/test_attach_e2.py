@@ -24,3 +24,26 @@ TODAY = date(2026, 12, 22)
 )
 def test_the_sum_left_to_pay(text, owed):
     assert extract_fields(text, as_of=TODAY).payable == owed
+
+
+@pytest.mark.parametrize(
+    "text, total",
+    [
+        ("A1: INVOICE | B1: 44\nD19: TOTAL £ | E19: 640.5", 640.5),
+        ("A1: INVOICE | B1: 44\nD19 (Rate): TOTAL (GBP) | E19 (Amount): 1,020", 1020.0),
+    ],
+)
+def test_a_sheets_total_with_its_currency_in_the_label(text, total):
+    assert total in extract_fields(text, as_of=TODAY).amounts
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Invoice ref: QX-4410\nTotal due: £10.00", "A3: Invoice ref | B3: QX-4410\nA4: Total due | B4: 10.00"],
+)
+def test_an_invoice_ref_is_the_invoices_number(text):
+    assert extract_fields(text, as_of=TODAY).invoice_numbers == ["QX-4410"]
+
+
+def test_invoice_reference_in_a_sentence_names_no_number():
+    assert extract_fields("Please quote the invoice reference when you pay.", as_of=TODAY).invoice_numbers == []
