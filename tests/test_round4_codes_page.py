@@ -55,3 +55,12 @@ def test_an_old_page_saves_no_code_on_mail_that_is_no_invoice_any_more(settings,
     for body in ({"shown": ["1100.6420"]}, {"codes": ["1100.6420"]}):
         assert _post(client, body).status_code == 400
     assert _saved(store) is None
+
+
+def test_confirming_a_long_split_keeps_every_code(settings, store):
+    rows = [(f"Line {number}", f"1100.{6000 + number}") for number in range(1, 26)]
+    client = _set_up(settings, store, codes=rows, text="AP stamp: " + " ".join(code for _, code in rows))
+    shown = [code for _, code in rows]
+    assert _saved(store) == ("suggested", shown)
+    assert _post(client, {"shown": shown}).status_code == 200
+    assert _saved(store) == ("confirmed", shown)

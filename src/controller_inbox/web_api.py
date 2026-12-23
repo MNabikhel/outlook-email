@@ -1375,7 +1375,7 @@ def register_workspace(
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):
         # "codes": those picked; "shown", when the suggestion is confirmed: the codes the page suggested.
-        codes, shown = ([str(code) for code in data[name]][:20] if isinstance(data.get(name), list) else None for name in ("codes", "shown"))
+        codes, shown = ([str(code) for code in data[name]][:500] if isinstance(data.get(name), list) else None for name in ("codes", "shown"))
         with service_errors():
             notice = services.code_invoice(store, settings, email_id, codes, shown=shown)
         return answer(notice)
