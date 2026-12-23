@@ -42,7 +42,7 @@ _ELSEWHERE = when_used(
 # The writer's own plan, or a time they are away: "I'll send it Thursday", "I'm out Friday", "we will ship Monday".
 _THEIR_OWN = when_used(
     r"\b(?:i|we|he|she|they|it)(?:'ll|'m|'re|\s+will|\s+am|\s+are|\s+can|\s+could|\s+may|\s+might|\s+plan\s+to|\s+should)\b(?!\s+(?:need|have\s+to|try\s+(?:again|to\s+charge)|charge|start\s+adding|start\s+charging|be\s+(?:charged|paused|suspended|closed|cancel|out\s+of\s+compliance)))[^.?!;\n]{0,80}$|"
-    r"\b(?:out|away|off|(?<!to be )back|leave|leaves|leaving|free|available)\s+(?:of\s+(?:the\s+)?office\s+)?(?:on|until|till|from|after|by|all)?\s*$",
+    r"\b(?:out|away|(?<!shut )(?<!cut )(?<!turned )off|(?<!to be )back|leave|leaves|leaving|free|available)\s+(?:of\s+(?:the\s+)?office\s+)?(?:on|until|till|from|after|by|all)?\s*$",
     re.IGNORECASE,
 )
 _AWAY_UNTIL = when_used(r"\b(?:out|away|off|closed)\s+(?:of\s+(?:the\s+)?office\s+)?(?:until|till?)\s+(?:\w+,\s+)?$", re.IGNORECASE)

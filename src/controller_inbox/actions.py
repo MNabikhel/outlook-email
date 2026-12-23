@@ -947,6 +947,7 @@ _DEAL_WITH_IT = when_used(
     r"\b(?:pay(?:s|ing|ment|ments|able)?|paid|remit\w*|settl\w+|(?:the\s+)?money|cheques?|checks?|cash|transfer|wire|zelle|venmo|funds?|deposit|process\w*|approv\w+|enter(?:ed)?|code|book|fund|"
     r"(?:payment\s+|pay\s+|your\s+|the\s+next\s+|\w+day'?s\s+)run|need(?:ed)?\s+(?:it|this|that|them)|clear\s+(?:the|this|our)\s+balance|(?:sort|get|put|have|take\s+care\s+of)\s+(?:\w+\s+){0,2}?(?:it|this|that|them|one)\b|(?:it|this)\s+(?:goes|to\s+go)\s+out|due(?!\s+(?:for|to)\b)|"
     # What stops if it isn't paid, or when the card is tried again.
+    r"cut-?\s?off(?:\s+(?:date|day|time))?\s+is|(?:be|is|are|get)\s+(?:suspended|disconnected|terminated|cancell?ed|shut\s+off|cut\s+off|turned\s+off)|your\s+account\s+(?:closes|will\s+(?:be\s+closed|close))|"
     r"(?:keep|have|lose)\s+(?:your\s+)?access|(?:access|service|account|plan)\s+(?:ends|stops|until)|try\s+(?:it\s+|the\s+card\s+|again\s+)?again|update\s+(?:your\s+|the\s+)?(?:payment|card)|"
     r"(?:would|will)\s+be\s+(?:good|great|ideal|perfect|best)(?=\W*$))\b",
     re.IGNORECASE,
