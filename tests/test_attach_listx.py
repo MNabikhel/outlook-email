@@ -8,7 +8,7 @@ import pytest
 
 from controller_inbox import bills, who_owes
 from controller_inbox.extract import extract_fields
-from test_bills import _bill, _groups, _listed, _note, _original
+from test_bills import _bill, _groups, _note, _original
 
 TODAY = date(2026, 12, 23)
 
@@ -59,7 +59,7 @@ def _bills(store, settings):
 
 @pytest.mark.parametrize("first, second, said", [("2027-01-20", "2027-01-05", True), ("2027-01-05", "2027-01-20", False), ("2027-01-05", "2027-01-05", False)])
 def test_an_earlier_day_on_a_later_copy_is_said(store, settings, first, second, said):
-    a = _bill(store, settings, "HB-77", f"Amount due: $450.00\nDue date: {first}", days=3)
+    _bill(store, settings, "HB-77", f"Amount due: $450.00\nDue date: {first}", days=3)
     _bill(store, settings, "HB-77", f"Amount due: $450.00\nDue date: {second}", days=1)
     counted = [bill for bill in _bills(store, settings).values() if bill["counted"]]
     assert len(counted) == 1 and counted[0]["due"] == first
@@ -90,3 +90,45 @@ def test_two_due_dates_on_one_bill_are_said(store, settings):
 )
 def test_instalments_discounts_and_the_same_day_twice_get_no_note(store, settings, body):
     assert "two due days" not in _only_note(store, settings, body)
+
+
+def _read(text):
+    return extract_fields(text, as_of=TODAY)
+
+
+@pytest.mark.parametrize("text", ["2 100 200,00 €", "Conseil 2 100 200,00 €", "Services\n2 100 200,00 €"])
+def test_a_figure_that_may_start_with_a_quantity_gives_no_amount(text):
+    assert _read(text).amounts == []
+
+
+@pytest.mark.parametrize(
+    "text, amount",
+    [("Total 2 100 200,00 €", 2100200.0), ("Montant à payer : 2 100 200,00 €", 2100200.0), ("Total TTC\n2 100 200,00 €", 2100200.0), ("Conseil 3 500,00 €", 3500.0)],
+)
+def test_a_large_sum_by_its_name_still_reads(text, amount):
+    assert amount in _read(text).amounts
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Total 3 500 €", "Total 3 500 EUR", "Total TTC : 3 500 €", "Montant total\n3 500 €", "Total TTC | 3 500 €", "Net à payer 3 500 EUR"],
+)
+def test_a_total_without_cents_is_read(text):
+    assert _read(text).amounts == [3500.0]
+
+
+@pytest.mark.parametrize("text", ["Total 3 500 pcs", "Commande de 3 500 €uros en stock", "Qty Price Total\n3 500 €", "Lot 3 500 €"])
+def test_other_figures_without_cents_are_left(text):
+    assert 3500.0 not in _read(text).amounts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Invoice Date | Due Date\n12/01/2026 | Dec 15\nTotal: $50.00",
+        "Invoice Date    Due Date\n12/01/2026    Dec 15\nInvoice INV-5\nTotal: $50.00",
+        "Invoice Date\tDue Date\nDecember 1, 2026\tDecember 15\nTotal $50.00",
+    ],
+)
+def test_the_day_under_a_heading_goes_by_the_invoice_date_beside_it(text):
+    assert _read(text).due_dates == ["2026-12-15"]

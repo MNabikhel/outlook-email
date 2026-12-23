@@ -346,7 +346,7 @@ _COLUMNS = (
     (r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?(?!\w)|number|id\b)", r"(?=[\w/.-]*\d)[\w/.-]+"),
     (r"(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?(?:\s*(?:#|no\.?(?!\w)|number))?", r"(?=[\w/.-]*\d)[\w/.-]+"),
     (r"(?:customer|account|order|reference|ref\.?)\s*(?:#|no\.?(?!\w)|number|id\b)", r"[*\w/.-]+"),
-    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:(?:invoice|inv\.?|bill(?:ing)?|statement|issued?|order|ship(?:ping|ped)?|service|posting)\s+)?date|tax\s+point", _ANY_DATE),
+    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:(?:invoice|inv\.?|bill(?:ing)?|statement|issued?|order|ship(?:ping|ped)?|service|posting)\s+)?date|tax\s+point", _ANY_DATE + "|" + _MONTH_DAY + r"(?![ \t]*,?[ \t]*\d)"),
     (r"(?:(?:total|invoice)\s+)?(?:amount|balance)(?:\s+due)?|(?:grand\s+)?total(?:\s+amount)?(?:\s+due)?", _FIGURE),
     (r"(?:payment\s+)?terms", r"net\s*-?\s*\d+(?:\s+days)?|due\s+(?:up)?on\s+receipt|\d+/\d+,?\s+net\s+\d+"),
 )
@@ -2217,15 +2217,26 @@ def _counted_first(match: re.Match[str], group: int) -> bool:
     before = text[line_start : match.start()] + text[match.start() : start]
     if "|" in before or re.search(r"\d", before) or _NAMES_A_SUM.search(before):
         return False  # a cell of its own, the quantity already printed, or a sum by its name
+    millions = re.match(r"\d{1,3}(?:[ \u00a0\u202f]\d{3}){2}", match.group(group))
     above = [line for line in text[max(0, line_start - 1500) : line_start].split("\n") if line.strip()]
     if above and not re.search(r"[^\W\d_]{2}", re.sub(_CODE, "", before)) and _NAMES_A_SUM.search(above[-1]) and not _QUANTITY_HEADING.search(above[-1]):
         return False  # "Total TTC" on the line over its figure
+    if millions and not re.search(r"(?i)\bpay", before):
+        return True  # "2 100 200,00" may be 2 at 100 200,00, and nothing says it is one sum
     for line in reversed(above[-15:]):
         if _QUANTITY_HEADING.search(line):
             return True
         if line.rstrip().endswith((".", "?", "!")):
             return False  # a sentence ends the table
     return False
+
+
+# "Total TTC : 3 500 €": thousands apart by a space and no cents, a sum only after a total's name and before its currency.
+_WHOLE_TOTAL_SPACED = when_used(
+    r"(?im)((?:(?<![\w-])(?:total(?:[ \t]+(?:t\.?t\.?c\.?|due|amount|payable|invoice|[àa][ \t]+payer))*|montant[ \t]+(?:total|t\.?t\.?c\.?|d[ûu]|[àa][ \t]+payer)(?:[ \t]+t\.?t\.?c\.?)?|net[ \t]+[àa][ \t]+payer|(?:amount|balance)[ \t]+(?:due|payable))"
+    r"(?:[ \t]*[:|\-][ \t]*|[ \t]+)|^[ \t]*(?:total(?:[ \t]+ttc)?|montant[ \t]+total|net[ \t]+[àa][ \t]+payer|amount[ \t]+due)[ \t]*:?[ \t]*\n[ \t]*)"
+    r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?=[ \u00a0\u202f]?(?:€|(?:EUR|CHF)\b))"
+)
 
 
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
@@ -2239,6 +2250,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     text = _DUE_ON_THIS.sub(r"\1", text)
     text = _BY_DEBIT_DAY.sub("Due date: ", _TO_BE_COLLECTED.sub("Amount due: ", text))
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
+    text = _WHOLE_TOTAL_SPACED.sub(r"\1,00", text)
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
     text = _one_row_tables(text)
