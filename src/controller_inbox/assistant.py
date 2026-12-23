@@ -4319,8 +4319,7 @@ def _checked(
         yield {"type": "revise", "text": result.text}
     checks = result.checks + claim_check.check(said or answer, **read, mail=_mail_read(ws), own=[own, *ws.told, *ws.evidence, *ws.worked.values()], today=today)
     if claimed_changes(result.text, ws.question):
-        # Said once, in the fuller words.
-        checks = [NOTHING_CHANGED, *(one for one in checks if not one.startswith(claim_check.CANT))]
+        checks = [NOTHING_CHANGED, *checks]
     if checks:
         # Each marked as a warning (a figure to check before relying on it) or not (a correction made).
         yield {"type": "check", "items": answer_check.check_items(checks)}
