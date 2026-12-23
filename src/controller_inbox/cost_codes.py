@@ -452,7 +452,7 @@ def _joined_columns(labels: list[str]) -> tuple[int, tuple[int, ...]] | None:
         return None
     parts = (unit, account) if sub is None else (unit, account, sub)
     other = _ACCOUNT_NUMBER | _GL_NUMBER | {"account", "gl account"}
-    if any(i not in parts and (label in other or ("code" in label and "description" not in label and "tax" not in label)) for i, label in enumerate(labels)):
+    if any(i not in parts and (label in other or ("code" in label and "description" not in label and not _OTHER_CODE.search(label))) for i, label in enumerate(labels)):
         return None
     describing = [i for i, label in enumerate(labels) if _describes(label)]
     if not describing:
