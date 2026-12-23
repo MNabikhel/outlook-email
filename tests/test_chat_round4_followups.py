@@ -39,4 +39,4 @@ def test_the_next_vendor_is_still_summed_after_asking_when(talk):  # noqa: F811
 def test_a_short_follow_up_is_about_the_last_answer(talk, asked):  # noqa: F811
     talk("how much do we owe Summit?")
     said = talk(asked)
-    assert set(talk.ids) == {"S1", "S2"}, said
+    assert set(talk.ids) == {"S1", "S2"} and "didn't narrow" not in said, said
