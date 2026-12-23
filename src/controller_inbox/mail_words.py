@@ -1393,7 +1393,7 @@ _OWED_THING = (
     r"contracts?|agreements?|domains?|\w[\w-]*\.(?:com|net|org|co|io|biz|us)|subscriptions?|insurance|bonds?|deposits?|payments?|w-2s?|1099s?|941s?|decisions?|dues|inspections?)"
 )
 _DAY_SAID = (
-    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\b|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
+    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
     r"\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b)|(?:the\s+)?end\s+of|(?:in\s+)?\d{1,2}\s+days?\b|\d{1,2}(?:st|nd|rd|th)\b)"
 )
 _BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date|:|for)){0,3}\s*:?\s*(?:the\s+)?"

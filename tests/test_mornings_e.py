@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ndjson_events
 
-from controller_inbox import later
+from controller_inbox import later, mail_words
 from controller_inbox.digest import build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
@@ -138,3 +138,12 @@ def test_a_dispatched_order_that_also_wants_something_is_still_work(store, setti
 def test_a_day_asked_for_is_kept_beside_money_already_spent(body, day):
     """Written on Friday 5 March."""
     assert the_day(body, as_of=date(2027, 3, 5)) == day
+
+
+@pytest.mark.parametrize("text", [
+    "Fees are due on 2 separate invoices.",
+    "The forms are due in 3 junior classes.",
+    "Membership renewals are due in 2 marquees at the fete.",
+])
+def test_a_number_before_a_word_that_only_starts_like_a_month_is_no_day(text):
+    assert not mail_words._DUE_THEN.search(text) and mail_words._DUE_THEN.search("Fees are due on 2 Sept.")
