@@ -1668,16 +1668,27 @@ _TOTAL_LINE = when_used(
 )
 
 
+# A paper that calls itself a credit note on a line of its own.
+_CREDIT_PAPER = when_used(r"(?im)^[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*$")
+
+
+def calls_itself_credit(text: str) -> bool:
+    return _CREDIT_PAPER.search(text[:1000]) is not None
+
+
 def ends_in_credit(text: str) -> bool:
-    """Whether the last total printed is a credit: there is nothing to pay. Not where that is a plain "Total" (a column
-    of credits, say) under an amount due that asks for another sum."""
+    """Whether no sum is to be read from this paper, because the last total printed is a credit. Not where that is a plain
+    "Total" or "Balance" (a column of credits, unused credit on the account) under an amount due that asks for another
+    sum, unless the paper calls itself a credit note: no sum is better than a wrong one.
+
+    Not the same question as ``invoices.reads_as_credit_total``, which asks whether one given sum is itself a credit."""
     last = due = None
     for last in _TOTAL_LINE.finditer(text):
         if "due" in last.group(0).lower() and last.group(1) is None:
             due = last
     if last is None or last.group(1) is None:
         return False
-    if due is None or not re.match(r"(?i)\W*total(?!\s+(?:amount\s+)?due)", last.group(0)):
+    if due is None or calls_itself_credit(text) or not re.match(r"(?i)\W*(?:total(?!\s+(?:amount\s+)?due)|balance(?!\s+due))", last.group(0)):
         return True
     asked, credit = (float(re.search(r"[\d,]+\.\d\d", one.group(0))[0].replace(",", "")) for one in (due, last))
     return asked in (0, credit)

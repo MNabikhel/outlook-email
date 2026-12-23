@@ -32,16 +32,18 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, mail_words, memo, pay_sentences, pay_word, payapp, plain_bills, trick_shapes, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, to_pay, trick_shapes, vendors, who_owes
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time
 from controller_inbox.config import Settings
-from controller_inbox.extract import on_show, paid_off
+from controller_inbox.extract import on_show
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, invoice_key
+from controller_inbox.to_pay import NOTHING_DUE as _NOTHING_DUE  # noqa: F401
+from controller_inbox.to_pay import nothing_due as _nothing_due  # noqa: F401
 
 # Due longer ago than this (or, with no due date, received longer ago than twice this): most likely paid already.
 OLD_DAYS = 30
@@ -389,15 +391,15 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         day = None
     fields = invoice.fields
     app = invoice.pay_app
-    overpaid = not app and invoices.overpaid(on_show(invoice.text))
-    credited = not app and not overpaid and not _nothing_due(invoice.text) and invoices.reads_as_credit_total(on_show(invoice.text), invoice.amount)
+    paying = to_pay.answer(invoice.text, invoice.amount, today, pay_app=bool(app), in_words=invoice.file is None)
+    credited = paying.credit
     # The email that says an invoice is cancelled, and brings no file: nothing is to be paid by it.
     voided = invoice.file is None and not app and cancelled.takes_back(invoice.number, email.subject or "", email.body_text or "", email.flags)
     # A charge or a fee that may be the trick itself (trick_shapes.py): listed, so it isn't hidden, and not added up.
     scam = trick_shapes.NOT_A_BILL & set(email.flags)
     if credited or voided or scam:
         day = None  # nothing is to be paid by it
-    settled = invoice.amount is not None and invoice.amount <= 0 if app else _nothing_due(invoice.text) or mail_words.stamped_paid(invoice.text) or paid_off(invoice.text, today) or overpaid or (not credited and invoices.nothing_left(on_show(invoice.text)))
+    settled = paying.settled
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
     vendor, via, source, vendor_key = (sender, "", "", "") if locked else _vendor(email, invoice, ours, sent)
@@ -410,6 +412,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     elif printed:
         who = f"the invoice says {printed}"
     notes = ["It says nothing is due"] if settled else []
+    if paying.maybe and not voided:
+        notes.append(paying.maybe)
     if credited:
         notes.append(IS_CREDIT)
     if voided:
@@ -490,11 +494,11 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Another email about this invoice is held as possible payment fraud (new bank details, say).
         "warned": False,
         # Whether it is in the totals, and why not (or what to look at) in a few words.
-        "counted": not settled and not credited and not voided and not invoice.came_with and not scam,
+        "counted": not settled and not credited and not voided and not invoice.came_with and not scam and not paying.maybe,
         "note": ". ".join(notes),
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
         # What comes off for paying early (discounts.py), when it can still be had.
-        "discount": None if locked or app or settled or credited or voided or scam else _discount(invoice, email.body_text or "", received, today),
+        "discount": None if locked or app or settled or credited or voided or scam or paying.maybe else _discount(invoice, email.body_text or "", received, today),
         "replaced": "",  # by which corrected invoice
         "to_check": bool(scam),
         "_statement": not locked and invoice.file is None and not invoice.number and bool(_CALLS_ITSELF_STATEMENT.search(f"{email.subject}\n{own_words(email.body_text or '')}")),
@@ -679,18 +683,6 @@ def _mark_part_paid(bill: dict[str, Any], by: dict[str, Any], done: str = "") ->
     came = date.fromisoformat(by["received_on"])
     bill["counted"], bill["replaced"] = False, f"part paid: what is left is on the one of {came:%b} {came.day}{done}"
     bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
-
-
-def _nothing_due(text: str) -> bool:
-    """Whether an invoice says nothing is due. Few have a figure of just 0.00 ("1,500.00" isn't one), and searching pages
-    of terms for the words in front of it took most of the page's time."""
-    for zero in ("0.00", "0,00"):
-        at = text.find(zero)
-        while at >= 0:
-            if not (at and text[at - 1] in "0123456789.,"):
-                return who_owes.says_nothing_due(text)
-            at = text.find(zero, at + 1)
-    return False
 
 
 def _po_said(orders: list[str]) -> str:
