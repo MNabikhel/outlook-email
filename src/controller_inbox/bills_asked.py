@@ -1130,6 +1130,19 @@ def _as_they_sent(question: str) -> tuple[str, str]:
     return f"did {what['who']} send their {month} invoice{asked_it['rest']}", what["who"]
 
 
+def _month_end_says(page: dict, names: set[str], *, accounts_only: bool = False) -> list[str]:
+    """What Month-end lists of this vendor: of each account by name, when it has one for each. ``accounts_only`` when a
+    bill of theirs did come, which speaks for the vendor but not for every account."""
+    out = []
+    for where, words_said in (("expected", "Month-end lists {} as missing"), ("waiting", "Month-end says {} isn't due yet"), ("unsure", "Month-end isn't sure {} is missing")):
+        for row in page[where]:
+            one_account = ", account ending " in row["vendor"]
+            if set(row["names"]) & names and (one_account or not accounts_only):
+                said = words_said.format(row["vendor"] if one_account else "it")
+                out.append(f"{said}: {row['usual']}." + (f" {row['why'].rstrip('.')}." if row["why"] else ""))
+    return out
+
+
 def did_they_send(store: Store, settings: Settings, question: str, today: date) -> tuple[str, list[str]] | None:
     """Whether the invoice of the vendor a question names has come: yes with the day, or no and since when, and what
     Month-end says of it. The words, and the emails they rest on. None for any other question, or no such vendor."""
@@ -1188,17 +1201,11 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         for one in again:
             out.append(f"Another copy of it came {day_words(one.day.isoformat(), today)} [{len(shown) + 1}].")
             shown = [*shown, one]
-        for row in month_end.board(store, settings, today, month)["expected"]:
-            if set(row["names"]) & vendor.names and ", account ending " in row["vendor"]:
-                out.append(f"Month-end lists {row['vendor']} as missing: {row['usual']}.")
+        out += _month_end_says(month_end.board(store, settings, today, month), vendor.names, accounts_only=True)
     else:
         shown = theirs[-1:]
         out.append(f"No. No invoice from **{vendor.shown}** for {month:%B} is in your mail. The last one, {said_of(shown[0])} [1].")
-        page = month_end.board(store, settings, today, month)
-        for where, words_said in (("expected", "Month-end lists it as missing"), ("waiting", "Month-end says it isn't due yet"), ("unsure", "Month-end isn't sure it is missing")):
-            for row in page[where]:
-                if set(row["names"]) & vendor.names:
-                    out.append(f"{words_said}: {row['usual']}." + (f" {row['why'].rstrip('.')}." if row["why"] else ""))
+        out += _month_end_says(month_end.board(store, settings, today, month), vendor.names)
     if theirs := [row for row in store.held_mail() if vendor.names & monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "")]:
         said_so = fraud.all_marked(store, [email for row in theirs if (email := store.get_email(row["id"])) is not None])
         out.append("You marked an email from them as fraud, so it isn't shown here." if said_so

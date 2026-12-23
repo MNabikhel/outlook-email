@@ -459,8 +459,14 @@ def _find(mark: dict[str, Any], rows: dict[tuple[str, str], list[dict[str, Any]]
         return None
     row, said = same[0], mark["said"]
     if kind in ("missing", "statement"):
-        return row if set(row["names"]) & set(said.get("names", [])) else None
+        theirs = _account_shown(said.get("vendor", ""))  # one account's tick never goes to another of the vendor's
+        return row if set(row["names"]) & set(said.get("names", [])) and theirs in ("", _account_shown(row["vendor"])) else None
     return row if row["number"] == said.get("number", "") else None
+
+
+def _account_shown(vendor: str) -> str:
+    """The account a row's vendor is said with ("…, account ending 0107"); "" when it names none."""
+    return vendor.rpartition(", account ending ")[2] if ", account ending " in vendor else ""
 
 
 def _with_marks(store: Store, page: dict[str, Any]) -> None:
