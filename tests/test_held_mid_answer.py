@@ -6,12 +6,13 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import agent, assistant, chats, digest
+from controller_inbox import agent, assistant, chats, digest, link_judge
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from controller_inbox.local_llm import ToolReply
 from controller_inbox.web import create_app
 from helpers import PAGE
 from test_fraud import NOW, _mail
+from test_held_passed_on import _known, _outlook, _put as _put_to
 
 US = "larchmontglass.example"
 BODY = "Hello, the November loads are on the attached invoice. Code word QUOKKABODY. Regards, Billing"
@@ -155,3 +156,52 @@ def test_a_saved_digest_shows_no_task_of_an_email_held_since(store, settings):
     record_fraud_verdict(store, settings, email.id, verdict="fraud")
     assert "Code and enter invoice CP-20931" not in client.get("/digest").text
     assert "Code and enter invoice CP-20931" not in client.get("/api/digest").text
+
+
+def test_a_saved_digest_coming_up_lists_nothing_to_do_for_one_reported_since(store, settings):
+    _known(store, settings)
+    body = "Invoice CP-20931 for $41,882.19 is attached, due September 26, 2026. Please pay it."
+    _put_to(store, settings, "h1", subject="Invoice CP-20931", sender="billing@cascadepackaging.com", body=body, minutes=60)
+    _put_to(store, settings, "f1", subject="FW: Invoice CP-20931", sender="jamie@taz.com", minutes=30,
+         body="Please pay this by September 25.\n\n" + _outlook("Billing", "billing@cascadepackaging.com", "Invoice CP-20931", body))
+    digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    old = [task.title for one in ("h1", "f1") for task in store.get_email(one).actions]
+    for one in ("h1", "f1"):
+        assert any(task.title in client.get("/digest").text for task in store.get_email(one).actions), (one, old)
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    now = [task.title for one in ("h1", "f1") for task in store.get_email(one).actions]
+    for page in ["/digest", f"/digest/{NOW.date()}.html", "/api/digest"]:
+        said = client.get(page).text
+        assert not [title for title in old if title not in now and title in said], page
+
+
+def test_a_saved_digest_keeps_the_call_still_to_make(store, settings):
+    _mail(store, settings, "c1", subject="Payment", sender="billing@stranger.example",
+          body="We would like you to pay our invoice by ACH instead of check. Please send your bank details form by September 25.")
+    digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    titles = [task.title for task in store.get_email("c1").actions if task.source == "caution_rule"]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert titles and titles[0] in client.get("/digest").text
+
+
+def test_related_mail_is_weighed_without_a_quote_held_since_it_began(store, settings, monkeypatch):
+    settings.mailbox = f"pilar@{US}"
+    held = _mail(store, settings, "h1", subject="Loads", sender="billing@cascadepackaging.example", body=BODY, minutes=90)
+    mine = _mail(store, settings, "f1", subject="FW: Loads", sender=f"sam@{US}",
+                 body=f"See below about the loads.\n\nFrom: billing@cascadepackaging.example\nSubject: Loads\n\n{BODY}", minutes=20)
+    others = [_mail(store, settings, f"o{n}", subject="Loads", sender="ops@dock.example", body=f"Loads list {n} for November.", minutes=10 + n) for n in (1, 2)]
+    sent = []
+
+    def ask(_settings, a, b, **_k):
+        sent.append(a.body_text + b.body_text)
+        record_fraud_verdict(store, settings, held.id, verdict="fraud")
+        return {"same": False, "why": ""}
+
+    monkeypatch.setattr(link_judge, "llm_active", lambda _s: True)
+    monkeypatch.setattr(link_judge, "_ask", ask)
+    monkeypatch.setattr(link_judge, "_wait_for", lambda *_a: None)
+    monkeypatch.setattr(link_judge, "check_model", lambda *_a, **_k: type("S", (), {"model": "m"})())
+    monkeypatch.setattr(link_judge, "candidates", lambda *_a, **_k: others)
+    link_judge.judge(store, settings, mine)
+    assert len(sent) == 2 and "QUOKKABODY" in sent[0] and "QUOKKABODY" not in sent[1]
