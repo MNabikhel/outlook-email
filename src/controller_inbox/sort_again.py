@@ -43,6 +43,7 @@ RUN_KEY = "sort_again_run"  # what a run that isn't through has done so far
 WHERE = "Settings"
 # Left to the pages after each email, so they answer as quickly as before while this runs.
 REST_SHARE, REST_AT_MOST = 0.3, 0.05
+SAVE_EVERY = 5.0  # seconds between notes of how far a run is, for one that ends with no warning
 
 Progress = Callable[[str, int, int, str], None]
 
@@ -54,8 +55,15 @@ def waiting(store: Store) -> int:
 
 def offer(store: Store) -> dict | None:
     """What Today asks, once after an update; None when it was answered or there is nothing to sort again."""
-    if store.get_state(ASKED_KEY) == str(READING_VERSION) or not (count := waiting(store)):
+    cut_off = bool(_run_so_far(store).get("going"))  # it never got to its end: CloseDesk was closed on it
+    if (store.get_state(ASKED_KEY) == str(READING_VERSION) and not cut_off) or not (count := waiting(store)):
         return None
+    if cut_off:
+        return {
+            "count": count,
+            "message": f"Sorting your mail again was cut off. Go on with the {_emails(count)} still to do?",
+            "detail": "What you did with them stays: done, Later, your categories, and what you said about fraud.",
+        }
     return {
         "count": count,
         "message": f"CloseDesk reads mail better now. Sort the {count:,} emails you have again?" if count > 1
@@ -78,6 +86,8 @@ def older_said(store: Store) -> str:
 def answered(store: Store) -> None:
     """Not now, or it began: Today doesn't ask again until a later version reads mail differently."""
     store.set_state(ASKED_KEY, str(READING_VERSION))
+    if (run := _run_so_far(store)).pop("going", None):
+        store.set_state(RUN_KEY, json.dumps(run))
 
 
 def describe(store: Store) -> dict:
@@ -224,13 +234,25 @@ def run(
             store.set_state(RUN_KEY, json.dumps(so_far))
         answered(store)
         done = Changes()
+        left = len(store.read_before())
+        if so_far.get("going") and "of" in so_far:  # cut off: its last note may be a few emails behind
+            so_far["sorted"] = max(so_far.get("sorted", 0), so_far["of"] - left)
+        of = left + so_far.get("sorted", 0)
+
+        def total() -> dict[str, int]:
+            return {key: value + int(so_far.get(key, 0)) for key, value in done.count(store).items()}
+
+        def note() -> None:
+            store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, "going": True, "of": of, **total()}))
+
+        note()
         try:
-            stopped = _sort(store, settings, done, progress, stop, now)
+            stopped = _sort(store, settings, done, progress, stop, now, note)
         finally:
-            counts = {key: value + int(so_far.get(key, 0)) for key, value in done.count(store).items()}
+            counts = total()
             store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, **counts}))
         left = waiting(store)
-        if done.before:
+        if done.before or so_far.get("sorted"):  # also what a run cut off had changed
             progress("digest", 1, 1, "")
             _write_digest(store, settings, now)
         if stopped and left:
@@ -241,12 +263,14 @@ def run(
         return {"kind": "sort", **counts, "left": left, "stopped": bool(stopped and left), "message": message}
 
 
-def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, stop: Callable[[], bool], now: datetime | None) -> bool:
+def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, stop: Callable[[], bool], now: datetime | None,
+          note: Callable[[], None]) -> bool:
     """Every email read by an older version, the oldest first; then once more those that another one, read after them,
     changes. Returns whether it was stopped."""
     judged = _Judged(store, settings)
     waiting_ids = store.read_before()
     total = len(waiting_ids)
+    noted, took = time.monotonic(), 0.0
     for look, ids in ((1, waiting_ids), (2, None)):
         ids = store.second_looks() if ids is None else ids
         for index, email_id in enumerate(ids, start=1):
@@ -263,6 +287,12 @@ def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, s
                 store.set_read_version(email_id)
                 done.failed += 1
             done.sorted += look == 1
+            # Counting reads every email changed so far: less often as that takes longer.
+            if time.monotonic() - noted >= SAVE_EVERY * (1 + 4 * took):
+                counted = time.monotonic()
+                note()
+                noted = time.monotonic()
+                took = noted - counted
             time.sleep(min(REST_AT_MOST, REST_SHARE * (time.monotonic() - began)))
     return False
 
