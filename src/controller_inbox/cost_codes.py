@@ -327,9 +327,9 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
 
 # A column of one of these numbers isn't the account's code ("Account | Description | Tax Code", "Job Code").
 # Also written as one word ("TaxCode", "JobCode").
-_OTHER_CODE = re.compile(r"tax|\b(?:job|vendor|supplier|company|customer|employee)")
+_OTHER_CODE = when_used(r"tax|\b(?:job|vendor|supplier|company|customer|employee)")
 # "Cost Code", "JDE Cost Code #", "Cost Code (JDE)"; not "Cost Code Active" or "Cost Code Category".
-_COST_CODE = re.compile(r"cost code(?:s)?(?:\s*(?:#|no\.?|number|\([^)]*\)|[:*]))*$")
+_COST_CODE = when_used(r"cost code(?:s)?(?:\s*(?:#|no\.?|number|\([^)]*\)|[:*]))*$")
 
 
 def _header_columns(row: tuple) -> tuple[int, int] | None:
