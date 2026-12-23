@@ -508,3 +508,28 @@ def test_one_bills_date_is_read_once_however_often_it_is_asked(monkeypatch):
     for _ in range(3):
         assert invoices.invoice_date(text, RECEIVED, "OD-1") == date(2026, 12, 10)
     assert len(reads) == 1
+
+
+def test_hidden_words_inside_an_offer_do_not_take_it_off_today(store, settings):
+    import io
+
+    import docx
+
+    from controller_inbox.models import RawAttachment
+
+    page = docx.Document()
+    for line in ("Harbor Packaging", "INVOICE", "Invoice number: HW-1", "Invoice date: December 20, 2026", "Amount due: $1000.00", "Due date: January 19, 2027"):
+        page.add_paragraph(line)
+    offer = page.add_paragraph("2% discount if paid by ")
+    offer.add_run(" (old) ").font.hidden = True
+    offer.add_run("December 26")
+    held = io.BytesIO()
+    page.save(held)
+    kind = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    file = RawAttachment(id="f", filename="invoice.docx", content_type=kind, size_bytes=len(held.getvalue()), content=held.getvalue())
+    process_message(RawMessage(
+        id="hw", subject="Invoice HW-1", sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=NOW - timedelta(hours=3), body_text="See attached.",
+        body_preview="", has_attachments=True, attachments=[file], internet_message_id="<hw@x>",
+    ), store, settings, now=NOW)
+    assert [bill["discount"]["day"] for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]] == ["2026-12-26"]
+    assert len(today.discounts_soon(store, settings, TODAY)["rows"]) == 1

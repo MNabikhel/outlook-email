@@ -236,7 +236,6 @@ _NAMED_DAY = (
 # "Due on October 12", "due on or before", "due date of", "due no later than" are all read as "due October 12".
 _NO_LATER = r"(?:on\s+or\s+before|not?\s+later\s+than)"
 _OWED_BY = (
-    r"(?:past[ \t-]+due|overdue)\s+since|"
     r"(?:payment\s+due|due)(?:\s+date|\s+in\s+full|\s+for\s+payment|\s+and\s+payable)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before))?|"
     r"(?:payable|to\s+be\s+paid)(?:\s+in\s+full)?\s+(?:" + _NO_LATER + r"|on|by|before)"
 )
@@ -257,7 +256,8 @@ _DUE_DAY = (
     # "By COB on the 8th": the end of a day that is named, and never of the day it was sent.
     + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|(?<!days of )today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
 )
-DUE_RE = when_used(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
+# "Past due since October 15" counts only for the bill it is said of (_late_since), and is no day to do a task by.
+DUE_RE = when_used(r"\b(?:(?P<owed>(?:past[ \t-]+due|overdue)\s+since|" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # What a sentence that asks says ("I need it before the 5th"), and what one that promises or expects does ("we will ship
 # it by Friday", "expected to arrive by Dec 23"), which sets the reader no day.
 _ASKING = when_used(r"(?i)\b(?:please|kindly|needs?|must|has\s+to|have\s+to|can\s+you|could\s+you|would\s+you|will\s+you|requires?|required|remember|make\s+sure|let\s+(?:me|us)\s+know|if|unless|deadline)\b")
@@ -1619,6 +1619,24 @@ _OTHER_THINGS_DAY = when_used(r"\b(?:will\s+(?:follow|arrive|ship|be\s+(?:sent|d
 _FOR_THE_MONEY = when_used(r"\b(?:pay\w*|paid|remit\w*|settl\w+|money|cheques?|checks?|transfer|funds?)\b", re.IGNORECASE)
 
 
+_SINCE = when_used(r"(?i)\bsince\b")
+_OTHER_DAY_TO_PAY = when_used(r"(?i)\bnet[ \t-]*\d{1,3}\b|\bdue\s+(?:date|on|by|upon)\b|(?<!amount )(?<!balance )(?<!total )\bdue\s*:|\b(?:is|are|falls|was)\s+(?:due|payable)\b|\bpay(?:able|ment)?\s+(?:by|within)\b")
+_NOT_THIS_ONE = when_used(r"(?i)n't\b|\?|\b(?:other|others|another|account|accounts|nothing|none|no|not|never|previous|prior|earlier|last|if|when|any|balance|statement)\b|[$€£]\s?0(?:\.00)?(?![\d.])")
+_CALLED = when_used(r"(?i)\b(?:invoice|inv|bill)\b\.?[ \t]*(?:number|no\b\.?|num\b\.?|#)?[ \t]*[:#]?[ \t]*([a-z]{0,6}-?\d[\w-]*)")
+
+
+def _late_since(text: str, match: re.Match[str]) -> bool:
+    """Whether "past due since October 15" is said of this very bill: its sentence names the only invoice the text names,
+    says nothing of another or of an account, and the text gives no other day or terms to pay by. A bill given another
+    one's old day would leave the total."""
+    began = max(text.rfind("\n", 0, match.start()), *(found.start() for found in re.finditer(r"[.!?;]\s", text[: match.start()])), -1) + 1
+    ended = re.search(r"[!?;\n]|\.(?:\s|$)", text[match.end() :])
+    sentence = text[began : match.end() + (ended.end() if ended else len(text))]
+    named = {found.upper() for found in _CALLED.findall(text)}
+    here = {found.upper() for found in _CALLED.findall(sentence)}
+    return len(named) == 1 and here == named and not _NOT_THIS_ONE.search(sentence) and not _OTHER_DAY_TO_PAY.search(text)
+
+
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     """The days the text names as due, in the order it does. On a bill (``billed``) the day it says it is due comes
     before any other day it asks for something by ("let me know by Tuesday if the PO is right"). The last day of an
@@ -1628,6 +1646,8 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     every: list[str] = []
     day_first = reads_day_first(text, as_of)
     for match in DUE_RE.finditer(text):
+        if _SINCE.search(match.group(0)) and not _late_since(text, match):
+            continue
         day = parse_due_date(match.group("day"), as_of=as_of, day_first=day_first, past=_WAS_DUE.search(text[max(0, match.start() - 12) : match.end()]) is not None)
         if day:
             day = meant_day(day, match.group("day"), text[max(0, match.start("day") - 40) : match.start("day")], text[match.end() : match.end() + 40], as_of=as_of)

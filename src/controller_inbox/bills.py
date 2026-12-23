@@ -846,6 +846,10 @@ _ACCOUNT = when_used(r"\b(?:account|acct)\b[^0-9\n]{0,20}(\d[\d-]{3,}\d)", re.I)
 _NOT_ALL = when_used(r"\b(?:part(?:ial(?:ly)?)?|balance|remain\w*|outstanding|towards?|deposit|still\s+(?:due|owed|owing))\b", re.I)
 
 
+# The money didn't stay, or was for another bill while this one is still open.
+_DIDNT_CLEAR = when_used(r"\b(?:bounced|returned|nsf|insufficient\s+funds|declined|reversed|unpaid|not\s+(?:yet\s+)?(?:been\s+)?(?:paid|cleared|honou?red)|didn't\s+clear|stopped)\b", re.I)
+
+
 _MONTH_NAMED = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _A_DATE = when_used(
     r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|" + _MONTH_NAMED + r"\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+"
@@ -884,6 +888,8 @@ def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]],
                     or (email.reply_to and _place(email.reply_to) != bill["_from"]) or (email.received_at or "") <= (bill["received_at"] or "")):
                 continue
             typed = own_words(email.body_text or "")
+            if _DIDNT_CLEAR.search(typed):
+                continue
             came = received_day(email.received_at, settings.tz, fallback=today)
             received = date.fromisoformat(bill["received_on"])
             said = any(_says_got(one, figure, received, came) for one in re.split(r"(?<=[.!?])\s+|\n", typed))

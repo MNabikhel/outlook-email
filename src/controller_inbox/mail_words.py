@@ -713,8 +713,6 @@ _PAID_ALREADY = when_used(
     r"\bamount\s+paid\b[\s:|]*" + _MONEY + r"\s*" + _NOT_ZERO + r"|"
     r"\bprocessed\s+(?:your|the|a)\s+payment\b|\bpayment\s+(?:has\s+been\s+|was\s+|is\s+)?(?:successfully\s+)?(?:processed|successful|complete[d]?)\b|"
     r"\bpayment\s+method\b[\s:|-]*(?:visa|master\s?card|amex|american\s+express|discover)\b|\bpaid\s+in\s+full\b|\b(?:payment\s+)?status\b[\s:|]*paid\b|"
-    # A receipt's "paid by Visa ending 1009"; the four digits, so "can be paid by card" is no receipt.
-    r"\bpaid\s+(?:by|with|via|using)\s+(?:your\s+)?(?:(?:credit|debit)\s+)?(?:card|visa|master\s?card|amex|american\s+express|discover)\s*(?:card\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)|"
     r"\bpaid\s*:\s*" + _MONEY + r"\s*" + _NOT_ZERO + r"|\bpaid\s+(?:on\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d",
     re.IGNORECASE,
 )
@@ -746,6 +744,30 @@ _A_CONDITION = when_used(r"\b(?:if|unless|fee|fees|surcharge|late|interest|may\s
 # A payment for something else than this invoice: "your prior balance was paid in full", "your deposit was paid", "we charged
 # your card for November; December is open".
 _ANOTHER_PAYMENT = when_used(r"\b(?:prior|previous|last|earlier|deposit|retainer|down\s+payment|first\s+(?:half|payment|instal+ment)|open|remaining|rest|once|when|next)\b", re.IGNORECASE)
+
+
+# A receipt's own line: "Order total $74.99, paid by card ending 1009", "Paid with your Visa ending in 1009". It starts so,
+# or says it as done; not "could not be paid with", "to be paid with", "orders paid with".
+_PAID_BY_CARD = when_used(
+    r"(?:^\W*|[,;|]\s*|\b(?:was|were|has\s+been|is)\s+)paid\s+(?:in\s+full\s+)?(?:by|with|via|using)\s+(?:your\s+)?(?:(?:credit|debit)\s+)?"
+    r"(?:card|visa|master\s?card|amex|american\s+express|discover)\s*(?:card\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)",
+    re.IGNORECASE,
+)
+_CARD_DIDNT_PAY = when_used(
+    r"n't\b|\?|\b(?:not|no|never|nothing|cannot|unable|unless|until|once|when|if|would|could|can|will|must|should|to\s+be|please|pending|fail\w*|declin\w*|expir\w*|reject\w*|revers\w*|refus\w*|"
+    r"return\w*|refund\w*|dispute\w*|charge\s?back|unsuccessful|bounced|unpaid|still|balance|remain\w*|outstanding|previous|last|prior|partial\w*|deposit)\b",
+    re.IGNORECASE,
+)
+
+
+def _paid_by_card(text: str) -> bool:
+    """Whether a receipt says a card paid it, and nothing anywhere in it says or doubts otherwise: a bill left off the
+    list is worse than a receipt too many on it."""
+    parts = [part for part in sentences(_straight(text)) if part.strip()]
+    said = [part for part in parts if _PAID_BY_CARD.search(part) and not _ANOTHER_PAYMENT.search(part)]
+    if not said or any(_CARD_DIDNT_PAY.search(part) for part in said):
+        return False
+    return not re.search(r"(?i)\b(?:declin|fail|bounc|revers|charge\s?back|unpaid|unsuccessful|could\s+not|unable|not\s+(?:been\s+)?paid|past\s+due|overdue)", _straight(text))
 
 
 def _says(pattern: re.Pattern[str], text: str) -> bool:
@@ -871,7 +893,7 @@ def paid_already(head: str, text: str) -> bool:
         return False
     titled = any(_RECEIPT.search(line) and not _ANOTHER_PAYMENT.search(line) and not re.search(r"\battached|\bwill\b", line, re.IGNORECASE) for line in (head or "").splitlines())
     titled = titled or any(_STAMPED_PAID.search(line) for line in (head or "").splitlines())
-    return titled or _says(_CHARGED, text) or _says(_PAID_ALREADY, text) or (_says(_COLLECTED, text) and not _SOME_LEFT.search(text))
+    return titled or _says(_CHARGED, text) or _says(_PAID_ALREADY, text) or _paid_by_card(text) or (_says(_COLLECTED, text) and not _SOME_LEFT.search(text))
 
 
 _AUTO_PAY = r"auto(?:matic)?[\s-]?(?:pay(?:ments?)?|debit|draft)"
@@ -1288,10 +1310,16 @@ _ASKS_IF_YOU_GOT = when_used(
 )
 
 
-# "The list of vendors needing a W-9", "the W-9 for Acme Electric", "the W-9s you collected": other people's, not yours.
+# "The list of vendors needing a W-9", "flag anyone with no W-9", "the W-9s you collected": other people's, not yours.
+# Not "vendors must send a W-9", "our vendor team needs a W-9" or "a W-9 for Ridgeline": that may well be you.
 _OTHERS_W9 = when_used(
-    r"\b(?:list|names?|vendors?|subs|subcontractors?|contractors?|suppliers?|which|who)\b[^.?!\n]{0,60}\bw-?9s?\b|\bw-?9s\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:collected|got|received|have|on\s+file)\b|"
-    r"\b(?:the|a|their|his|her)\s+w-?9s?\s+(?:for|from|of)\s+(?:(?:the|our|all|any|each|every|new)\s+)*(?:vendors?|subs\b|subcontractors?|contractors?|suppliers?|(?-i:[A-Z][\w&'.-]*)(?!\w))",
+    r"\b(?:list|names)\s+of\b[^.?!\n]{0,60}\bw-?9s?\b|"
+    r"\b(?:which|what|any|all|flag|those|the|our)\s+(?:of\s+)?(?:our\s+|the\s+)?(?:\w+\s+)?(?:vendors?|subs|subcontractors?|contractors?|suppliers?|anyone|everyone)\b[^.?!\n]{0,40}?"
+    r"\b(?:needing|missing|lacking|without|with\s+no|(?:still\s+)?(?:don't|doesn't|do\s+not|does\s+not|hasn't|haven't)\s+(?:have|has|sent|got|given))\b[^.?!\n]{0,20}\bw-?9s?\b|"
+    r"\b(?:which|who)\s+(?:(?:vendors?|subs|subcontractors?|contractors?|suppliers?)\s+)?(?:still\s+)?(?:needs?|owes?|has|have)\b[^.?!\n]{0,30}\bw-?9s?\b[^.!\n]*\?|"
+    r"\banyone\s+(?:without|with\s+no|missing)\s+(?:a\s+)?w-?9|"
+    r"\bw-?9s\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:collected|got|received|have|on\s+file)\b|"
+    r"\bw-?9s\s+(?:for|from|of)\s+(?:(?:the|our|all|your)\s+)+(?:\w+\s+)?(?:vendors|subs|subcontractors|contractors|suppliers)\b",
     re.IGNORECASE,
 )
 _YOUR_W9 = when_used(r"\byour\s+(?:[\w-]+\s+){0,3}?w-?9|\bfrom\s+you\b", re.IGNORECASE)
