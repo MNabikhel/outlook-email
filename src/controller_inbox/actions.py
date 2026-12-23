@@ -8,11 +8,11 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
-from controller_inbox.classify import POSITIVE_PAY_RE, own_words
+from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
+from controller_inbox.classify import POSITIVE_PAY_RE, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
-from controller_inbox.invoices import credit_due_note, reads_as_credit_total
+from controller_inbox.invoices import credit_due_note
 from controller_inbox.the_day import days_said, the_day
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -35,7 +35,7 @@ ACTION_RE = when_used(
     r"kindly\s+(?:approve|review|sign(?!\s*(?:in|up|out|into)\b)|send|confirm|process|provide)|"
     r"(?:need|needs|needed)\s+you\s+to|"
     r"(?:can|could)\s+you\s+(?:(?:please|also|just)\s+)*(?:approve|review|send|confirm|process|pay|provide|reconcile)|"
-    r"action\s+required|"
+    r"(?<!no )(?<!no further )(?<!no other )action\s+required|"
     r"for\s+your\s+(?:approval|review)|"
     r"please\s+see\s+that|"
     r"do\s+not\s+process)",
@@ -56,6 +56,9 @@ _ALSO_CAN_YOU = when_used(r"^\W*(?:also|and\s+also|oh,?\s+and|separately|one\s+m
 
 # A sentence about moving the money, which on an email with changed bank details waits for the phone call.
 PAYING_RE = when_used(r"\b(?:wire|pay(?:ment|ing)?|process|remit\w*|transfer|ach|account|bank(?:ing)?)\b", re.IGNORECASE)
+
+# "Do not pay yet." after "Hold pay app 3 until the drywall is fixed": the hold said again, not a second task.
+HOLD_AGAIN_RE = when_used(r"\W*(?:(?:so|and|please)[\s,]+)*(?:do\s+not|don['\u2019]t)\s+pay(?:\s+(?:it|this|that|them|anything))?(?:\s+(?:yet|for\s+now|until\s+then))?\W*", re.IGNORECASE)
 
 # The same, and handing the bill on to be entered: what a colleague asks about an email that is held waits for its check.
 HANDING_ON_RE = when_used(
@@ -230,11 +233,17 @@ def extract_actions(
     items: list[ActionItem] = []
     seen: set[str] = set()
 
+    body = read_part(body)  # a very long email: its top and end
     read_from = received_on or as_of
     written = written_on(body, as_of=read_from)
 
     def day_asked(sentence: str) -> str | None:
-        return within_days(sentence, as_of=read_from, written=written) or mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
+        day = within_days(sentence, as_of=read_from, written=written) or mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
+        # "Can you send it before year end? Need it by the 29th.": the sooner day said of it just after.
+        after = body.partition(sentence)[2][:160] if day else ""
+        if (again := _NEEDED_BY.match(after)) and (sooner := asked_by(again.group(1), as_of=read_from)):
+            return min(day, sooner)
+        return day
 
     def add(title: str, detail: str, due: str | None, priority: Importance, source: str, bill: str = "") -> None:
         key = title.strip().lower()
@@ -388,7 +397,7 @@ def extract_actions(
                     None, Importance.MEDIUM, "invoice", key,
                 )
                 continue
-            if bill and not app and reads_as_credit_total(on_show(bill.text), bill.amount):
+            if bill and not app and to_pay.is_credit(bill.text, bill.amount, in_words=bill.file is None):
                 add(
                     _named("Check", "credit", number, bill.file_name if len(bills) > 1 else subject) + (f" ({figure})" if figure else ""),
                     "Its total reads as a credit, not money to pay. Check it, and apply it against the vendor account.",
@@ -529,8 +538,8 @@ def extract_actions(
         listed_words = " ".join(" ".join((listed.lead, *listed.items, *listed.about_all)).split())
         plain = [part for part in _sentences(own) if part in asked or ACTION_RE.search(_FOR_YOUR.sub(" ", part))]
         if open_kind and not plain and not mail_words.REPLY_SUBJECT.match(subject or ""):
-            asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
-        found = _sentences(own if theirs else f"{subject}.\n{own}")
+            asked = [part if part.endswith(("?", "!")) else f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
+        found = _sentences(own if theirs else f"{subject}{'' if subject.rstrip().endswith(('?', '!')) else '.'}\n{own}")
         reports: set[str] = set()  # whose expense report the task for one is about
         # "Please reply by Monday" is the day for what was asked, not a day of its own.
         answer_by = category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST)
@@ -560,6 +569,8 @@ def extract_actions(
                 continue
             if stops and any(" ".join(sentence.split()).rstrip(".") in stop or stop in " ".join(sentence.split()) for stop in stops):
                 continue  # its own task above
+            if stops and HOLD_AGAIN_RE.fullmatch(sentence):
+                continue
             if any(item.source == "wire" for item in items) and PAYING_RE.search(sentence) and mail_words.only_about_the_bill(sentence):
                 continue
             statement = next((n for n, item in enumerate(items) if item.source == "vendor_statement"), None)
@@ -884,6 +895,9 @@ def _named(verb: str, noun: str, number: str | None, subject: str) -> str:
 
 def _sentences(text: str) -> list[str]:
     return [part for part in mail_words.sentences(text) if 8 <= len(part) <= 400][:40]
+
+
+_NEEDED_BY = when_used(r"\s*(?:(?:I|we)\s+)?need\s+(?:it|this|that|them|those)\s+(?:back\s+)?(by\s[^.?!\n]{2,30})", re.IGNORECASE)
 
 
 def _title_from_sentence(sentence: str) -> str:

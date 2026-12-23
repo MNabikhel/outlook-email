@@ -66,7 +66,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import alerts_title, FOCUS_LIMIT, more_said, page_to_show
+from controller_inbox.digest import alerts_title, FOCUS_LIMIT, more_said, page_to_show, show_left
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, DocumentType, Importance
 from controller_inbox.overnight import GRAPH_NOTE_KEY
@@ -172,14 +172,64 @@ LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 MAX_PAGE_ROWS = 2000
 
 
-def open_file(path: Path) -> None:
-    """Open a file with the computer's default app (Outlook for .msg/.eml on most work laptops)."""
+# How long a button waits for the computer to take a file. Past that it is most likely asking something of its own
+# (which program to use), and the page is told to look for it.
+OPEN_WAIT = 3.0
+STILL_WAITING = (
+    "CloseDesk asked this computer to open it and is still waiting. If it asks which program to use, look for that "
+    "question: it may be behind this window."
+)
+_opening: set[str] = set()  # asked for and not yet taken: pressing again doesn't ask twice
+_opening_lock = threading.Lock()
+
+
+def _hand_over(path: Path) -> None:
+    """Give the file to the computer's default app; OSError when it can't open it."""
     if sys.platform.startswith("win"):
         os.startfile(str(path))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(path)])
+        return
+    if sys.platform == "darwin":
+        opener = subprocess.Popen(["open", str(path)])
     else:
-        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        opener = subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        code = opener.wait(timeout=OPEN_WAIT)
+    except subprocess.TimeoutExpired:
+        return  # still running: on some desktops it lasts as long as the program it opened
+    if code:  # no program for this kind of file, or none could be started
+        raise OSError(f"the computer couldn't open {path.name}")
+
+
+def open_file(path: Path) -> bool:
+    """Open a file with the computer's default app (Outlook for .msg/.eml on most work laptops). True when the
+    computer hasn't answered yet. It is asked on a thread of its own, one that closing CloseDesk doesn't wait for:
+    on Windows the call can stay until a question is answered, and each press would hold one of the server's threads
+    until none were left to answer with."""
+    key = str(path)
+    with _opening_lock:
+        if key in _opening:
+            return True
+        _opening.add(key)
+    done = threading.Event()
+    failed: list[BaseException] = []
+
+    def ask() -> None:
+        try:
+            _hand_over(path)
+        except BaseException as exc:  # handed to the request that asked
+            failed.append(exc)
+        finally:
+            with _opening_lock:
+                _opening.discard(key)
+            done.set()
+
+    threading.Thread(target=ask, name="open-file", daemon=True).start()
+    # A little longer than the opener itself is given, so that its answer is heard.
+    if not done.wait(OPEN_WAIT + 0.5):
+        return True
+    if failed:
+        raise failed[0]
+    return False
 
 
 class LocalHostOnly:
@@ -807,8 +857,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email),
-            in_short=open_email.in_short(email, board_date()),
+            summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
+            in_short=open_email.in_short(email, board_date(), left),
             long=open_email.is_long(email.body_text or ""),
             coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
             codebook=codebook,
@@ -998,10 +1048,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#notes", status_code=303)
 
     @app.post("/inbox/{email_id}/fraud")
-    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form(""), release: str | None = Form(None)):
+    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form(""), release: str = Form("")):
         try:
             with service_errors():
-                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job, asked=None if release is None else release == "1")
+                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             notice = refused.notice
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#fraud", status_code=303)
@@ -1036,9 +1086,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
 
     @app.post("/fraud/domain")
-    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form(""), release: str | None = Form(None)):
+    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form(""), release: str = Form("")):
         try:
-            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job, asked=None if release is None else release == "1")
+            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError as exc:
@@ -1047,9 +1097,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/fraud?notice={'trust-reported' if verdict == 'fraud' else 'trust-added'}{going}", status_code=303)
 
     @app.post("/fraud/domain/remove")
-    def fraud_domain_remove(domain: str = Form(...), release: str | None = Form(None)):
+    def fraud_domain_remove(domain: str = Form(...), release: str = Form("")):
         try:
-            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job, asked=None if release is None else release == "1")
+            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError:
@@ -1057,9 +1107,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.post("/fraud/sender/remove")
-    def fraud_sender_remove(sender: str = Form(...), release: str | None = Form(None)):
+    def fraud_sender_remove(sender: str = Form(...), release: str = Form("")):
         try:
-            going = services.forget_sender(store, settings, sender, now=board_now(), job=job, asked=None if release is None else release == "1")
+            going = services.forget_sender(store, settings, sender, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
@@ -1091,8 +1141,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email),
-            in_short=open_email.in_short(email, board_date()),
+            summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
+            in_short=open_email.in_short(email, board_date(), left),
             long=open_email.is_long(email.body_text or ""),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
@@ -1128,10 +1178,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=403, detail="Folders open on the computer running CloseDesk only.")
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            open_file(folder)
+            waiting = open_file(folder)
         except OSError:
             return JSONResponse({"ok": False, "message": f"The folder didn't open. It is {folder}."})
-        return JSONResponse({"ok": True, "message": opened})
+        return JSONResponse({"ok": True, "message": STILL_WAITING if waiting else opened})
 
     @app.post("/inbox/{email_id}/open")
     def open_original(request: Request, email_id: str):
@@ -1160,13 +1210,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 {"ok": False, "download": download, "message": f"This came in as a {path.suffix or 'plain'} file, so it downloads instead of opening."}
             )
         try:
-            open_file(path)
+            waiting = open_file(path)
         except OSError:
             return JSONResponse(
                 {"ok": False, "download": download,
                  "message": "Couldn't open it with a mail app on this computer, so a copy is downloading instead."}
             )
-        return JSONResponse({"ok": True, "message": f"Opening {path.name} in your mail app."})
+        return JSONResponse({"ok": True, "message": STILL_WAITING if waiting else f"Opening {path.name} in your mail app."})
 
     @app.get("/inbox/{email_id}/original")
     def download_original(email_id: str):
@@ -1414,12 +1464,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
     @app.post("/lessons/{correction_id}/forget")
-    def forget_lesson(correction_id: str, next: str = Form("/settings#teaching")):
+    def forget_lesson(correction_id: str, next: str = Form("/settings#teaching"), release: str = Form("")):
+        notice = "lesson-forgotten"
         try:
-            services.forget_lesson(store, settings, correction_id)
+            services.forget_lesson(store, settings, correction_id, asked=release == "1")
         except Missing:
             pass  # gone already, which is what was asked
-        return RedirectResponse(_with_notice(next, "/settings#teaching", "lesson-forgotten"), status_code=303)
+        except Invalid as exc:
+            notice = exc.notice
+        return RedirectResponse(_with_notice(next, "/settings#teaching", notice), status_code=303)
 
     @app.post("/inbox/{email_id}/coding/confirm")
     def confirm_coding(email_id: str, shown: list[str] = Form(default=[]), next: str = Form("")):
@@ -1561,10 +1614,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=403, detail="Files open on the computer running CloseDesk only.")
         path = cost_codes.ensure_workbook(settings)
         try:
-            open_file(path if path.exists() else settings.cost_codes_folder)
+            waiting = open_file(path if path.exists() else settings.cost_codes_folder)
         except OSError:
             return JSONResponse({"ok": False, "message": f"Couldn't open it with an app on this computer. It is at {path}."})
-        return JSONResponse({"ok": True, "message": f"Opening {path.name}. Save it when you're done; CloseDesk reads it again by itself."})
+        opening = f"Opening {path.name}. Save it when you're done; CloseDesk reads it again by itself."
+        return JSONResponse({"ok": True, "message": STILL_WAITING if waiting else opening})
 
     @app.post("/process")
     def process():
@@ -1645,6 +1699,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         as_of = board_date()
         with service_errors(missing=f"No digest saved for {date}"):
             view = services.digest_view(store, as_of, date)
+        show_left(store, view, settings.tz)
         return render(
             request,
             "digest.html",
@@ -1664,6 +1719,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             view = services.digest_view(store, board_date(), period)
         except services.Missing:
             raise HTTPException(status_code=404, detail=f"No digest saved for {period}") from None
+        show_left(store, view, settings.tz)
         row = view["row"]
         # In the colors chosen in Setup, as the other pages are, and in today's colors even when it was saved by an
         # earlier version; the file saved for printing keeps the standard ones.
@@ -2097,7 +2153,8 @@ def _ascii_name(subject: str) -> str:
 def _rebuilt_eml(email) -> bytes:
     """A readable .eml from what CloseDesk stored, for mail that has no original file (sample, Graph sync)."""
     message = EmailMessage()
-    one_line = lambda value: re.sub(r"[\r\n]+", " ", value or "").strip()  # noqa: E731
+    # A header takes no line break of any kind, such as the one a mis-read "..." turns into.
+    one_line = lambda value: " ".join((value or "").splitlines()).strip()  # noqa: E731
     message["Subject"] = one_line(email.subject)
     sender = one_line(email.sender_email)
     message["From"] = _from_header(one_line(email.sender_name), sender)

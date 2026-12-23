@@ -24,6 +24,17 @@ WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 # "What meetings did I have", "what was on my calendar": a date gone by is this year's, a weekday the last one.
 _PAST = when_used(r"\b(?:did|was|were|had|yesterday|last)\b", re.I)
 
+# "What did we have due in September?": the past tense is of the deadline itself, as "what was due" is (_WAS_DUE).
+_HAD_DUE = when_used(r"\b(?:did\s+(?:we|i)\s+(?:have|owe)|had)\b(?:\s+(?!(?:a|an|is|are|will)\b)\w+){0,3}?\s+(?:over)?due\b", re.I)
+# "Did Acme say what is due in September?", "I had a question: which bills are due?": past words, but what is asked
+# about is still to come.
+_DUE_AHEAD = when_used(r"(?:\b(?:is|are|will\s+(?:be|fall|come))|['\u2019]s)\s+(?:\w+\s+){0,2}?(?:over)?due\b", re.I)
+
+
+def _looks_back(question: str) -> bool:
+    return bool(_PAST.search(question)) and not _DUE_AHEAD.search(question)
+
+
 MONTH_NAMES = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
 MONTHS_ALL = "january february march april may june july august september october november december".split()
 DAY_NAMES = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -170,7 +181,7 @@ def period(question: str, today: date) -> tuple[list[date], str] | None:
     tense), this, next or last week, this weekend, this or next month, or a month by name ("in October"). None when it
     names none."""
     lower = " ".join((question or "").lower().split())
-    past = bool(_PAST.search(lower))
+    past = _looks_back(lower)
 
     def one(day: date) -> tuple[list[date], str]:
         return [day], f"on {day:%A %B} {day.day}"
@@ -213,13 +224,19 @@ def period(question: str, today: date) -> tuple[list[date], str] | None:
         return span(first, month_end(first), "next month")
     if re.search(r"\b(?:this|the) month\b", lower):
         return span(today.replace(day=1), today, "this month") if past else span(today, month_end(today), "this month")
-    if month := re.search(rf"\b(?:in|during|for|through|throughout)\s+{MONTH}", lower):
-        number = MONTH_NAMES.index(month.group(1)[:3]) + 1
-        year = today.year + (1 if number < today.month and not past else 0)
-        if number > today.month and re.search(r"\b(?:did|was|were|had)\b", lower):  # "what did I have in September?", in January
-            year -= 1
+    if month := re.search(rf"\b(?:in|during|for|through|throughout)\s+(?:(next|this)\s+)?{MONTH}(?:\s+(20\d\d)\b)?", lower):
+        which, number, year = month.group(1), MONTH_NAMES.index(month.group(2)[:3]) + 1, month.group(3)
+        said = f"in {MONTHS_ALL[number - 1].capitalize()}{f' {year}' if year else ''}"
+        if year:
+            year = int(year)
+        elif which:
+            year = today.year + (which == "next" and number <= today.month)
+        else:
+            year = today.year + (1 if number < today.month and not past else 0)
+            if number > today.month and past and re.search(r"\b(?:did|was|were|had)\b", lower):  # "what did I have in September?", in January
+                year -= 1
         first = date(year, number, 1)
-        return span(first, month_end(first), f"in {MONTHS_ALL[number - 1].capitalize()}")
+        return span(first, month_end(first), said)
     if (named := next((i for i, name in enumerate(DAY_NAMES) if re.search(rf"\b{name}s?\b", lower)), None)) is not None:
         last = bool(re.search(rf"\blast {DAY_NAMES[named]}\b", lower))
         if past or last:
@@ -408,7 +425,7 @@ def due(question: str, today: date) -> Due | None:
     match, late = _due_found(text)
     parts: list[tuple[date, date, str, bool]] = []
     if match is not None:
-        past, prep = bool(re.search(r"\b(?:was|were|did|had)\b", text, re.I)), ""
+        past, prep = bool(re.search(r"\b(?:was|were|did|had)\b", text, re.I)) and not _DUE_AHEAD.search(text), ""
         to_come = bool(re.search(r"\b(?:will|(?:coming|falling)\s+due|upcoming)\b", text, re.I))
         for piece in _pieces(match.group("when")):
             if (found := _part(piece, today, prep, past=past, to_come=to_come)) is None:
@@ -416,7 +433,7 @@ def due(question: str, today: date) -> Due | None:
             first, last, said, up_to, prep = found
             if (up_to or first == today or first == date.min) and (starts := _not_until(text, match, piece, today)):
                 first, last, said, up_to = starts, date.max, f"from {_day(starts)} on", False
-            if first > today and _WAS_DUE.search(text) and not re.search(r"\b(?:next|20\d\d)\b", piece, re.I):
+            if first > today and (_WAS_DUE.search(text) or _HAD_DUE.search(text)) and not re.search(r"\b(?:next|this|20\d\d)\b", piece, re.I):
                 first, last, said = _a_year_back(first, last, said)
             parts.append((first, last, said, up_to))
     words = f"due {' or '.join(part[2] for part in parts)}" if parts else ""
@@ -605,12 +622,18 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
         if last < today and not quartered.group(2) and not past:
             first, last = quarter(first.replace(year=first.year + 1))
         return first, last, f"in Q{quartered.group(1)} {first.year}", False
-    if month := re.fullmatch(rf"(?:next |this )?{MONTH}(?: (20\d\d))?", text):
-        number = MONTH_NAMES.index(month.group(1)[:3]) + 1
-        # "Who do we owe for November?", asked in December: the month just gone by, not the one eleven months off.
-        back = 0 if (to_come or text.startswith("next ")) and not past else MONTHS_BACK
-        ahead = number < today.month and today.month - number > back and not past
-        first = date(int(month.group(2)) if month.group(2) else today.year + (1 if ahead else 0) - (1 if number - today.month >= 12 - back else 0), number, 1)
+    if month := re.fullmatch(rf"(?:(next|this) )?{MONTH}(?: (20\d\d))?", text):
+        which, number = month.group(1), MONTH_NAMES.index(month.group(2)[:3]) + 1
+        if month.group(3):
+            year = int(month.group(3))
+        elif which:
+            year = today.year + (which == "next" and number <= today.month)
+        else:
+            # "Who do we owe for November?", asked in December: the month just gone by, not the one eleven months off.
+            back = 0 if to_come and not past else MONTHS_BACK
+            ahead = number < today.month and today.month - number > back and not past
+            year = today.year + (1 if ahead else 0) - (1 if number - today.month >= 12 - back else 0)
+        first = date(year, number, 1)
         return first, month_end(first), f"in {MONTHS_ALL[number - 1].capitalize()}{'' if first.year == today.year else f' {first.year}'}", False
     # "15th" as "the 15th", and a day gone by when that is what is asked about ("what was due on March 3?").
     dated = re.sub(r"^(?=\d{1,2}(?:st|nd|rd|th)$)", "the ", text)
@@ -671,7 +694,7 @@ def days(question: str, today: date) -> Days | None:
     read by ``period``. None when it names none."""
     text = _THIS_DAY.sub("today", _OR_NEXT.sub(r"\1\2\3\4 \3", " ".join((question or "")[:2000].split())))
     text = _AND_THE_DAY.sub(r"\1\2\3\1 ", text)
-    past = bool(_PAST.search(text))
+    past = _looks_back(text)
     found: list[tuple[str, date, date, str, bool]] = []  # the words, the days, how they are said, and if they are several
     if gone := _GONE_BY.search(text):
         count = " ".join(gone.group("count").lower().split())

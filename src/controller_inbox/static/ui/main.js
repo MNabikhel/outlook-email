@@ -4,8 +4,9 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
-import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
+import { alsoWaiting, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
@@ -341,7 +342,8 @@ function renderTop() {
 }
 
 async function stopJob(event) {
-  event.currentTarget.disabled = true;
+  const button = event.currentTarget;
+  if (!claim(button)) return;
   S.jobSeq += 1; // a status fetched before the click mustn't bring the button back
   try {
     const reply = await postJSON("/api/process/stop");
@@ -352,6 +354,7 @@ async function stopJob(event) {
       renderTop();
     }
   } catch (error) {
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -617,6 +620,17 @@ window.addEventListener("beforeprint", () => {
   }, { once: true });
 });
 
+/** Grey shapes while a list is on its way. While new mail is being read it can take several seconds: said, then. */
+function waitingList() {
+  const box = h("div", null, skeletonList());
+  setTimeout(() => {
+    if (box.isConnected && S.meta && S.meta.job.state === "running")
+      box.prepend(h("p", { class: "muted small", role: "status" }, "CloseDesk is reading new mail, so this list takes a little longer."));
+  }, BUSY_SAID_MS);
+  return box;
+}
+const BUSY_SAID_MS = 2000;
+
 function renderItems() {
   const body = $(".list-body", listPane);
   if (!body) return;
@@ -626,7 +640,7 @@ function renderItems() {
     return;
   }
   if (!items) {
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   if (S.list.loading) {
@@ -635,7 +649,7 @@ function renderItems() {
       chip.classList.toggle("on", chip.dataset.filter === S.filter);
       chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     }
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   // A filter that is only there while it has rows, and has none left: back to all of them.
@@ -893,8 +907,9 @@ function inPlace(items) {
 function loadMore(spec) {
   S.rows = Infinity; // asked for a page at a time, and all of it drawn
   S.want.set(spec.key, S.list.items.length + pageOf(spec));
-  for (const button of listPane.querySelectorAll(".list-more button")) button.disabled = true;
-  return ensureList(spec.key, { force: true, quiet: true });
+  const buttons = [...listPane.querySelectorAll(".list-more button")];
+  for (const button of buttons) claim(button);
+  return ensureList(spec.key, { force: true, quiet: true }).finally(() => buttons.forEach(release));
 }
 
 const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
@@ -906,7 +921,7 @@ let stepTimer = 0;
 /** At the last of the rows sent so far, the keys ask for the next page, as Load more does. */
 function moreBelow() {
   const button = $(".list-more button", listPane);
-  if (button && !button.disabled) button.click();
+  if (button && button.getAttribute("aria-disabled") !== "true") button.click();
 }
 
 function move(dir) {
@@ -1216,6 +1231,24 @@ function drawEmail({ keepScroll = false } = {}) {
   if (give && document.activeElement === document.body) give();
 }
 
+/** In the place of an email that isn't here any more (the sample making way for your own mail, one deleted in
+    Outlook), with what was typed about it and not saved, so none of it goes without a word. */
+function goneView(id, retry = null) {
+  const view = errorView("That email isn't here any more.", retry);
+  const typed = typedAbout(id);
+  if (typed.length) view.append(h("p", null, "What you typed about it wasn't saved. Copy anything you still need:"));
+  for (const [what, words] of typed) view.append(h("label", { class: "gone-typed" }, what, h("textarea", { class: "draft-text", rows: "4", readonly: true }, words)));
+  return view;
+}
+
+/** The open email was removed: it leaves the screen. */
+function showGone(id) {
+  S.email = null;
+  chat.setScope(null);
+  document.title = "CloseDesk";
+  setReader(goneView(id), "error");
+}
+
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
@@ -1232,7 +1265,8 @@ async function showEmail(id, file, tab) {
     } catch (error) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
-        setReader(errorView(error.status === 404 ? "That email isn't here any more." : inSentence(error, (why) => `Couldn't open it (${why}).`), () => showEmail(id, file, tab)), "error");
+        const again = () => showEmail(id, file, tab);
+        setReader(error.status === 404 ? goneView(id, again) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
       }
       return null;
     }
@@ -1314,7 +1348,8 @@ async function refreshEmail() {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next check, or opening it again, shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next check, or opening it again, shows it */
   }
 }
 
@@ -1329,7 +1364,8 @@ async function reloadEmail(lists = false) {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next visit shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next visit shows it */
   }
   poll();
 }
@@ -1381,16 +1417,15 @@ async function checkCoding(button) {
 
 /** Write today's digest again: what was done since it was written comes off it. */
 async function rebuildDigest(button) {
-  if (button.disabled) return;
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     await postJSON("/api/digest/rebuild");
     toast("Today's digest is written again.");
     if (S.route.view === "digest") showDigest(S.route.date);
   } catch (error) {
-    button.disabled = false;
     toast(error.message, { tone: "error" });
   }
+  release(button);
 }
 
 // What a run started in Settings is called until the next look at it.
@@ -2247,11 +2282,14 @@ function takeKeys(target) {
 }
 
 const CHECK_FIRST = "Held as possible payment fraud: check it by phone first.";
+const MARKED_HELD = "You marked this email as fraud, so it stays in sight.";
 
 function laterSelected() {
   const { email, item } = underKeys();
   if (!email && !item) return;
-  if (email ? email.locked : item.data.locked || needsReview(item)) return email ? showCheck(CHECK_FIRST) : toast(CHECK_FIRST);
+  const data = email || item.data;
+  const why = data.said_fraud || markedFraud(data) ? MARKED_HELD : CHECK_FIRST;
+  if (email ? email.locked : item.data.locked || needsReview(item)) return email ? showCheck(why) : toast(why);
   askLater(email ? email.id : item.emailId);
 }
 
@@ -2295,6 +2333,19 @@ function shortcutNote(meta) {
   if (meta.shortcut_note) toast(meta.shortcut_note, { ms: 20000 });
 }
 
+/** CloseDesk's folder is synced, on a network drive or open on another computer (app.html): kept as it is now on a
+    page left open. A warning that is new opens the line again if it was closed. */
+function folderWarnings(said = []) {
+  const box = $("#folder-warning");
+  const lines = Array.from(box.querySelectorAll("p"));
+  const shown = lines.map((line) => line.textContent);
+  if (shown.length === said.length && said.every((text, i) => text === shown[i])) return;
+  if (said.some((text) => !shown.includes(text))) box.open = true;
+  lines.forEach((line) => line.remove());
+  box.append(...said.map((text) => h("p", { role: "alert" }, text)));
+  box.hidden = !said.length;
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -2310,6 +2361,7 @@ async function poll() {
   try {
     const meta = await getJSON("/api/state");
     shortcutNote(meta);
+    folderWarnings(meta.folder_warnings);
     if (seq !== S.jobSeq) throw new Error("a job started while this was on its way: ask again");
     const before = S.meta;
     if (before && before.whose && !isMine(meta.whose || {}, before.whose)) {
@@ -2565,14 +2617,15 @@ async function syncOutlook() {
 }
 
 async function loadSample(event) {
-  event.currentTarget.disabled = true;
+  const button = event.currentTarget; // gone from the event once it has waited
+  if (!claim(button)) return;
   try {
     await postJSON("/api/settings/sample");
     keysAfterReload();
     // The whole mailbox changed: start again on Today, as Settings does.
     location.assign("/app");
   } catch (error) {
-    event.currentTarget.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }

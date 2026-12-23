@@ -216,6 +216,10 @@ def _give_focus_rows_their_importance(store: Store, payload: dict) -> None:
         if row["locked"] and (row.get("kind") != "fraud" or (marked and row.get("label") != MARKED_LABEL)):
             words = held_words(email.flags)
             row.update(kind="fraud", label=MARKED_LABEL if marked else "Verify by phone", title=words.title, summary=words.summary)
+        elif not row["locked"] and "carries_held_mail" in email.flags and email.actions and row.get("title") not in {task.title for task in email.actions}:
+            # It passes on one held since: what it asks for now is that call, and no figure from the held one.
+            task = email.actions[0]
+            row.update(label="Verify by phone", title=task.title, summary=email.summary, action_id=task.id, amount=None, amount_label="")
 
 
 def _say_which_are_held(store: Store, payload: dict) -> None:
@@ -249,7 +253,8 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
         payload[name] = [
             card for card in cards
             if not isinstance(card, dict) or (email := theirs.get(str(card.get("email_id") or ""))) is None
-            or not fraud.attachments_locked(email) or card.get("title") == held_words(email.flags).title
+            or not (fraud.attachments_locked(email) or "carries_held_mail" in email.flags)
+            or card.get("title") in {task.title for task in email.actions}  # the call to make, as it is now
         ]
     # One held since isn't there to enter or to post cash from: it is listed with those not to process.
     alerts = payload.get("critical_alerts")
@@ -295,7 +300,7 @@ def coding_counts(store: Store, settings: Settings) -> dict:
     (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
     counts = store.coding_counts()
     book = cost_codes.load(settings)
-    return {**counts, "waiting": not book.codes and not book.warnings and not counts["suggested"]}
+    return {**counts, "waiting": not book.codes and not book.failed and not counts["suggested"]}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
@@ -350,7 +355,7 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     if email is None:
         raise Missing(email_id)
     if fraud.attachments_locked(email) and mark:
-        raise Invalid(notice="bill-held")
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     found = {one.key: one for one in bills.of_email(store, settings, email, today)}
     bill = bill or (next(iter(found)) if len(found) == 1 else "")
 
@@ -420,7 +425,7 @@ def mark_paying(
     if email is None:
         raise Missing(email_id)
     if fraud.attachments_locked(email):
-        raise Invalid(notice="bill-held")
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
         ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
         if ask is None or not ask["all"]:
@@ -577,7 +582,7 @@ def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
     who = who.strip().lower().lstrip("@").strip(".")
     if not who:
         return False
-    for email in store.list_emails(held=True, limit=1000):
+    for email in store.list_emails(held=True, limit=-1):  # every one, however old
         sender = (email.sender_email or "").lower()
         if email.id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
             return True
@@ -591,7 +596,8 @@ def held_with(store: Store, email) -> dict[str, bool]:
 
 
 def _not_asked(asked: bool | None) -> None:
-    """``asked`` False: the page let the answer go without a question, because nothing was held as far as it showed."""
+    """``asked`` False: no question was answered. The page asked none, as nothing was held as far as it showed, or the
+    request says nothing of one. The pages and their API give True or False; None is for CloseDesk's own calls."""
     if asked is False:
         raise Invalid("Nothing was changed: mail this would let go is held as possible payment fraud. It was held since this page was "
                       "loaded, or the page didn't ask. Look at it again, check by phone, then answer.", notice="fraud-held-now")
@@ -628,7 +634,7 @@ def fraud_verdict(store: Store, settings: Settings, email_id: str, choice: str, 
     colon ("safe:domain"); the email alone without one. ``job``: the pages' background job, where much mail to check
     again is gone through (``_recheck_behind``); without it, that is done before this returns."""
     verdict, _, scope = choice.partition(":")
-    if asked is False and verdict == "safe" and (email := store.get_email(email_id)) is not None:
+    if asked is False and verdict == "safe" and scope in ("", "email", "sender", "domain") and (email := store.get_email(email_id)) is not None:
         if fraud.attachments_locked(email) or held_with(store, email).get(scope):
             _not_asked(asked)
     try:
@@ -650,7 +656,7 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     held = before is not None and fraud.attachments_locked(before)
     known = {kind.value for kind in DocumentType}
     if held and not release and category in known - {DocumentType.PAYMENT_INSTRUCTION_CHANGE.value}:
-        raise Invalid(notice="correct-held")
+        raise Invalid(notice="correct-marked" if marked_fraud(before.flags) else "correct-held")
     try:
         record_correction(store, settings, email_id=email_id, corrected_category=category, reason=reason, now=now)
     except KeyError:
@@ -663,10 +669,14 @@ def correct_category(store: Store, settings: Settings, email_id: str, category: 
     return "corrected-safe" if after is not None and not fraud.attachments_locked(after) else "corrected"
 
 
-def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:
-    """Take back what a correction teaches: what to say about it."""
-    from controller_inbox.learn import forget
+def forget_lesson(store: Store, settings: Settings, correction_id: str, *, asked: bool | None = None) -> str:
+    """Take back what a correction teaches: what to say about it. ``asked``: whether the page asked about held mail
+    first (None: not said)."""
+    from controller_inbox.learn import forget, frees
 
+    row = store.correction(correction_id)
+    if row is not None and frees(store, row):
+        _not_asked(asked)
     try:
         count = forget(store, settings, correction_id)
     except KeyError:
@@ -679,8 +689,13 @@ def forget_lesson(store: Store, settings: Settings, correction_id: str) -> str:
 def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
     """Confirm the suggested cost code (``codes`` None; ``shown``: the codes the page suggested), or change it to
     ``codes`` and confirm that."""
-    if not store.has_email(email_id):
+    email = store.get_email(email_id)
+    if email is None:
         raise Missing(email_id)
+    # A page opened before it was held still has the buttons: a code confirmed then would stay, and be suggested
+    # for the vendor's next invoice.
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     try:
         if codes is None:
             cost_codes.confirm(store, settings, email_id, shown)

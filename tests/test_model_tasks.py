@@ -8,8 +8,10 @@ from datetime import date, datetime, timezone
 import httpx
 import pytest
 
+from controller_inbox import bills
 from controller_inbox.digest import build_digest
-from controller_inbox.models import ActionStatus, RawMessage
+from controller_inbox.services import correct_category
+from controller_inbox.models import ActionStatus, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.reading import overlay_reading, ungrounded_amounts
 
@@ -234,3 +236,103 @@ def test_a_draft_may_give_the_amount_the_user_asked_it_to(loaded, settings, monk
     said = "Hi Maya,\n\nWe can offer $5,000 now."
     assert _draft(loaded, settings, monkeypatch, said)[0]["mode"] == "template"
     assert _draft(loaded, settings, monkeypatch, said, instructions="offer $5,000 now")[0]["mode"] == "model"
+
+
+BILL = "Invoice number: INV-4471\nAmount due: $4,860.00\nDue date: October 2, 2026\n\nPlease pay by the due date.\nQuill Supply"
+
+
+def _bill(store, settings, body=BILL):
+    return _mail(store, settings, body, subject="Invoice INV-4471", sender="billing@quill.example")
+
+
+def _to_pay(store, settings):
+    board = bills.board(store, settings, NOW.date())
+    return [bill["amount"] for group in board["groups"] for bill in group["bills"]]
+
+
+@pytest.mark.parametrize("category", ["reply_needed", "approval_request", "newsletter", "other"])
+def test_the_model_cant_take_a_bill_written_in_the_email_off_bills_to_pay(store, settings, category):
+    email = _bill(store, settings)
+    assert _to_pay(store, settings) == [4860.0]
+    overlay_reading(email, {**READING, "category": category, "summary": "Quill wrote about an invoice.", "actions": []}, now=NOW, tz=settings.tz)
+    store.upsert_email(email)
+    assert _to_pay(store, settings) == [4860.0]
+
+
+def test_you_can_still_file_that_bill_as_something_else(store, settings):
+    email = _bill(store, settings)
+    overlay_reading(email, {**READING, "category": "reply_needed", "summary": "Quill wrote.", "actions": []}, now=NOW, tz=settings.tz)
+    store.upsert_email(email)
+    correct_category(store, settings, email.id, "newsletter", "A newsletter.")
+    assert _to_pay(store, settings) == []
+
+
+@pytest.mark.parametrize("title,due", [
+    ("Reply to Quill to thank them", "2026-10-02"),
+    ("Mark invoice INV-4471 as paid", "2026-10-02"),
+    ("Mark invoice INV-4471 as paid", None),
+    ("Book a room for the review", "2026-10-02"),
+])
+def test_another_task_of_the_models_doesnt_replace_entering_the_invoice(store, settings, title, due):
+    email = _bill(store, settings)
+    old = next(item for item in email.actions if item.source == "invoice")
+    overlay_reading(email, {**READING, "category": "ap_invoice", "summary": "A bill from Quill.", "actions": [{"title": title, "due": due}]}, now=NOW, tz=settings.tz)
+    assert (old.title, old.due_date) in _tasks(email)
+    assert title in [item.title for item in email.actions]
+
+
+def test_an_invoice_with_no_due_date_keeps_its_entry_task_beside_another(store, settings):
+    email = _bill(store, settings, "Invoice number: INV-4471\nAmount due: $4,860.00\n\nPlease pay.\nQuill Supply")
+    old = next(item for item in email.actions if item.source == "invoice")
+    assert not old.due_date
+    overlay_reading(email, {**READING, "category": "ap_invoice", "summary": "A bill from Quill.", "actions": [{"title": "Reply to Quill to thank them", "due": None}]}, now=NOW, tz=settings.tz)
+    assert old.title in [item.title for item in email.actions]
+
+
+@pytest.mark.parametrize("title", ["Pay Quill", "Approve the Quill payment", "Please enter the Quill bill", "Review and approve invoice INV-4471", "Schedule payment to Quill"])
+def test_the_models_task_to_enter_or_pay_it_that_day_stands_for_the_scripts(store, settings, title):
+    email = _bill(store, settings)
+    old = next(item for item in email.actions if item.source == "invoice")
+    overlay_reading(email, {**READING, "category": "ap_invoice", "summary": "A bill from Quill.", "actions": [{"title": title, "due": "2026-10-02"}]}, now=NOW, tz=settings.tz)
+    assert old.title not in [item.title for item in email.actions] and title in [item.title for item in email.actions]
+
+
+@pytest.mark.parametrize("title", [
+    "Review invoice INV-4471 and pay it", "Ensure payment of invoice INV-4471 by the due date", "Review invoice INV-4471 for payment",
+    "Initiate payment to Quill", "Issue payment for INV-4471", "Authorize payment of INV-4471", "Add invoice INV-4471 to the AP system",
+    "Payment of $4,860.00 due to Quill", "Enter Quill's $4,860.00", "Get INV-4471 approved and paid", "Review, code and enter invoice INV-4471",
+    "Make sure invoice INV-4471 gets paid",
+])
+def test_other_words_for_entering_or_paying_it_leave_one_task(store, settings, title):
+    email = _bill(store, settings)
+    old = next(item for item in email.actions if item.source == "invoice")
+    overlay_reading(email, {**READING, "category": "ap_invoice", "summary": "A bill from Quill.", "actions": [{"title": title, "due": "2026-10-02"}]}, now=NOW, tz=settings.tz)
+    assert old.title not in [item.title for item in email.actions] and title in [item.title for item in email.actions]
+
+
+@pytest.mark.parametrize("title", [
+    "Send Quill the payment confirmation", "Schedule a call about the payment", "Reply to Quill about payment terms",
+    "Confirm that payment was received", "Do not pay invoice INV-4471", "Record invoice INV-4471 as paid", "Ensure the meeting room is booked",
+    "Review invoice INV-4471 for errors",
+])
+def test_a_task_that_only_speaks_of_payment_stands_beside_entering_it(store, settings, title):
+    email = _bill(store, settings)
+    old = next(item for item in email.actions if item.source == "invoice")
+    overlay_reading(email, {**READING, "category": "ap_invoice", "summary": "A bill from Quill.", "actions": [{"title": title, "due": "2026-10-02"}]}, now=NOW, tz=settings.tz)
+    assert old.title in [item.title for item in email.actions]
+
+
+@pytest.mark.parametrize("category", ["approval_request", "reply_needed", "purchase_order"])
+def test_an_attached_bill_takes_the_models_category_and_stays_on_bills_to_pay(store, settings, category):
+    text = "INVOICE\nInvoice number: INV-4471\nAmount due: $4,860.00\nDue date: October 2, 2026"
+    raw = RawMessage(
+        id="att", subject="Invoice INV-4471", sender_name="Quill", sender_email="billing@quill.example", received_at=NOW,
+        body_text="Please approve the attached invoice.", body_preview="", has_attachments=True, source="folder",
+        attachments=[RawAttachment(id="a", filename="Invoice INV-4471.txt", content_type="text/plain", size_bytes=len(text), content=text.encode())],
+    )
+    email = process_message(raw, store, settings, now=NOW)
+    assert _to_pay(store, settings) == [4860.0]
+    overlay_reading(email, {**READING, "category": category, "summary": "Quill wants an approval.", "actions": []}, now=NOW, tz=settings.tz)
+    store.upsert_email(email)
+    assert email.category.value == category
+    assert _to_pay(store, settings) == [4860.0]

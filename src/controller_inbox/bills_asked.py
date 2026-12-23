@@ -6,6 +6,7 @@ Nothing is worked out here: the bills, their holds and OKs, the sums and the ret
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import re
 from dataclasses import dataclass, field
@@ -13,7 +14,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import asked, bills, payapp
+from controller_inbox import asked, bills, fraud, payapp
 from controller_inbox.config import Settings
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.models import DocumentType, EmailRecord
@@ -66,7 +67,7 @@ _SAID = set(
     """hold holds holding held ok okay okayed ok'd ok’d oked okd okays approve approves approved approval unapproved good cleared clear fine safe pay pays paid paying payment
     retainage withheld withholding subcontractor subcontractors sub subs match matche matches matched mismatch mismatche mismatches add adds agree tie wrong right correct incorrect
     duplicate duplicated copy copie twice double billed error mistake problem off figure number total put say said gave give why reason currently still already yet everyone everybody anybody somebody someone nobody colleague any
-    subs contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
+    ready subs contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
 )
 MOST = 12  # bills an answer lists
 
@@ -113,8 +114,14 @@ class Stands:
 _COPIES = when_used(rf"^(?![^?.!\n]*\b(?:pay|paid|payments?)\b(?!\s+app))[^?.!\n]*?(?:\b(?:duplicates?|duplicated|double[- ]billed|billed\s+twice)\b(?=[^?.!\n]*\b{_A_BILL}\b)|\b{_A_BILL}\b[^?.!\n]{{0,40}}\b(?:duplicates?|duplicated|twice)\b)|^\W*(?:any|are\s+there\s+any|show(?:\s+me)?(?:\s+the)?|find)?\s*duplicates\W*$", _I)
 
 
+# "Is change order 4 approved?", "has CO #5 been approved?": a change order is not a bill, and Bills to pay has nothing on it.
+_CHANGE_ORDER = when_used(r"\bchange\s+orders?\b|\bC\.?O\.?\s*#\s*\d", _I)
+
+
 def kind_of(question: str) -> str:
     """What a question asks of Bills to pay; "" when it asks nothing of the kind."""
+    if _CHANGE_ORDER.search(question) and not re.search(rf"\b{_A_BILL}\b", question, _I):
+        return ""
     if _RETAINAGE.search(question):
         return "retainage"
     if _NOT_HOLD.search(question):
@@ -135,7 +142,7 @@ def _own_words(row: dict[str, Any]) -> str:
     from controller_inbox.assistant import _spaced
 
     people = [one["who"] for one in (row.get("hold"), row.get("ok"), row.get("wrote")) if one]
-    return _spaced(" ".join(str(row.get(key) or "") for key in ("vendor", "who", "contract", "invoice", "po_label", "file")) + " " + " ".join(people))
+    return _spaced(" ".join(str(row.get(key) or "") for key in ("vendor", "who", "billed_to", "contract", "invoice", "po_label", "file")) + " " + " ".join(people))
 
 
 def _named(store: Store, rows: list[dict[str, Any]], question: str) -> tuple[list[dict[str, Any]], bool] | None:
@@ -330,7 +337,7 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         if asks := len(stands.board["asks"]):
             lines.append(f"{'A colleague' if asks == 1 else f'{asks} emails from colleagues'} also asked to hold a payment, and it isn't clear which bill is meant: choose it on Bills to pay.")
         if held := len(stands.board["held"]):
-            lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: verify by phone before paying anything.")
+            lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: {fraud.left_out_advice(all(bill.get('said_fraud') for bill in stands.board['held']))}.")
     for vendor in dict.fromkeys(row["vendor"] for row in rows if row["warned"] and stands.kind != "retainage"):
         lines.append(f"An email that names {vendor}'s bill is held as possible payment fraud. Call {vendor} on a number you already have before paying.")
     if stands.kind in ("ok", "no_ok") and any(row["ok"] for row in rows):
@@ -418,7 +425,8 @@ _AND_IS_IT_LATE = when_used(
 # "What bills do I have to pay?", "what do we need to pay?", "list my bills": every bill to pay, as the page has them. Only
 # the whole question: a vendor, a day or an amount said with it has its own answer.
 _WHAT_TO_PAY = when_used(
-    rf"\W*(?:(?:what|which)\s+(?:{_BILLS}\s+)?(?:do|must)\s+(?:i|we)\s+(?:(?:have|need|got)\s+to\s+)?pay|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my|our)\s+{_BILLS})"
+    rf"\W*(?:(?:what|which)\s+(?:{_BILLS}\s+)?(?:do|must)\s+(?:i|we)\s+(?:(?:have|need|got)\s+to\s+)?pay|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my|our)\s+{_BILLS}"
+    r"|(?:is\s+there\s+)?anything\s+(?:i|we)\s+(?:have|need|got)\s+to\s+pay|what(?:['’]?s|\s+is)\s+waiting\s+(?:for\s+payment|to\s+be\s+paid))"
     r"(?:\s+(?:right\s+)?now)?\W*", _I)
 
 
@@ -530,6 +538,7 @@ class Owed:
     not_compared: int = 0  # vendors owed in a currency the limit isn't in, or with no amount read
     held: int = 0
     known: list[list[dict[str, Any]]] = field(default_factory=list)  # every vendor there is, listed or not
+    marked: bool = False  # you have said of every held one that it is fraud
 
     @property
     def ids(self) -> list[str]:
@@ -589,9 +598,11 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
         return total is None, theirs[0]["currency"] or "", (total or 0) * (1 if order == "smallest" else -1), theirs[0]["vendor"].casefold()
 
     vendors.sort(key=place)
-    held = len(bills.board(store, settings, today)["held"])
+    waiting = bills.board(store, settings, today)["held"]
+    held = len(waiting)
     return Owed(vendors[: few or None], len(vendors), unread, [bill for bill in listed.bills or [] if not bills.is_owed(bill)], order,
-                said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole and not few, known=known)
+                said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole and not few, known=known,
+                marked=all(bill.get("said_fraud") for bill in waiting))
 
 
 def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bool = False) -> str:
@@ -635,7 +646,7 @@ def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bo
             if len(rows) > MOST_APART:
                 lines.append(f"- and {len(rows) - MOST_APART} more")
     if owed.held:
-        lines.append(f"{owed.held} email{' held as possible payment fraud is' if owed.held == 1 else 's held as possible payment fraud are'} left out: verify by phone before paying anything.")
+        lines.append(f"{owed.held} email{' held as possible payment fraud is' if owed.held == 1 else 's held as possible payment fraud are'} left out: {fraud.left_out_advice(owed.marked)}.")
     if not for_model:
         lines.append("Bills to pay, in the left menu, lists every bill you haven't marked done.")
     return "\n".join(lines)
@@ -662,7 +673,7 @@ def of_vendor(rows: list[dict[str, Any]], terms: list[str]) -> list[dict[str, An
     somewhere is another's."""
     from controller_inbox.assistant import _has_term, _spaced
 
-    for keys in (("vendor",), ("who", "sender", "vendor_email")):
+    for keys in (("vendor",), ("who", "sender", "vendor_email"), ("billed_to",)):
         if found := [row for row in rows if all(_has_term(_spaced(" ".join(str(row.get(key) or "") for key in keys)), term) for term in terms)]:
             return found
     return []
@@ -869,12 +880,20 @@ def asks_if_paid(question: str) -> bool:
 
 _NOT_SENT = when_used(
     rf"\b(?:who|anyone|anybody|everyone|{_VENDORS})\b[^?.!\n]{{0,30}}\b(?:(?:has|have|had|did)(?:n['’]?t|\s+not)\s+(?:yet\s+)?(?:sen[dt]|billed|invoiced|bill|invoice|submit(?:ted)?)|still\s+(?:needs?|has|have)\s+to\s+(?:send|bill|invoice|submit))\b", _I)
+# "Which bills are missing?", "which bills haven't come?", "what bills are we still waiting for?", "what hasn't come that
+# usually does?". Not a bill that is missing something ("a due date").
+_NOT_HERE = when_used(
+    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:missing(?=\s*(?:\?|$|this\s+month|for\s+\w+))|not\s+(?:here|in)\b)|"
+    r"(?:(?:has|have|did)(?:n['’]?t|\s+not))\s+(?:yet\s+)?(?:come|arrived?|shown?\s+up|been\s+received)|(?:am\s+I|are\s+we)\s+(?:still\s+)?(?:waiting\s+(?:for|on)|missing))\b|"
+    r"\b(?:hasn['’]?t|has\s+not|haven['’]?t|have\s+not|didn['’]?t)\s+(?:come|arrived?|shown?\s+up)\b[^?.!\n]{0,20}\bthat\s+usually\b|^\s*(?:any\s+)?missing\s+(?:bills|invoices)\s*\??\s*$", _I)
 NOT_COME = ("CloseDesk can't tell what hasn't come for sure: it only sees the mail that did. **Month-end**, in the left menu, lists the vendors who bill every month "
             "and whose bill isn't in your mail yet. Pick the month at the top of that page.")
 
 
 def asks_what_did_not_come(question: str) -> bool:
     """"Who hasn't sent a bill this month?". Not a W-9 or a lien waiver: what mail there is of those is shown (``said_beside``)."""
+    if _NOT_HERE.search(question) and not _A_MESSAGE.search(question):
+        return True
     return bool(_NOT_SENT.search(question)) and not _A_MESSAGE.search(question) and bool(re.search(rf"\b(?:{_BILLS}|bill|invoice|billed|invoiced|statements?)\b", question, _I))
 
 
@@ -955,8 +974,9 @@ def none_of_theirs(store: Store, settings: Settings, question: str, today: date)
     near = next((first[close[0]] for term in terms if len(term) > 3 and (close := difflib.get_close_matches(term, first, n=1, cutoff=0.8))), "")
     said = f"Bills to pay has no bill from “{' '.join(_as_typed(term, question) for term in terms)}” that isn't marked done."
     # A held one is not "no bill": it is there, and not to pay.
-    if of_vendor(bills.board(store, settings, today)["held"], terms):
-        said += " What came from them is held as possible payment fraud: verify by phone before paying anything."
+    if theirs := of_vendor(bills.board(store, settings, today)["held"], terms):
+        said += (" You marked what came from them as fraud: don't pay anything because of it." if all(bill.get("said_fraud") for bill in theirs)
+                 else " What came from them is held as possible payment fraud: verify by phone before paying anything.")
     return said + (f" It has one from {near}: ask *how much do we owe {near}?* for theirs." if near else "")
 
 
@@ -978,7 +998,11 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
     if owed:
         several = f"{len(owed)} vendors fit “{listed.who}”. " if len(owed) > 1 and not listed.together else ""
         in_all = f", {' and '.join(bills.totals(rows))} in all" if len(owed) > 1 and listed.together else ""
-        lines = [f"{note} {several}You owe {', and '.join(owed)}{in_all}, as Bills to pay has it:", *(_bill_line(row, numbers, "overdue" if row["group"] == "overdue" else "") for row in rows[:MAX_DUE])]
+        lead = f"{several}You owe {', and '.join(owed)}{in_all}"
+        words = set(re.findall(r"\w+", listed.who.casefold()))
+        if words and all(words <= set(re.findall(r"\w+", row["billed_to"].casefold())) for row in rows):  # a customer's name, no vendor's
+            lead = f"Billed to “{listed.who}”: {' and '.join(bills.totals(rows))} to pay. That is {', and '.join(owed)}"
+        lines = [f"{note} {lead}, as Bills to pay has it:", *(_bill_line(row, numbers, "overdue" if row["group"] == "overdue" else "") for row in rows[:MAX_DUE])]
         if len(rows) > MAX_DUE:
             lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
         if rest:
@@ -1133,6 +1157,10 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
     if len(vendors) != 1:
         return None
     vendor = vendors[0]
+    # A bill a corrected invoice replaced isn't the one that came: the corrected one is, with its amount.
+    page = bills.board(store, settings, today)
+    replaced = {(row["id"], row["key"]) for row in (*(row for group in page["groups"] for row in group["bills"]), *page["extra"]) if row["replaced"]}
+    vendor = dataclasses.replace(vendor, bills=[one for one in vendor.bills if one.ref not in replaced])
     theirs = monthly_bills._once(one for one in vendor.bills if not one.not_bill and not one.asks and one.counts)
     if not theirs:
         return None
@@ -1160,6 +1188,9 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         for one in again:
             out.append(f"Another copy of it came {day_words(one.day.isoformat(), today)} [{len(shown) + 1}].")
             shown = [*shown, one]
+        for row in month_end.board(store, settings, today, month)["expected"]:
+            if set(row["names"]) & vendor.names and ", account ending " in row["vendor"]:
+                out.append(f"Month-end lists {row['vendor']} as missing: {row['usual']}.")
     else:
         shown = theirs[-1:]
         out.append(f"No. No invoice from **{vendor.shown}** for {month:%B} is in your mail. The last one, {said_of(shown[0])} [1].")
@@ -1168,6 +1199,8 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
             for row in page[where]:
                 if set(row["names"]) & vendor.names:
                     out.append(f"{words_said}: {row['usual']}." + (f" {row['why'].rstrip('.')}." if row["why"] else ""))
-    if any(vendor.names & monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "") for row in store.held_mail()):
-        out.append("An email from them is held as possible payment fraud and isn't shown here: check by phone, on a number you already have.")
+    if theirs := [row for row in store.held_mail() if vendor.names & monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "")]:
+        said_so = fraud.all_marked(store, [email for row in theirs if (email := store.get_email(row["id"])) is not None])
+        out.append("You marked an email from them as fraud, so it isn't shown here." if said_so
+                   else "An email from them is held as possible payment fraud and isn't shown here: check by phone, on a number you already have.")
     return "\n".join(out), list(dict.fromkeys(one.id for one in shown))

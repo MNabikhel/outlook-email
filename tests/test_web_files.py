@@ -77,7 +77,7 @@ def test_fraud_email_files_are_readable_but_locked_until_cleared(client, store, 
     assert client.get(f"/inbox/{scam.id}/files/1/download").status_code == 403
     assert client.get(f"/inbox/{scam.id}/original").status_code == 403
 
-    cleared = client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email", "note": "Called Acme on 555-0100"})
+    cleared = client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email", "release": "1", "note": "Called Acme on 555-0100"})
     assert cleared.status_code == 200 and "Saved as not fraud" in cleared.text
     assert "You marked this email as not fraud" in cleared.text
     assert client.get(f"/inbox/{scam.id}/files/1/download").status_code == 200
@@ -89,7 +89,7 @@ def test_a_cited_pdf_opens_in_the_browser_only_once_the_fraud_lock_is_lifted(cli
     scam = mail["Updated remittance details"]
     assert client.get(f"/inbox/{scam.id}/files/1/view").status_code == 403
     assert "Open original" not in client.get(f"/inbox/{scam.id}/files/1").text
-    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email"})
+    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email", "release": "1"})
     response = client.get(f"/inbox/{scam.id}/files/1/view")
     assert response.status_code == 200 and response.content.startswith(b"%PDF")
     assert response.headers["content-type"] == "application/pdf"
