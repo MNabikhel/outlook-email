@@ -6,7 +6,8 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import agent, assistant, chats, digest, link_judge
+from controller_inbox import agent, assistant, chats, digest, link_judge, local_llm, semantic, services, trick_shapes
+from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from controller_inbox.local_llm import ToolReply
 from controller_inbox.web import create_app
@@ -17,6 +18,17 @@ from test_held_passed_on import _known, _outlook, _put as _put_to
 US = "larchmontglass.example"
 BODY = "Hello, the November loads are on the attached invoice. Code word QUOKKABODY. Regards, Billing"
 PAPER = b"Cascade Packaging\nINVOICE CP-20931\nTotal amount due: $41,882.19\nQUOKKAFILE account ref 7781120043"
+
+
+class _Answer:
+    def __init__(self, status, content):
+        self.status_code, self.text, self.content = status, content, content
+
+    def json(self):
+        return {"choices": [{"message": {"content": self.content, "reasoning_content": "thinking"}, "finish_reason": "length"}]}
+
+    def raise_for_status(self):
+        pass
 
 
 def _put(store, settings):
@@ -205,3 +217,63 @@ def test_related_mail_is_weighed_without_a_quote_held_since_it_began(store, sett
     monkeypatch.setattr(link_judge, "candidates", lambda *_a, **_k: others)
     link_judge.judge(store, settings, mine)
     assert len(sent) == 2 and "QUOKKABODY" in sent[0] and "QUOKKABODY" not in sent[1]
+
+
+@pytest.mark.parametrize("first", [_Answer(500, "busy"), _Answer(200, "")])
+def test_a_retry_sends_nothing_once_the_mail_is_held(monkeypatch, first):
+    held, sent = [False], []
+
+    def post(*_args, **_kwargs):
+        sent.append(1)
+        held[0] = True
+        return first
+
+    monkeypatch.setattr(local_llm, "_model_http", lambda _name: post)
+    monkeypatch.setattr(local_llm, "_chat_plan", lambda *_a, **_k: ("m", "low", 100))
+    with pytest.raises(local_llm.HeldSince):
+        local_llm.complete_text(Settings(llm=True, llm_model="m"), [{"role": "user", "content": "x"}], held=lambda: held[0])
+    assert len(sent) == 1
+
+
+def test_the_index_retry_sends_nothing_once_more_mail_is_held(monkeypatch):
+    held, sent = [False], []
+
+    def embed(_settings, texts, **_kwargs):
+        sent.append(texts)
+        held[0] = True
+        return None
+
+    monkeypatch.setattr(semantic, "embed", embed)
+    monkeypatch.setattr(semantic, "_embed", embed)
+    semantic._each(Settings(), ["a", "b"], held=lambda: held[0])
+    assert len(sent) == 1
+
+
+def test_an_old_page_cannot_confirm_a_code_on_a_held_email(store, settings):
+    _known(store, settings)
+    _put_to(store, settings, "h1", subject="Invoice CP-20931", sender="billing@cascadepackaging.com", minutes=60,
+            body="Invoice CP-20931 for $41,882.19 is attached, due September 26, 2026. Please pay it.")
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    reply = client.post("/inbox/h1/coding/confirm", data={"shown": ["7000.100"]}, follow_redirects=False)
+    assert "coding-confirmed" not in reply.headers.get("location", "")
+    with pytest.raises(services.Invalid):
+        services.code_invoice(store, settings, "h1", ["7000.100"])
+
+
+@pytest.mark.parametrize("body", [
+    "Before your next payment please call our new finance line; we'll give you the new account over the phone.",
+    "The account on invoice NF-2301 has changed; reply to confirm receipt and we will send the new coordinates.",
+])
+def test_an_account_kept_back_until_you_answer_is_warned_of(body):
+    assert trick_shapes.another_account(body)
+
+
+@pytest.mark.parametrize("body", [
+    "Reply and we will send the new portal login instructions.",
+    "We will send the new account manager's details on Monday.",
+    "We'll send the new customer account number with your next statement.",
+    "Please call our new finance team number before paying, about the credit.",
+])
+def test_other_things_to_come_are_not(body):
+    assert not trick_shapes.another_account(body)
