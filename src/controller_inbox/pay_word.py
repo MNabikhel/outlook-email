@@ -196,6 +196,9 @@ _APP = when_used(
 _HASH = when_used(r"(?<![\w#])#\s?(\d{1,3})(?![\w-]|[.,/]\d)")
 # What a stop waits for is about something else: "until we have the waiver for pay app 3".
 _REASON = when_used(r"\b(?:until|till|because|since|pending|once|unless|before|as\s+(?:we|they|the)|for\s+(?:lack|the\s+waiver))\b", _I)
+# "Hold all Cobalt payments", "don't pay anything to Cobalt": and not "all but the retainage".
+_ALL_THEIRS = when_used(r"\b(?:all|every(?:thing)?|anything|any)\b", _I)
+_BUT_SOME = when_used(r"\b(?:but|except|excluding|besides|other\s+than|apart\s+from)\b", _I)
 _REST = when_used(r"\b(?:the\s+)?(?:others?|rest|remaining|everything\s+else)\b", _I)
 
 
@@ -500,6 +503,8 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
         return named, bool(doubted)
     if _unknown_number(said.clause, today):
         return [], True
+    if vendors and _ALL_THEIRS.search(head) and not apps and not _BUT_SOME.search(head) and (theirs := _from_them(pool, vendors)):
+        return theirs, False  # "Hold all Cobalt payments": every bill of theirs, with nothing to ask
     if vendors or whose:
         fits = [bill for bill in (_from_them(around, vendors) if vendors else around) if not strange(bill) or vendors]
         if apps:

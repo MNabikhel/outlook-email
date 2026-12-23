@@ -1125,3 +1125,12 @@ def test_pay_part_and_hold_the_rest_is_about_that_bill(store, settings):
     _mail(store, settings, "part", "TCC-20418", "On TCC-20418 pay $4,000.00 only and hold the rest.", days=1)
     found, rows = _page(store, settings)
     assert found["asks"] == [] and rows["TCC-20418"]["hold"] and not rows["TCC-20533"]["hold"]
+
+
+def test_hold_all_of_a_vendors_payments_holds_them_without_asking(store, settings):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _bill(store, settings, "55164", "250.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _bill(store, settings)
+    _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor payments until I get their insurance certificate.", days=1)
+    found, rows = _page(store, settings)
+    assert found["asks"] == [] and rows["55163"]["hold"] and rows["55164"]["hold"] and not rows["TCC-20418"]["hold"]
