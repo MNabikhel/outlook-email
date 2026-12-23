@@ -558,6 +558,9 @@ def between(store: Store, settings: Settings, mails: list[Mail], truth: list[Bil
             before = as_it_stands(store, settings)
             if action == "delete_and_restore":
                 name = rng.choice(bill.mails)
+                if "-held" in name:
+                    did.pop()  # read again, it is held again until you say once more that it isn't fraud
+                    continue
                 with store.transaction() as conn:
                     store.remember_dealt(name, conn=conn)
                     store.delete_emails([name], conn=conn)
