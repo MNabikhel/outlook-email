@@ -30,3 +30,42 @@ def test_another_thing_that_is_due_is_no_second_due_day(store, settings, line):
 def test_this_invoice_named_with_another_sum_is_still_said(store, settings):
     note = bill(store, settings, PAPER, "Invoice 5521 for $1,520.00 is attached.")["note"]
     assert "The email says 1,520.00" in note
+
+
+# How a table comes out of a PDF or Word file, and out of a workbook.
+ROWS = DUE + "Description | Qty | Price | Amount\nDescription: Spraying | Qty: 1 | Price: $400.00 | Amount: $400.00\nDescription: Traps | Qty: 1 | Price: $300.00 | Amount: $300.00\n"
+TOTAL = "Description: Total Due | Qty: not listed | Price: not listed | Amount: "
+SHEET = DUE + "A8: Description | B8: Amount\nA9 (Description): Spraying | B9 (Amount): $700.00\n"
+
+
+@pytest.mark.parametrize("paper, said", [
+    (ROWS + TOTAL + "$900.00", "lines add up to 700.00"),
+    (ROWS + "Description: Subtotal | Qty: not listed | Price: not listed | Amount: $700.00\n" + TOTAL + "$911.00", "subtotal is 700.00"),
+    (ROWS + TOTAL + "$700.00\n" + TOTAL.replace("Total Due", "Amount Due") + "$970.00", "two totals, 700.00 and 970.00"),
+    (SHEET + "A10 (Description): Total Due | B10 (Amount): $700.00\nA11 (Description): Amount Due | B11 (Amount): $970.00", "two totals, 700.00 and 970.00"),
+], ids=["lines", "subtotal", "two totals", "workbook"])
+def test_a_table_read_from_a_file_is_checked_too(store, settings, paper, said):
+    assert said in bill(store, settings, paper)["note"]
+
+
+@pytest.mark.parametrize("paper", [
+    ROWS + TOTAL + "$700.00",
+    ROWS + "Description: Sales Tax | Qty: not listed | Price: not listed | Amount: $56.00\n" + TOTAL + "$756.00",
+    SHEET + "A10 (Description): Total Due | B10 (Amount): $700.00",
+], ids=["lines", "tax row", "workbook"])
+def test_an_ordinary_table_gets_no_note(store, settings, paper):
+    assert not bill(store, settings, paper)["note"]
+
+
+LINES = DUE + "Description | Amount\nSpraying | $400.00\nTraps | $300.00\n"
+
+
+@pytest.mark.parametrize("paper", [
+    LINES + "Net | $700.00\nVAT 20% | $140.00\nTotal Due | $840.00",
+    LINES + "Gross amount | $700.00\nLess retention 5% | -$35.00\nTotal Due | $665.00",
+    LINES + "Invoice Total | $700.00\nPrevious balance | $80.00\nTotal Amount Due | $780.00",
+    LINES + "Food and drink subtotal | $700.00\nService charge | $126.00\nTax | $56.00\nTotal Due | $882.00",
+    LINES + "Page subtotal | $700.00\n[page 2]\nDescription | Amount\nBait | $50.00\nGel | $25.00\nPage subtotal | $75.00\nTotal Due | $775.00",
+], ids=["net row", "gross row", "invoice total row", "named subtotal", "two pages"])
+def test_a_row_that_sums_the_lines_is_not_one_of_them(store, settings, paper):
+    assert not bill(store, settings, paper)["note"]

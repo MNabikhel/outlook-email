@@ -27,6 +27,13 @@ _PERCENT = when_used(r"(\d{1,2}(?:\.\d{1,3})?)[ \t]?%")
 _HEADER = when_used(r"(?i)^(?=.*\b(?:description|item|service)\b).*\|[ \t]*(?:line[ \t]+)?(?:amount|total)[ \t]*$")
 _ITEM = when_used(r"\|[ \t]*" + _MARKS + "(-?" + _FIG + r")[ \t]*$")
 
+# A table read from a file writes its rows "Qty: 2 | Amount: $40.00", a workbook "B9 (Amount): $40.00".
+_CELL_REF = when_used(r"^[A-Z]{1,3}\d{1,7}(?: \((.*?)\))?: ")
+
+# A row that sums up the lines is not one of them, and a page's own subtotal only stops partway.
+_SUM_ROW = when_used(r"(?i)^\s*(?:sub-?\s?total|total|tax|vat|amount|balance|gross|net(?![ \t-]?\d))\b|^[^|]*\b(?:sub-?\s?)?total[ \t]*(?:\([^)|]*\))?[ \t]*\|")
+_PARTWAY = when_used(r"(?i)^[^|]*\b(?:page|carried|brought)\b")
+
 _WORD_VALUES = {
     **{word: n for n, word in enumerate("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split())},
     **{word: n * 10 for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), start=2)},
@@ -100,17 +107,41 @@ def _item_rows(text: str) -> tuple[list[int], list[int]]:
     for line in text.splitlines():
         if _HEADER.match(line.strip()):
             under = True
-        elif under:
+        elif under and not _PARTWAY.match(line):
             found = _ITEM.search(line)
-            if not found or re.match(r"(?i)\s*(?:sub-?\s?total|total|tax|vat|amount|balance)\b", line):
-                break
+            if not found or _SUM_ROW.match(line):
+                under = False  # a later page may head its lines again
+                continue
             rows.append(_cents(found.group(1)))
             printed += [_cents(one) for one in _ANY_FIG.findall(line)]
     return rows, printed
 
 
+def _as_printed(text: str) -> str:
+    """The text with each table row as the paper shows it: its cells, without the headings and the empty ones."""
+    headings: set[str] = set()
+    lines = []
+    for line in text.splitlines():
+        cells = []
+        for cell in line.split(" | "):
+            ref = _CELL_REF.match(cell)
+            if ref:
+                cell = cell[ref.end() :]
+            else:
+                label, colon, value = cell.partition(": ")
+                if colon and label in headings:
+                    cell = value
+            if cell != "not listed":
+                cells.append(cell)
+        if len(cells) > 1:
+            headings.update(cell for cell in cells if not _ANY_FIG.search(cell))
+        lines.append(" | ".join(cells))
+    return "\n".join(lines)
+
+
 def total_notes(text: str, body: str, amount: float, today: date, received: date, amount_text: str, number: str = "") -> list[str]:
     """What else the paper or the email says the total is."""
+    text = _as_printed(text)
     mine = round(amount * 100)
     figures = [_cents(one) for one in _ANY_FIG.findall(text)]
     notes: list[str] = []
