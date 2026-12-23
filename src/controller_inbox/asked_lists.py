@@ -14,7 +14,7 @@ from controller_inbox.the_day import days_said
 _MOST = 12  # a longer list is one task, for its first day
 
 # "- Bank recs: Wed 3/3 (Dana)"
-_OWNED = when_used(r"(?m)^[ \t]*(?:[-*\u2022]|\d{1,2}[.)])[ \t]*(?P<what>[^:\n]{3,70}):[ \t]*(?P<day>[^()\n]{3,40}?)[ \t]*\((?P<who>[A-Za-z]{2,20})\)[ \t.]*$")
+_OWNED = when_used(r"(?m)^[ \t]*(?:[-*\u2022]|\d{1,2}[.)])[ \t]*(?P<what>[^:\n]{3,70}):[ \t]*(?P<day>[^()\n]{3,40}?)[ \t]*\((?P<who>[A-Za-z]{2,20}(?:[ \t]*(?:/|&|\+|,|\band\b)[ \t]*[A-Za-z]{2,20}){0,4})\)[ \t.]*$")
 # Not any "list of items", nor a statement's "due on the dates shown": words that ask for what is on it.
 _ASKS_FOR_THE_LIST = when_used(
     r"\brequest\s+list\b|\bPBC\b|\b(?:send|provide|upload|return|submit)\b[^.!?]{0,60}\b(?:by|on)\s+the\s+dates?\s+(?:shown|listed|indicated|given)\b|"
@@ -76,7 +76,7 @@ def asked(body: str, files: list[str], *, mailbox: str, sent: date) -> Asked:
     lines = list(_OWNED.finditer(body or ""))
     if len(lines) > 1:
         # "Bank recs: done (Dana)" and "Rent: $4,000 (Dana)" name no day: a report, not a thing to do.
-        found = [(line["what"].strip(), day, line[0].strip()) for line in lines if line["who"].lower() in names and (day := _day(line["day"], sent))]
+        found = [(line["what"].strip(), day, line[0].strip()) for line in lines if names & set(_NAME.findall(line["who"].lower())) and (day := _day(line["day"], sent))]
     if not _ASKS_FOR_THE_LIST.search(body or ""):
         return Asked(_short(found, "email"))
     left_out = False

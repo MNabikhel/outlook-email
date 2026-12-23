@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from controller_inbox import asked_lists
 from controller_inbox.actions import extract_actions
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 from test_mornings_c import ASKED, ME, mail, open_tasks
@@ -68,3 +69,10 @@ def test_another_ask_beside_the_calendar_keeps_its_task(store, settings, ask, wo
     assert any("Bank recs" in title for title in titles)
     kept = [task for task, _email in store.list_actions(status="open") if word in f"{task.title} {task.detail}"]
     assert kept, titles
+
+
+@pytest.mark.parametrize("who", ["Dana/Lena", "Dana & Raj", "Raj and Dana", "Lena, Dana"])
+def test_a_line_shared_with_you_is_yours(who):
+    body = f"Close calendar:\n- Bank recs: Wed 3/3 (Dana)\n- Flux commentary: Fri 3/5 ({who})\n- AP cutoff: Mon 3/1 (Lena/Raj)\n"
+    found = asked_lists.asked(body, [], mailbox=ME, sent=ASKED.date())
+    assert [what for what, _day, _line in found] == ["Bank recs", "Flux commentary"]
