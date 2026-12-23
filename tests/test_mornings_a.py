@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, services, web
+from controller_inbox import bills, on_hold, services, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -70,3 +70,11 @@ def test_the_chat_says_what_is_to_pay_for_one_customer(store, settings, monkeypa
     monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
     said = Talk(TestClient(web.create_app(settings, store)))("what do we owe for Harbor Street Dental?")
     assert "Billed to “Harbor Street Dental”: $90.00 to pay" in said and "$145.00" not in said
+
+
+def test_tasks_to_enter_two_customers_bills_say_whose_each_is(store, settings):
+    first = _waste(store, settings, BAKERY, days=2)
+    second = _waste(store, settings, DENTAL)
+    on_hold.refresh(store, settings, TODAY)
+    said = [on_hold.titled(store, email.actions)[0].title for email in (first, second)]
+    assert said == [f"Code and enter invoice 2001 ($145.00) for {name}" for name in (BAKERY, DENTAL)]

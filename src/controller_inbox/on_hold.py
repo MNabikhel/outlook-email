@@ -24,7 +24,7 @@ from controller_inbox.store import Store
 
 STATE_KEY = "bills_on_hold"
 SOURCE = "pay_hold"
-VERSION = 4  # what is kept is worked out again after an update that changes what it holds
+VERSION = 5  # what is kept is worked out again after an update that changes what it holds
 log = logging.getLogger(__name__)
 
 
@@ -48,9 +48,10 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
         replaced = _entering(store, settings, [bill for bill in listed if bill["replaced"]], today, lambda bill: bill["replaced"])
         copies = _entering(store, settings, [bill for bill in listed if bill["note"].startswith("Another copy")], today, lambda bill: bill["note"])
         statements = _entering(store, settings, [bill for bill in listed if bill["note"].startswith(bills.IS_STATEMENT)], today, lambda bill: bill["note"])
+        billed = _entering(store, settings, [bill for bill in listed if bill["billed_to"]], today, lambda bill: bill["billed_to"])
         closed = _settle(store, settings, found, set(was.get("closed", [])), today)
         days = _carried_days(store, settings, listed, was.get("days", {}), today)
-        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "statements": statements, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed), "days": days}
+        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "statements": statements, "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed), "days": days, "billed": billed}
         store.set_state(STATE_KEY, json.dumps(now))
     except Exception:  # the page or digest is shown either way, and Bills to pay says what is on hold
         log.warning("Couldn't work out which bills are on hold", exc_info=True)
@@ -101,6 +102,8 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     a corrected one replaced says not to."""
     kept = _kept(store) if tasks else {}
     held, replaced, copies = kept.get("tasks", {}), kept.get("replaced", {}), kept.get("copies", {})
+    billed = kept.get("billed", {})  # whose bill it is, where two customers are billed: the numbers can be the same
+    tasks = [replace(task, title=f"{task.title} for {billed[task.id]}") if task.id in billed else task for task in tasks]
     tasks = [
         replace(task, title=f"Another copy: {task.title}")  # which one it copies stands under it, with a link (bills.copies)
         if task.id in copies and task.status != ActionStatus.DONE else task for task in tasks
