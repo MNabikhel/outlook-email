@@ -684,6 +684,7 @@ class _Message:
             return []
         files = [att.filename for att in self.email.attachments]
         written = " ".join([*self.parts, *files, *self.email.extracted.invoice_numbers, *self.email.extracted.po_numbers])
+        written += " " + written.replace(",", "")  # "bill 1200" of a message that writes $1,200.00
         return [number for number in named if any(digits not in written for digits in re.findall(r"\d{3,}", number))]
 
     def lacks_amounts(self, text: str) -> list[str]:

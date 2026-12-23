@@ -92,3 +92,9 @@ def test_a_task_to_check_a_credit_is_not_reworded_into_paying_it(store, settings
     script.title = f"{CHECK_CREDIT} INV-5501"
     tasks = _read(email, settings, actions=[{"title": "Pay invoice INV-5501", "due": None}])
     assert (script.title, "2026-10-05", "invoice") in tasks
+
+
+def test_an_amount_after_the_word_bill_is_not_taken_for_an_invoice_number(store, settings):
+    email = _bill(store, settings, "Hello,\nInvoice INV-5501 for $1,480.00 is due October 5, 2026.\nThanks")
+    tasks = _read(email, settings, actions=[{"title": "Pay the Oakfield bill 1480 USD", "due": "2026-10-05"}])
+    assert [title for title, _due, _source in tasks] == ["Pay the Oakfield bill 1480 USD"]
