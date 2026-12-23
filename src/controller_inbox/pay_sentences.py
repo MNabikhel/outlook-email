@@ -120,9 +120,11 @@ _CAN_YOU = when_used(r"\W{0,9}(?:\w{1,30}\W{1,9})?(?:(?:can|could|would|will)\s+
 _OVER = r"over\b(?=\s*(?:$|[^\w\s$€£]|(?:now|today|already|and|so|since|as|thanks?|please|go|we|you|it)\b))"
 # The vendor's name before the number: "the hold on Granite Rentals invoice GR-4007". No word that puts the lift off or denies it.
 _THEIRS = r"(?:(?!(?:not|never|once|until|till|after|when|if|unless|but|before|yet|will|should|may|might|can|cannot|is|are|was|and|or)\b|\w{1,30}n['’]t\b)(?:&|[A-Za-z][\w&'’.-]{0,30})\s+){1,6}?(?:invoice|bill)\s+" + _NUM
+# "The hold on Harbor Rental is lifted": whose it is, as it is named.
+_OR_NAMED = r"|(?:the\s+)?(?-i:[A-Z])[\w&'.-]{0,30}(?:\s+(?-i:[A-Z])[\w&'.-]{0,30}){0,3}(?:\s+(?:payments?|invoices?|bills?|checks?))?"
 LIFT = when_used(
     r"\b(?:released?|lift(?:ed)?|removed?|take\s+off|took\s+off|drop(?:ped)?|clear(?:ed)?|end(?:ed)?)\s+(?:the\s+|this\s+|that\s+|my\s+|our\s+|\w{1,30}'s\s+)?hold\b|\b(?:take|took|taken|comes?|came)\s+(?:(?:it|this|that|these|both|" + _NUM + r")\s+)?off\s+(?:of\s+)?hold\b|\b(?:off|no\s+longer\s+on)\s+hold\b"
-    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r"|" + _THEIRS + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r"|" + _THEIRS + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:(?:off|gone)\b(?!\s+(?:on|pay))|" + _OVER + r")|\bhold's\s+(?:(?:released|lifted|removed|off|gone)\b|" + _OVER + r")"
+    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r"|" + _THEIRS + _OR_NAMED + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r"|" + _THEIRS + _OR_NAMED + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:(?:off|gone)\b(?!\s+(?:on|pay))|" + _OVER + r")|\bhold's\s+(?:(?:released|lifted|removed|off|gone)\b|" + _OVER + r")"
     r"|\bun-?hold\b|\byou\s+(?:can|may)\s+(?:now\s+)?release\s+(?:invoice\s+|bill\s+)?" + _NUM + r"(?=\W*(?:$|now\b|thanks\b|thank\s+you\b))",
     _I,
 )
