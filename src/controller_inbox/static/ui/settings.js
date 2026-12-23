@@ -322,6 +322,8 @@ export function createSettings(ctx) {
           { class: `set-choice${option.value === current ? " on" : ""}` },
           h("input", {
             type: "radio",
+            // Named, so the keys go back to it when the section is drawn again (Enter on it saves).
+            id: `set-${name}-${option.value}`,
             name,
             value: option.value,
             checked: option.value === current,
