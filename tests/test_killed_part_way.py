@@ -246,32 +246,50 @@ def test_bills_get_their_figures_after_a_kill_while_files_are_read_again(store, 
     assert again.get_state("figures_read") == ""  # so the bills are read again from the better text
 
 
-@pytest.mark.parametrize("renamed", [1, 2])
-def test_a_database_set_aside_keeps_its_changes_after_a_kill_between_the_renames(store, settings, monkeypatch, renamed):
+@pytest.mark.parametrize("steps", range(6))  # three second names, two -wal and -shm taken away, the copy moved in
+def test_a_kill_while_a_copy_is_put_back_keeps_the_changes_with_their_database(store, settings, monkeypatch, steps):
     _drop(settings)
     folder_mail.ingest_folder(store, settings)
     copy = backups.daily(store, settings)
     database = settings.db_path
     for suffix in ("-wal", "-shm"):
         database.with_name(database.name + suffix).write_bytes(b"changes not yet in the file " + suffix.encode())
-    rename, done = Path.rename, []
+    old = database.read_bytes()
+    left = settings.data_dir.with_name("as-the-kill-left-it")
+    take, done, swapping = backups._take_its_place, [], []
 
-    def killed_between(path, target):
-        if len(done) == renamed:
-            raise Killed
-        done.append(rename(path, target))
+    def killed_before(call):
+        def step(*args, **kwargs):
+            if swapping and len(done) == steps:
+                swapping.clear()
+                shutil.copytree(settings.data_dir, left)  # what a kill here leaves: nothing is tidied after one
+                raise Killed
+            if swapping:
+                done.append(call)
+            return call(*args, **kwargs)
+
+        return step
+
+    def swap(*args):
+        swapping.append(True)
+        return take(*args)
 
     with monkeypatch.context() as patch:
-        patch.setattr(Path, "rename", killed_between)
+        patch.setattr(backups, "_take_its_place", swap)
+        patch.setattr(os, "link", killed_before(os.link))
+        patch.setattr(os, "replace", killed_before(os.replace))
+        patch.setattr(Path, "unlink", killed_before(Path.unlink))
         with pytest.raises(Killed):
             backups.put_back(settings, copy)
-    with pytest.raises(backups.Gone):
-        backups.opens(settings)  # the next start asks
-    (aside,) = settings.data_dir.glob("closedesk-damaged-*.db")
-    assert aside.with_name(aside.name + "-wal").read_bytes().endswith(b"-wal")
-    assert not database.with_name(database.name + "-wal").exists()
+    shutil.rmtree(settings.data_dir)
+    left.rename(settings.data_dir)
+
+    assert database.read_bytes() == old  # not replaced yet, and never missing
+    wals = [path for path in settings.data_dir.glob("*.db-wal") if path.read_bytes().endswith(b"-wal")]
+    assert wals and all(path.with_name(path.name.removesuffix("-wal")).read_bytes() == old for path in wals)
     backups.put_back(settings, copy)
     backups.opens(settings)
+    assert not database.with_name(database.name + "-wal").exists()
     assert Store(database).real_mail_count() == 1
 
 
