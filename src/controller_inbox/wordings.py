@@ -74,7 +74,10 @@ def _only(words: list[str], known: set[str]) -> bool:
 
 def _other_way(whole: str, text: str, vendor: str) -> bool:
     """Whether it asks about our own side of it: what they owe us, what we sent them, what they got from us."""
-    if re.search(r"\bowe[sd]? (?:us|me)\b|\b(?:we|i) (?:ever |not )?sen[dt]\b|\bsen[dt]\b.* to\b|\bour\b", text):
+    if re.search(r"\bowe[sd]? (?:us|me)\b|\b(?:we|i) (?:ever |not )?sen[dt]\b|\bsen[dt]\b.* to\b|\bour\b|\b(?:invoice|bill)s? to\b(?! (?:us|me)\b)", text):
+        return True
+    # "owed to us", "discounts we give", "did we bill Acme".
+    if re.search(r"\b(?:to|from) (?:us|me)\b|\bwe (?:give|gave|offer)\b|\b(?:we|i) (?:ever |not |already )?(?:bill|billed|invoice|invoiced)\b", whole):
         return True
     if not vendor:
         return False
@@ -84,6 +87,9 @@ def _other_way(whole: str, text: str, vendor: str) -> bool:
 
 
 def _when(text: str) -> str:
+    # "before next week", "next month end" and "the end of next week" are other days than the ones below.
+    if re.search(r"\bbefore\b|\bnext month\b|\bend of (?:(?:the|this|next) )?week\b", text):
+        return ""
     said = [when for pattern, when in ((r"\btomorrow\b", "tomorrow"), (r"\btoday\b", "today"), (r"\bthis week\b", "this week"), (r"\bnext week\b", "next week"),
                                        (r"\bmonth end\b|\bend of (?:the )?month\b", "month end"), (r"\bthis month\b", "this month")) if re.search(pattern, text)]
     return said[0] if len(said) == 1 else ""
@@ -121,9 +127,10 @@ def plain(question: str, vendors: list[str], people: list[str]) -> str:
         return f"did {vendor} send their invoice?"
     if (has(r"\b(?:owe|owed|owing|balance|payables?)\b") or vendor and has(r"\boutstanding\b")) and _only(rest, _OWE):
         return f"what do we owe {vendor}?" if vendor else "what do we owe?"
-    if not vendor and has(r"\bdue\b|\bpayables\b|\b(?:need|needs|gotta|hasta)\b.*\b(?:pay|paid)\b|\bget paid\b") and not has(r"\bby\b") and (when := _when(text)) and _only(rest, _DUE) \
+    if not vendor and has(r"\bdue\b|\bpayables\b|\b(?:need|needs|gotta|hasta|have to)\b.*\b(?:pay|paid)\b|\bget paid\b") and not has(r"\bby\b") and (when := _when(text)) and _only(rest, _DUE) \
             and (has(r"\bdue\b") or not has(r"\b(?:did|was|were)\b") and (not has(r"\bpaid\b") or has(r"\b(?:get|be) paid\b"))):
-        start = "which bills are" if has(r"\b(?:bills?|invoices?)\b") else "what is"
+        # What there is to pay is the bills due then, as Bills to pay has them; "due" alone takes in every deadline.
+        start = "which bills are" if has(r"\b(?:bills?|invoices?)\b") or not has(r"\b(?:due|deadlines?)\b") else "what is"
         return f"{start} due {'at ' if when == 'month end' else ''}{when}?"
     return question
 

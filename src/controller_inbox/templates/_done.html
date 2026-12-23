@@ -7,7 +7,7 @@
   <small class="muted">Marked done. It is hidden from its folder list.</small>
   {% elif locked and 'fraud_confirmed' not in email.flags %}
   <a data-full class="review-warning" href="/inbox/{{ email.id }}#fraud">Review warning</a>
-  <small class="muted">Answer the fraud check first: Not fraud, or This is fraud. Then it can be marked done.</small>
+  <small class="muted">Answer the fraud check first: Not fraud, or This is fraud. Then the email can be marked done. Ticking off its phone call doesn't release it.</small>
   {% elif email.folder %}
   {% set put_away = later_day(email.id) %}
   <form method="post" action="/inbox/{{ email.id }}/done?next={{ back | urlencode }}"><button class="tiny" type="submit">Mark done</button></form>
