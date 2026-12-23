@@ -38,6 +38,7 @@ from controller_inbox.actions import marked_fraud
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
 from controller_inbox.config import Settings
+from controller_inbox.documents import read_in_part
 from controller_inbox.extract import on_show, paid_off
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
@@ -300,8 +301,8 @@ _ONLY_PART = when_used(r"\b(?:part(?:ly|ial|ially)?|half|deposit|balance|remain\
 
 
 # "HP-100 has been paid", "we paid it last week".
-_SAID_PAID = when_used(r"\b(?:(?:is|was|has\s+been|have\s+been|been)\s+(?:already\s+|now\s+)?paid|(?:we|i)(?:\s+have|'ve)?\s+(?:already\s+)?paid)\b", re.I)
-_NOT_PAID = when_used(r"\b(?:not|never|if|once|when|until|unless|yet|should|will)\b|n't\b", re.I)
+_REPLY_SAYS_PAID = when_used(r"\b(?:(?:is|was|has\s+been|have\s+been|been)\s+(?:already\s+|now\s+)?paid|(?:we|i)(?:\s+have|'ve)?\s+(?:already\s+)?paid)\b", re.I)
+_REPLY_NOT_PAID = when_used(r"\b(?:not|never|if|once|when|until|unless|yet|should|will)\b|n't\b", re.I)
 
 
 def _says_paid(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
@@ -310,7 +311,7 @@ def _says_paid(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
     subject, own = email.subject or "", own_words(email.body_text or "")
     if not re.match(r"(?i)\s*(?:re|fw|fwd):", subject) or _ONLY_PART.search(own) or who_owes.asks_for_money(own):
         return False
-    if not (who_owes.settled(subject, own) or _SAID_PAID.search(own) and not _NOT_PAID.search(own)):
+    if not (who_owes.settled(subject, own) or _REPLY_SAYS_PAID.search(own) and not _REPLY_NOT_PAID.search(own)):
         return False
     theirs = company.colleague(email, ours)
     if ours or theirs:
@@ -479,6 +480,11 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append("Couldn't read all the lines: check the amount")
     elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
+    if invoice.other_total is not None and not fields.taught.get("total"):
+        low, high = sorted((invoice.amount, invoice.other_total))
+        notes.append(f"Its files give different totals, {fields.amount_text(low)} and {fields.amount_text(high)}: open them to check")
+    if invoice.amount is None and invoice.file is not None and (why := _not_read(invoice.file.extracted_text or "")):
+        notes.append(why)
     if invoice.unclear:
         notes.append(invoice.unclear)
     if invoice.came_with:
@@ -573,6 +579,19 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # What it says was paid already: with what it asks, it may make up an earlier bill's amount (``_pays_part``).
         "_paid": () if locked or app else _paid_figures(email, invoice),
     }
+
+
+# What a file's text says when it was locked.
+_LOCKED_FILE = when_used(r"^\[This (?:PDF|file) is password-protected|^- .*\(password-protected\)$", re.M)
+
+
+def _not_read(text: str) -> str:
+    """Why a bill's file may hold the amount that isn't shown: it is locked, or wasn't read to its end."""
+    if _LOCKED_FILE.search(text):
+        return "Its file is password-protected: open it for the amount"
+    if read_in_part(text):
+        return "CloseDesk didn't read the whole file: open it for the amount"
+    return ""
 
 
 # A discount whose last day can't be told is kept no longer than this after the bill came in.
@@ -808,7 +827,7 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     if not dropped and colleague is False:
         if vendor := _passed_on_by_the_customer(email, invoice, ours):
             return vendor, f"from {email.sender_name or email.sender_email}", "", vendors.of_paper(email, ours, ("", ""), vendor)
-        return email.sender_name or email.sender_email, "", "", vendors.of_sender(email, sent)
+        return _as_printed(email, invoice, ours) or email.sender_name or email.sender_email, "", "", vendors.of_sender(email, sent)
     if dropped and email.sender_name not in ("", DROPPED, "Unknown sender"):
         return email.sender_name or "(unknown sender)", "", "", vendors.of_paper(email, ours, ("", ""), email.sender_name)
     # One who only may be a colleague: the name on the invoice says whose it is, theirs too, or that it can't be told.
@@ -822,6 +841,31 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     if name := printed or sent_by:
         return name, who, _place(address), key
     return f"Vendor not read ({who})", "", _place(address), key
+
+
+# A sender's name that is a desk or a machine, not who the bill is from.
+_DESK = when_used(r"(?i)\b(?:accounts?|accounting|billing|ar|invoic\w+|scan(?:ner)?|copier|printer|mfp)\b")
+_MACHINE = when_used(r"(?i)\b(?:scan(?:ner)?|copier|printer|mfp)\b")
+
+
+def _as_printed(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:
+    """The company an invoice's file prints, shown where the sender's name is a person's or a desk's: when the email
+    came from that company's own address, or from a scanner. "" otherwise."""
+    sender = email.sender_name or ""
+    domain = fraud.domain_of(email.sender_email)
+    if invoice.file is None or not sender or not domain or domain in fraud.FREEMAIL:
+        return ""
+    paper = invoice.text if "#" in invoice.key else on_show(invoice.file.extracted_text or "")
+    name = invoices.vendor_name(paper[:MOST_FOR_NAME], company.own_names(email, ours), hint=email.sender_email)
+    if not name or invoices.same_name(name, sender):
+        return ""
+    if _MACHINE.search(sender):
+        return name
+    words = [word for word in re.findall(r"[a-z0-9]+", name.lower()) if len(word) > 2]
+    theirs = set(re.findall(r"[a-z0-9]+", sender.lower()))
+    # The address starts with the name's first word, and the sender's name is a desk's or shares no word with it.
+    own_address = len(words) > 1 and len(words[0]) >= 5 and domain.startswith(words[0])
+    return name if own_address and (_DESK.search(sender) or not theirs & set(words)) else ""
 
 
 def _passed_on_by_the_customer(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:

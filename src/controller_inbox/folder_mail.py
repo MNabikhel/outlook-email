@@ -836,7 +836,9 @@ def _decode_with(data: bytes, charset: str | None) -> str:
     if name in ("", "us-ascii", "ascii", "ansi_x3.4-1968"):
         return decode_text(data)
     try:
-        return data.decode(name, errors="replace")
+        text = data.decode(name, errors="replace")
+        # utf-7 can give half a character pair alone, which nothing can store.
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
     except LookupError:
         return decode_text(data)
 

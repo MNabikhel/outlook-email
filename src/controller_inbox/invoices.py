@@ -63,6 +63,8 @@ class Invoice:
     account: str = ""
     # Which part of a bill payable in parts it is ("deposit", "balance"): part_payments.py.
     part: str = ""
+    # Another total that another of the email's files gives for this invoice number.
+    other_total: float | None = None
     # For one bill payable in parts that couldn't be told apart: what is said of it (part_payments.whole).
     unclear: str = ""
 
@@ -399,6 +401,9 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
         year, month = start.year + start.month // 12, start.month % 12 + 1
         return date(year, month, min(day, calendar.monthrange(year, month)[1])), f"Net {day}{_ordinal(day)} of the next month, {since}"
     if _ON_RECEIPT.search(text):
+        # A dated bill was asked for from its date on, however late its email came.
+        if dated and dated < received:
+            return dated, f"Due on receipt, dated {dated:%b} {dated.day}"
         return received, "Due on receipt"
     late = _days_late(text)
     if late is not None:
@@ -764,6 +769,11 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
         if key := invoice_key(one.number):
             if key not in numbered or rank(one) > rank(numbered[key]):
                 numbered[key] = one
+    for one in every:
+        key = invoice_key(one.number)
+        if key and _disagree(numbered[key], one):
+            numbered[key] = replace(numbered[key], other_total=one.amount)
+            every = [numbered[key] if invoice_key(other.number) == key and other.key == numbered[key].key else other for other in every]
     kept = {id(one) for one in numbered.values()}
     for one in sorted((one for one in every if not one.number), key=rank, reverse=True):
         others = [other for other in every if id(other) in kept]
@@ -781,6 +791,16 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
         and (not one.fields.amounts and len(one.text) < 200 and not _only_a_note(one) or re.search(r"(?i)(?<![^\W_])invoice(?!\s+date)", f"{one.file_name}\n{one.text[:400]}"))
     ]
     return found, tuple(dict.fromkeys(unread))
+
+
+def _disagree(kept: Invoice, other: Invoice) -> bool:
+    """Whether two files with one number each state a total, the two differ, and neither file prints the other's."""
+    mine, theirs = kept.fields.payable, other.fields.payable
+    if mine is None or theirs is None or kept.amount is None or other.amount is None or kept.amount == other.amount:
+        return False
+    if kept.fields.currency_of(kept.amount) != other.fields.currency_of(other.amount):
+        return False
+    return kept.amount not in other.fields.amounts and other.amount not in kept.fields.amounts
 
 
 def in_file(att: AttachmentRecord, received: date) -> list[Invoice]:
@@ -1008,6 +1028,9 @@ _NO_NAME = frozenset(
     "second service services statement summary tax tel terms thank the this ticket to total urgent utility vendor void welcome with work your you".split()
 )
 _TITLE_LINE = when_used(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final)\s+)?(?:invoice|bill)\b.{0,40}$", re.I)
+# A title that stands where the name is looked for: "APPLICATION FOR PAYMENT", "FREIGHT BILL".
+_PAPER_TITLE = when_used(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final|rent)\s+)?(?:invoice|bill|facture|factuur|rechnung|application\s+(?:and\s+certificate\s+)?for\s+payment)\s*", re.I)
+_TITLE_AFTER = when_used(r"(?<=[a-z.])[ \t]+(?:(?:TAX|SALES)[ \t]+)?INVOICE$")
 _COMPANY = when_used(r"\b(?:Inc|LLC|L\.L\.C|Ltd|Limited|Corp|Corporation|Company|Co|LLP|LP|PLC|GmbH|S\.?A|B\.?V|Pty|P\.?C)\b\.?,?$", re.I)
 _ADDRESS = when_used(
     r"\bP\.?\s?O\.?\s+Box\b|\b\d{1,6}\s+(?:[NSEW]\.?\s+)?[A-Z][\w.' ]{1,40}\b(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Dr|Drive|Ln|Lane|Way|Hwy|Pkwy|Suite|Ct|Court|Pl)\b|\b[A-Z]{2}\s+\d{5}\b|\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b|@|\bwww\.",
@@ -1120,6 +1143,9 @@ def _first_cell(line: str) -> str:
     """A letterhead as a file's reader gives it when the title or the page stands beside it: "Alder Tool Co | INVOICE",
     "Alder Tool Co | Alder Tool Co (2)". "" for any other row of a table."""
     cell, *others = [cell.strip() for cell in line.split("|")]
+    if len(others) == 1 and _PAPER_TITLE.fullmatch(cell) and not _PAPER_TITLE.fullmatch(others[0]):
+        cell, others = others[0], [cell]  # "TAX INVOICE | Kestrel Forwarding Ltd"
+    others = [other for other in others if not _PAPER_TITLE.fullmatch(other)]
     return cell if all(_TITLE_LINE.fullmatch(other) or re.sub(r" \(\d\)$", "", other) == cell for other in others) else ""
 
 
@@ -1137,7 +1163,8 @@ def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
 
     paid = {name for match in _PAID_TO.finditer(text) if (name := _name(match.group(1))) and not ours(name)}
     lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line)][:12]
-    first = next((n for n, line in enumerate(lines[:3]) if not _TITLE_LINE.match(line) and _name(_first_cell(line) or line)), None)
+    lines = [_TITLE_AFTER.sub("", line) for line in lines]  # "Brightcusp Dental Lab INVOICE", as a scan reads its top
+    first = next((n for n, line in enumerate(lines[:3]) if not _TITLE_LINE.match(_first_cell(line) or line) and _name(_first_cell(line) or line)), None)
     top = _name(_first_cell(lines[first])) if first is not None else ""
     if not top and lines and hint and (small := lines[0]).islower() and len(small) <= 60 and goes_with(small, hint.rpartition("@")[2]) and _name(small.title()):
         first, top = 0, small  # a letterhead all in small letters, of the company it came from
