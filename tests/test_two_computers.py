@@ -402,5 +402,5 @@ def test_an_empty_note_of_this_computer_is_written_again(tmp_path, monkeypatch):
 
     monkeypatch.setattr(shortcut, "user_dir", lambda: tmp_path)
     (tmp_path / "computer-id").write_text("", encoding="utf-8")
-    first = shared_folder.computer_id()
-    assert first and shared_folder.computer_id() == first
+    first = sf.computer_id()
+    assert first and sf.computer_id() == first
