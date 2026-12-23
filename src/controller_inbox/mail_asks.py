@@ -267,7 +267,13 @@ _TO_BE_ATTACHED = when_used(
 )
 
 
+# "notes attached to the shared drive": put somewhere else, not on this email.
+_ATTACHED_ELSEWHERE = when_used(
+    r"\battached\s+(?:to|in|on)\s+(?:(?:the|our|your)\s+)?(?:(?:shared|team|project|job|network)\s+(?:drive|folder|site)|sharepoint|procore|teams\s+(?:channel|folder))\b", re.IGNORECASE
+)
+
+
 def without_your_file(text: str) -> str:
     """The text without what asks the reader to attach something: "reply to this email with the form attached" is no file
-    that didn't arrive."""
-    return _TO_BE_ATTACHED.sub(" ", text or "")
+    that didn't arrive. Nor is one put somewhere else."""
+    return _ATTACHED_ELSEWHERE.sub(" ", _TO_BE_ATTACHED.sub(" ", text or ""))

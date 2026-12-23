@@ -81,6 +81,11 @@ def _since_last_read(store: Store, start: datetime, as_of: date, tz: tzinfo) -> 
     return datetime.combine(came.astimezone(tz).date(), time.min, tzinfo=tz) if came else start
 
 
+def new_since(store: Store, as_of: date, tz: tzinfo, lookback_days: int = 1) -> date:
+    """The first day of what Today calls new: the previous working day, or further back after days closed."""
+    return _since_last_read(store, digest_window(as_of, tz, lookback_days)[0], as_of, tz).date()
+
+
 def build_digest(
     store: Store,
     *,
@@ -198,6 +203,7 @@ def build_digest(
         "read_by_bionic": sum(1 for e in window_emails if e.model_status == "bionic"),
         "skippable": newsletters,
     }
+    marks = on_hold.marks(store)  # an invoice replaced, cancelled or on hold isn't just there to enter
     payload = {
         "date": today,
         "date_long": _long_date(as_of),
@@ -225,7 +231,7 @@ def build_digest(
         "due_today": [_action_card(a, e, as_of) for a, e in due_today],
         "due_this_week": [_action_card(a, e, as_of) for a, e in due_week],
         "undated_actions": [_action_card(a, e, as_of) for a, e in undated],
-        "invoices_to_enter": [_email_card(e, as_of) for e in invoices],
+        "invoices_to_enter": [_email_card(e, as_of) | ({"mark": marks[e.id]} if e.id in marks else {}) for e in invoices],
         "cash_to_apply": [_email_card(e, as_of) for e in cash],
         "close_items": [_email_card(e, as_of) for e in close_items],
     }
@@ -233,13 +239,52 @@ def build_digest(
     if whole:
         payload["came"] = came
     if not save:
+        say_to_pay(store, payload, tz)
         return payload
+    # Saved as the emails say it: what is marked done since is put on it each time it is shown, and can be undone.
     markdown = render_markdown(payload)
     html = render_html(payload)
     if store.held_ids() != held_at_start:  # an email was held, or cleared, while this was made: made again
         return build_digest(store, as_of=as_of, generated_at=generated_at, tz=tz, lookback_days=lookback_days, save=save, finance=finance, whole=whole)
     store.save_digest(today, generated_at.isoformat(), markdown, html, payload)
-    return payload | {"markdown": markdown, "html": html}
+    say_to_pay(store, payload, tz)
+    return payload | {"markdown": render_markdown(payload), "html": render_html(payload)}
+
+
+def show_left(store: Store, view: dict[str, Any], tz: tzinfo) -> None:
+    """``say_to_pay`` on a saved digest as it is about to be shown (``services.digest_view``), its Markdown copy too."""
+    if isinstance(view["payload"], dict):
+        say_to_pay(store, view["payload"], tz)
+        view["row"] = {**view["row"], "markdown": markdown_to_show(view["row"], view["payload"])}
+
+
+def say_to_pay(store: Store, payload: dict[str, Any], tz: tzinfo) -> None:
+    """An email with several invoices, some marked done or not a bill since: its rows count those still to pay
+    (``bills.left_to_pay``)."""
+    from controller_inbox import bills
+
+    came, new_mail = payload.get("came"), payload.get("new_mail")
+    lists = [value for value in payload.values() if isinstance(value, list)]
+    for more in (came, new_mail):
+        if isinstance(more, dict):
+            lists += [value for value in more.values() if isinstance(value, list)]
+    rows = [row for items in lists for row in items if isinstance(row, dict) and "amount_label" in row]
+    ids = [str(row.get("email_id") or row.get("id") or "") for row in rows]
+    marked = list(store.bill_marks(ids))
+    left = bills.left_to_pay(store, tz, list(store.get_emails(marked).values())) if marked else {}
+    for email_id, row in zip(ids, rows):
+        if (now := left.get(email_id)) is None or row.get("locked"):
+            continue
+        if row.get("summary") == now["was"]:
+            row["summary"] = now["summary"]
+        row["amount_label"] = now["amount_label"]
+        if "amount" in row:
+            row["amount"] = now["amount"]
+        if not row.get("action_id"):  # a task's row goes by the task's own day
+            if "due" in row:
+                row["due"] = now["due"]
+            if "due_label" in row:
+                row["due_label"] = day_words(now["due"], date.fromisoformat(payload["date"]))
 
 
 def _focus(
@@ -284,7 +329,7 @@ def _focus(
         if fraud:
             score, kind, label = 1000, "fraud", MARKED_LABEL if marked_fraud(email.flags) else "Verify by phone"
         elif back.get(email.id, "") >= today:
-            score, kind, label = BACK_TODAY, "back", "Back today"
+            score, kind, label = BACK_TODAY, "back", _back_label(back[email.id], today)
         elif email.id in asked:
             score, kind, label = ASKED, "back", "You asked for it"
         elif overdue:
@@ -308,6 +353,9 @@ def _focus(
             score, kind, label = 40, "waiting", f"Waiting since {_long_date(came.astimezone(start.tzinfo).date(), short=True)}"
         else:
             continue
+        if kind == "back" and overdue:  # back after its day has gone by (put away past it, or CloseDesk not opened): say both
+            days = (as_of - date.fromisoformat(action.own_day or due)).days
+            label = f"{label} · {days} day{'s' if days != 1 else ''} overdue"
         if kind.startswith("due") and (day := (sooner or {}).get(action.id)):
             label = "Asked for today" if day == today else f"Asked for by {_short_day(day)}"
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10
@@ -423,8 +471,11 @@ def _nothing_said(payload: dict[str, Any]) -> str:
 
 
 def _back_label(day: str, today: str) -> str:
-    """"Back today", or "Back since Mon Sep 28"."""
-    return "Back today" if day >= today else f"Back since {_short_day(day)}"
+    """"Back today", or "Back since Mon Sep 28". A day still to come is one the computer clock has since gone back
+    from: it stays back, and no day is named."""
+    if day > today:
+        return "Back from Later"
+    return "Back today" if day == today else f"Back since {_short_day(day)}"
 
 
 def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=None, stopped: str = "") -> dict[str, Any]:
@@ -630,7 +681,8 @@ def render_markdown(payload: dict[str, Any]) -> str:
             for item in rows:
                 amount = f" · {_amount(item)}" if item["amount"] is not None else ""
                 due = f" · due {day_words(item['due'])}" if item["due"] else ""
-                lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}{_checked(item)}")
+                mark = f". {item['mark']}" if item.get("mark") else ""
+                lines.append(f"- {item['invoice'] or item['subject']}{amount}{due}{_checked(item)}{mark}")
             lines.append("")
     lines += [
         "## Snapshot",
@@ -705,10 +757,10 @@ def render_html(payload: dict[str, Any]) -> str:
         return f"<li><strong>{_esc(title)}</strong>" + (f" <span>{more}</span>" if more else "") + "</li>"
 
     def mail(heading: str, items: list[dict[str, Any]], *, most: int = 0) -> str:
-        rest = [item for item in items if item.get("id") not in above]
+        rest = [item for item in items if item.get("id") not in above or item.get("mark")]  # a mark is said here too
         above.update(item["id"] for item in rest if item.get("id"))
         out = "".join(
-            line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "", f"due {due}" if (due := item.get("due_label") or day_words(item.get("due"))) else "", _check(item))
+            line(item.get("subject") or "", item.get("sender") or "", _amount(item) if item.get("amount") is not None else "", f"due {due}" if (due := item.get("due_label") or day_words(item.get("due"))) else "", _check(item), item.get("mark") or "")
             for item in rest[: most or None]
         )
         there = len(items) - len(rest)

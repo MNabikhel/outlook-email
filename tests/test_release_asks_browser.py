@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from controller_inbox import fraud, web
 from liveserver import serving
+from test_same_bill import read
 from test_vendor_page import HELD
 from test_vendors import mail, ours  # noqa: F401 (a fixture)
 
@@ -175,3 +176,56 @@ def test_another_category_on_the_classic_page_is_asked_with_cancel_first(store, 
     page.keyboard.press("Enter")  # Cancel
     page.wait_for_selector("dialog.sure", state="detached")
     assert still_held(store, email_id)
+
+
+def _held_by_a_lesson(store, settings, client):
+    who = "Pat Lee <pat@lumen-supply.example>"
+    body = "Hello,\nPlease see the note about how we are paid from now on, and the form.\n"
+    first = read(store, settings, "a", sender=who, body=body)
+    said = {"category": "payment_instruction_change", "reason": "This is how they ask for a change of bank"}
+    assert client.post(f"/api/mail/{first}/category", json=said).status_code == 200
+    second = read(store, settings, "b", sender=who, body=body, hours=4)
+    assert fraud.attachments_locked(store.get_email(second))
+    (lesson,) = store.list_corrections()
+    return lesson["id"], second
+
+
+def test_removing_a_lesson_that_holds_mail_is_not_done_unasked(store, settings):
+    client = TestClient(web.create_app(settings, store), headers={"X-CloseDesk": "1"})
+    lesson, held = _held_by_a_lesson(store, settings, client)
+    refused = client.post(f"/api/lessons/{lesson}/forget", json={"release": False})
+    assert refused.status_code == 400 and "check by phone" in refused.text
+    where = client.post(f"/lessons/{lesson}/forget", data={"release": "0"}, follow_redirects=False).headers["location"]
+    assert "fraud-held-now" in where and fraud.attachments_locked(store.get_email(held))
+    assert client.get(f"/api/mail/{held}").json()["lesson"]["frees"] is True
+    page = client.get(f"/inbox/{held}").text
+    assert "Stop filing mail this way?" in page and "data-asks" in page
+    assert "data-asks" in client.get("/settings").text
+    assert client.post(f"/api/lessons/{lesson}/forget", json={"release": True}).status_code == 200
+    assert not fraud.attachments_locked(store.get_email(held))
+
+
+@pytest.mark.browser
+@pytest.mark.parametrize("path, button", [
+    ("/app/mail/{}", "button:has-text('Stop filing mail this way')"),
+    ("/inbox/{}", "#lesson button[type=submit]"),
+    ("/app/settings", "[aria-label], button:text-is('Remove')"),
+    ("/settings", "form[action$='/forget'] button"),
+])
+def test_removing_a_lesson_asks_and_cancel_changes_nothing(store, settings, page, path, button):
+    client = TestClient(web.create_app(settings, store), headers={"X-CloseDesk": "1"})
+    _lesson, held = _held_by_a_lesson(store, settings, client)
+    button = button.split(", ")[-1]
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(base + path.format(held))
+        page.locator(button).first.click()
+        page.locator("dialog.sure button:text-is('Cancel')").click()
+        page.wait_for_timeout(400)
+        assert fraud.attachments_locked(store.get_email(held))
+        page.locator(button).first.click()
+        page.locator("dialog.sure button:text-is('OK')").click()
+        for _ in range(50):
+            if not fraud.attachments_locked(store.get_email(held)):
+                break
+            page.wait_for_timeout(100)
+        assert not fraud.attachments_locked(store.get_email(held))

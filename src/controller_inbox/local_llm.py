@@ -182,6 +182,29 @@ class StopSlot:
         self.handle: HangUp | None = None
 
 
+class HeldSince(Exception):
+    """Mail a question was put together from has been held as possible payment fraud since: it isn't sent (again)."""
+
+
+_send_check: ContextVar[Callable[[], bool] | None] = ContextVar("closedesk_send_check", default=None)
+
+
+@contextmanager
+def sending_while_free(held: Callable[[], bool] | None):
+    """Within this, ``held`` is asked before every request to the model, retries included; true stops it."""
+    token = _send_check.set(held or _send_check.get())
+    try:
+        yield
+    finally:
+        _send_check.reset(token)
+
+
+def _not_held(held: Callable[[], bool] | None = None) -> None:
+    held = held or _send_check.get()
+    if held is not None and held():
+        raise HeldSince
+
+
 _stop_slot: ContextVar[StopSlot | None] = ContextVar("closedesk_stop_slot", default=None)
 
 
@@ -949,8 +972,12 @@ def _post_chat(post, url: str, payload: dict, settings: Settings, **options) -> 
 
 
 def _post_chat_once(post, url: str, payload: dict, settings: Settings, **options) -> httpx.Response:
+    def send():
+        _not_held()
+        return post(url, json=payload, headers=auth_headers(settings), **options)
+
     with _using(str(payload.get("model")), options.get("timeout")):
-        response = post(url, json=payload, headers=auth_headers(settings), **options)
+        response = send()
         if response.status_code >= 400 and _OVERFLOW_RE.search(response.text[:600]):
             # A prompt too long for the context is no shorter without the effort (or the schema): not sent again.
             _raise_for(response)
@@ -958,14 +985,14 @@ def _post_chat_once(post, url: str, payload: dict, settings: Settings, **options
             effort, refused = payload["reasoning_effort"], request_refused(response)
             if refused:
                 del payload["reasoning_effort"]
-            retry = post(url, json=payload, headers=auth_headers(settings), **options)
+            retry = send()
             if retry.status_code < 400:
                 if refused:  # remembered only when the request without it goes through
                     _effort_rejected.add(str(payload.get("model")))
                 return retry
             payload["reasoning_effort"] = effort
         elif "reasoning_effort" in payload and response.status_code in _RETRYABLE and not out_of_memory(response.text):
-            retry = post(url, json=payload, headers=auth_headers(settings), **options)
+            retry = send()
             if retry.status_code < 400:
                 return retry
         return response
@@ -1327,7 +1354,7 @@ def _json_objects(content: str):
                 try:
                     data = json.loads(candidate)
                     break
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):  # also a number too long for Python to read, or too deep
                     continue
         if isinstance(data, dict):
             yield data
@@ -1502,7 +1529,13 @@ def _empty_reply(settings: Settings, model: str, budget: int, reply: Reply) -> E
     )
 
 
-def complete_text(
+def complete_text(settings: Settings, messages: list[dict], *, held: Callable[[], bool] | None = None, **options) -> str:
+    """One plain-text answer (``_complete_text``). ``held``: see ``sending_while_free``."""
+    with sending_while_free(held):
+        return _complete_text(settings, messages, **options)
+
+
+def _complete_text(
     settings: Settings, messages: list[dict], *, max_tokens: int = 400, temperature: float | None = None, think: bool = False,
     limit: float | Callable[[int], float] | None = None, finished: dict | None = None,
 ) -> str:
@@ -1540,7 +1573,23 @@ def complete_text(
     raise _empty_reply(settings, model, sent, reply)
 
 
-def stream_text(
+def stream_text(settings: Settings, messages: list[dict], *, held: Callable[[], bool] | None = None, **options):
+    """``_stream_text``, sending nothing once ``held`` is true (``sending_while_free``), retries included."""
+    held = held or _send_check.get()
+    pieces = _stream_text(settings, messages, **options)
+    try:
+        while True:
+            with sending_while_free(held):
+                try:
+                    piece = next(pieces)
+                except StopIteration:
+                    return
+            yield piece
+    finally:
+        pieces.close()
+
+
+def _stream_text(
     settings: Settings,
     messages: list[dict],
     *,
@@ -1697,6 +1746,7 @@ def _stream_once(
     # reading a long prompt isn't taken for a model that stopped.
     timeout = httpx.Timeout(max(settings.llm_timeout, limit or CHAT_TIMEOUT, wait or 0.0), connect=5.0)
     without_probs = without_usage = busy = False
+    _not_held()
     with _using(str(payload.get("model")), timeout), _model_http("stream")("POST", url, json=payload, headers=auth_headers(settings), timeout=timeout) as response:
         if response.status_code >= 400:
             response.read()
@@ -2694,6 +2744,14 @@ def use_chat_model(settings: Settings, key: str, *, only_if_none: bool = False) 
 
 
 def chat_with_tools(
+    settings: Settings, messages: list[dict], tools: list[dict], *, held: Callable[[], bool] | None = None, **options
+) -> ToolReply:
+    """``_chat_with_tools``, sending nothing once ``held`` is true (``sending_while_free``)."""
+    with sending_while_free(held):
+        return _chat_with_tools(settings, messages, tools, **options)
+
+
+def _chat_with_tools(
     settings: Settings, messages: list[dict], tools: list[dict], *, max_tokens: int = 500, limit: float | None = None
 ) -> ToolReply:
     """One non-streamed turn that may ask for tools. Raises ``ToolsUnsupported`` when tools are refused. ``limit``: as
@@ -2747,7 +2805,7 @@ def _arguments(text: str) -> dict:
     for _attempt in range(2):
         try:
             value = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
             break
         if not isinstance(value, str):
             break

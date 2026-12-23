@@ -144,6 +144,9 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
     }
     if not days:
         return page
+    # The days kept are UTC ones. The first and the last are said on the page, so those are the days the mail came here.
+    first_came, last_came = (received_day(stamp, settings.tz, fallback=today) for stamp in store.mail_span())
+    days = sorted({first_came, *days[1:-1], last_came})
     ours = company.ours(store, settings)
     near = bills.held_near(store)
     first, last = _back(month, BACK), min(today, end + timedelta(days=LATER))
@@ -197,7 +200,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
         if who not in names:
             names[who] = monthly_bills._goes_by(who[1], who[0])
         day, colleague = received_day(row["received_at"], tz, fallback=today), bool(names[who] & own_marks)
-        said.append({"goes_by": names[who], "day": day, "received_at": row["received_at"] or "", "subject": row["subject"] or "", "body": row["body"] or ""})
+        said.append({"id": row["id"], "goes_by": names[who], "day": day, "received_at": row["received_at"] or "", "subject": row["subject"] or "", "body": row["body"] or ""})
         if row["id"] in billing:
             # A bill passed on or dropped in, with another file that couldn't be read: that one may be anyone's.
             if row["unread"] and (colleague or not names[who]):
@@ -214,7 +217,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
     known = {name for one in every if one.day < month for name in one.goes_by}
     mail = monthly_bills.Mail(days, rows, held, every, known, loose, said)
     vendors = monthly_bills.by_vendor([*every, *told])
-    for vendor in vendors:
+    for vendor in [one for whole in vendors for one in monthly_bills.by_account(whole)]:
         found = monthly_bills.expected(vendor, month, today, mail)
         if found is None:
             found = monthly_bills.expected(vendor, month, today, mail, statement=True)
@@ -225,7 +228,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
     _say_held(store, page, vendors)
     for where in ("expected", "waiting", "unsure", "statements"):
         page[where].sort(key=lambda row: (row["due"], row["vendor"].casefold()))
-    if not any(monthly_bills.rhythm(monthly_bills._once(one for one in vendor.bills if one.day < month)) for vendor in vendors) and days[0] > _back(month, 3):
+    if not any(monthly_bills.rhythm(monthly_bills._once(one for one in vendor.bills if one.day < month)) for whole in vendors for vendor in monthly_bills.by_account(whole)) and days[0] > _back(month, 3):
         page["too_little"] = f"CloseDesk needs three months of mail before {page['name']} to tell who is missing. The mail here starts {day_words(days[0].isoformat())}."
     elif days[-1] < min(today, billing_period.month_last(month) + timedelta(days=monthly_bills.GRACE)) - timedelta(days=3):
         page["stops"] = f"The mail here ends {_short(days[-1])}. Read new mail to see who is missing after that."
@@ -294,8 +297,8 @@ def _row(kind: str, email_id: str, bill: str, vendor: str, **more: Any) -> dict[
 
 
 def _not_replaced(store: Store, settings: Settings, every: list[Bill], near: Any) -> list[Bill]:
-    """The bills without those a later one took the place of, as Bills to pay tells it: a revised pay application, or a
-    corrected invoice from the same sender for another amount."""
+    """The bills without those a later one took the place of, as Bills to pay tells it: a revised pay application, a
+    corrected invoice from the same sender for another amount, or what is left of a part-paid one."""
     apps = payapp.known(store, settings, near=near)
     gone = {(one.email_id, one.key) for one in apps if payapp.replaced_by(one, apps)}
     by_number: dict[str, list[Bill]] = {}
@@ -308,7 +311,21 @@ def _not_replaced(store: Store, settings: Settings, every: list[Bill], near: Any
         for old in by_number.get(invoice_key(newer.number), []):
             if old.received_at < newer.received_at and old.amount not in (None, newer.amount) and old.currency == newer.currency and old.goes_by & newer.goes_by and newer.id not in store.different_bills(old.id):
                 gone.add(old.ref)
+    for newer in every:
+        if newer.not_bill or not newer.paid:
+            continue
+        for old in by_number.get(invoice_key(newer.number), []):
+            if bills._pays_part(_as_paid(newer), _as_paid(old), store.different_bills(old.id)):
+                gone.add(old.ref)
     return [one for one in every if one.ref not in gone]
+
+
+def _as_paid(one: Bill) -> dict[str, Any]:
+    """A bill as ``bills._pays_part`` reads it."""
+    return {
+        "id": one.id, "received_at": one.received_at, "amount": one.amount, "currency": one.currency,
+        "_from": one.sender, "_paid": one.paid, "_part": one.in_parts, "pay_app": "",
+    }
 
 
 def _late(every: list[Bill], month: date, end: date) -> list[dict[str, Any]]:

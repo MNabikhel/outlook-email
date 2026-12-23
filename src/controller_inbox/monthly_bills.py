@@ -21,6 +21,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal
 from functools import lru_cache
 
 from controller_inbox import bills, billing_period, company, fraud, invoices, memo, senders
@@ -39,6 +40,9 @@ NO_MAIL = 10  # days in a row without any mail around the day: it may have come 
 ENOUGH, ENOUGH_IF_UNEVEN = 3, 4
 ALIKE = 0.25  # how far amounts may be from the middle one for three bills to be enough
 _AGAIN = 20  # days within which a bill with the same number or words is a copy
+
+# "Account number: RW-100112", "account ****4471", "account ending 4471", "acct 5521-8830-2"
+_ACCOUNT = when_used(r"\b(?:account|acct)\b\.?[ \t]*(?:number\b|no\b\.?|#)?[ \t]*(?:ending(?:[ \t]+in)?\b)?[ \t]*[:#]?[ \t]*(?:[x*\u2022]+[ -]?)?((?:[a-z]{1,4}-?)?\d[\d-]{2,}\d)\b")
 
 # Sender names that are a desk, not a company.
 _DESK = frozenset("accounts account accounting receivable receivables payable billing bill bills invoice invoices invoicing ar ap noreply no reply do not donotreply support admin office info customer service services dept department team payments payment finance statements statement notifications notification the of mail email".split())
@@ -101,6 +105,10 @@ class Bill:
     ends: bool = False  # it says it is the last one
     corrects: bool = False  # it says it takes the place of one sent before
     not_bill: bool = field(default=False, compare=False)
+    # What Bills to pay goes by to tell a part payment (``bills._pays_part``).
+    sender: str = ""
+    paid: tuple[Decimal, ...] = ()
+    in_parts: bool = False  # one part of a bill payable in parts, or a pay application
 
     @property
     def ref(self) -> tuple[str, str]:
@@ -208,7 +216,7 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
             id=email.id, key=one.key, day=day, received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"],
             number=one.number, dated=dated, period=period, work=billing_period.work_day(text, came), paper=text[:20_000].casefold(), sha256=bill["_sha256"], said=bill["_said"],
             conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"], ends=_is_last(f"{own.subject}\n{one.file_name}\n{text[:3000]}"),
-            corrects=bill["_corrects"],
+            corrects=bill["_corrects"], sender=bill["_from"], paid=bill["_paid"], in_parts=bool(bill["_part"] or bill["pay_app"]),
         ))
     return tuple(out)
 
@@ -241,10 +249,12 @@ class Vendor:
     names: set[str]
     bills: list[Bill]
     statements: list[Bill]
+    account: str = ""  # the last four digits, for one of the several accounts a vendor bills (``by_account``)
 
     @property
     def shown(self) -> str:
-        return max([*self.bills, *self.statements], key=lambda one: one.received_at).vendor
+        name = max([*self.bills, *self.statements], key=lambda one: one.received_at).vendor
+        return f"{name}, account ending {self.account}" if self.account else name
 
 
 def by_vendor(every: Iterable[Bill]) -> list[Vendor]:
@@ -290,6 +300,35 @@ def by_vendor(every: Iterable[Bill]) -> list[Vendor]:
         whole.bills += vendor.bills
         whole.statements += vendor.statements
     return list(out.values())
+
+
+def account_of(one: Bill) -> str:
+    """The last four digits of the one account a bill names; "" when it names none, or more than one."""
+    found = _accounts_in(one.paper)
+    return found.pop() if len(found) == 1 else ""
+
+
+def _accounts_in(text: str) -> set[str]:
+    return {re.sub(r"\D", "", number)[-4:] for number in _ACCOUNT.findall(text)}
+
+
+def by_account(vendor: Vendor) -> list[Vendor]:
+    """A vendor with an account for each building, or each meter, split into one for each, so that one bill that didn't
+    come isn't hidden by the others. Only when every bill names its account and two of them bill in the same months: an
+    account number that only changes is still one."""
+    counted = [one for one in vendor.bills if not one.asks and one.counts and not one.not_bill]
+    found = {one.ref: account_of(one) for one in vendor.bills}
+    if not counted or not all(found[one.ref] for one in counted):
+        return [vendor]
+    months: dict[str, set[tuple[int, int]]] = defaultdict(set)
+    for one in counted:
+        months[found[one.ref]].add((one.day.year, one.day.month))
+    together = {account for account, when in months.items() if any(len(when & other) >= 2 for name, other in months.items() if name != account)}
+    if len(together) < 2:
+        return [vendor]
+    return [Vendor(vendor.names, [one for one in vendor.bills if found[one.ref] in (account, "")], [], account) for account in sorted(months)] + (
+        [Vendor(vendor.names, [], vendor.statements)] if vendor.statements else []
+    )
 
 
 def is_copy(one: Bill, first: Bill) -> bool:
@@ -529,7 +568,14 @@ def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[B
             return f"They wrote about {one.number}"
     if why := _change_said(vendor, history[-2].day, until, mail):
         return why
+    elsewhere: set[str] = set()  # for one account of several: their mail that is about another one
+    if vendor.account:
+        elsewhere = {one.id for one in mail.every if one.goes_by and one.goes_by <= vendor.names and account_of(one) not in ("", vendor.account)}
+        elsewhere |= {one["id"] for one in mail.sent if "id" in one and _same(one["goes_by"], vendor.names) and _accounts_in(f"{one['subject']}\n{one['body']}".casefold()) - {vendor.account}
+                      and vendor.account not in _accounts_in(f"{one['subject']}\n{one['body']}".casefold())}
     for one in mail.sent:
+        if one.get("id") in elsewhere:
+            continue
         if statement or not (last.day <= one["day"] <= until and one["received_at"] > last.received_at and _same(one["goes_by"], vendor.names)):
             continue
         said = own_words(one["body"])
@@ -545,7 +591,7 @@ def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[B
             said = other["text"]
             if (_ABOUT_A_BILL.search(said) or _CANCEL_OR_MOVE.search(said)) and any(name in said for name in words):
                 return f"{other['from']} wrote on {when} and names them"
-        if not _same(other["goes_by"], vendor.names):
+        if not _same(other["goes_by"], vendor.names) or other.get("id") in elsewhere:
             continue
         usual = _sort_of(other["subject"]) in routine and not _ABOUT_A_BILL.search(other["subject"])
         if other["unread"] and not usual:
@@ -564,6 +610,9 @@ def _doubt(vendor: Vendor, month: date, last: Bill, until: date, history: list[B
     amounts = [one.amount for one in history[-ENOUGH_IF_UNEVEN:] if one.amount]
     mine = {one.ref for one in vendor.bills}
     theirs = {one.id for one in vendor.bills}
+    if vendor.account:  # their bills for the other accounts say nothing of this one
+        mine |= {one.ref for one in mail.every if one.goes_by and one.goes_by <= vendor.names and account_of(one) != vendor.account}
+        theirs |= {one.id for one in mail.every if one.goes_by and one.goes_by <= vendor.names}
     for day, received_at, email_id in mail.loose:
         if email_id not in theirs and last.day <= day <= until and received_at > last.received_at:
             return f"A file that came {_short(day)} couldn't be read: it may be theirs"

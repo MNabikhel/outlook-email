@@ -18,7 +18,7 @@ import calendar
 import hashlib
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
@@ -198,7 +198,9 @@ def _asked_further_on(text: str, found: re.Match[str]) -> bool:
 def reads_as_credit_total(text: str, amount: float | None) -> bool:
     """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
     credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
-    takes a credit memo off and asks for the rest is to pay."""
+    takes a credit memo off and asks for the rest is to pay.
+
+    Not the same question as ``extract.ends_in_credit``, which says that no sum should be read at all."""
     if _headed_credit(text):
         return True
     cents = None if amount is None else round(abs(amount) * 100)
@@ -327,7 +329,7 @@ _LABELLED_DATE = when_used(
 # "Invoice BM-7716, $185.00 ... Dated August 20, net 30", "invoice 4 was sent on August 10": said in a sentence, mostly with
 # no year. The contract, the check or the letter it goes with has a date of its own.
 _A_DAY_SAID = r"(?:" + _ANY_DATE + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?![\d,]*\d)|\d{1,2}/\d{1,2}(?![\d/]))"
-_SAID_DATED = when_used(r"\b(?:dated|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + ")", re.I)
+_SAID_DATED = when_used(r"\b(?:dated|invoice\s+date\s+of|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + r"|\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\b(?![\s,]*\d))", re.I)
 _ITS_OWN = when_used(r"\b(?:invoices?|inv|bill|billing)\b", re.I)
 _ANOTHER_PAPERS = when_used(
     r"\b(?:(?:prior|previous|earlier|last|other|original)\s+(?:invoice|bill)|(?:replac\w{1,5}|supersed\w{1,3}|in\s+place\s+of|cancel\w{1,6})(?:\s+(?:our|the|your)\b)?(?:\s+original\b)?(?:\s+(?:invoice|bill)\b)?|(?:sub)?contract|agreement|letter|statement|order|p\.?o\.?|estimate|quote|quotation|proposal|bid|waiver|lien|check|cheque|e-?mail|report|notice|lease|permit|policy|certificate|ticket|amendment|addendum|"
@@ -1019,6 +1021,14 @@ _BILLED_TO = when_used(
     r"(?<![^\W_])(?:(?:bill(?:ed)?|sold|ship(?:ped)?|deliver(?:ed)?|invoiced?)[ \t]+to|customer(?:[ \t]+name)?|client|attn|attention)[ \t]*(?:[:|-][ \t]*)?(?:\n[ \t]*)?(" + _NAME_TEXT + ")",
     re.I,
 )
+# Who an invoice is made out to. Not "Ship to" or "Attn", which name a place or a person there: beside or under "Bill
+# to" they are passed over. "Customer" and "Client" are a label only where one stands, not in "our customer portal".
+_MADE_OUT_TO = when_used(
+    r"(?<![^\W_])(?:bill(?:ed)?|sold|invoiced?)[ \t]+to[ \t]*(?:[:|-][ \t]*)?(?:ship(?:ped)?[ \t]+to\b[^\n]*(?=\n))?(?:\n[ \t]*)?"
+    r"(?:(?:attn|attention|accounts?[ \t]+(?:payable|department|dept))\b[^\n|]*\n[ \t]*)?(" + _NAME_TEXT + ")",
+    re.I,
+)
+_CUSTOMER_LABEL = when_used(r"(?:^|\|)[ \t]*(?:customer(?:[ \t]+name)?|client)[ \t]*(?:[:|-][ \t]*(?:\n[ \t]*)?|\n[ \t]*)(" + _NAME_TEXT + ")", re.I | re.M)
 # What stands at the top of an invoice and is nobody's name.
 _NO_NAME = frozenset(
     "a account accounts adjusted advice amount an and any attention bill billed billing by charges commercial confidential copy corrected credit customer date delivery "
@@ -1127,6 +1137,37 @@ def _customers(text: str) -> list[str]:
 def billed_to(text: str, domain: str) -> bool:
     """Whether an invoice is made out to the company whose mail comes from ``domain``."""
     return any(goes_with(name, domain) for name in _customers(text[:6000]))
+
+
+# Words for a part of a company, or for another place on the page: no customer's name is made of these alone.
+_NO_CUSTOMER = _NO_NAME | frozenset(
+    "above accounting accounts address admin administration ap as department dept facilities finance hr it maintenance manager marketing office operations "
+    "portal purchasing receiving same sales ship shipping support team to warehouse".split()
+)
+
+
+def made_out_to(text: str, own: Collection[str] = ()) -> str:
+    """The customer an invoice is made out to, as printed; "" when it prints none, or it is the user's own company
+    (its mail domains ``own``): a firm's name on one copy and its client's on another are not two customers."""
+    for label in (_MADE_OUT_TO, _CUSTOMER_LABEL):
+        for match in label.finditer(text[:6000]):
+            name = _name(match.group(1))
+            words = [word.lower().strip(".") for word in re.findall(r"[^\W\d_][\w.]*", name)]
+            if name and not all(word in _NO_CUSTOMER for word in words) and words[0] not in ("attn", "attention", "same"):
+                return "" if any(goes_with(name, domain) for domain in own) else name
+    return ""
+
+
+def _as_scanned(word: str) -> str:
+    """A word of a name with a scan's usual slips undone: "B1uebell" is Bluebell."""
+    return word.translate(str.maketrans("015", "ols")) if any(char.isalpha() for char in word) else word
+
+
+def other_customer(one: str, two: str) -> bool:
+    """Whether two invoices are made out to two different customers: each name has a word the other has none like.
+    "Harbor St. Dental" is Harbor Street Dental, and a name that isn't printed says nothing."""
+    words = [[_as_scanned(word) for word in re.findall(r"[^\W_]+", _COMPANY.sub("", name.strip()).lower())] for name in (one, two)]
+    return all(any(not any(a.startswith(b) or b.startswith(a) for b in others) for a in mine) for mine, others in (words, words[::-1]))
 
 
 # Whose each invoice is: Bills to pay asks it of every bill at each opening, and it goes through the whole paper.
