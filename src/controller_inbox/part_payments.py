@@ -74,6 +74,15 @@ def _named(label: str) -> str:
     return "balance" if words in ("balance", "remainder", "remaining", "the rest") else words
 
 
+def _sums_in(clause: str) -> tuple[list[int], list[int]]:
+    """The sums said before any total in a clause, and those from the first total on."""
+    found = list(_SUM.finditer(clause))
+    if not _TOTAL.search(clause):  # asked once: a long line can hold thousands of sums
+        return [_cents(one) for one in found], []
+    first = next((n for n, one in enumerate(found) if _TOTAL.search(clause[: one.end()])), len(found))
+    return [_cents(one) for one in found[:first]], [_cents(one) for one in found[first:]]
+
+
 def read(text: str, received: date) -> list[tuple[str, float, str]]:
     """The parts a bill is payable in, as (what it is called, its sum, the day it is due or ""); [] unless there are two
     or more that are told apart for certain."""
@@ -85,8 +94,8 @@ def read(text: str, received: date) -> list[tuple[str, float, str]]:
     for clause in _CLAUSES.split(text[:6000]):
         first, later = _FIRST.search(clause), _LATER.search(clause)
         percents = _PERCENT.findall(clause)
-        sums = [_cents(found) for found in _SUM.finditer(clause) if not _TOTAL.search(clause[: found.end()])]
-        others += [_cents(found) for found in _SUM.finditer(clause) if _TOTAL.search(clause[: found.end()])]
+        sums, after_total = _sums_in(clause)
+        others += after_total
         if not (first or later) and (len(percents) == 1 or (len(sums) == 1 and _PAY_WORD.search(text) and (_NOW.search(clause) or _AFTERWARDS.search(clause)))):
             label = "first payment" if _NOW.search(clause) else "second payment" if _AFTERWARDS.search(clause) else ""
         else:
@@ -158,7 +167,7 @@ def whole(text: str, received: date) -> tuple[float | None, str, str] | None:
     labelled: dict[str, int] = {}
     extra, shares = [], []
     for clause in _CLAUSES.split(said):
-        sums = [_cents(found) for found in _SUM.finditer(clause) if not _TOTAL.search(clause[: found.end()])]
+        sums = _sums_in(clause)[0]
         if len(sums) != 1:
             continue
         label = _ORDINAL.search(clause) or _FIRST.search(clause) or _LATER.search(clause)

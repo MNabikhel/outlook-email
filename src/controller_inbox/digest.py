@@ -284,7 +284,7 @@ def _focus(
         if fraud:
             score, kind, label = 1000, "fraud", MARKED_LABEL if marked_fraud(email.flags) else "Verify by phone"
         elif back.get(email.id, "") >= today:
-            score, kind, label = BACK_TODAY, "back", "Back today"
+            score, kind, label = BACK_TODAY, "back", _back_label(back[email.id], today)
         elif email.id in asked:
             score, kind, label = ASKED, "back", "You asked for it"
         elif overdue:
@@ -423,8 +423,11 @@ def _nothing_said(payload: dict[str, Any]) -> str:
 
 
 def _back_label(day: str, today: str) -> str:
-    """"Back today", or "Back since Mon Sep 28"."""
-    return "Back today" if day >= today else f"Back since {_short_day(day)}"
+    """"Back today", or "Back since Mon Sep 28". A day still to come is one the computer clock has since gone back
+    from: it stays back, and no day is named."""
+    if day > today:
+        return "Back from Later"
+    return "Back today" if day == today else f"Back since {_short_day(day)}"
 
 
 def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=None, stopped: str = "") -> dict[str, Any]:

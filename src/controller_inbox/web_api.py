@@ -1367,10 +1367,10 @@ def register_workspace(
         return answer(notice)
 
     @api.post("/lessons/{correction_id}/forget")
-    def lesson_forget(correction_id: str):
+    def lesson_forget(correction_id: str, data: dict = Depends(json_body)):
         """Take back what a correction teaches about its sender's other mail."""
         with service_errors(missing="That correction is no longer there."):
-            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id)}
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id, asked=data.get("release") is True if "release" in data else None)}
 
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):

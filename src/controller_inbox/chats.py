@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from controller_inbox import answer_check, documents
-from controller_inbox.config import Settings
+from controller_inbox.config import Settings, write_whole
 from controller_inbox.extract import extraction_failed
 from controller_inbox.folder_mail import kept_folder, safe_filename
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
@@ -111,7 +111,7 @@ def add_file(
         raise ValueError(f"{name} is also on an email held as possible payment fraud, so it can't be added here. Check that email by phone first. To ask about a genuine copy, open the email it came on and use “Ask about this file”.")
     folder = files_dir(settings, chat_id)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / name).write_bytes(data)
+    write_whole(folder / name, data)
     row = {
         "filename": name,
         "content_type": content_type,

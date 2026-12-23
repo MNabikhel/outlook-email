@@ -15,7 +15,7 @@
   {% if locked_copy %}
   <p class="warn-box">{{ locked }}</p>
   {% elif locked %}
-  <p class="warn-box">This email may be payment fraud, so its files don't open: not their text, and not for Ask CloseDesk. Verify it by phone, then <a data-full href="/inbox/{{ email.id }}#fraud">mark the email Not fraud</a>.</p>
+  <p class="warn-box">This email may be payment fraud, so its files don't open: not their text, and not for Ask CloseDesk. {% if 'fraud_confirmed' in email.flags and 'user_trained' not in email.flags %}You marked this email as fraud. <a data-full href="/inbox/{{ email.id }}#fraud">See the fraud check</a>.{% else %}Verify it by phone, then <a data-full href="/inbox/{{ email.id }}#fraud">mark the email Not fraud</a>.{% endif %}</p>
   {% else %}
   <div class="mail-tools">
     <form method="get" action="/inbox/{{ email.id }}/files/{{ n }}#found" class="file-search" role="search">
