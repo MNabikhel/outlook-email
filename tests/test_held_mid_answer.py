@@ -98,3 +98,11 @@ def test_searching_the_chats_does_not_find_a_hidden_answer_by_its_words(store, s
     record_fraud_verdict(store, settings, "h1", verdict="fraud")
     assert client.get("/chats?q=quokkabody").json()["chats"] == []
     assert [row["id"] for row in client.get("/chats?q=what does it say").json()["chats"]] == [chat]
+
+
+def test_the_refusal_of_a_file_says_how_to_ask_about_a_genuine_copy(store, settings):
+    _put(store, settings)
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    store.create_chat("c3")
+    with pytest.raises(ValueError, match="open the email it came on and use “Ask about this file”"):
+        chats.add_file(store, settings, "c3", "CP-20931.txt", "text/plain", PAPER)
