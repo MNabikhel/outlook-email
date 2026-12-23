@@ -540,3 +540,52 @@ def test_the_invoice_page_is_told_the_workbook_could_not_be_read(settings, store
     assert "couldn't be read" in coding["warnings"][0]
     page = client.get("/inbox/u").text
     assert "couldn&#39;t be read" in page and "workbook is empty" not in page
+
+
+@pytest.mark.parametrize(
+    "headings, coded",
+    [
+        (("Account", "Description", "TaxCode"), 0),
+        (("Account", "Description", "SalesTaxCode"), 0),
+        (("Code", "Description", "Cost Code Active"), 0),
+        (("Code", "Description", "Cost Code Category"), 0),
+        (("JobCode", "CostCode", "Description"), 1),
+        (("Job_Code", "Cost-Code", "Description"), 1),
+    ],
+)
+def test_headings_written_other_ways_still_give_the_cost_code_column(headings, coded):
+    assert cost_codes._header_columns(headings) == (headings.index("Description"), coded)
+
+
+@pytest.mark.parametrize(
+    "printed, again",
+    [
+        ("Home Depot", "Home Depot#7001"),
+        ("Grainger", "Grainger(Canada)"),
+        ("Waste Management", "Waste Management,Toronto"),
+        ("Bell", "Bell:Mobility"),
+        ("Uline", "Uline_Canada"),
+        ("Sysco", "Sysco\u2013Toronto"),
+    ],
+)
+def test_a_branch_written_against_the_name_is_still_the_vendor(printed, again):
+    assert senders.same_vendor(senders.Vendor(printed), senders.Vendor(again))
+    assert senders.same_vendor(senders.Vendor(again), senders.Vendor(printed))
+
+
+def test_an_old_copy_of_the_list_is_not_complained_about_once_codes_are_read(settings):
+    # The .xls was saved as .xlsx, as the warning asked, and is still in the folder.
+    _write_codes(settings, CODES)
+    (settings.cost_codes_folder / "AP cost codes.xls").write_bytes(b"old")
+    (settings.cost_codes_folder / "vendors.csv").write_text("Vendor,Phone\nStaples,555\n")
+    assert cost_codes.load(settings).warnings == []
+
+
+def test_why_a_workbook_could_not_be_read_comes_first(settings):
+    _write_codes(settings, CODES)
+    other = Workbook()
+    other.active.append(["Vendor", "Phone"])
+    other.active.append(["Staples", "555"])
+    other.save(settings.cost_codes_folder / "A vendors.xlsx")
+    (settings.cost_codes_folder / "B damaged.xlsx").write_bytes(b"half synced")
+    assert "B damaged.xlsx couldn't be read" in cost_codes.load(settings).warnings[0]

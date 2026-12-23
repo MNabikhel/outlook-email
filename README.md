@@ -328,7 +328,7 @@ The Bionic Studio skill in `bionic/closedesk-inbox/` lets the agent do the readi
 
 ### AP cost coding
 
-CloseDesk makes `AP cost codes/AP cost codes.xlsx` next to the `inbox` folder (`CONTROLLER_INBOX_COST_CODES_DIR` moves it). Fill in two columns, **Description** and **Cost Code** (JDE codes with their periods, such as `1100.6110.100`); more rows, sheets or workbooks in that folder are all read (`.xlsx` or `.xlsm`; a list in another kind of file, or under other headings, is pointed out). Every AP invoice is checked against it:
+CloseDesk makes `AP cost codes/AP cost codes.xlsx` next to the `inbox` folder (`CONTROLLER_INBOX_COST_CODES_DIR` moves it). Fill in two columns, **Description** and **Cost Code** (JDE codes with their periods, such as `1100.6110.100`); more rows, sheets or workbooks in that folder are all read (`.xlsx` or `.xlsm`; a list under other headings, or one only in another kind of file, is pointed out). Every AP invoice is checked against it:
 
 * a code from the workbook written on the invoice or in the email, even where a scan read a period as a comma, an O for a zero, or dropped the business unit's leading zeros;
 * otherwise the code you last confirmed for that vendor. An address many vendors' invoices come from (QuickBooks, Bill.com, a scanner, a colleague passing them on) isn't a vendor: the name on the invoice, or the one it was sent under, has to be the same. When the invoice names a job that is a business unit of the workbook (or its PO starts with one), only that job's codes are suggested: the vendor's last one there, else the same account under it. Another job's code is only mentioned, as *last used on 23092*;

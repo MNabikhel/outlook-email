@@ -68,7 +68,7 @@ def same_vendor(one: Vendor, other: Vendor) -> bool:
 
     def begins(short: str, long: str) -> bool:
         # Whole words only: "Harbor Air" begins "Harbor Air Services", not "Harbor Aire Freshener".
-        wanted, words = _plain(short), re.split(r"[\s./-]+", long)
+        wanted, words = _plain(short), re.split(r"(?:[^\w'’]|_)+", long)  # "Depot#7001", "Grainger(Canada)"
         return len(wanted) >= 3 and any(_plain(" ".join(words[:n])) == wanted for n in range(1, len(words) + 1))
 
     def alike(a: str, b: str) -> bool:

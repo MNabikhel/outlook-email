@@ -260,8 +260,10 @@ def load(settings) -> Codebook:
         except Exception as exc:  # a workbook open in Excel or damaged: say so, keep the rest
             book.unread = book.unread or isinstance(exc, OSError)
             book.failed = True
-            book.warnings.append(f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
-    for path in others:
+            # First: it says why codes are missing.
+            book.warnings.insert(0, f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
+    # Only while there are no codes: once read, an old copy or an export left in the folder is no trouble.
+    for path in others if not book.codes else ():
         book.warnings.append(f"{path.name} isn't read: cost codes are read from .xlsx workbooks. Open it in Excel and save it as .xlsx in this folder.")
     # One that Excel had open can be read once it is closed, with nothing in the file changed: never kept.
     if stamp is not None and not book.unread:
@@ -324,17 +326,21 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
 
 
 # A column of one of these numbers isn't the account's code ("Account | Description | Tax Code", "Job Code").
-_OTHER_CODE = re.compile(r"\b(?:tax|job|vendor|supplier|company|customer|employee)\b")
+# Also written as one word ("TaxCode", "JobCode").
+_OTHER_CODE = re.compile(r"tax|\b(?:job|vendor|supplier|company|customer|employee)")
+# "Cost Code", "JDE Cost Code #", "Cost Code (JDE)"; not "Cost Code Active" or "Cost Code Category".
+_COST_CODE = re.compile(r"cost code(?:s)?(?:\s*(?:#|no\.?|number|\([^)]*\)|[:*]))*$")
 
 
 def _header_columns(row: tuple) -> tuple[int, int] | None:
     labels = [" ".join(str(value).replace("_", " ").split()).lower() if value is not None else "" for value in row]
+    labels = [re.sub(r"cost[ -]?code", "cost code", label) for label in labels]
     describe = next((i for i, label in enumerate(labels) if "description" in label or label in {"desc", "name"}), None)
-    # "Cost Code" itself comes first, then a heading with those words in it, then another "code". "Cost Code
+    # "Cost Code" itself comes first, then a heading that ends with those words, then another "code". "Cost Code
     # Description" says what the code is for, not the code.
     wanted = (
         lambda label: label == "cost code",
-        lambda label: "cost code" in label and not any(word in label for word in ("description", "name", "type", "status")),
+        lambda label: _COST_CODE.search(label),
         lambda label: "code" in label and "description" not in label and not _OTHER_CODE.search(label),
         lambda label: label in {"account", "gl account"} or ("code" in label and not _OTHER_CODE.search(label)),
     )
