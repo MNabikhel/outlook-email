@@ -9,7 +9,7 @@ import time
 import pytest
 from test_statements import NOW, TODAY, _earlier, _invoice, _mail, _sent, _statement, _task
 
-from controller_inbox import cli, month_end, on_hold, overnight, services, statements, web_api
+from controller_inbox import cli, month_end, on_hold, overnight, services, statements, web_api, vendor_page
 
 
 @pytest.fixture(autouse=True)
@@ -152,3 +152,14 @@ def test_the_work_beside_a_start_waits_for_the_start(store, settings, monkeypatc
             job.stage = later
         work.join(10)
         assert ready == [1]
+
+
+def test_month_end_is_worked_out_after_the_first_page_has_had_its_turn(store, settings, monkeypatch):
+    """Working it out beside the first page took that page from 4 to 8 seconds at 10,000 emails."""
+    order: list = []
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: order.append(("wait", seconds)))
+    monkeypatch.setattr(month_end, "ready", lambda *_a: order.append(("month-end",)))
+    monkeypatch.setattr(vendor_page, "index", lambda *_a: order.append(("vendors",)))
+    cli._link_stored_mail(settings, store, settle=cli.FIRST_PAGE_FIRST)
+    assert order == [("wait", cli.FIRST_PAGE_FIRST), ("month-end",), ("vendors",)]
+    assert cli.FIRST_PAGE_FIRST >= 8
