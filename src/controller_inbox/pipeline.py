@@ -408,6 +408,14 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
             log.warning("Couldn't finish filing %s", email_id, exc_info=True)
         with store.transaction() as conn:
             _note_unfiled(store, conn, drop=email_id)
+    from controller_inbox import learn
+
+    try:
+        learn.finish_corrections(store, settings)
+    except Exception as exc:
+        if trouble.said(exc):
+            raise
+        log.warning("Couldn't finish a correction", exc_info=True)
     for email_id in json.loads(store.get_state(REFILED_KEY) or "[]"):
         try:
             record = store.get_email(email_id)

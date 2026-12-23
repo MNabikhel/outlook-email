@@ -12,7 +12,7 @@ import pytest
 from test_held_passed_on import CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
 from helpers import unwatched
 
-from controller_inbox import backups, chats, cost_codes, folder_mail, fraud, payapp, services, sort_again
+from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, payapp, pipeline, services, sort_again
 from controller_inbox import store as storage
 from controller_inbox.digest import write_digest_files
 from controller_inbox.pipeline import finish_filing
@@ -290,3 +290,31 @@ def test_a_file_added_to_a_chat_is_never_left_half_written(store, settings, monk
         with pytest.raises(Killed):
             chats.add_file(store, settings, chat_id, "notes.txt", "text/plain", b"Rent $900.00\n" * 20)
     assert (chats.files_dir(settings, chat_id) / "notes.txt").read_bytes() == b"Utilities $400.00\n" * 20
+
+
+@pytest.mark.parametrize("step", [(learn, "_file_corrected"), (calendar_events, "follow_hold")], ids=["before the email is saved", "after"])
+def test_a_category_that_says_fraud_is_carried_out_after_a_kill(store, settings, monkeypatch, step):
+    _olsen(store, settings)
+    _jamies_forward(store, settings)
+    with monkeypatch.context() as patch:
+        if step[0] is calendar_events:
+            patch.setattr(pipeline, "follow_hold_change", _killed)  # the email is saved as held, and no more
+        else:
+            patch.setattr(*step, _killed)
+        with pytest.raises(Killed):
+            services.correct_category(store, settings, "o1", "payment_instruction_change", "a scam, do not pay", now=NOW)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=NOW)  # what a start does
+    assert fraud.attachments_locked(again.get_email("o1"))
+    _waits(again, settings, "j1")
+
+
+def test_a_release_cut_off_before_it_was_saved_lets_nothing_go(store, settings, monkeypatch):
+    _cascade(store, settings)
+    with monkeypatch.context() as patch:
+        patch.setattr(learn, "_file_corrected", _killed)
+        with pytest.raises(Killed):
+            services.correct_category(store, settings, "h1", "ap_invoice", "it is genuine", now=NOW, release=True)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=NOW)
+    assert fraud.attachments_locked(again.get_email("h1"))
