@@ -162,6 +162,6 @@ def test_the_chat_counts_the_bills_it_holds(loaded, settings):
     ws = agent.Workspace(store=loaded, settings=settings, sources=emails, question="what do we owe?")
     counted = assistant._bills_owed(ws, today.isoformat(), "total")
     ws.told = [f"{bill['vendor']}: {bill['amount']:,.2f}" for bill in counted]
-    total = sum(bill["amount"] for bill in counted if bill["currency"] == "USD")
+    total = sum(bill["amount"] for bill in counted)
     events = list(assistant._checked(ws, f"You owe ${total:,.2f} in total.", history=None, today=today.isoformat()))
     assert len(counted) > 1 and events == []
