@@ -190,7 +190,9 @@ def test_process_new_mail_is_done_before_month_end_is_worked_out(store, settings
     monkeypatch.setattr(month_end, "ready", lambda *_a: ready.append(1))
     assert services.start_processing(store, settings, Job()) == "processing"
     assert asked["page_ahead"] is False and not ready
-    ((seconds, work),) = timers
-    assert seconds == services.MONTH_END_AFTER
+    monkeypatch.setattr(vendor_page, "index", lambda *_a: ready.append("links"))
+    (links_after, links), (seconds, work) = timers
+    assert (links_after, seconds) == (services.LINKS_AFTER, services.MONTH_END_AFTER)
+    links()
     work()
-    assert ready == [1]
+    assert ready == ["links", 1]

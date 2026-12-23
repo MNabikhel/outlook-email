@@ -744,11 +744,16 @@ def clear_findings(store: Store, email_id: str) -> str:
 
 # How long after new mail is read the month-end page is worked out: the pages that reload just then go first.
 MONTH_END_AFTER = 10.0
+# And the vendor links of an open email, which are quicker and wanted sooner.
+LINKS_AFTER = 1.0
 
 
 def _month_end_later(store: Store, settings: Settings) -> None:
-    from controller_inbox import month_end
+    from controller_inbox import month_end, vendor_page
 
+    links = threading.Timer(LINKS_AFTER, lambda: vendor_page.index(store, settings))  # the first email opened wants them
+    links.daemon = True
+    links.start()
     timer = threading.Timer(MONTH_END_AFTER, lambda: month_end.ready(store, settings, board_day(store, settings)))
     timer.daemon = True
     timer.start()
