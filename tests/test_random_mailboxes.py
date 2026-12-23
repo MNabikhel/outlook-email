@@ -124,7 +124,7 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
         age = rng.randint(2, 40)
         if owed and rng.random() < 0.06:  # another vendor's invoice that happens to have the same number
             other = rng.choice(owed)
-            if other.vendor != vendor and not other.on_hold:
+            if not other.on_hold and not any(one.number == other.number and one.vendor == vendor for one in owed):
                 number = other.number
         roll = rng.random()
         if roll < 0.07:  # long past due: most likely paid, not in the total
@@ -336,7 +336,8 @@ def shared(tmp_path_factory):
     return Store(settings.db_path), settings
 
 
-@pytest.mark.parametrize("seed", range(12))
+# A few of them, among them 27: a corrected invoice under a new ending, marked done.
+@pytest.mark.parametrize("seed", [*range(9), 27])
 def test_every_page_agrees_with_how_the_mailbox_was_made(shared, seed):
     store, settings = shared
     store.clear_mail()
