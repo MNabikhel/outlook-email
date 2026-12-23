@@ -1433,6 +1433,8 @@ def reread_attachments(
                     if email is not None:  # what the better reader found may be a reason to hold it
                         ctx = ctx or fraud.trust_context(store, settings)
                         fraud.check_read(store, settings, email, [(filename, new)], ctx=ctx)
+                    if not changed:
+                        store.set_state("figures_read", "")  # said first: after a kill nothing below is run
                     store.set_attachment_text(attachment_id, new)
                     changed += 1
             if index > len(again):

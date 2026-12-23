@@ -12,7 +12,7 @@ import pytest
 from test_held_passed_on import CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
 from helpers import unwatched
 
-from controller_inbox import cost_codes, folder_mail, fraud, services
+from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, payapp, pipeline, services, sort_again
 from controller_inbox import store as storage
 from controller_inbox.digest import write_digest_files
 from controller_inbox.pipeline import finish_filing
@@ -41,7 +41,7 @@ def test_mail_that_passes_on_a_held_one_is_checked_after_a_kill(store, settings,
     assert "carries_held_mail" in email.flags and "invoice" not in {task.source for task in email.actions}
 
 
-def _drop(settings, *, beside: bool = False):
+def _drop(settings, *, beside: bool = False, ending: str = "txt"):
     settings.ensure_data_dir()
     message = EmailMessage()
     message["Subject"], message["From"], message["To"] = "Q4 accruals", "Dana <dana@taz.com>", "pat@taz.com"
@@ -50,7 +50,7 @@ def _drop(settings, *, beside: bool = False):
     paths = [settings.inbox_incoming / "accruals.eml"]
     paths[0].write_bytes(bytes(message))
     if beside:
-        paths.append(settings.inbox_incoming / "accruals.txt")
+        paths.append(settings.inbox_incoming / f"accruals.{ending}")
         paths[1].write_text("Accrual schedule notes: utilities $400.00")
     old = time.time() - 3600
     for path in paths:
@@ -181,3 +181,158 @@ def test_a_file_another_program_has_open_is_still_written(tmp_path, monkeypatch)
     monkeypatch.setattr(config.os, "replace", open_elsewhere)
     config.write_whole(page, "today's")
     assert page.read_text(encoding="utf-8") == "today's" and [one.name for one in tmp_path.iterdir()] == [page.name]
+
+
+def _dies_at(monkeypatch, store, owner, name, *, after: bool = False):
+    """CloseDesk is killed at this call, or just ``after`` it: nothing it would have written from then on is written."""
+    real, dead = getattr(owner, name), []
+    connect = store.connect
+
+    def no_more(*args, **kwargs):
+        if dead:
+            raise Killed
+        return connect(*args, **kwargs)
+
+    def killed(*args, **kwargs):
+        if after:
+            real(*args, **kwargs)
+        dead.append(True)
+        raise Killed
+
+    monkeypatch.setattr(store, "connect", no_more)
+    monkeypatch.setattr(owner, name, killed)
+
+
+def test_mail_that_passes_on_one_held_by_sorting_again_is_checked_at_the_next_start(store, settings, monkeypatch):
+    _known(store, settings)
+    _put(store, settings, "j1", subject="Cascade invoice", sender="jamie@taz.com", name="Jamie Ortiz", body="Pat, here it is.",
+         files=[("CP-20931 corrected.txt", CP_FILE)], minutes=30)
+    before = store.get_email("j1")  # as it was while nothing said to hold the other
+    _cascade(store, settings)
+    held = store.get_email("h1")
+    held.flags, held.actions = [], []  # as an older version filed it: not held
+    store.upsert_email(held)
+    old = store.get_email("j1")
+    old.flags, old.actions, old.summary, old.folder, old.importance = before.flags, before.actions, before.summary, before.folder, before.importance
+    store.upsert_email(old)
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET read_version = 0 WHERE id = 'h1'")
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, payapp, "settle")  # h1 is saved as held, and no more
+        with pytest.raises(Killed):
+            sort_again.run(store, settings, now=NOW)
+    again = Store(settings.db_path)
+    assert fraud.attachments_locked(again.get_email("h1"))
+    finish_filing(again, settings, now=NOW)  # what a start does
+    email = again.get_email("j1")
+    assert "carries_held_mail" in email.flags and "invoice" not in {task.source for task in email.actions}
+
+
+def test_bills_get_their_figures_after_a_kill_while_files_are_read_again(store, settings, monkeypatch):
+    _drop(settings, beside=True, ending="csv")
+    folder_mail.ingest_folder(store, settings)
+    (email_id,) = [one for one, *_ in _ids(store)]
+    ((attachment_id, *_),) = store.attachment_files()
+    store.set_attachment_text(attachment_id, "as an older reader had it")
+    store.set_state(folder_mail.READER_KEY, "1")
+    store.set_state("figures_read", "8:all")
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, store, "set_attachment_text", after=True)
+        with pytest.raises(Killed):
+            folder_mail.reread_attachments(store, settings)
+    again = Store(settings.db_path)
+    folder_mail.reread_attachments(again, settings)
+    assert "400.00" in again.get_email(email_id).attachments[0].extracted_text
+    assert again.get_state("figures_read") == ""  # so the bills are read again from the better text
+
+
+@pytest.mark.parametrize("steps", range(6))  # three second names, two -wal and -shm taken away, the copy moved in
+def test_a_kill_while_a_copy_is_put_back_keeps_the_changes_with_their_database(store, settings, monkeypatch, steps):
+    _drop(settings)
+    folder_mail.ingest_folder(store, settings)
+    copy = backups.daily(store, settings)
+    database = settings.db_path
+    for suffix in ("-wal", "-shm"):
+        database.with_name(database.name + suffix).write_bytes(b"changes not yet in the file " + suffix.encode())
+    old = database.read_bytes()
+    left = settings.data_dir.with_name("as-the-kill-left-it")
+    take, done, swapping = backups._take_its_place, [], []
+
+    def killed_before(call):
+        def step(*args, **kwargs):
+            if swapping and len(done) == steps:
+                swapping.clear()
+                shutil.copytree(settings.data_dir, left)  # what a kill here leaves: nothing is tidied after one
+                raise Killed
+            if swapping:
+                done.append(call)
+            return call(*args, **kwargs)
+
+        return step
+
+    def swap(*args):
+        swapping.append(True)
+        return take(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backups, "_take_its_place", swap)
+        patch.setattr(os, "link", killed_before(os.link))
+        patch.setattr(os, "replace", killed_before(os.replace))
+        patch.setattr(Path, "unlink", killed_before(Path.unlink))
+        with pytest.raises(Killed):
+            backups.put_back(settings, copy)
+    shutil.rmtree(settings.data_dir)
+    left.rename(settings.data_dir)
+
+    assert database.read_bytes() == old  # not replaced yet, and never missing
+    wals = [path for path in settings.data_dir.glob("*.db-wal") if path.read_bytes().endswith(b"-wal")]
+    assert wals and all(path.with_name(path.name.removesuffix("-wal")).read_bytes() == old for path in wals)
+    backups.put_back(settings, copy)
+    backups.opens(settings)
+    assert not database.with_name(database.name + "-wal").exists()
+    assert Store(database).real_mail_count() == 1
+
+
+def test_a_file_added_to_a_chat_is_never_left_half_written(store, settings, monkeypatch):
+    chat_id = "0123456789abcdef"
+    store.create_chat(chat_id, "Notes")
+    chats.add_file(store, settings, chat_id, "notes.txt", "text/plain", b"Utilities $400.00\n" * 20)
+    write = Path.write_bytes
+
+    def killed_half_way(path, data):
+        write(path, data[: len(data) // 2])
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", killed_half_way)
+        with pytest.raises(Killed):
+            chats.add_file(store, settings, chat_id, "notes.txt", "text/plain", b"Rent $900.00\n" * 20)
+    assert (chats.files_dir(settings, chat_id) / "notes.txt").read_bytes() == b"Utilities $400.00\n" * 20
+
+
+@pytest.mark.parametrize("step", [(learn, "_file_corrected"), (calendar_events, "follow_hold")], ids=["before the email is saved", "after"])
+def test_a_category_that_says_fraud_is_carried_out_after_a_kill(store, settings, monkeypatch, step):
+    _olsen(store, settings)
+    _jamies_forward(store, settings)
+    with monkeypatch.context() as patch:
+        if step[0] is calendar_events:
+            patch.setattr(pipeline, "follow_hold_change", _killed)  # the email is saved as held, and no more
+        else:
+            patch.setattr(*step, _killed)
+        with pytest.raises(Killed):
+            services.correct_category(store, settings, "o1", "payment_instruction_change", "a scam, do not pay", now=NOW)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=NOW)  # what a start does
+    assert fraud.attachments_locked(again.get_email("o1"))
+    _waits(again, settings, "j1")
+
+
+def test_a_release_cut_off_before_it_was_saved_lets_nothing_go(store, settings, monkeypatch):
+    _cascade(store, settings)
+    with monkeypatch.context() as patch:
+        patch.setattr(learn, "_file_corrected", _killed)
+        with pytest.raises(Killed):
+            services.correct_category(store, settings, "h1", "ap_invoice", "it is genuine", now=NOW, release=True)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=NOW)
+    assert fraud.attachments_locked(again.get_email("h1"))

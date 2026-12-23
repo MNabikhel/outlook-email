@@ -18,7 +18,7 @@ from functools import cached_property
 
 from controller_inbox import answer_check, documents, table_lookup, trick_shapes
 from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, FOLLOWS_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
-from controller_inbox.classify import QUOTE_START_RE
+from controller_inbox.classify import QUOTE_START_RE, read_part
 from controller_inbox.clock import day_words
 from controller_inbox.extract import extraction_failed, on_show, reads_as_credit
 from controller_inbox.file_kinds import not_read
@@ -281,7 +281,7 @@ def _says_more(sentence: str) -> bool:
 
 def lead_sentence(body: str, limit: int = 160) -> str:
     """The first real sentence of a message, without the greeting or the quoted thread."""
-    text = body or ""
+    text = read_part(body or "")
     quote = QUOTE_START_RE.search(text)
     if quote:
         text = text[: quote.start()]
