@@ -9,8 +9,10 @@ from email.message import EmailMessage
 
 import pytest
 from test_held_passed_on import CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
+from helpers import unwatched
 
 from controller_inbox import cost_codes, folder_mail, fraud, services
+from controller_inbox import store as storage
 from controller_inbox.pipeline import finish_filing
 from controller_inbox.store import Store
 
@@ -114,3 +116,34 @@ def test_a_fraud_verdict_is_carried_out_after_a_kill(store, settings, monkeypatc
     assert fraud.attachments_locked(again.get_email("o1")) and not fraud.rechecks_waiting(again)
     assert "invoice" not in {task.source for task in again.get_email("o1").actions}
     _waits(again, settings, "j1")
+
+
+@pytest.mark.parametrize("table", ["emails", "cost_codings"])
+def test_an_update_of_the_database_is_done_again_in_full_after_a_kill(store, settings, monkeypatch, table):
+    column = {"emails": "source_path", "cost_codings": "sender_email"}[table]
+    _drop(settings)
+    folder_mail.ingest_folder(store, settings)
+    (email_id,) = [one for one, *_ in _ids(store)]
+    with store.connect() as conn:  # the database as an older version left it
+        unwatched(conn)
+        conn.execute("DELETE FROM sync_state WHERE key = 'profile'")
+        conn.execute("INSERT INTO cost_codings (email_id) VALUES (?)", (email_id,))
+        conn.execute("DROP INDEX idx_cost_codings_sender")
+        conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    add = storage._add_column
+
+    def killed_after(conn, sql):
+        added = add(conn, sql)
+        if column in sql:
+            raise Killed
+        return added
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_add_column", killed_after)
+        with pytest.raises(Killed):
+            Store(settings.db_path)
+    with Store(settings.db_path).connect() as conn:
+        if table == "emails":
+            assert conn.execute("SELECT value FROM sync_state WHERE key = 'profile'").fetchone()[0] == "finance"
+        else:
+            assert conn.execute("SELECT sender_email FROM cost_codings").fetchone()[0] == "dana@taz.com"
