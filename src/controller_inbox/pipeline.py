@@ -267,6 +267,8 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         or _only_asks_when_paid(me, body_text)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ctx.ours),
+        files=[att.extracted_text for att in att_records],
+        mailbox=settings.mailbox,
     )
     if existing is not None:
         actions = keep_task_status(actions, tasks_before(existing))
@@ -1442,6 +1444,8 @@ def score_again(
         or _paid_word(store, email, ours)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ours),
+        files=[att.extracted_text for att in email.attachments],
+        mailbox=settings.mailbox,
     )
     # As when the email is read again: the new reading's tasks, keeping what the user did with each.
     before = tasks_before(email)

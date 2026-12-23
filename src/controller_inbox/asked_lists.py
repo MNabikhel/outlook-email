@@ -1,0 +1,77 @@
+"""A list of things asked for, each with its day: an auditor's request list in a file, or a close calendar in the email
+with a name behind each line. Every line that is yours (or nobody's) is a task for its day; a colleague's is not."""
+
+from __future__ import annotations
+
+import re
+from datetime import date
+
+from controller_inbox.for_whom import reader_names
+from controller_inbox.patterns import when_used
+from controller_inbox.the_day import days_said
+
+_MOST = 12  # a longer list is one task, for its first day
+
+# "- Bank recs: Wed 3/3 (Dana)"
+_OWNED = when_used(r"(?m)^[ \t]*(?:[-*\u2022]|\d{1,2}[.)])[ \t]*(?P<what>[^:\n]{3,70}):[ \t]*(?P<day>[^()\n]{3,40}?)[ \t]*\((?P<who>[A-Za-z]{2,20})\)[ \t.]*$")
+_ASKS_FOR_THE_LIST = when_used(
+    r"\brequest\s+list\b|\b(?:by|on)\s+the\s+dates?\s+(?:shown|listed|indicated|given)\b|\blist\s+of\s+(?:additional\s+)?(?:items|requests|documents)\b|\bPBC\b", re.IGNORECASE
+)
+_WHAT = when_used(r"^(?:request|item|document|deliverable|description|information)(?:s|\s+(?:requested|needed|description))?$", re.IGNORECASE)
+_DUE = when_used(r"^(?:due(?:\s+date)?|date\s+(?:due|needed)|needed\s+by|required\s+by)$", re.IGNORECASE)
+_HAD = when_used(r"^(?:received|provided|complete[d]?|closed|done|uploaded|sent)\b", re.IGNORECASE)
+_CELL = when_used(r"^(?P<at>[A-Z]{1,2})\d+(?: \((?P<head>[^)]*)\))?: (?P<value>.*)$")
+
+
+def _rows(text: str):
+    """The rows of a file's tables, each as its headings and cells: "A2 (Request): ... | C2 (Due date): ..." or "A2: ..."
+    under a row of headings from a workbook, or a plain "Item | Due" table. An empty cell may not be written at all."""
+    heads: dict[str, str] = {}
+    for line in (text or "")[:60_000].split("\n"):
+        cells = [cell.strip() for cell in line.split(" | ")]
+        if len(cells) < 2:
+            heads = {}
+            continue
+        found = [_CELL.match(cell) for cell in cells]
+        if all(found):
+            row = {cell["at"]: cell["value"].strip() for cell in found}
+            named = {cell["at"]: cell["head"].strip() for cell in found if cell["head"]}
+        else:
+            row, named = {str(n): cell for n, cell in enumerate(cells)}, {}
+        if any(_DUE.match(value) for value in row.values()) and any(_WHAT.match(value) for value in row.values()):
+            heads = row
+        elif heads or named:
+            yield {named.get(at) or heads.get(at, at): value for at, value in row.items()}
+
+
+def _day(said: str, sent: date) -> str | None:
+    if iso := re.match(r"\s*(\d{4}-\d\d-\d\d)", said):
+        return iso[1]
+    days = {one.day for one in days_said(f"Due by {said}.", as_of=sent)}
+    return days.pop() if len(days) == 1 else None
+
+
+def asked(body: str, files: list[str], *, mailbox: str, sent: date) -> list[tuple[str, str | None, str]]:
+    """(what, day, the line it was read from) for each thing on a list that is asked of the reader."""
+    names = reader_names([mailbox])
+    found: list[tuple[str, str | None, str]] = []
+    lines = list(_OWNED.finditer(body or ""))
+    if len(lines) > 1:
+        found = [(line["what"].strip(), _day(line["day"], sent), line[0].strip()) for line in lines if line["who"].lower() in names]
+    if not _ASKS_FOR_THE_LIST.search(body or ""):
+        return found
+    for text in files:
+        for row in _rows(text):
+            what = next((value for head, value in row.items() if _WHAT.match(head)), "")
+            due = next((value for head, value in row.items() if _DUE.match(head)), "")
+            owner = next((value for head, value in row.items() if re.match(r"(?i)(?:owner|assigned|responsible)", head)), "")
+            status = next((value for head, value in row.items() if head.lower() == "status"), "")
+            if not what or not (day := _day(due, sent)) or _HAD.match(status):
+                continue
+            if owner and owner != "not listed" and names and not names & set(re.findall(r"[a-z]+", owner.lower())):  # an empty cell is written "not listed"
+                continue
+            found.append((what, day, f"{what}, due {day}"))
+    if len(found) > _MOST:
+        first = min(day for _what, day, _line in found if day)
+        return [(f"{len(found)} items on the request list", first, "Open the file: each item has its own day.")]
+    return found

@@ -78,3 +78,68 @@ def test_read_the_other_way_round_it_is_the_same(store, settings):
     mail(store, settings, "b", "Never mind, no need to reply.", subject="RE: P&L", reply="a", when=ASKED + timedelta(days=1))
     mail(store, settings, "a", "Dana, please send me the P&L by Thursday.", subject="P&L")
     assert open_tasks(store) == []
+
+
+def test_a_close_calendar_gives_you_your_lines_only(store, settings):
+    mail(store, settings, "cal", "Reminder of the close calendar:\n- AP cutoff: Mon 3/1 (Lena)\n- Bank recs: Wed 3/3 (Dana)\n"
+         "- Flux commentary: Fri 3/5 (Dana)\n", subject="Close calendar", sender=("Lena Ortiz", "lena@northbeam.example"))
+    got = open_tasks(store)
+    assert sorted(day for _title, day in got) == ["2027-03-03", "2027-03-05"], got
+    assert all("Bank recs" in title or "Flux" in title for title, _day in got)
+
+
+@pytest.mark.parametrize("name,table", [
+    ("list.xlsx", [["#", "Request", "Owner", "Due date", "Status"], [1, "Bank reconciliations", "Dana Whitcomb", "2027-02-26", "Open"],
+                   [2, "Fixed asset rollforward", "", "2027-03-03", "Open"], [3, "AP aging", "Lena Ortiz", "2027-02-24", "Open"],
+                   [4, "Lease agreements", "Dana Whitcomb", "2027-02-25", "Received"]]),
+    ("list.docx", [["Item", "Due"], ["Bank reconciliations", "February 26, 2027"], ["Fixed asset rollforward", "March 3, 2027"]]),
+])
+def test_a_request_list_is_a_task_for_each_of_your_items(store, settings, name, table):
+    import io
+
+    from controller_inbox.models import RawAttachment
+
+    out = io.BytesIO()
+    if name.endswith("xlsx"):
+        openpyxl = pytest.importorskip("openpyxl")
+        book = openpyxl.Workbook()
+        for row in table:
+            book.active.append(row)
+        book.save(out)
+    else:
+        docx = pytest.importorskip("docx")
+        paper = docx.Document()
+        sheet = paper.add_table(rows=len(table), cols=2)
+        for i, row in enumerate(table):
+            for j, value in enumerate(row):
+                sheet.cell(i, j).text = value
+        paper.save(out)
+    settings.mailbox = ME
+    raw = RawMessage(
+        id="pbc", subject="Year-end audit: request list", sender_name="Helen Ward", sender_email="helen@brightline-audit.example", received_at=ASKED,
+        body_text="Hi Dana,\n\nAttached is our request list for the audit. Please send each item by the date shown.\n\nHelen", body_preview="",
+        has_attachments=True, attachments=[RawAttachment(id="f", filename=name, content_type="application/octet-stream", size_bytes=len(out.getvalue()), content=out.getvalue())],
+        internet_message_id="<pbc@x>", threading={"to": [ME]},
+    )
+    process_message(raw, store, settings, now=ASKED + timedelta(hours=1))
+    assert sorted(open_tasks(store), key=lambda one: one[1]) == [
+        ("Bank reconciliations (from Helen Ward)", "2027-02-26"), ("Fixed asset rollforward (from Helen Ward)", "2027-03-03")]
+
+
+def test_a_new_day_for_one_item_of_a_list_moves_that_one(store, settings):
+    mail(store, settings, "a", "Dana, two things from the close calendar:\n- Board minutes: Thu 2/25 (Dana)\n- Lease agreements: Fri 2/26 (Dana)\n",
+         subject="Audit items")
+    mail(store, settings, "b", "Dana, the board minutes can wait until March 9. Lease agreements are still due Friday.", subject="RE: Audit items",
+         when=ASKED + timedelta(days=1), reply="a")
+    assert sorted((title.split(" (")[0], day) for title, day in open_tasks(store)) == [("Board minutes", "2027-03-09"), ("Lease agreements", "2027-02-26")]
+
+
+def test_month_end_lists_what_is_left_of_a_close_calendar(store, settings):
+    from controller_inbox import month_end
+
+    mail(store, settings, "cal", "Close calendar:\n- Bank recs: Wed 3/3 (Dana)\n- Flux commentary: Fri 3/5 (Dana)\n", subject="Close calendar",
+         sender=("Lena Ortiz", "lena@northbeam.example"))
+    today = datetime(2027, 3, 2).date()
+    page = month_end.view(month_end.board(store, settings, today, datetime(2027, 2, 1).date()))
+    said = str(page)
+    assert "Bank recs (from Lena Ortiz), due" in said and "Flux commentary (from Lena Ortiz), due" in said

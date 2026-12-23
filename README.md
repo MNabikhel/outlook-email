@@ -497,6 +497,7 @@ src/controller_inbox/
   extract.py        Attachment text + invoice/amount/due-date parsing
   classify.py       Finance document rules + importance
   for_whom.py       Which part of an email is for you, and which is put to somebody else by name
+  asked_lists.py    A request list in a file, or a close calendar with names: a task with its day for each line that is yours
   follow_ups.py     A later email in a conversation ("never mind", "take until Friday", "got it") closes the earlier task or moves its day
   who_is_asked.py   An email to several people that is put to one of the others: theirs, unless it asks the reader or everybody
   the_day.py        The one day an email's work is for, when the sentence that asks names none

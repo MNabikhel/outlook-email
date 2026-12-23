@@ -67,7 +67,7 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     moved = [part for part in parts if _MOVED.search(part)]
     dropped = [part for part in parts if _DROPPED.search(part)]
     answered = [part for part in parts if _ANSWERED.search(part)]
-    if not (moved or dropped or answered) or re.search(r"\bstill\b", own, re.IGNORECASE):
+    if not (moved or dropped or answered):
         return
     # Anything else it asks for keeps the reply's own tasks, and leaves the earlier ones as they are.
     rest = " ".join(part for part in parts if part not in moved + dropped + answered and not _OLD_DAY.search(part))
@@ -82,7 +82,11 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         colleague = bool(dropped) and ours and who.endswith("@" + ours) and sender.endswith("@" + ours)
         if (sender == who or colleague) and not attachments_locked(email):
             asks += [(email, task) for task in email.actions if task.status == ActionStatus.OPEN and task.source not in ("invoice", "meeting")]
-    if not asks:
+    if len(asks) > 1 and moved and not (dropped or answered):
+        asks = _the_one_named(moved, asks)
+    if not asks or (len(asks) == 1 and not moved and re.search(r"\bstill\b", own, re.IGNORECASE)):
+        return
+    if re.search(r"\bstill\s+(?:need|want|waiting)\b", own, re.IGNORECASE):
         return
     name = (later.sender_name or later.sender_email).strip()
     sent = received_day(later.received_at, settings.tz)
@@ -102,6 +106,14 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         return
     for source in {task.source for task in later.actions if task.source not in ("invoice", "meeting")}:
         store.drop_open_tasks(later.id, source=source)
+
+
+def _the_one_named(moved: list[str], asks: list) -> list:
+    """Of several asks, the one the sentence with the new day is about: two of its words or more, and more than any other."""
+    words = set(re.findall(r"[a-z]{4,}", " ".join(moved).lower()))
+    scored = [(len(words & set(re.findall(r"[a-z]{4,}", task.title.partition(" (")[0].lower()))), n) for n, (_email, task) in enumerate(asks)]
+    best = max(scored)[0]
+    return [asks[n] for score, n in scored if score == best] if best >= 2 else asks
 
 
 def _said(day: date) -> str:

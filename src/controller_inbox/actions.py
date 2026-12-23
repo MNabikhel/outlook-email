@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from controller_inbox import asked_lists
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
@@ -205,6 +206,8 @@ def extract_actions(
     invitation: str = "",
     meeting_over: bool = False,
     readers: frozenset[str] | set[str] = frozenset(),
+    files: list[str] | None = None,
+    mailbox: str = "",
 ) -> list[ActionItem]:
     """Tasks for a message.
 
@@ -222,6 +225,9 @@ def extract_actions(
 
     ``bills`` are the invoices it brings (``invoices.of``): each gets a task to enter it, with its own number, amount
     and day due.
+
+    ``files`` is the text of what it brings and ``mailbox`` the user's address: a list asked for line by line, each with
+    its day (``asked_lists``), is a task for each line that is theirs.
 
     ``readers`` are the addresses at the user's company it was sent to: what it puts to somebody else by name is no task.
     """
@@ -722,6 +728,14 @@ def extract_actions(
             due_date=day, priority=_due_priority(day, as_of, one.priority),
         )
 
+    listed_asks = [] if held or "fraud_risk" in flags or "carries_held_mail" in flags else asked_lists.asked(body, files or [], mailbox=mailbox, sent=read_from)
+    if listed_asks:
+        # In place of the one "send each item" task.
+        items = [item for item in items if item.source not in ("audit", "look") and not (item.source in ("body", "reply", "deadline") and _THE_LIST.search(item.detail))]
+        who = (sender or "").split("<")[0].strip()
+        for what, day, line in listed_asks:
+            add(f"{what} (from {who})" if who else what, line, day, _due_priority(day, as_of, Importance.MEDIUM), "list")
+
     if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
         # Nobody to answer: the mail system says your own email never arrived.
         for n, item in enumerate(items):
@@ -730,6 +744,9 @@ def extract_actions(
                 items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
 
     return items
+
+
+_THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b|close\s+calendar", re.IGNORECASE)
 
 
 # "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
