@@ -5,13 +5,15 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from fastapi.testclient import TestClient
 
-from controller_inbox import bills, on_hold
+from controller_inbox import bills, on_hold, web
 from controller_inbox.extract import asked_by
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import possible_duplicate, process_message
 from controller_inbox.the_day import days_said
+from test_chat_everyday import Talk
 
 NOW = datetime(2027, 3, 10, 13, 0, tzinfo=timezone.utc)
 TODAY = NOW.date()
@@ -124,3 +126,14 @@ def test_a_payment_of_an_invoice_is_still_applied(store, settings):
 def test_an_hour_on_the_day_it_is_means_that_day(said, day):
     assert asked_by(said, as_of=date(2027, 3, 4)) == day.isoformat()
     assert [one.day for one in days_said(said, as_of=date(2027, 3, 4))] == [day.isoformat()]
+
+
+def test_approvals_waiting_leaves_out_the_done_and_the_taken_back(store, settings):
+    ask = _mail(store, settings, "a", "gil@cobaltmech.com", "Change order 4 for approval", "Dana, please approve change order #4 for $14,250.00.", days=3)
+    done = _mail(store, settings, "b", "ken@bluecrest.com", "Approval needed: overtime", "Dana, can you approve the overtime for Saturday?", days=3)
+    _mail(store, settings, "c", "rita@acme.com", "Approval needed: new ladder", "Dana, please approve the purchase of a new ladder.", days=2)
+    _mail(store, settings, "d", "rita@acme.com", "RE: Approval needed: new ladder", "Dana, please cancel my request, we no longer need it.", days=1)
+    store.set_done(done.id, True)
+    talk = Talk(TestClient(web.create_app(settings, store)))
+    said = talk("what approvals are waiting on me?")
+    assert talk.ids == [ask.id], said

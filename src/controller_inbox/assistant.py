@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, mail_words, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -713,6 +713,27 @@ def is_fraud(email: EmailRecord) -> bool:
     return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
 
 
+_WAITING_APPROVAL = when_used(r"(?=.*\bapprov)(?=.*\b(?:waiting|pending|outstanding|open|still|needs?)\b)", re.I)
+# "Please cancel my request", "we no longer need it": the one who asked takes it back.
+_TAKEN_BACK = when_used(
+    r"\b(?:cancel|withdraw|disregard)\w*\s+(?:my|our|the|this|that)\s+(?:approval\s+)?request\b|\bno\s+longer\s+need(?:ed)?\b"
+    r"|\b(?:request|approval)\s+(?:is\s+|has\s+been\s+)?(?:cancell?ed|withdrawn)\b", re.I)
+
+
+def _no_longer_waiting(store: Store, emails: list[EmailRecord]) -> set[str]:
+    """Of these, the ones marked done, and the requests their own sender took back later under the same subject."""
+    gone = store.done_ids() & {email.id for email in emails}
+    taken: dict[tuple[str, str], str] = {}
+    for email in emails:
+        if _TAKEN_BACK.search(own_words(email.body_text or "")):
+            key = ((email.sender_email or "").lower(), mail_words.without_lead(email.subject or "").lower())
+            taken[key] = max(taken.get(key, ""), email.received_at or "")
+    return gone | {
+        email.id for email in emails
+        if (email.received_at or "") <= taken.get(((email.sender_email or "").lower(), mail_words.without_lead(email.subject or "").lower()), "")
+    }
+
+
 def pick_sources(
     store: Store,
     question: str,
@@ -804,7 +825,12 @@ def pick_sources(
         matches = by_kind or by_search
     else:
         matches = [*(email for email in of_kind if _has_words(email, said)), *by_search, *of_kind] or by_kind
-    found = list({email.id: email for email in [*matches, *by_search, *by_kind]}.values())[:MAX_SOURCES]
+    found = list({email.id: email for email in [*matches, *by_search, *by_kind]}.values())
+    if _WAITING_APPROVAL.search(question):
+        gone = _no_longer_waiting(store, found)
+        found = [email for email in found if email.id not in gone]
+        matches = [email for email in matches if email.id not in gone]
+    found = found[:MAX_SOURCES]
     hits = {email.id for email in matches} & {email.id for email in found}
     if absent and report is not None and (deadline or limit):
         report["count"] = Count(0, asked=False, absent=tuple(_as_typed(term, question) for term in absent))
