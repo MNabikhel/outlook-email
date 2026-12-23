@@ -349,6 +349,7 @@ _FROM_THE_WORK = when_used(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?
 # The day those terms count from: "Delivered 08/18/26", "completed on September 21"; or said beside them ("net 10, we finished yesterday").
 _WORK_DONE = when_used(r"\b(?:delivered|delivery\s+date|date\s+of\s+(?:delivery|service|completion)|service\s+date|completed|completion\s+date|finished|installed|picked\s+up|shipped|ship(?:ped|ment)?\s+date)\b[\s:|]*(?:on\s+)?(?P<day>" + _A_DAY_SAID + r"|yesterday\b)", re.I)
 _FINISHED_THEN = when_used(r"\b(?:we|i|work|job|it|they|crew)\b[^.;\n]{0,30}?\b(?:finished|completed|wrapped)\b(?:\s+(?:up|it|the\s+(?:job|work)|everything|here|there)){0,2}\s+(?:on\s+)?(?P<day>yesterday|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|" + _A_DAY_SAID + r")\b", re.I)
+_EVERY_DAY = when_used(_ANY_DATE, re.I)
 _AND_ANOTHER_DAY = when_used(r"\s{0,3}(?:,|&|-|\u2013|and|to|thru|through)\s{0,3}(?:and\s+)?" + _A_DAY_SAID, re.I)
 _ONLY_TERMS = when_used(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
 
@@ -404,6 +405,9 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
         # A dated bill was asked for from its date on, however late its email came.
         if dated and dated < received:
             return dated, f"Due on receipt, dated {dated:%b} {dated.day}"
+        if dated is None and (done := _only_work_day(text, received)):
+            # A freight bill with its shipping day and no date of its own: the day it came may be weeks after it was owed.
+            return done, f"Due on receipt, and its only date is {done:%b} {done.day}, when the work was done or shipped: check the day"
         return received, "Due on receipt"
     late = _days_late(text)
     if late is not None:
@@ -431,6 +435,16 @@ def _work_day(text: str, received: date) -> date | None:
         return None  # "delivered 9/10 and 9/15"
     days = {_gone_day(match.group("day"), received, reads_day_first(text, received)) for match in found} - {None}
     return days.pop() if len(days) == 1 else None
+
+
+def _only_work_day(text: str, received: date) -> date | None:
+    """The day of the delivery or the work, gone by, when the paper prints no other day."""
+    day = _work_day(text, received)
+    if day is None or day >= received:
+        return None
+    day_first = reads_day_first(text, received)
+    printed = {parse_due_date(match.group(0), as_of=received, day_first=day_first, past=True) for match in _EVERY_DAY.finditer(text)} - {None}
+    return day if printed <= {day.isoformat()} else None
 
 
 def _finished_on(text: str, received: date) -> date | None:
@@ -1145,7 +1159,8 @@ def _first_cell(line: str) -> str:
     cell, *others = [cell.strip() for cell in line.split("|")]
     if len(others) == 1 and _PAPER_TITLE.fullmatch(cell) and not _PAPER_TITLE.fullmatch(others[0]):
         cell, others = others[0], [cell]  # "TAX INVOICE | Kestrel Forwarding Ltd"
-    others = [other for other in others if not _PAPER_TITLE.fullmatch(other)]
+    # "FACTUUR / INVOICE" is one title in two languages.
+    others = [other for other in others if not all(_PAPER_TITLE.fullmatch(part) for part in other.split(" / "))]
     return cell if all(_TITLE_LINE.fullmatch(other) or re.sub(r" \(\d\)$", "", other) == cell for other in others) else ""
 
 

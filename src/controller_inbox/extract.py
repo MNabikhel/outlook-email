@@ -2066,6 +2066,28 @@ def _notice_number(text: str) -> list[str]:
     return list(found) if len(found) == 1 else []
 
 
+# A direct debit's words for the sum owed and its day: "Amount to be collected £60.00", "collected by Direct Debit on or after".
+_TO_BE_COLLECTED = when_used(r"\bamount[ \t]+to[ \t]+be[ \t]+(?:collected|debited)\b(?![ \t]+(?:on|by|from)\b)[ \t]*:?[ \t]*", re.IGNORECASE)
+_BY_DEBIT_DAY = when_used(r"\b(?:direct[ \t]+debit[ \t]+date[ \t]*:?|(?:collected|debited|taken)[ \t]+by[ \t]+direct[ \t]+debit[ \t]+on(?:[ \t]+or[ \t]+(?:after|around|about))?)[ \t]*(?=\d)", re.IGNORECASE)
+
+# A rent or service charge demand has no invoice number: its reference is one, when it carries the month it is for.
+_DEMAND_HEADING = when_used(r"^[ \t]*(?:ground[ \t]+rent|rent|service[ \t]+charge)[ \t]+demand[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_DEMAND_REFERENCE = when_used(r"^[ \t]*(?:our[ \t]+)?ref(?:erence)?\.?[ \t]*[:|][ \t]*([A-Z0-9]{1,8}(?:[/-][A-Z0-9]{1,8}){1,4})[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_A_PRINTED_DAY = when_used(_ANY_DATE, re.IGNORECASE)
+
+
+def _demand_number(text: str, *, as_of: date) -> list[str]:
+    """A demand's reference, when its last part is the month of a day it prints ("CE/7/1226"). One that stays the same
+    month after month is the tenant's, and would make each month's demand look like the last one sent again."""
+    reference = _DEMAND_REFERENCE.search(text[:3000]) if _DEMAND_HEADING.search(text[:3000]) else None
+    if reference is None:
+        return []
+    day_first = reads_day_first(text, as_of)
+    days = {parse_due_date(m.group(0), as_of=as_of, day_first=day_first, past=True) for m in _A_PRINTED_DAY.finditer(text[:6000])} - {None}
+    months = {form for day in days for form in (day[5:7] + day[2:4], day[5:7] + day[:4], day[2:4] + day[5:7], day[:4] + day[5:7])}
+    return [_normalize_id(reference.group(1))] if re.split(r"[/-]", reference.group(1))[-1] in months else []
+
+
 _FILE_NAME = when_used(r"[^\n|]{1,200}\.(?:pdf|xlsx?|xlsm|csv|docx?|tiff?|jpe?g|png|html?|txt)(?=\n)", re.IGNORECASE)
 _IN_BRACKETS = when_used(r"(" + _MARK + r"?[ \t]*)\([ \t]*((?:" + _MARK + r"[ \t]*)?(?:" + _BARE_FIGURE + r"))[ \t]*\)")
 
@@ -2215,6 +2237,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         as_typed = HIDDEN_TEXT_RE.sub(r"\1", text)  # a bank number's label may be shown and its digits not
     text = on_show(text)
     text = _DUE_ON_THIS.sub(r"\1", text)
+    text = _BY_DEBIT_DAY.sub("Due date: ", _TO_BE_COLLECTED.sub("Amount due: ", text))
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
@@ -2229,7 +2252,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         if credit:
             invoices = [credit, *(number for number in invoices if number != credit)]
     pos = _po_numbers(text)
-    invoices = invoices or _number_of_file(text, pos) or _number_beside_no(text)
+    invoices = invoices or _number_of_file(text, pos) or _number_beside_no(text) or _demand_number(text, as_of=as_of)
     marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
     in_cells = [*AMOUNT_CELL_RE.finditer(text), *_SHEET_OWED_RE.finditer(text)]
     cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
