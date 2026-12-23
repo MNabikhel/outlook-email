@@ -57,6 +57,12 @@ _LEFT = when_used(
 )
 _PART = when_used(r"\b(?:first|half|part|some|one\s+of|message|note|e-?mail|request)\b", re.IGNORECASE)
 _WHOLE = when_used(r"\ball\s+set\b|\beverything\b|\bboth\b|\ball\s+of\b", re.IGNORECASE)
+# Asked again, with nothing new in it: "any update on the dishwasher?", "did you get my question about the 10th?"
+_CHASE = when_used(
+    r"\bany\s+(?:update|news)\b|\bdid\s+you\s+(?:get|see)\s+my\s+(?:question|e-?mail|message|request|note)\b|\bjust\s+(?:following\s+up|checking\s+(?:that|on|in|the))\b",
+    re.IGNORECASE,
+)
+_ALSO = when_used(r"\balso\b|\banother\b|\bone\s+more\b", re.IGNORECASE)
 _BY_ITSELF = when_used(r"\bout\s+of\s+(?:the\s+)?office\b|\bauto(?:matic)?[- ]?repl", re.IGNORECASE)
 # A day for something else: a meeting, a call, somebody being away.
 _AN_EVENT = when_used(
@@ -119,6 +125,8 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if _BY_ITSELF.search(f"{later.subject}\n{own}"):
         return
     parts = mail_words.sentences(own)
+    if _chased(store, settings, later, earlier, own, parts):
+        return
     moved = [part for part in parts if _new_day(part)]
     dropped = [part for part in parts if _takes_back(part)]
     answered = [part for part in parts if _had_it(part)]
@@ -182,6 +190,30 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         return
     store.set_state(f"followed:{later.id}", sent.isoformat())
     _drop_its_own(store, later)
+
+
+def _chased(store: Store, settings: Settings, later: EmailRecord, earlier: list[EmailRecord], own: str, parts: list[str]) -> bool:
+    """The same person asking again about what is still open: said on that task, not as a second one. Anything more
+    in the reply (another question, "also", a day the task hasn't) keeps the reply's own task."""
+    chasing = [part for part in parts if _CHASE.search(part)]
+    rest = " ".join(part for part in parts if part not in chasing)
+    if not chasing or _ALSO.search(own) or mail_words.requests(rest) or mail_words.open_question(rest):
+        return False
+    who = (later.sender_email or "").lower()
+    asks = [task for email in earlier if (email.sender_email or "").lower() == who and not attachments_locked(email)
+            for task in email.actions if task.status == ActionStatus.OPEN and task.source not in ("invoice", "meeting")]
+    said = store.get_state(f"followed:{later.id}")
+    sent = received_day(later.received_at, settings.tz)
+    if not said:
+        days = {one.day for one in days_said(own, as_of=sent)}
+        if not asks or not days <= {task.due_date for task in asks}:
+            return False
+        task = asks[-1]
+        name = (later.sender_name or later.sender_email).strip()
+        store.settle_task(task.id, detail=f"{task.detail} {name} asked again on {_said(sent)}.")
+        store.set_state(f"followed:{later.id}", sent.isoformat())
+    _drop_its_own(store, later)
+    return True
 
 
 def _drop_its_own(store: Store, later: EmailRecord) -> None:
