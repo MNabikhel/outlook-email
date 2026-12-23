@@ -48,6 +48,8 @@ _AFTER = r"(?![\w]|[.,]\w)"
 # Any code-shaped number when the workbook gives no shapes to go by: a business unit, an
 # object of four to six digits, and an optional subsidiary.
 _GENERIC_SHAPE = when_used(_BEFORE + r"\d{2,12}\.\d{4,6}(?:\.[0-9A-Z]{1,8})?" + _AFTER)
+# What gets typed in the code column where there is no code yet, or to add one up.
+_NO_CODE = frozenset("tbd|tba|tbc|n/a|na|none|nil|pending|unknown|total|totals|subtotal|sub total|grand total".split("|"))
 _STOP = frozenset(
     "the and for with from per inc ltd llc corp company co all any other misc general various".split()
 )
@@ -72,6 +74,8 @@ class Codebook:
     warnings: list[str] = field(default_factory=list)
     # A workbook of the folder couldn't be opened just now (Excel has it, say): its codes are missing here, not gone.
     unread: bool = False
+    # A workbook couldn't be read, for that or any other reason (damaged, half synced): the list may not be all of it.
+    failed: bool = False
 
     # Worked out once for a book, not for every invoice: a list can have hundreds of codes.
     @cached_property
@@ -107,6 +111,25 @@ class Codebook:
         key = code_key(code)
         return next((item for item in self.codes if item.key == key), None)
 
+    def used_before(self, code: str) -> CostCode | None:
+        """The listed code that a code used before still is. A number cell drops trailing zeros (1100.6110 to 1100.611),
+        so one cut short and one typed in full are the same code, when only one can be meant."""
+        if found := self.find(code):
+            return found
+        unit, _, last = code_key(code).partition(".")
+        meant = []
+        for item in self.codes:
+            listed_unit, _, listed = item.key.partition(".")
+            if listed_unit != unit or not last or not listed or "." in last + listed:
+                continue
+            if listed.rstrip("0") != last.rstrip("0"):
+                continue
+            if len(listed) > len(last):  # the one used before was cut short
+                meant.append(item)
+            elif item.loose:  # the listed one is, now: keep what was used
+                meant.append(CostCode(code, item.description))
+        return meant[0] if len(meant) == 1 else None
+
 
 @dataclass
 class Suggestion:
@@ -132,14 +155,16 @@ def _unit(code: str) -> str:
     return code_key(code).partition(".")[0]
 
 
-# "Job 24-118", "Project no. 24118", "PROJECT: 24-118 Riverside".
-_JOB = when_used(r"\b(?:job\s?site|job|project)\s{0,8}(?:(?:no|number|num|id)\b\.?\s{0,8})?(?:[:#|-]\s{0,8})?(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
+# "Job 24-118", "Project no. 24118", "PROJECT: 24-118 Riverside", "Job #: 24-118".
+_JOB = when_used(r"\b(?:job\s?site|job(?:\s?/\s?po\b)?|project)\s{0,8}(?:(?:no|number|num|id|ref)\b\.?\s{0,8})?(?:[:#|-]\s{0,8}){0,2}(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
+# "Job: Riverside 24-118": the job's name first, then its number written with its dash, on the same line.
+_NAMED_JOB = when_used(r"\bjob(?:[ \t]?name)?[ \t]{0,8}:[ \t]{0,8}(?:(?!(?:invoice|inv|order|no)\b)[a-z][a-z'&.]{0,30}[ \t,–-]{1,4}){1,4}(\d{2}-\d{3})(?![\w.,/-]?\d)", re.IGNORECASE)
 
 
 def jobs_on(email: EmailRecord) -> set[str]:
     """The jobs an invoice names, as a business unit is written: 24118 for "Job 24-118" and for PO 24-118-031 (the number
     up to one of its dashes, never a part of a group: PO 24-1187 is not job 24-118)."""
-    named = {match.group(1) for _where, text in _sources(email) for match in _JOB.finditer(text)}
+    named = {match.group(1) for _where, text in _sources(email) for pattern in (_JOB, _NAMED_JOB) for match in pattern.finditer(text)}
     out = set()
     for number in [*named, *email.extracted.po_numbers]:
         groups = number.split("-")
@@ -215,24 +240,42 @@ _cache_lock = threading.Lock()
 _cache: dict[tuple, Codebook] = {}
 
 
+# Lists kept in a kind of file that isn't read.
+_NOT_READ = {".xls", ".xlsb", ".ods", ".csv", ".tsv", ".numbers"}
+
+
 def load(settings) -> Codebook:
     """Every code in the folder's workbooks. Read again only when a workbook changes, or when one couldn't be opened."""
-    files = _workbooks(settings.cost_codes_folder)
+    folder = settings.cost_codes_folder
+    files = _workbooks(folder)
+    others = sorted(path for path in folder.iterdir() if path.suffix.lower() in _NOT_READ and not path.name.startswith(("~$", "."))) if folder.is_dir() else []
     try:
-        stamp = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in files)
+        stamp = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in [*files, *others])
     except OSError:  # one is being replaced
         stamp = None
     with _cache_lock:
         if stamp in _cache:
             return _cache[stamp]
     book = Codebook(files=[path.name for path in files])
-    seen: set[str] = set()
+    seen: dict[str, str] = {}
+    twice: dict[str, str] = {}
     for path in files:
         try:
-            _read_workbook(path, book, seen)
+            _read_workbook(path, book, seen, twice)
         except Exception as exc:  # a workbook open in Excel or damaged: say so, keep the rest
             book.unread = book.unread or isinstance(exc, OSError)
-            book.warnings.append(f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
+            book.failed = True
+            # First: it says why codes are missing.
+            book.warnings.insert(0, f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
+    if twice:
+        said = "; ".join(list(twice.values())[:3]) + ("; and more" if len(twice) > 3 else "")
+        book.warnings.append(
+            f"{len(twice)} code{'s are' if len(twice) != 1 else ' is'} listed more than once with different descriptions, "
+            f"and only the first of each is used: {said}."
+        )
+    # Only while there are no codes: once read, an old copy or an export left in the folder is no trouble.
+    for path in others if not book.codes else ():
+        book.warnings.append(f"{path.name} isn't read: cost codes are read from .xlsx workbooks. Open it in Excel and save it as .xlsx in this folder.")
     # One that Excel had open can be read once it is closed, with nothing in the file changed: never kept.
     if stamp is not None and not book.unread:
         with _cache_lock:
@@ -241,37 +284,120 @@ def load(settings) -> Codebook:
     return book
 
 
-def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
+def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict[str, str]) -> None:
     from openpyxl import load_workbook
 
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
-        numbers = 0
-        for sheet in workbook.worksheets:
-            rows = sheet.iter_rows(values_only=True)
-            columns = None
-            for _ in range(10):
+        numbers, left_out = 0, 0
+        # Whether a code was read, a sheet had the two headings, and a sheet without them had a table.
+        found, headed, unheaded = False, False, False
+        in_sight = False  # a sheet that isn't hidden has codes
+        unread: list[str] = []  # sheets and tables that look like codes and weren't read
+        hidden: list[str] = []
+        # Hidden sheets last: a retired list kept out of sight is used only when nothing in sight has codes.
+        for sheet in sorted(workbook.worksheets, key=lambda item: item.sheet_state != "visible"):
+            out_of_sight = sheet.sheet_state != "visible"
+            sheet.reset_dimensions()  # some programs write the sheet's size wrong, and only that much would be read
+            rows = sheet.iter_rows()
+            columns, parts = None, ()
+            for _ in range(30):  # under a title, a logo and notes
                 row = next(rows, None)
                 if row is None:
                     break
-                columns = _header_columns(row)
+                labels = _labels(tuple(cell.value for cell in row))
+                joined = _joined_columns(labels)
+                columns = (joined[0], joined[1][1]) if joined else _header_columns(tuple(cell.value for cell in row))
                 if columns:
+                    parts = joined[1] if joined else ()
                     break
+            listed: list[tuple] = []  # code, loose, description, the row's cells
+            missing = 0
+            # "Object Code" is a heading of codes by itself: a row of such a list is a code without a business unit too.
+            alone = bool(parts) and "code" in labels[parts[1]]
+            if columns:
+                headed = True
+                describe, coded = columns
+                heading = str(row[coded].value).strip().casefold()
+                headings = [str(cell.value).strip() if cell.value is not None else "" for cell in row]
+                for row in rows:
+                    values = tuple(cell.value for cell in row)
+                    if parts:
+                        pieces = [_cell_code(row, at)[0] for at in parts]
+                        unit, account = pieces[0], pieces[1]
+                        if not any(ch.isdigit() for ch in account):
+                            continue
+                        # A business unit has a number in it: "All" or a department's name is not one.
+                        if not any(ch.isdigit() for ch in unit) or unit.startswith("#"):
+                            if not alone:
+                                missing += 1
+                                continue
+                            code, loose = _cell_code(row, coded)
+                        else:
+                            if len(_segments(account)) > 1 and _unit(account) == _unit(unit):
+                                pieces = pieces[1:]  # the object cell already starts with the business unit
+                            code, loose = ".".join(piece for piece in pieces if piece and not piece.startswith("#")), False
+                    else:
+                        code, loose = _cell_code(row, coded)
+                        if not _segments(code) or not _is_code(code, heading, values, columns):
+                            continue
+                    said = row[describe].value if describe < len(row) else None
+                    listed.append((code, loose, str(said).strip() if said is not None else "", values))
+                # A bank's account numbers are not cost codes.
+                if not parts and labels[coded] in _ACCOUNT_NUMBER and ("bank" in sheet.title.casefold() or any(_BANK_NUMBER.fullmatch(item[0]) for item in listed)):
+                    columns, listed = None, []
             if not columns:
+                # A table under other headings, not a sheet of notes: two cells filled side by side.
+                unheaded = unheaded or any(sum(cell.value is not None for cell in row) > 1 for row in sheet.iter_rows(max_row=60))
+                if not out_of_sight and _looks_like_codes(sheet):
+                    unread.append(f'the sheet "{sheet.title}"')
                 continue
-            describe, coded = columns
-            for row in rows:
-                value = row[coded] if coded < len(row) else None
-                code, loose = _code_text(value)
-                if not code or not _segments(code):
-                    continue
+            if out_of_sight and in_sight:
+                if any(code_key(item[0]) not in seen for item in listed):
+                    hidden.append(f'"{sheet.title}"')
+                continue
+            if _second_table(labels, columns):
+                unread.append(f'the second table on the sheet "{sheet.title}"')
+            left_out += missing
+            if not parts and listed:
+                half = _half_codes(headings, columns, listed)
+                if half:
+                    said = " and ".join(f'"{headings[at]}"' for at in half)
+                    book.warnings.append(
+                        f'The sheet "{sheet.title}" of {path.name} has {said} as well as "{headings[columns[1]]}". CloseDesk '
+                        f'reads only "{headings[columns[1]]}", so the codes listed may be only part of yours. If they are, '
+                        "add a column headed Full Code with each whole code written out, such as 1100.6110.100."
+                    )
+            for code, loose, description, _values in listed:
+                found = True
+                in_sight = in_sight or not out_of_sight
                 key = code_key(code)
                 if key in seen:
+                    if description and seen[key] and description.casefold().split() != seen[key].casefold().split():
+                        twice.setdefault(key, f'{code} ("{seen[key]}", not "{description}")')
                     continue
-                seen.add(key)
+                seen[key] = description
                 numbers += loose
-                description = str(row[describe]).strip() if describe < len(row) and row[describe] is not None else ""
                 book.codes.append(CostCode(code, description, loose))
+        if not found and (unheaded or not headed):
+            book.warnings.append(
+                f"No cost codes were read from {path.name}: no sheet with codes has the headings Description and Cost Code. "
+                "Put those two headings, side by side in one row, above your list and save it."
+            )
+        elif unread:
+            book.warnings.append(
+                f"Not read from {path.name}: {', '.join(unread)}. It looks like it lists codes. To have them read, put them "
+                "under a Description heading and a Cost Code heading, on a sheet of their own."
+            )
+        if hidden:
+            book.warnings.append(
+                f"Codes on hidden sheets of {path.name} are not used: {', '.join(hidden)}. Unhide a sheet to use its codes."
+            )
+        if left_out:
+            book.warnings.append(
+                f"{left_out} row{'s' if left_out != 1 else ''} of {path.name} {'have' if left_out != 1 else 'has'} an Object "
+                f"but no Business Unit and {'were' if left_out != 1 else 'was'} left out. Write the Business Unit on every row."
+            )
         if numbers:
             book.warnings.append(
                 f"{numbers} code{'s' if numbers != 1 else ''} in {path.name} {'are' if numbers != 1 else 'is'} stored as "
@@ -281,20 +407,188 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
         workbook.close()
 
 
-def _header_columns(row: tuple) -> tuple[int, int] | None:
-    labels = [str(value).strip().lower() if value is not None else "" for value in row]
-    describe = next((i for i, label in enumerate(labels) if "description" in label or label in {"desc", "name"}), None)
-    # "Cost Code Description" | "Cost Code": the code column is the one that says "code" without "description".
-    # A "Tax Code" column is not the account's code ("Account | Description | Tax Code").
-    coded = next(
-        (i for i, label in enumerate(labels) if "code" in label and "description" not in label and "tax" not in label),
-        None,
+def _cell_code(row: tuple, at: int) -> tuple[str, bool]:
+    """A cell of a row as a code, and whether Excel may have dropped its trailing zeros."""
+    cell = row[at] if at < len(row) else None
+    value = cell.value if cell is not None else None
+    # A number shows as its cell's format says: 1234 in a 00000 cell is the code 01234.
+    shown = _as_formatted(value, cell.number_format) if type(value) in (int, float) else ""
+    return (shown, False) if shown else _code_text(value)
+
+
+def _labels(row: tuple) -> list[str]:
+    """A row's cells as headings are compared: small letters, without dots and dashes, "#" read as "no"."""
+    return [
+        " ".join(re.sub(r"[._:*-]+", " ", str(value).lower().replace("#", " no ")).split()) if value is not None else ""
+        for value in row
+    ]
+
+
+def _describes(label: str) -> bool:
+    return "description" in label or label in {"desc", "name"}
+
+
+# JD Edwards writes one code over two or three columns: the business unit, the object and the subsidiary.
+_UNIT_HEADINGS = frozenset({"business unit", "bu", "business unit code", "bu code", "business unit no", "business unit number"})
+_OBJECT_HEADINGS = frozenset({"object", "obj", "object account", "object code", "object no", "object number", "object acct"})
+_SUB_HEADINGS = frozenset({"subsidiary", "sub", "subsidiary code", "sub code", "subsidiary account"})
+# Headings of a list of codes that don't say "code". An account number could be a bank's: see _header_columns.
+_GL_NUMBER = frozenset({"gl", "gl no", "gl number", "gl account no", "gl account number"})
+_COST_CENTRE = frozenset({"cost centre", "cost center"})
+_ACCOUNT_NUMBER = frozenset({"account number", "account no"})
+_NOT_OUR_CODE = frozenset({"sort code", "swift code", "bank code", "zip code", "post code", "postal code"})
+_BANKING = when_used(r"\b(?:bank|routing|iban|swift|bsb|sort code|transit|institution|vendor|supplier|customer|client|payee|balance)\b")
+_BANK_NUMBER = when_used(r"(?:\d[ -]?){8,}|[A-Za-z]{2}\d{2}(?: ?[0-9A-Za-z]){11,}")
+
+
+def _joined_columns(labels: list[str]) -> tuple[int, tuple[int, ...]] | None:
+    """The description column and the columns that together make one code, when the headings leave no doubt:
+    a business unit and an object, with or without a subsidiary, and no other column of codes."""
+    unit, account, sub = (
+        next((i for i, label in enumerate(labels) if label in names), None)
+        for names in (_UNIT_HEADINGS, _OBJECT_HEADINGS, _SUB_HEADINGS)
     )
+    if unit is None or account is None:
+        return None
+    parts = (unit, account) if sub is None else (unit, account, sub)
+    other = _ACCOUNT_NUMBER | _GL_NUMBER | {"account", "gl account"}
+    if any(i not in parts and (label in other or ("code" in label and "description" not in label and "tax" not in label)) for i, label in enumerate(labels)):
+        return None
+    describing = [i for i, label in enumerate(labels) if _describes(label)]
+    if not describing:
+        return None
+    # "Description" alone, else the object's own description, not the business unit's.
+    describe = next((i for i in describing if labels[i] == "description"), None)
+    if describe is None:
+        describe = next((i for i in describing if "obj" in labels[i] or "account" in labels[i]), describing[0])
+    return describe, parts
+
+
+# A column of one of these numbers isn't the account's code ("Account | Description | Tax Code", "Job Code").
+# Also written as one word ("TaxCode", "JobCode").
+_OTHER_CODE = when_used(r"tax|\b(?:job|vendor|supplier|company|customer|employee)")
+# "Cost Code", "JDE Cost Code #", "Cost Code (JDE)"; not "Cost Code Active" or "Cost Code Category".
+_COST_CODE = when_used(r"cost code(?:s)?(?:\s*(?:no|number|\([^)]*\)))*$")
+
+
+def _header_columns(row: tuple) -> tuple[int, int] | None:
+    labels = [re.sub(r"cost ?code", "cost code", label) for label in _labels(row)]
+    describe = next((i for i, label in enumerate(labels) if _describes(label)), None)
+
+    def first(wanted) -> int | None:
+        return next((i for i, label in enumerate(labels) if i != describe and wanted(label)), None)
+
+    def of_codes(label: str) -> bool:
+        return "code" in label and label not in _NOT_OUR_CODE and not _OTHER_CODE.search(label)
+
+    # A column that says it holds the whole code comes before any other that says "code".
+    coded = first(lambda label: label in {"full code", "full cost code"})
+    # "Cost Code" itself comes first, then a heading that ends with those words, then another "code". "Cost Code
+    # Description" says what the code is for, not the code.
     if coded is None:
-        coded = next((i for i, label in enumerate(labels) if "code" in label or label in {"account", "gl account"}), None)
-    if describe is None or coded is None or describe == coded:
+        coded = first(lambda label: label == "cost code")
+    if coded is None:
+        coded = first(lambda label: _COST_CODE.search(label) and "description" not in label)
+    if coded is None:
+        coded = first(lambda label: of_codes(label) and "description" not in label)
+    if coded is None:
+        coded = first(lambda label: of_codes(label) or label in {"account", "gl account"})
+    if coded is None:
+        coded = first(lambda label: label in _GL_NUMBER)
+    if coded is None:
+        coded = first(lambda label: label in _COST_CENTRE)
+    # An account number is a code only beside a Description, in a table that isn't about banks, vendors or customers.
+    if coded is None and describe is not None and "desc" in labels[describe] and not any(_BANKING.search(label) for label in labels):
+        coded = first(lambda label: label in _ACCOUNT_NUMBER)
+    if describe is None or coded is None:
         return None
     return describe, coded
+
+
+def _half_codes(headings: list[str], columns: tuple[int, int], listed: list[tuple]) -> list[int]:
+    """The other columns that look like part of each code ("Job" beside "Cost Code", "Cost Type" beside "Phase"),
+    so that what was read may be only half of it."""
+    labels = _labels(tuple(headings))
+    describe, coded = columns
+    if labels[coded] in {"full code", "full cost code"}:
+        return []
+    codes = [item[0] for item in listed]
+    # "1100.6110.100" is whole already.
+    if sum(len(_segments(code)) > 1 and len(_segments(code)[1]) >= 4 for code in codes) * 2 > len(codes):
+        return []
+    names = r"(?:job|phase)(?: (?:code|no|number))?|cost type|business unit(?: code| no| number)?|bu|object(?: account| code)?|subsidiary|sub(?: code)?|cost cent(?:re|er)(?: code)?"
+    if "account" in labels[coded] or labels[coded].startswith("gl"):
+        names += r"|department|dept(?: code)?"
+    out = []
+    for at, label in enumerate(labels):
+        if at in (describe, coded) or not re.fullmatch(names, label):
+            continue
+        pairs = [(str(values[at]).strip(), code) for code, _loose, _said, values in listed if at < len(values) and values[at] is not None]
+        # Words ("Framing") only group the rows, except a cost type; a part already written in the code is no other part.
+        short = [(part, code) for part, code in pairs if part and (label == "cost type" or len(part) <= 3 or any(ch.isdigit() for ch in part))]
+        # A phase that starts each code ("03" of 03300) only groups them.
+        if label.startswith("phase") and sum(code.startswith(part) for part, code in short) * 2 > len(short):
+            continue
+        inside = sum(part.casefold() in re.split(r"[\s./-]+", code.casefold()) or (len(part) > 3 and part.casefold() in code.casefold()) for part, code in short)
+        if short and inside * 2 <= len(short):
+            out.append(at)
+    return out
+
+
+def _second_table(labels: list[str], columns: tuple[int, int]) -> bool:
+    """Whether the heading row has another table beside the one read, past an empty column."""
+    after = max(columns) + 1
+    gap = next((i for i in range(after, len(labels)) if not labels[i]), None)
+    return gap is not None and _header_columns(tuple(labels[gap:])) is not None
+
+
+def _looks_like_codes(sheet) -> bool:
+    """Whether a sheet that wasn't read holds codes: a heading such as "GL Number", or several codes with periods."""
+    codes = 0
+    for row in sheet.iter_rows(max_row=60):
+        labels = [label for label in _labels(tuple(cell.value for cell in row)) if label]
+        if len(labels) < 2:
+            continue
+        if any(
+            label in _GL_NUMBER | _COST_CENTRE | _OBJECT_HEADINGS or (len(label.split()) <= 3 and re.search(r"\b(?:cost|gl|account|phase|jde) code\b", label))
+            for label in labels
+        ):
+            return True
+        codes += any(isinstance(cell.value, str) and re.fullmatch(r"\s*\d{3,}\.\d{4,6}(?:\.\w{1,8})?\s*", cell.value) and not re.search(r"\.0+\s*$", cell.value) for cell in row)
+    return codes >= 3
+
+
+def _is_code(code: str, heading: str, values: tuple, columns: tuple[int, int]) -> bool:
+    """Whether a cell of the code column holds a code. Codes of letters alone count ("LEGAL", "G&A"); Excel's error
+    values, placeholders, sentences and headings typed again further down don't."""
+    if code.startswith("#"):
+        return False
+    if any(ch.isdigit() for ch in code):
+        return True
+    said = code.casefold()
+    if said in _NO_CODE or said == heading or len(code.split()) > 3 or not any(ch.isalpha() for ch in code):
+        return False
+    return _header_columns(values) != columns
+
+
+def _as_formatted(value: int | float, number_format: str) -> str:
+    """A number as a format of zeros shows it ("00000", "00-000", "0000.0000", "0000\\.0000"), or "" for any other format and for one
+    that would round it. "0.00" on a whole number is how amounts look, not part of the code."""
+    # \. and "." are a period written between the digits, not a decimal point.
+    shape = number_format.partition(";")[0].replace('"."', r"\.").replace(r"\-", "-").replace('"', "")
+    match = re.fullmatch(r"(0+(?:(?:-|\\\.)0+)*)(?:\.(0+))?", shape)
+    if not match or value < 0:
+        return ""
+    parts, places = re.split(r"(-|\\\.)", match.group(1)), len(match.group(2) or "")
+    if round(value, places) != value or (0 < places < 3 and value == int(value)) or (places and len(parts) > 1):
+        return ""
+    if places:
+        return f"{value:0{len(parts[0]) + places + 1}.{places}f}"
+    digits = f"{int(value):0{sum(map(len, parts[::2]))}d}"
+    shown = ""
+    for separator, group in zip(parts[-2::-2], parts[::-2]):
+        digits, shown = digits[: -len(group)], separator[-1] + digits[-len(group) :] + shown
+    return digits + shown
 
 
 def _code_text(value) -> tuple[str, bool]:
@@ -303,7 +597,7 @@ def _code_text(value) -> tuple[str, bool]:
     if isinstance(value, float):
         return (f"{value:.6f}".rstrip("0").rstrip(".") if not value.is_integer() else str(int(value))), True
     if isinstance(value, int):
-        return str(value), True
+        return str(value), False  # a whole number has no trailing zeros to lose
     return str(value).strip(), False
 
 
@@ -583,10 +877,22 @@ def _on_this_job(book: Codebook, units: set[str], same: list[tuple[list[dict], E
             return codes, SENDER_HISTORY
     if same and len(units) == 1:
         [unit] = units
-        codes = [book.find(".".join([unit, *_segments(item["code"])[1:]])) for item in same[0][0]]
+        codes = [book.used_before(".".join([unit, *_segments(item["code"])[1:]])) for item in same[0][0]]
         if all(codes):
             return [{"code": code.code} for code in codes], SAME_ACCOUNT.format(unit=_segments(same[0][0][0]["code"])[0])
     return [], ""
+
+
+def _only_one(book: Codebook, bought: list[dict]) -> list[dict]:
+    """The best description match, unless the workbook describes another code with the same words (one for each job, say):
+    nothing on the invoice tells those apart, so they are offered and none is chosen."""
+    if not bought:
+        return []
+    said = _words(bought[0]["description"])
+    twins = [code for code, words in book.words if words == said]
+    # One account typed as text and again in a number cell, where Excel dropped its last zero, is one code.
+    one = len(twins) == 1 or (any(code.loose for code in twins) and len({code.key.rstrip("0") for code in twins}) == 1)
+    return bought[:1] if one else []
 
 
 def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = None) -> Suggestion:
@@ -596,10 +902,12 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
     same, source, before = history[0][0] if history else [], SENDER_HISTORY, []
     jobs = jobs_on(email) if not printed else set()
     units = jobs & set(book.units)
+    among = book
     if units:
         # Only codes of the job it names: the same words are in the workbook once for every job.
         job = Codebook(codes=[code for unit in sorted(units) for code in book.units[unit].codes])
         bought, charged = _described(email, job)
+        among = job
         same, source = _on_this_job(book, units, history)
     else:
         bought, charged = _described(email, book)
@@ -612,7 +920,9 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
     def used(items: list[dict], source: str) -> list[dict]:
         out = []
         for item in items:
-            listed = book.find(item["code"])
+            listed = book.used_before(item["code"])
+            if listed is None and not book.failed:  # taken out of the workbook, or renumbered
+                continue
             out.append({
                 "code": listed.code if listed else item["code"],
                 "description": listed.description if listed else item.get("description", ""),
@@ -623,11 +933,15 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
         return out
 
     # A tax or freight line that matches a code is offered, never suggested: it says nothing about what was bought.
-    chosen = printed or used(same, source) or bought[:1]
+    again = used(same, source)
+    # A split with one of its codes gone isn't suggested in part: what is left is only offered.
+    whole = again if len(again) == len(same) else []
+    chosen = printed or whole or _only_one(among, bought)
+    part = [] if whole else again
     picked = {code_key(item["code"]) for item in chosen}
     others = []
     last = [{**item, "source": OTHER_JOB.format(unit=_segments(item["code"])[0]), "named": True} for item in used(before, "")]
-    for item in [*bought, *charged][:3] + last + used(address, SAME_ADDRESS):
+    for item in part + [*bought, *charged][:3] + last + used(address, SAME_ADDRESS):
         if code_key(item["code"]) not in picked:
             picked.add(code_key(item["code"]))
             others.append(item)
@@ -676,7 +990,7 @@ def choices(book: Codebook, coding: dict | None) -> list[dict]:
 
 
 # Goes up when a suggestion or its reason comes out differently: one saved before is worked out again.
-SUGGESTIONS = 4
+SUGGESTIONS = 6
 
 
 def _stamp(book: Codebook, email: EmailRecord) -> str:
@@ -770,6 +1084,11 @@ def confirm(store, settings, email_id: str, shown: list[str] | None = None) -> N
         return revise(store, settings, email_id, shown)
     if not current or not current["codes"]:
         raise ValueError("There is no code to confirm yet. Choose one first.")
+    book = load(settings)
+    for item in current["codes"] if not book.failed else ():
+        listed = book.used_before(item["code"])
+        if listed is None or code_key(listed.code) != code_key(item["code"]):
+            raise ValueError(f"{item['code']} is not in the cost code workbook. Choose another code.")
     store.save_cost_coding(
         email_id,
         status="confirmed",

@@ -131,6 +131,7 @@ def opens(settings: Settings) -> None:
     """A quick look, for a start: raises when the database can't be opened at all, and ``Gone`` when it isn't there or
     nothing is in it although CloseDesk has been used here. Asked before ``Store`` opens it, which would begin a new
     one."""
+    finish_swap(settings)
     path = settings.db_path
     begun = False
     if not _empty(path):  # SQLite removes the -wal beside an empty file as it opens it, so it isn't opened
@@ -173,6 +174,7 @@ def look(settings: Settings) -> None:
 def look_at_start(settings: Settings) -> None:
     """At a start: ``look``, unless the database is so large that it would hold the start up; then only when damage was
     noted before. Raises what is wrong with it."""
+    finish_swap(settings)  # first: what was being looked over may be missing its -wal
     path = settings.db_path
     if (folder(settings) / _NOTE).is_file() or (path.is_file() and path.stat().st_size <= LOOK_AT_START):
         look(settings)
@@ -420,6 +422,9 @@ def _part(target: Path) -> Path:
     return target.with_name(f"{name}.{secrets.token_hex(4)}.part")
 
 
+SWAPPING = ".swapping"  # beside the database while another takes its place: the name the old one is kept under
+
+
 def _side(path: Path, suffix: str) -> Path:
     """SQLite's file beside a database: closedesk.db-wal."""
     return path.with_name(path.name + suffix)
@@ -634,11 +639,15 @@ def _take_its_place(ready: Path, database: Path, aside: Path) -> None:
     """Keep the database under the name ``aside``, then put ``ready`` in its place. The database never goes missing on
     the way: stopped at any moment (the window closed, the power off), the next start finds the old one or the new one.
     Raises, with everything as it was, when it can't be done."""
+    note = _side(database, SWAPPING)
     beside = [suffix for suffix in ("-wal", "-shm") if _side(database, suffix).exists()]
     kept = [suffix for suffix in ("", *beside) if _side(database, suffix).exists()]
     try:
         for suffix in kept:
             _keep(_side(database, suffix), _side(aside, suffix))
+        # Said first: stopped from here to the new file being in, the -wal goes back at the next start (finish_swap).
+        note.write_text(aside.name, encoding="utf-8")
+        _to_disk(note)
         for suffix in beside:  # they belong to the old database alone: the new one must not read them
             _side(database, suffix).unlink()
         os.replace(ready, database)
@@ -649,7 +658,32 @@ def _take_its_place(ready: Path, database: Path, aside: Path) -> None:
                     _keep(_side(aside, suffix), _side(database, suffix))
             for suffix in kept:
                 _side(aside, suffix).unlink(missing_ok=True)
+        note.unlink(missing_ok=True)
         raise
+    note.unlink(missing_ok=True)
+
+
+def finish_swap(settings: Settings) -> None:
+    """Before the database is opened: when putting a copy back (or starting over) was stopped before the new file was
+    in, the old database gets its -wal back, which holds its last changes. Nothing to do otherwise."""
+    from controller_inbox.overnight import run_lock
+
+    database = settings.db_path
+    note, ready = _side(database, SWAPPING), _side(database, ".part")
+    if not note.exists():
+        return
+    with run_lock(settings) as locked:
+        if not locked or not note.exists():
+            return  # the one that is at it says how it ends
+        aside = database.with_name(Path(note.read_text(encoding="utf-8").strip()).name)
+        if ready.exists() and database.exists() and aside.is_file():  # the new file never got in
+            for suffix in ("-wal", "-shm"):
+                if _side(aside, suffix).exists() and not _side(database, suffix).exists():
+                    _keep(_side(aside, suffix), _side(database, suffix))
+            for suffix in ("", "-wal", "-shm"):
+                _side(aside, suffix).unlink(missing_ok=True)
+        _discard(ready)
+        note.unlink(missing_ok=True)
 
 
 def _keep(path: Path, under: Path) -> None:

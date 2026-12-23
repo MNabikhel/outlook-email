@@ -27,7 +27,7 @@ from itertools import islice
 from typing import TYPE_CHECKING
 
 from controller_inbox.actions import tasks_before
-from controller_inbox.extract import parse_due_date
+from controller_inbox.extract import names_the_amount_due, own_due_days, own_numbers, parse_due_date, says_left_to_pay
 from controller_inbox.money import fmt_money, parse_amount
 from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, DocumentType, ExtractedFields
 from controller_inbox.patterns import when_used
@@ -288,14 +288,23 @@ def templates(store: Store, email: EmailRecord | str, *, not_attachment: str = "
 
     taught = store.sender_fixes(email, not_attachment=not_attachment) if isinstance(email, str) else fixes_for(store, email, not_attachment=not_attachment)
     seen: set[tuple[str, str]] = set()
+    wrong: set[tuple[str, str, str]] = set()  # labels that led to a value you have since put right, and on whose file
     out = []
     for fix in taught:
         anchor = fix.get("anchor") or {}
         key = (fix["now"], anchor.get("vendor") or "")
-        if fix["kind"] != "field" or key in seen or not anchor.get("label"):
+        if fix["kind"] != "field":
+            continue
+        theirs = anchor.get("vendor") or ""
+        overruled = any(
+            (field, label) == (fix["now"], anchor.get("label")) and (not on or not theirs or on == theirs) for field, label, on in wrong
+        )
+        if anchor.get("overrules") and not overruled:  # a slip since put right has no say
+            wrong.add((fix["now"], anchor["overrules"], anchor.get("on") or ""))  # for the older ones: newest come first
+        if overruled or key in seen or not anchor.get("label"):
             continue
         seen.add(key)
-        known = {name: anchor[name] for name in ("pick", "vendor") if anchor.get(name)}
+        known = {name: anchor[name] for name in ("pick", "vendor", "over_own") if anchor.get(name)}
         out.append({"field": fix["now"], "label": anchor["label"], "position": anchor.get("position") or "right", **known})
     return out
 
@@ -307,6 +316,7 @@ _NO_NAME = frozenset(
     document ref reference scanned with the and a for from id january february march april may june july august september
     october november december""".split()
 )
+_INVOICE_LABEL = when_used(r"(?i)\b(?:invoice|inv|bill)\b")
 _ADDRESSED = when_used(r"(?i)\W*(?:bill|sold|ship|invoice|deliver)(?:ed)?\s*to\b|\W*(?:to|attn|attention|customer|client)\s*:")
 
 
@@ -388,6 +398,7 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
     is ``text``, and the name at the top of that file. When the label doesn't find it (it is printed in other places,
     over other figures), it isn't learnt: the fix keeps the value and has no label."""
     from controller_inbox.documents import without_deletions
+    from controller_inbox.extract import extract_fields
 
     anchor = dict(fix["anchor"])
     if not anchor.get("label"):
@@ -397,13 +408,51 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
     for pick in _PICKS[fix["now"] == "total"]:
         value = _picked(places, pick)
         if value is not None and _same_value(fix["now"], value, anchor["value"]):
-            return {**fix, "anchor": {**anchor, "pick": pick, "vendor": letterhead(text)}}
+            known = {"pick": pick, "vendor": letterhead(text)}
+            # Shown where the file says another value under its proper name: that was the choice, for the next files too.
+            if not _names(fix["now"], anchor["label"]) and _says_another(fix["now"], extract_fields(text, as_of=as_of), text, anchor["value"], as_of=as_of):
+                known["over_own"] = True
+            return {**fix, "anchor": {**anchor, **known}}
     return {**fix, "anchor": {**anchor, "label": "", "position": "", "unread": anchor["label"]}}
+
+
+def overruling(fix: dict, att: AttachmentRecord) -> dict:
+    """The taught field, noting the label that had read this file differently (``overrules``): you have put it right,
+    so what was taught before with that label isn't used any more, even when your box has no label of its own."""
+    had = att.extracted_fields.taught.get(fix["now"]) or {}
+    if not had.get("label") or _same_value(fix["now"], str(had["value"]), fix["anchor"]["value"]):
+        return fix
+    return {**fix, "anchor": {**fix["anchor"], "overrules": had["label"], "on": letterhead(att.extracted_text or "")}}
+
+
+def _names(field: str, label: str) -> bool:
+    """Whether a label says outright that the field follows it. "Total", "Date" and "Ref" don't: they stand beside the
+    amount due, the due date or the invoice number on one bill and beside something else on another."""
+    if field == "total":
+        return names_the_amount_due(label)
+    if field == "due_date":
+        return bool(_HINTS["due_date"].search(label))
+    if field == "invoice_number":
+        return bool(_INVOICE_LABEL.search(label))
+    return True
+
+
+def _says_another(field: str, read: ExtractedFields, text: str, value: str, *, as_of: date) -> bool:
+    """Whether the file says itself, by its proper name, that the field (``read`` from ``text``) is other than ``value``."""
+    if field == "total":
+        own = read.payable
+        return own is not None and not _same_value(field, str(own), value) and says_left_to_pay(text, own, float(value))
+    if field == "due_date":
+        own = read.due_dates[0] if read.due_dates else None
+        return bool(own) and own != value and own in own_due_days(text, as_of=as_of)
+    own = read.primary_invoice if field == "invoice_number" else None
+    return bool(own) and not _same_value(field, own, value) and any(_same_value(field, number, own) for number in own_numbers(text))
 
 
 def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
     """The fields read from ``text`` with what was taught on the sender's other files: {field: {value, label}}. A
-    value found with a label taught on another vendor's file also has ``other_vendor``."""
+    value found with a label taught on another vendor's file also has ``other_vendor``, and one taught where the file
+    said another value under its proper name has ``over_own``."""
     from controller_inbox.documents import without_deletions
 
     text = without_deletions(text or "")
@@ -427,6 +476,8 @@ def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
         value = next((value for pick in picks if (value := _picked(places, pick)) is not None), None)
         if value is not None:
             out[field] = {"value": value, "label": template["label"], **({"other_vendor": True} if strange(template) else {})}
+            if template.get("over_own"):
+                out[field]["over_own"] = True
     return out
 
 
@@ -442,12 +493,17 @@ def _was_read(fields: ExtractedFields, field: str) -> bool:
 def with_learnt(fields: ExtractedFields, text: str, learnt: list[dict], *, as_of: date) -> tuple[ExtractedFields, list[str]]:
     """A file's ``fields`` with what its sender's other files teach read from its ``text``, and which were filled. What
     you taught on the file itself stays, and so does what the file says of itself when the label was learnt from
-    another vendor's file."""
+    another vendor's file. The file's own amount due, due date and invoice number stay too, when the label learnt is only
+    "Total", "Date" or "Ref"."""
     filled = []
     for field, got in read_with(text, learnt, as_of=as_of).items():
         if (fields.taught.get(field) or {}).get("by") == "you":
             continue
-        if got.get("other_vendor") and _was_read(fields, field):
+        # A bare label doesn't beat what the file says by its proper name; nor does another vendor's label, or the
+        # paper's own date shown as its due date.
+        bare = not got.get("over_own") and not _names(field, got["label"])
+        said = bare and _says_another(field, without_taught(fields, field), text, got["value"], as_of=as_of)
+        if said or (got.get("other_vendor") or day_written(field, got["label"])) and _was_read(fields, field):
             if field in fields.taught:
                 fields = without_taught(fields, field)
             continue
@@ -463,6 +519,19 @@ def _label_pattern(label: str) -> re.Pattern | None:
         return None
     # The whole label, not the start of a longer word ("Ref" isn't "Reference"). What follows it is ``after``.
     return re.compile(r"(?i)(?<![A-Za-z])" + r"\W{0,3}".join(words) + r"(?![A-Za-z])(?P<after>\W{0,4})")
+
+
+# A label that names the day a paper was written, not the day it is due.
+_WRITTEN_ON = when_used(
+    r"(?i)^(?:(?:(?:invoice|inv|bill|statement|order|issue|tax)[\s.]*)?(?:date[d]?|issued)"
+    r"|tax\s*point|date\s+(?:of\s+(?:issue|invoice)|de\s+(?:la\s+)?facture)"
+    r"|(?:rechnungs|factuur)?datum|fecha(?:\s+de\s+(?:la\s+)?factura)?)\W*$"
+)
+
+
+def day_written(field: str, label: str) -> bool:
+    """Whether a due date was taught after the label of the paper's own date: most likely the wrong box."""
+    return field == "due_date" and bool(_WRITTEN_ON.match(label or ""))
 
 
 def _starts_value(field: str, text: str) -> bool:

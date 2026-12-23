@@ -641,6 +641,30 @@ def test_an_invoice_table_keeps_qty_and_price_apart_and_checks_its_amount_due(st
     assert parts["check"]["matched"] == 1 and not parts["check"]["mismatched"]
 
 
+@pytest.mark.parametrize("written,number", [
+    ("Invoice 1002003004005", "1002003004005"),
+    ("Invoice #: 000123456789012345", "000123456789012345"),
+    ("Invoice INV-2026000000000017", "INV-2026000000000017"),
+    ("Invoice number: FAC202600000000017", "FAC202600000000017"),
+    ("Invoice INV-1042-2026000000000017", "INV-1042-2026000000000017"),
+])
+def test_a_long_invoice_number_is_read_whole(written, number):
+    fields = extract_fields(f"{written}\nAmount due: $450.00", as_of=date(2026, 12, 23))
+    assert fields.invoice_numbers == [number]
+
+
+@pytest.mark.parametrize("written", [
+    "Invoice from us. Phone 1-800-555-0199",
+    "Invoice tracking number 9400111899223817428490",
+    "Invoice account 123456789012345678",
+    "Your card bill: card number 4111111111111111",
+    "Bill 4111111111111111",
+    "Bill 123456789012345678. Account number: 123456789012345678",
+])
+def test_a_card_account_phone_or_tracking_number_is_no_invoice_number(written):
+    assert extract_fields(written, as_of=date(2026, 12, 23)).invoice_numbers == []
+
+
 @pytest.mark.parametrize("last", [["Total", 372.5], ["Total", None, None, 372.5], ["Total", 372.5, "USD"], ["Amount due", None, 372.5]])
 def test_a_workbooks_total_with_one_decimal_is_read(last):
     book = Workbook()

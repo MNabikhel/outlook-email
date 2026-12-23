@@ -18,10 +18,13 @@ def sent_to(email: EmailRecord) -> list[str]:
     return [address for address in (email.threading or {}).get("to") or [] if address]
 
 
-def in_short(email: EmailRecord, today: date) -> str:
+def in_short(email: EmailRecord, today: date, left: dict | None = None) -> str:
     """The invoice, the amount and the day it is due, in one line. Nothing for held mail, which isn't to be paid."""
     if fraud.attachments_locked(email):
         return ""
+    if left:  # some of its invoices are done, or no bill (bills.left_to_pay)
+        due = f"due {day_words(left['due'], today)}" if left["due"] else ""
+        return " · ".join(part for part in (left["line"].split(" · ")[0], left["amount_label"], due) if part)
     invoice = "" if email.category == DocumentType.VENDOR_STATEMENT else email.invoice_shown
     amount = email.amount_shown
     if not invoice and not amount:
@@ -30,8 +33,10 @@ def in_short(email: EmailRecord, today: date) -> str:
     return " · ".join(part for part in (invoice, amount, f"due {due}" if due else "") if part)
 
 
-def summary(email: EmailRecord) -> str:
+def summary(email: EmailRecord, left: dict | None = None) -> str:
     """Its summary, unless that is only the category, invoice, amount and due day, which stand above it already."""
+    if left:
+        return left["summary"]
     said = {DOCUMENT_LABELS.get(email.category, ""), email.extracted.invoice_label, email.extracted.primary_amount_text}
     if email.due_day:
         said.add(f"due {day_words(email.due_day)}")

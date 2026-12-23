@@ -407,7 +407,7 @@ def test_classic_file_page_refuses_a_blocked_emails_file(client, mail):
     refused = client.get(f"/inbox/{scam.id}/files/1")
     assert refused.status_code == 403
     assert "8899" not in refused.text and "Remit to account" not in refused.text
-    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email"})
+    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email", "release": "1"})
     opened = client.get(f"/inbox/{scam.id}/files/1")
     assert opened.status_code == 200 and "Remit to account" in opened.text
 
@@ -972,7 +972,7 @@ def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loa
 def test_a_row_you_cleared_says_cleared_not_held(client, loaded):
     """Held rows say "Held", the word the lists use. One you let go isn't held any more."""
     assert ">Held</span>" in client.get("/fraud").text
-    client.post("/inbox/demo-bec-wire/fraud", data={"choice": "safe"})
+    client.post("/inbox/demo-bec-wire/fraud", data={"choice": "safe", "release": "1"})
     loaded.save_fraud_check("demo-bec-wire", level="high", score=90, signals=[], at="2026-09-22T12:00:00+00:00")
     page = client.get("/fraud").text
     (row,) = [row for row in page.split("<tr")[1:] if 'data-email="demo-bec-wire"' in row]
@@ -988,3 +988,14 @@ def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
     assert "Dec 22, 2025, 3:09pm" in client.get("/inbox/demo-newsletter").text
     detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
     assert detail["when_full"] == "Dec 22, 2025, 3:09pm"
+
+
+@pytest.mark.parametrize("break_", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\r\n"])
+def test_rebuilt_eml_with_a_line_break_of_any_kind_in_the_subject_or_name(break_):
+    email = SimpleNamespace(
+        subject=f"Quarterly{break_}review", sender_name=f"Bo{break_}Li", sender_email="bo@li.example",
+        received_at="2026-10-01T09:00:00Z", body_text="The report.",
+    )
+    data = web._rebuilt_eml(email)
+    assert b"Subject: Quarterly review" in data
+    assert b"Bo Li" in data

@@ -70,6 +70,23 @@ export function kept(emailId, name) {
   return own ?? null;
 }
 
+/** The words typed about an email and not saved, each with what they were: for an email that is gone, so they can
+    still be read and copied. A draft nobody typed in isn't one of them. */
+export function typedAbout(emailId) {
+  const tail = `:${emailId}`;
+  const names = [...new Set([...load().keys(), ...replies().keys()])].filter((key) => key.endsWith(tail)).map((key) => key.slice(0, -tail.length));
+  return names.flatMap((name) => {
+    const one = kept(emailId, name);
+    if (!one) return [];
+    let fields = [];
+    if (name.endsWith("reply") && one.typed) fields = [["Your reply", one.text], ["What you asked the reply to say", one.ask]];
+    else if (name === "correction") fields = [["Why the category was wrong", one.reason]];
+    else if (name === "fraud") fields = [["Note for the fraud log", one.note]];
+    else if (name.startsWith("pay:")) fields = [["Who said OK", one.who], ["Note on a bill", one.reason]];
+    return fields.filter(([, words]) => words && words.trim());
+  });
+}
+
 /** Keep this for the email, or forget it (null). True when it is a reply kept in this tab only, as it was written
     somewhere else meanwhile. */
 export function keep(emailId, name, value) {

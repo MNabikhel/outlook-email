@@ -169,6 +169,9 @@ def worked_out(text: str) -> float | None:
     return last
 
 
+_PLEASE_SEND = when_used(r"\bplease\s+(?:remit|send\s+(?:us\s+)?(?:payment\s+of\s+)?|pay\s+(?:us\s+)?)\s*" + _SUM + r"(?!\s*(?:each|per|a\s+month|monthly|now\s+and)\b)", re.IGNORECASE)
+
+
 def amount_owed(text: str) -> float | None:
     """What a text says is owed: the sum it calls so, else its total, else the only sum in it. None when two could be meant."""
     return amount_said(text)[0]
@@ -182,6 +185,9 @@ def amount_said(text: str) -> tuple[float | None, str]:
     def some(*patterns: re.Pattern[str]) -> list[float]:
         return [value for one in texts for pattern in patterns for value in _found(pattern, one)]
 
+    # "Restored to $2,500, so please remit $2,080": what they ask to be sent, whatever else is named.
+    if len(sent := set(some(_PLEASE_SEND))) == 1:
+        return sent.pop(), "owed"
     owed, totals = some(_OWED, _OWED_AFTER), some(_TOTAL, _TOTAL_AFTER)
     if not owed and _A_PREMIUM.search(whole):
         owed = [_value(match.group("sum") or match.group("sum2")) for match in _MINIMUM_DUE.finditer(whole)]
@@ -470,7 +476,7 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
         return None
     if who_owes.owed_to_you(subject, own) or _settled(subject, own) or who_owes.wants_your_invoice(subject, own) or who_owes.sends_you_money(subject, own):
         return None
-    if to_pay.nothing_owed_by(subject, own, own) or _not_the_readers(f"{_straight(subject)}\n{text}"):
+    if to_pay.nothing_owed_by(subject, own, own) or mail_words.money_moved(own) or _not_the_readers(f"{_straight(subject)}\n{text}"):
         return None
     if in_parts:
         return PlainBill(parts[0], reminds(subject, own), parts[1] or None)
@@ -589,11 +595,15 @@ def _said_by_itself(own: str, as_of: date) -> str | None:
 
 def day_to_pay(own: str, *, as_of: date) -> str | None:
     """The one day a bill in plain words wants its money by, or None when it names none, or several."""
-    from controller_inbox.extract import _ANY_DATE, parse_due_date
+    from controller_inbox.extract import _ANY_DATE, parse_due_date, within_days
     from controller_inbox.the_day import days_said
 
     if day := _said_by_itself(own, as_of):
         return day
+    # "Within ten days of today": counted from the day it came, not due today.
+    counted = {within_days(part, as_of=as_of) for part in mail_words.sentences(_straight(own)[:MOST]) if re.search(r"(?i)\bdays?\s+of\s+today\b", part)} - {None}
+    if len(counted) == 1:
+        return counted.pop()
     said = {parse_due_date(match.group(1), as_of=as_of) for match in re.finditer(r"\b(?:payment|balance|total)\s+(?:is\s+)?due\b[^.\n]{0,40}?(?<!\d)(" + _ANY_DATE + ")", _straight(own)[:MOST], re.IGNORECASE)} - {None}
     # "It can go with the Oct 2 check run"
     said = said or {parse_due_date(match.group(1), as_of=as_of) for match in re.finditer(r"\b(" + _DAY + r")\s+(?:check|payment|pay)\s+run\b", _straight(own)[:MOST], re.IGNORECASE)} - {None}

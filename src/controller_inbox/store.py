@@ -27,6 +27,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    amount_on_lists,
     plain_reasons,
     plain_summary,
 )
@@ -673,6 +674,7 @@ class Store:
         conn.create_function("fold", 1, _fold, deterministic=True)
         conn.create_function("invoice_key", 1, _invoice_key, deterministic=True)
         conn.create_function("has_word", 2, _has_word, deterministic=True)
+        conn.create_function("shows_amount", 2, _shows_amount, deterministic=True)
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
@@ -1018,6 +1020,12 @@ class Store:
                 "SELECT CASE WHEN a = ? THEN b ELSE a END, why FROM ai_links WHERE (a = ? OR b = ?) AND same = 1", (email_id, email_id, email_id)
             ).fetchall()
         return {row[0]: row[1] or "" for row in rows}
+
+    def forget_ai_links(self, email_id: str) -> None:
+        """Drop what the model said links this email to others, so it is asked again."""
+        with self.connect() as conn:
+            conn.execute("DELETE FROM ai_links WHERE a = ? OR b = ?", (email_id, email_id))
+            conn.execute("DELETE FROM ai_link_checks WHERE email_id = ?", (email_id,))
 
     def mark_ai_checked(self, email_id: str, version: str) -> None:
         with self.connect() as conn:
@@ -2848,6 +2856,19 @@ class Store:
             ).fetchall()
         return [row["id"] for row in rows]
 
+    def sample_files(self) -> dict[str, list[tuple[str, str]]]:
+        """The sample's emails, each with the name and fingerprint of every file it came with."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT e.id, a.filename, a.sha256 FROM emails e LEFT JOIN attachments a ON a.email_id = e.id WHERE e.source = 'demo'"
+            ).fetchall()
+        sample: dict[str, list[tuple[str, str]]] = {}
+        for row in rows:
+            files = sample.setdefault(row["id"], [])
+            if row["filename"]:
+                files.append((row["filename"], row["sha256"] or ""))
+        return sample
+
     def clear_sample(self) -> int:
         """Remove the sample mailbox (and its digests) so real mail starts on a clean board."""
         sample = "SELECT id FROM emails WHERE source = 'demo'"
@@ -2888,6 +2909,34 @@ class Store:
             conn.execute(f"INSERT OR IGNORE INTO requests_gone (email_id) SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND email_id IN ({marks})", ids)
             _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES | {"cost_codings"})
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
+
+    def remember_dealt(self, email_id: str, *, conn: sqlite3.Connection) -> None:
+        """Before an email deleted in Outlook is removed: what you did with it, for when it is put back
+        (``restore_dealt``). Nothing of what it says is kept, only that it was done and which tasks were ticked."""
+        row = conn.execute("SELECT done_at, done_tasks, done_later FROM emails WHERE id = ?", (email_id,)).fetchone()
+        # By title, and by place among those with the same one: a task read again has another id.
+        ticked = [task["title"] for task in conn.execute("SELECT title FROM action_items WHERE email_id = ? AND status = 'done'", (email_id,))]
+        marks = [dict(mark) for mark in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (email_id,))]
+        if row and (row["done_at"] or ticked or marks):
+            self.set_state(f"dealt:{email_id}", json.dumps({"email": dict(row), "ticked": ticked, "marks": marks}), conn=conn)
+
+    def restore_dealt(self, email_id: str) -> None:
+        """An email that is back after it was deleted is left as it was. Not one now held as possible payment fraud:
+        that is to be looked at."""
+        with self.transaction() as conn:
+            was = _loads(self.get_state(f"dealt:{email_id}", conn=conn), None)
+            if not was:
+                return
+            self.set_state(f"dealt:{email_id}", "", conn=conn)
+            if conn.execute(f"SELECT 1 FROM emails WHERE id = ? AND {_HELD_SQL}", (email_id,)).fetchone():
+                return
+            conn.executemany("UPDATE action_items SET status = 'done' WHERE title = ? AND email_id = ?", [(title, email_id) for title in was["ticked"]])
+            if was["email"]["done_at"]:
+                conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ? WHERE id = ?",
+                             (was["email"]["done_at"], was["email"]["done_tasks"], was["email"]["done_later"], email_id))
+            conn.executemany("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
+                             [(email_id, mark["bill"], mark["mark"], mark["tasks"], mark["at"]) for mark in was["marks"]])
+            self._close_marked(conn, email_id)
 
     def set_read(self, email_id: str, is_read: bool) -> None:
         with self.connect() as conn:
@@ -4396,7 +4445,9 @@ _TEACHES = (
 QUICK_FILTERS = {
     "high": "importance IN ('critical', 'high')",
     "files": "EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id)",
-    "money": "json_valid(extracted) AND (json_array_length(extracted, '$.amounts') > 0 OR json_extract(extracted, '$.taught.total.value') IS NOT NULL)",
+    # Only a row with a figure somewhere is worked out in full (``_shows_amount``): the others can't show one.
+    "money": "CASE WHEN json_valid(extracted) AND (json_array_length(extracted, '$.amounts') > 0 OR json_extract(extracted, '$.payable') IS NOT NULL"
+    " OR json_extract(extracted, '$.taught.total.value') IS NOT NULL) THEN shows_amount(extracted, category) ELSE 0 END",
     "tasks": "EXISTS (SELECT 1 FROM action_items t WHERE t.email_id = emails.id AND t.status = 'open')",
     "flagged": f"({_HELD_SQL} OR flags LIKE '%\"payment_caution\"%')",
 }
@@ -4832,6 +4883,12 @@ def _invoice_key(text: str | None) -> str | None:
         return text
     key = re.sub(r"^([^\W\d_]*)[\W_]*0*(?=\d)", r"\1", text.casefold().strip())
     return re.sub(r"[\W_]+", "-", key).strip("-")
+
+
+def _shows_amount(extracted: str, category: str) -> bool:
+    """Whether a list shows an amount for a stored email (models.amount_on_lists). Registered as shows_amount()."""
+    fields = ExtractedFields.from_dict(json.loads(extracted))
+    return amount_on_lists(DocumentType(category), fields) is not None
 
 
 def _like_escape(text: str) -> str:

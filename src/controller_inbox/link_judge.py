@@ -307,6 +307,10 @@ def _ask(
     if not isinstance(same, bool):
         return None
     why = " ".join(str(parsed.get("why") or "").split())[:200]
+    from controller_inbox.reading import _Message
+
+    if set(_Message(a).lacks(why)) & set(_Message(b).lacks(why)):
+        why = ""  # a figure or date that neither email has: the link stands, without the reason
     return {"same": same, "why": why}
 
 
