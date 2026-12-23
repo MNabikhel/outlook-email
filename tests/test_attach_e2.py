@@ -4,7 +4,9 @@ from datetime import date
 
 import pytest
 
+from controller_inbox.classify import classify_document
 from controller_inbox.extract import extract_fields
+from controller_inbox.models import DocumentType
 
 TODAY = date(2026, 12, 22)
 
@@ -47,3 +49,17 @@ def test_an_invoice_ref_is_the_invoices_number(text):
 
 def test_invoice_reference_in_a_sentence_names_no_number():
     assert extract_fields("Please quote the invoice reference when you pay.", as_of=TODAY).invoice_numbers == []
+
+
+def _sheet_kind(text):
+    return classify_document(filename="march.xlsx", body="This month's charge is attached.", sender="a@printco.example", extracted_text=text, received_at="2026-12-22").document_type
+
+
+def test_a_workbook_laid_out_as_one_invoice_is_a_bill():
+    text = "A1: Printco Ltd\nA2: Copy charge invoice\nA3: Invoice ref | B3: PC-5521\nA4: Due date | B4: 2027-01-06\nF9: Net | G9: 50.00\nF11: Invoice total | G11: 60.00"
+    assert _sheet_kind(text) == DocumentType.AP_INVOICE
+
+
+def test_a_workbook_listing_invoices_is_no_bill():
+    text = "A1: Invoice log\nA2: Invoice number | B2: Vendor | C2: Total due\nA3: 5521 | B3: Printco | C3: 60.00\nA4: 5522 | B4: Gas Co | C4: 10.00"
+    assert _sheet_kind(text) != DocumentType.AP_INVOICE
