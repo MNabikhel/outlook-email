@@ -458,7 +458,10 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
     apps = _apps_in(note.text) | {int(n) for n in _HASH.findall(about)}
     out = []
     for bill in named:
-        if _several([other for other in named if other["_number"] == bill["_number"] and other["_app"] == bill["_app"]]):
+        same = [other for other in named if other["_number"] == bill["_number"] and other["_app"] == bill["_app"]]
+        # The parts of one invoice (a deposit and a balance) are one invoice: the OK is for each, or the one whose sum it says.
+        parts = len({other["id"] for other in same}) == 1 and all("#part" in other["key"] for other in same)
+        if (_several(same) and not parts) or (parts and len(same) > 1 and amounts & figures and bill["amount"] not in amounts):
             continue
         if bill["id"] != note.id and _stamp(bill["received_at"]) > note.at:
             continue
