@@ -392,6 +392,33 @@ def test_a_note_that_it_was_a_scam_has_no_call_to_make(store, settings):
     assert "caution_rule" not in {task.source for task in email.actions}, _titles(email)
 
 
+@pytest.mark.parametrize("body", [
+    "Not sure if this is a scam - can you check?",
+    "Can you check whether this is a scam before we pay it?",
+    "If it is a scam let me know, otherwise pay it.",
+    "Does this one look right to you? It looks like a fake to me, but I am not certain.",
+    "FYI\n\nJamie\nTAZ Accounts\nWe take phishing seriously: we will never ask for bank details by email.",
+    "For your records.\n\n--\nThis message was scanned for viruses and phishing by MailGuard.",
+])
+def test_a_doubt_or_a_footer_is_not_a_word_that_it_was_a_scam(store, settings, body):
+    email = _file_sent_on(store, settings, body)
+    assert email.actions and email.actions[0].source == "caution_rule", _titles(email)
+
+
+@pytest.mark.parametrize("body", [
+    "Heads up - this is fraud, do not pay it.",
+    "I called Cascade, they never sent this. Ignore.",
+    "Please delete, phishing attempt.",
+    "This was a phishing attempt, delete it.",
+    "Looks like a scam to me.",
+    "FYI - this is a scam. Don't open the file.",
+    "Is everyone aware? This is a fraudulent email.",
+])
+def test_other_words_that_it_was_a_scam_have_no_call_to_make(store, settings, body):
+    email = _file_sent_on(store, settings, body)
+    assert "caution_rule" not in {task.source for task in email.actions}, _titles(email)
+
+
 # --- The held file's figures are not the figures of the email that passes it on -----------------------------------
 
 def _figures(email) -> tuple:
