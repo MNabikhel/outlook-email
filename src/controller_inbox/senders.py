@@ -64,10 +64,15 @@ def billing_service(domain: str) -> str:
 
 def same_vendor(one: Vendor, other: Vendor) -> bool:
     """Whether two invoices from one address are surely one vendor's."""
-    from controller_inbox.invoices import _plain, _same_name
+    from controller_inbox.invoices import _plain
+
+    def begins(short: str, long: str) -> bool:
+        # Whole words only: "Harbor Air" begins "Harbor Air Services", not "Harbor Aire Freshener".
+        wanted, words = _plain(short), re.split(r"[\s./-]+", long)
+        return len(wanted) >= 3 and any(_plain(" ".join(words[:n])) == wanted for n in range(1, len(words) + 1))
 
     def alike(a: str, b: str) -> bool:
-        return bool(a and b) and (a.casefold() == b.casefold() or _same_name(a, b) or _same_name(b, a))
+        return bool(a and b) and (a.casefold() == b.casefold() or begins(a, b) or begins(b, a))
 
     def names_the_address(vendor: Vendor) -> bool:
         return len(vendor.stem) >= 3 and any(_plain(name).startswith(vendor.stem) for name in (vendor.printed, vendor.sender) if "@" not in name)

@@ -72,6 +72,8 @@ class Codebook:
     warnings: list[str] = field(default_factory=list)
     # A workbook of the folder couldn't be opened just now (Excel has it, say): its codes are missing here, not gone.
     unread: bool = False
+    # A workbook couldn't be read, for that or any other reason (damaged, half synced): the list may not be all of it.
+    failed: bool = False
 
     # Worked out once for a book, not for every invoice: a list can have hundreds of codes.
     @cached_property
@@ -106,6 +108,25 @@ class Codebook:
     def find(self, code: str) -> CostCode | None:
         key = code_key(code)
         return next((item for item in self.codes if item.key == key), None)
+
+    def used_before(self, code: str) -> CostCode | None:
+        """The listed code that a code used before still is. A number cell drops trailing zeros (1100.6110 to 1100.611),
+        so one cut short and one typed in full are the same code, when only one can be meant."""
+        if found := self.find(code):
+            return found
+        unit, _, last = code_key(code).partition(".")
+        meant = []
+        for item in self.codes:
+            listed_unit, _, listed = item.key.partition(".")
+            if listed_unit != unit or not last or not listed or "." in last + listed:
+                continue
+            if listed.rstrip("0") != last.rstrip("0"):
+                continue
+            if len(listed) > len(last):  # the one used before was cut short
+                meant.append(item)
+            elif item.loose:  # the listed one is, now: keep what was used
+                meant.append(CostCode(code, item.description))
+        return meant[0] if len(meant) == 1 else None
 
 
 @dataclass
@@ -215,11 +236,17 @@ _cache_lock = threading.Lock()
 _cache: dict[tuple, Codebook] = {}
 
 
+# Lists kept in a kind of file that isn't read.
+_NOT_READ = {".xls", ".xlsb", ".ods", ".csv", ".tsv", ".numbers"}
+
+
 def load(settings) -> Codebook:
     """Every code in the folder's workbooks. Read again only when a workbook changes, or when one couldn't be opened."""
-    files = _workbooks(settings.cost_codes_folder)
+    folder = settings.cost_codes_folder
+    files = _workbooks(folder)
+    others = sorted(path for path in folder.iterdir() if path.suffix.lower() in _NOT_READ and not path.name.startswith(("~$", "."))) if folder.is_dir() else []
     try:
-        stamp = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in files)
+        stamp = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in [*files, *others])
     except OSError:  # one is being replaced
         stamp = None
     with _cache_lock:
@@ -232,7 +259,10 @@ def load(settings) -> Codebook:
             _read_workbook(path, book, seen)
         except Exception as exc:  # a workbook open in Excel or damaged: say so, keep the rest
             book.unread = book.unread or isinstance(exc, OSError)
+            book.failed = True
             book.warnings.append(f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
+    for path in others:
+        book.warnings.append(f"{path.name} isn't read: cost codes are read from .xlsx workbooks. Open it in Excel and save it as .xlsx in this folder.")
     # One that Excel had open can be read once it is closed, with nothing in the file changed: never kept.
     if stamp is not None and not book.unread:
         with _cache_lock:
@@ -247,9 +277,12 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         numbers = 0
+        # Whether a code was read, a sheet had the two headings, and a sheet without them had a table.
+        listed = headed = other = False
         for sheet in workbook.worksheets:
             rows = sheet.iter_rows(values_only=True)
             columns = None
+            filled = 0
             for _ in range(10):
                 row = next(rows, None)
                 if row is None:
@@ -257,14 +290,18 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
                 columns = _header_columns(row)
                 if columns:
                     break
+                filled += sum(value is not None for value in row) >= 2
             if not columns:
+                other = other or filled >= 2
                 continue
+            headed = True
             describe, coded = columns
             for row in rows:
                 value = row[coded] if coded < len(row) else None
                 code, loose = _code_text(value)
                 if not code or not _segments(code):
                     continue
+                listed = True
                 key = code_key(code)
                 if key in seen:
                     continue
@@ -277,21 +314,31 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
                 f"{numbers} code{'s' if numbers != 1 else ''} in {path.name} {'are' if numbers != 1 else 'is'} stored as "
                 "numbers, so Excel may have dropped trailing zeros. Format the Cost Code column as Text and retype them."
             )
+        if not listed and (other or not headed):
+            book.warnings.append(
+                f"No cost codes were read from {path.name}: no sheet with codes has the headings Description and Cost Code. "
+                "Put those two headings above your list and save it."
+            )
     finally:
         workbook.close()
 
 
+# A column of one of these numbers isn't the account's code ("Account | Description | Tax Code", "Job Code").
+_OTHER_CODE = re.compile(r"\b(?:tax|job|vendor|supplier|company|customer|employee)\b")
+
+
 def _header_columns(row: tuple) -> tuple[int, int] | None:
-    labels = [str(value).strip().lower() if value is not None else "" for value in row]
+    labels = [" ".join(str(value).replace("_", " ").split()).lower() if value is not None else "" for value in row]
     describe = next((i for i, label in enumerate(labels) if "description" in label or label in {"desc", "name"}), None)
-    # "Cost Code Description" | "Cost Code": the code column is the one that says "code" without "description".
-    # A "Tax Code" column is not the account's code ("Account | Description | Tax Code").
-    coded = next(
-        (i for i, label in enumerate(labels) if "code" in label and "description" not in label and "tax" not in label),
-        None,
+    # "Cost Code" itself comes first, then a heading with those words in it, then another "code". "Cost Code
+    # Description" says what the code is for, not the code.
+    wanted = (
+        lambda label: label == "cost code",
+        lambda label: "cost code" in label and not any(word in label for word in ("description", "name", "type", "status")),
+        lambda label: "code" in label and "description" not in label and not _OTHER_CODE.search(label),
+        lambda label: label in {"account", "gl account"} or ("code" in label and not _OTHER_CODE.search(label)),
     )
-    if coded is None:
-        coded = next((i for i, label in enumerate(labels) if "code" in label or label in {"account", "gl account"}), None)
+    coded = next((i for fits in wanted for i, label in enumerate(labels) if fits(label)), None)
     if describe is None or coded is None or describe == coded:
         return None
     return describe, coded
@@ -583,7 +630,7 @@ def _on_this_job(book: Codebook, units: set[str], same: list[tuple[list[dict], E
             return codes, SENDER_HISTORY
     if same and len(units) == 1:
         [unit] = units
-        codes = [book.find(".".join([unit, *_segments(item["code"])[1:]])) for item in same[0][0]]
+        codes = [book.used_before(".".join([unit, *_segments(item["code"])[1:]])) for item in same[0][0]]
         if all(codes):
             return [{"code": code.code} for code in codes], SAME_ACCOUNT.format(unit=_segments(same[0][0][0]["code"])[0])
     return [], ""
@@ -612,7 +659,9 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
     def used(items: list[dict], source: str) -> list[dict]:
         out = []
         for item in items:
-            listed = book.find(item["code"])
+            listed = book.used_before(item["code"])
+            if listed is None and not book.failed:  # taken out of the workbook, or renumbered
+                continue
             out.append({
                 "code": listed.code if listed else item["code"],
                 "description": listed.description if listed else item.get("description", ""),
@@ -623,11 +672,15 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
         return out
 
     # A tax or freight line that matches a code is offered, never suggested: it says nothing about what was bought.
-    chosen = printed or used(same, source) or bought[:1]
+    again = used(same, source)
+    # A split with one of its codes gone isn't suggested in part: what is left is only offered.
+    whole = again if len(again) == len(same) else []
+    chosen = printed or whole or bought[:1]
+    part = [] if whole else again
     picked = {code_key(item["code"]) for item in chosen}
     others = []
     last = [{**item, "source": OTHER_JOB.format(unit=_segments(item["code"])[0]), "named": True} for item in used(before, "")]
-    for item in [*bought, *charged][:3] + last + used(address, SAME_ADDRESS):
+    for item in part + [*bought, *charged][:3] + last + used(address, SAME_ADDRESS):
         if code_key(item["code"]) not in picked:
             picked.add(code_key(item["code"]))
             others.append(item)
@@ -676,7 +729,7 @@ def choices(book: Codebook, coding: dict | None) -> list[dict]:
 
 
 # Goes up when a suggestion or its reason comes out differently: one saved before is worked out again.
-SUGGESTIONS = 4
+SUGGESTIONS = 5
 
 
 def _stamp(book: Codebook, email: EmailRecord) -> str:
@@ -770,6 +823,11 @@ def confirm(store, settings, email_id: str, shown: list[str] | None = None) -> N
         return revise(store, settings, email_id, shown)
     if not current or not current["codes"]:
         raise ValueError("There is no code to confirm yet. Choose one first.")
+    book = load(settings)
+    for item in current["codes"] if not book.failed else ():
+        listed = book.used_before(item["code"])
+        if listed is None or code_key(listed.code) != code_key(item["code"]):
+            raise ValueError(f"{item['code']} is not in the cost code workbook. Choose another code.")
     store.save_cost_coding(
         email_id,
         status="confirmed",

@@ -284,7 +284,7 @@ def coding_counts(store: Store, settings: Settings) -> dict:
     (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
     counts = store.coding_counts()
     book = cost_codes.load(settings)
-    return {**counts, "waiting": not book.codes and not book.warnings and not counts["suggested"]}
+    return {**counts, "waiting": not book.codes and not book.failed and not counts["suggested"]}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:

@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook, load_workbook
 
-from controller_inbox import cost_codes, web
+from controller_inbox import cost_codes, senders, services, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
@@ -413,3 +413,130 @@ def test_a_po_names_the_job_only_when_a_whole_part_of_it_does(settings, store, p
     email = _invoice("po", text=f"Summit\nPO {po}")
     email.extracted.po_numbers = [po]
     assert ("24118" in cost_codes.jobs_on(email)) is job
+
+
+# A code the workbook no longer has --------------------------------------------------------------------------------
+
+SUPPLIES = "Staples\nPrinter paper and office supplies\nTotal $120.00"
+
+
+def _second_bill(settings, store, before, after) -> dict:
+    """A supplier's second bill, its first one confirmed under the workbook ``before``, checked against ``after``."""
+    _write_codes(settings, [], numbers=before) if isinstance(before[0][1], float) else _write_codes(settings, before)
+    store.upsert_email(_invoice("s1", text=SUPPLIES))
+    cost_codes.refresh(store, settings)
+    cost_codes.confirm(store, settings, "s1")
+    _write_codes(settings, after)
+    store.upsert_email(_invoice("s2", text=SUPPLIES))
+    cost_codes.refresh(store, settings)
+    return store.cost_coding("s2")
+
+
+def test_a_code_taken_out_of_the_workbook_is_not_suggested_from_history(settings, store):
+    coding = _second_bill(settings, store, [("Office supplies", "1100.6110.100")], [("Office supplies", "1100.6115.100")])
+    assert _codes_of(coding["codes"]) == ["1100.6115.100"]
+    assert "1100.6110.100" not in _codes_of(coding["others"])
+    assert _codes_of(store.cost_coding("s1")["codes"]) == ["1100.6110.100"], "what was confirmed stays"
+
+
+def test_a_code_the_workbook_no_longer_has_cannot_be_confirmed(settings, store):
+    _write_codes(settings, [("Office supplies", "1100.6110.100")])
+    store.upsert_email(_invoice("s1", text=SUPPLIES))
+    cost_codes.refresh(store, settings)
+    _write_codes(settings, [("Office supplies", "1100.6115.100")])
+    for shown in (None, ["1100.6110.100"]):
+        with pytest.raises(ValueError, match="1100.6110.100 is not in the cost code workbook"):
+            cost_codes.confirm(store, settings, "s1", shown)
+    assert store.cost_coding("s1")["status"] == "suggested"
+
+
+def test_a_code_cut_short_in_a_number_cell_follows_to_the_retyped_one(settings, store):
+    coding = _second_bill(settings, store, [("Office supplies", 1100.6110)], [("Office supplies", "1100.6110")])
+    assert _codes_of(coding["codes"]) == ["1100.6110"] and coding["codes"][0]["source"] == cost_codes.SENDER_HISTORY
+
+
+def test_history_is_kept_while_a_workbook_cannot_be_read(settings, store):
+    _write_codes(settings, CODES)
+    store.upsert_email(_invoice("s1", text=SUPPLIES))
+    cost_codes.refresh(store, settings)
+    cost_codes.revise(store, settings, "s1", ["1100.6510.200"])
+    cost_codes.workbook_path(settings).write_bytes(b"half synced")
+    store.upsert_email(_invoice("s2", text=SUPPLIES))
+    cost_codes.refresh(store, settings)
+    assert _codes_of(store.cost_coding("s2")["codes"]) == ["1100.6510.200"]
+    cost_codes.confirm(store, settings, "s2")
+
+
+# The workbook's own layout ---------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "headings, coded",
+    [
+        (("Job Code", "Cost Code", "Description"), 1),
+        (("Vendor Code", "Description", "Cost Code"), 2),
+        (("Description", "Company Code", "Cost Code"), 2),
+        (("Cost Code Type", "Description", "Cost Code"), 2),
+        (("Phase Code", "Description", "JDE Cost Code"), 2),
+        (("Vendor Code", "Description", "Account"), 2),
+    ],
+)
+def test_the_cost_code_column_is_taken_before_other_codes(headings, coded):
+    assert cost_codes._header_columns(headings) == (headings.index("Description"), coded)
+
+
+@pytest.mark.parametrize("name", ["AP cost codes.xls", "AP cost codes.csv"])
+def test_a_code_list_in_another_kind_of_file_is_pointed_out(settings, store, name):
+    cost_codes.ensure_workbook(settings)
+    assert not cost_codes.load(settings).warnings
+    (settings.cost_codes_folder / name).write_text("Description,Cost Code\nOffice supplies,1100.6110.100\n")
+    [warning] = cost_codes.load(settings).warnings
+    assert name in warning and ".xlsx" in warning
+    assert services.coding_counts(store, settings)["waiting"], "there are still no codes to check against"
+
+
+@pytest.mark.parametrize("filled_sheet_is_new", [False, True])
+def test_a_code_list_under_other_headings_is_pointed_out(settings, filled_sheet_is_new):
+    cost_codes.ensure_workbook(settings)
+    path = cost_codes.workbook_path(settings)
+    book = load_workbook(path) if filled_sheet_is_new else Workbook()
+    sheet = book.create_sheet("Mine") if filled_sheet_is_new else book.active
+    sheet.append(["Account Number", "What it is for"])
+    sheet.append(["1100.6110.100", "Office supplies"])
+    book.save(path)
+    [warning] = cost_codes.load(settings).warnings
+    assert path.name in warning and "Description and Cost Code" in warning
+
+
+# Vendors with alike names ------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "one, other, same",
+    [
+        ("Island Gas Ltd", "Island Gaskets Ltd", False),
+        ("Metro Electric", "Metro Electrical Supply", False),
+        ("Harbor Air", "Harbor Aire Freshener Co", False),
+        ("Acme", "Acme Inc", True),
+        ("Summit Electrical", "SummitElectrical LLC", True),
+        ("Harbor Air", "Harbor Air Services", True),
+    ],
+)
+def test_one_vendor_is_not_another_whose_name_only_starts_alike(one, other, same):
+    assert senders.same_vendor(senders.Vendor(one), senders.Vendor(other)) is same
+    assert senders.same_vendor(senders.Vendor(other), senders.Vendor(one)) is same
+
+
+# The invoice page when the workbook can't be read -------------------------------------------------------------------
+
+
+def test_the_invoice_page_is_told_the_workbook_could_not_be_read(settings, store):
+    cost_codes.ensure_workbook(settings)
+    cost_codes.workbook_path(settings).write_bytes(b"half synced")
+    store.upsert_email(_invoice("u", text=SUPPLIES))
+    cost_codes.refresh(store, settings)
+    client = TestClient(web.create_app(settings, store))
+    coding = client.get("/api/mail/u", headers=PAGE).json()["coding"]
+    assert "couldn't be read" in coding["warnings"][0]
+    page = client.get("/inbox/u").text
+    assert "couldn&#39;t be read" in page and "workbook is empty" not in page
