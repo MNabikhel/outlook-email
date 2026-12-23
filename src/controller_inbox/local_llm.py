@@ -448,6 +448,8 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
 
 def _not_answering(exc: Exception) -> str:
     """Why the check for a model server found none, for the line on the page: no error as a program writes it."""
+    if isinstance(exc, httpx.UnsupportedProtocol):
+        return "that isn't a web address: it starts with http://"
     if isinstance(exc, httpx.ConnectError):
         return "nothing answered there"
     if isinstance(exc, httpx.TimeoutException):
@@ -656,7 +658,8 @@ def _pick_model(
     if not ids:
         return "" if requested in {"", "local-model"} else requested
     others = [item for item in ids if not document_reader(item)]
-    usable = [item for item in others if "embed" not in item.lower()]
+    # By the model's own name, not the folders it is in; "embedded" is not a search model.
+    usable = [item for item in others if not re.search(r"embed(?!ded)", re.split(r"[\\/]", item)[-1], re.I)]
     return (usable or [""])[0]  # one that only searches can't answer
 
 
@@ -1808,6 +1811,7 @@ def _stream_pieces(
     ``thoughts``: the reasoning is yielded too, as ``Thought`` pieces, whether in its own field or in think tags.
     ``opened``: the model's template opens <think> in the prompt (``_opens_think``): what comes before its "</think>"
     is reasoning."""
+    watched = _watch(response)
     if "text/event-stream" not in response.headers.get("content-type", ""):
         try:
             data = json.loads(response.read() or b"{}")
@@ -1825,16 +1829,8 @@ def _stream_pieces(
     held: list[str] = []  # read as reasoning because the template opened the tag: the answer if it never closes
     sent = ""  # the content as sent, think tags and all
     done = False
-    # Keep-alive lines reset httpx's own time limit: the same limit is held between the lines that carry the reply.
-    request = getattr(response, "_request", None)
-    quiet = _wait_of(request.extensions.get("timeout", {}).get("read")) if request else 0.0
-    heard = time.monotonic()
     for line in response.iter_lines():
         line = line.strip()
-        if line.startswith(("data:", "error:")):
-            heard = time.monotonic()
-        elif quiet and time.monotonic() - heard > quiet:
-            raise httpx.ReadTimeout("only keep-alives came", request=request)
         if line.startswith("error:"):
             _stream_error(line[6:].strip())
         if not line.startswith("data:"):
@@ -1861,6 +1857,8 @@ def _stream_pieces(
         if choice.get("finish_reason"):
             reply.finish = str(choice["finish_reason"])
         content = part.get("content") if isinstance(part.get("content"), str) else ""
+        if watched and (choice.get("finish_reason") or any(value for key, value in part.items() if key != "role")):
+            watched.heard = time.monotonic()  # this piece carried something: not a keep-alive
         if content or reasoned:
             # Timed for the estimates: the first piece comes once the model has read the prompt.
             reply.last_at = time.perf_counter()
@@ -1903,6 +1901,38 @@ def _stream_pieces(
         yield rest
     if cut:
         raise CutShort("the connection to the model closed before the reply was finished")
+
+
+# Keep-alives, empty pieces and stray bytes show the server is there, not that the reply is getting anywhere: they are
+# waited on for this many times as long as silence is. A laptop reading a long prompt can send them for a long while.
+KEEP_ALIVE_WAITS = 3
+
+
+class _Watched(httpx.SyncByteStream):
+    """A reply's bytes as they come, ended when nothing but keep-alives has come for ``allowed`` seconds. Each byte
+    starts httpx's own time limit again, so without this such a reply is waited on for ever."""
+
+    def __init__(self, stream: httpx.SyncByteStream, allowed: float, request: httpx.Request) -> None:
+        self.stream, self.allowed, self.request = stream, allowed, request
+        self.heard = time.monotonic()
+
+    def __iter__(self):
+        for chunk in self.stream:
+            if time.monotonic() - self.heard > self.allowed:
+                raise httpx.ReadTimeout("only keep-alives came", request=self.request)
+            yield chunk
+
+    def close(self) -> None:
+        self.stream.close()
+
+
+def _watch(response) -> _Watched | None:
+    request = getattr(response, "_request", None)
+    wait = _wait_of(request.extensions.get("timeout", {}).get("read")) if request else 0.0
+    if not wait or not isinstance(getattr(response, "stream", None), httpx.SyncByteStream):
+        return None
+    response.stream = _Watched(response.stream, wait * KEEP_ALIVE_WAITS, request)
+    return response.stream
 
 
 def _stream_error(error) -> None:
@@ -3058,7 +3088,7 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
         advice = memory_advice(settings, offer) if settings is not None else MEMORY_ADVICE
         return "The local model ran out of memory before it could answer. " + advice
     if isinstance(exc, ContextOverflow):  # its words are the server's JSON
-        return "This was too long for the local model to read at once. Give it a longer context in Settings → Local model."
+        return "This was too long for the local model to read at once. Give it a longer context: in Settings → Local model for LM Studio, or in your model server's own settings."
     if isinstance(exc, CutShort):
         return "The connection to the local model closed before its reply was finished. Ask again."
     if isinstance(exc, ThinksTooLong):

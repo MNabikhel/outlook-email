@@ -25,7 +25,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._play(self.server.get)
 
     def do_POST(self):
-        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        self.body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode("utf-8", "replace")
         self._play(self.server.post)
 
     def _play(self, answer):
@@ -152,7 +152,7 @@ def test_a_server_that_only_sends_keep_alives_does_not_hold_the_reading_for_ever
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream")
         handler.end_headers()
-        ends = time.monotonic() + 8
+        ends = time.monotonic() + 20
         while time.monotonic() < ends and not stop.is_set():
             handler.wfile.write(beat.encode())
             handler.wfile.flush()
@@ -163,4 +163,93 @@ def test_a_server_that_only_sends_keep_alives_does_not_hold_the_reading_for_ever
         with LocalReader(settings) as reader:
             assert reader.read(PACKET) is None
         stop.set()
-    assert time.monotonic() - started < 6 and reader.stats.too_slow and reader.stopped
+    assert time.monotonic() - started < 12 and reader.stats.too_slow and reader.stopped
+
+
+def test_a_chat_model_with_embedded_in_its_name_can_still_read_mail(settings):
+    with _server(settings, get=_listing("/models/embedded-tools/stand-in-embedded.gguf")):
+        status = check_model(settings, use_cache=False)
+    assert status.active
+
+
+@pytest.mark.parametrize("failure", [
+    _error_in_a_200("Failed to process the prompt."),
+    lambda h: h.send(500, {"error": "The model has crashed and was reloaded."}),
+    lambda h: h.send(400, {"error": "Model unloaded."}),
+])
+def test_a_file_the_model_always_fails_on_neither_blocks_the_others_nor_is_tried_for_ever(store, settings, mail, failure):
+    email = mail["Q4 budget draft"]
+    for att in email.attachments:
+        att.extracted_text = f"{att.filename} body. " + "The team reviewed onboarding and payment runs. " * 60
+    store.upsert_email(email)
+    bad = None
+
+    def post(handler):
+        if bad in handler.body:
+            return failure(handler)
+        handler.send(200, {"choices": [{"message": {"content": "- The team reviewed payment runs."}}]})
+
+    with _server(settings, post=post):
+        bad = next(a.filename for a in email.attachments if a.id == _waiting(store)[0][1])
+        others = len(_waiting(store)) - 1
+        assert others >= 1
+        wrote = sum(file_summaries.summarize_files(store, settings, limit=10, model="stand-in") for _ in range(2))
+        assert wrote == others, "the others are summarized though the first file always fails"
+        for _night in range(file_summaries.FAILED_MOST):
+            # A new long file arrives each night, so the model is seen to work before it fails on the bad one.
+            fresh = email.attachments[1]
+            fresh.extracted_text += " More."
+            store.upsert_email(email)
+            file_summaries.summarize_files(store, settings, limit=10, model="stand-in")
+        assert _waiting(store) == [], "given up on"
+
+
+@pytest.mark.parametrize("answer", ["drip", "empty"])
+def test_a_reply_that_never_gets_anywhere_ends(settings, monkeypatch, answer):
+    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.5)
+    settings.llm_timeout = 0.5
+    stop = threading.Event()
+
+    def post(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        ends = time.monotonic() + 20
+        while time.monotonic() < ends and not stop.is_set():
+            handler.wfile.write(b"x" if answer == "drip" else b'data: {"choices": [{"delta": {}}]}\n\ndata:\n\n')
+            handler.wfile.flush()
+            time.sleep(0.1)
+
+    with _server(settings, post=post):
+        started = time.monotonic()
+        with LocalReader(settings) as reader:
+            assert reader.read(PACKET) is None
+        stop.set()
+    assert time.monotonic() - started < 12 and reader.stats.too_slow
+
+
+def test_keep_alives_while_a_long_prompt_is_read_do_not_cut_the_model_off(settings, monkeypatch):
+    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.5)
+    settings.llm_timeout = 0.5
+
+    def post(handler):
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream")
+        handler.end_headers()
+        for _beat in range(11):  # longer than the wait for a server that says nothing
+            handler.wfile.write(b": ping\n\n")
+            handler.wfile.flush()
+            time.sleep(0.1)
+        handler.wfile.write(b'data: {"choices": [{"delta": {"content": "Done."}, "finish_reason": "stop"}]}\n\n')
+        handler.wfile.write(b"data: [DONE]\n\n")
+
+    with _server(settings, post=post):
+        assert "".join(local_llm.stream_text(settings, [{"role": "user", "content": "hi"}])) == "Done."
+
+
+def test_wording_holds_for_other_servers_and_mistyped_addresses(settings):
+    said = failure_note(local_llm.ContextOverflow("{}"))
+    assert "model server" in said
+    settings.llm_base_url, settings.llm = "localhost:1234/v1", None
+    status = check_model(settings, use_cache=False)
+    assert "closed the connection" not in status.error and "web address" in status.error
