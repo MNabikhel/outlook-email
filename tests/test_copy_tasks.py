@@ -85,7 +85,8 @@ def test_bills_that_only_look_alike_say_nothing(store, settings):
     mail(store, settings, "sender", INVOICE, sender=("Summit Concrete", "ar@summitconcrete.example"), days=2)
     client = TestClient(create_app(settings, store), headers=PAGE)
     for done in (False, True):
-        services.mark_done(store, "first", done)
+        if done:  # asking again before it was ever done: undoing what isn't so is refused
+            services.mark_done(store, "first", done)
         rows = client.get("/api/tasks").json()["items"]
         assert {row["email_id"] for row in rows} >= {"number", "amount", "sender"}
         assert not [row["copy"] for row in rows if row.get("copy")]
@@ -108,7 +109,8 @@ def test_nothing_of_a_held_email_is_said_on_another_ones_task(store, settings):
     mail(store, settings, "real", INVOICE, days=4)
     client = TestClient(create_app(settings, store), headers=PAGE)
     for done in (False, True):
-        services.mark_done(store, "held", done)
+        if done:  # asking again before it was ever done: undoing what isn't so is refused
+            services.mark_done(store, "held", done)
         rows = client.get("/api/tasks").json()["items"]
         assert [row for row in rows if row["email_id"] == "real"]
         assert not [row for row in rows if row.get("copy")]
