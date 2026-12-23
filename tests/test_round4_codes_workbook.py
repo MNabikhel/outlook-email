@@ -72,3 +72,27 @@ def test_a_workbook_that_gives_its_own_size_wrong_is_read_whole(tmp_path):
             made.writestr(name, data)
     book = cost_codes.load(types.SimpleNamespace(cost_codes_folder=tmp_path))
     assert [code.code for code in book.codes] == ["1100.6110", "1100.6120"]
+
+def test_codes_made_of_letters_are_still_codes(tmp_path):
+    codes = ["LEGAL", "RENT", "TRVL-AIR", "G&A", "MKT - ADS", "MARKETING-ADVERTISING", "1100.6110"]
+    rows = [HEAD, *([f"Spend {n}", code] for n, code in enumerate(codes))]
+    rows += [["Old", "N/A"], ["Later", "tbd"], ["Gap", "-"], [None, "Grand Total"], ["Description", "GL Code"]]
+    rows += [[None, "Write the code the way it is stamped on the invoice."]]
+    assert [code.code for code in _load(tmp_path, rows).codes] == codes
+
+def test_a_format_that_writes_its_own_period_is_read_as_shown(tmp_path):
+    book = _load(tmp_path, [HEAD, ["Rent", 11006110], ["Fuel", 11006120]], formats={"B2": r"0000\.0000", "B3": '0000"."0000'})
+    assert [code.code for code in book.codes] == ["1100.6110", "1100.6120"]
+
+def test_spacing_alone_does_not_make_two_descriptions(tmp_path):
+    book = _load(tmp_path, [HEAD, ["Office supplies", "1100.6110"], ["Office  supplies ", "1100.6110"]])
+    assert book.warnings == []
+
+def test_a_second_workbook_that_repeats_the_first_is_not_called_unread(tmp_path):
+    _load(tmp_path, [HEAD, ["Rent", "1100.6110"]])
+    again = Workbook()
+    for row in [HEAD, ["Rent", "1100.6110"]]:
+        again.active.append(row)
+    again.create_sheet("Contacts").append(["Ann", "ext 12"])
+    again.save(tmp_path / "copy.xlsx")
+    assert cost_codes.load(types.SimpleNamespace(cost_codes_folder=tmp_path)).warnings == []

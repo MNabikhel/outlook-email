@@ -48,6 +48,8 @@ _AFTER = r"(?![\w]|[.,]\w)"
 # Any code-shaped number when the workbook gives no shapes to go by: a business unit, an
 # object of four to six digits, and an optional subsidiary.
 _GENERIC_SHAPE = when_used(_BEFORE + r"\d{2,12}\.\d{4,6}(?:\.[0-9A-Z]{1,8})?" + _AFTER)
+# What gets typed in the code column where there is no code yet, or to add one up.
+_NO_CODE = frozenset("tbd|tba|tbc|n/a|na|none|nil|pending|unknown|total|totals|subtotal|sub total|grand total".split("|"))
 _STOP = frozenset(
     "the and for with from per inc ltd llc corp company co all any other misc general various".split()
 )
@@ -254,7 +256,7 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         numbers = 0
-        before, unheaded = len(seen), False
+        found, unheaded = False, False
         for sheet in workbook.worksheets:
             sheet.reset_dimensions()  # some programs write the sheet's size wrong, and only that much would be read
             rows = sheet.iter_rows()
@@ -271,26 +273,27 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                 unheaded = unheaded or any(sum(cell.value is not None for cell in row) > 1 for row in sheet.iter_rows(max_row=60))
                 continue
             describe, coded = columns
+            heading = str(row[coded].value).strip().casefold()
             for row in rows:
                 cell = row[coded] if coded < len(row) else None
                 value = cell.value if cell is not None else None
                 # A number shows as its cell's format says: 1234 in a 00000 cell is the code 01234.
                 shown = _as_formatted(value, cell.number_format) if type(value) in (int, float) else ""
                 code, loose = (shown, False) if shown else _code_text(value)
-                # A code has a digit: "TBD", "Total", "#REF!" and the headings typed again further down are not codes.
-                if not _segments(code) or code.startswith("#") or not any(ch.isdigit() for ch in code):
+                if not _segments(code) or not _is_code(code, heading, tuple(cell.value for cell in row), columns):
                     continue
+                found = True
                 key = code_key(code)
                 said = row[describe].value if describe < len(row) else None
                 description = str(said).strip() if said is not None else ""
                 if key in seen:
-                    if description and seen[key] and description.casefold() != seen[key].casefold():
+                    if description and seen[key] and description.casefold().split() != seen[key].casefold().split():
                         twice.setdefault(key, f'{code} ("{seen[key]}", not "{description}")')
                     continue
                 seen[key] = description
                 numbers += loose
                 book.codes.append(CostCode(code, description, loose))
-        if unheaded and len(seen) == before:
+        if unheaded and not found:
             book.warnings.append(
                 f"No codes were read from {path.name}. A sheet needs a Description heading and a Cost Code heading, "
                 "side by side in one row above the codes."
@@ -320,23 +323,37 @@ def _header_columns(row: tuple) -> tuple[int, int] | None:
     return describe, coded
 
 
+def _is_code(code: str, heading: str, values: tuple, columns: tuple[int, int]) -> bool:
+    """Whether a cell of the code column holds a code. Codes of letters alone count ("LEGAL", "G&A"); Excel's error
+    values, placeholders, sentences and headings typed again further down don't."""
+    if code.startswith("#"):
+        return False
+    if any(ch.isdigit() for ch in code):
+        return True
+    said = code.casefold()
+    if said in _NO_CODE or said == heading or len(code.split()) > 3 or not any(ch.isalpha() for ch in code):
+        return False
+    return _header_columns(values) != columns
+
+
 def _as_formatted(value: int | float, number_format: str) -> str:
-    """A number as a format of zeros shows it ("00000", "00-000", "0000.0000"), or "" for any other format and for one
+    """A number as a format of zeros shows it ("00000", "00-000", "0000.0000", "0000\\.0000"), or "" for any other format and for one
     that would round it. "0.00" on a whole number is how amounts look, not part of the code."""
-    match = re.fullmatch(r"(0+(?:-0+)*)(?:\.(0+))?", number_format.partition(";")[0].replace("\\", "").replace('"', ""))
+    # \. and "." are a period written between the digits, not a decimal point.
+    shape = number_format.partition(";")[0].replace('"."', r"\.").replace(r"\-", "-").replace('"', "")
+    match = re.fullmatch(r"(0+(?:(?:-|\\\.)0+)*)(?:\.(0+))?", shape)
     if not match or value < 0:
         return ""
-    groups, places = match.group(1).split("-"), len(match.group(2) or "")
-    if round(value, places) != value or (0 < places < 3 and value == int(value)) or (places and len(groups) > 1):
+    parts, places = re.split(r"(-|\\\.)", match.group(1)), len(match.group(2) or "")
+    if round(value, places) != value or (0 < places < 3 and value == int(value)) or (places and len(parts) > 1):
         return ""
     if places:
-        return f"{value:0{len(groups[0]) + places + 1}.{places}f}"
-    digits = f"{int(value):0{sum(map(len, groups))}d}"
-    parts = []
-    for group in reversed(groups[1:]):
-        digits, part = digits[: -len(group)], digits[-len(group) :]
-        parts.append(part)
-    return "-".join([digits, *reversed(parts)])
+        return f"{value:0{len(parts[0]) + places + 1}.{places}f}"
+    digits = f"{int(value):0{sum(map(len, parts[::2]))}d}"
+    shown = ""
+    for separator, group in zip(parts[-2::-2], parts[::-2]):
+        digits, shown = digits[: -len(group)], separator[-1] + digits[-len(group) :] + shown
+    return digits + shown
 
 
 def _code_text(value) -> tuple[str, bool]:
