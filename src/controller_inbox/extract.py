@@ -289,7 +289,7 @@ _LABEL_END = (
 OWED_RE = when_used(
     r"(?<![\w-])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
     r"(?P<label>(?:(?:total|net|current|invoice|outstanding|remaining|new|account)\s+){0,3}"
-    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable))"
+    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable)|(?:retainage|retention)\s+now\s+(?:due|payable))"
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -299,7 +299,7 @@ _PLEASE_BY = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}please[ \t]+(?:pay|remit)[ 
 # A row of a schedule that says it is paid: its day is nobody's to pay by.
 _PAID_ROW = when_used(r"\(paid\)|\|[ \t]*(?:[^|:\n]{0,30}:[ \t]*)?paid(?:[ \t]+in[ \t]+full)?[ \t]*(?=\||$)", re.IGNORECASE)
 # "TOTAL AMOUNT TO PAY | $212.50": the same label and its sum, in two cells of a row of their own.
-_TO_PAY_ROW = when_used(r"^[ \t]*(?:total[ \t]+)?amount[ \t]+to[ \t]+(?:pay|be[ \t]+paid)[ \t]*:?[ \t]*\|[ \t]*(?P<figure>" + _FIGURE + r")[ \t|]*$", re.IGNORECASE | re.MULTILINE)
+_TO_PAY_ROW = when_used(r"^[ \t]*(?:(?:total[ \t]+)?amount[ \t]+to[ \t]+(?:pay|be[ \t]+paid)|(?:retainage|retention)[ \t]+now[ \t]+(?:due|payable))[ \t]*:?[ \t]*\|[ \t]*(?P<figure>" + _FIGURE + r")[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # "PLEASE PAY   $787.92", "Please remit by 15 December 2026   $1,515.00": a sentence of its own, the sum at the end of its line.
 # Not "For rush delivery please remit $40.00".
 # After a dash too when the sum stands in the next box: "PREPAID & ADD - PLEASE PAY | USD 412.60".
@@ -349,7 +349,7 @@ _NOT_OWED_RE = when_used(
     r"balance\s+(?:brought\s+)?forward|payments?\s+received|last\s+payment|amount\s+paid|paid\s+to\s+date|deposits?\s+(?:received|paid)|"
     r"less:?\s+(?:deposits?|payments?|retainage|prepayments?)|year[\s-]+to[\s-]+date|ytd|"
     # What a job comes to, beside what this invoice asks for: "Contract price", "Completed to date", "Budget".
-    r"(?:sub)?contract\s+(?:price|sum|amount|value|total)|(?:completed|earned|billed|invoiced|stored)\s+to\s+date|job[\s-]to[\s-]date|"
+    r"(?:sub)?contract\s+(?:price|sum|amount|value|total|completed)|previously\s+(?:paid|billed)|(?:completed|earned|billed|invoiced|stored)\s+to\s+date|job[\s-]to[\s-]date|"
     r"(?:original|revised|total|approved|project)\s+(?:budget|estimate|contract)|retainage\s+(?:held|to\s+date))\b[^\d\n]{0,40}?(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
