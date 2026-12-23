@@ -1364,3 +1364,45 @@ def test_the_mac_mark_is_only_taken_off_once_this_is_closedesks_own_folder():
     """CloseDesk.command moved on its own into Downloads took the mark off everything there."""
     text = (ROOT / "CloseDesk.command").read_text(encoding="utf-8")
     assert text.index('echo "CloseDesk\'s other files aren\'t beside this one."') < text.index("xattr -dr com.apple.quarantine")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a stand-in Python is a shell script")
+def test_asking_for_a_python_while_closedesk_is_open_is_refused(tmp_path):
+    """--get-python moved the environment out from under the CloseDesk that was running from it."""
+    folder = tmp_path / "Close Desk"
+    (folder / ".venv" / "bin").mkdir(parents=True)
+    (folder / ".venv" / "bin" / "python").write_text('#!/bin/sh\ncase "$*" in *open_here*) exit 3 ;; esac\nexit 1\n', encoding="utf-8")
+    (folder / ".venv" / "bin" / "python").chmod(0o755)
+    (folder / "scripts").mkdir()
+    (folder / "scripts" / "launch.py").write_text("raise SystemExit('nothing to start')\n", encoding="utf-8")
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "uv").write_text(f"#!/bin/sh\ntouch '{tmp_path / 'fetched'}'\nexit 1\n", encoding="utf-8")
+    (tools / "uv").chmod(0o755)
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command"), "--get-python"], cwd=folder, text=True, capture_output=True,
+                          env={**os.environ, "PATH": f"{tools}{os.pathsep}{os.environ['PATH']}"}, stdin=subprocess.DEVNULL, timeout=300)
+    assert done.returncode == 1 and "Close CloseDesk first" in done.stdout, done.stdout
+    assert (folder / ".venv" / "bin" / "python").exists() and not (tmp_path / "fetched").exists()
+
+
+def test_open_here_is_only_this_folders_closedesk(monkeypatch):
+    from controller_inbox import doctor
+
+    monkeypatch.setattr(doctor, "listening", lambda host, port: True)
+    for found, moved, expected in (("mine", False, True), ("other", True, True), ("other", False, False), ("", False, False)):
+        monkeypatch.setattr(doctor, "closedesk_on", lambda host, port, found=found: found)
+        monkeypatch.setattr(doctor, "next_port", lambda host, port, moved=moved: (port + 1, moved))
+        assert doctor.open_here() is expected, (found, moved)
+    monkeypatch.setattr(doctor, "listening", lambda host, port: False)
+    monkeypatch.setattr(doctor, "can_open", lambda host, port: True)
+    assert doctor.open_here() is False
+
+
+@pytest.mark.parametrize(("windows", "deep", "said"), [(True, True, True), (True, False, False), (False, True, False)])
+def test_an_install_that_fails_in_a_very_deep_windows_folder_says_that(launch, monkeypatch, capsys, tmp_path, windows, deep, said):
+    """Windows makes no file past about 260 characters, and it was blamed on the internet."""
+    monkeypatch.setattr(launch, "WINDOWS", windows)
+    monkeypatch.setattr(launch, "ROOT", Path("C:/Users/someone") / ("folder " * 20 if deep else "CloseDesk"))
+    assert ("path is very long" in launch._why_install_failed()) is said
+    assert launch._why_install_failed().startswith("Most often the internet") is not said

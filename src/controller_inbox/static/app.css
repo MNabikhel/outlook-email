@@ -1091,7 +1091,7 @@ table.mail.one-kind .col-kind { display: none; }
 /* On a phone the discounts take little room: a line for each name, in smaller letters. */
 @media (max-width: 640px) {
   .panel.day-discounts { padding: 10px 12px; font-size: calc(14px * var(--size)); }
-  .day-discounts h3 { margin-bottom: 4px; font-size: calc(16px * var(--size)); }
+  .day-discounts h2 { margin-bottom: 4px; font-size: calc(16px * var(--size)); }
   .day-discounts p { margin: 4px 0; }
   .day-discounts a[href^="/inbox/"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }

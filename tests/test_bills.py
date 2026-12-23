@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 
-from controller_inbox import bills, cancelled, fraud, invoices, services
+from controller_inbox import bills, cancelled, fraud, invoices, on_hold, services
+from controller_inbox.demo import make_pdf
 from controller_inbox.extract import currencies_in, extract_fields
-from controller_inbox.models import DocumentType, ExtractedFields, RawAttachment, RawMessage
+from controller_inbox.models import ActionItem, ActionStatus, DocumentType, ExtractedFields, Importance, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.teach import with_taught
 from helpers import PAGE
@@ -843,3 +845,197 @@ def test_a_bill_that_takes_back_another_number_is_still_to_pay(store, settings):
     _bill(store, settings, "INV-2612", "Please disregard invoice INV-2611, it was issued in error.\nAmount due: $450.00\nDue date: October 5, 2026")
     found, _ = _groups(store, settings)
     assert [(bill["invoice"], bill["counted"]) for group in found["groups"] for bill in group["bills"]] == [("INV-2612", True)]
+
+
+def _pdf(text):
+    return RawAttachment(id="pdf", filename="invoice.pdf", content_type="application/pdf", size_bytes=1, content=make_pdf([text.splitlines()]))
+
+
+@pytest.mark.parametrize(
+    "tail",
+    ["Balance due: -$25.00", "Balance due: ($25.00)", "Balance due: (25.00)", "Balance due: $25.00 CR", "Amount due  -25.00", "Balance due: $-25.00", "Total due: -$25.00"],
+)
+def test_a_balance_of_nothing_or_less_is_nothing_to_pay(store, settings, tail):
+    _bill(store, settings, "BD-401", "", files=(_pdf(f"INVOICE\nInvoice number: BD-401\nTotal $900.00\n{tail}"),))
+    found, _ = _groups(store, settings)
+    (bill,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert not bill["counted"] and bill["note"].startswith("It says nothing is due")
+    assert found["totals"] == []
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "Previous balance: -$25.00\nBalance due: $900.00",
+        "Previous balance due: -$25.00",
+        "Balance due: -$25.00\nAmount due: $900.00",
+        "Balance due: $900.00\nBalance due: (25.00)",
+        "Balance due: (25 units at 36.00)",
+        "Credit balance available: -$25.00",
+        "Balance due - $900.00",
+        "Balance due-$900.00",
+        "Balance due: -$25.00\nBalance due - $900.00",
+    ],
+)
+def test_other_negative_figures_leave_the_bill_to_pay(store, settings, tail):
+    _bill(store, settings, "BD-402", "", files=(_pdf(f"INVOICE\nInvoice number: BD-402\nTotal $900.00\n{tail}"),))
+    found, _ = _groups(store, settings)
+    (bill,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert bill["counted"] and found["totals"] == ["$900.00"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "INVOICE\nTotal - $450.00",
+        "INVOICE\nTotal-$450.00",
+        "INVOICE\nTotal \u2013 $450.00",
+        "INVOICE\nTotal - 450.00",
+        "INVOICE\nAmount due-$450.00",
+        "INVOICE\nTotal - USD 450.00",
+        "INVOICE\nInvoice no. 88\nCredit note\nDate  Ref\nTotal $450.00",
+        "INVOICE\nCredit note\nDescription\nAmount\nTotal $450.00",
+    ],
+)
+def test_a_dash_that_separates_or_a_column_heading_is_no_credit(text):
+    assert not invoices.reads_as_credit_total(text, 450.0)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Total -$450.00", "Total: -$450.00", "Total: -450.00", "Total $-450.00", "Total ($450.00)", "Total 450.00 CR", "Total 450.00-",
+        "CREDIT NOTE\nTotal $450.00", "CREDIT MEMO CM-3\nTotal $450.00", "INVOICE\nCredit note\nTotal -$450.00",
+    ],
+)
+def test_what_is_written_as_a_credit_still_is(text):
+    assert invoices.reads_as_credit_total(text, 450.0)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Please ignore invoice INV-2611 ($450.00) - sent in error.",
+        "Please disregard invoice INV-2611 for $450.00, it was sent in error.",
+        "Please ignore invoice INV-2611 (USD 450.00).",
+    ],
+)
+def test_the_amount_beside_the_number_doesnt_hide_a_cancellation(said):
+    assert cancelled.takes_back("INV-2611", "Sent in error", said, [])
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Please ignore invoice INV-2611 ($450.00) reminders.",
+        "Please ignore invoice INV-2611 (copy) - sent twice.",
+        "If you paid, please ignore invoice INV-2611 ($450.00).",
+        "Please don't ignore invoice INV-2611 ($450.00).",
+        "Please ignore invoice INV-2611 ($450.00 is wrong, the right figure is $500.00).",
+        "Please ignore invoice INV-2611 for the second shipment.",
+    ],
+)
+def test_words_around_the_amount_that_arent_a_cancellation(said):
+    assert not cancelled.takes_back("INV-2611", "Sent in error", said, [])
+
+
+def test_the_original_says_it_was_cancelled(store, settings):
+    _bill(store, settings, "INV-2611", "Amount due: $450.00\nDue date: September 30, 2026", days=3)
+    _bill(store, settings, "INV-2612", "Please ignore invoice INV-2611 ($450.00) - sent in error.", subject="Sent in error")
+    found, _ = _groups(store, settings)
+    original = next(bill for group in found["groups"] for bill in group["bills"] if bill["amount"] == 450.0 and bill["counted"])
+    assert "that it was cancelled" in original["note"]
+
+
+def _note(store, settings, body, *, sender="Priya Shah <priya@ourco.example>", subject="RE: Invoice HP-100", to="dana@ourco.example", files=()):
+    name, address = sender.rstrip(">").split(" <")
+    raw = RawMessage(
+        id="note", subject=subject, sender_name=name, sender_email=address, received_at=NOW, body_text=body, body_preview="",
+        has_attachments=bool(files), attachments=list(files), internet_message_id="<note@x>", threading={"to": [to]},
+    )
+    return process_message(raw, store, settings, now=NOW)
+
+
+def _original(store, settings):
+    raw = RawMessage(
+        id="b-HP-100-3-0", subject="Invoice HP-100", sender_name="Ann Lee", sender_email="ann@harbor.example", received_at=NOW - timedelta(days=3),
+        body_text="Invoice number: HP-100\nAmount due: $450.00", body_preview="", has_attachments=False, internet_message_id="<o@x>",
+        threading={"to": ["dana@ourco.example"]},
+    )
+    process_message(raw, store, settings, now=NOW)
+
+
+def _listed(store, settings):
+    return [bill["id"] for group in _groups(store, settings)[0]["groups"] for bill in group["bills"]]
+
+
+@pytest.mark.parametrize("mailbox, to", [("dana@ourco.example", "dana@ourco.example"), ("", "dana@ourco.example"), ("", "")])
+@pytest.mark.parametrize("body", ["HP-100 has been paid.", "Hi Dana, invoice HP-100 was paid on Friday.", "FYI HP-100 is paid.", "We paid HP-100 last week."])
+def test_a_colleagues_word_that_it_is_paid_is_no_bill(store, settings, mailbox, to, body):
+    _note(store, settings, body, to=to)  # read first, when nothing told whose company it is
+    settings.mailbox = mailbox
+    _original(store, settings)
+    assert _listed(store, settings) == ["b-HP-100-3-0"]
+
+
+@pytest.mark.parametrize(
+    "body, more",
+    [
+        ("HP-100 has not been paid.", {}),
+        ("HP-100 has been paid in part, please pay the balance of $50.00.", {}),
+        ("HP-100 has been paid.\nAmount due: $50.00", {}),
+        ("HP-100 has been paid.", {"sender": "Ann Lee <ann@harbor.example>"}),
+        ("HP-100 has been paid.", {"sender": "Priya Shah <priya@0urco.example>"}),
+        ("HP-100 has been paid.", {"files": (_pdf("INVOICE\nInvoice number: HP-101\nAmount due: $75.00"),)}),
+    ],
+)
+def test_a_reply_that_asks_for_money_or_is_not_a_colleagues_stays(store, settings, body, more):
+    _note(store, settings, body, to="", **more)
+    _original(store, settings)
+    assert "note" in _listed(store, settings)
+
+
+def _copies(store):
+    return [action.email_id for action, *_ in store.list_actions() if action.title.startswith("Review possible duplicate")]
+
+
+def _cancel(store, settings, *, sender="ap@harbor.example", days=1, body="We have cancelled invoice HB-77."):
+    return _bill(store, settings, "HB-77", body, sender=sender, days=days, subject="Invoice HB-77")
+
+
+@pytest.mark.parametrize("first", ["invoice", "cancellation"])
+def test_a_cancellation_beside_its_invoice_is_no_duplicate(store, settings, first):
+    steps = [lambda: _bill(store, settings, "HB-77", "Amount due: $450.00", days=3), lambda: _cancel(store, settings)]
+    for step in steps if first == "invoice" else reversed(steps):
+        step()
+    assert _copies(store) == []
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"sender": "ap@harb0r.example"},
+        {"sender": "billing@other.example"},
+        {"body": "Amount due: $450.00"},
+        {"body": "We have cancelled invoice HB-77.\nAmount due: $450.00"},
+        {"body": "We have not cancelled invoice HB-77."},
+    ],
+)
+def test_another_senders_or_another_word_is_still_looked_at(store, settings, more):
+    _bill(store, settings, "HB-77", "Amount due: $450.00", days=3)
+    _cancel(store, settings, **more)
+    assert _copies(store)
+
+
+@pytest.mark.parametrize(
+    "title, said",
+    [
+        ("Code and enter invoice HB-5 ($450.00)", "Don't enter invoice HB-5 ($450.00): replaced by the newer one"),
+        ("Check credit HB-5 ($450.00)", "Don't enter credit HB-5 ($450.00): replaced by the newer one"),
+        ("Check cancelled invoice HB-5", "Don't enter cancelled invoice HB-5: replaced by the newer one"),
+    ],
+)
+def test_a_replaced_credit_or_cancelled_task_is_worded_properly(store, title, said):
+    task = ActionItem(id="t", email_id="e", title=title, detail="", due_date=None, priority=Importance.MEDIUM, status=ActionStatus.OPEN, source="invoice", created_at=NOW.isoformat())
+    store.set_state(on_hold.STATE_KEY, json.dumps({"replaced": {"t": "replaced by the newer one"}}))
+    assert [one.title for one in on_hold.titled(store, [task])] == [said]

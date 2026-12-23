@@ -166,8 +166,8 @@
       return (how === "complete" ? "done" : how) === kind && (kind !== "mark" || button.value === mark);
     });
 
-  /* The same form on the page that comes back: where it goes, and the hidden values that say which row it is. */
-  // ("was" is the note the form started from, which saving it changes.)
+  /* The same form on the page that comes back: where it goes, and the hidden values that say which row it is (not
+     the note it started from, which a save changes). */
   const formSaid = (form) => [actionOf(form), ...$$("input[type='hidden']", form).filter((field) => !["next", "was"].includes(field.name)).map((field) => `${field.name}=${field.value}`)].join(" ");
   const buttonsOf = (form) => $$("button, input[type='submit']", form);
 

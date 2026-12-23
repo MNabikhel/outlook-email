@@ -121,15 +121,12 @@ let enterDown = false;
 let enterAt = -Infinity;
 let asking = false;
 const QUIET = 400; // ms
-// Only on a page: the tests also load this file on its own, where there is no window.
-if (typeof window !== "undefined") {
-  window.addEventListener("keydown", (event) => {
-    if (event.key === "Enter") [enterDown, enterAt] = [true, performance.now()];
-  }, true);
-  for (const name of ["keyup", "blur"]) window.addEventListener(name, (event) => {
-    if (name === "blur" || event.key === "Enter") enterDown = false;
-  }, true);
-}
+globalThis.window?.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") [enterDown, enterAt] = [true, performance.now()];
+}, true);
+for (const name of ["keyup", "blur"]) globalThis.window?.addEventListener(name, (event) => {
+  if (name === "blur" || event.key === "Enter") enterDown = false;
+}, true);
 
 export async function confirmAfterKeys(question) {
   if (asking) return false;
