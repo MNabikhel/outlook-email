@@ -66,3 +66,12 @@ def test_another_clients_reminder_is_its_own_bill(store, settings):
     _mail(store, settings, "first", "Invoice LS-4471", "Invoice number: LS-4471\nBill to: Harbor Rental\nAmount due: $8,420.50\nDue date: December 23, 2026", sender=VENDOR, days=6)
     _reminder(store, settings, body="Friendly reminder.\nBill to: Cobalt Builders\nLS-4471 balance: $8,000.00")
     assert _rows(store, settings)[0]["totals"] == ["$16,420.50"]
+
+
+def test_marking_the_invoice_done_leaves_no_balance_to_pay(store, settings):
+    _original(store, settings)
+    _reminder(store, settings)
+    client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"})
+    assert client.post("/api/mail/first/done", json={"done": True}).status_code == 200
+    assert _rows(store, settings)[0]["totals"] == []
+    assert not [row for row in _entry_tasks(store, settings) if row["status"] == "open" and not row.get("copy")]

@@ -1577,6 +1577,11 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
                 break
             if same and bill["amount"] is not None:
                 bill["_done_copy"] = other["id"], CAME_AFTER_DONE
+            # A lower balance that was here already when you marked the invoice done is not another bill.
+            if other["id"] not in apart and _gives_a_lower_balance(bill, other) and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+                said = f"Gives {fmt_money(bill['amount'], symbol=symbol_for(bill['currency']))} as the balance of one you marked done: not added up"
+                bill["counted"], bill["note"], bill["_done_copy"] = False, said, (other["id"], said)
+                break
             if _takes_the_place(other, bill, apart):
                 _mark_replaced(bill, other, ", which you marked done")
                 break
