@@ -87,3 +87,11 @@ def test_a_question_asked_in_the_subject_keeps_its_own_punctuation(store, settin
     )
     titles = [action.title for action in process_message(raw, store, settings, now=NOW).actions]
     assert titles and not any("?." in title for title in titles)
+
+
+def test_a_customer_with_and_in_its_name_is_still_a_customer(store, settings, monkeypatch):
+    _waste(store, settings, BAKERY, number="2001", days=2)
+    _waste(store, settings, "Cedar and Finch Studio", number="2002", amount="$90.00")
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    said = Talk(TestClient(web.create_app(settings, store)))("what do we owe for Cedar and Finch Studio?")
+    assert "Billed to" in said and "$90.00 to pay" in said

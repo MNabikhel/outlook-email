@@ -987,7 +987,8 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
         several = f"{len(owed)} vendors fit “{listed.who}”. " if len(owed) > 1 and not listed.together else ""
         in_all = f", {' and '.join(bills.totals(rows))} in all" if len(owed) > 1 and listed.together else ""
         lead = f"{several}You owe {', and '.join(owed)}{in_all}"
-        if listed.who and all(listed.who.casefold() in row["billed_to"].casefold() for row in rows):  # a customer's name, no vendor's
+        words = set(re.findall(r"\w+", listed.who.casefold()))
+        if words and all(words <= set(re.findall(r"\w+", row["billed_to"].casefold())) for row in rows):  # a customer's name, no vendor's
             lead = f"Billed to “{listed.who}”: {' and '.join(bills.totals(rows))} to pay. That is {', and '.join(owed)}"
         lines = [f"{note} {lead}, as Bills to pay has it:", *(_bill_line(row, numbers, "overdue" if row["group"] == "overdue" else "") for row in rows[:MAX_DUE])]
         if len(rows) > MAX_DUE:
