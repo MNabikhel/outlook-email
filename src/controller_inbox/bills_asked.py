@@ -415,12 +415,21 @@ _AND_IS_IT_LATE = when_used(
 )
 
 
+# "What bills do I have to pay?", "what do we need to pay?", "list my bills": every bill to pay, as the page has them. Only
+# the whole question: a vendor, a day or an amount said with it has its own answer.
+_WHAT_TO_PAY = when_used(
+    rf"\W*(?:(?:what|which)\s+(?:{_BILLS}\s+)?(?:do|must)\s+(?:i|we)\s+(?:(?:have|need|got)\s+to\s+)?pay|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my|our)\s+{_BILLS})"
+    r"(?:\s+(?:right\s+)?now)?\W*", _I)
+
+
 def in_full(store: Store, settings: Settings, question: str, today: date) -> str:
     """A question typed short, put as the whole one that Bills to pay answers: "summit balance" as "how much do we owe
     summit?", "pay run for Friday" as "how much are the bills due by Friday?". Only when every word of it is a vendor
     there, a day, an amount or about owing; one that says anything more is given back as it is."""
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
+    if _WHAT_TO_PAY.fullmatch(question):
+        return "show me the unpaid bills"
     if two := _AND_IS_IT_LATE.fullmatch(question):
         # "What do we owe them, and is any of it overdue?": the first half lists each bill and marks the late ones.
         return in_full(store, settings, f"{two['owe']}?", today)

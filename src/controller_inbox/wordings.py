@@ -127,9 +127,10 @@ def plain(question: str, vendors: list[str], people: list[str]) -> str:
         return f"did {vendor} send their invoice?"
     if (has(r"\b(?:owe|owed|owing|balance|payables?)\b") or vendor and has(r"\boutstanding\b")) and _only(rest, _OWE):
         return f"what do we owe {vendor}?" if vendor else "what do we owe?"
-    if not vendor and has(r"\bdue\b|\bpayables\b|\b(?:need|needs|gotta|hasta)\b.*\b(?:pay|paid)\b|\bget paid\b") and not has(r"\bby\b") and (when := _when(text)) and _only(rest, _DUE) \
+    if not vendor and has(r"\bdue\b|\bpayables\b|\b(?:need|needs|gotta|hasta|have to)\b.*\b(?:pay|paid)\b|\bget paid\b") and not has(r"\bby\b") and (when := _when(text)) and _only(rest, _DUE) \
             and (has(r"\bdue\b") or not has(r"\b(?:did|was|were)\b") and (not has(r"\bpaid\b") or has(r"\b(?:get|be) paid\b"))):
-        start = "which bills are" if has(r"\b(?:bills?|invoices?)\b") else "what is"
+        # What there is to pay is the bills due then, as Bills to pay has them; "due" alone takes in every deadline.
+        start = "which bills are" if has(r"\b(?:bills?|invoices?)\b") or not has(r"\b(?:due|deadlines?)\b") else "what is"
         return f"{start} due {'at ' if when == 'month end' else ''}{when}?"
     return question
 
