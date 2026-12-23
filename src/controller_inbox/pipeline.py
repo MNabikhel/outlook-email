@@ -348,6 +348,8 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         if check.quote_only_cut:
             note_quote_cut(store, record.id, conn=conn)
         _note_unfiled(store, conn, add=record.id)  # until the steps below are done (finish_filing)
+        if existing is None:
+            _note_unfiled(store, conn, add=record.id, key=NEW_KEY)
         if not corrected and not verdict_changed:
             save_check(store, record, check, now=now, conn=conn)
         store.save_invites(record.id, found, sender=raw.sender_email, received=record.received_at, held=attachments_locked(record),
@@ -384,12 +386,17 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         log.warning("Stored %s, but couldn't finish filing it", record.id, exc_info=True)
     with store.transaction() as conn:
         _note_unfiled(store, conn, drop=record.id)
+        _note_unfiled(store, conn, drop=record.id, key=NEW_KEY)
     return store.get_email(record.id) or record
 
 
 # Mail that is stored and on the board, but whose other mail hasn't been settled with it yet: CloseDesk closed on the
 # way would otherwise leave an email that passes on a held one unchecked for good.
 UNFILED_KEY = "mail_being_filed"
+
+
+# Those of them that came for the first time: only such a one brings back a bill put away (_wake_revised).
+NEW_KEY = "mail_being_filed_first"
 
 
 # The same for mail that was stored already and is filed again (sort_again.py), where only what follows a change is due.
@@ -433,7 +440,13 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
                 conversation = conversation_members(store, record.id, record.threading, record.internet_message_id, record.conversation_id)
                 cost_codes.refresh(store, settings, email_ids=[record.id])
                 _settle_conversation(store, settings, record, conversation, now=now)
+                new = record.id in json.loads(store.get_state(NEW_KEY) or "[]")
+                if new and "carries_held_mail" not in record.flags:  # what it passes on is not its own word
+                    today = now.astimezone(settings.tz).date()
+                    _wake_revised(store, store.get_email(record.id) or record, conversation, record.body_text or "",
+                                  trust_context(store, settings).ours, anchor=sent_date(record.received_at, settings, fallback=today), today=today)
                 _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
+                _settle_paid_word(store, settings, record)
                 payapp.settle(store, settings, record, now=now)
                 recheck_passed_on(store, settings, [record.id], now=now)
                 if attachments_locked(record):
@@ -444,6 +457,7 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
             log.warning("Couldn't finish filing %s", email_id, exc_info=True)
         with store.transaction() as conn:
             _note_unfiled(store, conn, drop=email_id)
+            _note_unfiled(store, conn, drop=email_id, key=NEW_KEY)
     from controller_inbox import learn
 
     try:

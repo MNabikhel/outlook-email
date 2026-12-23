@@ -9,6 +9,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
+import test_bills
 from test_held_passed_on import CASCADE, CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
 from test_long_scans import drop as drop_scan, read, scan  # noqa: F401
 from test_sort_again import NOW as SORT_NOW, RECEIPT, as_a_bill, drop  # noqa: F401
@@ -17,6 +18,7 @@ from helpers import unwatched
 from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, long_scans, ocr, overnight, payapp, pipeline, services, sort_again, statements
 from controller_inbox import store as storage
 from controller_inbox.digest import write_digest_files
+from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import finish_filing
 from controller_inbox.store import Store
 
@@ -442,3 +444,37 @@ def _dies_at_mark(monkeypatch, store):
 
     monkeypatch.setattr(store, "set_state", set_state)
     monkeypatch.setattr(store, "connect", no_more)
+
+
+def test_a_paid_reply_read_before_its_invoice_loses_its_task_after_a_kill(store, settings, monkeypatch):
+    settings.mailbox = ""
+    test_bills._note(store, settings, "HP-100 has been paid.", to="")  # nothing tells whose company it is yet
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, pipeline, "_settle_paid_word")  # the invoice is saved, and no more
+        with pytest.raises(Killed):
+            test_bills._original(store, settings)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=test_bills.NOW)
+    assert not [task for task in again.get_email("note").actions if task.source == "invoice" and task.status.value == "open"]
+
+
+@pytest.mark.parametrize("read_before", [False, True], ids=["new", "read again"])
+def test_a_reply_with_another_amount_brings_a_put_away_bill_back_after_a_kill(store, settings, monkeypatch, read_before):
+    test_bills._original(store, settings)
+    bill = "b-HP-100-3-0"
+    reply = RawMessage(
+        id="r", subject="Re: Invoice HP-100", sender_name="Ann Lee", sender_email="ann@harbor.example", received_at=test_bills.NOW,
+        body_text="The amount due is now $500.00.", body_preview="", has_attachments=False, internet_message_id="<r@x>",
+        threading={"to": ["dana@ourco.example"], "in_reply_to": "<o@x>"},
+    )
+    if read_before:
+        pipeline.process_message(reply, store, settings, now=test_bills.NOW)
+    store.set_later(bill, "2027-01-05")
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, cost_codes, "refresh")  # the reply is saved, and no more
+        with pytest.raises(Killed):
+            pipeline.process_message(reply, store, settings, now=test_bills.NOW)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=test_bills.NOW)
+    # Read again, it has had its say: the bill the user put away since stays away.
+    assert (bill in again.later_days()) is read_before
