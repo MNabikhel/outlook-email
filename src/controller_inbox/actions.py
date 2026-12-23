@@ -12,7 +12,7 @@ from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp,
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
-from controller_inbox.invoices import reads_as_credit_total
+from controller_inbox.invoices import credit_due_note, reads_as_credit_total
 from controller_inbox.the_day import the_day
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -405,6 +405,8 @@ def extract_actions(
             said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else f"{note}." if note else "No due date on it."
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
             check = bill.reading_note if bill else fields.reading_note
+            if bill and not app and (unsure := credit_due_note(on_show(bill.text))):
+                said = f"{said} {unsure}."
             add(title, f"{what}. {said}{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
         for number, applies_to, figure in (one for bill in bills or [] for one in bill.credits):
             add(

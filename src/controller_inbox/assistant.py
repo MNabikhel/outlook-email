@@ -1559,7 +1559,7 @@ _RIGHT_NOW = when_used(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of
 MAX_DUE = 12  # emails a "what's due next week?" answer lists
 
 
-_IN_A_CURRENCY = when_used(r"\bin\s+(?:euros?|eur|pounds?(?:\s+sterling)?|sterling|gbp|(?:us|canadian)\s+dollars?|dollars?|usd|cad)\b", re.I)
+_IN_A_CURRENCY = when_used(r"\bin\s+(?:euros?|eur|pounds?(?:\s+sterling)?|sterling|gbp|(?:(?:us|canadian|australian|new\s+zealand)\s+)?dollars?|(?:swiss\s+)?francs?|(?:mexican\s+)?pesos?|usd|cad|aud|nzd|chf|mxn)\b", re.I)
 
 
 def _names_mail(question: str) -> list[str]:

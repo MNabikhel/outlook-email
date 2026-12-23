@@ -1039,3 +1039,13 @@ def test_a_replaced_credit_or_cancelled_task_is_worded_properly(store, title, sa
     task = ActionItem(id="t", email_id="e", title=title, detail="", due_date=None, priority=Importance.MEDIUM, status=ActionStatus.OPEN, source="invoice", created_at=NOW.isoformat())
     store.set_state(on_hold.STATE_KEY, json.dumps({"replaced": {"t": "replaced by the newer one"}}))
     assert [one.title for one in on_hold.titled(store, [task])] == [said]
+
+
+@pytest.mark.parametrize("body", ["HP-100 has been paid.", "We paid HP-100 last week."])
+def test_a_paid_reply_filed_first_loses_its_task_to_enter_it(store, settings, body):
+    settings.mailbox = ""
+    _note(store, settings, body, to="")  # nothing tells whose company it is yet
+    _original(store, settings)
+    assert _listed(store, settings) == ["b-HP-100-3-0"]
+    assert not [task for task in store.get_email("note").actions if task.source == "invoice" and task.status.value == "open"]
+    assert [task for task in store.get_email("b-HP-100-3-0").actions if task.source == "invoice"]
