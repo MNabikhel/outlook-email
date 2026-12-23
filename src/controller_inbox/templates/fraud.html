@@ -55,7 +55,7 @@
     <form method="post" action="/fraud/domain" class="trust-form" data-held-domains="{{ held_domains }}">
       <input type="text" name="domain" required placeholder="taz.com" aria-label="Domain to trust" autocomplete="off"/>
       <input type="text" name="note" maxlength="300" placeholder="Why (optional)" aria-label="Why you trust it (optional)"/>
-      <input type="hidden" name="verdict" value="safe"/>
+      <input type="hidden" name="verdict" value="safe"/><input type="hidden" name="release" value="0" data-asked/>
       <button type="submit">Trust domain</button>
     </form>
     <p class="muted small">Free email services (gmail.com, outlook.com…) can't be trusted as a whole; trust the person's address from their email instead. Lookalikes of a trusted domain (t4z.com, taz-billing.com) score higher, not lower.</p>
@@ -65,7 +65,7 @@
       {% for domain, count in suggestions %}
       <li>
         <span><b>@{{ domain }}</b><small>{{ count }} email{{ '' if count == 1 else 's' }}</small></span>
-        <form method="post" action="/fraud/domain" data-held-domains="{{ held_domains }}"><input type="hidden" name="domain" value="{{ domain }}"/><input type="hidden" name="verdict" value="safe"/><button type="submit" class="ghost tiny" aria-label="Trust @{{ domain }}">Trust</button></form>
+        <form method="post" action="/fraud/domain" data-held-domains="{{ held_domains }}"><input type="hidden" name="domain" value="{{ domain }}"/><input type="hidden" name="verdict" value="safe"/><input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny" aria-label="Trust @{{ domain }}">Trust</button></form>
       </li>
       {% endfor %}
     </ul>
@@ -78,13 +78,13 @@
       {% for row in senders %}
       <li>
         <span><b>{{ row.value }}</b><small>{{ 'trusted' if row.verdict == 'safe' else 'reported as fraud' }} · {{ row.created_at | shortdt }}{% if row.note %} · {{ row.note }}{% endif %}</small></span>
-        <form method="post" action="/fraud/sender/remove"><input type="hidden" name="sender" value="{{ row.value }}"/><button type="submit" class="ghost tiny" aria-label="Remove {{ row.value }}">Remove</button></form>
+        <form method="post" action="/fraud/sender/remove"><input type="hidden" name="sender" value="{{ row.value }}"/><input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny" aria-label="Remove {{ row.value }}"{% if ('sender', row.value) in frees %} data-asks="Take back your report of {{ row.value }}?" data-lets="Held mail from there may be let go, and its files will open."{% endif %}>Remove</button></form>
       </li>
       {% endfor %}
       {% for row in domains if row.verdict != 'safe' %}
       <li>
         <span><b class="bad">@{{ row.value }}</b><small>reported as fraud · {{ row.created_at | shortdt }}{% if row.note %} · {{ row.note }}{% endif %}</small></span>
-        <form method="post" action="/fraud/domain/remove"><input type="hidden" name="domain" value="{{ row.value }}"/><button type="submit" class="ghost tiny" aria-label="Remove @{{ row.value }}">Remove</button></form>
+        <form method="post" action="/fraud/domain/remove"><input type="hidden" name="domain" value="{{ row.value }}"/><input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny" aria-label="Remove @{{ row.value }}"{% if ('domain', row.value) in frees %} data-asks="Take back your report of @{{ row.value }}?" data-lets="Held mail from there may be let go, and its files will open."{% endif %}>Remove</button></form>
       </li>
       {% endfor %}
       {% if not senders and not (domains | rejectattr('verdict', 'equalto', 'safe') | list) %}

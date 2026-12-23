@@ -639,6 +639,8 @@ def register_workspace(
                 "can_trust_domain": bool(sender_domain)
                 and sender_domain not in fraud.FREEMAIL
                 and "trusted_domain" not in signal_keys,
+                # Trusting them can let this held mail go too, so the page asks first.
+                "others_held": services.held_with(store, email),
             },
             "coding": coding,
             # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
@@ -1346,7 +1348,8 @@ def register_workspace(
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.fraud_verdict(
-                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job
+                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job,
+                asked=data.get("release") is True if "release" in data else None,
             )
         return answer(notice)
 

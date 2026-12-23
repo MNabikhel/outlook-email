@@ -1,7 +1,7 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, claim, release, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, kept } from "./kept.js";
@@ -752,6 +752,7 @@ function message(d) {
 /* ---------- Fraud check ---------- */
 
 const RELEASE_WORDS = "This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
+const OTHERS_WORDS = "Held mail from there may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
 
 function fraudPanel(d, ctx) {
   const f = d.fraud;
@@ -761,12 +762,16 @@ function fraudPanel(d, ctx) {
   note.value = left.note || "";
   const verdict = async (choice) => {
     // On a held email these answers can let it go and open its files: asked first.
-    if (choice.startsWith("safe") && (d.locked || f.held)) {
+    // Trusting a sender or domain can also let other held mail go, from an email that isn't held itself.
+    const others = Boolean(f.others_held?.[choice.split(":")[1]]);
+    const releases = choice.startsWith("safe") && (d.locked || f.held || others);
+    if (releases) {
       const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
-      if (!(await askFirst(`${asked} ${RELEASE_WORDS}`))) return;
+      const words = d.locked || f.held ? `${RELEASE_WORDS}${others ? " Other held mail from there may be let go too." : ""}` : OTHERS_WORDS;
+      if (!(await askFirst(`${asked} ${words}`))) return;
     }
     try {
-      const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
+      const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value, release: releases });
       toast(result.message, { tone: "ok", ms: 6000 });
       keep(d.id, "fraud", null);
       // The keys leave the answers for the heading: a second Enter mustn't answer again, or release anything else.
@@ -778,6 +783,7 @@ function fraudPanel(d, ctx) {
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
+      ctx.reload(true); // held since this page was loaded: shown as it is now
     }
   };
   const choices = [];
@@ -845,7 +851,7 @@ function relatedRow(r) {
 function lookButton(d, ctx) {
   const button = h("button", { type: "button", class: "btn btn-sm btn-quiet", title: "Have the local model weigh the few emails most likely about the same matter" }, icon("search", 14), "Look for more");
   button.addEventListener("click", async () => {
-    button.disabled = true;
+    if (!claim(button)) return;
     button.lastChild.textContent = "Looking…";
     try {
       const reply = await postJSON(`/api/mail/${enc(d.id)}/related/look`);
@@ -854,10 +860,15 @@ function lookButton(d, ctx) {
       // The model can take a while: put its result in only if this email is still the one on screen.
       const old = document.querySelector(`.rd[data-email="${CSS.escape(d.id)}"] #rd-related`);
       const fresh = related(d, ctx);
-      if (old && fresh) old.replaceWith(fresh);
+      if (old && fresh) {
+        const keys = old.contains(document.activeElement);
+        old.replaceWith(fresh);
+        // The keys were on the button: they go to the one drawn in its place.
+        if (keys) $(".rd-h-aside button, a", fresh)?.focus({ preventScroll: true });
+      } else release(button);
     } catch (error) {
       toast(error.message, { tone: "error" });
-      button.disabled = false;
+      release(button);
       button.lastChild.textContent = "Look for more";
     }
   });
@@ -1391,11 +1402,11 @@ function visionBox(data, ctx, { brief = false } = {}) {
   const status = h("span", { class: "muted small", "aria-live": "polite" });
   const start = (again) => async (event) => {
     const button = event.currentTarget;
-    button.disabled = true;
+    if (!claim(button)) return;
     status.textContent = "Starting…";
     const result = await ctx.visionRead(email.id, file.n, again);
     status.textContent = result ? result.message : "";
-    if (!result || !result.started) button.disabled = false;
+    if (!result || !result.started) release(button);
   };
   let body;
   if (ctx.visionReading(email.id, file.n)) {

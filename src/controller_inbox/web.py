@@ -805,6 +805,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             original_downloads=original_downloads(original_path(email)),
             original_locked=fraud.why_original_locked(store, email),
             check=fraud_view(email),
+            others_held=services.held_with(store, email),
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
             findings=services.findings(store, email),
@@ -985,10 +986,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#notes", status_code=303)
 
     @app.post("/inbox/{email_id}/fraud")
-    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form("")):
+    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form(""), release: str | None = Form(None)):
         try:
             with service_errors():
-                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job)
+                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job, asked=None if release is None else release == "1")
         except Invalid as refused:
             notice = refused.notice
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#fraud", status_code=303)
@@ -1003,6 +1004,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "fraud.html",
             page="fraud",
+            frees={(row["kind"], row["value"]) for row in entries if row["verdict"] == "fraud" and services.held_from(store, row["kind"], row["value"])},
             # Trusting one of these can let held mail go, so the page asks first.
             held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000)})),
             configured=settings.trusted_domain_list,
@@ -1022,25 +1024,32 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
 
     @app.post("/fraud/domain")
-    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form("")):
+    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form(""), release: str | None = Form(None)):
         try:
-            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job)
+            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job, asked=None if release is None else release == "1")
+        except Invalid as refused:
+            return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError as exc:
             notice = "fraud-freemail" if "free email" in str(exc) else "domain-invalid"
             return RedirectResponse(f"/fraud?notice={notice}", status_code=303)
         return RedirectResponse(f"/fraud?notice={'trust-reported' if verdict == 'fraud' else 'trust-added'}{going}", status_code=303)
 
     @app.post("/fraud/domain/remove")
-    def fraud_domain_remove(domain: str = Form(...)):
+    def fraud_domain_remove(domain: str = Form(...), release: str | None = Form(None)):
         try:
-            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job)
+            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job, asked=None if release is None else release == "1")
+        except Invalid as refused:
+            return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError:
             return RedirectResponse("/fraud?notice=domain-invalid", status_code=303)
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.post("/fraud/sender/remove")
-    def fraud_sender_remove(sender: str = Form(...)):
-        going = services.forget_sender(store, settings, sender, now=board_now(), job=job)
+    def fraud_sender_remove(sender: str = Form(...), release: str | None = Form(None)):
+        try:
+            going = services.forget_sender(store, settings, sender, now=board_now(), job=job, asked=None if release is None else release == "1")
+        except Invalid as refused:
+            return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.get("/fraud/log.csv")
