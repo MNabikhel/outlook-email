@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 
 from controller_inbox.models import DocumentType
+from controller_inbox.the_day import the_day
 
 from test_mail_kinds import VENDOR, bills, drop, tasks  # noqa: F401
 
@@ -34,3 +37,21 @@ def test_bills_to_pay_opens_when_one_bill_has_several_copies_and_versions(drop, 
 def test_a_supplier_who_wants_a_po_number_and_their_money_stays_on_bills(drop, bills, body):  # noqa: F811
     email = drop("Invoice 55", body, sender=VENDOR)
     assert email.category == DocumentType.AP_INVOICE and email.id in bills(), (email.category, tasks(email))
+
+
+@pytest.mark.parametrize(
+    ("said", "sent", "day"),
+    [
+        ("Can you chase it before the bank holiday Monday?", "2027-04-28", "2027-04-30"),
+        ("Please pay it before the bank holiday on Monday 3 May.", "2027-04-28", "2027-04-30"),
+        ("Can you do it before the Good Friday bank holiday?", "2027-03-22", "2027-03-25"),
+        ("Can you do it before the Spring bank holiday?", "2027-05-20", "2027-05-28"),
+        ("Can you do it before the summer bank holiday?", "2027-08-24", "2027-08-27"),
+        ("Can you do it before the New Year bank holiday?", "2027-12-29", "2027-12-31"),
+        ("I sent it before the bank holiday.", "2027-05-12", None),
+        ("We paid them before the bank holiday.", "2027-12-29", None),
+        ("Can you make sure it is paid before the bank holiday?", "2027-05-25", "2027-05-28"),
+    ],
+)
+def test_the_day_before_a_bank_holiday_that_is_named(said, sent, day):
+    assert the_day(said, as_of=date.fromisoformat(sent)) == day

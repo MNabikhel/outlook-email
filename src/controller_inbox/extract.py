@@ -1320,7 +1320,7 @@ def written_on(text: str, *, as_of: date) -> date | None:
 _NAMED_EVE = when_used(r"(?i)\b(by|before)\s+(christmas|new\s+year['\u2019]?s)\s+eve\b")
 
 
-_BANK_HOLIDAY = when_used(r"(?i)\b(?:by|before)\s+(?:the\s+)?(?:(?P<which>easter|may|august|christmas)\s+)?(?:bank\s+holiday(?:s|\s+weekend)?|(?<=easter\s)(?:break|weekend|holidays?))\b")
+_BANK_HOLIDAY = when_used(r"(?i)\b(?:by|before)\s+(?:the\s+)?(?:(?P<which>easter|good\s+friday|new\s+year(?:['\u2019]?s)?|spring|summer|(?:early|late)\s+may|may|august|christmas)\s+)?(?:bank\s+holiday(?:s|\s+weekend)?|(?<=easter\s)(?:break|weekend|holidays?))\b")
 
 
 def _easter(year: int) -> date:
@@ -1348,8 +1348,10 @@ def _before_the_holiday(which: str, as_of: date) -> date | None:
     """The last working day before the next bank holiday (or the one named). None when there is none within three weeks
     and none is named: elsewhere "the bank holiday" is some other day, and none is made up."""
     shut = _bank_holidays(as_of.year) | _bank_holidays(as_of.year + 1)
-    which = which.lower()
-    holiday = next((day for day, name in sorted(shut.items()) if day > as_of and (not which or name == which)), None)
+    which = " ".join(which.lower().split())
+    which = {"good friday": "easter", "summer": "august", "spring": "late may"}.get(which, "new year" if which.startswith("new year") else which)
+    name_of, late = which.split()[-1] if which.endswith("may") else which, which.startswith("late")
+    holiday = next((day for day, name in sorted(shut.items()) if day > as_of and (not which or (name == name_of and (not late or day.day > 20)))), None)
     if holiday is None or (holiday - as_of).days > (60 if which else 21):
         return None
     day = holiday - timedelta(days=1)
@@ -1358,11 +1360,16 @@ def _before_the_holiday(which: str, as_of: date) -> date | None:
     return day if day >= as_of else None
 
 
-def bank_holiday_day(sentence: str, as_of: date) -> str | None:
-    """The day "before the bank holiday" comes to, or None."""
-    if (holiday := _BANK_HOLIDAY.search(sentence)) and (day := _before_the_holiday(holiday["which"] or "", as_of)):
-        return day.isoformat()
-    return None
+# "We paid them before the bank holiday": what was done, not a day to do it by.
+_DID_IT = when_used(r"(?i)\b(?:i|we|they|he|she|it|money|payment)(?:'ve|\s+have|\s+has)?\s+(?:already\s+|just\s+)?(?:paid|sent|posted|filed|submitted|processed|went|got|received|did|left|came|ran)\b[^.?!;,]{0,40}$")
+
+
+def bank_holiday(sentence: str, as_of: date) -> tuple[str, int, int] | None:
+    """The day "before the bank holiday" comes to, with where those words start and end, or None."""
+    if not (holiday := _BANK_HOLIDAY.search(sentence)) or _DID_IT.search(sentence[: holiday.start()]):
+        return None
+    day = _before_the_holiday(holiday["which"] or "", as_of)
+    return (day.isoformat(), holiday.start(), holiday.end()) if day else None
 
 
 def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
@@ -1378,8 +1385,8 @@ def asked_by(sentence: str, *, as_of: date, alone: bool = True) -> str | None:
                 return day
     if day := within_days(sentence or "", as_of=as_of):
         return day
-    if day := bank_holiday_day(sentence or "", as_of):
-        return day
+    if holiday := bank_holiday(sentence or "", as_of):
+        return holiday[0]
     if eve := _NAMED_EVE.search(sentence or ""):  # "with us before Christmas Eve"
         named = date(as_of.year, 12, 24 if eve[2].lower().startswith("christmas") else 31)
         named -= timedelta(days=eve[1].lower() == "before")
