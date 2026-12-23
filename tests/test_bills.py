@@ -1103,3 +1103,17 @@ def test_a_bill_asked_for_today_with_no_day_of_its_own_is_overdue_on_every_page(
     assert groups["overdue"] == ["P-9"] and found["totals"] == ["$500.00"]
     (row,) = [bill for group in found["groups"] for bill in group["bills"]]
     assert row["due"] == task.due_date == (NOW - timedelta(days=3)).date().isoformat() and row["due_note"] == "They ask for it by then"
+
+
+@pytest.mark.parametrize("words, total", [
+    ("Here is 4419 for the November visits. We received your $500.00 retainer, leaving $2,650.00 payable by 12/08/2026.", "$5,800.00"),
+    ("Account 4419, November: $3,150.00 less $500.00 paid in advance. Balance due $2,650.00 by 12/08/2026.", "$5,800.00"),
+    ("We received your payment of $500.00 on invoice 4419.\nInvoice 4419\nBalance due: $2,650.00\nDue date: November 20, 2026", "$2,650.00"),
+])
+def test_another_months_bill_less_an_advance_is_no_rest_of_the_first(store, settings, words, total):
+    from test_pay_word import _mail, _page
+
+    vendor = ("Snow Contract Co", "ar@snowcontract.example")
+    _mail(store, settings, "first", "Invoice 4419", "Invoice 4419\nTotal due: $3,150.00\nDue date: December 28, 2026", sender=vendor, days=6)
+    _mail(store, settings, "second", "Invoice 4419", words, sender=vendor, days=1)
+    assert _page(store, settings)[0]["totals"] == [total]

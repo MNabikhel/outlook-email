@@ -981,6 +981,14 @@ def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decima
     return tuple(found)
 
 
+_A_MONTH = when_used(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\b(?!\.?\s*\d{1,2}\b)", re.I)
+
+
+def _months_of(words: str) -> set[str]:
+    """The months some words name as such ("the November visits"), not those of a day ("by November 5"), nor the word may."""
+    return {found[1].lower() for found in _A_MONTH.finditer(_A_DATE.sub(" ", words)) if found[0] != "may"}
+
+
 def _pays_part(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str]) -> bool:
     """Whether a later bill with the same number asks for what is left of this one: from the same sender, and what it
     says was paid makes up the difference to the cent."""
@@ -988,6 +996,8 @@ def _pays_part(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[st
         return False
     if None in (newer["amount"], bill["amount"]) or newer["currency"] != bill["currency"] or newer["_part"] or bill["_part"] or bill["pay_app"]:
         return False
+    if _months_of(newer.get("_words", "")) - _months_of(bill.get("_words", "")):
+        return False  # "November, less $500.00 paid in advance": another month's bill under the same number, and both are owed
     left, whole = Decimal(str(newer["amount"])), Decimal(str(bill["amount"]))
     return 0 < left < whole and whole - left in newer["_paid"]
 

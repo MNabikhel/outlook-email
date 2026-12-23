@@ -42,8 +42,23 @@ def two(store, settings, then):
     ("Dana, can you get it to me by Monday March 1 instead? Thursday is fine to skip.", "2027-03-01"),
     ("No need for Thursday on this, let's do it Friday.", "2027-02-26"),
 ])
-def test_a_new_day_moves_the_task_and_makes_no_second_one(store, settings, then, day):
-    assert two(store, settings, then) == [day]
+def test_a_new_day_is_said_on_the_task_which_keeps_its_own(store, settings, then, day):
+    """No reply moves a task: "actually, I need the October one by Monday" is another ask."""
+    assert "2027-02-25" in two(store, settings, then)
+    [task] = store.get_email("a").actions
+    said = datetime.fromisoformat(day)
+    assert f"of another day, {said:%a %b} {said.day}: check if it is for this." in task.detail
+
+
+@pytest.mark.parametrize("ask,then", [
+    ("Could you send me the September trial balance by Thursday?", "Actually, I need the October trial balance by Monday."),
+    ("Please send me the bank reconciliation by Thursday.", "Actually, we need the bank fee listing by Monday as well."),
+    ("Please send me the March accruals schedule by Thursday.", "Send me the April accruals schedule instead, by Monday."),
+])
+def test_a_new_ask_that_shares_a_word_with_the_old_one_keeps_its_task(store, settings, ask, then):
+    mail(store, settings, "a", ask, subject="Month end")
+    mail(store, settings, "b", then, subject="RE: Month end", when=ASKED + timedelta(days=1), reply="a")
+    assert sorted(day for _title, day in open_tasks(store)) == ["2027-02-25", "2027-03-01"]
 
 
 @pytest.mark.parametrize("then", [
@@ -129,12 +144,13 @@ def test_a_request_list_is_a_task_for_each_of_your_items(store, settings, name, 
         ("Bank reconciliations (from Helen Ward)", "2027-02-26"), ("Fixed asset rollforward (from Helen Ward)", "2027-03-03")]
 
 
-def test_a_new_day_for_one_item_of_a_list_moves_that_one(store, settings):
+def test_a_new_day_for_one_item_of_a_list_is_said_on_that_one(store, settings):
     mail(store, settings, "a", "Dana, two things from the close calendar:\n- Board minutes: Thu 2/25 (Dana)\n- Lease agreements: Fri 2/26 (Dana)\n",
          subject="Audit items")
     mail(store, settings, "b", "Dana, the board minutes can wait until March 9. Lease agreements are still due Friday.", subject="RE: Audit items",
          when=ASKED + timedelta(days=1), reply="a")
-    assert sorted((title.split(" (")[0], day) for title, day in open_tasks(store)) == [("Board minutes", "2027-03-09"), ("Lease agreements", "2027-02-26")]
+    tasks = store.get_email("a").actions
+    assert sorted((task.title.split(" (")[0], task.due_date, "Tue Mar 9" in task.detail) for task in tasks) == [("Board minutes", "2027-02-25", True), ("Lease agreements", "2027-02-26", False)]
 
 
 def test_month_end_lists_what_is_left_of_a_close_calendar(store, settings):
@@ -146,11 +162,3 @@ def test_month_end_lists_what_is_left_of_a_close_calendar(store, settings):
     page = month_end.view(month_end.board(store, settings, today, datetime(2027, 2, 1).date()))
     said = str(page)
     assert "Bank recs (from Lena Ortiz), due" in said and "Flux commentary (from Lena Ortiz), due" in said
-
-
-def test_a_moved_task_says_its_new_day_and_is_still_the_same_task(store, settings):
-    two(store, settings, "Actually I need it by Wednesday noon.")
-    [(title, _day)] = open_tasks(store)
-    assert title.endswith("(now Wed Feb 24)"), title
-    mail(store, settings, "a", "Dana, please send me the P&L and balance sheet by Thursday.", subject="Board deck numbers")
-    assert open_tasks(store) == [(title, "2027-02-24")]

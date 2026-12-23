@@ -1,8 +1,9 @@
-"""A later email in a conversation that changes what was asked: "never mind", "take until Friday", "got it, thank
-you". The task made from the first email says so, or moves to the new day, and the reply makes no second one. No
-reply closes a task: "never mind" can always be about something else, and an ask that closed by itself is lost.
+"""A later email in a conversation that says something of what was asked: "never mind", "take until Friday", "got it,
+thank you". It is said on the task made from the first email, which stays open with its own day: such words can always
+be about something else ("actually, I need the October one by Monday"), and an ask that closed or moved by itself is
+lost. The reply keeps whatever task it makes itself. Only a reply that does nothing but ask again makes no second one.
 Only from who asked (or, to drop it, a colleague of theirs), only when it is clear which task is meant, and never a
-task about a bill. Each reply acts once, so a task the user gives another day stays as they left it."""
+task about a bill. Each reply is said once."""
 
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ import sqlite3
 from datetime import date
 
 from controller_inbox import company, mail_words
-from controller_inbox.actions import MOVED_TITLE, received_day
+from controller_inbox.actions import received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, doubted
@@ -230,8 +231,7 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if not (moved or dropped or answered):
         return
     if store.get_state(f"followed:{later.id}"):
-        _drop_its_own(store, later)  # it has had its say; its email was read again
-        return
+        return  # it has had its say; its email was read again
     if (dropped or answered) and _LEFT.search(own):
         return
     if answered and any(_WHOLE.search(part) and _NOT_SO.search(part) for part in parts):
@@ -281,17 +281,17 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if answered and not dropped:
         asks = [one for one in asks if all(_came(part, own, *one, names) for part in answered)]
         if not _WHOLE.search(own):
-            asks = [one for one in asks if not _WORK_ON_IT.search(one[1].detail.partition(" Moved to ")[0] or one[1].title)]
+            asks = [one for one in asks if not _WORK_ON_IT.search(one[1].detail or one[1].title)]
     if answered and not dropped and not _WHOLE.search(own):
         # "Got the P&L, thank you" of "the P&L and balance sheet" is half of it.
-        asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)]
+        asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(", please ")[2] or one[1].detail)]
     if dropped and all(_NO_REPLY.search(part) and not re.search(r"(?i)\bnever\s*mind\b", part) for part in dropped):
         # "No need to reply" lets an answer go, not a thing asked to be sent.
         asks = [one for one in asks if one[1].title.startswith(("Reply", "Answer"))]
     if moved and not (dropped or answered) and not _WHOLE.search(own):
         # "The P&L can wait until Friday" of "the P&L and the balance sheet" moves half of it: the task keeps its day.
         said = " ".join(moved)
-        asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)
+        asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(", please ")[2] or one[1].detail)
                 or _TWO_THINGS.search(said) or _THEM.search(said)]
     if not asks or (len(asks) == 1 and not moved and _STILL.search(own)):
         return
@@ -299,33 +299,27 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         return
     name = (later.sender_name or later.sender_email).strip()
     sent = received_day(later.received_at, settings.tz)
-    changes: list[tuple[str, dict]] = []
     if dropped or (answered and (len(asks) == 1 or (len({email.id for email, _ in asks}) == 1 and _ANSWERS.search(own)))):
-        for _email, task in asks:
-            changes.append((task.id, {"detail": f"{task.detail} {name} wrote on {_said(sent)} that it may be settled: mark it done if so."}))
+        said = f"{name} wrote on {_said(sent)} that it may be settled: mark it done if so."
     elif moved and len(asks) == 1:
         found = {one.day for part in moved for one in days_said(_OLD_DAY.sub(" ", part), as_of=sent)}
         if not found and any(_OLD_DAY.search(part) for part in parts):  # "No need for Monday, let's do it Wednesday" may stand in two sentences
             found = {one.day for part in parts if not _AN_EVENT.search(part) for one in days_said(_OLD_DAY.sub(" ", part), as_of=sent)}
         if len(found) != 1:
             return
-        day = found.pop()
-        task = asks[0][1]
-        said = _said(date.fromisoformat(day))  # in the title too, which may name the old day
-        changes.append((task.id, {"due": day, "title": f"{MOVED_TITLE.sub('', task.title)} (now {said})", "detail": f"{task.detail.partition(' Moved to ')[0]} Moved to {said}: {name} wrote so on {_said(sent)}."}))
+        said = f"{name} wrote on {_said(sent)} of another day, {_said(date.fromisoformat(found.pop()))}: check if it is for this."
     else:
         return
     # All in one: stopped part way, the next look would say it twice.
     with store.transaction() as conn:
-        for task_id, change in changes:
-            store.settle_task(task_id, conn=conn, **change)
+        for _email, task in asks:
+            store.settle_task(task.id, detail=f"{task.detail} {said}", conn=conn)
         store.set_state(f"followed:{later.id}", sent.isoformat(), conn=conn)
-        _drop_its_own(store, later, conn=conn)
 
 
 def _half_of(task, said: str, names: set[str]) -> bool:
     """Whether ``said`` names one of the two things the task asks for and not the other: "take until Friday on the balance sheet"."""
-    asked = task.detail.partition(" Moved to ")[0]
+    asked = task.detail
     halves = [_named(half) - _PLAIN - _NO_THING - names for half in _TWO_THINGS.split(asked.partition(", please ")[2] or asked)]
     hit = [bool(half & _named(said)) for half in halves if half]
     return any(hit) and not all(hit)

@@ -73,14 +73,6 @@ def test_a_task_opened_again_stays_open(store, settings, then):
     assert [day for _title, day in open_tasks(store)] == ["2027-03-05"]
 
 
-def test_a_moved_day_outlasts_reading_the_first_email_again(store, settings):
-    two(store, settings, "Actually I need it by Wednesday noon.")
-    for _ in range(2):
-        mail(store, settings, "a", "Dana, please send me the P&L and balance sheet by Thursday.", subject="Board deck numbers")
-    [(title, day)] = open_tasks(store)
-    assert day == "2027-02-24" and title.count("(now ") == 1
-
-
 @pytest.mark.parametrize("then", ["Never mind, I found it. No need to reply.", "Take until Friday on this."])
 def test_sorting_the_mail_again_changes_nothing_more(store, settings, then):
     from controller_inbox import sort_again

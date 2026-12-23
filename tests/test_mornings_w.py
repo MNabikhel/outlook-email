@@ -53,7 +53,7 @@ def test_a_chaser_that_asks_something_more_keeps_its_task(store, settings):
 def test_a_chaser_after_the_task_is_done_is_work_again(store, settings):
     mail(store, settings, "first", "Dishwasher", ASK, 1)
     for task in store.get_emails(["first"])["first"].actions:
-        store.settle_task(task.id, status=ActionStatus.DONE.value, detail=task.detail)
+        store.set_action_status(task.id, ActionStatus.DONE.value)
     mail(store, settings, "again", "Re: Dishwasher", "Any update on the dishwasher?\n\nLucy", 3, reply_to="first")
     assert len(still_open(store)) == 1
 
@@ -94,7 +94,7 @@ def test_a_bare_chaser_after_one_of_two_asks_is_done_is_not_folded_into_the_othe
     mail(store, settings, "first", "Dishwasher", ASK, 1)
     mail(store, settings, "more", "Re: Dishwasher", "Hi Dana,\n\nCan you send me a copy of my lease?\n\nLucy", 2, reply_to="first")
     for task in store.get_emails(["first"])["first"].actions:
-        store.settle_task(task.id, status=ActionStatus.DONE.value, detail=task.detail)
+        store.set_action_status(task.id, ActionStatus.DONE.value)
     mail(store, settings, "again", "Re: Dishwasher", "Any update?\n\nLucy", 3, reply_to="more")
     [lease] = store.get_emails(["more"])["more"].actions
     assert "asked again" not in lease.detail

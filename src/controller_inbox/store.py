@@ -1886,15 +1886,10 @@ class Store:
             )
             return cur.rowcount > 0
 
-    def settle_task(
-        self, action_id: str, *, detail: str, status: str | None = None, due: str | None = None, title: str | None = None, conn: sqlite3.Connection | None = None
-    ) -> None:
-        """What a later email says of a task (``follow_ups.settle``): its new day, or that it is done with."""
+    def settle_task(self, action_id: str, *, detail: str, conn: sqlite3.Connection | None = None) -> None:
+        """What a later email says of a task (``follow_ups.settle``), beside what it says already."""
         with self._use(conn) as conn:
-            conn.execute(
-                "UPDATE action_items SET detail = ?, status = COALESCE(?, status), due_date = COALESCE(?, due_date), title = COALESCE(?, title) WHERE id = ?",
-                (detail, status, due, title, action_id),
-            )
+            conn.execute("UPDATE action_items SET detail = ? WHERE id = ?", (detail, action_id))
 
     def later_day_of_task(self, action_id: str) -> str:
         """The day the email of a task comes back, when it is put away; "" when it isn't."""

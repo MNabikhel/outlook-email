@@ -63,5 +63,6 @@ def test_news_of_something_else_moving_leaves_the_day(store, settings, then):
 
 
 @pytest.mark.parametrize("then", ["It has moved up to Wednesday.", "This can wait until Friday.", "I need it Wednesday instead."])
-def test_the_thing_moved_still_moves(store, settings, then):
-    assert not after(store, settings, then)
+def test_a_moved_day_is_said_on_the_task(store, settings, then):
+    assert after(store, settings, then)
+    assert "of another day" in store.get_email("a").actions[0].detail
