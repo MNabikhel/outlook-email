@@ -687,6 +687,9 @@ def _read_bytes(filename: str, content_type: str, data: bytes) -> str:
     if not data:
         return ""
     try:
+        # A picture or an Office file under another kind's name is read as what it is.
+        if (real := file_kinds.true_name(filename or "", data)) != (filename or ""):
+            name, ctype, filename, content_type = real.lower(), "", real, ""
         # A PDF under another kind's name is read as the PDF it is.
         if re.match(rb"%PDF-\d\.\d\s", data) and b" obj" in data[:4096] and not name.endswith(".pdf"):
             return cap(pdf_text(data))

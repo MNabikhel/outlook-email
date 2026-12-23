@@ -21,6 +21,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -534,7 +535,6 @@ def register_workspace(
         files = []
         for card in file_cards(email):
             att = card["att"]
-            suffix = Path(att.filename).suffix.lower()
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
             unreadable = why_unreadable(att)
             broken = bool(unreadable)
@@ -561,9 +561,9 @@ def register_workspace(
                     clip=unreadable or documents.opening(text, CLIP_CHARS),
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
-                    view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
-                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
-                    show=show_as(att) if kept and not broken else "",
+                    view=Path(agent.seen_name(settings, email, att)).suffix.lower() in agent.VIEWABLE and kept and unreadable != EMPTY,
+                    preview=not broken and vision.readable_file(agent.seen_name(settings, email, att)) and vision.can_render() and kept,
+                    show=show_as(email, att) if kept and not broken else "",
                     zip=came_in(att),
                     left_out=card["left_out"],
                 )
@@ -761,7 +761,8 @@ def register_workspace(
         found = table_lookup.tables_in(text) if text.strip() else []
         suffix = Path(att.filename).suffix.lower()
         kept = agent.has_original(settings, email, att)
-        show = show_as(att) if kept and not broken else ""
+        seen = agent.seen_name(settings, email, att)
+        show = show_as(email, att) if kept and not broken else ""
         return {
             "email": {"id": email.id, "subject": email.titled, "sender": email.sender_name or email.sender_email},
             "file": {
@@ -771,10 +772,10 @@ def register_workspace(
                 "size": _size(att.size_bytes),
                 "type_label": file_type(att)["type_label"],
                 "search": semantic.file_states(store, settings, email).get(att.id, "no_text"),
-                "view": suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                "view": Path(seen).suffix.lower() in agent.VIEWABLE and kept and unreadable != EMPTY,
                 "download": suffix in DOWNLOADABLE and kept,
                 # Its pages can be shown as pictures, with where each piece of text was read (the Page tab).
-                "preview": not broken and vision.readable_file(att.filename) and kept and vision.can_render(),
+                "preview": not broken and vision.readable_file(seen) and kept and vision.can_render(),
                 # How the Preview tab shows the file as it came: "pdf", "image", "pages", "sheet", "doc" or "".
                 # A file that couldn't be read has none.
                 "show": show,
@@ -810,33 +811,35 @@ def register_workspace(
         found = re.match(r"(?i)(.+?\.zip):", att.id.removeprefix(f"{att.email_id}:"))
         return found.group(1) if found else ""
 
-    def show_as(att) -> str:
+    def show_as(email, att) -> str:
         """How the Preview tab shows a file as it came: the browser's own PDF viewer ("pdf"), the picture itself
         ("image"), its pages drawn as pictures ("pages": a TIFF or HEIC the browser can't show), a workbook or CSV as
         a grid ("sheet"), a Word document's text and tables ("doc"), a PowerPoint deck slide by slide ("slides"), a text,
         RTF, web page or calendar file as its text ("text"), a zip kept whole as its list of files ("zip"); "" when it
         has no preview."""
-        suffix = Path(att.filename).suffix.lower()
+        name = agent.seen_name(settings, email, att)
+        suffix = Path(name).suffix.lower()
         if suffix == ".pdf":
             return "pdf"
         if suffix in agent.VIEWABLE:
             return "image"
-        if vision.readable_file(att.filename):
+        if vision.readable_file(name):
             return "pages" if vision.can_render() else ""
-        return sheet_preview.kind(att.filename)
+        return sheet_preview.kind(name)
 
     @api.get("/mail/{email_id}/files/{n}/sheet")
     def mail_file_sheet(email_id: str, n: int, rows: int = sheet_preview.MAX_ROWS, cols: int = sheet_preview.MAX_COLS):
         """A workbook or CSV as a grid, every sheet as Excel shows it, or a Word document's text and tables, for the
         Preview tab. Never a locked file's."""
         email, att = file_of(email_id, n)
-        if not sheet_preview.kind(att.filename):
+        name = agent.seen_name(settings, email, att)
+        if not sheet_preview.kind(name):
             raise HTTPException(status_code=404, detail="Only a workbook, a CSV or a Word document is shown this way.")
         original = agent.original_data(settings, email, att)
         if original is None:
             raise HTTPException(status_code=404, detail="The original file wasn't kept for this email.")
         try:
-            return sheet_preview.preview(original, att.filename, rows=rows, cols=cols)
+            return sheet_preview.preview(original, name, rows=rows, cols=cols)
         except Exception as exc:
             log.warning("Couldn't preview %s", att.filename, exc_info=True)
             raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its text has what was read from it.") from None
@@ -844,6 +847,7 @@ def register_workspace(
     def page_file(email_id: str, n: int) -> tuple[Any, Any, bytes]:
         """The email, the attachment and its bytes as they arrived, for showing its pages; never a locked file's."""
         email, att = file_of(email_id, n)
+        att = replace(att, filename=agent.seen_name(settings, email, att))  # its pages are drawn as what it is
         if not vision.readable_file(att.filename):
             raise HTTPException(status_code=404, detail="Only a PDF or a picture has pages to show.")
         if not vision.can_render():

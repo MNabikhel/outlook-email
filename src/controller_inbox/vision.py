@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from controller_inbox import long_scans, memo, ocr, tables
+from controller_inbox import file_kinds, long_scans, memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
 from controller_inbox.local_llm import (
     CutShort,
@@ -1869,7 +1869,8 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         if model not in status.models and model not in {key for key, _size in status.instances.values()}:
             result.failed.append(problem)  # LM Studio won't load it when asked either: nothing is counted against the pages
             return result
-    suffix = Path(att.filename).suffix.lower()
+    name = file_kinds.true_name(att.filename, data)  # a picture named ".pdf" is drawn as a picture
+    suffix = Path(name).suffix.lower()
     scanned = set(scanned_pages(data, sha256=att.sha256)) if suffix == ".pdf" else set()
     stored_text = store.stored_text(att.id)
     raw = (att.extracted_text or "") if stored_text is None else stored_text
@@ -1901,7 +1902,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         started = time.monotonic()
         sure: dict = {}
         try:
-            png = render(data, att.filename, page, reader=reader)
+            png = render(data, name, page, reader=reader)
             raw_reading = transcribe(settings, png, model=model, confidence=sure)
         except Blank:
             raw_reading = ""  # a blank page (the back of a sheet): nothing on it to read
@@ -2018,12 +2019,13 @@ def unread_pages(
     done = {page for page, row in readings.items() if not upgrade or trusted_reader(row.get("model") or "")}
     if not retry_failed:
         done |= {page for page, tries in store.page_failures(att.id, att.sha256, model).items() if tries >= TRIES}
+    name = file_kinds.true_name(att.filename, data)
     if doubtful:
-        wanted = wanted_pages(data, att.filename, att.extracted_text or "", sha256=sha256)
-    elif Path(att.filename or "").suffix.lower() in IMAGE_SUFFIXES:
+        wanted = wanted_pages(data, name, att.extracted_text or "", sha256=sha256)
+    elif Path(name).suffix.lower() in IMAGE_SUFFIXES:
         wanted = list(range(1, ocr.picture_pages(data) + 1))
     else:
-        wanted = scanned_pages(data, sha256=sha256) if Path(att.filename or "").suffix.lower() == ".pdf" else []
+        wanted = scanned_pages(data, sha256=sha256) if Path(name).suffix.lower() == ".pdf" else []
     return [page for page in wanted if page not in done]
 
 
