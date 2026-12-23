@@ -479,19 +479,26 @@ BANK_SECRET_RE = when_used(
 _ONES = {word: n for n, word in enumerate("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(), 1)}
 _TENS = {word: 10 * n for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
 _A_NUMBER_WORD = r"(?:" + "|".join(sorted([*_ONES, *_TENS], key=len, reverse=True)) + r")"
-_NUMBER_WORDS = r"(?:(?:a|an)\s+(?=hundred|thousand))?(?:" + _A_NUMBER_WORD + r"|hundred|thousand)(?:(?:[\s-]+(?:and[\s-]+)?)(?:" + _A_NUMBER_WORD + r"|hundred|thousand))*"
+_SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
+_NUMBER_WORDS = r"(?:(?:a|an)\s+(?:hundred|thousand|million|billion)|" + _A_NUMBER_WORD + r")(?:(?:[\s-]+(?:and[\s-]+)?)(?:" + _A_NUMBER_WORD + r"|hundred|thousand|million|billion))*"
+# Before the words, so they are only the end of a figure: "a few hundred and fifty", "half a million", "one point two million".
+_MORE_BEFORE = when_used(r"(?i)(?:\b(?:half|point|hundred|thousand|million|billion)(?:\s+and)?|\d)[\s-]*$")
 _SUM_IN_WORDS = when_used(r"(?i)\b(?<![\w-])(?P<whole>" + _NUMBER_WORDS + r")\s+(?P<unit>dollars|pounds)\b(?:\s+and\s+(?P<cents>" + _NUMBER_WORDS + r")\s+(?:cents|pence)\b)?")
 _ORDINALS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth".split(), [*range(1, 21), 30]))
 _DAY_IN_WORDS = when_used(r"(?i)\b(?:(?P<tens>twenty|thirty)[\s-]?)?(?<![a-z])(?P<nth>" + "|".join(_ORDINALS) + r")(?=\s+(?:of\s+)?(?P<month>january|february|march|april|may|june|july|august|september|october|november|december)\b)\s+(?:of\s+)?")
 
 
-def _counted(words: str) -> int:
+def _counted(words: str) -> int | None:
+    """What the words come to, or None when they are more than one figure: "one thousand and two thousand"."""
     total = part = 0
+    last = 0
     for word in re.findall(r"[a-z]+", words.lower()):
         if word == "hundred":
             part = (part or 1) * 100
-        elif word == "thousand":
-            total, part = total + (part or 1) * 1000, 0
+        elif scale := _SCALES.get(word):
+            if last and scale >= last:
+                return None
+            total, part, last = total + (part or 1) * scale, 0, scale
         else:
             part += _ONES.get(word, _TENS.get(word, 0))
     return total + part
@@ -503,8 +510,11 @@ def in_figures(text: str) -> str:
 
     def money(found: re.Match[str]) -> str:
         cents = _counted(found["cents"]) if found["cents"] else None
+        whole = _counted(found["whole"])
+        if whole is None or _MORE_BEFORE.search(found.string, max(0, found.start() - 20), found.start()):
+            return found[0]
         mark = "$" if found["unit"].lower() == "dollars" else "\u00a3"
-        return f"{mark}{_counted(found['whole']):,}" + (f".{cents:02d}" if cents is not None else "")
+        return f"{mark}{whole:,}" + (f".{cents:02d}" if cents is not None else "")
 
     def day(found: re.Match[str]) -> str:
         return f"{_TENS.get((found['tens'] or '').lower(), 0) + _ORDINALS[found['nth'].lower()]} "
@@ -1602,6 +1612,11 @@ def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bo
     return earlier.isoformat() if earlier >= since else day
 
 
+# Something else that follows, arrives or is collected by a day, and what would make the day the money's after all.
+_OTHER_THINGS_DAY = when_used(r"\b(?:will\s+(?:follow|arrive|ship|be\s+(?:sent|delivered|emailed))|to\s+follow|due\s+(?:for|to\s+be)\s+(?:collect\w*|deliver\w*|install\w*|inspect\w*|servic\w*))\b", re.IGNORECASE)
+_FOR_THE_MONEY = when_used(r"\b(?:pay\w*|paid|remit\w*|settl\w+|money|cheques?|checks?|transfer|funds?)\b", re.IGNORECASE)
+
+
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     """The days the text names as due, in the order it does. On a bill (``billed``) the day it says it is due comes
     before any other day it asks for something by ("let me know by Tuesday if the PO is right"). The last day of an
@@ -1632,6 +1647,8 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
             clause += re.split(r"[;\n]|\.(?:\s|$)", text[match.end() : match.end() + 80])[0]
             if _DISCOUNT.search(clause) or _when_done(match, as_of):
                 continue
+            if _OTHER_THINGS_DAY.search(clause) and not _FOR_THE_MONEY.search(clause):
+                continue  # "the statement will follow by Friday", "due for collection on Friday"
         (owed if match.group("owed") else asked).append(day)
         every.append(day)
     for match in _FELL_DUE.finditer(text):

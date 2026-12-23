@@ -1202,11 +1202,16 @@ _NO_CUSTOMER = _NO_NAME | frozenset(
 )
 
 
+# A workbook gives "Bill to" in one cell and the name in the next: "A3: Bill to | B3: Bluebell Bakery Ltd".
+_BESIDE_ITS_LABEL = when_used(r"\b((?:bill(?:ed)?|invoiced?|sold)[ \t]+to):?[ \t]*\|[ \t]*[A-Z]{1,3}\d+:[ \t]*", re.I)
+
+
 def made_out_to(text: str, own: Collection[str] = ()) -> str:
     """The customer an invoice is made out to, as printed; "" when it prints none, or it is the user's own company
     (its mail domains ``own``): a firm's name on one copy and its client's on another are not two customers."""
+    paper = _BESIDE_ITS_LABEL.sub(r"\1: ", text[:6000])
     for label in (_MADE_OUT_TO, _CUSTOMER_LABEL):
-        for match in label.finditer(text[:6000]):
+        for match in label.finditer(paper):
             name = _name(match.group(1))
             words = [word.lower().strip(".") for word in re.findall(r"[^\W\d_][\w.]*", name)]
             if name and not all(word in _NO_CUSTOMER for word in words) and words[0] not in ("attn", "attention", "same"):

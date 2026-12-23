@@ -1034,6 +1034,21 @@ def _only_one(book: Codebook, bought: list[dict]) -> list[dict]:
     return bought[:1] if one else []
 
 
+def _spells_out_another(email: EmailRecord, bought: list[dict], last: list[dict], earlier: EmailRecord | None) -> bool:
+    """The invoice has every word of another code's description, two words or more, and none that matches the codes
+    used last time ("Courier and postage" from someone last coded to Freelancers). Not so when the earlier invoice had
+    those words too: you saw them and picked the code anyway."""
+    used = {code_key(item["code"]) for item in last}
+    if not bought or any(code_key(item["code"]) in used for item in bought):
+        return False
+    wanted = _words(bought[0]["description"])
+
+    def has_them(invoice: EmailRecord) -> bool:
+        return wanted <= set().union(*(_bought(text[:60_000])[0] for _where, text in _sources(invoice)))
+
+    return len(wanted) > 1 and has_them(email) and not (earlier and has_them(earlier))
+
+
 def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = None) -> Suggestion:
     named, asked = named_codes(email, book)
     unlisted = list(dict.fromkeys([*asked, *unlisted_codes(email, book)]))[:6]
@@ -1044,6 +1059,7 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
     jobs = jobs_on(email) if not printed else set()
     units = jobs & set(book.units)
     among = book
+    places: set[str] = set()
     if units:
         # Only codes of the job it names: the same words are in the workbook once for every job.
         job = Codebook(codes=[code for unit in sorted(units) for code in book.units[unit].codes])
@@ -1083,7 +1099,14 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
     whole = again if len(again) == len(same) else []
     if whole and not units and among is not book and not all(among.used_before(item["code"]) for item in whole):
         whole = []  # the last code is for another job or building than the one named
-    chosen = printed or whole or _only_one(among, bought)
+    only = _only_one(among, bought)
+    # Listed under a job or building the bill never names: the words alone don't say it is that one.
+    if only and not units and not places and getattr(book.used_before(only[0]["code"]), "place", ""):
+        only = []
+    # The bill spells out another code than last time's: both are offered and you pick.
+    if whole and not printed and _spells_out_another(email, bought, whole, history[0][1]):
+        whole, only = [], []
+    chosen = printed or whole or only
     # The bill names a code the workbook doesn't have: nothing is chosen in its place.
     if asked and not printed:
         chosen, whole = [], []

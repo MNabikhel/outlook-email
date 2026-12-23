@@ -761,9 +761,9 @@ def register_workspace(
         if broken:
             text = ""
         found = table_lookup.tables_in(text) if text.strip() else []
-        suffix = Path(att.filename).suffix.lower()
         kept = agent.has_original(settings, email, att)
         seen = agent.seen_name(settings, email, att)
+        suffix = Path(seen).suffix.lower()
         show = show_as(email, att) if kept and not broken else ""
         return {
             "email": {"id": email.id, "subject": email.titled, "sender": email.sender_name or email.sender_email},
@@ -1007,7 +1007,7 @@ def register_workspace(
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
             had = (att.extracted_fields.taught.get(field) or {}).get("label") or ""  # the label that read this file until now
-            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att, as_of=anchor_day)
+            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att)
             overruled = fix["anchor"].get("overrules") or ""
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]

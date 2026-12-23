@@ -1931,6 +1931,9 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
                 result.left += len(todo) - index
                 break
             continue
+        if hung_up():  # a reply that ends by the connection closing arrives without an error: it may be half the page
+            result.stopped = result.hung_up = True
+            break
         slow = 0
         markdown = mask_secrets(raw_reading)
         seconds = time.monotonic() - started

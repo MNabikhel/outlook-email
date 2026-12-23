@@ -1091,7 +1091,10 @@
     chatId = null;
   }
 
-  const rememberChat = (id) => {
+  /* ``same``: the conversation shown has only now got its number. */
+  const rememberChat = (id, same = false) => {
+    if (same) boxOf = id;
+    else boxFor(id);
     chatId = id;
     try {
       if (id) localStorage.setItem(CHAT_KEY, id);
@@ -1100,6 +1103,52 @@
       /* private mode: the conversation is still saved, just not reopened on the next page */
     }
   };
+
+  /* Words typed and not sent belong to the conversation they were typed in ("" is a new one). The box shows the words
+     of the conversation shown; the others wait here, in this tab only (ui/chat.js keeps its own the same way). */
+  let boxOf = chatId;
+
+  function drafts(change) {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(TYPED_KEY)) || {};
+      if (change) {
+        change(kept);
+        sessionStorage.setItem(TYPED_KEY, JSON.stringify(kept));
+      }
+      return kept;
+    } catch (error) {
+      return {}; // no storage: nothing is kept
+    }
+  }
+
+  const putAway = () =>
+    drafts((kept) => {
+      if (chatInput.value.trim()) kept[boxOf || ""] = { text: chatInput.value, about };
+      else delete kept[boxOf || ""];
+    });
+
+  function takeOut() {
+    const typed = drafts()[boxOf || ""];
+    drafts((kept) => delete kept[boxOf || ""]);
+    chatInput.value = typed?.text || "";
+    about = typed?.about || null;
+  }
+
+  function boxFor(id) {
+    if (!chatInput || (id || "") === (boxOf || "")) return;
+    putAway();
+    boxOf = id;
+    takeOut();
+  }
+
+  /* A question that didn't get there goes back to its conversation's box, in front of what was typed since. */
+  function giveBack(id, question, emailId) {
+    const joined = (typed) => (typed?.trim() ? `${question}\n${typed}` : question);
+    const its = emailId === undefined ? null : { lead: question, id: emailId };
+    if ((id || "") !== (boxOf || "")) return drafts((kept) => (kept[id || ""] = { text: joined(kept[id || ""]?.text), about: its }));
+    if (!chatInput.value.trim()) about = its;
+    chatInput.value = joined(chatInput.value);
+  }
 
   /* Tells CloseDesk's other windows that this conversation has something new. */
   const chatNews = (id) => {
@@ -1443,6 +1492,7 @@
   async function loadChat(id) {
     const round = ++chatRound;
     clearTimeout(lookTimer);
+    boxFor(id); // at once: what is typed while it loads is this conversation's
     let problem = "";
     if (id && live && live.id === id) {
       rememberChat(id);
@@ -1576,6 +1626,8 @@
     questionNo = shared().questionId();
     const watch = shared().watchAnswer(answer, paint);
     let refused = "";
+    let taken = false; // CloseDesk has the question
+    let failed = false;
     let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
       // null: about all mail, whatever is open; none given: the email open.
@@ -1583,11 +1635,12 @@
       const body = { message: question, chat_id: chatId, email_id: mail, ask: questionNo };
       await shared().postStream("/chat", body, (event) => {
         if (event.type === "chat") {
+          taken = true;
           talk.id = event.id;
           shared().asked.set(event.id);
           talk.title = event.title || talk.title;
           if (onScreen()) {
-            rememberChat(event.id);
+            rememberChat(event.id, true);
             setTitle(talk.title);
           }
           chatNews(event.id);
@@ -1653,6 +1706,7 @@
       }, { signal: answering.signal });
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
+      failed = true;
       if (error.name === "AbortError") answer.stopped = true;
       // Another answer is being written (409), or the database couldn't take the question (503): nothing was asked.
       else if (error.status === 409 || error.status === 503) refused = error.message;
@@ -1673,6 +1727,7 @@
       if (chatId) lookAgain(chatId);
       return;
     }
+    if (failed && !taken) giveBack(talk.id, question, emailId);
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
     paint();
     chatNews(talk.id);
@@ -1988,6 +2043,12 @@
     if (!response || (!response.ok && response.status !== 404)) return toast("That conversation couldn't be deleted.");
     if (!response.ok) toast("That conversation was already deleted.");
     if (live && live.id === id) stopAnswer();
+    // Its words go with it.
+    drafts((kept) => delete kept[id]);
+    if (id === boxOf) {
+      chatInput.value = "";
+      about = null;
+    }
     if (id === chatId) {
       rememberChat(null);
       loadChat(null);
@@ -2041,7 +2102,7 @@
       if (!response.ok) throw await notTaken(response);
       const { id } = await response.json();
       for (const upload of adding) if (!upload.id && upload.round === round) upload.id = id;
-      if (!chatId && round === chatRound) rememberChat(id);
+      if (!chatId && round === chatRound) rememberChat(id, true);
       return id;
     })();
     making = { round, id: made };
@@ -2100,6 +2161,11 @@
     chatHint.textContent = response && response.ok ? "" : "That file couldn't be removed.";
     if (chatHint.textContent) return;
     chatFiles = (await response.json()).files || [];
+    // Answers link to a file by its place in the list, which changed.
+    for (const turn of turns)
+      for (const source of turn.sources || [])
+        if (source.id === `chat-${id}`) for (const file of source.files || []) file.n = chatFiles.find((each) => each.name === file.name)?.n || 0;
+    renderChat();
     if (live && live.turns === turns) live.files = chatFiles;
     chatNews(id);
     renderFiles();
@@ -2215,24 +2281,8 @@
     });
     // A question typed and not sent is in the box again after the page is loaded again or another is opened (this tab
     // only; the workspace's box keeps its own in the same place, ui/chat.js).
-    try {
-      const typed = JSON.parse(sessionStorage.getItem(TYPED_KEY));
-      sessionStorage.removeItem(TYPED_KEY);
-      if (typed?.text && !chatInput.value) {
-        chatInput.value = typed.text;
-        about = typed.about || null;
-      }
-    } catch (error) {
-      /* no storage: the box starts empty */
-    }
-    window.addEventListener("pagehide", () => {
-      try {
-        if (chatInput.value.trim()) sessionStorage.setItem(TYPED_KEY, JSON.stringify({ text: chatInput.value, about }));
-        else sessionStorage.removeItem(TYPED_KEY);
-      } catch (error) {
-        /* no storage */
-      }
-    });
+    takeOut();
+    window.addEventListener("pagehide", putAway);
     chatInput.addEventListener("paste", (event) => {
       const files = event.clipboardData && event.clipboardData.files;
       if (files && files.length) {

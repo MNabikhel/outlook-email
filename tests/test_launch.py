@@ -437,6 +437,8 @@ def _hold(launch, monkeypatch, name: str) -> list[str]:
         return do
 
     monkeypatch.setattr(launch, "WINDOWS", True)
+    # As many tries as Windows gets, without the seconds between them: the file stays open until the test closes it.
+    monkeypatch.setattr(launch, "HELD_WAITS", (0,) * len(launch.HELD_WAITS))
     for call in ("rename", "replace"):
         monkeypatch.setattr(os, call, refusing(getattr(os, call)))
     really_unlink = os.unlink

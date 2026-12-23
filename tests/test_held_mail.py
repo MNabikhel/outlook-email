@@ -329,8 +329,9 @@ def test_however_much_mail_is_held_the_overnight_reading_reaches_the_rest(loaded
     from dataclasses import replace
 
     held = loaded.get_email(HELD)
-    for n in range(520):
-        loaded.upsert_email(replace(held, id=f"held-{n}", internet_message_id=f"<held-{n}@example.com>", actions=[]))
+    with loaded.kept_open():  # opening and closing the database for each took much of the time on Windows
+        for n in range(520):
+            loaded.upsert_email(replace(held, id=f"held-{n}", internet_message_id=f"<held-{n}@example.com>", actions=[]))
     waiting = overnight.waiting_for_reading(loaded, 10)
     assert len(waiting) == min(10, loaded.counts()["waiting_on_bionic"]) > 0
 
