@@ -9,8 +9,8 @@ import time
 
 import pytest
 
-from controller_inbox import body_pictures, calendar_events, extract, fixes, folder_mail, for_whom, fraud, learn, mail_words
-from controller_inbox import money, sheet_preview
+from controller_inbox import bills, body_pictures, calendar_events, extract, fixes, folder_mail, for_whom, fraud, learn, mail_words
+from controller_inbox import money, pay_word, sheet_preview
 
 SIZE = 200_000
 
@@ -33,6 +33,8 @@ CASES = {
     "an amount of spaces": (money.parse_amount, " "),
     "a sender's name with no address": (fraud.EMBEDDED_ADDRESS_RE.search, "1."),
     "a signature line of dashes": (body_pictures._CONTACT.search, "-"),
+    "a word with no figure": (lambda text: pay_word._WITH_FIGURE.sub(" ", text), "a."),
+    "a reference with no figure": (lambda text: bills._NUMBERED_WORD.findall(text), "-"),
 }
 
 

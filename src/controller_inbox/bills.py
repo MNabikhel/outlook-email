@@ -86,6 +86,8 @@ _CALLS_ITSELF_STATEMENT = when_used(r"(?i)\bstatement\s+of\s+(?:your\s+)?account
 UNCOUNTED = "another copy of a bill, or one that says nothing is due"
 UNCOUNTED_WITH_REPLACED = "another copy of a bill, one that a corrected invoice replaces, or one that says nothing is due"
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
+# A word with a figure in it, looked for from its start only.
+_NUMBERED_WORD = when_used(r"(?<![\w/-])[\w/-]*\d[\w/-]*")
 # An invoice number with letters at its end, as ``invoice_key`` writes it, and what it is without them.
 _WITH_ENDING = when_used(r"(.*\d)-?[a-z]{1,3}")
 # A sentence that says money came in ("We received your payment of $400.00", "Less deposit paid: $400.00"), and one
@@ -656,7 +658,7 @@ def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]
     for email_id, text in store.emails_speaking_of(("paid", "void", "cancel", "disregard", "received", "credit")):
         for sentence in re.split(r"(?<=[.!?])\s+|\n", own_words(text)):
             if _SAID_PAID.search(_NOT_PAID.sub("", sentence)) and not re.search(r"(?i)\bif\b", sentence):
-                for word in re.findall(r"[\w/-]*\d[\w/-]*", sentence) or re.findall(r"[\w/-]*\d[\w/-]*", text):
+                for word in _NUMBERED_WORD.findall(sentence) or _NUMBERED_WORD.findall(text):
                     for bill in wanted.get(invoice_key(word), ()):
                         if bill["id"] != email_id:
                             bill["discount"] = None

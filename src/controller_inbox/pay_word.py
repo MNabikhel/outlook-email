@@ -372,6 +372,8 @@ def _another_invoice(text: str, known: list[dict[str, Any]], today: date) -> set
 
 
 _TITLE_WORD = when_used(r"[A-Z][A-Za-z&'-]+")
+# A word with a figure in it, looked for from its start only: a long run with no break took minutes.
+_WITH_FIGURE = when_used(r"(?<!\S)\S*\d\S*")
 _OPENS = when_used(r"\W*(?:(?:hi|hey|hello|yes|yep|thanks|thank\s+you)\b[\s,]*)?(?:[A-Z][\w.'-]*(?:\s+[A-Z][\w.'-]*)?\s*[,:\u2013\u2014-]+\s+)?", _I)
 _CLOSES = when_used(r"(?:\b(?:thanks|thank\s+you|thx|regards|cheers)\W*|[,\u2013\u2014-]\s*)(?:[A-Z][\w.'-]*\s*){0,2}\W*$", _I)
 _CODED = when_used(r"\b(?:cod(?:e|ed|ing)|job|project|phase|p\.?o\.?)\b.*$", _I | re.S)
@@ -388,7 +390,7 @@ def _strangers(text: str, bill: dict[str, Any], note: Note) -> set[str]:
     thanks, and what follows a code or a job say nothing of whose bill it is."""
     text = _CODED.sub(" ", _CLOSES.sub(" ", text[_OPENS.match(text).end():]))
     its = _vendor_words(bill, 2) | set(re.findall(r"[a-z]{2,}", f"{bill['subject']} {bill['invoice']} {bill['pay_app']} {note.who}".lower()))
-    names = {word.lower().removesuffix("'s") for word in _TITLE_WORD.findall(re.sub(r"\S*\d\S*", " ", text))}
+    names = {word.lower().removesuffix("'s") for word in _TITLE_WORD.findall(_WITH_FIGURE.sub(" ", text))}
     return {name for name in names if name not in PLAIN and name not in its}
 
 
@@ -417,7 +419,7 @@ def _beside_it(note: Note, said: Said, bills: list[dict[str, Any]]) -> bool:
     for sentence in sentences(note.own):
         if sentence in said.words or len(sentence.split()) > 6 or _PHONE.search(sentence):
             continue
-        words = re.findall(r"[A-Za-z][A-Za-z']*", re.sub(r"\S*\d\S*", " ", sentence))
+        words = re.findall(r"[A-Za-z][A-Za-z']*", _WITH_FIGURE.sub(" ", sentence))
         if not all(word.lower() in PLAIN for word in words):
             continue
         hashes = {int(n) for n in _HASH.findall(sentence)}
