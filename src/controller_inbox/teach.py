@@ -416,23 +416,18 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
     return {**fix, "anchor": {**anchor, "label": "", "position": "", "unread": anchor["label"]}}
 
 
-def overruling(fix: dict, att: AttachmentRecord, *, as_of: date | None = None) -> dict:
+def overruling(fix: dict, att: AttachmentRecord) -> dict:
     """The taught field, noting the label that had read this file differently (``overrules``): you have put it right,
     so what was taught before with that label isn't used any more.
 
-    A box with no label of its own (a total written in by hand, say) may only be this file's exception, so the earlier
-    label is kept, unless the file itself shows it read wrongly: the file says another value under its proper name, and
-    the label isn't one that names the field."""
-    from controller_inbox.documents import without_deletions
-    from controller_inbox.extract import extract_fields
-
+    A box with no label of its own (a total written in by hand, say) may only be this file's exception, so an earlier
+    label that names the field is kept. "Subtotal", "Deposit" or "Total" are not: a box shown on one by mistake would
+    go on giving the next files a wrong figure."""
     had = att.extracted_fields.taught.get(fix["now"]) or {}
     if not had.get("label") or _same_value(fix["now"], str(had["value"]), fix["anchor"]["value"]):
         return fix
-    if not fix["anchor"].get("label"):
-        day, text = as_of or date.today(), without_deletions(att.extracted_text or "")
-        if _names(fix["now"], had["label"]) or not _says_another(fix["now"], extract_fields(text, as_of=day), text, str(had["value"]), as_of=day):
-            return fix
+    if not fix["anchor"].get("label") and _names(fix["now"], had["label"]):
+        return fix
     return {**fix, "anchor": {**fix["anchor"], "overrules": had["label"], "on": letterhead(att.extracted_text or "")}}
 
 
