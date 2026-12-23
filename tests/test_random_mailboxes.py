@@ -643,6 +643,25 @@ def test_not_a_bill_on_the_later_email_does_not_bring_the_earlier_figure_back(sh
     assert bills.board(store, settings, TODAY)["totals"] == [f"${later_amount}"]
 
 
+def test_a_hold_on_one_clients_workbook_bill_leaves_the_other_clients_to_pay(shared):
+    store, settings = shared
+    store.clear_mail()
+    due, issued = TODAY + timedelta(days=10), TODAY - timedelta(days=9)
+    vendor = "Brightline Cleaning"
+    truth = [Bill("BC-4049", vendor, "USD", Decimal(amount), due, mails=[f"client-{n}"], client=client, form="xlsx")
+             for n, (client, amount) in enumerate(zip(CLIENTS, ("454.87", "8145.64")))]
+    mails = [Mail(bill.mails[0], NOW - timedelta(days=9 - n), (vendor, address(vendor)), "Invoice BC-4049", "The invoice is attached.", f"c-client-{n}",
+                  files=[attached([vendor, "INVOICE", f"Bill to: {bill.client}", "Invoice number: BC-4049", f"Invoice date: {day(issued)}",
+                                   f"Amount due: {money(bill.amount, 'USD')}", f"Due date: {day(due)}"], "Invoice BC-4049", "xlsx")])
+             for n, bill in enumerate(truth)]
+    feed(store, settings, mails)
+    row = row_of(store, settings, truth[0])
+
+    services.mark_paying(store, settings, row["id"], row["key"], "hold", TODAY)
+    truth[0].on_hold = True
+    assert differences(store, settings, mails, truth) == []
+
+
 def main(first: int, last: int) -> None:
     settings = settings_in(Path(tempfile.mkdtemp(prefix="random-mail-")))
     store = Store(settings.db_path)
