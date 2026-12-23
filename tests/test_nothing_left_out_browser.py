@@ -42,10 +42,10 @@ def test_a_digest_card_shows_the_rest_of_its_rows(site, page, loaded, as_of_now)
     card = page.locator(".card", has_text="Worth knowing (").first
     more = card.get_by_role("button", name="Show")
     more.wait_for()
-    assert card.locator("li").count() == 12
+    assert card.locator("li:visible").count() == 12
     more.click()
     listed = int(card.locator("h2").inner_text().split("(")[1].rstrip(")"))
-    assert card.locator("li").count() == listed > 12 and more.count() == 0
+    assert card.locator("li:visible").count() == listed > 12 and more.count() == 0
 
 
 def test_words_typed_in_a_list_with_more_say_how_far_they_looked(site, page, loaded):

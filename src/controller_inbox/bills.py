@@ -29,13 +29,13 @@ import threading
 from collections import defaultdict
 from collections.abc import Callable, Collection
 from dataclasses import replace
-from datetime import date, timedelta, tzinfo
+from datetime import date, timedelta, timezone, tzinfo
 from decimal import Decimal
 from functools import cache
 from typing import Any
 
 from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, vendors, who_owes
-from controller_inbox.actions import marked_fraud
+from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
 from controller_inbox.config import Settings
@@ -671,7 +671,10 @@ def _give_asked_day(bills: list[dict[str, Any]], today: date) -> None:
 
 def _asked_day(email: EmailRecord, key: str, received: date) -> date | None:
     """For an invoice that prints no day: the day its task to enter it was given (actions.py), which the email asks for
-    ("please pay today"), so that every page says the same. Never a day before the email came: that is no day to pay by."""
+    ("please pay today"), so that every page says the same. Never a day before the email came: that is no day to pay by.
+    Before it came anywhere, that is: the task keeps the day of the time zone it was read in, and after a move east the
+    same moment is the next day."""
+    received = received_day(email.received_at, _FURTHEST_WEST, fallback=received)
     for task in email.actions:
         if task.source == "invoice" and task.bill == key and task.due_date:
             try:
@@ -682,6 +685,8 @@ def _asked_day(email: EmailRecord, key: str, received: date) -> date | None:
                 return day
     return None
 
+
+_FURTHEST_WEST = timezone(timedelta(hours=-12))
 
 # What a file's text says when it was locked.
 _LOCKED_FILE = when_used(r"^\[This (?:PDF|file) is password-protected|^- .*\(password-protected\)$", re.M)
