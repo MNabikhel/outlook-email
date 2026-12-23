@@ -1,0 +1,35 @@
+"""The cost code workbook as accountants keep it."""
+
+from __future__ import annotations
+
+import re
+import types
+import zipfile
+
+from openpyxl import Workbook
+
+from controller_inbox import cost_codes
+
+HEAD = ["Description", "Cost Code"]
+
+
+def _load(folder, rows, *, formats=None):
+    book = Workbook()
+    for row in rows:
+        book.active.append(row)
+    for cell, number_format in (formats or {}).items():
+        book.active[cell].number_format = number_format
+    book.save(folder / "AP cost codes.xlsx")
+    return cost_codes.load(types.SimpleNamespace(cost_codes_folder=folder))
+
+
+def test_number_cells_are_read_as_excel_shows_them(tmp_path):
+    book = _load(tmp_path, [HEAD, ["Supplies", 1234], ["Rent", 1100.611], ["Fuel", 45]], formats={"B2": "00000", "B3": "0000.0000", "B4": r"00\-000"})
+    assert [code.code for code in book.codes] == ["01234", "1100.6110", "00-045"]
+    assert not any(code.loose for code in book.codes)
+    assert book.warnings == []
+
+def test_a_whole_number_has_dropped_no_zeros(tmp_path):
+    book = _load(tmp_path, [HEAD, ["Rent", 610000]])
+    assert not book.codes[0].loose
+    assert book.warnings == []

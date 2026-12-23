@@ -248,21 +248,24 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
     try:
         numbers = 0
         for sheet in workbook.worksheets:
-            rows = sheet.iter_rows(values_only=True)
+            rows = sheet.iter_rows()
             columns = None
             for _ in range(10):
                 row = next(rows, None)
                 if row is None:
                     break
-                columns = _header_columns(row)
+                columns = _header_columns(tuple(cell.value for cell in row))
                 if columns:
                     break
             if not columns:
                 continue
             describe, coded = columns
             for row in rows:
-                value = row[coded] if coded < len(row) else None
-                code, loose = _code_text(value)
+                cell = row[coded] if coded < len(row) else None
+                value = cell.value if cell is not None else None
+                # A number shows as its cell's format says: 1234 in a 00000 cell is the code 01234.
+                shown = _as_formatted(value, cell.number_format) if type(value) in (int, float) else ""
+                code, loose = (shown, False) if shown else _code_text(value)
                 if not code or not _segments(code):
                     continue
                 key = code_key(code)
@@ -270,7 +273,8 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
                     continue
                 seen.add(key)
                 numbers += loose
-                description = str(row[describe]).strip() if describe < len(row) and row[describe] is not None else ""
+                said = row[describe].value if describe < len(row) else None
+                description = str(said).strip() if said is not None else ""
                 book.codes.append(CostCode(code, description, loose))
         if numbers:
             book.warnings.append(
@@ -297,13 +301,32 @@ def _header_columns(row: tuple) -> tuple[int, int] | None:
     return describe, coded
 
 
+def _as_formatted(value: int | float, number_format: str) -> str:
+    """A number as a format of zeros shows it ("00000", "00-000", "0000.0000"), or "" for any other format and for one
+    that would round it. "0.00" on a whole number is how amounts look, not part of the code."""
+    match = re.fullmatch(r"(0+(?:-0+)*)(?:\.(0+))?", number_format.partition(";")[0].replace("\\", "").replace('"', ""))
+    if not match or value < 0:
+        return ""
+    groups, places = match.group(1).split("-"), len(match.group(2) or "")
+    if round(value, places) != value or (0 < places < 3 and value == int(value)) or (places and len(groups) > 1):
+        return ""
+    if places:
+        return f"{value:0{len(groups[0]) + places + 1}.{places}f}"
+    digits = f"{int(value):0{sum(map(len, groups))}d}"
+    parts = []
+    for group in reversed(groups[1:]):
+        digits, part = digits[: -len(group)], digits[-len(group) :]
+        parts.append(part)
+    return "-".join([digits, *reversed(parts)])
+
+
 def _code_text(value) -> tuple[str, bool]:
     if value is None or isinstance(value, bool):
         return "", False
     if isinstance(value, float):
         return (f"{value:.6f}".rstrip("0").rstrip(".") if not value.is_integer() else str(int(value))), True
     if isinstance(value, int):
-        return str(value), True
+        return str(value), False  # a whole number has no trailing zeros to lose
     return str(value).strip(), False
 
 
