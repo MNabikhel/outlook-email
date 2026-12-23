@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
-from controller_inbox.classify import POSITIVE_PAY_RE, own_words, read_part
+from controller_inbox.classify import POSITIVE_PAY_RE, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
 from controller_inbox.invoices import credit_due_note
@@ -665,10 +665,13 @@ def extract_actions(
         old = items.pop()
         add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", old.due_date or due, old.priority, "reply")
     if waits:
-        if left_out and "payment_caution" in flags:
+        # Also when no task was left out: a held file sent on with "FYI" still has the call to make. Not one that says
+        # the held email was a scam.
+        call = "payment_caution" in flags and (left_out or not _says_scam(own))
+        if call:
             add(CARRIED_TITLE, CARRIED_DETAIL, as_of.isoformat(), max(importance, Importance.HIGH, key=_RANK.index), "caution_rule")
             items.insert(0, items.pop())
-        elif category == DocumentType.REPLY_NEEDED and not body_tasks:
+        if not (call and left_out) and category == DocumentType.REPLY_NEEDED and not body_tasks:
             who = (sender or "the sender").split("<")[0].strip() or "the sender"
             add(f"Reply to {who}: {subject}", "They asked you something and are waiting on an answer.", due, _due_priority(due, as_of, importance), "reply")
     elif category == DocumentType.AP_INVOICE and not (body_tasks or told or held or chaser or _ANSWERS_RE.match(subject or "")) and any(item.source == "invoice" for item in items) and plain_bills.asks_besides(own):
@@ -898,6 +901,25 @@ def _sentences(text: str) -> list[str]:
 
 
 _NEEDED_BY = when_used(r"\s*(?:(?:I|we)\s+)?need\s+(?:it|this|that|them|those)\s+(?:back\s+)?(by\s[^.?!\n]{2,30})", re.IGNORECASE)
+
+
+# Said outright of the email passed on: a footer about phishing, or "is this a scam?", says nothing of it.
+_PHISHING_SAID_RE = when_used(r"\b(?:is|was|looks\s+like|seems\s+like)\s+(?:a\s+)?phishing\b|\bphishing\s+attempt\b|^\W*phishing\s*(?:[-–—:,.!]|$)", re.IGNORECASE)
+_FRAUD_SAID_RE = when_used(r"\b(?:this|it|that)(?:'s|\s+is|\s+was)\s+(?:a\s+)?fraud(?:ulent)?\b|\bfraud\s+attempt\b|\bthey\s+never\s+sent\s+(?:this|it|that)\b", re.IGNORECASE)
+_NOT_SURE_RE = when_used(r"\?\W*$|\b(?:if|whether|not\s+(?:sure|certain)|unsure|(?:do\s+not|don'?t)\s+think)\b", re.IGNORECASE)
+
+
+def _says_scam(own: str) -> bool:
+    """Whether the sender's own words say the email they pass on was a scam."""
+    from controller_inbox.fraud import DISAVOW_RE
+
+    for sentence in mail_words.sentences(normalize_text(own)):
+        if _NOT_SURE_RE.search(sentence):
+            continue
+        said = DISAVOW_RE.search(sentence)
+        if (said and said.group(0).lower() != "phishing") or _PHISHING_SAID_RE.search(sentence) or _FRAUD_SAID_RE.search(sentence):
+            return True
+    return False
 
 
 def _title_from_sentence(sentence: str) -> str:
