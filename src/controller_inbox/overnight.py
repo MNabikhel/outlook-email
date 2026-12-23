@@ -22,7 +22,7 @@ from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.file_summaries import summarize_files
 from controller_inbox.folder_mail import ingest_folder, list_rereads, reread_attachments
 from controller_inbox.pipeline import finish_filing
-from controller_inbox.local_llm import LocalReader, check_model, llm_active, server_called, stoppable
+from controller_inbox.local_llm import LocalReader, check_model, hung_up, llm_active, server_called, stoppable
 from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
 from controller_inbox.fraud import READ_CUT, as_model_reads, attachments_locked, finish_rechecks, left_out_held, rechecks_waiting
@@ -171,8 +171,16 @@ def read_queue(
             result["note"] = check_model(settings).describe()
             return result
         with LocalReader(settings, store=store) as own_reader:
-            return _read_waiting(store, settings, waiting, own_reader, now, on_progress, result)
-    return _read_waiting(store, settings, waiting, reader, now, on_progress, result)
+            return _read_stoppable(store, settings, waiting, own_reader, now, on_progress, result)
+    return _read_stoppable(store, settings, waiting, reader, now, on_progress, result)
+
+
+def _read_stoppable(store: Store, settings: Settings, waiting: list, *rest) -> dict:
+    """``_read_waiting``, with the page's Stop hanging up on the email being read (when there is one to read)."""
+    if not waiting:
+        return _read_waiting(store, settings, waiting, *rest)
+    with stoppable():
+        return _read_waiting(store, settings, waiting, *rest)
 
 
 def _read_waiting(
@@ -182,6 +190,8 @@ def _read_waiting(
     result["model"] = reader.model
     corrections = store.list_corrections()
     for index, email in enumerate(waiting, start=1):
+        if hung_up():
+            break
         if on_progress:
             on_progress("reading", index, len(waiting), email.subject)
         # As it is now: an email held while earlier ones were read (a fraud verdict, a reported domain) isn't read.
@@ -194,7 +204,7 @@ def _read_waiting(
         parsed = reader.read(packet)
         if parsed is None and (reader.stats.failed > failed or reader.stats.too_slow):
             _set_aside(store, email.id)
-        if reader.stopped:
+        if reader.stopped or hung_up():
             break
         if not parsed:
             continue
@@ -213,6 +223,7 @@ def _read_waiting(
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
     result["model"] = reader.model  # the one in use at the end, if swapped part way
+    result["stopped"] = hung_up()  # Stop: what wasn't read is left as it was, for the next run
     # How long this model takes an email here, for Settings to suggest a faster one when it is slow.
     model_choice.record_speed(store, reader.model, reader.stats.typical_seconds, reader.stats.read - reader.stats.before_swap)
     if reader.stats.stopped_reason:
@@ -502,9 +513,10 @@ def _run_overnight(
     # The model or its server gave up: nothing more is asked of it. One whose replies about the emails couldn't be used
     # still answers, and a file or a scan may go better.
     server_failed = bool(stats and stats.stopped_reason and not stats.unusable)
+    stopped = bool(reading.get("stopped"))  # Stop while the model read the mail: no more model work this run
     # Scans first, so the summaries below are written from the pages as read both ways.
     looked = Result()
-    if not server_failed:  # also with no chat model loaded: a document reader needs none
+    if not server_failed and not stopped:  # also with no chat model loaded: a document reader needs none
         try:
             looked = read_waiting(
                 store, settings, minutes=vision_minutes, should_stop=should_stop,
@@ -518,8 +530,9 @@ def _run_overnight(
     # The model's work was cut short: a summary ran out of time, or Stop hung up on it. LM Studio goes on reading a
     # prompt it was hung up on, so a related-mail question would wait behind it (with one request at a time), run out
     # of time too and be blamed for it: none is asked this run.
-    cut_short = False
-    if reading["model"] and not server_failed and settings.overnight_file_summaries:
+    stopped = stopped or looked.hung_up
+    cut_short = stopped
+    if reading["model"] and not server_failed and settings.overnight_file_summaries and not stopped:
         with stoppable() as stop:  # the page's Stop hangs up on the summary being written
             summarized = summarize_files(
                 store,
@@ -531,7 +544,8 @@ def _run_overnight(
             )
         cut_short = bool(stopped_notes) or stop.done
     # Runs whenever an embedding model answers, even with no chat model loaded.
-    indexed = index_mail(store, settings, on_progress=(lambda i, n, _name: on_progress("indexing", i, n, "")) if on_progress else None)
+    said = (lambda i, n, _name: on_progress("indexing", i, n, "")) if on_progress else None
+    indexed = 0 if stopped else index_mail(store, settings, on_progress=said)
     if indexed < 0:
         stopped_notes.append(f"Search by meaning isn't up to date: its model in {server_called(settings)} stopped answering. The next run carries on.")
         indexed = 0

@@ -223,6 +223,10 @@ def stoppable():
     """A step of a run whose model calls the job's Stop hangs up on (a file's summary can take the model half an hour
     on a laptop): the calls made inside go out on connections of their own, and the ``HangUp`` given says, once the
     step is over, whether they were hung up on (``done``). Outside a job, nothing can stop them."""
+    outer = _hang_up.get()
+    if outer is not None:  # inside a chat answer or a step already: its Stop stays the one that hangs up
+        yield outer
+        return
     handle = HangUp()
     slot = _stop_slot.get()
     if slot is not None:
@@ -1027,6 +1031,8 @@ def _post_chat(post, url: str, payload: dict, settings: Settings, **options) -> 
 def _post_chat_once(post, url: str, payload: dict, settings: Settings, **options) -> httpx.Response:
     def send():
         _not_held()
+        if hung_up():  # Stop was pressed: nothing more is sent
+            raise httpx.ReadError("stopped")
         return post(url, json=payload, headers=auth_headers(settings), **options)
 
     with _using(str(payload.get("model")), options.get("timeout")):
@@ -1194,10 +1200,16 @@ class LocalReader:
             if parsed is None and self._adapt(reply):
                 reply = self._complete(prompt)
                 parsed = _find_reading(reply)
+            if hung_up():  # a reply cut off by Stop isn't a reading
+                return None
         except ModelUnavailable as exc:
+            if hung_up():  # CloseDesk closed the connection: not the model's failure, and the email waits
+                return None
             self.stats.stopped_reason = str(exc)
             return None
         except httpx.HTTPError as exc:
+            if hung_up():
+                return None
             if not ran_out_of_memory(exc):
                 words = said_briefly(exc)
                 return self._failed(
@@ -1390,6 +1402,8 @@ class LocalReader:
         reply = self._partial = Reply(content="")
         raw: list[str] = []
         self._sent_at = time.perf_counter()  # the reply's first piece comes once the model has read the prompt
+        if (handle := _hang_up.get()) is not None:  # notes the connection, for Stop to close
+            options["extensions"] = {"trace": handle.trace}
         with self.client.stream("POST", url, json=json, headers=headers, **options) as response:
             if response.status_code >= 400:
                 response.read()
