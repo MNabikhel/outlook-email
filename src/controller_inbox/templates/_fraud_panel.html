@@ -8,7 +8,9 @@
       · score {{ check.score }}
     </small>
   </h3>
-  {% if check.held and (doubt == 'high' or not check.held_reason) %}
+  {% if check.held and check.verdict == 'fraud' %}
+  <p>Don't pay or reply. It stays held: nothing on it is processed and its files are locked. If something was paid already, call your bank right away.</p>
+  {% elif check.held and (doubt == 'high' or not check.held_reason) %}
   <p>This reads like a payment-fraud attempt. Nothing on it is processed and its files are locked until you verify it by phone using a number you already have.</p>
   {% elif doubt == 'caution' %}
   <p>Worth a second look before any money moves. It doesn't block work.</p>
@@ -35,6 +37,7 @@
     {# Enter in the note box mustn't press the first button ("Not fraud" unlocks the email): with a disabled default
        button first, Enter does nothing. #}
     <button type="submit" hidden disabled aria-hidden="true" tabindex="-1"></button>
+    <input type="hidden" name="release" value="0" data-asked/>
     <label>Note for the log <span class="muted">(optional)</span>
       <input type="text" name="note" maxlength="300" placeholder="e.g. Called Dana at the number on file, confirmed"/>
     </label>
@@ -43,10 +46,10 @@
       <button type="submit" name="choice" value="safe:email"{% if check.held or locked %} data-asks="Not fraud?"{% endif %}>Not fraud</button>
       {% endif %}
       {% if email.sender_email and 'trusted_sender' not in signal_keys %}
-      <button type="submit" class="ghost" name="choice" value="safe:sender"{% if check.held or locked %} data-asks="Trust {{ email.sender_email }}?"{% endif %}>Trust {{ email.sender_email }}</button>
+      <button type="submit" class="ghost" name="choice" value="safe:sender"{% if check.held or locked %} data-asks="Trust {{ email.sender_email }}?"{% elif others_held.sender %} data-asks="Trust {{ email.sender_email }}?" data-lets="Held mail from there may be let go, and its files will open."{% endif %}>Trust {{ email.sender_email }}</button>
       {% endif %}
       {% if sender_domain and not freemail and 'trusted_domain' not in signal_keys %}
-      <button type="submit" class="ghost" name="choice" value="safe:domain"{% if check.held or locked %} data-asks="Trust everyone at @{{ sender_domain }}?"{% endif %}>Trust everyone at @{{ sender_domain }}</button>
+      <button type="submit" class="ghost" name="choice" value="safe:domain"{% if check.held or locked %} data-asks="Trust everyone at @{{ sender_domain }}?"{% elif others_held.domain %} data-asks="Trust everyone at @{{ sender_domain }}?" data-lets="Held mail from there may be let go, and its files will open."{% endif %}>Trust everyone at @{{ sender_domain }}</button>
       {% endif %}
       {% if check.verdict != 'fraud' %}
       <button type="submit" class="danger" name="choice" value="fraud:email">This is fraud</button>

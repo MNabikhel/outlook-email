@@ -994,7 +994,7 @@ def test_connecting_outlook_asks_first_and_cancel_reads_nothing(loaded, settings
         dialog = page.wait_for_selector("dialog.consent[open]")
         text = dialog.inner_text()
         assert "It only reads." in text and "deleted or sent" in text and "Read my calendar too" in text
-        assert "(the Inbox and the folders inside it)" in text, "which folders are copied is said before the yes"
+        assert "(the Inbox and the folders inside it, mail received in the last 30 days)" in text, "which folders are copied is said before the yes"
         page.click("dialog.consent button:has-text('Cancel')")
         page.wait_for_selector("dialog.consent", state="detached")
         assert not outlook_sync.config(loaded)["consent"], "cancelled: nothing agreed, nothing read"

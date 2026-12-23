@@ -73,7 +73,7 @@
     {{ say(files_said) }}
     {% if files %}
     {% if locked %}
-    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. Verify by phone, then press Not fraud in the fraud check.</p>
+    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. {% if 'fraud_confirmed' in email.flags and 'user_trained' not in email.flags %}You marked this email as fraud.{% else %}Verify by phone, then press Not fraud in the fraud check.{% endif %}</p>
     {% endif %}
     <div class="file-grid">
       {% for card in files %}

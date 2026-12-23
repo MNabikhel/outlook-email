@@ -192,6 +192,13 @@ function comingUp(days, listKey) {
   );
 }
 
+/** The heading over the held mail (digest.alerts_title): "verify by phone" only while all of it waits for that call. */
+function alertsTitle(alerts) {
+  const marked = alerts.filter((item) => item.marked_fraud).length;
+  if (!marked) return "Do not process — verify by phone";
+  return marked === alerts.length ? "Do not process — marked as fraud" : "Do not process";
+}
+
 /** Finished, with an email still held as possible payment fraud: where to look at it. */
 export const fraudCheckLink = (data) =>
   data.today.held_off ? h("p", { class: "small" }, h("a", { class: "link-arrow", href: "/app/fraud", dataset: { nav: "" } }, "Open the fraud check", icon("right", 12))) : null;
@@ -272,7 +279,7 @@ export function todayBrief(data, meta, actions) {
       ? h(
           "section",
           { class: "card card-danger" },
-          h("h2", { class: "rd-h" }, icon("alert", 14), " Do not process — verify by phone"),
+          h("h2", { class: "rd-h" }, icon("alert", 14), ` ${alertsTitle(data.alerts)}`),
           // Each says it is held when Settings → Appearance asks for the importance on each email, as the digest's box does.
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
@@ -559,7 +566,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
         ? h(
             "section",
             { class: "card card-danger" },
-            h("h2", { class: "rd-h" }, icon("alert", 14), " Do not pay — verify by phone"),
+            h("h2", { class: "rd-h" }, icon("alert", 14), data.held.every((bill) => bill.said_fraud) ? " Do not pay" : " Do not pay — verify by phone"),
             itemList(data.held, "", (bill) => [mailLink(bill.id, bill.vendor, "bills"), h("small", null, [bill.subject, bill.amount_label].filter(Boolean).join(" · "))]),
             h("p", { class: "muted small" }, "Held as possible payment fraud, and not in the totals.")
           )
@@ -667,7 +674,7 @@ export function digestView(data, { rebuild } = {}) {
             rebuild ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => rebuild(event.currentTarget) }, "Rebuild today's digest") : null
           )
         : null,
-      p.critical_alerts && p.critical_alerts.length ? h("section", { class: "card card-danger" }, h("h2", { class: "rd-h" }, icon("alert", 14), " Do not process — verify by phone"), list(p.critical_alerts, "")) : null,
+      p.critical_alerts && p.critical_alerts.length ? h("section", { class: "card card-danger" }, h("h2", { class: "rd-h" }, icon("alert", 14), ` ${alertsTitle(p.critical_alerts)}`), list(p.critical_alerts, "")) : null,
       p.focus
         ? card(
             "Your focus",

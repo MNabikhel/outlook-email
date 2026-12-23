@@ -2500,12 +2500,12 @@ class Store:
                     FROM emails WHERE received_at >= ? AND received_at < ? AND NOT {_HELD_SQL} ORDER BY received_at, id""", (first, last)).fetchall()
 
     def asked_between(self, first: str, last: str) -> list[ActionItem]:
-        """The tasks not done that say what an email asks of you (its own words, a reply, an approval), of the mail that came
+        """The tasks not done that say what an email asks of you (its own words, a reply, an approval, an expense report), of the mail that came
         from the day ``first`` to ``last``."""
         with self.connect() as conn:
             rows = conn.execute(
                 """SELECT a.* FROM action_items a JOIN emails e ON e.id = a.email_id
-                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval') ORDER BY a.id""", (first, last))
+                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval', 'expense') ORDER BY a.id""", (first, last))
             return [_action_from_row(row) for row in rows]
 
     def month_marks(self, month: str) -> list[dict[str, Any]]:

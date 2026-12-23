@@ -719,8 +719,8 @@ POSITIVE_PAY_RE = when_used(
 )
 _NO_EXCEPTIONS = when_used(r"\b(?:no|0|zero|without)\s+(?:new\s+|open\s+)?(?:positive\s+pay\s+)?(?:exceptions?|items?)\b", re.IGNORECASE)
 
-# An invoice from a German, French, Spanish or Italian supplier (``extract.in_english`` reads its fields).
-FOREIGN_INVOICES = ("rechnung", "facture", "factura", "fattura")
+# An invoice from a German, French, Spanish, Italian or Dutch supplier (``extract.in_english`` reads its fields).
+FOREIGN_INVOICES = ("rechnung", "facture", "factura", "fattura", "factuur")
 
 BANKS = ("chase.com", "bankofamerica.com", "wellsfargo.com", "pnc.com", "usbank.com", "bofa.com")
 
@@ -789,7 +789,7 @@ _NO_INVOICE_YET_RE = when_used(
     r"\binvoices?\s+(?:will|shall|are\s+to|may)\s+be\s+(?:rendered|issued|submitted|billed|sent|presented|prepared)\b|\bsend\s+(?:us\s+|me\s+)?(?:the|your|an|all)\s+invoices?\b",
     re.IGNORECASE,
 )
-_INVOICE_WORDS_RE = when_used(r"\b(?:invoices?|rechnung|factur[ea]|fattura|bill|amount\s+due|remit\s+to|payment\s+terms|net\s+\d\d)\b", re.IGNORECASE)
+_INVOICE_WORDS_RE = when_used(r"\b(?:invoices?|rechnung|factur[ea]|factuur|fattura|bill|amount\s+due|remit\s+to|payment\s+terms|net\s+\d\d)\b", re.IGNORECASE)
 
 
 def brings_an_invoice(subject: str, body: str) -> bool:
@@ -868,7 +868,7 @@ RULES: tuple[Rule, ...] = (
     Rule(
         DocumentType.AP_INVOICE,
         78,
-        keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", *FOREIGN_INVOICES),
+        keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", "fee note", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
         # "Total due $480.00": the landlord's bill, which never says "invoice".
         regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE)),
@@ -1361,12 +1361,18 @@ def invoice_digits(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
+# The heading of the list of what a company owes its own vendors, by how late.
+_OUR_AGING = when_used(r"(?<![\w/])(?:a/?p|accounts[ \t]+payable)[ \t]+ag(?:e)?ing\b", re.IGNORECASE)
+
+
 def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     """Why a file with an invoice's words is none: it is a quote, or a receipt for what is paid already. The file's own
     words decide; the email's only when the file says nothing against it."""
     subject, filename, text = normalize_text(subject), normalize_text(filename), normalize_text(text)
     own = own_words(normalize_text(body))
     name = re.sub(r"[_]+", " ", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", filename or ""))
+    if _OUR_AGING.search(text[:400]):
+        return "An aging of what is owed to vendors: a report, not a bill"
     if mail_words.is_a_quote(name, text):
         return A_QUOTE
     says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
@@ -1422,7 +1428,7 @@ _HERE_OR_OWED = when_used(
     r"\b(?:past\s+due|overdue|(?:amount|balance|payment|total)\s+(?:is\s+|was\s+)?(?:due|owed|owing))\b", re.IGNORECASE
 )
 _OWED_WORDS = when_used(r"\b(?:past\s+due|overdue|you\s+owe|unpaid|outstanding|(?:amount|balance|payment|total|invoice|bill)\s+(?:is\s+|was\s+)?(?:now\s+)?(?:due|owed|owing))\b", re.IGNORECASE)
-_BILL_WORD = when_used(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|factur[ae]|fattura|rechnung|charges?)\b(?!\s+(?:address|cop(?:y|ies))\b)", re.IGNORECASE)
+_BILL_WORD = when_used(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|factur[ae]|factuur|fattura|rechnung|charges?)\b(?!\s+(?:address|cop(?:y|ies))\b)", re.IGNORECASE)
 # "$1,950 a push", "$185 per application": what one of something costs.
 _A_RATE = when_used(r"\$\s?\d[\d,]*(?:\.\d\d)?\s*(?:/|\b(?:an?|per|each)\b)", re.IGNORECASE)
 

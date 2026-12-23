@@ -20,7 +20,7 @@ const focusFilters = [
   { id: "today", label: "Due today", test: (d) => d.due_today },
   { id: "soon", label: "This week", test: (d) => d.kind === "due_soon" || d.kind === "due_week" },
   { id: "new", label: "New", test: (d) => d.kind === "new_task" || d.kind === "decide" },
-  { id: "fraud", label: "Verify", test: (d) => d.kind === "fraud" },
+  { id: "fraud", label: "Verify", test: (d) => d.kind === "fraud" && d.label === "Verify by phone" },
 ];
 
 // Letters whose mark isn't a separate accent, and the quotation marks and dashes Outlook types by itself.
@@ -337,7 +337,7 @@ function taskRow(d) {
     h("div", { class: "item-subj" }, d.title),
     h("div", { class: "item-snip" }, `${d.sender} · ${d.subject}`),
     d.copy ? copyLine(d.copy) : null,
-    d.caution ? h("div", { class: "item-meta" }, cautionChip(d)) : null,
+    d.locked || d.caution ? h("div", { class: "item-meta" }, d.locked ? chip("Held: possible fraud", "chip-danger", "alert") : cautionChip(d)) : null,
   ];
 }
 
@@ -351,6 +351,7 @@ function fraudRow(d) {
       h("span", { class: `tag ${d.level === "high" && !d.cleared ? "tag-fraud" : "tag-due_soon"}` }, d.level !== "high" ? "Caution" : d.cleared ? "Cleared" : "Held"),
       d.level === "high" && d.locked ? null : levelTag(d),
       d.cleared && d.level !== "high" ? h("span", { class: "chip" }, "you cleared it") : null,
+      d.said_fraud ? h("span", { class: "chip" }, "you said it is fraud") : null,
       h("span", { class: "item-when" }, `score ${d.score} · ${d.when}`)
     ),
     h("div", { class: "item-subj" }, d.subject),
@@ -446,6 +447,9 @@ export function alsoWaiting(more) {
 }
 
 const ROWS = { mail: mailRow, bill: billRow, focus: focusRow, task: taskRow, fraud: fraudRow, coding: codingRow };
+
+/** Whether you said this email is fraud (actions.marked_fraud): nothing on it waits to be verified. */
+export const markedFraud = (d) => (d.flags || []).includes("fraud_confirmed") && !d.flags.includes("user_trained");
 
 /** An email held as possible payment fraud that nobody has answered yet ("This is fraud" keeps it held, and it can be
     marked done). */

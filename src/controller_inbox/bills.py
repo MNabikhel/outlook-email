@@ -34,9 +34,11 @@ from decimal import Decimal
 from typing import Any
 
 from controller_inbox import cancelled, company, discounts, fraud, invoices, links, mail_words, memo, pay_sentences, pay_word, payapp, plain_bills, trick_shapes, vendors, who_owes
+from controller_inbox.actions import marked_fraud
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
 from controller_inbox.config import Settings
+from controller_inbox.documents import read_in_part
 from controller_inbox.extract import on_show, paid_off
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
@@ -86,6 +88,11 @@ UNCOUNTED_WITH_REPLACED = "another copy of a bill, one that a corrected invoice 
 UNCOUNTED_WITH_PAY_APPS = "another copy of a bill, one that a newer pay app replaces or that came with a pay app, or one that says nothing is due"
 # An invoice number with letters at its end, as ``invoice_key`` writes it, and what it is without them.
 _WITH_ENDING = when_used(r"(.*\d)-?[a-z]{1,3}")
+# A sentence that says money came in ("We received your payment of $400.00", "Less deposit paid: $400.00"), and one
+# that only asks for it or supposes it.
+_CAME_IN = when_used(r"\b(?:received|paid|less\s+(?:payment|deposit))\b", re.I)
+_NOT_IN = when_used(r"\b(?:if|not|once|when|until|unless|will|should|please|to\s+be)\b|n't\b|\?", re.I)
+_CENTS = when_used(r"(?<![\d.,])\d[\d,]*\.\d\d(?!\d)")
 # "CORRECTED INVOICE", "Revised invoice TC-20431", "Invoice TC-20431 (corrected)": the invoice that takes another's place.
 _CORRECTED = when_used(
     r"\b(?:corrected|revised|amended)\s+(?:copy\s+of\s+(?:the\s+|our\s+)?)?(?:invoice|bill)\b(?!\s+(?:is|was|will|to\s+follow|follows|on\s+request))"
@@ -251,7 +258,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         # Those "Mark all done" takes: not one you put away until later (services.clear_old_bills).
         "old_to_clear": sum(1 for bill in bills if bill["group"] == "old" and not bill["later"]),
         "uncounted": sum(1 for bill in owed if not bill["counted"]),
-        "uncounted_said": ("one to check first, " if any(bill["to_check"] for bill in owed) else "") + ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + ("a statement of account, " if any(bill["note"].startswith(IS_STATEMENT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
+        "uncounted_said": ("one to check first, " if any(bill["to_check"] for bill in owed) else "") + ("one that is part paid, " if any(bill["replaced"].startswith("part paid") for bill in owed) else "") + ("a cancelled one, " if any(bill["note"].startswith(IS_CANCELLED) for bill in owed) else "") + ("a credit, " if any(bill["note"].startswith(IS_CREDIT) for bill in owed) else "") + ("a statement of account, " if any(bill["note"].startswith(IS_STATEMENT) for bill in owed) else "") + (UNCOUNTED_WITH_PAY_APPS if any(bill["pay_app"] for bill in owed) else UNCOUNTED_WITH_REPLACED if any(bill["replaced"] for bill in owed) else UNCOUNTED),
         "no_amount": sum(1 for bill in owed if bill["counted"] and bill["amount"] is None),
     }
 
@@ -294,8 +301,8 @@ _ONLY_PART = when_used(r"\b(?:part(?:ly|ial|ially)?|half|deposit|balance|remain\
 
 
 # "HP-100 has been paid", "we paid it last week".
-_SAID_PAID = when_used(r"\b(?:(?:is|was|has\s+been|have\s+been|been)\s+(?:already\s+|now\s+)?paid|(?:we|i)(?:\s+have|'ve)?\s+(?:already\s+)?paid)\b", re.I)
-_NOT_PAID = when_used(r"\b(?:not|never|if|once|when|until|unless|yet|should|will)\b|n't\b", re.I)
+_REPLY_SAYS_PAID = when_used(r"\b(?:(?:is|was|has\s+been|have\s+been|been)\s+(?:already\s+|now\s+)?paid|(?:we|i)(?:\s+have|'ve)?\s+(?:already\s+)?paid)\b", re.I)
+_REPLY_NOT_PAID = when_used(r"\b(?:not|never|if|once|when|until|unless|yet|should|will)\b|n't\b", re.I)
 
 
 def _says_paid(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
@@ -304,7 +311,7 @@ def _says_paid(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
     subject, own = email.subject or "", own_words(email.body_text or "")
     if not re.match(r"(?i)\s*(?:re|fw|fwd):", subject) or _ONLY_PART.search(own) or who_owes.asks_for_money(own):
         return False
-    if not (who_owes.settled(subject, own) or _SAID_PAID.search(own) and not _NOT_PAID.search(own)):
+    if not (who_owes.settled(subject, own) or _REPLY_SAYS_PAID.search(own) and not _REPLY_NOT_PAID.search(own)):
         return False
     theirs = company.colleague(email, ours)
     if ours or theirs:
@@ -457,6 +464,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(IS_CREDIT)
     if voided:
         notes.append(IS_CANCELLED)
+    if not (app or settled or credited or voided) and (unsure := invoices.credit_due_note(on_show(invoice.text))):
+        notes.append(unsure)
     if "call_this_number" in email.flags:
         notes.append("Don't pay from this: check your card or bank statement, and don't call its number")
     elif scam:
@@ -471,6 +480,11 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append("Couldn't read all the lines: check the amount")
     elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
+    if invoice.other_total is not None and not fields.taught.get("total"):
+        low, high = sorted((invoice.amount, invoice.other_total))
+        notes.append(f"Its files give different totals, {fields.amount_text(low)} and {fields.amount_text(high)}: open them to check")
+    if invoice.amount is None and invoice.file is not None and (why := _not_read(invoice.file.extracted_text or "")):
+        notes.append(why)
     if invoice.unclear:
         notes.append(invoice.unclear)
     if invoice.came_with:
@@ -515,6 +529,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "caution": "payment_caution" in email.flags or "bank_change_caution" in email.flags,
         "importance": email.importance.value,
         "locked": locked,
+        "said_fraud": locked and marked_fraud(email.flags),
         "later": "",
         # What was written about paying it (pay_word.attach): nothing for a held one.
         "said": [],
@@ -561,7 +576,22 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_kin": (email.id, invoice.key),
         "_beside": None,
         "_gone": False,
+        # What it says was paid already: with what it asks, it may make up an earlier bill's amount (``_pays_part``).
+        "_paid": () if locked or app else _paid_figures(email, invoice),
     }
+
+
+# What a file's text says when it was locked.
+_LOCKED_FILE = when_used(r"^\[This (?:PDF|file) is password-protected|^- .*\(password-protected\)$", re.M)
+
+
+def _not_read(text: str) -> str:
+    """Why a bill's file may hold the amount that isn't shown: it is locked, or wasn't read to its end."""
+    if _LOCKED_FILE.search(text):
+        return "Its file is password-protected: open it for the amount"
+    if read_in_part(text):
+        return "CloseDesk didn't read the whole file: open it for the amount"
+    return ""
 
 
 # A discount whose last day can't be told is kept no longer than this after the bill came in.
@@ -695,6 +725,35 @@ def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     return any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said)
 
 
+def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decimal, ...]:
+    """The amounts an invoice, or what its sender wrote, says have come in. None from a mail that is doubted."""
+    if {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"} & set(email.flags):
+        return ()
+    found = []
+    for text in (on_show(invoice.text), own_words(email.body_text or "")):
+        for sentence in re.split(r"(?<=[.!?])\s+|\n", text[:4000]):
+            if _CAME_IN.search(sentence) and not _NOT_IN.search(sentence):
+                found += [Decimal(figure.replace(",", "")) for figure in _CENTS.findall(sentence)]
+    return tuple(found)
+
+
+def _pays_part(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str]) -> bool:
+    """Whether a later bill with the same number asks for what is left of this one: from the same sender, and what it
+    says was paid makes up the difference to the cent."""
+    if not (newer["_paid"] and newer["received_at"] > bill["received_at"] and newer["_from"] and newer["_from"] == bill["_from"] and newer["id"] not in apart):
+        return False
+    if None in (newer["amount"], bill["amount"]) or newer["currency"] != bill["currency"] or newer["_part"] or bill["_part"] or bill["pay_app"]:
+        return False
+    left, whole = Decimal(str(newer["amount"])), Decimal(str(bill["amount"]))
+    return 0 < left < whole and whole - left in newer["_paid"]
+
+
+def _mark_part_paid(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> None:
+    came = date.fromisoformat(by["received_on"])
+    bill["counted"], bill["replaced"] = False, f"part paid: what is left is on the one of {came:%b} {came.day}{done}"
+    bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
+
+
 def _nothing_due(text: str) -> bool:
     """Whether an invoice says nothing is due. Few have a figure of just 0.00 ("1,500.00" isn't one), and searching pages
     of terms for the words in front of it took most of the page's time."""
@@ -768,7 +827,7 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     if not dropped and colleague is False:
         if vendor := _passed_on_by_the_customer(email, invoice, ours):
             return vendor, f"from {email.sender_name or email.sender_email}", "", vendors.of_paper(email, ours, ("", ""), vendor)
-        return email.sender_name or email.sender_email, "", "", vendors.of_sender(email, sent)
+        return _as_printed(email, invoice, ours) or email.sender_name or email.sender_email, "", "", vendors.of_sender(email, sent)
     if dropped and email.sender_name not in ("", DROPPED, "Unknown sender"):
         return email.sender_name or "(unknown sender)", "", "", vendors.of_paper(email, ours, ("", ""), email.sender_name)
     # One who only may be a colleague: the name on the invoice says whose it is, theirs too, or that it can't be told.
@@ -782,6 +841,31 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     if name := printed or sent_by:
         return name, who, _place(address), key
     return f"Vendor not read ({who})", "", _place(address), key
+
+
+# A sender's name that is a desk or a machine, not who the bill is from.
+_DESK = when_used(r"(?i)\b(?:accounts?|accounting|billing|ar|invoic\w+|scan(?:ner)?|copier|printer|mfp)\b")
+_MACHINE = when_used(r"(?i)\b(?:scan(?:ner)?|copier|printer|mfp)\b")
+
+
+def _as_printed(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:
+    """The company an invoice's file prints, shown where the sender's name is a person's or a desk's: when the email
+    came from that company's own address, or from a scanner. "" otherwise."""
+    sender = email.sender_name or ""
+    domain = fraud.domain_of(email.sender_email)
+    if invoice.file is None or not sender or not domain or domain in fraud.FREEMAIL:
+        return ""
+    paper = invoice.text if "#" in invoice.key else on_show(invoice.file.extracted_text or "")
+    name = invoices.vendor_name(paper[:MOST_FOR_NAME], company.own_names(email, ours), hint=email.sender_email)
+    if not name or invoices.same_name(name, sender):
+        return ""
+    if _MACHINE.search(sender):
+        return name
+    words = [word for word in re.findall(r"[a-z0-9]+", name.lower()) if len(word) > 2]
+    theirs = set(re.findall(r"[a-z0-9]+", sender.lower()))
+    # The address starts with the name's first word, and the sender's name is a desk's or shares no word with it.
+    own_address = len(words) > 1 and len(words[0]) >= 5 and domain.startswith(words[0])
+    return name if own_address and (_DESK.search(sender) or not theirs & set(words)) else ""
 
 
 def _passed_on_by_the_customer(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:
@@ -883,6 +967,9 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             newer = [other for other in same if _takes_the_place(other, bill, apart.get(bill["id"], ())) and (other["group"] != "old" or bill["group"] == "old")]
             if newer and bill["counted"]:
                 _mark_replaced(bill, max(newer, key=lambda other: other["received_at"]))
+            rest = [other for other in same if _pays_part(other, bill, apart.get(bill["id"], ())) and (other["group"] != "old" or bill["group"] == "old")]
+            if rest and bill["counted"]:
+                _mark_part_paid(bill, max(rest, key=lambda other: other["received_at"]))
         # What only a replaced one differs from is no question any more.
         for bill in same:
             if bill["counted"] and bill["note"] == DIFFERENT_AMOUNT and not any(other is not bill and other["counted"] and other["note"] == DIFFERENT_AMOUNT for other in same):
@@ -1139,6 +1226,9 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
                 bill["_done_copy"] = other["id"], CAME_AFTER_DONE
             if _takes_the_place(other, bill, apart):
                 _mark_replaced(bill, other, ", which you marked done")
+                break
+            if _pays_part(other, bill, apart):
+                _mark_part_paid(bill, other, ", which you marked done")
                 break
 
 
