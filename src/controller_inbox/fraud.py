@@ -1744,6 +1744,27 @@ def held_subject(subject: str) -> str:
     return HELD_SUBJECT if re.search(r"[\d$€£]", subject or "") else subject
 
 
+def subject_for_model(email: "EmailRecord") -> str:
+    """The subject as a model may have it. A reply to a held email, or a forward of it, repeats the held one's, so it is
+    left out of the copy ``as_model_reads`` makes."""
+    from controller_inbox.mail_words import without_lead
+
+    if attachments_locked(email):
+        return HELD_SUBJECT
+    if left_out_held(email) and without_lead(email.subject or "") != (email.subject or ""):
+        return "A reply or forward of an email held as possible payment fraud"
+    return email.subject
+
+
+def named_for_model(email: "EmailRecord", *, address: bool = False, marks: str = "“”") -> str:
+    """Who sent an email and its subject, as a line of a model's prompt says them. Of a held one it says only that it is
+    held: a scammer picks the name and the subject too. The page beside the answer shows you which email it is."""
+    if attachments_locked(email):
+        return "an email held as possible payment fraud"
+    who = email.sender_name or email.sender_email
+    return f"from {who}{f' <{email.sender_email}>' if address else ''} · {marks[0]}{subject_for_model(email)}{marks[1]}"
+
+
 def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord":
     """The email as a model may be given it. A reply quoting held mail keeps only what its sender wrote above the
     quote, and an email with held mail or its files attached goes without those, so a colleague's ordinary reply
@@ -1793,6 +1814,8 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
         email = store.get_email(str(row.get("email_id") or row.get("id") or ""))
         if email is not None and attachments_locked(email):
             new = {"summary": script_summary(email), "amount": None, "amount_label": "", "invoice": "", "why": "", "reasons": []}
+            # Nor its subject or who sent it: the row says that one is held, and what to do.
+            new |= dict.fromkeys(("title", "subject"), HELD_SUBJECT) | dict.fromkeys(("sender", "sender_name", "sender_email", "who", "from"), "")
             out.append(row | {key: value for key, value in new.items() if key in row})
             continue
         read = as_model_reads(store, email, near=near) if email is not None else None
@@ -1807,7 +1830,8 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
         fields = read.extracted
         due = task.due_date if task is not None else fields.primary_due
         new = {
-            "title": task.title if task is not None else read.subject,
+            "title": task.title if task is not None else subject_for_model(read),
+            "subject": subject_for_model(read),
             "summary": read.summary,
             "due": due,
             "amount": fields.primary_amount,

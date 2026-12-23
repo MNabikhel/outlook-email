@@ -204,7 +204,7 @@ def test_a_reply_quoting_held_mail_gives_the_model_only_its_own_words(store, set
     assert semantic.coverage(store, settings)["waiting"] == 0, "Setup counts what was indexed as indexed"
 
 
-def test_the_embedding_model_is_given_its_subject_and_sender_only(loaded, settings, monkeypatch):
+def test_the_embedding_model_is_given_nothing_of_it(loaded, settings, monkeypatch):
     from array import array
 
     from controller_inbox import semantic
@@ -214,7 +214,7 @@ def test_the_embedding_model_is_given_its_subject_and_sender_only(loaded, settin
     monkeypatch.setattr(semantic, "embed", lambda _s, texts, query=False: embedded.extend(texts) or [array("f", [1.0, 0.0]) for _ in texts])
     semantic.index_mail(loaded, settings)
     subject = loaded.get_email(HELD).subject
-    assert any(text.startswith(subject) for text in embedded), "it is still found by its subject"
+    assert embedded and not any(subject in text for text in embedded)
     assert not any(word in text.lower() for text in embedded for word in SAYS)
 
 

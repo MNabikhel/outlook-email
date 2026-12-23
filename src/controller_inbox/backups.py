@@ -395,7 +395,7 @@ def _copy(settings: Settings, target: Path, *, times: int = 1) -> Path:
     if not source.is_file():
         raise FileNotFoundError(f"{source} isn't there")
     target.parent.mkdir(parents=True, exist_ok=True)
-    needed = times * sum(path.stat().st_size for path in (source, _side(source, "-wal")) if path.exists())
+    needed = times * (source.stat().st_size + _size(_side(source, "-wal")))
     free = shutil.disk_usage(target.parent).free
     if free - needed < SPARE:
         raise NoRoom(f"the disk is almost full: a copy needs {_megabytes(needed)} and {_megabytes(free)} is free")
@@ -412,6 +412,15 @@ def _copy(settings: Settings, target: Path, *, times: int = 1) -> Path:
         for suffix in ("-wal", "-shm", "-journal"):
             _side(part, suffix).unlink(missing_ok=True)
     return target
+
+
+def _size(path: Path) -> int:
+    """How big a file is, 0 when it isn't there. SQLite deletes its "-wal" file by itself, so it is never looked for first
+    and measured after."""
+    try:
+        return path.stat().st_size
+    except FileNotFoundError:
+        return 0
 
 
 def _to_disk(path: Path) -> None:

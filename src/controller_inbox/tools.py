@@ -11,7 +11,7 @@ from datetime import datetime, timezone, tzinfo
 from controller_inbox import bills, on_hold, statements
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, render_markdown, write_digest_files
-from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, rows_as_model_reads, subject_for_model
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import CHECK_SAID, FOLDERS, FOLDER_LABELS
 from controller_inbox.profile import is_finance
@@ -103,8 +103,8 @@ def list_folder(store: Store, folder: str, *, limit: int = 50, tz: tzinfo = time
         "emails": [
             {
                 "email_id": email.id,
-                "subject": email.subject,
-                "sender": email.sender_name or email.sender_email,
+                "subject": subject_for_model(email),
+                "sender": "" if attachments_locked(email) else email.sender_name or email.sender_email,
                 # Of held mail, that it is held: nothing a model read in it before it was.
                 "summary": script_summary(email) if attachments_locked(email) else email.summary,
                 "category": email.category.value,

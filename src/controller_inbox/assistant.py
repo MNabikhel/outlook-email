@@ -65,7 +65,7 @@ from controller_inbox.config import Settings
 from controller_inbox.digest import new_since
 from controller_inbox.extract import extraction_failed
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import CAUTION_FLAGS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_advice, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import CAUTION_FLAGS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_advice, left_out_held, named_for_model, rows_as_model_reads, subject_for_model
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -1527,6 +1527,9 @@ def _fitted(body: str, limit: int, words: list[str]) -> str:
     return body[:limit].rsplit(" ", 1)[0] + " …"
 
 
+QUOTES = '""'
+
+
 def _source_block(
     number: int, email: EmailRecord, limit: int, *, on_screen: bool, brief: bool = False, tz=None, words: list[str] | None = None
 ) -> str:
@@ -1534,8 +1537,8 @@ def _source_block(
         return f"[{number}] Files the user added to this chat (not an email)\n" + agent.files_line(email)
     label = DOCUMENT_LABELS.get(email.category, email.category.value)
     head = (
-        f"[{number}] {agent.when_local(email.received_at, tz)} · from {email.sender_name or email.sender_email} · "
-        f"\"{email.subject}\" · {label} · {email.folder or 'unfiled'}" + (" · (open on screen)" if on_screen else "")
+        f"[{number}] {agent.when_local(email.received_at, tz)} · {named_for_model(email, marks=QUOTES)} · "
+        f"{label} · {email.folder or 'unfiled'}" + (" · (open on screen)" if on_screen else "")
     )
     if attachments_locked(email):
         # Held as possible payment fraud: that it is here, never what it says or what its files hold.
@@ -4857,7 +4860,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     ask_again_if_silent(settings)
     if llm_active(settings):
         body = re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()[:2500]
-        ask = f"Email from {email.sender_name or email.sender_email}\nSubject: {email.subject}\n\n{body}\n\n"
+        ask = f"Email from {email.sender_name or email.sender_email}\nSubject: {subject_for_model(email)}\n\n{body}\n\n"
         if instructions.strip():
             ask += f"The reply should: {instructions.strip()[:300]}\n"
         if careful:
@@ -4928,7 +4931,7 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     ask_again_if_silent(settings)
     if not llm_active(settings):
         return reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
-    theirs = f"Subject: {email.subject}\n\n{own_words(email.body_text or '')[:2500]}"
+    theirs = f"Subject: {subject_for_model(email)}\n\n{own_words(email.body_text or '')[:2500]}"
     ask = (
         f"Email from {email.sender_name or email.sender_email}\n{theirs}\n\nThe reply so far:\n\n{plain}\n\n"
         f"Change it so that it also says: {instructions}\nKeep every other sentence, number, date and [blank]. Write the whole reply."

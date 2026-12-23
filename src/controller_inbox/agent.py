@@ -33,7 +33,7 @@ from pathlib import Path
 from controller_inbox import answer_check, documents, file_kinds, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, held_among, left_out_held, says_held_words
+from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, held_among, left_out_held, named_for_model, says_held_words, subject_for_model
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
@@ -1384,9 +1384,10 @@ def _search_mail(ws: Workspace, query: str) -> str:
     lines = [f"Emails matching {query!r}{few}:"]
     for email in found:
         n = ws.number(email)
-        files = ", ".join(att.filename for att in ws.sources[n - 1].attachments[:5])  # as the model may read it
+        given = ws.sources[n - 1]  # as the model may read it
+        files = ", ".join(att.filename for att in given.attachments[:5])
         lines.append(
-            f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} · “{email.subject}”"
+            f"[{n}] {when_local(email.received_at, _zone(ws))} · {named_for_model(given)}"
             + (f" · files: {files}" if files else "")
             + (" · related in meaning, not by the same words" if email.id in by_meaning else "")
             + ((" · Warning: the user marked this as fraud." if marked_fraud(email.flags) else " · Warning: payment-detail change — verify by phone.") if is_fraud(email) else f" · {note}" if (note := caution_for_model(email)) else "")
@@ -1434,7 +1435,7 @@ def _open_email(ws: Workspace, email: EmailRecord) -> str:
         "\"part 2\" reads on, and find_in_file looks through all of it.]"
     )
     lines = [
-        f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} <{email.sender_email}> · “{email.subject}”",
+        f"[{n}] {when_local(email.received_at, _zone(ws))} · {named_for_model(email, address=True)}",
         # Marked as it is in the prompt's own list of emails: an email the model opens itself is no safer.
         _fraud_note(email) + body[:OPENED] + (more if len(body) > OPENED else ""),
     ]
@@ -1492,7 +1493,7 @@ def related_lines(ws: Workspace, email: EmailRecord) -> str:
         if other.id in found["new_domains"]:
             warn += " — Warning: this sender's domain is new to the conversation; check it is who it claims"
         who = f"{other.sender_name} <{other.sender_email}>" if other.sender_name and other.sender_email else other.sender_name or other.sender_email or "(no address)"
-        return f"[{ws.number(other)}] {when_local(other.received_at, _zone(ws))} · {who} · “{other.subject}” ({why}){warn}"
+        return f"[{ws.number(other)}] {when_local(other.received_at, _zone(ws))} · {who} · “{subject_for_model(as_model_reads(ws.store, other))}” ({why}){warn}"
 
     # The conversation's emails nearest the one open, not its oldest: the window ``related`` gives is centred on it.
     thread = [other for other in found["thread"] if other.id != email.id]
