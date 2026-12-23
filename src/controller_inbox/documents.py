@@ -36,7 +36,7 @@ logging.getLogger("pypdf").setLevel(logging.ERROR)
 logging.getLogger("pdfminer").setLevel(logging.ERROR)
 
 # Raise when attachments read differently, so text stored by an older reader is read again.
-READER_VERSION = "23"
+READER_VERSION = "24"
 MAX_TEXT = 400_000
 MAX_PDF_PAGES = 300
 MAX_SHEETS = 40
@@ -617,6 +617,7 @@ def docx_text(data: bytes) -> str:
     if refused := _office_refusal(data):
         return refused
     document = open_docx(data)
+    hidden = mark_hidden(document)
     top, bottom = docx_margins(document)
     lines = _docx_lines(top)
     lines += [""] if lines else []
@@ -624,6 +625,8 @@ def docx_text(data: bytes) -> str:
     foot = _docx_lines(bottom)
     lines += ["", *foot] if foot else []
     for title, notes in docx_notes(document):
+        for _number, note in notes:
+            hidden(note)
         said = [" ".join(_docx_lines(_docx_blocks(note))).strip() for _number, note in notes]
         lines += ["", f"{title} in the document:"] + [f"- {text}" for text in said if text]
     comments = _docx_comments(document)
@@ -632,6 +635,89 @@ def docx_text(data: bytes) -> str:
     if any("[deleted:" in line for line in lines):
         lines.insert(0, TRACKED)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+# Put round the text of a run Word doesn't show, until its paragraph is put together.
+_UNSEEN, _SEEN = "\ue000", "\ue001"
+_UNSEEN_RE = when_used("\ue000([^\ue000\ue001]*)\ue001")
+# How a .docx's text says that words are hidden in the document. As with a hidden sheet, they are no amount, day or
+# number of it (``extract.on_show``), and are still checked for fraud.
+HIDDEN_TEXT = "[hidden text: "
+HIDDEN_TEXT_RE = when_used(r"\[hidden text: ([^\]\n]*)\]")
+
+
+def _said_hidden(text: str) -> str:
+    """``text`` with its hidden runs, which ``mark_hidden`` marked, said as ``[hidden text: …]``."""
+    if _UNSEEN not in text:
+        return text
+    text = re.sub(f"{_SEEN}([ \t]*){_UNSEEN}", r"\1", text)  # runs side by side are one
+    return _UNSEEN_RE.sub(lambda m: "\n".join(f"{HIDDEN_TEXT}{line.replace(']', ')')}]" if line.strip() else line for line in m[1].split("\n")), text)
+
+
+def mark_hidden(document):
+    """Mark the text of every run Word doesn't show (its "Hidden" mark, set on the run or by its style), in the body,
+    headers and footers. Returns the function that does the same for another part, such as a footnote."""
+    styles = {}
+    defaults = False
+    normal = {}
+    try:
+        root = document.styles.element
+        for style in root.iterchildren(f"{_W}style"):
+            styles[style.get(f"{_W}styleId")] = style
+            if style.get(f"{_W}default") in ("1", "true", "on"):
+                normal[style.get(f"{_W}type")] = style.get(f"{_W}styleId")
+        defaults = bool(_vanish(root.find(f"{_W}docDefaults/{_W}rPrDefault/{_W}rPr")))
+    except Exception:  # noqa: BLE001 - a file without its styles part
+        pass
+
+    def of_style(name) -> bool | None:
+        seen = set()
+        while name in styles and name not in seen:  # the nearest style that says so, up what each is based on
+            seen.add(name)
+            if (said := _vanish(styles[name].find(f"{_W}rPr"))) is not None:
+                return said
+            based = styles[name].find(f"{_W}basedOn")
+            name = based.get(f"{_W}val") if based is not None else None
+        return None
+
+    def named(element, path: str, kind: str):
+        found = element.find(path) if element is not None else None
+        return found.get(f"{_W}val") if found is not None else normal.get(kind)
+
+    def hides(run) -> bool:
+        if (said := _vanish(run.find(f"{_W}rPr"))) is not None:
+            return said
+        paragraph = next(run.iterancestors(f"{_W}p"), None)
+        table = next(run.iterancestors(f"{_W}tbl"), None)
+        said = [
+            of_style(named(run, f"{_W}rPr/{_W}rStyle", "character")),
+            of_style(named(paragraph, f"{_W}pPr/{_W}pStyle", "paragraph")),
+            of_style(named(table, f"{_W}tblPr/{_W}tblStyle", "table")) if table is not None else None,
+        ]
+        if all(one is None for one in said):
+            return defaults
+        return sum(one is True for one in said) % 2 == 1  # two styles that both hide show it again, as in Word
+
+    def mark(element) -> None:
+        for run in element.iter(f"{_W}r"):
+            if hides(run):
+                for text in run.iter(f"{_W}t"):  # a text box in a hidden run is hidden with it
+                    if text.text and not text.text.startswith(_UNSEEN):
+                        text.text = f"{_UNSEEN}{text.text}{_SEEN}"
+
+    mark(document.element.body)
+    for section in document.sections:
+        for name in ("header", "footer", "first_page_header", "first_page_footer", "even_page_header", "even_page_footer"):
+            part = getattr(section, name)
+            if not part.is_linked_to_previous:
+                mark(part._element)
+    return mark
+
+
+def _vanish(properties) -> bool | None:
+    """What run properties say of hiding: True, False, or None when they don't say."""
+    found = properties.find(f"{_W}vanish") if properties is not None else None
+    return None if found is None else found.get(f"{_W}val", "true") not in ("0", "false", "off")
 
 
 def _docx_lines(blocks) -> list[str]:
@@ -706,7 +792,9 @@ _DELETED = when_used(r"\[deleted: [^\]\n]*\]")
 def without_deletions(text: str) -> str:
     """``text`` without what a Word draft's tracked changes deleted (``[deleted: …]``, as docx_text marks it). The
     note stays in the file's text for reading it, but a figure struck out is never a field: "Total due:
-    [deleted: $12,500.00]$10,250.00" is due $10,250.00."""
+    [deleted: $12,500.00]$10,250.00" is due $10,250.00. Words hidden in the document are taken out too."""
+    if HIDDEN_TEXT in text:
+        text = HIDDEN_TEXT_RE.sub("", text)
     return _DELETED.sub("", text) if "[deleted: " in text else text
 
 
@@ -755,7 +843,7 @@ def _docx_runs(element, parts: list[str]) -> None:
 def _docx_paragraph(element) -> str:
     parts: list[str] = []
     _docx_runs(element, parts)
-    text = re.sub(r"\s*\x00[\x00\s]*", "\n", "".join(parts)).strip()
+    text = _said_hidden(re.sub(r"\s*\x00[\x00\s]*", "\n", "".join(parts)).strip())
     if not text:
         return ""
     style = element.find(f"{_W}pPr/{_W}pStyle")
@@ -876,7 +964,7 @@ def xlsx_text(data: bytes) -> str:
         lines.append(f"Workbook with {len(sheets)} sheet{'s' if len(sheets) != 1 else ''}: {summary}")
         if names:
             lines.append("Named ranges: " + "; ".join(f"{k} = {v}" for k, v in names[:30]))
-        read = [_read_sheet(ws, values[ws.title]) for ws in sheets[:MAX_SHEETS]]
+        read = [_read_sheet(ws, values[ws.title], formulas.epoch) for ws in sheets[:MAX_SHEETS]]
         # One formula with a result of its own, on any sheet, says the results in the file are Excel's.
         worked_out = any(sheet.worked_out for sheet in read)
         for sheet in read:
@@ -922,6 +1010,51 @@ class SheetRow:
     hidden: bool = False
     # The cells that would read otherwise as headings (``_as_heading``): "2025" for a year written "2,025".
     periods: dict[int, str] = field(default_factory=dict)
+    # Cells that hold a plain whole number that could be a day as Excel counts them, with that day.
+    days: dict[int, date] = field(default_factory=dict)
+
+
+# What names a day. "Due" alone doesn't: under it can stand the amount due.
+_DAY_HEADING = when_used(
+    r"(?i)(?:(?:invoice|inv\.?|bill(?:ing)?|issued?|statement|order|ship(?:ping|ped)?|service|posting)[ \t]+)?date|"
+    r"(?:payment[ \t]+|net[ \t]+)?due[ \t]+date|date[ \t]+due|(?:pay(?:able)?|due)[ \t]+(?:by|on)"
+)
+_FIRST_YEAR, _LAST_YEAR = 2015, 2040
+
+
+def _as_day(value, number_format, epoch) -> date | None:
+    """The day an unformatted whole number is in Excel's count (46374), within the years a bill could name."""
+    from openpyxl.utils.datetime import from_excel
+
+    if not _is_figure(value) or number_format not in (None, "General", "0") or not 30000 < value < 60000 or value != int(value):
+        return None
+    day = from_excel(int(value), epoch)
+    return day.date() if _FIRST_YEAR <= day.year <= _LAST_YEAR else None
+
+
+def _write_days(rows: list[SheetRow]) -> None:
+    """Write as a day each such number that stands beside or under a label saying it is one. The label beside it
+    decides; only a cell with no words beside it takes the heading over its column."""
+
+    def names_day(text: str) -> bool:
+        return _DAY_HEADING.fullmatch(text.strip().rstrip(" :")) is not None
+
+    # Each column's heading so far: the last words in it, forgotten at a blank row.
+    over: dict[int, str] = {}
+    last = 0
+    for row in rows:
+        if row.number > last + 1:
+            over = {}
+        last = row.number
+        for column, day in row.days.items():
+            beside = row.cells.get(column - 1, "") if column - 1 not in row.days else ""
+            worded = any(c.isalpha() for c in beside)
+            if names_day(beside) or ((not worded or column - 1 not in over) and names_day(over.get(column, ""))):
+                row.cells[column] = day.isoformat()
+                row.periods.pop(column, None)
+        for column, value in row.cells.items():
+            if column not in row.days and any(c.isalpha() for c in value):
+                over[column] = value
 
 
 # What ends a row that is hidden in the sheet.
@@ -1236,7 +1369,7 @@ class _SheetRead:
     zeros: list[tuple[dict[int, str], int, str]]
 
 
-def _read_sheet(formula_sheet, value_sheet) -> _SheetRead:
+def _read_sheet(formula_sheet, value_sheet, epoch) -> _SheetRead:
     from openpyxl.utils import get_column_letter, range_boundaries
 
     try:
@@ -1257,6 +1390,7 @@ def _read_sheet(formula_sheet, value_sheet) -> _SheetRead:
     for index, (frow, vrow) in enumerate(zip(formula_sheet.iter_rows(max_col=MAX_COLUMNS), value_sheet.iter_rows(max_col=MAX_COLUMNS))):
         cells: dict[int, str] = {}
         periods: dict[int, str] = {}
+        days: dict[int, date] = {}
         bold = len(rows) < _HEADER_SEARCH
         for column, cell in enumerate(frow):
             raw = getattr(cell, "value", None)
@@ -1282,6 +1416,8 @@ def _read_sheet(formula_sheet, value_sheet) -> _SheetRead:
                 value = value if value is not None else raw
                 shown = _formatted(value, number_format)
                 figures = figures or (_is_figure(value) and value != 0)
+                if day := _as_day(value, number_format, epoch):
+                    days[column + 1] = day
             if shown:
                 cells[column + 1] = shown
                 bold = bold and bool(getattr(getattr(cell, "font", None), "b", False))
@@ -1293,7 +1429,8 @@ def _read_sheet(formula_sheet, value_sheet) -> _SheetRead:
             more += 1
             continue
         number = next((cell.row for cell in frow if getattr(cell, "row", None)), index + 1)
-        rows.append(SheetRow(number, cells, bold, number in hidden_rows, periods))
+        rows.append(SheetRow(number, cells, bold, number in hidden_rows, periods, days))
+    _write_days(rows)
     _fill_merged_down(rows, merged)
     try:
         min_col, min_row, max_col, max_row = range_boundaries(declared)
@@ -1458,6 +1595,7 @@ def xls_text(data: bytes) -> str:
     hidden sheets and rows."""
     import xlrd
     from openpyxl.utils import get_column_letter
+    from openpyxl.utils.datetime import CALENDAR_MAC_1904, CALENDAR_WINDOWS_1900
 
     from controller_inbox.sheet_preview import _xls_format
 
@@ -1481,6 +1619,7 @@ def xls_text(data: bytes) -> str:
         for r in range(sheet.nrows):
             cells: dict[int, str] = {}
             periods: dict[int, str] = {}
+            days: dict[int, date] = {}
             bold = len(rows) < _HEADER_SEARCH
             for c in range(min(sheet.ncols, MAX_COLUMNS)):
                 cell = sheet.cell(r, c)
@@ -1493,11 +1632,14 @@ def xls_text(data: bytes) -> str:
                     bold = bold and _xls_bold(book, cell)
                     if period := _as_heading(value, shown, number_format):
                         periods[c + 1] = period
+                    if day := _as_day(value, number_format, CALENDAR_MAC_1904 if book.datemode else CALENDAR_WINDOWS_1900):
+                        days[c + 1] = day
             if cells:
                 if len(rows) >= MAX_ROWS:
                     rows_left = sheet.nrows - r
                     break
-                rows.append(SheetRow(r + 1, cells, bold, bool(getattr(row_marks.get(r), "hidden", 0)), periods))
+                rows.append(SheetRow(r + 1, cells, bold, bool(getattr(row_marks.get(r), "hidden", 0)), periods, days))
+        _write_days(rows)
         # xlrd gives a merged range as its first row, the row after its last, and the same for its columns.
         merged = getattr(sheet, "merged_cells", None) or []
         _fill_merged_down(rows, [(first + 1, top + 1, after, below) for top, below, first, after in merged])

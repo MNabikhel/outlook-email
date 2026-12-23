@@ -259,9 +259,11 @@ def extract_actions(
     elif "bank_change_caution" in flags and not waits:
         # Cleared as not fraud, or from someone you trust: no block, but changed bank details still get a call,
         # first, and as urgent as the email.
+        another_way = "paid_another_way" in flags
         add(
-            "Confirm the bank-detail change by phone before paying",
-            "Bank details on this email changed. Call a number you already have before paying the new account.",
+            "Confirm the new way of paying by phone first" if another_way else "Confirm the bank-detail change by phone before paying",
+            "This email asks for payment to go another way than before. Call a number you already have before you send money, bank details or a payment form."
+            if another_way else "Bank details on this email changed. Call a number you already have before paying the new account.",
             as_of.isoformat(),
             max(importance, Importance.HIGH, key=_RANK.index),
             "caution_rule",
@@ -688,6 +690,10 @@ def extract_actions(
             if question not in asked and not any(question.strip() in item.detail for item in items):
                 add(f"Answer: {_title_from_sentence(question)}", question.strip(), day_asked(question), importance if importance != Importance.LOW else Importance.MEDIUM, "reply")
 
+    if "pay_list" in flags and not items and not held and not waits:
+        add(f"Pay what is listed in the file from {who}: {subject}", "The email asks for payment of what is on its list. Open the file: these are not added to Bills to pay.",
+            due, _due_priority(due, as_of, Importance.HIGH), "body")
+
     if "worth_a_look" in flags and not items and not held and not waits:
         add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
             due, _due_priority(due, as_of, Importance.MEDIUM), "look")
@@ -700,6 +706,27 @@ def extract_actions(
                 items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
 
     return items
+
+
+# "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
+_PAY_A_LIST = when_used(
+    r"\bpayment\s+(?:run|list|batch)\b|\bneeds?\s+(?:paying|to\s+be\s+paid)\b|\b(?:invoices|vendors|bills|these|items)\s+(?:\w+\s+){0,2}?to\s+(?:be\s+)?(?:paid|pay)\b|\bpay\s+when\s+you\s+can\b",
+    re.IGNORECASE,
+)
+# It is told of, or kept from being paid.
+_PAYS_NONE = when_used(
+    r"\b(?:no\s+(?:action|need)|(?:your|my|our)\s+(?:records|reference|information)|for\s+(?:reference|information)|fyi|paid\s+(?:last|yesterday|on)|(?:we|i|was|were|been)\s+paid|"
+    r"went\s+(?:out|through)|already|done|complete\w*|processed|released|review|check(?:ed)?\s+(?:the|this|these|it)|reconcil\w+|before\s+(?:i|we)|from\s+(?:mon|tues|wednes|thurs|fri)day|no\s+\w+\s+to\s+pay|pay\s+attention|last\s+(?:week|month)|do\s*n[o'\u2019]?t|not\s+(?:yet\s+)?(?:to\s+)?(?:be\s+)?(?:pay|paid)|hold\s+off|nothing)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_to_pay_a_list(own: str) -> bool:
+    """Whether an email's own words ask for what is on a list to be paid."""
+    said = _sentences(own)
+    if any(re.search(r"(?i)\b(?:no\s+action|do\s*n[o'\u2019]?t\s+pay|hold\s+off)\b", one) for one in said):
+        return False
+    return any(_PAY_A_LIST.search(one) and not _PAYS_NONE.search(one) and not one.rstrip().endswith("?") for one in said)
 
 
 def tasks_before(email: EmailRecord) -> list[ActionItem]:

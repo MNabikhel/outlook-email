@@ -1311,6 +1311,9 @@ _NEW_IN_22 = {
     ".xlsb", ".ppt", ".heic", ".heif", ".rar", ".7z",
 }
 _REREAD = {".pdf", ".pptx", ".xlsx", ".xlsm", ".xls", ".csv", ".tsv"} | _NEW_IN_22
+# What version 24 reads differently: words a Word file hides, and a workbook's days that were numbers (2015 to 2040).
+_HIDES_WORDS = {".docx", ".docm", ".dotx"}
+_A_DAY_AS_A_NUMBER = when_used(r"(?<![\d.,])(?:4[2-9]|5[01]),?\d{3}(?![.,]?\d)")
 _MAX_REREAD_BYTES = 40_000_000
 
 
@@ -1454,13 +1457,18 @@ def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
     file can take an hour. Version 20 only cuts a very long file elsewhere (sheet by sheet); version 21 only reads the
     euro sign that was lost from some PDFs, whose figures then had no sign at all; version 22 only reads Word files, web
     pages saved as .xls and the kinds in ``_NEW_IN_22`` differently; version 23 only parts the cells of a .tsv elsewhere
-    (and reads turned pages, which a file's old text can't tell). A later version that reads files differently must leave
-    this out."""
+    (and reads turned pages, which a file's old text can't tell); version 24 says which words a Word file hides, and writes
+    a day that a workbook has as a number ("46374") as a day. A later version that reads files differently must leave this
+    out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    if READER_VERSION != "23" or before not in ("19", "20", "21", "22"):
+    if READER_VERSION != "24" or before not in ("19", "20", "21", "22", "23"):
         return False
     suffix = Path(filename).suffix.lower()
+    if suffix in _HIDES_WORDS or (suffix in (".xlsx", ".xlsm", ".xls") and _A_DAY_AS_A_NUMBER.search(text)):
+        return False
+    if before == "23":
+        return True
     if suffix == ".tsv":
         return False
     if before == "22":

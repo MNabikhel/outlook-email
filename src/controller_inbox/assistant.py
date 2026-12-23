@@ -3221,6 +3221,10 @@ def answer_stream(
     standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
     event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings, store), "mode": "model" if use_model else "lookup"}
+    if not use_model:
+        for card, email in zip(event["sources"], sources):
+            if left_out_held(as_model_reads(store, email)):
+                card["held_before"] = True
     # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
     # from): said above the answer. Among the rest of what was looked at, only once the answer names it
     # (``warned_when_cited``).
@@ -3398,7 +3402,11 @@ def answer_stream(
             if reloaded := ensure_context(settings):
                 yield {"type": "step", "text": reloaded}
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
+        ws.call["held"] = ws.turned_held
         yield from _own_first(_model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today), state)
+    except HeldMeanwhile:
+        yield {"type": "mode", "mode": "safety", "note": ""}
+        yield {"type": "revise" if state["wrote"] else "delta", "text": HELD_MEANWHILE}
     except Exception as exc:  # any model failure falls back to the lookup answer
         if hung_up():  # the user stopped the answer: the call failed for that, and nobody reads what would follow
             return
@@ -3924,9 +3932,18 @@ def _had_longest_wait(state: dict, settings: Settings, exc: Exception) -> bool:
     )
 
 
+HELD_MEANWHILE = "An email this answer was reading has just been held as possible payment fraud, so the answer stops here. Check that email by phone first."
+
+
+class HeldMeanwhile(Exception):
+    """An email the answer reads from was held after the question was asked: nothing more goes to the model."""
+
+
 def _calling(call: dict | None, messages: list[dict]) -> None:
     """Note the call about to go to the model (its prompt's size, when it went), for the offer of more time."""
     if call is not None:
+        if (held := call.get("held")) is not None and held():
+            raise HeldMeanwhile
         call.update(tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, started=time.monotonic())
 
 

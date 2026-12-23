@@ -109,9 +109,9 @@ LABELS = {
     "look_alike_sender": "The sender's address is almost, but not quite, one you know",
     "favour_asked": "From an outside address, wants something it doesn't name and says not to call",
     "sign_in_asked": "Asks you to sign in or give details on a page that may not be the real one",
-    "unordered_fee": "Looks like an official fee, from a private office you never heard from: maybe nobody ordered it",
+    "unordered_fee": "A fee from an office you haven't heard from: maybe nobody ordered it",
     "own_reply_outside": "Shows your company's address, but replies go to somebody outside",
-    "call_this_number": "Says you were charged, and to call a number to stop it",
+    "call_this_number": "Says you are being charged, and to call a number to stop it",
     "release_fee": "Asks for a small fee through a link, to release a parcel or settle a toll",
     "gift_cards": "Asks for gift cards",
     "account_numbers": "Gives account or routing numbers",
@@ -247,7 +247,7 @@ HEARSAY_RE = when_used(
     r"fraudsters?|criminals?|scammers?|imp[oe]stors?)\b[^.,;:!?\n]{0,60}?"
     r"\b(?:claim(?:s|ed|ing)?|say(?:s|ing)?|said|stat(?:es|ed|ing)|purport(?:s|ed|ing)?|tell(?:s|ing)?|told|"
     r"pretend(?:s|ed|ing)?|suggest(?:s|ed|ing)?|advis(?:es|ed|ing)|notif(?:y|ies|ied|ying)|inform(?:s|ed|ing)?)"
-    r"(?:\s+(?:you|us|to\s+you|to\s+us|that))*(?:\s+(?:our|the|their|its|my))?\s*$",
+    r"(?:\s+(?:you|us|to\s+you|to\s+us|that))*(?:\s+(?:our|the|their|its|my|an?\s+(?:vendor|supplier)['’]s))?\s*$",
     re.I,
 )
 # "Emails claiming our vendors have new bank details and asking you to pay into a different account": nobody says of
@@ -442,7 +442,9 @@ class FraudCheck:
             call = not bank and not gifts and not passed_on and any(item.key in ASKS for item in self.signals)
             follows = any(item.key == "follows_held" for item in self.signals)
             passed_on += ["follows_held_mail"] if follows else []
-            return ["payment_caution", *(["bank_change_caution"] if bank else []), *(["gift_card_request"] if gifts else []),
+            # Only another way to pay: no account of theirs changed, so the words shown don't say one did.
+            route = ["paid_another_way"] if bank == {"payment_route"} else []
+            return ["payment_caution", *(["bank_change_caution"] if bank else []), *route, *(["gift_card_request"] if gifts else []),
                     *(["call_first", *(key for key in trick_shapes.TRICKS if any(item.key == key for item in self.signals))] if call else []), *passed_on]
         return passed_on
 
@@ -1567,6 +1569,19 @@ def held_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
         if attachments_locked(email) or carries.quotes or carries.files:
             found.add(email.id)
     return found
+
+
+def held_file_marks(store: "Store") -> tuple[set[str], set[str]]:
+    """What the files of held mail are known by (the SHA-256 of each, and of its text), so that a copy of one is known
+    wherever it turns up."""
+    ids = store.held_ids()
+    gone = store.held_gone(ids)
+    digests = {digest for held in gone.values() for digest in held["files"]}
+    said = {key for held in gone.values() for key in held["texts"]}
+    for email in store.get_emails([one for one in ids if one not in gone]).values():
+        digests |= {att.sha256 for att in email.attachments if att.sha256}
+        said |= {key for att in email.attachments if (key := text_key(att.extracted_text))}
+    return digests, said
 
 
 def _held_file_name(filename: str, number: int) -> str:

@@ -1298,7 +1298,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/chats")
     def chat_list(q: str = "", limit: int = 100):
         """The past conversations, the newest ``limit`` of them, and how many there are (``total``)."""
-        rows = store.list_chats(q[:100], limit=-1)
+        rows = chats.search(store, q[:100])
         return JSONResponse({"chats": rows[: max(1, limit)], "total": len(rows)})
 
     @app.post("/chats")
