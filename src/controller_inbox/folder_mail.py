@@ -25,8 +25,10 @@ from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
 from controller_inbox import backups, config, links, long_scans, sealed, tnef, trouble, unread_files
+from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
+from controller_inbox.digest import write_digest_files
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
@@ -313,10 +315,14 @@ def restore_sample(store: Store, settings: Settings, report: dict, now: datetime
     file never leaves an empty board. Returns whether the sample check is still done."""
     if store.real_mail_count():
         return True
+    from controller_inbox.cli import DEMO_NOW, make_digest
     from controller_inbox.pipeline import ingest_demo
 
     try:
         ingest_demo(store, settings, now=now)
+        # Its digest went with it too (``remove_sample``), so it is written again, as loading the sample writes it.
+        as_of = local_today(settings.tz, DEMO_NOW)
+        write_digest_files(make_digest(store, settings, as_of=as_of, now=DEMO_NOW.astimezone(settings.tz)), settings.digest_dir, as_of.isoformat())
     except Exception:
         log.warning("Couldn't restore the sample mailbox", exc_info=True)
     report.pop("sample_cleared", None)

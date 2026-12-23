@@ -6,6 +6,8 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
+from controller_inbox import folder_mail
+from controller_inbox.cli import DEMO_NOW
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.folder_mail import ingest_folder, remove_sample
@@ -81,3 +83,23 @@ def test_a_sample_file_open_elsewhere_is_left_without_an_error(loaded: Store, se
     ingest_folder(loaded, settings, report=report)
     assert report["sample_cleared"] and not report.get("failed")
     assert files[0].exists() and not files[-1].exists()
+
+
+def test_a_sample_put_back_has_its_files_again(loaded: Store, settings: Settings, monkeypatch):
+    """Your first email couldn't be read after all, so the sample comes back: with its attachments and its digest."""
+    files = _sample_files(loaded, settings)
+    digest = _digest(loaded, settings, DEMO_NOW)
+    real = folder_mail.process_message
+
+    def fails_on_yours(raw, *args, **kwargs):
+        if not raw.id.startswith("demo-"):
+            raise ValueError("couldn't read it")
+        return real(raw, *args, **kwargs)
+
+    monkeypatch.setattr(folder_mail, "process_message", fails_on_yours)
+    _drop(settings, "Invoice AC-100")
+    report: dict = {}
+    ingest_folder(loaded, settings, report=report)
+    assert report["failed"] and not report.get("sample_cleared")
+    assert all(path.exists() for path in files + digest)
+    assert loaded.latest_digest()
