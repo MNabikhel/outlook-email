@@ -665,7 +665,7 @@ def extract_actions(
             items = [replace(item, due_date=min(listed)) if item.due_date is None and item.source == "invoice" else item for item in items]
         if asked_day:
             # On a bill with no number the day has to be one to pay by, not that of the work ("swapped it on Friday").
-            pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from)
+            pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from) or _day_before_a_penalty(own, read_from, written)
             items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and not (dated and item.source == "invoice") and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
     body_tasks = any(item.source in ("body", "w9") for item in items)
     if "asks_you" in flags and not body_tasks and not held and not waits and [item.source for item in items] in (["tax"], ["audit"], ["payroll"]) and mail_words.open_question(own):
@@ -760,6 +760,14 @@ def extract_actions(
 
 
 _THE_LIST = when_used(r"\b(?:each|the\s+following|these)\s+items?\b|\b(?:attached|request)\s+list\b|\blist\s+of\s+(?:additional\s+)?(?:items|requests|documents)\b|\bdates?\s+(?:shown|listed)\b|\bfollowing\s+by\b|close\s+calendar", re.IGNORECASE)
+
+
+_PENALTY = when_used(r"\bpenalt(?:y|ies)\b", re.IGNORECASE)
+
+
+def _day_before_a_penalty(own: str, as_of: date, written: date | None) -> str | None:
+    """A tax notice read as a bill: the day counted out before a penalty is still the day to act by."""
+    return next((day for part in _sentences(own) if _PENALTY.search(part) and (day := within_days(part, as_of=as_of, written=written))), None)
 
 
 # "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
