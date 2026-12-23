@@ -268,7 +268,26 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
         cost_codes.refresh(store, settings, email_ids=filed)
     if turned:
         fraud.recheck_passed_on(store, settings, turned, ctx=ctx)
+    if row["corrected_category"] == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value:
+        _drop_held_before(store, fraud.domain_of(row["sender_email"] or ""))
     return len(filed)
+
+
+def _drop_held_before(store: Store, domain: str) -> None:
+    """Mail that a payment-instruction lesson was passed over for still says one was marked: once no correction teaches
+    that of its sender, it no longer does."""
+    held = DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
+    for email_id in store.email_ids_from(domain=domain) if domain else []:
+        while (email := store.get_email(email_id)) is not None and HELD_BEFORE in email.importance_reasons:
+            teaches = lambda row: row["corrected_category"] == held and not trusted_since(store, row, sender_email=email.sender_email)  # noqa: E731
+            if match_correction(store, sender_email=email.sender_email, subject=email.subject, fits=teaches):
+                break
+            email.importance_reasons = [reason for reason in email.importance_reasons if reason != HELD_BEFORE]
+            try:
+                store.upsert_email(email)
+            except Changed:  # filed again this moment: the note comes off what it is now
+                continue
+            break
 
 
 def apply_learned(classification: Classification, correction: dict, *, own: bool = False) -> Classification:
@@ -398,6 +417,7 @@ def _carry_out(store: Store, settings: Settings, email: EmailRecord, corrected: 
         "subject": email.subject,
         "created_at": now.astimezone(timezone.utc).replace(microsecond=0).isoformat(),
     }
+    taught_held = (store.email_correction(email.id) or {}).get("corrected_category") == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value
     store.add_correction(row)
     export_training(store, settings)
     from controller_inbox import calendar_events, cost_codes, fraud, pipeline
@@ -424,6 +444,8 @@ def _carry_out(store: Store, settings: Settings, email: EmailRecord, corrected: 
 
     cost_codes.refresh(store, settings, email_ids=[email.id])
     payapp.settle(store, settings, store.get_email(email.id) or email, now=now)
+    if taught_held and corrected != DocumentType.PAYMENT_INSTRUCTION_CHANGE:
+        _drop_held_before(store, fraud.domain_of(row["sender_email"]))
     return row
 
 

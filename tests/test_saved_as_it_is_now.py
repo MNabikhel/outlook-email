@@ -237,7 +237,7 @@ WHERE = {
     "fraud.held_email_gone": "copy gone", "fraud.reassess_email": "recheck", "fraud.refile_checked": "refile",
     "fraud.recheck_passed_on": "same number", "fraud.record_fraud_verdict": "same number",
     "fraud._recheck_one": "report",
-    "learn._file_corrected": "correct", "learn.forget": "forget",
+    "learn._file_corrected": "correct", "learn.forget": "forget", "learn._drop_held_before": "forget",
     "overnight._read_waiting": "model reads",
     "payapp._set_tasks": "pay app",
     "pipeline._add_files": "a file more", "pipeline._read_message": "another copy", "pipeline._refile_others": "same number",

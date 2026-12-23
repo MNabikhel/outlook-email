@@ -1454,6 +1454,10 @@ def _held_files_alone(store: "Store", email: "EmailRecord", held: list[HeldText]
             if row["held"] and row["sha256"] not in clean and row["id"] in came and came[row["id"]].before(email.received_at or "")]
 
 
+# Kept per email: the model's reading of it was made with the quoted thread left out (``as_model_reads``).
+READ_CUT = "read_cut:"
+
+
 def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable[str]", *, ctx: TrustContext | None = None,
                       now: datetime | None = None) -> None:
     """The mail that passes these emails on, checked and filed again now that they are held or no longer held: its
@@ -1494,6 +1498,12 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
         email = store.get_email(email_id)
         if email is not None and not attachments_locked(email):
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
+            earlier = [text for text in held if text.before(email.received_at or "")]  # no later one can be quoted
+            if earlier and not store.get_state(READ_CUT + email.id) and _carried(store, email, HeldNear({email.id}, earlier)).quotes:
+                # What a model said of it before may be the held email's words: it is read again without them.
+                store.forget_ai_links(email.id)
+                if email.model_status == "bionic":
+                    email = refile_checked(store, settings, email, ctx=ctx, now=now)
             if any(is_invitation(att) for att in email.attachments):
                 calendar_events.follow_hold(store, settings, email, now=now, again=True)
 
@@ -2089,6 +2099,8 @@ def record_fraud_verdict(
         if domain in FREEMAIL:
             raise ValueError(f"{domain} is a free email service anyone can use. Trust the sender's address instead.")
     at = _stamp(now)
+    # Not fraud on an email you taught as a payment-instruction change takes that lesson back.
+    taught_held = verdict == "safe" and (store.email_correction(email.id) or {}).get("corrected_category") == "payment_instruction_change"
     before = store.fraud_check(email.id)
     ctx = trust_context(store, settings)
     signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
@@ -2150,6 +2162,10 @@ def record_fraud_verdict(
         store.set_state(_RECHECKS_KEY, json.dumps([one for one in notes if not (one["id"] == left and scope == "email")]), conn=conn)
     if scope != "email":
         changed += _recheck_or_leave(store, settings, left, wait=wait, now=now)
+    if taught_held:
+        from controller_inbox.learn import _drop_held_before
+
+        _drop_held_before(store, domain)
     email = store.get_email(email.id) or email
     return {"email": email, "check": store.fraud_check(email.id), "changed": changed, "scope": scope, "verdict": verdict}
 

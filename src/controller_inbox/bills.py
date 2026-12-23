@@ -488,6 +488,15 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         vendor, who, pictured = printed, f"from {sender}", f"A picture sent from a personal address: check that the bill is from {printed}"
     elif printed:
         who = f"the invoice says {printed}"
+    # The name you showed on the file stands for it. What it was read as still tells its copies.
+    read_as = "" if vendor.startswith("Vendor not read") else vendor
+    taught = fields.taught.get("vendor") or {}
+    shown = " ".join(str(taught.get("value") or "").split()) if not locked and taught.get("by") == "you" else ""
+    if shown:
+        vendor = shown
+        who = via or (f"from {sender}" if email.sender_email and not invoices.same_name(shown, sender) else "")
+        if not vendor_key or vendor_key.startswith(f"{vendors.PAPER}~"):
+            vendor_key = vendors.of_paper(email, ours, ("", ""), shown)
     notes = ["It says nothing is due"] if settled else []
     if pictured:
         notes.append(pictured)
@@ -537,6 +546,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # Which of the email's files it is, when it brings several.
         "file": invoice.file_name,
         "vendor": vendor,
+        "_read_as": (read_as or vendor).casefold(),
+        "_named": bool(shown),
         "vendor_email": "" if via else email.sender_email,
         # Whose bill it is, whatever name stands on it (vendors.py); "" when that can't be told. And the company it prints.
         "vendor_key": vendor_key,
@@ -1010,6 +1021,12 @@ def _other_part(bill: dict[str, Any], other: dict[str, Any]) -> bool:
     return bill["id"] == other["id"] and bill["key"] != other["key"] or bill["_part"] != other["_part"] and bill["due"] != other["due"]
 
 
+def _same_name_on(bill: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two bills are under one vendor's name, as shown now or as first read. When you showed a name on each,
+    those names say it: two you named apart are not one vendor's, however their senders are called."""
+    return bill["vendor"].casefold() == other["vendor"].casefold() or bill["_read_as"] == other["_read_as"] and not (bill["_named"] and other["_named"])
+
+
 def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]]) -> set[str]:
     """Another copy of a bill (the same number and amount) is counted once: the first received is the bill, or, when
     that one is from too long ago to be in the total, the first that is ("Second notice", with a new day). With the same number and another amount both count
@@ -1043,7 +1060,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 continue
             what = (bill["amount"], bill["currency"])
             others = [other for other in kept if other["id"] not in apart.get(bill["id"], ()) and not _other_part(bill, other)]  # not those you said are another bill
-            theirs = [other for other in others if alike(bill, other["_from"], other["_sha256"]) or other["vendor"].casefold() == bill["vendor"].casefold()]
+            theirs = [other for other in others if alike(bill, other["_from"], other["_sha256"]) or _same_name_on(bill, other)]
             if first := next((other for other in theirs if (other["amount"], other["currency"]) == what), None):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, ONE_COUNTED, (first["id"], first["key"])
                 continue
@@ -1385,7 +1402,7 @@ def _mark_kin(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayA
                 if other["id"] in apart:
                     continue
                 if (not links.one_senders(bill["invoice"]) or bill["_from"] == other["_from"] or (bill["_sha256"] and bill["_sha256"] == other["_sha256"])
-                        or bill["vendor"].casefold() == other["vendor"].casefold()):
+                        or _same_name_on(bill, other)):
                     join(bill, other)
             by_number[key].append(bill)
         if bill["pay_app"] and (one := apps.get((bill["id"], bill["key"]))) and one.n:
