@@ -866,7 +866,8 @@
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
     // The keys are in the box from here on: what is typed next goes into the reply.
-    if (!box.contains(button)) text.focus({ preventScroll: true });
+    // Also from Write it again, which is switched off while it writes and would drop them.
+    if (!box.contains(button) || document.activeElement === button) text.focus({ preventScroll: true });
     const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = true;
