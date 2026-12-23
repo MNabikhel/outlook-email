@@ -1271,7 +1271,8 @@ _OF_THEM = when_used(
 # "When?", "how much?", "who from?": a question with nothing in it but the asking.
 _BARE = when_used(
     r"^\W*(?:(?:and|so|but|ok|okay)\W+)*(?:by when|from whom|from who|who|when|why|where|how much|how many|which ones?)"
-    r"(?:\s+(?:exactly|from|sent|due|in total|total|again|though|then))?\W*$",
+    r"(?:\s+(?:exactly|from|sent|due|in total|total|again|though|then))?\W*$|"
+    r"^\W*(?:(?:and|so|but|ok|okay)\W+)*(?:for\s+what|what\s+for|since\s+when|from\s+when|which\s+(?:one\s+)?is\s+(?:the\s+)?(?:older|oldest|newer|newest))\W*$",
     re.I,
 )
 # "Anything from Priya about it?", "which invoices did they send?": a look through all mail.
@@ -1288,6 +1289,8 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
     those emails don't have, looks through all mail, or asks about the calendar, the day or CloseDesk itself."""
     if not before or _HELP.search(question) or _ALL_MAIL.search(question) or asks_about_meetings(question):
         return []
+    if _BARE.search(question):  # "since when?", "which is older?": nothing but the question
+        return before
     of_those = _SOME_OF.search(question) is not None
     if _ELSEWHERE.search(re.sub(r"\balso\b|\bother\s+than\b" if of_those else r"\balso\b", " ", question, flags=re.I)):
         return []
@@ -1656,9 +1659,9 @@ _ASKS_ON = when_used(r"^\W*(?:(?:and|so|ok|okay)\W+)?(?:when(?:\s+(?:is|are)\s+(
 def _deadlines(question: str, earlier: list[tuple[str, list[str]]]) -> list[str]:
     """What is asked about coming deadlines, in the words that are read: two questions when meetings are asked too."""
     if asked_now := _DEADLINES_COMING.match(question):
-        return ["what meetings are coming up?", "what is coming due?"] if asked_now["meetings"] else ["what is coming due?"]
-    if (day := _A_DAY_ALONE.match(question)) and earlier and (last := _DEADLINES_COMING.match(earlier[-1][0].strip())) and last["meetings"]:
-        return [f"what meetings do I have {day['day']}?", f"what is due {day['day']}?"]
+        return ["what meetings are coming up?", "what deadlines are coming up?"] if asked_now["meetings"] else ["what deadlines are coming up?"]
+    if (day := _A_DAY_ALONE.match(question)) and earlier and (last := _DEADLINES_COMING.match(earlier[-1][0].strip())):
+        return ([f"what meetings do I have {day['day']}?"] if last["meetings"] else []) + [f"what is due {day['day']}?"]
     return []
 
 
@@ -1672,7 +1675,7 @@ def _read_on(question: str, earlier: list[tuple[str, list[str]]], also: Callable
     for text, before in [*earlier[-8:], (question, [])]:
         text = _with_due(text.strip())
         if _DEADLINES_COMING.match(text):
-            text = "what is coming due?"
+            text = "what deadlines are coming up?"
         listing = bool(_BILLS_ASKED.search(whole) or _ADD_UP.match(whole)) or bills_asked.asks_who_is_owed(whole) or bills_asked.asks_what_is_owed(whole) or bills_asked.owes_one(whole) or asks_about_meetings(whole) or asked.names_came(whole)
         if bills_asked.asks_who_is_owed(whole):  # "and the least?"
             text = re.sub(r"\bthe\s+(most|least)\b", lambda match: "the largest" if match[1].lower() == "most" else "the smallest", text, flags=re.I) if len(text) < 60 else text

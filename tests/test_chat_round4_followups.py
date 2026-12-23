@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from test_chat_owed import filled, talk  # noqa: F401 - fixtures
 
 
@@ -21,7 +23,7 @@ def test_deadlines_coming_are_what_is_coming_due(talk):  # noqa: F811
 
 def test_meetings_or_deadlines_does_not_leave_the_deadlines_out(talk):  # noqa: F811
     said = talk("what meetings or deadlines are coming?")
-    assert "SE-2201" in said, said
+    assert "TC-20418" in said and "already overdue" in said, said
     said = talk("what about tomorrow?")
     assert "TC-20418" in said and "None of the emails that match" not in said, said
 
@@ -31,3 +33,10 @@ def test_the_next_vendor_is_still_summed_after_asking_when(talk):  # noqa: F811
     talk("when?")
     said = talk("and Lakeside?")
     assert "You owe **Lakeside Tooling** $2,310.00" in said, said
+
+
+@pytest.mark.parametrize("asked", ["for what?", "since when?", "and which is older?"])
+def test_a_short_follow_up_is_about_the_last_answer(talk, asked):  # noqa: F811
+    talk("how much do we owe Summit?")
+    said = talk(asked)
+    assert set(talk.ids) == {"S1", "S2"}, said
