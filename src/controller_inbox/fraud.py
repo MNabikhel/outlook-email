@@ -1028,12 +1028,6 @@ def assess(
         # "Not fraud" lifts the block, a reported sender's too, but a request to change bank details still gets a
         # phone call before anyone pays, as it would from someone you trust.
         level = "caution" if keys & ({"bank_change"} | SOFT_BANK) else "none"
-    elif (
-        "bank_change" in keys and domain not in FREEMAIL and _names_no_account(f"{subject}\n{own}")
-        and not keys & (SOFT_BANK | {"gift_cards", "account_numbers", "lookalike_domain", "display_name_spoof", "reply_to_mismatch", "account_passed_on"})
-    ):
-        # A lockbox or an office that moved, or instructions still to come: a phone call before paying, not a block.
-        level = "caution"
     elif keys & CORE:
         # The sender asks, in their own words, to change bank details or buy gift cards: that blocks
         # unless you trust them. From someone trusted it is still worth a phone call.
@@ -1139,18 +1133,6 @@ def _file_of_held(store: "Store", email: "EmailRecord") -> str:
         ):
             return f"“{read[row['sha256']]}”"
     return ""
-
-
-# A sentence that says what stays as it is says nothing about what moved.
-_UNCHANGED_RE = when_used(r"[^.!?\n]*\b(?:not\s+changing|no\s+changes?|unchanged|(?:stays?|remains?)\s+the\s+same)\b[^.!?\n]*", re.I)
-_ACCOUNT_WORDS_RE = when_used(r"\b(?:account|acct|a/c|bank\w*|routing|aba|iban|swift|bic|sort\s+code|ach|wires?|eft|deposit|zelle|coordinates)\b", re.I)
-_MOVED_RE = when_used(r"\b(?:lock\s?box|p\.?\s?o\.?\s+box|(?:mailing|remittance|street|office)\s+address|remittance\s+instructions|(?:office|we(?:\s+have|'ve)?)\s+moved)\b", re.I)
-
-
-def _names_no_account(said: str) -> bool:
-    """Whether what moved is where post or cheques go, with no bank or account spoken of."""
-    said = _UNCHANGED_RE.sub(" ", said)
-    return bool(_MOVED_RE.search(said)) and not _ACCOUNT_WORDS_RE.search(said)
 
 
 def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:

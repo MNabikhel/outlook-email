@@ -316,23 +316,6 @@ def test_reading_a_page_again_sends_nothing_once_the_mail_is_held(store, setting
     assert sent == [1] and result.held and not result.failed
 
 
-@pytest.mark.parametrize("subject,body", [
-    ("New remittance address effective October 1", "Hi Pat,\n\nPlease note our lockbox is moving. Effective October 1, mail checks to Ostrander Steel Supply, PO Box 30118, Chicago IL 60630. Our bank account for ACH is not changing."),
-    ("Remittance address update", "Our office moved. New mailing address for payments: 48 Foundry Road, Suite 2, Dayton OH 45402. Please update your vendor file. No change to bank information."),
-    ("New lockbox for Hollis Electric", "Beginning next month please send checks to our new lockbox: Hollis Electric Inc, Lockbox 4492, PO Box 850001, Philadelphia PA 19178. Thank you!"),
-    ("Ostrander is now part of Meridian Metals", "Nothing changes until January 1: keep paying open invoices as usual. After that, Meridian will send new remittance instructions, which you should verify by phone."),
-])
-def test_a_move_that_gives_no_account_is_cautioned_not_held(store, settings, subject, body):
-    email = _mail(store, settings, "m1", subject=subject, sender="ar@ostrandersteel.example", body=body)
-    assert "fraud_risk" not in email.flags and "payment_caution" in email.flags
-
-
-def test_a_move_of_the_bank_account_is_still_held(store, settings):
-    email = _mail(store, settings, "m2", subject="New remittance address", sender="ar@ostrandersteel.example",
-                  body="We have changed banks. Please send ACH payments to our new bank account and mail checks to PO Box 30118.")
-    assert "fraud_risk" in email.flags
-
-
 def test_vouchers_whose_back_numbers_are_wanted_are_gift_cards(store, settings):
     email = _mail(store, settings, "g1", subject="Quick one", sender="boss.name@gmail.com",
                   body="Morning, could you grab vouchers for the offsite winners, 6 x $200, and send me the numbers on the back once bought?")
