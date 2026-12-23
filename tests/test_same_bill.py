@@ -268,3 +268,30 @@ def test_different_bills_leaves_one_marked_paid_as_done(store, settings, client)
     client.post(f"/api/mail/{first}/done", json={"done": True})
     client.post(f"/api/mail/{again}/copy", json={"answer": "different"})
     assert store.is_done(first) and not store.is_done(again)
+
+
+@pytest.mark.parametrize("amount", ["1,650.00", "950.00"])
+def test_same_bill_after_the_first_was_marked_done_asks_when_the_amounts_differ(store, settings, client, monkeypatch, amount):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: TODAY)
+    first = read(store, settings, "a")
+    client.post(f"/api/mail/{first}/done", json={"done": True})
+    again = read(store, settings, "b", amount=amount, hours=5)
+    box = same_bill.view(store, settings, store.get_email(again), TODAY)
+    assert box["paid_differs"] and not box["which"]  # there is no open one to close: the done one holds, or this one stays
+    page = client.get(f"/inbox/{again}").text
+    assert "Same bill: close this copy" not in page and "Same bill: keep this one" not in page
+    assert "the amount you marked done holds, close this one" in page and "leave this one open" in page
+    refused = client.post(f"/api/mail/{again}/copy", json={"answer": "same"})
+    assert refused.status_code >= 400 and not store.is_done(again)
+    assert _bills(store, settings)[0]["totals"] == [f"${amount}"]
+    assert client.post(f"/api/mail/{again}/copy", json={"answer": "other"}).status_code == 200
+    assert store.is_done(again) and _bills(store, settings)[0]["totals"] == []
+
+
+def test_same_bill_after_the_first_was_marked_done_is_one_button_when_the_amount_is_the_same(store, settings, client, monkeypatch):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: TODAY)
+    first = read(store, settings, "a")
+    client.post(f"/api/mail/{first}/done", json={"done": True})
+    again = read(store, settings, "b", hours=5)
+    assert not same_bill.view(store, settings, store.get_email(again), TODAY)["which"]
+    assert client.post(f"/api/mail/{again}/copy", json={"answer": "same"}).status_code == 200 and store.is_done(again)

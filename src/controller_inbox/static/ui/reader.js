@@ -216,13 +216,14 @@ function copyBox(d, ctx) {
             { class: "row-actions" },
             c.bills > 1
               ? h("a", { class: "btn btn-sm", href: "/app/bills", dataset: { nav: "" } }, "Mark it in Bills to pay")
-              : c.which
+              : c.which || c.paid_differs
                 ? null
                 : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
             // With another amount, which of the two is to be paid is for the user to say.
             c.which ? btn(`Same bill: keep this one, close the ${c.others.length + c.more > 1 ? "others" : "other"}`, { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
-            c.which && c.bills <= 1 ? btn("Same bill: keep the other, close this one", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
-            btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
+            (c.which || c.paid_differs) && c.bills <= 1 ? btn(c.which ? "Same bill: keep the other, close this one" : "Same bill: the amount you marked done holds, close this one", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
+            btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) }),
+            c.paid_differs && c.bills <= 1 ? h("p", { class: "muted" }, "If this amount holds instead, leave this one open: it stays in Bills to pay.") : null
           )
     )
   );
