@@ -333,9 +333,12 @@ def bills_leaving(store: Store, settings: Settings, email_id: str, today: date) 
 
 def mark_done(store: Store, email_id: str, done: bool) -> int:
     """Mark an email done, or not done after all: one that was put away until later is again (``later.shown`` says until
-    when). How many of its tasks that closed or opened with it."""
+    when). How many of its tasks that closed or opened with it. Undoing what is no longer so (a task on it was reopened
+    since, in another tab) is refused: its other tasks stay ticked, so it can't be said to be undone."""
     if not store.has_email(email_id):
         raise Missing(email_id)
+    if not done and not store.is_done(email_id):
+        raise Invalid(notice="done-changed")
     return store.set_done(email_id, done)
 
 

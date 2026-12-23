@@ -3176,7 +3176,7 @@ def answer_stream(
     if plain_talk and (read_as := talk_on.reworded(store, settings, question, earlier or [], day)):
         question, before, earlier = read_as, None, None
         yield {"type": "step", "text": f"Read as: {question}"}
-    elif plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day)) is not None:
+    elif plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day, talk_on.asked_before(earlier or []))) is not None:
         text, named = said
         emails = store.get_emails(named)
         cards = source_cards([emails[one] for one in named if one in emails], settings)
@@ -3212,7 +3212,7 @@ def answer_stream(
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
     focus = _unworded_rows(store, focus or [])
-    if day and uploads is None and (told := page_asks.answer(store, settings, typed, day)) is not None:
+    if day and uploads is None and (told := page_asks.answer(store, settings, typed, day, open_email=bool(email_id))) is not None:
         # "What did I put off?", "how is month end looking?": as that page has it.
         yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup", "applied": None}  # only the whole question is answered so
         yield {"type": "delta", "text": told.text}
@@ -4392,13 +4392,30 @@ def _checked(
     result = answer_check.review(answer, material=[*read["material"], own], files=read["files"], bills=_bills_owed(ws, today, answer))
     if result.changed(answer):
         yield {"type": "revise", "text": result.text}
-    checks = result.checks + claim_check.check(said or answer, **read, mail=_mail_read(ws), own=[own, *ws.told, *ws.evidence, *ws.worked.values()], today=today)
+    mail = _mail_read(ws)
+    checks = result.checks + claim_check.check(said or answer, **read, mail=mail, own=[own, *ws.told, *ws.evidence, *ws.worked.values()], today=today)
+    if checks:
+        checks = claim_check.without_worked_out(checks, result.text, _bills_read(ws, today), mail)
     # The warning above names the words that claim it: said once is enough.
     if claimed_changes(result.text, ws.question) and not any(claim_check.CANT in one for one in checks):
         checks = [NOTHING_CHANGED, *checks]
     if checks:
         # Each marked as a warning (a figure to check before relying on it) or not (a correction made).
         yield {"type": "check", "items": answer_check.check_items(checks)}
+
+
+def _bills_read(ws: agent.Workspace, today: str) -> list[tuple[str, float, str]]:
+    """Each bill among the emails read, as Bills to pay has it: (vendor, amount, the email's words). Held mail is left out."""
+    try:
+        day = date.fromisoformat(today[:10])
+    except ValueError:
+        return []
+    read = {email.id: f"{email.subject}\n{email.body_text}" for email in ws.sources if not agent.attachments_locked(email)}
+    return [
+        (row["vendor"], float(row["amount"]), read[row["id"]])
+        for row in bills_asked._every_bill(ws.store, ws.settings, day)
+        if row["id"] in read and row["amount"] is not None and row["counted"]
+    ]
 
 
 def _mail_read(ws: agent.Workspace) -> list[tuple[str, str]]:

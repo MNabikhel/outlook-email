@@ -15,7 +15,7 @@ SOURCE = "money_look"
 
 # A sum said without its unit: "two hundred and five altogether", "call it one eighty five".
 _SPOKEN = when_used(
-    r"\b(?:\d[\d,]*\s+(?:quid|bucks)|\d[\d,]*(?=\s+to\s+pay\b)|(?<![\d./:-])\d{1,5}\.\d\d(?![\d/:%-]|\.\d)|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\s-](?:one|two|three|four|five|six|seven|eight|nine)(?=\s*[,.;])|(?:a|one|two|three|four|five|six|seven|eight|nine|eleven|twelve)\s+(?:hundred|thousand)(?:\s+(?:and\s+)?(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)?[\s-]?(?:one|two|three|four|five|six|seven|eight|nine)?)?(?:\s+hundred)?"
+    r"\b(?:\d[\d,]*\s+(?:quid|bucks)|\d[\d,]*(?=\s+to\s+pay\b)|(?<![\d.,/:-])(?:\d{1,3}(?:,\d{3})+|\d{1,5})\.\d\d(?![\d/:%-]|\.\d)|(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\s-](?:one|two|three|four|five|six|seven|eight|nine)(?=\s*[,.;])|(?:a|one|two|three|four|five|six|seven|eight|nine|eleven|twelve)\s+(?:hundred|thousand)(?:\s+(?:and\s+)?(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)?[\s-]?(?:one|two|three|four|five|six|seven|eight|nine)?)?(?:\s+hundred)?"
     r"|(?:one|two|three|four|five|six|seven|eight|nine)\s+(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[\s-](?:one|two|three|four|five|six|seven|eight|nine))?(?=\s*[,.;]))\b",
     re.IGNORECASE,
 )
@@ -30,6 +30,7 @@ _ASKS = when_used(
     re.IGNORECASE,
 )
 _NOTHING_WANTED = when_used(
+    r"\b(?:do\s+not|don['\u2019]t)\s+(?:need|have)\s+to\s+do\s+anything\b|\b(?:pay|paid)\s+by\s+direct\s+debit\b|\bauto-?pay\b|"
     r"\bno\s+(?:action|payment|reply)\s+(?:is\s+)?(?:needed|required|due)\b|\bnothing\s+(?:to\s+pay|is\s+due|due|for\s+you\s+to\s+do)\b|\bthank(?:s|\s+you)\s+for\s+(?:your|the)\s+(?:payment|order|purchase|donation|gift)\b|"
     r"\b(?:we(?:'ve|\s+have)?\s+received|has\s+been\s+(?:paid|received|charged|processed))\b|\bunsubscribe\b|\bpaid\s+in\s+full\b|\bwill\s+be\s+(?:debited|charged|collected|taken|deposited|credited)\b|\bwe(?:'ll|\s+will)\s+(?:pay|send|refund|credit)\b",
     re.IGNORECASE,

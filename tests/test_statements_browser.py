@@ -6,7 +6,7 @@ import pytest
 
 from controller_inbox import web
 from liveserver import serving
-from test_statements import _today, fill  # noqa: F401 - the day the tests are on
+from test_statements import _earlier, _sent, _statement, _today, fill  # noqa: F401 - the day the tests are on
 
 DRAFT = ".draft .draft-text"
 
@@ -76,3 +76,21 @@ def test_asking_for_the_missing_invoices_takes_the_keyboard_to_the_draft(mailbox
     page.keyboard.press("Enter")
     page.wait_for_function(f"() => document.querySelector('{DRAFT}')?.value.includes('RC-2212')")
     assert page.evaluate(f"document.activeElement === document.querySelector('{DRAFT}')")
+
+
+@pytest.mark.browser
+def test_a_long_statement_prints_every_line(store, settings, page):
+    """The card shows twelve lines and "Show all 20" on screen; paper can't be clicked, so it has all twenty."""
+    _earlier(store, settings)
+    _sent(store, settings, _statement(tuple((f"RC-{3000 + n}", f"11/{n + 1:02d}/2026", f"{100 + n}.00") for n in range(20))))
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(f"{base}/app/mail/stmt")
+        rows = page.locator("#rd-statement .stmt").first.locator("li:visible")
+        rows.first.wait_for()
+        assert rows.count() == 12
+        page.emulate_media(media="print")
+        assert rows.count() == 20
+        page.emulate_media(media="screen")
+        assert rows.count() == 12
+        page.click("#rd-statement button:has-text('Show all 20')")
+        assert rows.count() == 20 and page.locator("#rd-statement button:has-text('Show all')").count() == 0

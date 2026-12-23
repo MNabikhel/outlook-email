@@ -396,7 +396,7 @@ function statementCheck(d, ctx) {
   const rows = s.rows.map((row, at) =>
     h(
       "li",
-      { hidden: at >= STATEMENT_ROWS ? true : null },
+      { class: at >= STATEMENT_ROWS ? "unshown" : null },
       line(row, row.text),
       row.can_have ? btn("We have it", { class: "btn-sm stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: () => have(row.number, true) }) : null,
       row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `Undo: we have ${row.number}`, onclick: () => have(row.number, false) }) : null
@@ -404,7 +404,7 @@ function statementCheck(d, ctx) {
   );
   const all = rows.length > STATEMENT_ROWS
     ? btn(`Show all ${rows.length}`, { class: "btn-sm btn-quiet", onclick: (event) => {
-        rows.forEach((row) => (row.hidden = false));
+        rows.forEach((row) => row.classList.remove("unshown"));
         event.currentTarget.remove();
       } })
     : null;

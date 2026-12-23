@@ -15,6 +15,8 @@ const OPEN_KEY = "closedesk-ws-chat";
 const NEWS_KEY = "closedesk-chat-news";
 const HINT = "Enter to send · Shift+Enter for a new line";
 const LOOK_AGAIN_MS = 2500;
+// A question typed and not sent, this tab's: it is in the box again after the page is loaded again.
+const TYPED_KEY = "closedesk-chat-typed";
 
 const store = {
   get(key) {
@@ -905,6 +907,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   /* ---------- Past conversations ---------- */
 
+  // The list from before shows while the new one is on its way: keys already on one of its buttons stay on that
+  // button, or go to the search box when it isn't listed any more.
+  function drawHistory(...rows) {
+    const held = historyList.contains(document.activeElement) ? document.activeElement : null;
+    const id = held?.closest(".chat-history-item")?.dataset.id;
+    const at = held?.classList.contains("chat-history-open") ? 0 : 1;
+    replace(historyList, ...rows);
+    if (!held) return;
+    const row = id && [...historyList.querySelectorAll(".chat-history-item")].find((item) => item.dataset.id === id);
+    ((row && row.querySelectorAll("button")[at]) || historySearch).focus({ preventScroll: true });
+  }
+
   async function showHistory(limit = 100) {
     const query = historySearch.value.trim();
     let saved = [];
@@ -915,15 +929,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       total = got.total || 0;
     } catch (error) {
       const why = inSentence(error, (said) => `Past conversations couldn't be loaded (${said}).`);
-      replace(historyList, h("li", { class: "chat-history-empty", role: "status" }, why));
+      drawHistory(h("li", { class: "chat-history-empty", role: "status" }, why));
       return;
     }
     if (!saved.length) {
-      replace(historyList, h("li", { class: "chat-history-empty" }, query ? "No conversation mentions that." : "Your conversations will show up here."));
+      drawHistory(h("li", { class: "chat-history-empty" }, query ? "No conversation mentions that." : "Your conversations will show up here."));
       return;
     }
-    replace(
-      historyList,
+    drawHistory(
       saved.map((item) =>
         h(
           "li",
@@ -1071,6 +1084,26 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       if (atWork()) missed = true;
       else if (!isOpen()) loaded = false;
       else if (loaded) look(chatId);
+    }
+  });
+
+  try {
+    const typed = JSON.parse(sessionStorage.getItem(TYPED_KEY));
+    sessionStorage.removeItem(TYPED_KEY);
+    if (typed?.text) {
+      input.value = typed.text;
+      requestAnimationFrame(grow); // the box is as tall as the words in it
+      put = typed.about?.lead || "";
+    }
+  } catch (error) {
+    /* no storage: the box starts empty */
+  }
+  window.addEventListener("pagehide", () => {
+    try {
+      if (input.value.trim()) sessionStorage.setItem(TYPED_KEY, JSON.stringify({ text: input.value, about: put ? { lead: put } : null }));
+      else sessionStorage.removeItem(TYPED_KEY);
+    } catch (error) {
+      /* no storage */
     }
   });
 
