@@ -93,3 +93,9 @@ def test_a_server_with_only_a_search_model_has_no_model_to_read_with(settings):
     with _server(settings, get=_listing("text-embedding-nomic-embed-text")):
         status = check_model(settings, use_cache=False)
     assert not status.active and "no model is loaded" in status.describe()
+
+
+def test_a_prompt_too_long_is_not_shown_as_the_servers_json(settings):
+    exc = local_llm.ContextOverflow('{"error": "greater than the context length"}')
+    said = failure_note(exc)
+    assert "{" not in said and "too long" in said

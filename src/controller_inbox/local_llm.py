@@ -3040,6 +3040,8 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
     if ran_out_of_memory(exc):
         advice = memory_advice(settings, offer) if settings is not None else MEMORY_ADVICE
         return "The local model ran out of memory before it could answer. " + advice
+    if isinstance(exc, ContextOverflow):  # its words are the server's JSON
+        return "This was too long for the local model to read at once. Give it a longer context in Settings → Local model."
     if isinstance(exc, CutShort):
         return "The connection to the local model closed before its reply was finished. Ask again."
     if isinstance(exc, ThinksTooLong):
