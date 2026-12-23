@@ -417,8 +417,8 @@ _AND_DO = when_used(
 # "Send me the schedule, confirm the balance and chase the waiver": a comma parts them too, when an "and" ends the list.
 _COMMA_DO = when_used(r"\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
 # The first half is no whole job of its own: "sign the form and mail the original", "pull the tickets and send me the total".
-_FIRST_HALF = when_used(r"\b(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
-_FINISHES = when_used(r"(?:find\s+out|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
+_FIRST_HALF = when_used(r"\b(?<!\bthe )(?<!\ba )(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
+_FINISHES = when_used(r"(?:find\s+out|approve|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
 
 # "... and make a list of what's missing", "and send the vendor a copy", "and run it again": of what the first half is about.
 _OF_THE_FIRST = when_used(r"[^,;.?!\n]*?\b(?:a\s+copy|copies|the\s+(?:original|total|result|answer)s?|again|a\s+list\s+of\s+what|a\s+new\s+one|give\s+(?:me|us)\s+a\s+(?:call|shout|ring|buzz|holler)|(?:after|afterwards|when\s+(?:it\s+is|it's|you're)\s+done)(?=\s*(?:[.!?]|$)))\b", re.IGNORECASE)
@@ -1839,6 +1839,29 @@ def wants_money_back(own: str) -> bool:
 
 
 _BESIDE = when_used(r"\b(?:also|another\s+(?:thing|question)|one\s+(?:more|other|last)\s+(?:thing|question|item)|(?:on\s+a\s+)?separate(?:ly|\s+note)|second(?:ly|\s+question|\s+thing)?[,:]|while\s+i\s+have\s+you|unrelated)\b", re.IGNORECASE)
+
+
+# A sentence that only asks after what another one asks for: "Could you send it by Friday?", "Does that work?"
+_OF_THE_SAME = when_used(r"\b(?:can|could|would|will)\s+you\s+(?:(?:please|also|just|kindly)\s+)*[a-z]+\s+(?:(?:me|us)\s+)?(?:it|them|this|that|these|those|one|both)\b|\bplease\s+[a-z]+\s+(?:it|them|this|that|these|those)\b", re.IGNORECASE)
+
+
+def several_asks(own: str) -> bool:
+    """Whether an email asks for more than one thing and says so itself: "also", "and can you", "two things". A second
+    sentence about the same thing, a courtesy and "if you have questions" are not counted."""
+    text = _straight(own)
+    parts = [part for part in sentences(text) if len(part) <= 400 and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)]
+    asks = [part for part in parts if _is_asked(part) or wants_work(part) or asks_for_something(part)]
+    if not asks:
+        return False
+    if any(len(asks_apart(part)) > 1 for part in asks if wants_work(part) or asks_for_something(part)) or any(_AND_ALSO_ASKS.search(part) for part in asks) or any(_SOME_THINGS.search(part) for part in parts):
+        return True
+    return any(_AND_ANOTHER.search(part) and not _OF_THE_SAME.search(part) and (part in asks or _WANTED_TOO.search(part)) for part in parts[1:])
+
+
+# A second ask joined to the first, and one that opens by saying it is another.
+_AND_ALSO_ASKS = when_used(r"\b(?:and|,)\s+(?:also\s+(?:can|could|would|will)\s+you|(?:can|could|would|will)\s+you\s+also|also\s+(?:please\s+)?(?:let|tell|send|drop|confirm|check|update)\b|\b(?:can|could|would|will)\s+you\b[^?\n]{0,160}\band\s+(?:drop|tell|let|send)\s+(?:me|us)\b)", re.IGNORECASE)
+_WANTED_TOO = when_used(r"\b(?:need|send|please)\b|\?\s*$", re.IGNORECASE)
+_AND_ANOTHER = when_used(r"^\W*(?:(?:and|oh)[\s,]+)?(?:also|one\s+(?:more|other)\s+thing|another\s+thing|second(?:ly)?|separately)\b|\b(?:can|could|would|will)\s+you\s+also\b", re.IGNORECASE)
 
 
 def questions_beside(own: str) -> list[str]:

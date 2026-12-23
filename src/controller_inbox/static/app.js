@@ -454,6 +454,7 @@
     try {
       drawerBody.innerHTML = html;
       bringBackReplies(drawerBody);
+      bringBackCorrection(drawerBody);
       sayRelease(drawerBody);
       drawerBody.scrollTop = 0;
       $(".drawer-close", drawer).focus({ preventScroll: true });
@@ -473,6 +474,72 @@
     markOpen(null);
     if (returnFocus && document.contains(returnFocus)) returnFocus.focus({ preventScroll: true });
     return true;
+  }
+
+  /* "Wrong category?" typed in the preview and not saved: it stays when the preview is closed, and when the save fails.
+     The workspace keeps it in the same place (ui/kept.js). */
+  const CORRECTING_KEY = "closedesk-correcting";
+  const CORRECT_PATH = /^\/inbox\/([^/]+)\/correct$/;
+  const correctionOf = (form) => `correction:${decodeURIComponent((form.getAttribute("action") || "").match(CORRECT_PATH)[1])}`;
+  const correcting = (root) => $$("form[action$='/correct']", root).filter((form) => CORRECT_PATH.test(form.getAttribute("action")));
+
+  function keepCorrection(event) {
+    const form = event.target.closest?.("form[action$='/correct']");
+    if (!form || !CORRECT_PATH.test(form.getAttribute("action"))) return;
+    const { category, reason } = form.elements;
+    const chosen = category.options[category.selectedIndex].defaultSelected ? "" : category.value;
+    const notes = keptNotes();
+    if (chosen || reason.value) notes.set(correctionOf(form), { open: true, category: chosen, reason: reason.value });
+    else notes.delete(correctionOf(form));
+    try {
+      sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
+    } catch (error) {
+      /* no storage: it lasts as long as the preview */
+    }
+  }
+  drawer?.addEventListener("input", keepCorrection);
+  drawer?.addEventListener("change", keepCorrection);
+
+  function bringBackCorrection(root) {
+    const notes = keptNotes();
+    for (const form of correcting(root)) {
+      const left = notes.get(correctionOf(form));
+      if (!left) continue;
+      if (left.category) form.elements.category.value = left.category;
+      form.elements.reason.value = left.reason || "";
+      if (left.open) form.closest("details").open = true;
+    }
+  }
+
+  // Which one was sent, for the page that comes next: saved, its words go; not saved, Back opens the preview again.
+  document.addEventListener("submit", (event) => {
+    const form = event.target;
+    if (event.defaultPrevented || !CORRECT_PATH.test(form.getAttribute("action") || "")) return;
+    try {
+      sessionStorage.setItem(CORRECTING_KEY, JSON.stringify({ kept: correctionOf(form), at: here(), preview: Boolean(drawer?.contains(form)) }));
+    } catch (error) {
+      /* no storage here */
+    }
+  });
+
+  function afterCorrection() {
+    let sent = null;
+    try {
+      sent = JSON.parse(sessionStorage.getItem(CORRECTING_KEY));
+      sessionStorage.removeItem(CORRECTING_KEY);
+    } catch (error) {
+      return;
+    }
+    if (!sent) return;
+    if (arrived.redirectCount && ["corrected", "corrected-safe"].includes(noticed)) {
+      const notes = keptNotes();
+      notes.delete(sent.kept);
+      try {
+        sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
+      } catch (error) {
+        /* no storage here */
+      }
+    } else if (sent.preview && arrived.type === "back_forward" && sent.at === here()) openPreview(sent.kept.slice("correction:".length));
   }
 
   /* ---------- Open original, draft a reply ---------- */
@@ -588,11 +655,14 @@
       const form = event.target;
       const by = event.submitter;
       let asks = by && by.dataset.asks;
-      let lets = "This email will no longer be held, and its files will open.";
+      let lets = (by && by.dataset.lets) || "This email will no longer be held, and its files will open.";
+      // What the page tells CloseDesk was asked: nothing, until OK.
+      const asked = $("input[data-asked]", form);
+      if (asked && !form.dataset.sure) asked.value = "0";
       // On Fraud check, trusting a domain that held mail is from.
       if (by && form.dataset.heldDomains) {
         const domain = form.elements.domain.value.trim().toLowerCase().replace(/^.*@/, "");
-        if (form.dataset.heldDomains.split(" ").includes(domain)) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
+        if (form.dataset.heldDomains.split(" ").some((held) => held === domain || held.endsWith(`.${domain}`))) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
       }
       if (!asks || form.dataset.sure) return;
       event.preventDefault();
@@ -601,6 +671,7 @@
       sure(`${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
         if (!yes) return;
         form.dataset.sure = "1";
+        if (asked) asked.value = "1";
         form.requestSubmit(by);
       });
     },
@@ -613,7 +684,13 @@
      before anything is sent. The server releases nothing without that yes. */
   const releases = (form) => form.elements.category.value !== "payment_instruction_change";
   function sayRelease(root = document) {
-    $$("form[data-held]", root).forEach((form) => ($("button", form).textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn"));
+    $$("form[data-held]", root).forEach((form) => {
+      const button = $("button", form);
+      button.textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn";
+      // A release is asked first as the fraud check's answers are (``sure``, above), with Cancel where the keys are.
+      if (releases(form)) button.dataset.asks = "Not fraud?";
+      else delete button.dataset.asks;
+    });
   }
   sayRelease();
   window.addEventListener("pageshow", () => sayRelease()); // Back, with another category still chosen
@@ -623,11 +700,13 @@
     if (event.defaultPrevented || !form.hasAttribute("data-held")) return;
     let yes = $("input[name='release']", form);
     if (!yes) form.append((yes = Object.assign(document.createElement("input"), { type: "hidden", name: "release" })));
-    yes.value = "";
-    if (!releases(form)) return;
-    if (!window.confirm("Not fraud? This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.")) return event.preventDefault();
-    yes.value = "1";
+    // Only a press that was asked about reaches here with a release (the question stops the others).
+    yes.value = releases(form) && event.submitter?.dataset.asks ? "1" : "";
   });
+  // How long something has been is counted from when the page opened, not by the computer's clock: set back an hour or
+  // a day, that would make every wait here last as long.
+  const tick = () => performance.now();
+
   /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
      correction isn't learned from twice. With something else chosen meanwhile, it is sent. */
   const sent = new Map();
@@ -637,8 +716,8 @@
     const button = event.submitter || form;
     const says = new URLSearchParams(new FormData(form)).toString();
     const before = sent.get(button);
-    if (before && before.says === says && Date.now() - before.at < 30000) return event.preventDefault();
-    sent.set(button, { says, at: Date.now() });
+    if (before && before.says === says && tick() - before.at < 30000) return event.preventDefault();
+    sent.set(button, { says, at: tick() });
   });
   window.addEventListener("pageshow", () => sent.clear()); // Back to this page: its buttons work again
   /* CloseDesk may have been closed while this page stayed open: the browser would put its own error page in this one's
@@ -648,16 +727,16 @@
      usual is told it is still at it. */
   const SLOW = 3000;
   // A page just loaded came from it a moment ago; one that Back brought may be the browser's own copy.
-  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? 0 : Date.now(), asked: null };
+  const server = { gone: false, at: performance.getEntriesByType("navigation")[0]?.type === "back_forward" ? -Infinity : tick(), asked: null };
   const settled = new WeakSet(); // the forms let through after the wait
 
   function askAnswering(now = false) {
     if (server.asked) return server.asked;
-    if (!now && !server.gone && Date.now() - server.at < 3000) return Promise.resolve(true);
+    if (!now && !server.gone && tick() - server.at < 3000) return Promise.resolve(true);
     server.asked = fetch("/static/icon.svg?answering", { method: "HEAD", cache: "no-store" })
       .then(() => false, () => true)
       .then((gone) => {
-        Object.assign(server, { gone, at: Date.now(), asked: null });
+        Object.assign(server, { gone, at: tick(), asked: null });
         return !gone;
       });
     return server.asked;
@@ -719,16 +798,16 @@
   });
 
   let slow = 0;
-  let sentAt = 0; // when a form was sent whose answer isn't here yet
+  let sentAt = -Infinity; // when a form was sent whose answer isn't here yet
   window.addEventListener("submit", (event) => {
     if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
     clearTimeout(slow);
-    sentAt = Date.now();
+    sentAt = tick();
     slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
   });
   window.addEventListener("pagehide", () => {
     clearTimeout(slow);
-    sentAt = 0;
+    sentAt = -Infinity;
   });
 
   document.addEventListener("submit", keepPlace);
@@ -767,6 +846,29 @@
     }
   }
 
+  // The month-long copy of each reply as this tab last saw or wrote it: one that reads otherwise was written somewhere
+  // else, and isn't written over (ui/kept.js does the same).
+  const seen = new Map();
+  const words = (one) => (one && (one.text.trim() || one.ask.trim()) ? JSON.stringify([one.text, one.ask]) : "");
+
+  function sayApart(box, apart) {
+    let said = $(".draft-apart", box);
+    if (!said) {
+      if (!apart) return;
+      said = Object.assign(document.createElement("p"), { className: "note draft-apart", textContent: "This reply was changed somewhere else, in another tab say. What you type here is kept in this tab only. " });
+      said.setAttribute("role", "status");
+      const mine = Object.assign(document.createElement("button"), { type: "button", className: "tiny ghost", textContent: "Keep this one instead" });
+      mine.addEventListener("click", () => {
+        seen.set(replyKey(box), words(keptReplies().get(replyKey(box))));
+        box.dataset.typed = "1";
+        keepReply(box);
+      });
+      said.append(mine);
+      $(".draft-text", box).before(said);
+    }
+    said.hidden = !apart;
+  }
+
   function keptReplies() {
     try {
       return new Map(JSON.parse(localStorage.getItem(REPLIES_KEY) || "[]").filter(([, one]) => Date.now() - one.at < REPLY_DAYS * 86400000));
@@ -797,11 +899,15 @@
       safety: box.classList.contains("safety"),
       typed: Boolean(box.dataset.typed),
     };
-    notes.set(replyKey(box), reply);
+    const replies = keptReplies();
+    const theirs = words(replies.get(replyKey(box)));
+    const apart = reply.typed && Boolean(theirs) && theirs !== seen.get(replyKey(box)) && theirs !== words(reply);
+    notes.set(replyKey(box), apart ? { ...reply, apart } : reply);
+    sayApart(box, apart);
     try {
       sessionStorage.setItem(KEPT_KEY, JSON.stringify([...notes]));
-      if (!reply.typed) return;
-      const replies = keptReplies();
+      if (!reply.typed || apart) return;
+      seen.set(replyKey(box), words(reply));
       replies.delete(replyKey(box));
       // Emptied, there are no words of yours left to stay.
       if (reply.text.trim() || reply.ask.trim()) replies.set(replyKey(box), { ...reply, at: Date.now() });
@@ -825,14 +931,19 @@
     const notes = keptNotes();
     const replies = keptReplies();
     $$(".draft-box[data-draft-for]", root).forEach((box) => {
-      const reply = replies.get(replyKey(box)) || notes.get(replyKey(box)); // typed in another tab since: the newer one
+      const own = notes.get(replyKey(box));
+      const reply = (!own?.apart && replies.get(replyKey(box))) || own; // typed in another tab since: the newer one
+      seen.set(replyKey(box), reply?.apart ? null : words(replies.get(replyKey(box))));
       if (!reply || !(reply.text || "").trim()) return;
       fillReply(box, reply);
       if (reply.typed) box.dataset.typed = "1";
+      sayApart(box, Boolean(reply.apart));
       box.hidden = false;
     });
   }
   bringBackReplies();
+  // Come back to with Back, the browser puts what was in the boxes then over that: filled again with what is kept now.
+  window.addEventListener("pageshow", () => bringBackReplies());
 
   document.addEventListener("input", (event) => {
     const box = event.target.closest(".draft-box[data-draft-for]");
@@ -1012,11 +1123,14 @@
 
   /* Stop the answer being written in the conversation shown, asked in another window or on the page before. */
   async function stopElsewhere(button) {
-    button.disabled = true;
+    if (!claim(button)) return;
+    const keys = document.activeElement === button;
     const id = chatId;
     await shared().stopWriting({ chatId: id });
     chatNews(id);
-    lookAgain(id);
+    await lookAgain(id);
+    // The conversation is drawn again: the keys go to its Stop while there is one, else to the question box.
+    if (keys && document.activeElement === document.body) ($("#chat [data-action='stop-elsewhere']") || chatInput).focus({ preventScroll: true });
   }
 
   const mailHref = (source) =>
@@ -1541,6 +1655,15 @@
     }
   }
 
+  /* A button that waits is marked busy, not switched off, which would drop the keyboard off the page. False when it is
+     waiting already, so a second press does nothing. */
+  function claim(button) {
+    if (button.getAttribute("aria-disabled") === "true") return false;
+    button.setAttribute("aria-disabled", "true");
+    return true;
+  }
+  const release = (button) => button.removeAttribute("aria-disabled");
+
   /* ---------- More time for a slow model ---------- */
 
   /* The model ran out of time: how long it was given, how long it likely needs (prefilled), and Save and ask again,
@@ -1561,12 +1684,13 @@
     event.preventDefault();
     const status = $(".more-time-status", form);
     const button = $("button", form);
+    if (button.getAttribute("aria-disabled") === "true") return; // saved, or being saved
     if (busy) {
       // The chat asks one question at a time: nothing is saved, so the button still works once the answer is done.
       status.textContent = "Another answer is being written. Once it is done, save and ask again.";
       return;
     }
-    button.disabled = true;
+    claim(button);
     try {
       const response = await fetch("/chat/wait", {
         method: "POST",
@@ -1580,7 +1704,7 @@
       ask(form.dataset.question, form.dataset.email || null);
     } catch (error) {
       status.textContent = error.message;
-      button.disabled = false;
+      release(button);
     }
   });
 
@@ -1603,10 +1727,11 @@
     const button = event.target.closest("[data-action='step-back'], [data-action='step-back-keep']");
     if (!button) return;
     const box = button.closest("[data-step-back]");
-    if (!box) return;
+    if (!box || button.getAttribute("aria-disabled") === "true") return;
     // Answered: not offered again when this conversation is drawn again.
     const settled = () => turns.forEach((turn) => turn.step_back && (turn.step_back.closed = true));
     if (button.dataset.action === "step-back-keep") {
+      chatInput.focus({ preventScroll: true }); // the buttons go: the keys stay in the chat
       box.remove(); // nothing changes: the model stays as it is
       settled();
       // Kept for good: not offered again when the conversation is opened again.
@@ -1619,7 +1744,7 @@
       return;
     }
     const buttons = Array.from(box.querySelectorAll("button"));
-    buttons.forEach((each) => (each.disabled = true));
+    buttons.forEach(claim);
     status.textContent = `Reloading ${box.dataset.model} in LM Studio with ${Number(box.dataset.size).toLocaleString("en-US")} tokens…`;
     // No other question while it reloads: it would go to the model mid-reload, and this one wouldn't be asked again.
     setBusy(true, true);
@@ -1633,6 +1758,7 @@
       const reply = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Reloaded.";
+      if (buttons.includes(document.activeElement)) chatInput.focus({ preventScroll: true });
       buttons.forEach((each) => each.remove());
       settled();
       free();
@@ -1641,7 +1767,7 @@
     } catch (error) {
       free();
       status.textContent = error.message;
-      buttons.forEach((each) => (each.disabled = false));
+      buttons.forEach(release);
     }
   });
 
@@ -1664,13 +1790,13 @@
     const say = (text) => {
       if (status) status.textContent = text;
     };
-    button.disabled = true;
+    if (!claim(button)) return;
     try {
       const response = await fetch(button.dataset.href, { method: "POST", headers: { "X-CloseDesk": "1" } });
       const reply = await response.json().catch(() => ({}));
       if (!reply.started) {
         say(reply.message || `It didn't start (CloseDesk had error ${response.status}).`);
-        button.disabled = false;
+        release(button);
         return;
       }
       say(reply.message || "Reading…");
@@ -1683,14 +1809,14 @@
         }
         if (job.state === "error") {
           say(`It stopped: ${job.error}`);
-          button.disabled = false;
+          release(button);
           return;
         }
         const read = job.result && job.result.kind === "vision" ? job.result.pages : 0;
         say((job.result && job.result.message) || "Done.");
         if (!read) {
           // Nothing was read (every page failed, or it was stopped first): say why and offer the read again.
-          button.disabled = false;
+          release(button);
           return;
         }
         if (box.hasAttribute("data-reload")) {
@@ -1700,7 +1826,9 @@
           show.className = "ghost";
           show.textContent = "Show both readings";
           show.addEventListener("click", () => location.reload());
+          const keys = document.activeElement === button;
           button.replaceWith(show);
+          if (keys) show.focus({ preventScroll: true });
           return;
         }
         if (button.dataset.question) {
@@ -1713,12 +1841,13 @@
           again.textContent = "Ask again";
           box.append(again);
         }
+        if (document.activeElement === button) (box.querySelector("button[data-ask]") || chatInput).focus({ preventScroll: true });
         button.remove();
         return;
       }
     } catch (error) {
       say(`Couldn't follow the read (${error.message}). It may still be running; see Settings.`);
-      button.disabled = false;
+      release(button);
     }
   }
 
@@ -1817,7 +1946,9 @@
     const ask = shared().confirmAfterKeys || ((question) => window.confirm(question));
     if (!(await ask("Delete this conversation and the files added to it?"))) return;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
-    if (!response || !response.ok) return toast("That conversation couldn't be deleted.");
+    // Not there any more (deleted in another window): it comes off this list too.
+    if (!response || (!response.ok && response.status !== 404)) return toast("That conversation couldn't be deleted.");
+    if (!response.ok) toast("That conversation was already deleted.");
     if (live && live.id === id) stopAnswer();
     if (id === chatId) {
       rememberChat(null);
@@ -2354,31 +2485,38 @@
      (``shown``), or once nobody has touched it for a minute, never under the pointer. */
   const writtenOn = document.body.dataset.day;
   const mailThen = document.body.dataset.mail; // the mail's mark as the page was written, on a list only
-  let askedDay = 0;
-  let touched = Date.now();
-  for (const name of ["pointermove", "pointerdown", "keydown", "wheel", "scroll"]) window.addEventListener(name, () => (touched = Date.now()), { capture: true, passive: true });
+  let askedDay = -Infinity;
+  let touched = tick();
+  for (const name of ["pointermove", "pointerdown", "keydown", "wheel", "scroll"]) window.addEventListener(name, () => (touched = tick()), { capture: true, passive: true });
   async function followDay(shown = false) {
-    if (!writtenOn || document.hidden || (!shown && Date.now() - askedDay < 5000)) return;
-    askedDay = Date.now();
+    if (!writtenOn || document.hidden || (!shown && tick() - askedDay < 5000)) return;
+    askedDay = tick();
     try {
       const response = await fetch("/api/day", { headers: { "X-CloseDesk": "1" }, cache: "no-store" });
       if (!response.ok) return;
       const now = await response.json();
+      // A note already up says the day it is now, and goes when that is the page's own day again (a clock set back).
       if (now.today === writtenOn) {
+        $("#new-day")?.remove();
         const changed = mailThen && now.mail !== mailThen;
-        const quiet = shown || Date.now() - touched > 60000;
+        const quiet = shown || tick() - touched > 60000;
         // A form on its way, words picked out to copy, an Undo still on the screen, or a run whose end loads the page
         // (_job.html): not now.
-        if (changed && quiet && Date.now() - sentAt > 60000 && !inUse() && getSelection().isCollapsed && !$("#toast:not([hidden]) button, .job.running")) location.reload();
+        if (changed && quiet && tick() - sentAt > 60000 && !inUse() && getSelection().isCollapsed && !$("#toast:not([hidden]) button, .job.running")) location.reload();
         return;
       }
       if (!inUse()) return location.reload();
-      if ($("#new-day")) return;
+      const words = `It is ${now.today_long} now, and this page is from an earlier day. `;
+      if ($("#new-day")) {
+        const first = $("#new-day").firstChild;
+        if (first.textContent !== words) first.textContent = words;
+        return;
+      }
       const said = document.createElement("p");
       said.className = "notice";
       said.id = "new-day";
       said.setAttribute("role", "status");
-      said.innerHTML = `It is ${escapeHtml(now.today_long)} now, and this page is from an earlier day. <a href="">Show it as it is today</a>`;
+      said.innerHTML = `${escapeHtml(words)}<a href="">Show it as it is today</a>`;
       $("a", said).addEventListener("click", (event) => {
         event.preventDefault();
         // Month-end with no month in its address moves on after the 20th: not from under a note that was typed.
@@ -2424,4 +2562,5 @@
     above.push({ tag, level });
     if (level !== tag) heading.setAttribute("aria-level", String(level));
   }
+  afterCorrection(); // last: opening the preview again needs all of the page's parts
 })();

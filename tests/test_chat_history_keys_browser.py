@@ -62,3 +62,12 @@ def test_esc_and_opening_one_keep_the_keys_in_the_chat(history):
     history.keyboard.press("Enter")
     history.wait_for_timeout(600)
     _has(history, "textarea")
+
+
+def test_deleting_one_already_deleted_elsewhere_takes_it_off_the_list(history, loaded):
+    gone = next(chat for chat in loaded.list_chats() if chat["title"] == TITLES[1])
+    loaded.delete_chat(gone["id"])  # in another window
+    history.on("dialog", lambda dialog: dialog.accept())
+    history.get_by_role("button", name=f"Delete conversation: {TITLES[1]}").click()
+    history.wait_for_function("() => document.querySelectorAll('.chat-history-item').length === 2")
+    assert "couldn't be deleted" not in history.inner_text("body")

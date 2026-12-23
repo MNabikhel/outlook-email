@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import sys
 import threading
 import zipfile
 from urllib.parse import parse_qs, urlsplit
@@ -13,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from openpyxl import Workbook
 
-from controller_inbox import cost_codes, documents, services, web
+from controller_inbox import cost_codes, documents, ocr, services, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import DocumentType
 from liveserver import serving
@@ -382,7 +383,12 @@ def test_a_zipped_file_opens_and_an_empty_one_says_so(files, page):
     zipped.locator(".file-more summary").click()
     zipped.locator("a:has-text('Page')").click()
     page.locator(".pv-where", has_text="Page 1 of 1").wait_for()
-    page.locator(".pv-box[aria-label='Came in a zip']").wait_for()
+    # So short a PDF is read as a scan is. The OCR reader isn't built for Python 3.13 and up (pyproject.toml leaves it
+    # out there), and the page then says why it shows no boxes. Everywhere else they must be there.
+    if sys.version_info >= (3, 13) and not ocr.engine_name():
+        page.locator(".pv", has_text="isn't built for this version of Python").first.wait_for()
+    else:
+        page.locator(".pv-box[aria-label='Came in a zip']").wait_for()
 
 
 def test_what_the_keyboard_reaches_going_back_up_is_not_under_the_bar(site, page):

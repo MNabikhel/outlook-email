@@ -318,6 +318,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         verdict_changed |= store.said_by_user(conn=conn) != ctx.mark
         corrected = latest is not None and existing is not None and latest.model_status == "corrected" != existing.model_status
         store.upsert_email(record, conn=conn)
+        _note_unfiled(store, conn, add=record.id)  # until the steps below are done (finish_filing)
         if not corrected and not verdict_changed:
             save_check(store, record, check, now=now, conn=conn)
         store.save_invites(record.id, found, sender=raw.sender_email, received=record.received_at, held=attachments_locked(record),
@@ -340,6 +341,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
         _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
+        _settle_paid_word(store, settings, record)
         payapp.settle(store, settings, record, now=now)
         stored = store.get_email(record.id) or record
         if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
@@ -348,7 +350,46 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         # The email is stored and on the board: a fraud check or cost code that couldn't be saved is logged, and the
         # message isn't reported as one that couldn't be read.
         log.warning("Stored %s, but couldn't finish filing it", record.id, exc_info=True)
+    with store.transaction() as conn:
+        _note_unfiled(store, conn, drop=record.id)
     return store.get_email(record.id) or record
+
+
+# Mail that is stored and on the board, but whose other mail hasn't been settled with it yet: CloseDesk closed on the
+# way would otherwise leave an email that passes on a held one unchecked for good.
+UNFILED_KEY = "mail_being_filed"
+
+
+def _note_unfiled(store: Store, conn, *, add: str = "", drop: str = "") -> None:
+    ids = json.loads(store.get_state(UNFILED_KEY, conn=conn) or "[]")
+    kept = [one for one in ids if one not in (add, drop)] + ([add] if add else [])
+    if kept != ids:
+        store.set_state(UNFILED_KEY, json.dumps(kept), conn=conn)
+
+
+def finish_filing(store: Store, settings: Settings, *, now: datetime | None = None) -> None:
+    """Do what was still to do for mail stored just before CloseDesk was closed: asked before mail is read, and when
+    CloseDesk starts."""
+    from controller_inbox import cost_codes
+    from controller_inbox.links import conversation_members
+
+    now = now or datetime.now(timezone.utc)
+    for email_id in json.loads(store.get_state(UNFILED_KEY) or "[]"):
+        try:
+            record = store.get_email(email_id)
+            if record is not None:
+                conversation = conversation_members(store, record.id, record.threading, record.internet_message_id, record.conversation_id)
+                cost_codes.refresh(store, settings, email_ids=[record.id])
+                _settle_conversation(store, settings, record, conversation, now=now)
+                _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
+                payapp.settle(store, settings, record, now=now)
+                recheck_passed_on(store, settings, [record.id], now=now)
+        except Exception as exc:
+            if trouble.said(exc):
+                raise
+            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
+        with store.transaction() as conn:
+            _note_unfiled(store, conn, drop=email_id)
 
 
 def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:
@@ -652,6 +693,7 @@ def ingest_mailbox(
     starts after the cursor.
     """
     started = now or datetime.now(timezone.utc)
+    finish_filing(store, settings, now=now)
     report = report if report is not None else {}
     report.setdefault("failed", [])
     processed: list[EmailRecord] = []
@@ -1197,6 +1239,27 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
     _refile_others(store, settings, again, now=now)
 
 
+def _paid_word(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
+    """Whether a stored email is a colleague's reply that only says an invoice is paid: Bills to pay leaves it off
+    (``bills._says_paid``), so it asks nobody to enter anything."""
+    from controller_inbox import bills
+
+    return not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments) and bills._says_paid(store, email, ours)
+
+
+def _settle_paid_word(store: Store, settings: Settings, record: EmailRecord) -> None:
+    """An invoice read after a colleague's word that it is paid: that reply may have been filed as the bill, before it
+    could be told whose company the sender is at. Its open task to enter it goes."""
+    number = record.extracted.primary_invoice
+    others = store.find_duplicate_invoices(number, record.id) if number else []
+    replies = [head.id for head in store.email_heads(others) if (head.subject or "").lstrip().lower().startswith(("re:", "fw:", "fwd:"))]
+    if replies:
+        ours = company.ours(store, settings)
+        for email in store.get_emails(replies).values():
+            if not attachments_locked(email) and _paid_word(store, email, ours):
+                store.drop_open_tasks(email.id, source="invoice")
+
+
 def _settle_questions(store: Store, settings: Settings, record: EmailRecord, *, now: datetime | None) -> None:
     """An invoice read after an email that asks when it is paid: until then that email was all there was of it, and
     stood on Bills to pay. Now the invoice is the bill, and the question is filed again, as the reply to write that it is
@@ -1374,6 +1437,7 @@ def score_again(
         received_on=anchor,
         entered_elsewhere=_only_talks(check, said)
         or _only_asks_when_paid(me, said)
+        or _paid_word(store, email, ours)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ours),
     )

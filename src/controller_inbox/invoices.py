@@ -63,6 +63,8 @@ class Invoice:
     account: str = ""
     # Which part of a bill payable in parts it is ("deposit", "balance"): part_payments.py.
     part: str = ""
+    # For one bill payable in parts that couldn't be told apart: what is said of it (part_payments.whole).
+    unclear: str = ""
 
     @property
     def pay_app(self) -> dict:
@@ -251,6 +253,25 @@ def overpaid(text: str) -> bool:
         if "due" not in found.group(0).lower()
     )
     return totals and nothing_left(text)
+
+
+# "Credit due $450.00" on its own: it may be money owed to you, or the day's credit terms running out. Not "Total credit
+# due" (read above as a credit), and not a date.
+_CREDIT_DUE = when_used(
+    r"(?:^|\|)[ \t]*(?P<said>credit[ \t]+due(?:[ \t]+(?:to[ \t]+)?you)?[ \t]*[:=|]?[ \t]*"
+    r"(?:(?:US\$|CA\$|[$\u20ac\u00a3])[ \t]?(?=\d)|(?=\d[\d,]*\.\d\d))(?P<figure>\d[\d,]{0,15}(?:\.\d\d)?))(?![\d/-])",
+    re.I | re.M,
+)
+
+
+def credit_due_note(text: str) -> str:
+    """What to check on a bill that also gives a "Credit due": it stays listed and added up, as what is owed can't be
+    told. "" when it gives none."""
+    for found in _CREDIT_DUE.finditer(text):
+        if float(found["figure"].replace(",", "")):
+            said = " ".join(found["said"].replace("|", " ").split())
+            return f'It also says "{said}": check whether anything is owed'
+    return ""
 
 
 # --- Terms -------------------------------------------------------------------------------------------------------
@@ -637,6 +658,11 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
                 Invoice(f"{WHOLE_EMAIL}#part{n}", None, replace(fields, payable=amount, amounts=[amount], due_dates=[day] if day else []), text, number, amount, day, part=name)
                 for n, (name, amount, day) in enumerate(parts, 1)
             ]
+        if not files and not fields.taught and not fields.several and (parts := part_payments.whole(own_words(body), received)) and parts[2]:
+            amount, day, said = parts
+            if amount:
+                fields = replace(part_payments.marked(fields, amount), payable=amount, amounts=[amount, *(one for one in fields.amounts if one != amount)], amount_unsure=False, due_dates=[day] if day else fields.due_dates)
+            return [_dated(Invoice(WHOLE_EMAIL, None, fields, text, number, amount or fields.primary_amount, unclear=said), [fields.primary_due], [text], received)]
         if fields.several and not files:
             from controller_inbox import asked_sums
 
