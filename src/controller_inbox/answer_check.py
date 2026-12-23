@@ -82,6 +82,8 @@ _WHEN = when_used(
     re.I,
 )
 _RELATIVE = 0.15
+# "about $12,600" for $12,640: a sum said to be a round one.
+_ROUGHLY = when_used(r"(?:\b(?:about|around|roughly|approximately|approx\.?|nearly|almost|some|just (?:over|under)|a little (?:over|under))|~)[ \t*_]*(?:USD )?$", re.I)
 
 
 @dataclass
@@ -144,11 +146,17 @@ def numbers_in(text: str) -> list[Number]:
         suffix = (match["suf"] or "").strip().lower()
         scale = _SCALE.get(suffix, 1.0)
         value = float(digits) * scale
+        slack = 0.5 * 10 ** (-decimals) * scale
+        if (match["cur"] or suffix) and suffix not in {"%", "percent"} and _ROUGHLY.search(text, max(0, match.start() - 24), match.start()):
+            # Half of the last place it is written to ("$12,600": 50), and never more than 3 in 100 of it.
+            whole = digits.replace(".", "")
+            place = 10 ** (len(whole) - len(whole.rstrip("0"))) * 10 ** (-decimals) * scale
+            slack = max(slack, min(0.5 * place, 0.03 * value))
         found.append(
             Number(
                 shown=match.group(0),
                 value=value,
-                tolerance=0.5 * 10 ** (-decimals) * scale,
+                tolerance=slack,
                 start=match.start(),
                 end=match.end(),
                 percent=suffix in {"%", "percent"},
