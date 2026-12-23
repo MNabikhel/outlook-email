@@ -38,7 +38,7 @@ def said(exc: BaseException, folder: Path | None = None) -> str:
     from controller_inbox import backups
 
     if backups.is_damage(exc):
-        return backups.damage_said()
+        return backups.damage_said(exc)
     if isinstance(exc, sqlite3.OperationalError):
         text = str(exc).lower()
         if "disk is full" in text:
