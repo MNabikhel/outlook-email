@@ -648,6 +648,15 @@ def _on_this_job(book: Codebook, units: set[str], same: list[tuple[list[dict], E
     return [], ""
 
 
+def _only_one(book: Codebook, bought: list[dict]) -> list[dict]:
+    """The best description match, unless the workbook describes another code with the same words (one for each job, say):
+    nothing on the invoice tells those apart, so they are offered and none is chosen."""
+    if not bought:
+        return []
+    said = _words(bought[0]["description"])
+    return [] if sum(words == said for _code, words in book.words) > 1 else bought[:1]
+
+
 def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = None) -> Suggestion:
     unlisted = unlisted_codes(email, book)
     printed = codes_on(email, book)
@@ -655,10 +664,12 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
     same, source, before = history[0][0] if history else [], SENDER_HISTORY, []
     jobs = jobs_on(email) if not printed else set()
     units = jobs & set(book.units)
+    among = book
     if units:
         # Only codes of the job it names: the same words are in the workbook once for every job.
         job = Codebook(codes=[code for unit in sorted(units) for code in book.units[unit].codes])
         bought, charged = _described(email, job)
+        among = job
         same, source = _on_this_job(book, units, history)
     else:
         bought, charged = _described(email, book)
@@ -682,7 +693,7 @@ def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = N
         return out
 
     # A tax or freight line that matches a code is offered, never suggested: it says nothing about what was bought.
-    chosen = printed or used(same, source) or bought[:1]
+    chosen = printed or used(same, source) or _only_one(among, bought)
     picked = {code_key(item["code"]) for item in chosen}
     others = []
     last = [{**item, "source": OTHER_JOB.format(unit=_segments(item["code"])[0]), "named": True} for item in used(before, "")]
