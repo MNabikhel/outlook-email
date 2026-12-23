@@ -1134,3 +1134,10 @@ def test_hold_all_of_a_vendors_payments_holds_them_without_asking(store, setting
     _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor payments until I get their insurance certificate.", days=1)
     found, rows = _page(store, settings)
     assert found["asks"] == [] and rows["55163"]["hold"] and rows["55164"]["hold"] and not rows["TCC-20418"]["hold"]
+
+
+def test_an_ok_that_names_vendor_and_sum_but_no_number_is_shown_on_the_bill(store, settings):
+    _bill(store, settings, "FR-RET-01", "23,780.00", sender=("Falcon Roofing", "office@falconroof.example"))
+    _mail(store, settings, "word", "Falcon retainage approved", "Falcon retainage release of $23,780.00 is approved. OK to pay.", days=2)
+    rows = _page(store, settings)[1]
+    assert rows["FR-RET-01"]["wrote"] and not rows["FR-RET-01"]["ok"]

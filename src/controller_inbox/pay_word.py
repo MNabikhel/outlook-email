@@ -532,6 +532,13 @@ def _before(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> 
     return []
 
 
+def _by_sum(note: Note, pool: _Pool, today: date) -> list[dict[str, Any]]:
+    """The bills an email names by their vendor and their exact amount, with no number: "Falcon's release of $23,780.00"."""
+    vendors = _vendors_in(note.unsigned(note.text, pool), pool)
+    amounts = set(_fields(note.text, today).amounts) if vendors else set()
+    return [bill for bill in _from_them(pool, vendors) if bill["amount"] in amounts and _stamp(bill["received_at"]) <= note.at] if amounts else []
+
+
 def _unknown_number(words: str, today: date) -> set[str]:
     """What reads as an invoice's number in a sentence that names no bill here."""
     long = {links.number_key(token) for token in _numbers_beside(words, []) if len(re.sub(r"\D", "", token)) >= 4 and not re.fullmatch(r"20[2-4]\d", token)}
@@ -588,7 +595,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             elif said.doubt:
                 tell(_on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)], said, _RANKS["doubt"])
             elif said.kind == "wrote":
-                tell(_named_in(said.clause, note, pool, today), said, _RANKS["wrote"])
+                tell(_named_in(said.clause, note, pool, today) or _by_sum(note, pool, today), said, _RANKS["wrote"])
         if unplaced and not any(rank == _RANKS["hold"] for rank, _said in kinds.values()) and note.id not in settled:
             asks.append(unplaced)
         if note.own:
