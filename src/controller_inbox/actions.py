@@ -113,6 +113,15 @@ def held_words(flags: list[str]) -> HeldWords:
 
 CALL_TITLE = "Call the sender on a number you already have before paying or sending anything"
 GIFT_CALL_TITLE = "Call them before buying gift cards or sending codes"
+def marked_fraud(flags: list[str]) -> bool:
+    """Whether you said this email is fraud: its check is answered, so no page asks you to verify it."""
+    return held_words(flags) is HELD_FOR["fraud_confirmed"]
+
+
+# What such a held email's row is called, in place of "Verify by phone".
+MARKED_LABEL = "Marked as fraud"
+
+
 # The one task of an email that passes on a held one, when there was something to enter, approve or pay.
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
 CARRIED_DETAIL = (

@@ -66,7 +66,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import FOCUS_LIMIT, more_said, page_to_show
+from controller_inbox.digest import alerts_title, FOCUS_LIMIT, more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, DocumentType, Importance
 from controller_inbox.overnight import GRAPH_NOTE_KEY
@@ -151,6 +151,7 @@ templates.env.globals["appearance_attrs"] = _appearance_attrs
 # The classic chat formats answers with the workspace's own module (static/ui/classic.js loads it).
 templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
+templates.env.globals["alerts_title"] = alerts_title
 templates.env.filters["with_said"] = pay_word.with_said
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said

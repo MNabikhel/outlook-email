@@ -64,7 +64,7 @@
 {% endif %}
 {% if found.held %}
 <section class="panel bill-held">
-  <h3>Do not pay: verify by phone first</h3>
+  <h3>Do not pay{% if found.held | rejectattr('said_fraud') | list %}: verify by phone first{% endif %}</h3>
   <p>Held as possible payment fraud, and not in the totals.</p>
   {{ bill_table(found.held, held=True) }}
 </section>

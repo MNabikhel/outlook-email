@@ -8,7 +8,9 @@
       · score {{ check.score }}
     </small>
   </h3>
-  {% if check.held and (doubt == 'high' or not check.held_reason) %}
+  {% if check.held and check.verdict == 'fraud' %}
+  <p>Don't pay or reply. It stays held: nothing on it is processed and its files are locked. If something was paid already, call your bank right away.</p>
+  {% elif check.held and (doubt == 'high' or not check.held_reason) %}
   <p>This reads like a payment-fraud attempt. Nothing on it is processed and its files are locked until you verify it by phone using a number you already have.</p>
   {% elif doubt == 'caution' %}
   <p>Worth a second look before any money moves. It doesn't block work.</p>

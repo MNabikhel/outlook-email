@@ -16,7 +16,7 @@ import threading
 from datetime import date, datetime
 
 from controller_inbox import cost_codes, fraud, sort_again, vision
-from controller_inbox.actions import held_words, local_today
+from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
 from controller_inbox.classify import month_end
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
@@ -207,9 +207,11 @@ def _give_focus_rows_their_importance(store: Store, payload: dict) -> None:
             row["importance_label"] = IMPORTANCE_LABELS.get(email.importance, email.importance.value)
         row["locked"] = fraud.attachments_locked(email)
         row["said_fraud"] = "fraud_confirmed" in email.flags
-        if row["locked"] and row.get("kind") != "fraud":  # held since: what it asked for then is not to be done
+        marked = row["locked"] and marked_fraud(email.flags)
+        # Held since, or said to be fraud since: what it asked for then is not to be done, or not to be verified.
+        if row["locked"] and (row.get("kind") != "fraud" or (marked and row.get("label") != MARKED_LABEL)):
             words = held_words(email.flags)
-            row.update(kind="fraud", label="Verify by phone", title=words.title, summary=words.summary)
+            row.update(kind="fraud", label=MARKED_LABEL if marked else "Verify by phone", title=words.title, summary=words.summary)
 
 
 def _say_which_are_held(store: Store, payload: dict) -> None:
@@ -246,6 +248,13 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             payload[name] = [item for item in rows if item not in held]
             alerts += [item for item in held if str(item.get("id") or "") not in listed]
             listed |= {str(item.get("id") or "") for item in held}
+        # One you said is fraud since has no call to wait for: the box says so.
+        said = store.get_emails([str(item.get("id") or "") for item in alerts if isinstance(item, dict)])
+        for item in alerts:
+            if isinstance(item, dict) and (email := said.get(str(item.get("id") or ""))):
+                item["marked_fraud"] = marked_fraud(email.flags)
+                if item["marked_fraud"]:
+                    item["summary"] = email.summary
 
 
 def _say_which_to_check(store: Store, payload: dict) -> None:

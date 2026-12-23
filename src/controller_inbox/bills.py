@@ -33,6 +33,7 @@ from decimal import Decimal
 from typing import Any
 
 from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, pay_sentences, pay_word, payapp, plain_bills, vendors
+from controller_inbox.actions import marked_fraud
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time
 from controller_inbox.config import Settings
@@ -425,6 +426,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "caution": "payment_caution" in email.flags or "bank_change_caution" in email.flags,
         "importance": email.importance.value,
         "locked": locked,
+        "said_fraud": locked and marked_fraud(email.flags),
         "later": "",
         # What was written about paying it (pay_word.attach): nothing for a held one.
         "said": [],
