@@ -523,7 +523,14 @@ function coding(d, ctx) {
       toast(result.message, { tone: "ok" });
       // Confirming the suggested code leaves codes ticked in the list as they are: they weren't saved.
       if (body.codes) keep(d.id, "codes", null);
-      ctx.reload(true);
+      const held = document.activeElement?.closest?.("#rd-coding");
+      await ctx.reload(true);
+      // The button pressed is gone with the answer: the keys stay at the codes, not at the top of the email.
+      const card = held && document.getElementById("rd-coding");
+      if (card && !card.contains(document.activeElement) && (document.activeElement === document.body || document.activeElement.matches(".rd-subject"))) {
+        card.tabIndex = -1;
+        card.focus();
+      }
     } catch (error) {
       toast(error.message, { tone: "error" });
     }

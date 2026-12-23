@@ -6,8 +6,9 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from controller_inbox import web  # noqa: E402
+from controller_inbox import cost_codes, web  # noqa: E402
 from liveserver import serving  # noqa: E402
+from test_click_during_a_run import _bill, _codes  # noqa: E402
 from test_workspace_lists_browser import _many, _ready  # noqa: E402
 
 pytestmark = pytest.mark.browser
@@ -83,3 +84,19 @@ def test_a_sample_that_could_not_be_loaded_leaves_its_button_on(settings, store,
         page.wait_for_selector("text=No room on the disk.")
         assert button.is_enabled() and button.get_attribute("aria-disabled") is None
         assert page.evaluate("document.activeElement.textContent.trim()") == "Load sample mailbox"
+
+
+def test_confirming_a_cost_code_from_the_keyboard_stays_at_the_codes(site, page, loaded, settings):
+    """The Confirm button goes with the answer, and the keys went to the heading at the top of the email."""
+    _codes(settings)
+    _bill(loaded, settings, 1)
+    signature = cost_codes._stamp(cost_codes.load(settings), loaded.get_email("m1"))
+    code = {"code": "5003.100", "description": "", "source": "", "where": "", "evidence": ""}
+    loaded.save_cost_coding("m1", status="suggested", codes=[code], signature=signature)
+    loaded.set_state(cost_codes.SIGNATURE_KEY, cost_codes.load(settings).signature)
+    _page(page, f"{site}/app/mail/m1")
+    page.get_by_role("button", name="Confirm code").focus()
+    page.keyboard.press("Enter")
+    page.locator("#rd-coding", has_text="Confirmed").wait_for()
+    page.wait_for_timeout(800)
+    assert page.evaluate("Boolean(document.activeElement.closest('#rd-coding'))")
