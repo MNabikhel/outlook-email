@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
-from controller_inbox.classify import POSITIVE_PAY_RE, own_words
+from controller_inbox.classify import POSITIVE_PAY_RE, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
 from controller_inbox.invoices import reads_as_credit_total
@@ -221,6 +221,7 @@ def extract_actions(
     items: list[ActionItem] = []
     seen: set[str] = set()
 
+    body = read_part(body)  # a very long email: its top and end
     read_from = received_on or as_of
     written = written_on(body, as_of=read_from)
 

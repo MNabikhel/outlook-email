@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from controller_inbox import company, invoices, payapp, senders, worth_a_look
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day, tasks_before
 from controller_inbox.calendar_events import all_over, invitation_method
-from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
+from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES, read_part
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, Changed, DocumentType, EmailRecord, Importance
@@ -492,7 +492,7 @@ def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: d
         category=email.category,
         importance=email.importance,
         fields=fields,
-        bills=invoices.of([(att, att.document_type) for att in files], fields, said or "", received_on),
+        bills=invoices.of([(att, att.document_type) for att in files], fields, read_part(said or ""), received_on),
         flags=email.flags,
         as_of=today,
         sender=email.sender_name or email.sender_email,

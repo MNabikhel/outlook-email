@@ -1860,7 +1860,7 @@ def _check_and_file(
     to change on it first, given the email as it is now each time; nothing is done when it returns False. ``keep``: what
     is put back on it once it is filed, before it is saved. ``also``: see ``assess_email``."""
     from controller_inbox import calendar_events
-    from controller_inbox.pipeline import rescore_stored
+    from controller_inbox.pipeline import kept_in_part, rescore_stored
 
     ctx = ctx or trust_context(store, settings)
     while True:
@@ -1868,6 +1868,10 @@ def _check_and_file(
         if change is not None and change(email) is False:
             return email, None
         check = assess_email(store, ctx, email, also=also)
+        # Of a very long email only the start is kept, so this check can't see what may hold it further down. It was
+        # held on all of it: only your Not fraud on it lets it go.
+        if check.level != "high" and attachments_locked(email) and kept_in_part(email.body_text):
+            return email, check
 
         def save(filed: "EmailRecord", changed: bool = True, check: FraudCheck = check) -> None:
             if keep is not None and changed:

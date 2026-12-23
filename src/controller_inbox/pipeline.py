@@ -11,7 +11,7 @@ from typing import Protocol
 
 from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
 from controller_inbox.actions import asks_to_pay_a_list, extract_actions, held_words, keep_task_status, received_day, tasks_before
-from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words
+from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.documents import MAX_TEXT, cap
@@ -135,8 +135,10 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     ctx = trust_context(store, settings)
     att_records: list[AttachmentRecord] = []
     att_classifications: list[Classification] = []
+    # A very long email is read from its top and end (``read_part``). The fraud check below still reads all of it.
+    raw_read = read_part(raw.body_text)
     merged_fields = extract_fields(
-        f"{raw.subject}\n{raw.body_text}",
+        f"{raw.subject}\n{raw_read}",
         as_of=anchor,
         extra_vendor=_vendor_hint(raw),
     )
@@ -169,11 +171,13 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         ),
     )
     # One that passes on a held email is filed by what is its own.
-    said, fields, own_filed = raw.body_text, merged_fields, filed
+    body_read = read_part(body_text)
+    said, fields, own_filed = raw_read, merged_fields, filed
     if check.passes_on:
         said, fields, own_files = without_held(check, clean.subject, body_text, att_records, anchor=anchor, vendor=_vendor_hint(raw))
         att_classifications = [kind for att, kind in zip(att_records, att_classifications, strict=True) if att in own_files]
         own_filed = [(att, kind) for att, kind in filed if att in own_files]
+        whole_said, said = said, read_part(said)
     owed = _said_owed(raw, clean.subject, said, fields, check, att_classifications, ctx.ours, anchor)
     if owed:
         fields = merged_fields = plain_bills.with_bill(fields, owed, own_words(said), as_of=anchor)
@@ -212,6 +216,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         email_id=raw.id,
         subject=clean.subject,
         body=said,
+        whole_body=whole_said if check.passes_on else body_text,
         sender_email=raw.sender_email,
         outlook_importance=raw.outlook_importance,
         attachments=att_classifications,
@@ -242,7 +247,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         merged_fields.mentions_attachment
         and not has_files
         and "missing_attachment" not in classified_email.flags
-        and ATTACHMENT_MENTION_RE.search(mail_asks.without_your_file(f"{raw.subject}\n{own_words(raw.body_text)}"))
+        and ATTACHMENT_MENTION_RE.search(mail_asks.without_your_file(f"{raw.subject}\n{own_words(raw_read)}"))
     ):
         classified_email.flags.append("missing_attachment")
 
@@ -253,7 +258,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         category=classified_email.document_type,
         importance=classified_email.importance,
         fields=fields,
-        bills=invoices.of(own_filed, fields, said if check.passes_on else body_text, anchor),
+        bills=invoices.of(own_filed, fields, said if check.passes_on else body_read, anchor),
         flags=classified_email.flags,
         as_of=as_of,
         now=now,
@@ -263,7 +268,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         meeting_over=all_over(found, now),
         received_on=anchor,
         entered_elsewhere=_only_talks(check, said)
-        or _only_asks_when_paid(me, body_text)
+        or _only_asks_when_paid(me, body_read)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ctx.ours),
     )
@@ -831,10 +836,18 @@ def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawM
 MAX_BODY = 400_000
 
 
+_CUT_NOTE = f"\n\n[This email goes on: CloseDesk keeps its first {MAX_BODY:,} characters. Open it in Outlook to read the rest.]"
+
+
 def _kept_body(text: str) -> str:
     if len(text) <= MAX_BODY:
         return text
-    return f"{text[:MAX_BODY]}\n\n[This email goes on: CloseDesk keeps its first {MAX_BODY:,} characters. Open it in Outlook to read the rest.]"
+    return f"{text[:MAX_BODY]}{_CUT_NOTE}"
+
+
+def kept_in_part(text: str) -> bool:
+    """Whether ``text``, a stored body, is only the start of its email: a check run on it again can't see the rest."""
+    return len(text or "") > MAX_BODY and text.endswith(_CUT_NOTE)
 
 
 def invites(raw: RawMessage, email_id: str, now: datetime) -> list:
@@ -890,6 +903,7 @@ def _classify(
     has_attachments: bool,
     fraud: str,
     ours: Collection[str],
+    whole_body: str | None = None,
     conversation: set[str] | None = None,
     holders: list[str] | None = None,
     copies: list[str] | None = None,
@@ -928,6 +942,7 @@ def _classify(
     classified = classify_email(
         subject=subject,
         body=body,
+        whole_body=whole_body,
         sender=sender_email,
         outlook_importance=outlook_importance,
         attachments=attachments,
@@ -1093,7 +1108,7 @@ def _only_invitation(attachments: list) -> bool:
 
 def _only_asks_when_paid(me, body: str) -> bool:
     """A vendor asking when an invoice will be paid, without sending it again: the task is to answer, not to enter it."""
-    own = own_words(body)
+    own = own_words(read_part(body))
     return not me.invoice_file and mail_words.asks_when_paid(me.subject, own) and not mail_words.gives_the_invoice(own)
 
 
@@ -1105,7 +1120,7 @@ def only_asks_when_paid(email: EmailRecord) -> bool:
 def _asks_when_paid(email: EmailRecord) -> bool:
     """Whether a stored email asks when an invoice is paid and doesn't bring its file. It may set the invoice out: until
     the invoice comes, that is all there is of it."""
-    return not _has_invoice_file(email) and mail_words.asks_when_paid(email.subject, own_words(email.body_text or ""))
+    return not _has_invoice_file(email) and mail_words.asks_when_paid(email.subject, own_words(read_part(email.body_text or "")))
 
 
 # Mail that may name an invoice's number without being the invoice: a question about it, its parcel's notice, a thank-you.
@@ -1378,6 +1393,7 @@ def score_again(
     if check.passes_on:
         said, fields, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
                                            vendor=email.sender_name if email.sender_email else "")
+    whole_said, said = said, read_part(said)
     ours = company.ours(store, settings) if ours is None else ours
     attachments = _beside_an_invoice(files, [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files])
     owed = _said_owed(email, email.subject, said or "", fields, check, attachments, ours, anchor)
@@ -1411,6 +1427,7 @@ def score_again(
         email_id=email.id,
         subject=email.subject,
         body=said,
+        whole_body=whole_said,
         sender_email=email.sender_email,
         outlook_importance=email.outlook_importance,
         attachments=attachments,
