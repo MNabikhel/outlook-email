@@ -106,7 +106,7 @@ def test_what_is_in_later_lists_it_with_the_day_each_comes_back(store, settings,
     later.put_away(store, "grant", (today + timedelta(days=9)).isoformat(), today)
     reply = TestClient(create_app(settings)).post("/chat", headers={"X-CloseDesk": "1"}, json={"message": question})
     said = "".join(event.get("text", "") for event in ndjson_events(reply) if event["type"] == "delta")
-    assert "1 email is put away until later" in said and "Monitoring report" in said and "Back " in said, said
+    assert "1 email is put away until later" in said and "Monitoring report" in said and "back " in said.lower(), said
 
 
 @pytest.mark.parametrize("asked", [

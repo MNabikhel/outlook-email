@@ -90,8 +90,11 @@
         </div>
         <p class="file-type">
           <span class="tag">{{ att.document_type.value | label_doc }} · {{ '%.0f'|format(att.document_confidence * 100) }}% sure</span>
+          {# Not what was read from a held email's file, on the email that passes it on #}
+          {% if locked or not card.locked %}
           {% if att.number_label %}<span class="tag">{{ '' if att.extracted_fields.several or att.extracted_fields.pay_app or att.document_type.value == 'credit_memo' else 'Invoice ' }}{{ att.number_label }}</span>{% endif %}
           {% if att.extracted_fields.primary_amount %}<span class="tag">{{ att.extracted_fields.primary_amount_text }}</span>{% endif %}
+          {% endif %}
         </p>
         {% if card.locked %}
         <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).' }}</p>

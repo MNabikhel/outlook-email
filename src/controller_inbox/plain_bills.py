@@ -170,6 +170,39 @@ def worked_out(text: str) -> float | None:
 
 
 _PLEASE_SEND = when_used(r"\bplease\s+(?:remit|send\s+(?:us\s+)?(?:payment\s+of\s+)?|pay\s+(?:us\s+)?)\s*" + _SUM + r"(?!\s*(?:each|per|a\s+month|monthly|now\s+and)\b)", re.IGNORECASE)
+_ANY_ASK = when_used(r"\b(?:please|kindly)\s+(?:remit|send\s+(?:us\s+)?(?:payment\s+of\s+)?|pay\s+(?:us\s+)?)\s*" + _SUM, re.IGNORECASE)
+# What is asked on a condition, or as only a part of the money or something beside it.
+_ON_A_CONDITION = when_used(
+    r"\b(?:if|unless|late\s+(?:fees?|charges?|payment)|pa(?:id|ying)\s+late|penalty|returned|separately|otherwise|discount|(?:for|to)\s+(?:a\s+)?rush)\b|"
+    r"\b(?:paid|paying|received)\s+after\b|\bafter\s+(?:the\s+(?:due\s+date|\d)|that\s+date|\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)|"
+    r"\b(?:and|then|with)\s+(?:the\s+)?(?:rest|remainder|balance)\b",
+    re.IGNORECASE,
+)
+# Words that sound like a condition and set none: "if you have any questions", "to avoid a late fee", "includes the late fee".
+_NO_CONDITION = when_used(
+    r"\bif\s+(?:you\s+(?:have\s+(?:any\s+)?questions|(?:have\s+not|haven't)\s+(?:already|done\s+so|yet)(?:\s+(?:done\s+so|paid))?)|(?:there\s+are\s+)?any\s+questions)\b|"
+    r"\bunless\s+you(?:'ve|\s+have)?\s+already\s+(?:paid|sent)\b|\bto\s+avoid\s+(?:(?:a|any|the|further)\s+)?(?:late\s+(?:fees?|charges?)|penalt\w+)|"
+    r"\binclud(?:es|ing|e)\s+[^.;]{0,40}?(?:fees?|penalty|charges?)\b",
+    re.IGNORECASE,
+)
+# Words that leave it open whether a fee named beside the sum is in it yet.
+_NOT_YET_DUE = when_used(r"\b(?:after|if|unless|will)\b", re.IGNORECASE)
+_SENTENCE_END = when_used(r"[.!?;]\s|\n[ \t]*\n")
+# What is left of money held, not money owed: "your retainer balance has fallen to $420".
+_FALLEN = when_used(r"\bbalance\s+(?:has\s+)?(?:fallen|dropped)\s+to\s+" + _SUM, re.IGNORECASE)
+
+
+def _conditional(text: str, ask: re.Match[str]) -> bool:
+    before = _SENTENCE_END.split(text[max(0, ask.start() - 200) : ask.start()])[-1]
+    after = _SENTENCE_END.split(text[ask.end() : ask.end() + 200] + " ")[0]
+    return bool(_ON_A_CONDITION.search(_NO_CONDITION.sub(" ", f"{before} {ask.group(0)} {after}")))
+
+
+def _with_its_fee(text: str, called: set[float], ask: float) -> bool:
+    """Whether the sum asked is the one called owed and a sum named beside it: "Balance due $200 plus a $10 late fee. Please remit $210"."""
+    if len(called) != 1 or ask <= (owed := max(called)) or _NOT_YET_DUE.search(text):
+        return False
+    return round(ask - owed, 2) in {_value(found.group("sum")) for found in _EVERY_SUM.finditer(text)}
 
 
 def amount_owed(text: str) -> float | None:
@@ -185,9 +218,22 @@ def amount_said(text: str) -> tuple[float | None, str]:
     def some(*patterns: re.Pattern[str]) -> list[float]:
         return [value for one in texts for pattern in patterns for value in _found(pattern, one)]
 
-    # "Restored to $2,500, so please remit $2,080": what they ask to be sent, whatever else is named.
-    if len(sent := set(some(_PLEASE_SEND))) == 1:
-        return sent.pop(), "owed"
+    # "Restored to $2,500, so please remit $2,080": what they ask to be sent, when nothing else is called owed, or it agrees.
+    asks = [(one, ask) for one in texts for ask in _ANY_ASK.finditer(one)]
+    if asks:
+        rest = [_FALLEN.sub(" ", _ANY_ASK.sub(" ", one)) for one in texts]
+        called = {value for one in rest for pattern in (_OWED, _OWED_AFTER) for value in _found(pattern, one)}
+        # (_found passes over a deposit or a late fee that only says what the sum is.)
+        plain = {_value(ask.group("sum")) for one in texts for ask in _PLEASE_SEND.finditer(one) if not _conditional(one, ask)} & set(some(_PLEASE_SEND))
+        if len(plain) == 1 and (called <= plain or _with_its_fee(rest[0], called, max(plain))):
+            return plain.pop(), "owed"
+        # A late fee or a first part asked beside what is owed is not it. With nothing else named, it stays.
+        if called or any(_found(pattern, one) for one in rest for pattern in (_TOTAL, _TOTAL_AFTER)):
+            named = called | {value for one in rest for pattern in (_TOTAL, _TOTAL_AFTER) for value in _found(pattern, one)}
+            aside = [ask.group(0) for one, ask in asks if _conditional(one, ask) and _value(ask.group("sum")) not in named]
+            for words in aside:
+                texts = [one.replace(words, " ") for one in texts]
+            whole = texts[0]
     owed, totals = some(_OWED, _OWED_AFTER), some(_TOTAL, _TOTAL_AFTER)
     if not owed and _A_PREMIUM.search(whole):
         owed = [_value(match.group("sum") or match.group("sum2")) for match in _MINIMUM_DUE.finditer(whole)]

@@ -6,7 +6,10 @@ copy of a bill says that, so it isn't entered twice. One whose sender wrote late
 that it is cancelled, or that the money came, says to check first. The digest's "Invoices to enter" marks a bill that is on hold, replaced or
 cancelled. The task to enter a revised pay app or corrected invoice that gives
 no due date is given the day Bills to pay has for it, so every page and list shows that day. The task a colleague's "please hold" got is closed
-once that hold is over, or its bill is done, and is open again when the hold is back (Undo)."""
+once that hold is over, or its bill is done, and is open again when the hold is back (Undo).
+
+Of a part-paid invoice and the copy that asks for what is left, the second one's task says it is the one to pay, and the
+task to review them as a possible duplicate is closed: which is which is known."""
 
 from __future__ import annotations
 
@@ -26,7 +29,7 @@ from controller_inbox.store import Store
 
 STATE_KEY = "bills_on_hold"
 SOURCE = "pay_hold"
-VERSION = 6  # what is kept is worked out again after an update that changes what it holds
+VERSION = 7  # what is kept is worked out again after an update that changes what it holds
 log = logging.getLogger(__name__)
 
 
@@ -57,10 +60,50 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
         paid_word = _entering(store, settings, [bill for bill in listed if bill["paid_word"]], today, lambda bill: bill["paid_word"])
         closed = _settle(store, settings, found, set(was.get("closed", [])), today)
         days = _carried_days(store, settings, listed, was.get("days", {}), today)
-        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "statements": statements, "cancelled": cancelled, "marks": _marks(listed, doubted), "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed), "days": days, "billed": billed, "paid_word": paid_word}
+        rest, matched = _part_paid(store, listed)
+        to_pay = _entering(store, settings, rest, today, lambda bill: True)
+        matched = sorted(_settle_copies(store, matched, set(was.get("matched", []))))
+        now = {"marker": marker, "tasks": _entering(store, settings, held, today, lambda bill: bill["hold"]["line"]), "replaced": replaced, "copies": copies, "statements": statements, "cancelled": cancelled, "marks": _marks(listed, doubted), "bills": {_name(bill["id"], bill["invoice"]): bill["hold"]["line"] for bill in held if bill["invoice"]}, "closed": sorted(closed), "days": days, "billed": billed, "to_pay": to_pay, "matched": matched, "paid_word": paid_word}
         store.set_state(STATE_KEY, json.dumps(now))
     except Exception:  # the page or digest is shown either way, and Bills to pay says what is on hold
         log.warning("Couldn't work out which bills are on hold", exc_info=True)
+
+
+def _part_paid(store: Store, listed: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], set[str]]:
+    """The listed bills that ask for what is left of a part-paid one, and the tasks to review the two as a possible
+    duplicate. One with anything else to check is left out, and so is a task for an email that any other may be a copy of."""
+    from controller_inbox.pipeline import repeats
+
+    pairs: dict[str, set[str]] = {}
+    for bill in listed:
+        if bill["rest_on"]:
+            pairs.setdefault(bill["rest_on"], {bill["rest_on"]}).add(bill["id"])
+    rest = []
+    for email_id in list(pairs):
+        theirs = [bill for bill in listed if bill["id"] == email_id]  # none when it is marked done
+        if all(bill["counted"] and not (bill["note"] or bill["hold"] or bill["cancelled"]) for bill in theirs):
+            rest += theirs
+        else:
+            del pairs[email_id]
+    tasks = store.tasks_of("duplicate_rule") if pairs else []
+    matched = set()
+    for emails in pairs.values():
+        flagged = store.get_emails([task.email_id for task in tasks if task.email_id in emails])
+        known = {email_id for email_id, email in flagged.items() if set(repeats(store, email)) <= emails}
+        matched |= {task.id for task in tasks if task.email_id in known}
+    return rest, matched
+
+
+def _settle_copies(store: Store, matched: set[str], was: set[str]) -> set[str]:
+    """Close the tasks to review a possible duplicate that are answered, and open one closed here that no longer is."""
+    closed = set()
+    for task_id, task in store.tasks_by_id(sorted(matched | was)).items():
+        if task_id in matched and (task.status == ActionStatus.OPEN or task_id in was):
+            store.set_action_status(task_id, "done")
+            closed.add(task_id)
+        elif task_id not in matched and task.status == ActionStatus.DONE and not store.is_done(task.email_id):
+            store.set_action_status(task_id, "open")
+    return closed
 
 
 def _marks(listed: list[dict[str, Any]], doubted: set[str]) -> dict[str, list[str]]:
@@ -147,6 +190,11 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     tasks = [
         replace(task, title=f"Don't enter {task.title.removeprefix('Code and enter ').removeprefix('Check ')}: {replaced[task.id]}")
         if task.id in replaced and task.status != ActionStatus.DONE else task for task in tasks
+    ]
+    to_pay = kept.get("to_pay", {})
+    tasks = [
+        replace(task, title=f"{task.title}: this is the one to pay")  # the part-paid one says not to enter it
+        if task.id in to_pay and task.status != ActionStatus.DONE else task for task in tasks
     ]
     cancelled = kept.get("cancelled", {})
     tasks = [

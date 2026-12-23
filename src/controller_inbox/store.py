@@ -2116,7 +2116,7 @@ class Store:
                 "SELECT COUNT(*), MAX(n) FROM pay_marks",
                 "SELECT COUNT(*), total(rowid), MAX(at) FROM copy_answers",
                 "SELECT COUNT(*), total(rowid), MAX(done_at) FROM emails WHERE COALESCE(done_at, '') != ''",
-                "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold')",
+                "SELECT COUNT(*), total(rowid), total(rowid * length(title)) FROM action_items WHERE status != 'done' AND source IN ('invoice', 'bionic', 'pay_hold', 'duplicate_rule')",
             )])
 
     def bills_word(self) -> tuple[str, str]:
@@ -2346,6 +2346,14 @@ class Store:
             if rows:
                 conn.execute("DELETE FROM pay_marks WHERE n = ?", (max(row["n"] for row in rows),))
         return bool(rows)
+
+    def drop_note_holds(self, note_id: str) -> bool:
+        """Take back the holds a colleague's email put on each bill it may be about, where nothing was set since."""
+        with self.transaction() as conn:
+            dropped = conn.execute(
+                "DELETE FROM pay_marks WHERE note_id = ? AND state = 'hold' AND n IN (SELECT MAX(n) FROM pay_marks GROUP BY email_id, bill)", (note_id,)
+            )
+        return dropped.rowcount > 0
 
     def company_signs(self) -> dict[str, Any]:
         """What says which company is the user's own (company.py): the mailboxes open in Outlook, the default one first,
@@ -3474,6 +3482,12 @@ class Store:
             rows = conn.execute("SELECT id FROM emails WHERE COALESCE(done_at, '') != ''").fetchall()
         return {row["id"] for row in rows}
 
+    def all_done_times(self) -> dict[str, str]:
+        """Every email marked done: when it was, by its id."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != ''").fetchall()
+        return {row["id"]: row["done_at"] for row in rows}
+
     def done_count(self, folder: str) -> int:
         with self.connect() as conn:
             return conn.execute(
@@ -4059,6 +4073,13 @@ class Store:
                 (*(_NOT_FLAGGED_ARGS if cleared else ()), limit),
             ).fetchall()
         return [(row["domain"], row["n"]) for row in rows]
+
+    def domains_first_heard(self) -> dict[str, str]:
+        """When the first email from each domain came, the domain in lower case."""
+        with self.connect() as conn:
+            return dict(conn.execute(
+                "SELECT lower(substr(sender_email, instr(sender_email, '@') + 1)), MIN(received_at) FROM emails "
+                "WHERE instr(sender_email, '@') > 0 GROUP BY 1"))
 
     def domains_not_held(self) -> frozenset[str]:
         """Every domain that has sent mail which isn't held as possible payment fraud, the sample's too, in lower case."""
