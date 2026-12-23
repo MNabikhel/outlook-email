@@ -141,10 +141,14 @@ def digest_now(store: Store, settings: Settings, as_of: date, *, whole: bool = F
 
 
 def digest_view(store: Store, as_of: date, wanted: str = "", *, history: int = 30) -> dict:
-    """A saved digest: the one for ``wanted`` (a date), else today's, else the latest. With the dates of the last
+    """A saved digest: the one for ``wanted`` (a date), else today's, else the latest up to today (one of a day to come is
+    left from a clock that was ahead; it is shown first only when there is no other). With the dates of the last
     ``history`` saved, and the one just newer and older than it to step to (of all of them, however old it is).
     Raises ``Missing`` when there is none saved for ``wanted``."""
-    row = store.get_digest(wanted) if wanted else (store.get_digest(as_of.isoformat()) or store.latest_digest())
+    row = store.get_digest(wanted) if wanted else store.get_digest(as_of.isoformat())
+    if not wanted and row is None:
+        before = store.digests_beside(as_of.isoformat())[0]
+        row = store.get_digest(before) if before else store.latest_digest()
     if wanted and row is None:
         raise Missing(f"No digest saved for {wanted}")
     payload = None

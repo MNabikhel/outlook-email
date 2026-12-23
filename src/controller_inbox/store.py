@@ -4817,6 +4817,14 @@ def _add_column(conn: sqlite3.Connection, sql: str) -> bool:
     return True
 
 
+def _add_with_what_fills_it(conn: sqlite3.Connection, sql: str) -> bool:
+    """``_add_column`` for a column that is then filled from what is stored: both are saved together, or CloseDesk
+    closed between them would find the column there, and never fill it."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    return _add_column(conn, sql)
+
+
 def _schema_columns(table: str) -> list[tuple[str, str]]:
     """The columns ``SCHEMA`` gives ``table`` that a column can be added as (each with a default): (name, its
     definition)."""
@@ -4838,7 +4846,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN summary TEXT DEFAULT ''")
     if "model_status" not in cols:
         _add_column(conn, "ALTER TABLE emails ADD COLUMN model_status TEXT DEFAULT 'script_draft'")
-    if "source_path" not in cols and _add_column(conn, "ALTER TABLE emails ADD COLUMN source_path TEXT DEFAULT ''"):
+    if "source_path" not in cols and _add_with_what_fills_it(conn, "ALTER TABLE emails ADD COLUMN source_path TEXT DEFAULT ''"):
         # Databases from before profiles existed were all finance boards; keep them that way.
         real = conn.execute("SELECT COUNT(*) FROM emails WHERE COALESCE(source, '') != 'demo'").fetchone()[0]
         if real:
@@ -4879,7 +4887,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("INSERT OR IGNORE INTO sync_state(key, value) VALUES ('link_keys_version', ?)", (KEYS_VERSION,))  # another start makes it too
         conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('figures_read', ?)", (f"{FIGURES_VERSION}:all",))
     if "sender_email" not in {row[1] for row in conn.execute("PRAGMA table_info(cost_codings)")}:
-        if _add_column(conn, "ALTER TABLE cost_codings ADD COLUMN sender_email TEXT DEFAULT ''"):
+        if _add_with_what_fills_it(conn, "ALTER TABLE cost_codings ADD COLUMN sender_email TEXT DEFAULT ''"):
             conn.execute(
                 "UPDATE cost_codings SET sender_email = COALESCE((SELECT lower(trim(e.sender_email)) FROM emails e WHERE e.id = cost_codings.email_id), '')"
             )
