@@ -1,0 +1,29 @@
+"""Ways the last round's fixes said too much or hid too much."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from controller_inbox import web
+from test_chat_everyday import Talk
+from test_mornings_m import RECEIPT, SHUTOFF, _delta_bill, _listed, _mail
+
+
+@pytest.mark.parametrize("body", [
+    "We received your payment of $337.09 on February 9, 2027 for account 5521-8830-3. Thank you.",
+    "We received your payment of $100.00 toward your balance of $337.09 on account 5521-8830-3.",
+    "We received a payment on account 5521-8830-3; a balance of $337.09 remains.",
+    "We received your payment of $1,337.09 for account 5521-8830-3.",
+])
+def test_a_receipt_for_something_else_says_nothing_on_the_bill(store, settings, body):
+    bill = _mail(store, settings, "shutoff", "notices@northlineelectric.com", "SHUTOFF NOTICE - 7 Cedar Court", SHUTOFF, days=7)
+    _mail(store, settings, "receipt", "ebill@northlineelectric.com", "About your account", body, days=1)
+    assert "received $" not in _listed(store, settings)[bill.id]["note"]
+
+
+def test_last_months_payment_of_the_same_sum_is_not_this_months(store, settings):
+    _mail(store, settings, "old", "notices@northlineelectric.com", "Your February bill", "Account 5521-8830-3. Amount due $337.09. Due February 10, 2027.", days=35)
+    bill = _mail(store, settings, "shutoff", "notices@northlineelectric.com", "Your March bill", SHUTOFF, days=7)
+    _mail(store, settings, "receipt", "ebill@northlineelectric.com", "Payment received - thank you", RECEIPT, days=1)
+    assert "received $" not in _listed(store, settings)[bill.id]["note"]

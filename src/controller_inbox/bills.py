@@ -787,6 +787,27 @@ _GOT_PAYMENT = when_used(
 _ACCOUNT = when_used(r"\b(?:account|acct)\b[^0-9\n]{0,20}(\d[\d-]{3,}\d)", re.I)
 
 
+# A sum in such a sentence that is not the whole of the bill paid: part of it, or what is still left.
+_NOT_ALL = when_used(r"\b(?:part(?:ial(?:ly)?)?|balance|remain\w*|outstanding|towards?|deposit|still\s+(?:due|owed|owing))\b", re.I)
+
+
+_MONTH_NAMED = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_A_DATE = when_used(
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|" + _MONTH_NAMED + r"\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+"
+    + _MONTH_NAMED + r"(?:\s+\d{4})?)\b", re.I)
+
+
+def _says_got(sentence: str, figure: str, received: date, came: date) -> bool:
+    """Whether this sentence says the money for this bill came: the whole figure, and not a payment dated before the bill."""
+    plain = sentence.replace(",", "")
+    if not (_GOT_PAYMENT.search(sentence) and re.search(rf"(?<![\d.]){re.escape(figure)}(?!\d)", plain)):
+        return False
+    if _NOT_IN.search(sentence) or _NOT_ALL.search(sentence):
+        return False
+    days = (parse_due_date(raw, as_of=came, past=True) for raw in _A_DATE.findall(sentence))
+    return not any(day and day < received.isoformat() for day in days)
+
+
 def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
     """A bill whose own sender wrote later that they received its sum, for its invoice or account, says so. It stays on
     the list and in the total: a receipt closes nothing, you check it."""
@@ -808,14 +829,18 @@ def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]],
                     or (email.reply_to and _place(email.reply_to) != bill["_from"]) or (email.received_at or "") <= (bill["received_at"] or "")):
                 continue
             typed = own_words(email.body_text or "")
-            said = any(
-                _GOT_PAYMENT.search(one) and not _NOT_IN.search(one) and figure in one.replace(",", "")
-                for one in re.split(r"(?<=[.!?])\s+|\n", typed)
+            came = received_day(email.received_at, settings.tz, fallback=today)
+            received = date.fromisoformat(bill["received_on"])
+            said = any(_says_got(one, figure, received, came) for one in re.split(r"(?<=[.!?])\s+|\n", typed))
+            named = len(bill["invoice"]) >= 3 and cancelled.pattern(bill["invoice"]).search(typed)
+            # By the account alone, with the same sum billed a while before: it may well be that one they were paid.
+            earlier = any(
+                one["counted"] and one["_from"] == bill["_from"] and one["amount"] == bill["amount"]
+                and (received - date.fromisoformat(one["received_on"])).days >= 20 for one in bills
             )
-            about = (len(bill["invoice"]) >= 3 and cancelled.pattern(bill["invoice"]).search(typed)) or any(
-                re.search(rf"(?<![\d-]){number}(?![\d-])", ours) for number in _ACCOUNT.findall(typed))
+            about = named or (not earlier and any(
+                re.search(rf"(?<![\d-]){number}(?![\d-])", ours) for number in _ACCOUNT.findall(typed)))
             if said and about:
-                came = received_day(email.received_at, settings.tz, fallback=today)
                 money = fmt_money(bill["amount"], symbol=symbol_for(bill["currency"]))
                 bill["paid_word"] = f"They wrote on {came:%b} {came.day} that they received {money}"  # on its task too (on_hold.py)
                 bill["note"] = ". ".join(part for part in (bill["note"], f"{bill['paid_word']}: check before paying") if part)
