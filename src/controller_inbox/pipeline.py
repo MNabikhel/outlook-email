@@ -1195,6 +1195,11 @@ def _another_vendors(me, other) -> bool:
     return not any(domain in sent_to and domain not in FREEMAIL for domain in domains) and not passes_for(*domains)
 
 
+# A reminder that adds a charge or says what happens if it waits: it wants looking at.
+_MORE_THAN_A_REMINDER = when_used(
+    r"\b(?:late\s+(?:fee|charge)|penalt|interest|surcharge|overdue|past\s+due|immediately|urgent|suspen|disconnect|on\s+hold|final\s+(?:notice|reminder)|this\s+week)", re.I)
+
+
 def _reminds_of(store: Store, one, bill, body: str) -> bool:
     """Whether the email ``one``, with no file, only reminds of the invoice ``bill`` brought: the same company, number and
     sum, sent after it, and asking for no sooner day. ``body``: what ``one`` says."""
@@ -1208,7 +1213,7 @@ def _reminds_of(store: Store, one, bill, body: str) -> bool:
     if (bill.received_at or "") > (one.received_at or "") or (getattr(one, "amount", None) and one.amount != bill.amount):
         return False
     own = own_words(read_part(body or ""))
-    return plain_bills.reminds(one.subject, own)
+    return plain_bills.reminds(one.subject, own) and not _MORE_THAN_A_REMINDER.search(f"{one.subject}\n{own}")
 
 
 def _only_reminds(store: Store, me, holders: list[str], body: str, *, as_of: date) -> bool:

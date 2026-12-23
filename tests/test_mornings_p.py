@@ -27,3 +27,13 @@ def test_last_months_payment_of_the_same_sum_is_not_this_months(store, settings)
     bill = _mail(store, settings, "shutoff", "notices@northlineelectric.com", "Your March bill", SHUTOFF, days=7)
     _mail(store, settings, "receipt", "ebill@northlineelectric.com", "Payment received - thank you", RECEIPT, days=1)
     assert "received $" not in _listed(store, settings)[bill.id]["note"]
+
+
+@pytest.mark.parametrize("more", [
+    "A late fee of $75.00 has been added to your account.",
+    "Your account will be put on hold unless it is paid this week.",
+])
+def test_a_reminder_that_adds_something_is_looked_at(store, settings, more):
+    _delta_bill(store, settings)
+    body = f"Reminder: invoice DS-4471 for $8,412.37 is due 3/31/2027. {more}"
+    assert _mail(store, settings, "reminder", "ar@deltasupply.com", "Payment reminder DS-4471", body).actions
