@@ -108,6 +108,18 @@ def address(vendor: str) -> str:
 KINDS = ("reminder", "short_reminder", "copy", "forward", "corrected", "part", "cancel_only_note", "paid_reply", "credit", "statement", "hold", "quoted_reply", "replacement_after_cancel", "scam")
 
 
+def pay_app(who: str, amount: Decimal, rng: random.Random, form: str) -> RawAttachment:
+    """A subcontractor's application for payment that adds up: it asks ``amount``, with a tenth held back as retainage."""
+    done = Decimal(rng.randint(2000, 9000) * 100)
+    held, contract = done / 10, done + 120000
+    lines = [("ORIGINAL CONTRACT SUM", contract - 18450), ("Net change by Change Orders", Decimal(18450)), ("CONTRACT SUM TO DATE", contract),
+             ("TOTAL COMPLETED & STORED TO DATE", done), ("RETAINAGE", held), ("TOTAL EARNED LESS RETAINAGE", done - held),
+             ("LESS PREVIOUS CERTIFICATES FOR PAYMENT", done - held - amount), ("CURRENT PAYMENT DUE", amount)]
+    head = ["APPLICATION AND CERTIFICATE FOR PAYMENT", "TO OWNER: Horizon Goods", "PROJECT: 24-118 Riverside Medical",
+            f"FROM CONTRACTOR: {who}", "APPLICATION NO: 4", "PERIOD TO: 11/30/2026"]
+    return attached(head + [f"{n}. {label} ${value:,.2f}" for n, (label, value) in enumerate(lines, 1)], "Pay App 4", form)
+
+
 def make(seed: int) -> tuple[list[Mail], list[Bill]]:
     """A mailbox of 5 to 30 emails, and its bills as they truly stand."""
     rng = random.Random(seed)
@@ -148,6 +160,12 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
         return NOW - timedelta(days=days)
 
     numbers = 0
+    for who in rng.sample(["Summit Electrical LLC", "Delta Plumbing LLC"], rng.choice([0, 0, 0, 1, 2])):
+        days, form, asked = rng.randint(1, 25), rng.choice(["pdf", "xlsx"]), amount(5000, 90000)
+        bill = Bill("", who, "USD", asked, (when(days)).date() + timedelta(days=30), form=form)
+        bill.mails.append(mail("pay_app", when(days), (who, address(who)), "Pay application", "Attached is our pay application. Terms are net 30.",
+                               files=[pay_app(who, asked, rng, form)]))
+        owed.append(bill)
     while len(mails) < size:
         vendor, currency = rng.choice(vendors)
         if rng.random() < 0.15:  # one vendor billing in both currencies
@@ -156,8 +174,8 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
         numbers += 1
         number = f"{''.join(word[0] for word in vendor.split()).replace('PO', 'PF')}-{4000 + numbers * 7}"  # "PO-4007" is a purchase order
         age = rng.randint(2, 40)
-        if owed and rng.random() < 0.06:  # another vendor's invoice that happens to have the same number
-            other = rng.choice(owed)
+        if any(one.number for one in owed) and rng.random() < 0.06:  # another vendor's invoice that happens to have the same number
+            other = rng.choice([one for one in owed if one.number])
             if not other.on_hold and not any(one.number == other.number and one.vendor == vendor for one in owed):
                 number = other.number
         roll = rng.random()
@@ -461,9 +479,19 @@ def between(store: Store, settings: Settings, mails: list[Mail], truth: list[Bil
                 for one in truth:
                     if row["id"] in one.mails:
                         one.put_away = row["id"]
-        elif action in ("same", "different"):
+        elif action == "same":
+            copy = next((name for name in bill.mails if "duplicate_invoice" in store.get_email(name).flags and not store.is_done(name)), None)
+            try:  # another copy of it, closed as one: the bill is still owed, once
+                if copy is None:
+                    raise services.Invalid("no copy to answer for")
+                same_bill.answer(store, settings, copy, "same")
+            except services.Invalid:
+                did.pop()
+                continue
+            did[-1] += f" ({copy}, {by_name[copy].kind})"
+        elif action == "different":
             # Two clients' or two vendors' bills with one number: saying they are two changes nothing that is owed.
-            if action == "different" and "duplicate_invoice" in store.get_email(row["id"]).flags and sum(one.number == bill.number for one in truth) > 1:
+            if "duplicate_invoice" in store.get_email(row["id"]).flags and sum(one.number == bill.number for one in truth) > 1:
                 same_bill.answer(store, settings, row["id"], "different")
             else:
                 did.pop()
