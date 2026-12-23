@@ -695,7 +695,7 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
     # A page opened before it was held still has the buttons: a code confirmed then would stay, and be suggested
     # for the vendor's next invoice.
     if fraud.attachments_locked(email):
-        raise Invalid(notice="bill-held")
+        raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     try:
         if codes is None:
             cost_codes.confirm(store, settings, email_id, shown)
