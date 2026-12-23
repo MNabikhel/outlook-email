@@ -134,8 +134,8 @@ def _unit(code: str) -> str:
     return code_key(code).partition(".")[0]
 
 
-# "Job 24-118", "Project no. 24118", "PROJECT: 24-118 Riverside".
-_JOB = when_used(r"\b(?:job\s?site|job|project)\s{0,8}(?:(?:no|number|num|id)\b\.?\s{0,8})?(?:[:#|-]\s{0,8})?(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
+# "Job 24-118", "Project no. 24118", "PROJECT: 24-118 Riverside", "Job #: 24-118".
+_JOB = when_used(r"\b(?:job\s?site|job|project)\s{0,8}(?:(?:no|number|num|id|ref)\b\.?\s{0,8})?(?:[:#|-]\s{0,8}){0,2}(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
 
 
 def jobs_on(email: EmailRecord) -> set[str]:
@@ -735,7 +735,7 @@ def choices(book: Codebook, coding: dict | None) -> list[dict]:
 
 
 # Goes up when a suggestion or its reason comes out differently: one saved before is worked out again.
-SUGGESTIONS = 4
+SUGGESTIONS = 5
 
 
 def _stamp(book: Codebook, email: EmailRecord) -> str:
