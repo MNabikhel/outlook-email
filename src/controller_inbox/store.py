@@ -2478,20 +2478,18 @@ class Store:
                     AND e.category = 'ap_invoice' AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice') ORDER BY e.rowid""", domains).fetchall()
         return [row[0] for row in rows]
 
-    def any_speaks_of(self, email_ids: list[str], words: Collection[str]) -> bool:
-        """Whether the body or a file of one of these emails has one of these words."""
+    def texts_speaking_of(self, email_ids: list[str], words: Collection[str]) -> Iterator[tuple[str, str]]:
+        """(when it came, the text) of each body or file of these emails that has one of these words."""
         like = [f"%{word.replace('~', '~~').replace('%', '~%').replace('_', '~_')}%" for word in words]
         body = " OR ".join("e.body_text LIKE ? ESCAPE '~'" for _ in like)
         files = " OR ".join("a.extracted_text LIKE ? ESCAPE '~'" for _ in like)
-        with self.connect() as conn:
-            for start in range(0, len(email_ids), 500):
-                ids = email_ids[start : start + 500]
-                marks = ",".join("?" * len(ids))
-                if conn.execute(f"SELECT 1 FROM emails e WHERE e.id IN ({marks}) AND ({body}) LIMIT 1", [*ids, *like]).fetchone():
-                    return True
-                if conn.execute(f"SELECT 1 FROM attachments a WHERE a.email_id IN ({marks}) AND ({files}) LIMIT 1", [*ids, *like]).fetchone():
-                    return True
-        return False
+        for start in range(0, len(email_ids), 500):
+            ids = email_ids[start : start + 500]
+            marks = ",".join("?" * len(ids))
+            with self.connect() as conn:
+                rows = conn.execute(f"SELECT e.received_at, e.body_text FROM emails e WHERE e.id IN ({marks}) AND ({body})", [*ids, *like]).fetchall()
+                rows += conn.execute(f"SELECT e.received_at, a.extracted_text FROM attachments a JOIN emails e ON e.id = a.email_id WHERE a.email_id IN ({marks}) AND ({files})", [*ids, *like]).fetchall()
+            yield from ((row[0], row[1]) for row in rows)
 
     def emails_speaking_of(self, words: Collection[str], *, subject: bool = False) -> list[tuple[str, str]]:
         """(id, subject and body) of the emails whose body has one of these words; with ``subject``, or whose subject has."""

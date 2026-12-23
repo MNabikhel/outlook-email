@@ -41,9 +41,12 @@ _DISCOUNTS_SHOWN = 3
 def discounts_soon(store: Store, settings: Settings, as_of: date) -> dict[str, Any]:
     """The discounts for paying early that end within a week, the first first (bills.py says which)."""
     from controller_inbox import bills, discounts
+    from controller_inbox.actions import received_day
 
-    # Working out the bills takes a moment: it isn't done for Today when no bill's mail speaks of a discount.
-    if not store.any_speaks_of(store.unpaid_invoice_ids(), discounts.WORDS):
+    # Working out the bills takes a moment: it isn't done for Today when no bill's own words make an offer. Most mail
+    # with a date in it has one of the words a discount could be said with, so the words alone don't tell.
+    texts = store.texts_speaking_of(store.unpaid_invoice_ids(), discounts.WORDS)
+    if not any(discounts.could_offer(text, received_day(came, settings.tz, fallback=as_of)) for came, text in texts):
         return {"rows": [], "more": 0}
     found = bills.board(store, settings, as_of)
     soon = sorted(

@@ -130,6 +130,7 @@ _BOARDS = memo.LRU(12)
 _SHARED = memo.LRU(2)
 _NEAR = memo.LRU(2)
 _COPIES = memo.LRU(4)
+_ONE_BILL = memo.LRU(8_000)
 _WORKING = threading.RLock()
 
 
@@ -477,6 +478,32 @@ def _two_days(invoice: invoices.Invoice, received: date) -> str:
 
 
 def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = (), sent: Collection[str] = ()) -> dict[str, Any]:
+    """``_work_out_bill``, kept: reading new mail lists every bill again, and nearly all of them are as they were. The key
+    is everything it is worked out from, the whole email included, and each caller gets a copy of its own."""
+    given = (email, invoice, received, today, settings.model_dump_json(), ours)
+    key = hashlib.sha256(pickle.dumps(given, pickle.HIGHEST_PROTOCOL)).digest()
+    kept = _ONE_BILL.get(key)
+    # Of the domains that write here (``sent``), a bill goes by the few it asked about: a new one elsewhere changes nothing.
+    if kept is not None and all((domain in sent) == was for domain, was in kept[0].items()):
+        return pickle.loads(kept[1])
+    asked = _Asked(sent)
+    bill = pickle.dumps(_work_out_bill(email, invoice, received, today, settings, ours, asked), pickle.HIGHEST_PROTOCOL)
+    _ONE_BILL.put(key, (asked.answers, bill))
+    return pickle.loads(bill)
+
+
+class _Asked:
+    """The domains that write here, noting each one asked about and the answer. ``in`` is all it can be asked."""
+
+    def __init__(self, sent: Collection[str]):
+        self.sent, self.answers = sent, {}
+
+    def __contains__(self, domain: str) -> bool:
+        self.answers[domain] = found = domain in self.sent
+        return found
+
+
+def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str]) -> dict[str, Any]:
     try:
         day = date.fromisoformat(invoice.due)
     except ValueError:
@@ -1409,6 +1436,10 @@ def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
         if bill["invoice"]:
             by_number[invoice_key(bill["invoice"])].append(bill)
     out: dict[str, set[Any]] = defaultdict(set)
+    counted: dict[Any, list[dict[str, Any]]] = defaultdict(list)  # looked up, so each bill doesn't go through all the others
+    for bill in bills:
+        if bill["counted"]:
+            counted[bill["id"], bill["key"]].append(bill)
     for bill in bills:
         if not bill["counted"] and bill["_copy_of"] is None:
             continue
@@ -1417,7 +1448,7 @@ def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
         if copies:
             apart = store.different_bills(bill["id"])
             copies = [other for other in copies if other["id"] not in apart]
-        stays = [other for other in bills if other["counted"] and (other["id"], other["key"]) == bill["_copy_of"]] + [other for other in copies if other["counted"]]
+        stays = counted.get(bill["_copy_of"], []) + [other for other in copies if other["counted"]]
         if not bill["counted"] and any(_only_asked_again(bill, other) for other in stays):
             continue  # a reminder marked done: the bill it asks about stays
         if all(_same_source(bill, other) for other in copies if other["counted"] or other["_copy_of"] == (bill["id"], bill["key"])):

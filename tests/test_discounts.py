@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from controller_inbox import bills, discounts, fraud, services
+from controller_inbox import bills, discounts, fraud, invoices, services, today
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -487,3 +487,24 @@ def test_the_discount_is_not_the_bills_total():
 
     fields = extract_fields("INVOICE AC-4417\nA 2% discount of $160.00 applies if paid by December 24, 2026.", as_of=RECEIVED)
     assert fields.payable is None and fields.primary_amount != 160.0
+
+
+def test_todays_line_does_not_work_out_the_bills_for_mail_that_only_has_a_date(store, settings, monkeypatch):
+    """"12/10/2026" has "/10" in it, one of the words a discount could be said with: the words alone don't tell."""
+    plain = "Invoice DT-1\nInvoice date: 12/10/2026\nOur office moved.\nAmount due: $100.00\n"
+    _bill(store, settings, "DT-1", plain)
+    worked = []
+    real = bills.board
+    monkeypatch.setattr(bills, "board", lambda *a, **k: worked.append(1) or real(*a, **k))
+    assert today.discounts_soon(store, settings, TODAY) == {"rows": [], "more": 0}
+    assert not worked
+
+
+def test_one_bills_date_is_read_once_however_often_it_is_asked(monkeypatch):
+    reads = []
+    real = invoices._one_row_tables
+    monkeypatch.setattr(invoices, "_one_row_tables", lambda text: reads.append(1) or real(text))
+    text = "Invoice OD-1\nInvoice date: 12/10/2026\nAmount due: $1.00\n"
+    for _ in range(3):
+        assert invoices.invoice_date(text, RECEIVED, "OD-1") == date(2026, 12, 10)
+    assert len(reads) == 1
