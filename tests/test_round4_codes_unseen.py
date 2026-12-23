@@ -183,3 +183,37 @@ def test_an_expense_account_number_is_still_a_code(settings, store, label):
 )
 def test_codes_of_words_with_no_description_are_read(settings, rows, codes):
     assert [code.code for code in _book(settings, rows).codes] == codes
+
+
+def test_a_description_alone_does_not_pick_a_job_the_bill_never_names(settings, store):
+    _book(settings, BUILDER + [["JOB 2403 - Cole Barn, 8 Mill Road"], ["2403-06-L", "Framing labor", "Labor"]])
+    coding = _coded(store, settings, "Framing labor, week of 12/7.")
+    assert coding["codes"] == [] and "2403-06-L" in _codes_of(coding["others"])
+
+
+def test_a_bill_naming_the_job_still_gets_its_description_match(settings, store):
+    _book(settings, BUILDER)
+    assert _codes_of(_coded(store, settings, "Framing lumber for the Miller Residence")["codes"]) == ["2401-06-M"]
+
+
+POSTAGE = [["Cost Code", "Description"], ["PRO-FRL", "Freelancers"], ["ADM-POST", "Postage and courier"], ["TEL", "Telephone"]]
+
+
+def test_the_last_code_is_only_offered_when_the_bill_spells_out_another(settings, store):
+    _book(settings, POSTAGE)
+    coding = _coded(store, settings, "Courier and postage costs passed on.", confirmed="PRO-FRL")
+    assert coding["codes"] == [] and set(_codes_of(coding["others"])) >= {"PRO-FRL", "ADM-POST"}
+
+
+@pytest.mark.parametrize("body", ["Work for December.", "Work for December. Telephone 555-0143", "Freelancers: courier and postage run"])
+def test_the_last_code_is_kept_when_nothing_clearly_says_otherwise(settings, store, body):
+    _book(settings, POSTAGE)
+    assert _codes_of(_coded(store, settings, body, confirmed="PRO-FRL")["codes"]) == ["PRO-FRL"]
+
+
+def test_a_code_you_picked_over_the_same_words_is_kept(settings, store):
+    _book(settings, POSTAGE)
+    store.upsert_email(_invoice("old", body="Courier and postage run, September"))
+    cost_codes.refresh(store, settings)
+    cost_codes.revise(store, settings, "old", ["PRO-FRL"])
+    assert _codes_of(_coded(store, settings, "Courier and postage run, October")["codes"]) == ["PRO-FRL"]
