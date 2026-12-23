@@ -1616,7 +1616,7 @@ def _database_damaged(settings) -> bool:
     from controller_inbox import backups
 
     try:
-        backups.look_if_noted(settings)
+        backups.look_at_start(settings)
         backups.opens(settings)
     except (sqlite3.Error, OSError) as exc:
         if not backups.is_damage(exc):
@@ -1628,7 +1628,7 @@ def _database_damaged(settings) -> bool:
             tell((GONE if gone else DAMAGED).format(day=backups.said_day(copy)))
             open_launcher()
             return True
-        if isinstance(exc, backups.Damaged):
+        if isinstance(exc, backups.Damaged) and not isinstance(exc, backups.Gone):
             return False  # damaged in part, and nothing to put back: it opens as it is
         tell(_cant_start(exc))
         return True

@@ -633,7 +633,7 @@ tests/launcher_smoke.py             The launchers run as a person runs them (CI)
 tests/stand_in_window/              A stand-in for pywebview, for the window's check on Linux, where no window opens
 ```
 
-Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`. The first start or run of a day copies the database to `data/backups/closedesk-YYYY-MM-DD.db` (the newest 7 are kept, and only files with exactly such a name are ever removed; when most of the mail is gone from the newer ones, the newest copy from before stays too, until CloseDesk holds about as much again). When the database is damaged, or empty or gone while a copy holds mail, a start from the launcher asks whether to put the newest copy in order back, and keeps a damaged file as `data/closedesk-damaged-….db`; `docs/SETUP.md` has the steps by hand.
+Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_cache.bin`. The first start or run of a day copies the database to `data/backups/closedesk-YYYY-MM-DD.db` (the newest 7 are kept, and only files with exactly such a name are ever removed; when most of the mail is gone from the newer ones, the newest copy from before stays too, until CloseDesk holds about as much again). When the database is damaged, empty or gone where CloseDesk has been used, a start from the launcher asks whether to put the newest copy in order back (with none in order, whether to start with an empty board; nothing is begun without a yes), and keeps the old file as `data/closedesk-damaged-….db`. A database under 100 MB is looked over whole at every start; `docs/SETUP.md` has the steps by hand.
 
 ## Tests
 
