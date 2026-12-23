@@ -295,3 +295,20 @@ def test_same_bill_after_the_first_was_marked_done_is_one_button_when_the_amount
     again = read(store, settings, "b", hours=5)
     assert not same_bill.view(store, settings, store.get_email(again), TODAY)["which"]
     assert client.post(f"/api/mail/{again}/copy", json={"answer": "same"}).status_code == 200 and store.is_done(again)
+
+
+@pytest.mark.parametrize("not_a_bill", [True, False])
+def test_a_reminder_of_what_is_not_a_bill_is_no_bill_in_the_chats_count(store, settings, client, not_a_bill):
+    from controller_inbox import bills_asked
+
+    if not_a_bill:
+        first = read(store, settings, "a")
+        bill = _bills(store, settings)[1][first]
+        client.post("/api/bills/mark", json={"id": first, "bill": bill["key"], "mark": "not_bill"})
+    read(store, settings, "c", number="ZZ-1", amount="10.00", hours=1, sender="Zed <ar@zed.example>")
+    read(store, settings, "b", hours=30, body="Just a reminder: invoice CP-5521 is still open. Please pay.\n")
+    said = bills_asked.owed_answer("", bills_asked.who_is_owed(store, settings, "how much do we owe?", TODAY), {})
+    if not_a_bill:
+        assert "$10.00 in all, on 1 bill," in said and "a reminder of one you said is not a bill" in said
+    else:
+        assert "$10.00 in all, on 2 bills," in said and "not a bill" not in said

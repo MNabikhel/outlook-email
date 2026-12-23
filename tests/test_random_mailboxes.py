@@ -352,8 +352,9 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     chat_total = match.group(1).split(" and ") if match else []
     if chat_total != page["totals"]:
         found.append(f"chat says {first!r}, page {page['totals']}")
-    elif match and int(match.group(2)) != len(listed):
-        found.append(f"chat counts {match.group(2)} bills, page {len(listed)}")
+    # Nor is that reminder one of the bills the chat counts.
+    elif match and int(match.group(2)) != (counted := sum(1 for bill in listed if not (bill["amount"] is None and bill["invoice"] in not_bills))):
+        found.append(f"chat counts {match.group(2)} bills, page {counted}")
 
     payload = services.digest_now(store, settings, TODAY, whole=True)  # first: it says on the tasks what Bills to pay says
 
