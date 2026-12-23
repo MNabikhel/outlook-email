@@ -78,3 +78,11 @@ def test_a_check_run_again_on_the_kept_start_of_a_very_long_email_keeps_the_hold
     reassess_email(store, settings, store.get_email("m1"), now=NOW)
     again = store.get_email("m1")
     assert attachments_locked(again) and "fraud_risk" in again.flags
+
+
+def test_an_email_whose_middle_was_not_read_says_so(tmp_path):
+    words = "The middle of this very long email was not read"
+    _, _, long = read(tmp_path / "long", ledger(classify.READ_LIMIT + 1000))
+    assert any(reason.startswith(words) for reason in long.importance_reasons)
+    _, _, short = read(tmp_path / "short", ledger(5000))
+    assert not any(reason.startswith(words) for reason in short.importance_reasons)

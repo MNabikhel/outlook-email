@@ -64,6 +64,9 @@ def attachment_text(filename: str, content_type: str, data: bytes) -> str:
     return cap(redact_financial_secrets(extract_text_from_bytes(filename, content_type, data)))
 
 
+MIDDLE_NOT_READ = "The middle of this very long email was not read for bills, dates or tasks: look through it yourself"
+
+
 def process_message(
     raw: RawMessage,
     store: Store,
@@ -250,6 +253,8 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         and ATTACHMENT_MENTION_RE.search(mail_asks.without_your_file(f"{raw.subject}\n{own_words(raw_read)}"))
     ):
         classified_email.flags.append("missing_attachment")
+    if raw_read is not raw.body_text:  # said on the email, not left unsaid: a bill there would be missed
+        classified_email.importance_reasons = [MIDDLE_NOT_READ, *classified_email.importance_reasons]
 
     actions = extract_actions(
         email_id=raw.id,
