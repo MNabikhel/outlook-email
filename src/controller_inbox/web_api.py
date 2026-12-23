@@ -1007,7 +1007,7 @@ def register_workspace(
             who = email.sender_name or email.sender_email or "this sender"
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
             if label and teach.day_written(field, label):
-                message += f" “{label}” is usually the day a file was written: their next files that print a due date keep their own."
+                message += f" “{label}” is usually the day a file was written, so {who}’s next files that print a due date keep their own."
             elif label:
                 message += f" Learned for {who}: their next files are read after “{label}”."
             elif fix["anchor"].get("unread"):

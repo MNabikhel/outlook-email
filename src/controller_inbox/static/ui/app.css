@@ -798,7 +798,8 @@ a.stmt-line:hover .stmt-no, a.stmt-line:focus-visible .stmt-no { text-decoration
 .codes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .codes li { display: flex; gap: 10px; align-items: flex-start; }
 .codes li > div { display: flex; flex-direction: column; min-width: 0; }
-.codes small { color: var(--muted); font-size: calc(12.5px * var(--size)); text-transform: capitalize; }
+.codes small { color: var(--muted); font-size: calc(12.5px * var(--size)); }
+.codes small::first-letter { text-transform: uppercase; }
 .codes q { font-size: calc(13px * var(--size)); color: var(--text-2); font-style: italic; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-start; margin-top: 10px; }
 .code-revise > summary { cursor: pointer; display: inline-flex; align-items: center; height: calc(27px * var(--size)); padding: 0 9px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: calc(13px * var(--size)); font-weight: 500; }
