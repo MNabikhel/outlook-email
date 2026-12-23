@@ -146,7 +146,7 @@ def _locked_zip(text: str) -> bool:
     return (text or "").startswith("[Zip file with ") and "(password-protected)" in text
 
 
-_DAMAGED_ENTRY = re.compile(r"(?m)^- (.+) \(damaged\)$")
+_DAMAGED_ENTRY = when_used(r"(?m)^- (.+) \(damaged\)$")
 
 
 def _damaged_inside(text: str) -> list[str]:
@@ -197,6 +197,8 @@ def _line(email: EmailRecord, said: str | None) -> str:
         return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
     if "follows_held_mail" in email.flags:
         return FOLLOWS_SUMMARY
+    if "paid_another_way" in email.flags:
+        return "Asks for payment to go another way than before. Confirm by phone with a number you already have before any money or bank details are sent."
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     if "not_read" in email.flags:

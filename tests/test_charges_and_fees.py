@@ -110,3 +110,26 @@ def test_a_charge_to_ring_about_is_no_bill_to_add_up(store, settings):
     rows = [bill for group in found["groups"] for bill in group["bills"]]
     assert rows and not any(bill["counted"] for bill in rows) and not found["totals"]
     assert "Don't pay" in rows[0]["note"]
+
+
+@pytest.mark.parametrize(("sender", "reply_to", "body"), [
+    ("customs@gp.example", "", "Import duty due: $3.47. Pay by 9/28/2026 or your parcel is destroyed: http://globalpost-clearance.example/release"),
+    ("toll@tl.example", "", "An unpaid toll of $6.20 is on your vehicle. Pay by 9/24/2026 to avoid penalties: http://tolls-settle.example/pay"),
+    ("officer@webreg.example", "", "Your web address larchmontglass.example is due to expire on 9/29/2026. Renewal fee: $274.00 due 9/29/2026. Telephone our officer on 0800 555 0117."),
+    ("boss@gmail.com", "", "Are you at your desk? I need a quick favour today, I'm in a meeting and can't talk. Reply here by September 23."),
+    (f"people@{US}", "hr@payroll-verify.example", "Please re-enter your bank routing numbers for payroll by September 24."),
+    ("docs@files.example", "", "A protected document is waiting. Sign in with your Microsoft 365 account by 9/28/2026: http://files-share.example/login"),
+])
+def test_the_trick_s_own_deadline_is_no_day_of_yours_and_its_fee_is_not_added_up(store, settings, sender, reply_to, body):
+    settings.mailbox = f"pilar@{US}"
+    email = _mail(store, settings, "d1", subject="Notice", sender=sender, body=body, reply_to=reply_to)
+    assert "call_first" in email.flags and email.due_day == ""
+    found = bills.board(store, settings, NOW.date())
+    rows = [bill for group in found["groups"] for bill in group["bills"]]
+    assert not any(bill["counted"] or bill["due"] for bill in rows) and not found["totals"]
+
+
+def test_a_real_bill_behind_a_sign_in_keeps_its_day(store, settings):
+    email = _mail(store, settings, "d2", subject="Invoice PW-7", sender="billing@portalvendor.example",
+                  body="Invoice PW-7. Total due: $900.00, due 9/30/2026. Sign in to view it: http://pay-host.example/login")
+    assert email.due_day == "2026-09-30"

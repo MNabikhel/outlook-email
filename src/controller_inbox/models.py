@@ -8,6 +8,7 @@ from typing import Any
 
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
+from controller_inbox.trick_shapes import NOT_A_BILL
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
@@ -442,7 +443,10 @@ class EmailRecord:
     @property
     def due_day(self) -> str:
         """When it falls due: the day printed on it, else the one its invoice's terms come to, which its task to enter
-        it has (``invoices.terms_due``); "" for none. The first, when it brings several invoices."""
+        it has (``invoices.terms_due``); "" for none. The first, when it brings several invoices. A trick's deadline is
+        none of yours; an email that only asks you to sign in keeps its day when it names an invoice."""
+        if NOT_A_BILL & set(self.flags) or ("sign_in_asked" in self.flags and not self.extracted.primary_invoice):
+            return ""
         days = sorted(task.own_day or task.due_date for task in self.actions if task.source == "invoice" and task.due_date)
         if self.extracted.several and days:
             return days[0]
