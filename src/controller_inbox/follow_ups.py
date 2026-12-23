@@ -166,7 +166,7 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if answered and not dropped and not _WHOLE.search(own):
         # "Got the P&L, thank you" of "the P&L and balance sheet" is half of it.
         asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)]
-    if dropped and all(_NO_REPLY.search(part) for part in dropped):
+    if dropped and all(_NO_REPLY.search(part) and not re.search(r"(?i)\bnever\s*mind\b", part) for part in dropped):
         # "No need to reply" lets an answer go, not a thing asked to be sent.
         asks = [one for one in asks if one[1].title.startswith(("Reply", "Answer"))]
     if moved and not (dropped or answered) and not _WHOLE.search(own):
