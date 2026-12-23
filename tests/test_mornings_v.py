@@ -2,6 +2,9 @@
 
 from datetime import datetime, timezone
 
+import pytest
+
+from controller_inbox.mail_words import sentences
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -24,3 +27,14 @@ def test_please_bank_it_today_is_due_today(store, settings):
 def test_mrs_does_not_end_the_sentence(store, settings):
     titles = [task.title for task in _tasks(store, settings, "Flowers", "Marta, please reimburse Mrs. Kelly $45 for the altar flowers.")]
     assert titles == ["Marta, please reimburse Mrs. Kelly $45 for the altar flowers."]
+
+
+def test_please_bank_on_it_today_is_not_banking(store, settings):
+    body = "Marta, the roofer says Friday. Please bank on it today."
+    assert [task.due_date for task in _tasks(store, settings, "Roofer", body)] != ["2027-03-09"]
+
+
+@pytest.mark.parametrize("street", ["4 Oak Dr.", "a Dr."])
+def test_a_sentence_ending_in_dr_still_ends(street):
+    second = "Please sign the lease by Friday."
+    assert sentences(f"The keys are at {street} {second}") == [f"The keys are at {street}", second]
