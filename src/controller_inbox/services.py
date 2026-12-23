@@ -300,7 +300,7 @@ def coding_counts(store: Store, settings: Settings) -> dict:
     (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
     counts = store.coding_counts()
     book = cost_codes.load(settings)
-    return {**counts, "waiting": not book.codes and not book.warnings and not counts["suggested"]}
+    return {**counts, "waiting": not book.codes and not book.failed and not counts["suggested"]}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
@@ -691,7 +691,8 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
     email = store.get_email(email_id)
     if email is None:
         raise Missing(email_id)
-    # Held since the page was drawn: nothing is coded until that is checked, as on a fresh page.
+    # A page opened before it was held still has the buttons: a code confirmed then would stay, and be suggested
+    # for the vendor's next invoice. Held since the page was drawn: nothing is coded until that is checked.
     if fraud.attachments_locked(email) or "carries_held_mail" in email.flags:
         raise Invalid(notice="coding-held")
     current = store.cost_coding(email_id)

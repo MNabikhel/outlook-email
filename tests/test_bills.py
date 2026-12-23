@@ -1049,3 +1049,57 @@ def test_a_paid_reply_filed_first_loses_its_task_to_enter_it(store, settings, bo
     assert _listed(store, settings) == ["b-HP-100-3-0"]
     assert not [task for task in store.get_email("note").actions if task.source == "invoice" and task.status.value == "open"]
     assert [task for task in store.get_email("b-HP-100-3-0").actions if task.source == "invoice"]
+
+
+@pytest.mark.parametrize("number", ["D-300", ""])
+def test_marking_a_reminder_done_leaves_the_original_bill_in_the_total(store, settings, number):
+    named = f"Invoice number: {number}\n" if number else ""
+
+    def mail(name, body, days, subject):
+        raw = RawMessage(
+            id=name, subject=subject, sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=NOW - timedelta(days=days),
+            body_text=f"{named}{body}", body_preview="", has_attachments=False, attachments=[], internet_message_id=f"<{name}@x>",
+        )
+        process_message(raw, store, settings, now=NOW)
+
+    due = "Amount due: $100.00\nDue date: September 25, 2026"
+    mail("first", due, 5, "Invoice for packaging")
+    mail("again", f"A reminder that this is still unpaid.\n{due}", 1, "Reminder: invoice for packaging")
+    assert bills.board(store, settings, TODAY)["totals"] == ["$100.00"]
+    assert bills.leaving(store, settings, "again", TODAY) == 0
+    services.mark_done(store, "again", True)
+    found = bills.board(store, settings, TODAY)
+    (row,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert found["totals"] == ["$100.00"] and row["id"] == "first" and bills.CHECK_PAID in row["note"]
+    # Marking the bill itself done takes it off.
+    services.mark_done(store, "first", True)
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+@pytest.mark.parametrize(
+    "whole, paid, left, total",
+    [
+        ("€1.000,00", "€400,00", "€600,00", "€600.00"),
+        ("€3.400,00", "€1.400,00", "€2.000,00", "€2,000.00"),
+        ("€3 400,00", "€1 400,00", "€2 000,00", "€2,000.00"),
+    ],
+)
+def test_a_part_payment_written_the_european_way_is_counted_once(store, settings, whole, paid, left, total):
+    _bill(store, settings, "E-100", f"Amount due: {whole}\nDue date: September 25, 2026", days=5)
+    _bill(store, settings, "E-100", f"We received your payment of {paid}.\nAmount due: {left}\nDue date: September 25, 2026", days=1)
+    assert bills.board(store, settings, TODAY)["totals"] == [total]
+
+
+def test_a_bill_asked_for_today_with_no_day_of_its_own_is_overdue_on_every_page(store, settings):
+    paper = b"INVOICE\nHarbor Packaging\nInvoice number: P-9\nAmount due: $500.00"
+    raw = RawMessage(
+        id="late", subject="Past due invoice", sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=NOW - timedelta(days=3),
+        body_text="The attached invoice is past due. Please pay today.", body_preview="", has_attachments=True,
+        attachments=[RawAttachment(id="f", filename="invoice.txt", content_type="text/plain", size_bytes=len(paper), content=paper)], internet_message_id="<late@x>",
+    )
+    email = process_message(raw, store, settings, now=NOW)
+    (task,) = [action for action in email.actions if action.source == "invoice"]
+    found, groups = _groups(store, settings)
+    assert groups["overdue"] == ["P-9"] and found["totals"] == ["$500.00"]
+    (row,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert row["due"] == task.due_date == (NOW - timedelta(days=3)).date().isoformat() and row["due_note"] == "They ask for it by then"

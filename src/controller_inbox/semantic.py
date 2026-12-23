@@ -128,16 +128,18 @@ def _embed(settings: Settings, texts: list[str], *, query: bool = False) -> list
     return vectors if len(vectors) == len(texts) and all(len(v) for v in vectors) else None
 
 
-def _each(settings: Settings, texts: list[str]) -> list[array | None] | None:
+def _each(settings: Settings, texts: list[str], *, held: Callable[[], bool] = lambda: False) -> list[array | None] | None:
     """A vector for each of ``texts`` that go together. A batch the server refuses is asked one text at a time, and a
     text it refuses again by its beginning only (a page of figures is more tokens than a model of 512 takes): None for
-    one it won't take even so. None for them all when it stopped answering, or refuses any text at all."""
+    one it won't take even so, or once mail has been held since (``held``: the rest wait for the next run). None for them all when it stopped answering, or refuses any text at all."""
     if (vectors := embed(settings, texts)) is not None:
         return vectors
     out: list[array | None] = []
     for text in texts:
         vector = None
         for piece in (text, text[: len(text) // 2], text[:SHORT_CHARS]):
+            if held():
+                return out + [None] * (len(texts) - len(out))
             try:
                 found = _embed(settings, [piece])
             except httpx.HTTPStatusError:
@@ -312,7 +314,7 @@ def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progr
             on_progress(start, len(todo), "")
         if not batch:
             continue
-        vectors = _each(settings, [text for _key_, _id, text in batch])
+        vectors = _each(settings, [text for _key_, _id, text in batch], held=lambda: set(store.held_ids()) != held)
         if vectors is None:
             return -1
         as_held_now()  # and what the model was given just before isn't kept

@@ -518,8 +518,9 @@
       /* no storage: it lasts as long as the preview */
     }
   }
-  drawer?.addEventListener("input", keepCorrection);
-  drawer?.addEventListener("change", keepCorrection);
+  // In the preview, and on the email's full page.
+  document.addEventListener("input", keepCorrection);
+  document.addEventListener("change", keepCorrection);
 
   function bringBackCorrection(root) {
     const notes = keptNotes();
@@ -528,7 +529,7 @@
       if (!left) continue;
       if (left.category) form.elements.category.value = left.category;
       form.elements.reason.value = left.reason || "";
-      if (left.open) form.closest("details").open = true;
+      if (left.open && form.closest("details")) form.closest("details").open = true;
     }
   }
 
@@ -2594,4 +2595,6 @@
     if (level !== tag) heading.setAttribute("aria-level", String(level));
   }
   afterCorrection(); // last: opening the preview again needs all of the page's parts
+  // The full page says a refused correction on a page loaded afresh: its words go back in the box.
+  bringBackCorrection($(".main") || document);
 })();

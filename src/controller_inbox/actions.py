@@ -8,11 +8,11 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
-from controller_inbox.classify import POSITIVE_PAY_RE, own_words
+from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
+from controller_inbox.classify import POSITIVE_PAY_RE, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
-from controller_inbox.invoices import credit_due_note, reads_as_credit_total
+from controller_inbox.invoices import credit_due_note
 from controller_inbox.the_day import days_said, the_day
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -230,11 +230,17 @@ def extract_actions(
     items: list[ActionItem] = []
     seen: set[str] = set()
 
+    body = read_part(body)  # a very long email: its top and end
     read_from = received_on or as_of
     written = written_on(body, as_of=read_from)
 
     def day_asked(sentence: str) -> str | None:
-        return within_days(sentence, as_of=read_from, written=written) or mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
+        day = within_days(sentence, as_of=read_from, written=written) or mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
+        # "Can you send it before year end? Need it by the 29th.": the sooner day said of it just after.
+        after = body.partition(sentence)[2][:160] if day else ""
+        if (again := _NEEDED_BY.match(after)) and (sooner := asked_by(again.group(1), as_of=read_from)):
+            return min(day, sooner)
+        return day
 
     def add(title: str, detail: str, due: str | None, priority: Importance, source: str, bill: str = "") -> None:
         key = title.strip().lower()
@@ -388,7 +394,7 @@ def extract_actions(
                     None, Importance.MEDIUM, "invoice", key,
                 )
                 continue
-            if bill and not app and reads_as_credit_total(on_show(bill.text), bill.amount):
+            if bill and not app and to_pay.is_credit(bill.text, bill.amount, in_words=bill.file is None):
                 add(
                     _named("Check", "credit", number, bill.file_name if len(bills) > 1 else subject) + (f" ({figure})" if figure else ""),
                     "Its total reads as a credit, not money to pay. Check it, and apply it against the vendor account.",
@@ -884,6 +890,9 @@ def _named(verb: str, noun: str, number: str | None, subject: str) -> str:
 
 def _sentences(text: str) -> list[str]:
     return [part for part in mail_words.sentences(text) if 8 <= len(part) <= 400][:40]
+
+
+_NEEDED_BY = when_used(r"\s*(?:(?:I|we)\s+)?need\s+(?:it|this|that|them|those)\s+(?:back\s+)?(by\s[^.?!\n]{2,30})", re.IGNORECASE)
 
 
 def _title_from_sentence(sentence: str) -> str:

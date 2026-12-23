@@ -1100,6 +1100,23 @@ def _name_hit(filename: str, keyword: str) -> bool:
     return re.search(before + re.escape(keyword) + after, filename) is not None
 
 
+# The most of one email's text the rules below read to tell what it is and what it asks. Each of them goes over the
+# whole text, so a pasted ledger of several megabytes took minutes to read. A longer one is read from its top and its
+# end. The fraud check is not limited: it reads every word (fraud.py).
+READ_LIMIT = 200_000
+_READ_END = 50_000
+
+
+def read_part(text: str) -> str:
+    """``text`` as it is, or for one longer than ``READ_LIMIT`` its top and its end, cut between lines where it can."""
+    if len(text or "") <= READ_LIMIT:
+        return text
+    top = READ_LIMIT - _READ_END
+    stop = text.rfind("\n", top - 2_000, top)
+    start = text.find("\n", len(text) - _READ_END, len(text) - _READ_END + 2_000)
+    return f"{text[:stop if stop >= 0 else top]}\n\n{text[start + 1 if start >= 0 else -_READ_END:]}"
+
+
 def score_rules(
     *,
     subject: str,
@@ -1378,7 +1395,9 @@ def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
     if not says_invoice and mail_words.brings_a_quote(subject, own):
         return A_QUOTE
-    if text.strip() and (mail_words.paid_already(f"{name}\n{text[:200]}", text) or who_owes.ends_at_zero(text)):
+    from controller_inbox import to_pay  # it reads extract.py, which reads this file
+
+    if text.strip() and to_pay.says_it_is_paid(name, text):
         return A_RECEIPT
     if mail_words.pays_itself(own):
         return "It pays itself"  # "The card ending 4406 will be charged $89.00 on September 25", over its invoice
@@ -1548,6 +1567,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
             scores.pop(kind, None)
         old = scores.get(DocumentType.REPLY_NEEDED, (45, [], []))
         scores[DocumentType.REPLY_NEEDED] = (old[0], ["A quote to decide on", *old[1]], [*old[2], "quote"])
+    if not attachments and DocumentType.AP_INVOICE in scores and mail_words.money_moved(own):
+        return only(DocumentType.REPLY_NEEDED if "?" in own else DocumentType.NOTIFICATION, "The money it names has moved: nothing to pay")
     if DocumentType.AP_INVOICE in scores or A_RECEIPT in says:
         if A_RECEIPT in says or mail_words.paid_already(subject, own) or (not attachments and who_owes.ends_at_zero(own) and not mail_words.still_owed(own)):
             return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")
@@ -1852,6 +1873,7 @@ def classify_email(
     owed: plain_bills.PlainBill | None = None,
     me: str = "",
     went_to: tuple[str, ...] = (),
+    whole_body: str | None = None,
 ) -> Classification:
     """Pick the email's category and importance.
 
@@ -1868,6 +1890,7 @@ def classify_email(
     it is in plain words, without "invoice" and a number (plain_bills.py). ``me``: the reader's own address, where it is
     known, and ``went_to`` everyone's it went to, to tell a letter to one of the others (who_is_asked.py).
     """
+    # ``whole_body``: all of a very long email, where ``body`` is only its top and end (``read_part``).
     if fraud is not None:
         attachments = [item for item in attachments if item.document_type != DocumentType.PAYMENT_INSTRUCTION_CHANGE]
     attachment_types = [item.document_type for item in attachments]
@@ -2023,7 +2046,7 @@ def classify_email(
         combined_flags.append("payment_caution")
         # A request to pay new bank details that was cleared as not fraud (or comes from someone trusted) is still a
         # request to send money: filed with wire requests, not as other mail. Only a "high" check blocks it.
-        if category in _LOOSE_TYPES and DocumentType.PAYMENT_INSTRUCTION_CHANGE in score_rules(subject=subject, body=body, sender=sender, payment_rule=True):
+        if category in _LOOSE_TYPES and DocumentType.PAYMENT_INSTRUCTION_CHANGE in score_rules(subject=subject, body=whole_body or body, sender=sender, payment_rule=True):
             category = DocumentType.WIRE_ACH_REQUEST
             reasons.append("Asks to pay changed bank details: confirm by phone before paying")
 

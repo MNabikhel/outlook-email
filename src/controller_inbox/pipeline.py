@@ -5,13 +5,13 @@ import logging
 import re
 from collections.abc import Callable, Collection
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
 from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
 from controller_inbox.actions import asks_to_pay_a_list, extract_actions, held_words, keep_task_status, received_day, tasks_before
-from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words
+from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words, read_part
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.documents import MAX_TEXT, cap
@@ -31,6 +31,7 @@ from controller_inbox.fraud import (
     FREEMAIL,
     assess_email,
     attachments_locked,
+    domain_matches,
     domain_of,
     passes_for,
     reassess_email,
@@ -62,6 +63,9 @@ class Mailbox(Protocol):
 def attachment_text(filename: str, content_type: str, data: bytes) -> str:
     """An attachment's text as stored: account and card numbers masked, capped in length."""
     return cap(redact_financial_secrets(extract_text_from_bytes(filename, content_type, data)))
+
+
+MIDDLE_NOT_READ = "The middle of this very long email was not read for bills, dates or tasks: look through it yourself"
 
 
 def process_message(
@@ -135,8 +139,10 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
     ctx = trust_context(store, settings)
     att_records: list[AttachmentRecord] = []
     att_classifications: list[Classification] = []
+    # A very long email is read from its top and end (``read_part``). The fraud check below still reads all of it.
+    raw_read = read_part(raw.body_text)
     merged_fields = extract_fields(
-        f"{raw.subject}\n{raw.body_text}",
+        f"{raw.subject}\n{raw_read}",
         as_of=anchor,
         extra_vendor=_vendor_hint(raw),
     )
@@ -169,11 +175,13 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         ),
     )
     # One that passes on a held email is filed by what is its own.
-    said, fields, own_filed = raw.body_text, merged_fields, filed
+    body_read = read_part(body_text)
+    said, fields, own_filed = raw_read, merged_fields, filed
     if check.passes_on:
         said, fields, own_files = without_held(check, clean.subject, body_text, att_records, anchor=anchor, vendor=_vendor_hint(raw))
         att_classifications = [kind for att, kind in zip(att_records, att_classifications, strict=True) if att in own_files]
         own_filed = [(att, kind) for att, kind in filed if att in own_files]
+        whole_said, said = said, read_part(said)
     owed = _said_owed(raw, clean.subject, said, fields, check, att_classifications, ctx.ours, anchor)
     if owed:
         fields = merged_fields = plain_bills.with_bill(fields, owed, own_words(said), as_of=anchor)
@@ -212,6 +220,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         email_id=raw.id,
         subject=clean.subject,
         body=said,
+        whole_body=whole_said if check.passes_on else body_text,
         sender_email=raw.sender_email,
         outlook_importance=raw.outlook_importance,
         attachments=att_classifications,
@@ -242,9 +251,11 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         merged_fields.mentions_attachment
         and not has_files
         and "missing_attachment" not in classified_email.flags
-        and ATTACHMENT_MENTION_RE.search(mail_asks.without_your_file(f"{raw.subject}\n{own_words(raw.body_text)}"))
+        and ATTACHMENT_MENTION_RE.search(mail_asks.without_your_file(f"{raw.subject}\n{own_words(raw_read)}"))
     ):
         classified_email.flags.append("missing_attachment")
+    if raw_read is not raw.body_text:  # said on the email, not left unsaid: a bill there would be missed
+        classified_email.importance_reasons = [MIDDLE_NOT_READ, *classified_email.importance_reasons]
 
     actions = extract_actions(
         email_id=raw.id,
@@ -253,7 +264,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         category=classified_email.document_type,
         importance=classified_email.importance,
         fields=fields,
-        bills=invoices.of(own_filed, fields, said if check.passes_on else body_text, anchor),
+        bills=invoices.of(own_filed, fields, said if check.passes_on else body_read, anchor),
         flags=classified_email.flags,
         as_of=as_of,
         now=now,
@@ -263,7 +274,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         meeting_over=all_over(found, now),
         received_on=anchor,
         entered_elsewhere=_only_talks(check, said)
-        or _only_asks_when_paid(me, body_text)
+        or _only_asks_when_paid(me, body_read)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ctx.ours),
     )
@@ -340,6 +351,9 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
+        if existing is None:  # once, when it first comes: put away again after that, it stays away
+            _wake_revised(store, store.get_email(record.id) or record, conversation, said if check.passes_on else body_text, ctx.ours,
+                          anchor=anchor, today=now.astimezone(settings.tz).date())
         _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
         _settle_paid_word(store, settings, record)
         payapp.settle(store, settings, record, now=now)
@@ -360,17 +374,34 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
 UNFILED_KEY = "mail_being_filed"
 
 
-def _note_unfiled(store: Store, conn, *, add: str = "", drop: str = "") -> None:
-    ids = json.loads(store.get_state(UNFILED_KEY, conn=conn) or "[]")
+# The same for mail that was stored already and is filed again (sort_again.py), where only what follows a change is due.
+REFILED_KEY = "mail_being_refiled"
+
+
+def _note_unfiled(store: Store, conn, *, add: str = "", drop: str = "", key: str = UNFILED_KEY) -> None:
+    ids = json.loads(store.get_state(key, conn=conn) or "[]")
     kept = [one for one in ids if one not in (add, drop)] + ([add] if add else [])
     if kept != ids:
-        store.set_state(UNFILED_KEY, json.dumps(kept), conn=conn)
+        store.set_state(key, json.dumps(kept), conn=conn)
+
+
+def settle_refiled(store: Store, settings: Settings, email: EmailRecord, *, now: datetime) -> None:
+    """What follows when a stored email is filed differently: its pay application and cost code, and, when it is held,
+    its meetings and the mail that passes it on."""
+    from controller_inbox import calendar_events, cost_codes
+
+    payapp.settle(store, settings, email, now=now)
+    if store.bringing_invoices([email.id]) or store.cost_codings_for([email.id]):
+        cost_codes.refresh(store, settings, email_ids=[email.id])  # to enter in AP now, or no longer
+    if attachments_locked(email):
+        calendar_events.follow_hold(store, settings, email, now=now)
+        recheck_passed_on(store, settings, [email.id], now=now)
 
 
 def finish_filing(store: Store, settings: Settings, *, now: datetime | None = None) -> None:
     """Do what was still to do for mail stored just before CloseDesk was closed: asked before mail is read, and when
     CloseDesk starts."""
-    from controller_inbox import cost_codes
+    from controller_inbox import calendar_events, cost_codes
     from controller_inbox.links import conversation_members
 
     now = now or datetime.now(timezone.utc)
@@ -384,12 +415,33 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
                 _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
                 payapp.settle(store, settings, record, now=now)
                 recheck_passed_on(store, settings, [record.id], now=now)
+                if attachments_locked(record):
+                    calendar_events.follow_hold(store, settings, record, now=now)
         except Exception as exc:
             if trouble.said(exc):
                 raise
             log.warning("Couldn't finish filing %s", email_id, exc_info=True)
         with store.transaction() as conn:
             _note_unfiled(store, conn, drop=email_id)
+    from controller_inbox import learn
+
+    try:
+        learn.finish_corrections(store, settings)
+    except Exception as exc:
+        if trouble.said(exc):
+            raise
+        log.warning("Couldn't finish a correction", exc_info=True)
+    for email_id in json.loads(store.get_state(REFILED_KEY) or "[]"):
+        try:
+            record = store.get_email(email_id)
+            if record is not None:
+                settle_refiled(store, settings, record, now=now)
+        except Exception as exc:
+            if trouble.said(exc):
+                raise
+            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
+        with store.transaction() as conn:
+            _note_unfiled(store, conn, drop=email_id, key=REFILED_KEY)
 
 
 def without_held(check, subject: str, body: str, files: list[AttachmentRecord], *, anchor, vendor: str = "") -> tuple[str, ExtractedFields, list[AttachmentRecord]]:
@@ -725,7 +777,9 @@ def ingest_mailbox(
             # The first real message from Outlook replaces the sample mailbox, as one from the drop folder does.
             sample_checked = True
             if not store.real_mail_count():
-                report["sample_cleared"] = store.clear_sample()
+                from controller_inbox.folder_mail import remove_sample
+
+                report["sample_cleared"] = remove_sample(store, settings)
         try:
             record = process_message(raw, store, settings, mailbox, now=now) if filed is None else _add_new_files(store, settings, mailbox, raw, filed, now=now)
             if record is not None:
@@ -799,10 +853,18 @@ def _add_new_files(store: Store, settings: Settings, mailbox: Mailbox, raw: RawM
 MAX_BODY = 400_000
 
 
+_CUT_NOTE = f"\n\n[This email goes on: CloseDesk keeps its first {MAX_BODY:,} characters. Open it in Outlook to read the rest.]"
+
+
 def _kept_body(text: str) -> str:
     if len(text) <= MAX_BODY:
         return text
-    return f"{text[:MAX_BODY]}\n\n[This email goes on: CloseDesk keeps its first {MAX_BODY:,} characters. Open it in Outlook to read the rest.]"
+    return f"{text[:MAX_BODY]}{_CUT_NOTE}"
+
+
+def kept_in_part(text: str) -> bool:
+    """Whether ``text``, a stored body, is only the start of its email: a check run on it again can't see the rest."""
+    return len(text or "") > MAX_BODY and text.endswith(_CUT_NOTE)
 
 
 def invites(raw: RawMessage, email_id: str, now: datetime) -> list:
@@ -858,6 +920,7 @@ def _classify(
     has_attachments: bool,
     fraud: str,
     ours: Collection[str],
+    whole_body: str | None = None,
     conversation: set[str] | None = None,
     holders: list[str] | None = None,
     copies: list[str] | None = None,
@@ -896,6 +959,7 @@ def _classify(
     classified = classify_email(
         subject=subject,
         body=body,
+        whole_body=whole_body,
         sender=sender_email,
         outlook_importance=outlook_importance,
         attachments=attachments,
@@ -1061,7 +1125,7 @@ def _only_invitation(attachments: list) -> bool:
 
 def _only_asks_when_paid(me, body: str) -> bool:
     """A vendor asking when an invoice will be paid, without sending it again: the task is to answer, not to enter it."""
-    own = own_words(body)
+    own = own_words(read_part(body))
     return not me.invoice_file and mail_words.asks_when_paid(me.subject, own) and not mail_words.gives_the_invoice(own)
 
 
@@ -1073,7 +1137,7 @@ def only_asks_when_paid(email: EmailRecord) -> bool:
 def _asks_when_paid(email: EmailRecord) -> bool:
     """Whether a stored email asks when an invoice is paid and doesn't bring its file. It may set the invoice out: until
     the invoice comes, that is all there is of it."""
-    return not _has_invoice_file(email) and mail_words.asks_when_paid(email.subject, own_words(email.body_text or ""))
+    return not _has_invoice_file(email) and mail_words.asks_when_paid(email.subject, own_words(read_part(email.body_text or "")))
 
 
 # Mail that may name an invoice's number without being the invoice: a question about it, its parcel's notice, a thank-you.
@@ -1244,6 +1308,41 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
     _refile_others(store, settings, again, now=now)
 
 
+# A sum in a reply that is about something else than what the bill asks ("a late fee of $50 applies", "thanks for your
+# payment of ..."), unless the same words say it is the bill's new figure.
+_OTHER_SUM = when_used(r"\b(?:fees?|surcharge|interest|penalt\w+|retainage|P\.?O\.?|purchase order|account balance|open invoices|received|your (?:payment|check|cheque)|paid)\b", re.I)
+_NEW_FIGURE = when_used(r"\b(?:revised|corrected|amended|correct amount|new (?:total|amount)|(?:amount|balance|total) (?:is )?(?:now )?due)\b", re.I)
+
+
+# "The due date is now December 24": read as "Due date: December 24".
+_DAY_MOVED = when_used(r"\b(?:due date (?:is now|(?:has |was )?(?:been )?(?:changed|moved) to)|(?:changed|moved) the due date to)\s+", re.I)
+
+
+def _wake_revised(store: Store, record: EmailRecord, conversation: set[str], said: str, ours: Collection[str], *, anchor: date, today: date) -> None:
+    """Bring back a bill put away until later (later.py) when a reply from its side, which brings no invoice file and so
+    gets no task of its own, gives another amount for it or an earlier day. A plain resend leaves it where it is, and so
+    does anything held or cautioned, or a colleague's word."""
+    if not _talk(record) or _doubtful(record) or domain_matches(domain_of(record.sender_email or ""), list(ours)):
+        return
+    away = [one for one in store.later_days() if one in conversation and one != record.id]
+    if not away:
+        return
+    own = own_words(said or "")
+    about_this = "\n".join(line for line in re.split(r"(?<=[.!?])\s+|\n", own) if _NEW_FIGURE.search(line) or not _OTHER_SUM.search(line))
+    amount = extract_fields(about_this, as_of=anchor).primary_amount
+    day = min(extract_fields(_DAY_MOVED.sub("due date: ", own), as_of=anchor).due_dates, default="")
+    about = invoice_key(record.extracted.primary_invoice)
+    for bill in store.get_emails(away).values():
+        if _talk(bill) or _doubtful(bill) or bill.category != DocumentType.AP_INVOICE or not _sent_to(bill, record):
+            continue
+        if (about and invoice_key(bill.extracted.primary_invoice) != about) or (bill.received_at or "") > (record.received_at or ""):
+            continue
+        was = bill.extracted.primary_amount
+        changed = amount is not None and was is not None and abs(amount - was) >= 0.005
+        if changed or (day and bill.due_day and day < bill.due_day):
+            store.set_later(bill.id, "", back=today.isoformat())
+
+
 def _paid_word(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
     """Whether a stored email is a colleague's reply that only says an invoice is paid: Bills to pay leaves it off
     (``bills._says_paid``), so it asks nobody to enter anything."""
@@ -1367,6 +1466,7 @@ def score_again(
     if check.passes_on:
         said, fields, files = without_held(check, email.subject, email.body_text, email.attachments, anchor=anchor,
                                            vendor=email.sender_name if email.sender_email else "")
+    whole_said, said = said, read_part(said)
     ours = company.ours(store, settings) if ours is None else ours
     attachments = _beside_an_invoice(files, [(kinds or {}).get(att.id) or stored_kind(email, att, ours) for att in files])
     owed = _said_owed(email, email.subject, said or "", fields, check, attachments, ours, anchor)
@@ -1400,6 +1500,7 @@ def score_again(
         email_id=email.id,
         subject=email.subject,
         body=said,
+        whole_body=whole_said,
         sender_email=email.sender_email,
         outlook_importance=email.outlook_importance,
         attachments=attachments,

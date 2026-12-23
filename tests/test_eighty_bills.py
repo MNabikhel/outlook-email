@@ -195,7 +195,7 @@ def listed(store, settings) -> dict[str, list[dict]]:
 
 
 # Listed, but not at the sum owed: with no sum and a reason, or (a statement's older invoice) at this invoice's own.
-NOT_THE_HAND_SUM = {"Raven Catering Supply": [None], "Easton Architects": [None], "Jade Paper Co": [820.00]}
+NOT_THE_HAND_SUM = {"Jade Paper Co": [820.00]}
 
 
 def test_every_bill_is_listed_at_the_sum_owed_and_nothing_paid_is(box):
