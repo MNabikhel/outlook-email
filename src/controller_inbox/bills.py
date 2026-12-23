@@ -1015,7 +1015,9 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 if bill["counted"] and other["counted"] and not bill["note"] and bill["_from"] == other["_from"] and not bill["_retainage"]:
                     bill["note"], bill["_beside"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it", other
     closed = {one[3] for one in store.done_invoices(copies=True) if one[0] in by_number} if by_number else set()
-    return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed
+    # "CP-5521-R" marked done: it is read too, to tell whether it took the place of the CP-5521 on the list.
+    ended = {email_id for number, _address, _sha256, email_id in store.done_invoices() if (plain := _WITH_ENDING.fullmatch(number)) and plain.group(1) in by_number} if by_number else set()
+    return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed | ended
 
 
 def _say_copies(bills: list[dict[str, Any]]) -> None:
@@ -1233,6 +1235,7 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
     and neither is the one that a corrected invoice you marked done replaced.
     One that came later is counted, and says that you marked one done: it may ask for the money again."""
     counted = {invoice_key(bill["invoice"]) for bill in bills if bill["counted"] and bill["invoice"]}
+    _mark_replaced_by_an_ending(store, bills, done)
     done = [bill for bill in done if bill["mark"] == "done" and invoice_key(bill["invoice"]) in counted]
     if not done:
         return
@@ -1264,6 +1267,16 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
             if _pays_part(other, bill, apart):
                 _mark_part_paid(bill, other, ", which you marked done")
                 break
+
+
+def _mark_replaced_by_an_ending(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:
+    """"55120-A", a corrected invoice you marked done, still takes the place of "55120"."""
+    for newer in done:
+        if newer["mark"] != "done" or not newer["_corrects"] or not (plain := _WITH_ENDING.fullmatch(invoice_key(newer["invoice"]) or "")):
+            continue
+        for bill in bills:
+            if bill["counted"] and invoice_key(bill["invoice"]) == plain.group(1) and _replaces(newer, bill, store.different_bills(bill["id"])):
+                _mark_replaced(bill, newer, ", which you marked done")
 
 
 def _same_app_done(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayApp]) -> set[str]:

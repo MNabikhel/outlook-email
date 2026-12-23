@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from controller_inbox import bills, bills_asked, month_end, services
+from controller_inbox import bills, bills_asked, later, month_end, services
 from controller_inbox.config import Settings
 from controller_inbox.models import RawMessage
 from controller_inbox.money import fmt_money, symbol_for
@@ -28,6 +28,7 @@ from controller_inbox.store import Store
 
 ME = "dana.reed@horizongoods.example"
 TODAY = date(2026, 12, 22)
+SCAM = Decimal("77777.77")  # only ever in mail that is held: no page may show it or add it up
 NOW = datetime(2026, 12, 22, 20, tzinfo=timezone.utc)
 VENDORS = [  # name, currency
     ("Brightline Cleaning", "USD"), ("Lakeside Telecom", "USD"), ("Granite Rentals", "USD"), ("Harbor Steel", "USD"),
@@ -58,6 +59,8 @@ class Bill:
     old: bool = False
     on_hold: bool = False
     done: str = ""  # the email you marked done
+    put_away: str = ""
+    reminder_done: str = ""  # a reminder alone, or the bill a later one superseded, marked done: the money is still owed
 
     @property
     def to_pay(self) -> bool:
@@ -80,7 +83,7 @@ def address(vendor: str) -> str:
     return f"ar@{vendor.replace(' ', '').lower()}.example"
 
 
-KINDS = ("reminder", "short_reminder", "copy", "forward", "corrected", "part", "cancel_only_note", "paid_reply", "credit", "statement", "hold")
+KINDS = ("reminder", "short_reminder", "copy", "forward", "corrected", "part", "cancel_only_note", "paid_reply", "credit", "statement", "hold", "quoted_reply", "replacement_after_cancel", "scam")
 
 
 def make(seed: int) -> tuple[list[Mail], list[Bill]]:
@@ -168,6 +171,18 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
             elif kind == "hold" and sum(other.number == number for other in owed) == 1:  # a number two vendors use isn't held
                 mail(kind, at, COLLEAGUE, f"Invoice {number} from {vendor}", f"Dana,\n\nPlease hold payment on {vendor} invoice {number} until they fix the delivery.\n\nMike")
                 bill.on_hold = True
+            elif kind == "quoted_reply":
+                mail(kind, at, COLLEAGUE, f"RE: Invoice {number}", f"We paid this last week.\n\nFrom: {vendor} <{sender[1]}>\nSent: {day(issued)} 9:00 AM\nTo: Mike Reyes\nSubject: Invoice {number}\n\n{lines(bill, bill.amount, issued)}", f"c-{number}")
+            elif kind == "replacement_after_cancel":
+                old = bill.number
+                numbers += 1
+                mail(kind, at, sender, f"Invoice {old} cancelled", f"Invoice {old} has been cancelled. Invoice {old}-R replaces it.")
+                bill.number, bill.amount, bill.on_hold = f"{old}-R", amount(), False
+                bill.mails = [mail("bill", at + timedelta(minutes=3), sender, f"Invoice {bill.number}", f"This invoice replaces {old}.\n{lines(bill, bill.amount, issued)}")]
+                break
+            elif kind == "scam":
+                mail(kind, at, (vendor, sender[1].replace(".example", "-billing.example")), f"Updated bank details - invoice {number}",
+                     f"Our bank account has changed. Please send payment for invoice {number} to the new account today: routing 021000021, account 88812345. Keep this confidential.\nInvoice number: {number}\nAmount due: {money(SCAM, currency)}")
             elif kind == "cancel_only_note":  # said on the bill; it stays in the total until you decide
                 mail(kind, at, sender, f"Invoice {number} cancelled", f"Invoice {number} for {money(bill.amount, currency)} has been cancelled.")
             elif kind == "paid_reply":  # no bill of its own; the bill stays until you mark it done
@@ -183,6 +198,13 @@ def make(seed: int) -> tuple[list[Mail], list[Bill]]:
         if rng.random() < 0.12:
             # You paid it, and marked the email that brings what was left (a reminder marked done alone takes nothing off).
             bill.done = [one.name for one in mails if one.name in bill.mails and one.kind in ("bill", "part", "corrected")][-1]
+        elif rng.random() < 0.08:
+            bill.put_away = bill.mails[-1]
+        elif rng.random() < 0.15 and len(bill.mails) > 1:
+            carrying = [one.name for one in mails if one.name in bill.mails and one.kind in ("bill", "part", "corrected")]
+            others = [name for name in bill.mails if name != carrying[-1]]
+            if others and not any(one.kind in ("copy", "forward") for one in mails if one.name in bill.mails):
+                bill.reminder_done = rng.choice(others)
         if len(mails) < size and rng.random() < 0.2:
             mail("chat", when(rng.uniform(0, 20)), ("Pat Lee", "pat.lee@otherco.example"), "Lunch on Friday", "Notes from today. Nothing needed.")
     order = sorted(mails, key=lambda one: one.at)
@@ -208,8 +230,10 @@ def _sums(rows: list[tuple[str, str]]) -> dict[str, Decimal]:
 
 def mark(store: Store, truth: list[Bill]) -> None:
     for bill in truth:
-        if bill.done:
-            services.mark_done(store, bill.done, True)
+        if bill.done or bill.reminder_done:
+            services.mark_done(store, bill.done or bill.reminder_done, True)
+        if bill.put_away:
+            later.put_away(store, bill.put_away, "2027-01-04", TODAY)
 
 
 def differences(store: Store, settings: Settings, mails: list[Mail], truth: list[Bill]) -> list[str]:
@@ -262,7 +286,7 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     for bill in truth:
         theirs = [action for action, stub in actions if stub.id in bill.mails and action.source == "invoice"]  # "review a possible duplicate" asks no money
         plain = [action for action in theirs if action.id in paying]
-        if bill.to_pay and not theirs:
+        if bill.to_pay and not bill.put_away and not theirs:  # one put away waits with its tasks
             found.append(f"no open task for {bill.number}")
         if bill.done and plain:
             found.append(f"{bill.number} is marked done and still has a task to enter it: {[a.title for a in plain]}")
@@ -273,7 +297,7 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     focus = payload["focus"]
     for bill in truth:
         theirs = [row for row in focus if row["email_id"] in bill.mails]
-        if bill.to_pay and bill.due and bill.due <= TODAY + timedelta(days=7) and not theirs:
+        if bill.to_pay and not bill.put_away and bill.due and bill.due <= TODAY + timedelta(days=7) and not theirs:
             found.append(f"Today leaves out {bill.number}, due {bill.due}")
         plain = [row for row in theirs if row.get("action_id") in paying]
         if bill.done and plain:
@@ -284,7 +308,7 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
     # The digest's own lists.
     due_cards = payload["overdue_actions"] + payload["due_today"] + payload["due_this_week"]
     for bill in truth:
-        if bill.to_pay and bill.due and bill.due <= TODAY + timedelta(days=7) and not any(card.get("email_id") in bill.mails for card in due_cards):
+        if bill.to_pay and not bill.put_away and bill.due and bill.due <= TODAY + timedelta(days=7) and not any(card.get("email_id") in bill.mails for card in due_cards):
             found.append(f"the digest has {bill.number}, due {bill.due}, in no due list")
 
     # Month-end: each bill of the month that counts is listed or counted as only waiting to be paid.
@@ -296,6 +320,9 @@ def differences(store: Store, settings: Settings, mails: list[Mail], truth: list
         said_count = re.search(r"\d+", month_end.view(end_page)["sections"][2].get("to_pay") or "0")
         if len(shown) + int(said_count.group()) != len(keys):
             found.append(f"Month-end {month:%B}: {len(shown)} listed and {said_count.group()} to pay, Bills to pay has {len(keys)}")
+    for name, everything in (("the total", page["totals"]), ("the chat", said), ("tasks", [action.title for action, _stub in actions])):
+        if "77,777.77" in str(everything) or "77777.77" in str(everything):
+            found.append(f"a held amount shows in {name}")
     return found
 
 
