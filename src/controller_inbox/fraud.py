@@ -308,7 +308,9 @@ DISAVOW_RE = when_used(
 # "eGift cards" and "e-gift cards" are gift cards too.
 GIFT_RE = when_used(
     r"(?:\b(?:(?:itunes|apple|google\s+play|steam|amazon|visa|target|walmart|ebay|best\s*buy)\s+)?(?:e-?)?gift\s*-?\s*cards?\b|"
-    r"\b(?:itunes|google\s+play|steam)\s+cards?\b)",
+    r"\b(?:itunes|google\s+play|steam)\s+cards?\b|"
+    # "Vouchers" only where the numbers on their backs are wanted: an accountant's vouchers are something else.
+    r"\bvouchers?\b(?=[^\n]{0,160}?\b(?:numbers?|codes?|photos?)\b[^.\n]{0,30}?\bbacks?\b))",
     re.I,
 )
 # "Our gift card program", "the gift card policy", "your gift card balance": not an ask by themselves.
@@ -947,7 +949,8 @@ def assess(
         # email from a real amazon.co.uk asks for nothing.
         money = bool(keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}))
         look = _lookalike(domain, ctx, established=domain_history > 0, money=money)
-        if not look and domain_history == 0 and _BILLS_RE.search(own):
+        # A few polite emails first don't make it a domain you know.
+        if not look and (domain_history == 0 and _BILLS_RE.search(own) or domain_history <= 3 and "account_numbers" in keys):
             look = _with_a_word(domain, ctx)
         if look:
             add("lookalike_domain", f"{domain} looks like {look}")
@@ -1025,6 +1028,12 @@ def assess(
         # "Not fraud" lifts the block, a reported sender's too, but a request to change bank details still gets a
         # phone call before anyone pays, as it would from someone you trust.
         level = "caution" if keys & ({"bank_change"} | SOFT_BANK) else "none"
+    elif (
+        "bank_change" in keys and domain not in FREEMAIL and _names_no_account(f"{subject}\n{own}")
+        and not keys & (SOFT_BANK | {"gift_cards", "account_numbers", "lookalike_domain", "display_name_spoof", "reply_to_mismatch", "account_passed_on"})
+    ):
+        # A lockbox or an office that moved, or instructions still to come: a phone call before paying, not a block.
+        level = "caution"
     elif keys & CORE:
         # The sender asks, in their own words, to change bank details or buy gift cards: that blocks
         # unless you trust them. From someone trusted it is still worth a phone call.
@@ -1130,6 +1139,18 @@ def _file_of_held(store: "Store", email: "EmailRecord") -> str:
         ):
             return f"“{read[row['sha256']]}”"
     return ""
+
+
+# A sentence that says what stays as it is says nothing about what moved.
+_UNCHANGED_RE = when_used(r"[^.!?\n]*\b(?:not\s+changing|no\s+changes?|unchanged|(?:stays?|remains?)\s+the\s+same)\b[^.!?\n]*", re.I)
+_ACCOUNT_WORDS_RE = when_used(r"\b(?:account|acct|a/c|bank\w*|routing|aba|iban|swift|bic|sort\s+code|ach|wires?|eft|deposit|zelle|coordinates)\b", re.I)
+_MOVED_RE = when_used(r"\b(?:lock\s?box|p\.?\s?o\.?\s+box|(?:mailing|remittance|street|office)\s+address|remittance\s+instructions|(?:office|we(?:\s+have|'ve)?)\s+moved)\b", re.I)
+
+
+def _names_no_account(said: str) -> bool:
+    """Whether what moved is where post or cheques go, with no bank or account spoken of."""
+    said = _UNCHANGED_RE.sub(" ", said)
+    return bool(_MOVED_RE.search(said)) and not _ACCOUNT_WORDS_RE.search(said)
 
 
 def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
@@ -1466,6 +1487,8 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     if not changed:
         return
     targets = set(store.passing_on_held())
+    # One of these that only passes another on is checked again too: it may have been read while that was still held.
+    again = targets & changed
     # A copy of one of their files is cautioned while they are held, and no longer once they aren't (_file_of_held).
     theirs = [att.sha256 for email in store.get_emails(changed).values() for att in email.attachments]
     targets |= {row["id"] for row in store.mail_with_files(theirs) if not row["held"]}
@@ -1490,7 +1513,7 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                 hashes += [att.sha256 for att in email.attachments]
         targets |= {row["id"] for row in store.mail_with_files(hashes) if not row["held"]}
     ctx = ctx or trust_context(store, settings)
-    for email_id in sorted(targets - changed):
+    for email_id in sorted(targets - changed | again):
         email = store.get_email(email_id)
         if email is not None and not attachments_locked(email):
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
