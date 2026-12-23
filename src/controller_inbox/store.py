@@ -2952,13 +2952,16 @@ class Store:
 
     def remember_dealt(self, email_id: str, *, conn: sqlite3.Connection) -> None:
         """Before an email deleted in Outlook is removed: what you did with it, for when it is put back
-        (``restore_dealt``). Nothing of what it says is kept, only that it was done and which tasks were ticked."""
+        (``restore_dealt``). Nothing of what it says is kept, only that it was done, which tasks were ticked, what you said
+        about paying its bills (a hold, an OK) and whether it is the same bill as another."""
         row = conn.execute("SELECT done_at, done_tasks, done_later FROM emails WHERE id = ?", (email_id,)).fetchone()
         # By title, and by place among those with the same one: a task read again has another id.
         ticked = [task["title"] for task in conn.execute("SELECT title FROM action_items WHERE email_id = ? AND status = 'done'", (email_id,))]
         marks = [dict(mark) for mark in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (email_id,))]
-        if row and (row["done_at"] or ticked or marks):
-            self.set_state(f"dealt:{email_id}", json.dumps({"email": dict(row), "ticked": ticked, "marks": marks}), conn=conn)
+        paying = [dict(mark) for mark in conn.execute("SELECT * FROM pay_marks WHERE email_id = ? ORDER BY n", (email_id,))]
+        answers = [dict(one) for one in conn.execute("SELECT * FROM copy_answers WHERE email_id = ? OR other_id = ?", (email_id, email_id))]
+        if row and (row["done_at"] or ticked or marks or paying or answers):
+            self.set_state(f"dealt:{email_id}", json.dumps({"email": dict(row), "ticked": ticked, "marks": marks, "paying": paying, "answers": answers}), conn=conn)
 
     def restore_dealt(self, email_id: str) -> None:
         """An email that is back after it was deleted is left as it was. Not one now held as possible payment fraud:
@@ -2976,6 +2979,11 @@ class Store:
                              (was["email"]["done_at"], was["email"]["done_tasks"], was["email"]["done_later"], email_id))
             conn.executemany("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
                              [(email_id, mark["bill"], mark["mark"], mark["tasks"], mark["at"]) for mark in was["marks"]])
+            conn.executemany("INSERT INTO pay_marks (email_id, bill, state, who, address, said_on, reason, note_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                             [tuple(mark[name] for name in ("email_id", "bill", "state", "who", "address", "said_on", "reason", "note_id", "at"))
+                              for mark in was.get("paying", [])])
+            conn.executemany("INSERT OR IGNORE INTO copy_answers (email_id, other_id, answer, at) VALUES (?, ?, ?, ?)",
+                             [(one["email_id"], one["other_id"], one["answer"], one["at"]) for one in was.get("answers", [])])
             self._close_marked(conn, email_id)
 
     def set_read(self, email_id: str, is_read: bool) -> None:

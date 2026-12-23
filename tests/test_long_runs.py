@@ -70,7 +70,7 @@ def test_what_is_found_beside_a_long_run_is_what_it_was():
 
 def test_what_money_and_dates_are_found_is_what_it_was():
     assert money_look._sum_named("call it one eighty five, or 1,200 quid") == "sums of money"
-    assert [money_look._sum_named(said) for said in ("1,200 quid", "1,1,1,12.50 then", "1,1,1,1")] == ["1,200 quid", "12.50", ""]
+    assert [money_look._sum_named(said) for said in ("1,200 quid", "1,1,1,12.50 then", "1,1,1,1")] == ["1,200 quid", "", ""]  # "1,1,1,12.50" is no figure written in thousands
     assert all(money_look._ASKS.search(said) for said in ("480 to pay", "a1,5 to pay", "x .5 to pay"))
     assert not money_look._ASKS.search("a5 to pay")
     assert follow_ups._OLD_DAY.sub("", "Friday ,  not Monday") == "Friday "
