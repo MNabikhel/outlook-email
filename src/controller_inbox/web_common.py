@@ -64,6 +64,7 @@ NOTICES = {
     "later-back": "It is back: on Today, and in its folder.",
     "later-again": "Not done after all, so it is put away again until the day you had picked. It is under Later until then.",
     "later-day": "Pick a day after today, within a year.",
+    "later-marked": "You marked this email as fraud, so it stays in sight.",
     "later-held": "This email is held as possible payment fraud, so it stays in sight. Check it by phone first.",
     "bill-done": "Marked done.",
     "bill-off": "Taken off: not a bill. It is at the end of this page, where you can put it back.",
@@ -122,6 +123,7 @@ NOTICES = {
     "statement-refused": "Nothing was saved: that invoice isn't on this statement.",
     "copy-closed": "Closed as another copy. The bill itself stays as it was.",
     "copy-this": "The other one is closed: this is the bill to pay.",
+    "copy-since": "Nothing was changed: this was answered somewhere else since this page was opened. Reload it to see how it stands.",
     "copy-which": "The two have different amounts, so nothing was closed. Say which one to keep.",
     "copy-others": "The other email brings other bills too, so it wasn't closed. Mark that one done in Bills to pay.",
     "copy-different": "Saved as a different bill. It is no longer flagged because of the other one, and both count in Bills to pay.",
@@ -132,6 +134,8 @@ NOTICES = {
     "coding-unlisted": "Nothing was saved: that code isn't in the cost code workbook any more. Choose another one on the invoice.",
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
     "correct-why": "The category wasn't changed: say in a few words why it was wrong, so the next message can learn from it.",
+    "fraud-held-now": "Nothing was changed: mail this would let go is held as possible payment fraud. It was held since this "
+    "page was loaded, or the page didn't ask. Look at it again, check by phone, then answer.",
     "correct-held": "The category wasn't changed: this email is held as possible payment fraud, and that category would release it. "
     "Check by phone first, then press Not fraud in its fraud check.",
     "task-gone": "That task is no longer there. Its email was removed, or read again, since this page was opened.",

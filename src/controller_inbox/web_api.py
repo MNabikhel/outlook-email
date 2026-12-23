@@ -34,6 +34,7 @@ from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
+from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
 from controller_inbox.overnight import GRAPH_NOTE_KEY
@@ -346,6 +347,7 @@ def register_workspace(
             "sort_again": sorting,
             "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
             # Whose CloseDesk this is (/health's fingerprints): a tab left open finds another one answering in its place
@@ -639,6 +641,8 @@ def register_workspace(
                 "can_trust_domain": bool(sender_domain)
                 and sender_domain not in fraud.FREEMAIL
                 and "trusted_domain" not in signal_keys,
+                # Trusting them can let this held mail go too, so the page asks first.
+                "others_held": services.held_with(store, email),
             },
             "coding": coding,
             # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
@@ -1095,6 +1099,7 @@ def register_workspace(
                     "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
                     "caution": fraud.doubted(email),
+                    "locked": fraud.attachments_locked(email),
                     "copy": copied.get(action.id),
                     **_category(email.category),
                 }
@@ -1120,6 +1125,7 @@ def register_workspace(
                 "score": row["score"],
                 "signals": row["why"],
                 "cleared": "fraud_cleared" in row["flags"],
+                "said_fraud": marked_fraud(row["flags"]),
                 **_importance(emails.get(row["email_id"])),
             }
             for row in checked
@@ -1302,7 +1308,7 @@ def register_workspace(
     def task_status(action_id: str, data: dict = Depends(json_body)):
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
-            did = services.set_task_status(store, settings, action_id, status, board_date())
+            did = services.set_task_status(store, settings, action_id, status, board_date(), undo=bool(data.get("undo")))
         if did.get("waits"):
             day = later.day_label(date.fromisoformat(did["waits"]), board_date())
             return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}
@@ -1346,7 +1352,8 @@ def register_workspace(
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.fraud_verdict(
-                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job
+                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job,
+                asked=data.get("release") is True if "release" in data else None,
             )
         return answer(notice)
 
@@ -1360,10 +1367,10 @@ def register_workspace(
         return answer(notice)
 
     @api.post("/lessons/{correction_id}/forget")
-    def lesson_forget(correction_id: str):
+    def lesson_forget(correction_id: str, data: dict = Depends(json_body)):
         """Take back what a correction teaches about its sender's other mail."""
         with service_errors(missing="That correction is no longer there."):
-            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id)}
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id, asked=data.get("release") is True if "release" in data else None)}
 
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):

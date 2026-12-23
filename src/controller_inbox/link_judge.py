@@ -119,25 +119,25 @@ def judge(
     unanswered = [] if unanswered is None else unanswered
     model = settings.llm_model or ""
     wait_for = None
-    # Each as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads).
-    email = as_model_reads(store, email)
-    for other in candidates(store, settings, email, limit=limit):
-        other = as_model_reads(store, other)
-        key = verdict_key(email, other, model)
-        kept = store.ai_link(email.id, other.id)
-        if kept and kept["key"] == key:
-            out.append({"other": other.id, "same": kept["same"], "why": kept["why"]})
-            continue
+    for found in candidates(store, settings, as_model_reads(store, email), limit=limit):
         # As they are now: either may have been held (a fraud verdict, a reported domain) while the model was asked
         # about another pair, and a run reaches emails it picked minutes before.
-        current, theirs = store.get_email(email.id), store.get_email(other.id)
+        current, theirs = store.get_email(email.id), store.get_email(found.id)
         if current is None or _suspect(current):
             return out  # not weighed: weighed when it is cleared
         if theirs is None or _suspect(theirs):
             continue
+        # Each as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads), worked out
+        # for every question, as what it quotes may have been held since the last one.
+        mine, other = as_model_reads(store, current), as_model_reads(store, theirs)
+        key = verdict_key(mine, other, model)
+        kept = store.ai_link(email.id, other.id)
+        if kept and kept["key"] == key:
+            out.append({"other": other.id, "same": kept["same"], "why": kept["why"]})
+            continue
         if wait_for is None:
             wait_for = _wait_for(store, settings, status, waits)
-        verdict = _ask(settings, email, other, wait_for=wait_for)
+        verdict = _ask(settings, mine, other, wait_for=wait_for)
         if spent is not None:
             spent.append(other.id)
         if verdict is None:

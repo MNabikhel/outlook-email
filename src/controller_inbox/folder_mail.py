@@ -836,7 +836,9 @@ def _decode_with(data: bytes, charset: str | None) -> str:
     if name in ("", "us-ascii", "ascii", "ansi_x3.4-1968"):
         return decode_text(data)
     try:
-        return data.decode(name, errors="replace")
+        text = data.decode(name, errors="replace")
+        # utf-7 can give half a character pair alone, which nothing can store.
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
     except LookupError:
         return decode_text(data)
 
@@ -1318,6 +1320,7 @@ _NEW_IN_22 = {
 _REREAD = {".pdf", ".pptx", ".xlsx", ".xlsm", ".xls", ".csv", ".tsv"} | _NEW_IN_22
 # What version 24 reads differently: words a Word file hides, and a workbook's days that were numbers (2015 to 2040).
 _HIDES_WORDS = {".docx", ".docm", ".dotx"}
+_HIDES_WORDS_TOO = {".rtf", ".doc", ".xml"}  # from version 25
 _A_DAY_AS_A_NUMBER = when_used(r"(?<![\d.,])(?:4[2-9]|5[01]),?\d{3}(?![.,]?\d)")
 _MAX_REREAD_BYTES = 40_000_000
 
@@ -1465,13 +1468,18 @@ def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
     euro sign that was lost from some PDFs, whose figures then had no sign at all; version 22 only reads Word files, web
     pages saved as .xls and the kinds in ``_NEW_IN_22`` differently; version 23 only parts the cells of a .tsv elsewhere
     (and reads turned pages, which a file's old text can't tell); version 24 says which words a Word file hides, and writes
-    a day that a workbook has as a number ("46374") as a day. A later version that reads files differently must leave this
+    a day that a workbook has as a number ("46374") as a day; version 25 says which words the older kinds of Word file
+    hide, and keeps the later pages of a very long PDF that ask for money. A later version that reads files differently must leave this
     out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    if READER_VERSION != "24" or before not in ("19", "20", "21", "22", "23"):
+    if READER_VERSION != "25" or before not in ("19", "20", "21", "22", "23", "24"):
         return False
     suffix = Path(filename).suffix.lower()
+    if suffix in _HIDES_WORDS_TOO or (suffix == ".pdf" and STOPPED in text[-200:]):
+        return False
+    if before == "24":
+        return True
     if suffix in _HIDES_WORDS or (suffix in (".xlsx", ".xlsm", ".xls") and _A_DAY_AS_A_NUMBER.search(text)):
         return False
     if before == "23":

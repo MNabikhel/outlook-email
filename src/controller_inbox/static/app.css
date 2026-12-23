@@ -1095,3 +1095,6 @@ table.mail.one-kind .col-kind { display: none; }
   .day-discounts p { margin: 4px 0; }
   .day-discounts a[href^="/inbox/"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
+
+/* Waiting for CloseDesk: kept where the keys are, and shown as busy. */
+button[aria-disabled="true"] { opacity: 0.6; cursor: default; }

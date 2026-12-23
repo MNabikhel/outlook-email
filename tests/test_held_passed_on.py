@@ -287,7 +287,8 @@ def test_a_held_email_passed_on_is_known_whatever_the_line_above_it(store, setti
     email = store.get_email("j6")
     assert carries_held_mail(store, email) and held_files(store, email) == {att.id for att in email.attachments}
     read = as_model_reads(store, email)
-    given = f"{read.body_text}\n{read.summary}\n{read.extracted}\n{read.actions}\n{[att.extracted_text for att in read.attachments]}"
+    asked = [(task.title, task.detail, task.due_date) for task in read.actions]  # not its random id, which can hold "0545"
+    given = f"{read.body_text}\n{read.summary}\n{read.extracted}\n{asked}\n{[att.extracted_text for att in read.attachments]}"
     assert "can you look at this one before Friday" in read.body_text
     assert not [word for word in THEIRS if word in given], [word for word in THEIRS if word in given]
     assert "Please note that" not in given

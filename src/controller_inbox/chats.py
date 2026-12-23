@@ -108,7 +108,7 @@ def add_file(
     if extraction_failed(text):
         raise ValueError(f"{name}: {DAMAGED[0].lower() + DAMAGED[1:]}")
     if _of_held_mail(store, [{"sha256": sha256, "text": text}]):
-        raise ValueError(f"{name} is a file of an email held as possible payment fraud, so it can't be added. Check that email by phone first.")
+        raise ValueError(f"{name} is also on an email held as possible payment fraud, so it can't be added here. Check that email by phone first. To ask about a genuine copy, open the email it came on and use “Ask about this file”.")
     folder = files_dir(settings, chat_id)
     folder.mkdir(parents=True, exist_ok=True)
     write_whole(folder / name, data)

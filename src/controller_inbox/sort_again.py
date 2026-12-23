@@ -22,6 +22,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable
@@ -349,6 +350,11 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
     was = {item.id: item.status for item in stored.actions}
     for item in email.actions:  # put away or done with its email, as it was: ``Store.upsert_email`` says so of a new one
         item.status = was.get(item.id, item.status)
+    # A request you marked done, now read as several asks: each part of that sentence is done too. A new ask stays open.
+    done = [(item.source, _words(item.detail)) for item in stored.actions if item.status == ActionStatus.DONE]
+    for item in email.actions:
+        if item.id not in was and any(item.source == source and _words(item.detail) in said for source, said in done):
+            item.status = ActionStatus.DONE
     held = fraud.attachments_locked(email)
     if fraud.attachments_locked(stored) and not held:
         return stored, None  # only you let it go
@@ -361,6 +367,10 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
     if stored.model_status == "bionic" and not held and _as_the_model_filed_it(stored, email):
         _keep_model_reading(stored, email)
     return email, check
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").lower())) or "\0"
 
 
 def _as_the_model_filed_it(stored: EmailRecord, email: EmailRecord) -> bool:

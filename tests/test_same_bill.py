@@ -213,3 +213,44 @@ def test_only_the_same_sender_saying_so_replaces_a_bill(store, settings, body, s
     assert all(bill["counted"] for bill in rows)
     if not sender:
         assert [bill["note"] for bill in rows] == ["Same invoice number as another bill, with a different amount"] * 2
+
+
+# A page left open while the question was answered somewhere else ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("first_said, then", [("other", "this"), ("this", "other")])
+def test_an_old_page_never_closes_both_copies(store, settings, client, first_said, then):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,200.00", hours=5, body="Invoice number: CP-5521\nAmount due: $1,200.00\n")
+    client.post(f"/api/mail/{again}/copy", json={"answer": first_said})
+    reply = client.post(f"/api/mail/{again}/copy", json={"answer": then})
+    assert reply.status_code == 400 and "Nothing was changed" in reply.text
+    assert [store.is_done(first), store.is_done(again)].count(True) == 1
+    where = client.post(f"/inbox/{again}/copy", data={"answer": then}, follow_redirects=False).headers["location"]
+    assert where.endswith("notice=copy-since") and [store.is_done(first), store.is_done(again)].count(True) == 1
+
+
+def test_the_one_left_is_not_offered_to_be_closed_as_a_copy(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", hours=5)
+    client.post(f"/api/mail/{again}/copy", json={"answer": "same"})
+    assert client.post(f"/api/mail/{first}/copy", json={"answer": "same"}).status_code == 400
+    assert not store.is_done(first) and store.is_done(again)
+
+
+@pytest.mark.parametrize("first_said, closed", [("other", "again"), ("this", "first")])
+def test_different_bills_from_an_old_page_opens_the_closed_copy(store, settings, client, first_said, closed):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
+    client.post(f"/api/mail/{again}/copy", json={"answer": first_said})
+    client.post(f"/api/mail/{again}/copy", json={"answer": "different"})
+    assert not store.is_done(first) and not store.is_done(again)
+    assert _bills(store, settings)[0]["totals"] == ["$2,850.00"]
+    # Marked paid later, it is a paid bill, not a copy.
+    shut = {"first": first, "again": again}[closed]
+    client.post(f"/api/mail/{shut}/done", json={"done": True})
+    assert shut not in store.closed_copies()
+
+
+def test_different_bills_leaves_one_marked_paid_as_done(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
+    client.post(f"/api/mail/{first}/done", json={"done": True})
+    client.post(f"/api/mail/{again}/copy", json={"answer": "different"})
+    assert store.is_done(first) and not store.is_done(again)

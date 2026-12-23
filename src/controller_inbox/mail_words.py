@@ -417,8 +417,8 @@ _AND_DO = when_used(
 # "Send me the schedule, confirm the balance and chase the waiver": a comma parts them too, when an "and" ends the list.
 _COMMA_DO = when_used(r"\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
 # The first half is no whole job of its own: "sign the form and mail the original", "pull the tickets and send me the total".
-_FIRST_HALF = when_used(r"\b(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
-_FINISHES = when_used(r"(?:find\s+out|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
+_FIRST_HALF = when_used(r"\b(?<!\bthe )(?<!\ba )(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
+_FINISHES = when_used(r"(?:find\s+out|approve|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
 
 # "... and make a list of what's missing", "and send the vendor a copy", "and run it again": of what the first half is about.
 _OF_THE_FIRST = when_used(r"[^,;.?!\n]*?\b(?:a\s+copy|copies|the\s+(?:original|total|result|answer)s?|again|a\s+list\s+of\s+what|a\s+new\s+one|give\s+(?:me|us)\s+a\s+(?:call|shout|ring|buzz|holler)|(?:after|afterwards|when\s+(?:it\s+is|it's|you're)\s+done)(?=\s*(?:[.!?]|$)))\b", re.IGNORECASE)
@@ -749,7 +749,7 @@ _COLLECTED = when_used(
 _SOME_LEFT = when_used(r"\b(?:balance|remainder|remaining|outstanding|arrears|shortfall|unpaid|returned|failed|rejected|bounced|unsuccessful|due|to\s+pay|still\s+owe\w*|bank\s+transfer|bacs|cheque|not\s+(?:been\s+)?collected)\b", re.IGNORECASE)
 
 
-# A stamp on a line of its own under the total: "*** PAID IN FULL ***", "Paid by VISA ending 4411", "Paid by check #1042".
+# A stamp on a line of its own: "*** PAID IN FULL ***", "Paid by VISA ending 4411", "Paid by check #1042".
 # The whole line, so "to be paid in full by ...", "PAID IN FULL?" and a blank "Paid by: ____" are not one.
 _STAMP = when_used(
     r"[\s*=|<>~-]{0,20}paid(?:\s+in\s+full)?(?P<how>\s+(?:by|with|via)\s+(?:visa|master\s?card|amex|american\s+express|discover|(?:(?:credit|debit)\s+)?card|check|cheque|ach|eft|wire(?:\s+transfer)?|cash))?"
@@ -760,31 +760,55 @@ _TOTAL_PRINTED = when_used(r"\b(?P<name>total|amount\s+due|balance(?:\s+due)?)\b
 _PART_OF_IT = when_used(r"\b(?:deposit|down[\s-]?payment|retainer|previous|prior|partial\w*|last\s+(?:invoice|month))\b", re.IGNORECASE)
 
 
+# The one word, in capitals, on a line of its own, with or without its day: "*** PAID ***", "PAID 12/15/2026".
+_BARE_STAMP = when_used(r"[\s*=<>~-]{0,20}PAID(?:\s*[,-]?\s*(?:(?:on|ON)\s+)?\d{1,2}[/-]\d{1,2}[/-]\d{2,4})?[\s*=<>~.!-]{0,20}")
+# What a column is headed: with one over or under it, "PAID" is a heading or a status of a list, and no stamp.
+_HEADS_A_COLUMN = when_used(r"(?:status|date|paid|unpaid|open|amount|invoice(?:\s*(?:no\.?|#|number))?|description|balance|due(?:\s+date)?|qty|reference|ref\.?|method|type|terms)\s*:?", re.IGNORECASE)
+# A sentence that runs on to the next line: "please ensure this is / PAID".
+_RUNS_ON = when_used(r"\b(?:is|are|be|been|being|was|as|not|un|marked|mark|get|gets|it|this|to|if|when|once|until|and|or|the|of|has|have|yet)$", re.IGNORECASE)
+
+
+_A_STATEMENT = when_used(r"(?:[a-z]+\s+)?statement(?:\s+of\s+account)?", re.IGNORECASE)
+
+
 def stamped_paid(text: str) -> bool:
-    """Whether a bill is stamped as paid under its total: "PAID IN FULL", or "Paid by" a card, check or bank payment. Not
-    when a balance other than the whole is printed, or the line above is about a deposit or an earlier bill."""
+    """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
+    of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
+    other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
+    one of its rows', and counts only as a stamp under its total that says how it was paid."""
+    lines = [line for line in (line.strip() for line in (text or "")[:60_000].split("\n")) if line and len(line) <= 200]
+    a_list = any(_A_STATEMENT.fullmatch(line) for line in lines)
     totals: list[float] = []
     due: list[float] = []
     stamp = None
-    before = ""
-    for line in (text or "")[:60_000].split("\n"):
-        line = line.strip()
-        if not line or len(line) > 200:
-            continue
+    for n, line in enumerate(lines):
         if total := _TOTAL_PRINTED.search(line):
             figure = float(total.group("sum").replace(",", ""))
             totals.append(figure)
             if total.group("name").lower() != "total":
                 due.append(figure)
-        elif totals and stamp is None and "paid" in line.lower():
-            found = _STAMP.fullmatch(line)
-            if found and (found.group("how") or "in full" in " ".join(line.lower().split())) and not _PART_OF_IT.search(before) and not before.endswith(":"):
-                stamp = found
-        before = line
-    if stamp is None:
+            continue
+        if stamp is not None or "paid" not in line.lower():
+            continue
+        before = lines[n - 1] if n else ""
+        after = lines[n + 1] if n + 1 < len(lines) else ""
+        bare = _BARE_STAMP.fullmatch(line)
+        found = _STAMP.fullmatch(line)
+        if not bare and not (found and (found.group("how") or "in full" in " ".join(line.lower().split()))):
+            continue
+        if _PART_OF_IT.search(before) or before.endswith(":"):
+            continue
+        if bare or not totals:  # where a heading or one of several choices could stand
+            if a_list or _HEADS_A_COLUMN.fullmatch(before) or _HEADS_A_COLUMN.fullmatch(after):
+                continue
+            if _RUNS_ON.search(before) or after[:1].islower() or _STAMP.fullmatch(before) or _STAMP.fullmatch(after):
+                continue
+        stamp = bare or found
+    if stamp is None or not totals:
         return False
     whole = max(totals)
-    if stamp.group("sum") and float(re.sub(r"[^\d.]", "", stamp.group("sum").lstrip(" :-"))) != whole:
+    paid = stamp.groupdict().get("sum")
+    if paid and float(re.sub(r"[^\d.]", "", paid.lstrip(" :-"))) != whole:
         return False
     return not any(figure < whole for figure in due)  # a balance of 0.00 is read elsewhere: "It says nothing is due"
 
@@ -1839,6 +1863,29 @@ def wants_money_back(own: str) -> bool:
 
 
 _BESIDE = when_used(r"\b(?:also|another\s+(?:thing|question)|one\s+(?:more|other|last)\s+(?:thing|question|item)|(?:on\s+a\s+)?separate(?:ly|\s+note)|second(?:ly|\s+question|\s+thing)?[,:]|while\s+i\s+have\s+you|unrelated)\b", re.IGNORECASE)
+
+
+# A sentence that only asks after what another one asks for: "Could you send it by Friday?", "Does that work?"
+_OF_THE_SAME = when_used(r"\b(?:can|could|would|will)\s+you\s+(?:(?:please|also|just|kindly)\s+)*[a-z]+\s+(?:(?:me|us)\s+)?(?:it|them|this|that|these|those|one|both)\b|\bplease\s+[a-z]+\s+(?:it|them|this|that|these|those)\b", re.IGNORECASE)
+
+
+def several_asks(own: str) -> bool:
+    """Whether an email asks for more than one thing and says so itself: "also", "and can you", "two things". A second
+    sentence about the same thing, a courtesy and "if you have questions" are not counted."""
+    text = _straight(own)
+    parts = [part for part in sentences(text) if len(part) <= 400 and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)]
+    asks = [part for part in parts if _is_asked(part) or wants_work(part) or asks_for_something(part)]
+    if not asks:
+        return False
+    if any(len(asks_apart(part)) > 1 for part in asks if wants_work(part) or asks_for_something(part)) or any(_AND_ALSO_ASKS.search(part) for part in asks) or any(_SOME_THINGS.search(part) for part in parts):
+        return True
+    return any(_AND_ANOTHER.search(part) and not _OF_THE_SAME.search(part) and (part in asks or _WANTED_TOO.search(part)) for part in parts[1:])
+
+
+# A second ask joined to the first, and one that opens by saying it is another.
+_AND_ALSO_ASKS = when_used(r"\b(?:and|,)\s+(?:also\s+(?:can|could|would|will)\s+you|(?:can|could|would|will)\s+you\s+also|also\s+(?:please\s+)?(?:let|tell|send|drop|confirm|check|update)\b|\b(?:can|could|would|will)\s+you\b[^?\n]{0,160}\band\s+(?:drop|tell|let|send)\s+(?:me|us)\b)", re.IGNORECASE)
+_WANTED_TOO = when_used(r"\b(?:need|send|please)\b|\?\s*$", re.IGNORECASE)
+_AND_ANOTHER = when_used(r"^\W*(?:(?:and|oh)[\s,]+)?(?:also|one\s+(?:more|other)\s+thing|another\s+thing|second(?:ly)?|separately)\b|\b(?:can|could|would|will)\s+you\s+also\b", re.IGNORECASE)
 
 
 def questions_beside(own: str) -> list[str]:

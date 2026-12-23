@@ -351,6 +351,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
         _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
+        _settle_paid_word(store, settings, record)
         payapp.settle(store, settings, record, now=now)
         stored = store.get_email(record.id) or record
         if was_gone or attachments_locked(stored) != (existing is not None and attachments_locked(existing)):
@@ -1296,6 +1297,27 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
     _refile_others(store, settings, again, now=now)
 
 
+def _paid_word(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
+    """Whether a stored email is a colleague's reply that only says an invoice is paid: Bills to pay leaves it off
+    (``bills._says_paid``), so it asks nobody to enter anything."""
+    from controller_inbox import bills
+
+    return not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments) and bills._says_paid(store, email, ours)
+
+
+def _settle_paid_word(store: Store, settings: Settings, record: EmailRecord) -> None:
+    """An invoice read after a colleague's word that it is paid: that reply may have been filed as the bill, before it
+    could be told whose company the sender is at. Its open task to enter it goes."""
+    number = record.extracted.primary_invoice
+    others = store.find_duplicate_invoices(number, record.id) if number else []
+    replies = [head.id for head in store.email_heads(others) if (head.subject or "").lstrip().lower().startswith(("re:", "fw:", "fwd:"))]
+    if replies:
+        ours = company.ours(store, settings)
+        for email in store.get_emails(replies).values():
+            if not attachments_locked(email) and _paid_word(store, email, ours):
+                store.drop_open_tasks(email.id, source="invoice")
+
+
 def _settle_questions(store: Store, settings: Settings, record: EmailRecord, *, now: datetime | None) -> None:
     """An invoice read after an email that asks when it is paid: until then that email was all there was of it, and
     stood on Bills to pay. Now the invoice is the bill, and the question is filed again, as the reply to write that it is
@@ -1475,6 +1497,7 @@ def score_again(
         received_on=anchor,
         entered_elsewhere=_only_talks(check, said)
         or _only_asks_when_paid(me, said)
+        or _paid_word(store, email, ours)
         or _entered_elsewhere(store, me, holders, conversation, own_file=me.invoice_file, fraud=check.level),
         readers=_readers(me, ours),
     )

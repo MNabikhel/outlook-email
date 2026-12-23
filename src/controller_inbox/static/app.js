@@ -31,7 +31,14 @@
         el.addEventListener("click", () => (go(), act()));
         return el;
       };
-      box.append(button("Undo", "", undo), button("×", "Dismiss", () => {}));
+      // z presses it too (below), and it says so.
+      const taken = button("Undo ", "", undo);
+      const key = document.createElement("kbd");
+      key.textContent = "z";
+      key.setAttribute("aria-hidden", "true");
+      taken.setAttribute("aria-keyshortcuts", "z");
+      taken.append(key);
+      box.append(taken, button("×", "Dismiss", () => {}));
     }
     box.onpointerenter = box.onfocusin = undo && (() => clearTimeout(toast.timer));
     box.onpointerleave = box.onfocusout = undo && (() => wait(3000));
@@ -175,6 +182,11 @@
     if (!item) return action.pathname === "/bills/pay" || /\/statement$/.test(action.pathname) || form.hidden ? null : { same: formSaid(form), at: buttonsOf(form).indexOf(button) };
     if (form.hidden) return { item }; // an Undo from the message
     const later = button?.closest("details.later");
+    const tableRow = button?.closest("tbody tr[data-email]");
+    // Put back and Bring back now take their own button away. The row's other buttons would act on a second Enter, so
+    // the keys go to a row's link: the restored bill's, or in Later the next email's.
+    if (how === "mark" && button?.value === "" && tableRow) return { restored: form.elements.bill.value, item };
+    if (how === "later" && !later && tableRow && !form.elements.until) return { back: item, at: $$("tbody tr[data-email]", main).indexOf(tableRow) };
     const kind = later ? "later" : how === "complete" ? "done" : how;
     const control = later ? $("summary", later) : button;
     const mark = button?.value;
@@ -183,9 +195,18 @@
     return { kind, mark, inRow, row, at: sameButtons(kind, mark, inRow).indexOf(control) };
   }
 
-  function giveKeys({ say, same, item, row, kind, mark, inRow, at }) {
+  function giveKeys({ say, same, item, row, kind, mark, inRow, at, restored, back }) {
     let to = null;
-    if (same) {
+    if (restored !== undefined) {
+      const form = $$("tbody form", main).find((one) => actionOf(one).includes(`/${item}/`) && one.elements.bill?.value === restored);
+      const there = form?.closest("tr");
+      for (let part = there?.closest("details"); part; part = part.parentElement.closest("details")) part.open = true;
+      to = there && $("a.subj", there);
+    } else if (back) {
+      const rows = $$("tbody tr[data-email]", main);
+      const there = rows.find((one) => one.dataset.email === back) || rows[Math.min(at, rows.length - 1)];
+      to = there && $("a.subj", there);
+    } else if (same) {
       const form = $$("form", main).find((one) => !one.hidden && formSaid(one) === same);
       to = form && buttonsOf(form)[Math.max(0, at)];
       // In a part that is shut again (a note): its heading.
@@ -656,11 +677,14 @@
       const form = event.target;
       const by = event.submitter;
       let asks = by && by.dataset.asks;
-      let lets = "This email will no longer be held, and its files will open.";
+      let lets = (by && by.dataset.lets) || "This email will no longer be held, and its files will open.";
+      // What the page tells CloseDesk was asked: nothing, until OK.
+      const asked = $("input[data-asked]", form);
+      if (asked && !form.dataset.sure) asked.value = "0";
       // On Fraud check, trusting a domain that held mail is from.
       if (by && form.dataset.heldDomains) {
         const domain = form.elements.domain.value.trim().toLowerCase().replace(/^.*@/, "");
-        if (form.dataset.heldDomains.split(" ").includes(domain)) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
+        if (form.dataset.heldDomains.split(" ").some((held) => held === domain || held.endsWith(`.${domain}`))) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
       }
       if (!asks || form.dataset.sure) return;
       event.preventDefault();
@@ -669,6 +693,7 @@
       sure(`${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
         if (!yes) return;
         form.dataset.sure = "1";
+        if (asked) asked.value = "1";
         form.requestSubmit(by);
       });
     },
@@ -681,7 +706,13 @@
      before anything is sent. The server releases nothing without that yes. */
   const releases = (form) => form.elements.category.value !== "payment_instruction_change";
   function sayRelease(root = document) {
-    $$("form[data-held]", root).forEach((form) => ($("button", form).textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn"));
+    $$("form[data-held]", root).forEach((form) => {
+      const button = $("button", form);
+      button.textContent = releases(form) ? "Not fraud: save and learn" : "Save and learn";
+      // A release is asked first as the fraud check's answers are (``sure``, above), with Cancel where the keys are.
+      if (releases(form)) button.dataset.asks = "Not fraud?";
+      else delete button.dataset.asks;
+    });
   }
   sayRelease();
   window.addEventListener("pageshow", () => sayRelease()); // Back, with another category still chosen
@@ -691,10 +722,8 @@
     if (event.defaultPrevented || !form.hasAttribute("data-held")) return;
     let yes = $("input[name='release']", form);
     if (!yes) form.append((yes = Object.assign(document.createElement("input"), { type: "hidden", name: "release" })));
-    yes.value = "";
-    if (!releases(form)) return;
-    if (!window.confirm("Not fraud? This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.")) return event.preventDefault();
-    yes.value = "1";
+    // Only a press that was asked about reaches here with a release (the question stops the others).
+    yes.value = releases(form) && event.submitter?.dataset.asks ? "1" : "";
   });
   // How long something has been is counted from when the page opened, not by the computer's clock: set back an hour or
   // a day, that would make every wait here last as long.
@@ -963,7 +992,8 @@
     if (text.value.trim() && !box.contains(button) && !button.dataset.about) return text.focus({ preventScroll: true });
     if (button.dataset.about) box.scrollIntoView({ block: "center" });
     // The keys are in the box from here on: what is typed next goes into the reply.
-    if (!box.contains(button)) text.focus({ preventScroll: true });
+    // Also from Write it again, which is switched off while it writes and would drop them.
+    if (!box.contains(button) || document.activeElement === button) text.focus({ preventScroll: true });
     const before = { text: text.value, note: note.textContent, mail: box.dataset.mail, safety: box.classList.contains("safety") };
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = true;
@@ -1116,11 +1146,14 @@
 
   /* Stop the answer being written in the conversation shown, asked in another window or on the page before. */
   async function stopElsewhere(button) {
-    button.disabled = true;
+    if (!claim(button)) return;
+    const keys = document.activeElement === button;
     const id = chatId;
     await shared().stopWriting({ chatId: id });
     chatNews(id);
-    lookAgain(id);
+    await lookAgain(id);
+    // The conversation is drawn again: the keys go to its Stop while there is one, else to the question box.
+    if (keys && document.activeElement === document.body) ($("#chat [data-action='stop-elsewhere']") || chatInput).focus({ preventScroll: true });
   }
 
   const mailHref = (source) =>
@@ -1645,6 +1678,15 @@
     }
   }
 
+  /* A button that waits is marked busy, not switched off, which would drop the keyboard off the page. False when it is
+     waiting already, so a second press does nothing. */
+  function claim(button) {
+    if (button.getAttribute("aria-disabled") === "true") return false;
+    button.setAttribute("aria-disabled", "true");
+    return true;
+  }
+  const release = (button) => button.removeAttribute("aria-disabled");
+
   /* ---------- More time for a slow model ---------- */
 
   /* The model ran out of time: how long it was given, how long it likely needs (prefilled), and Save and ask again,
@@ -1665,12 +1707,13 @@
     event.preventDefault();
     const status = $(".more-time-status", form);
     const button = $("button", form);
+    if (button.getAttribute("aria-disabled") === "true") return; // saved, or being saved
     if (busy) {
       // The chat asks one question at a time: nothing is saved, so the button still works once the answer is done.
       status.textContent = "Another answer is being written. Once it is done, save and ask again.";
       return;
     }
-    button.disabled = true;
+    claim(button);
     try {
       const response = await fetch("/chat/wait", {
         method: "POST",
@@ -1684,7 +1727,7 @@
       ask(form.dataset.question, form.dataset.email || null);
     } catch (error) {
       status.textContent = error.message;
-      button.disabled = false;
+      release(button);
     }
   });
 
@@ -1707,10 +1750,11 @@
     const button = event.target.closest("[data-action='step-back'], [data-action='step-back-keep']");
     if (!button) return;
     const box = button.closest("[data-step-back]");
-    if (!box) return;
+    if (!box || button.getAttribute("aria-disabled") === "true") return;
     // Answered: not offered again when this conversation is drawn again.
     const settled = () => turns.forEach((turn) => turn.step_back && (turn.step_back.closed = true));
     if (button.dataset.action === "step-back-keep") {
+      chatInput.focus({ preventScroll: true }); // the buttons go: the keys stay in the chat
       box.remove(); // nothing changes: the model stays as it is
       settled();
       // Kept for good: not offered again when the conversation is opened again.
@@ -1723,7 +1767,7 @@
       return;
     }
     const buttons = Array.from(box.querySelectorAll("button"));
-    buttons.forEach((each) => (each.disabled = true));
+    buttons.forEach(claim);
     status.textContent = `Reloading ${box.dataset.model} in LM Studio with ${Number(box.dataset.size).toLocaleString("en-US")} tokens…`;
     // No other question while it reloads: it would go to the model mid-reload, and this one wouldn't be asked again.
     setBusy(true, true);
@@ -1737,6 +1781,7 @@
       const reply = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(reply.detail || `CloseDesk had an error (${response.status})`);
       status.textContent = reply.message || "Reloaded.";
+      if (buttons.includes(document.activeElement)) chatInput.focus({ preventScroll: true });
       buttons.forEach((each) => each.remove());
       settled();
       free();
@@ -1745,7 +1790,7 @@
     } catch (error) {
       free();
       status.textContent = error.message;
-      buttons.forEach((each) => (each.disabled = false));
+      buttons.forEach(release);
     }
   });
 
@@ -1768,13 +1813,13 @@
     const say = (text) => {
       if (status) status.textContent = text;
     };
-    button.disabled = true;
+    if (!claim(button)) return;
     try {
       const response = await fetch(button.dataset.href, { method: "POST", headers: { "X-CloseDesk": "1" } });
       const reply = await response.json().catch(() => ({}));
       if (!reply.started) {
         say(reply.message || `It didn't start (CloseDesk had error ${response.status}).`);
-        button.disabled = false;
+        release(button);
         return;
       }
       say(reply.message || "Reading…");
@@ -1787,14 +1832,14 @@
         }
         if (job.state === "error") {
           say(`It stopped: ${job.error}`);
-          button.disabled = false;
+          release(button);
           return;
         }
         const read = job.result && job.result.kind === "vision" ? job.result.pages : 0;
         say((job.result && job.result.message) || "Done.");
         if (!read) {
           // Nothing was read (every page failed, or it was stopped first): say why and offer the read again.
-          button.disabled = false;
+          release(button);
           return;
         }
         if (box.hasAttribute("data-reload")) {
@@ -1804,7 +1849,9 @@
           show.className = "ghost";
           show.textContent = "Show both readings";
           show.addEventListener("click", () => location.reload());
+          const keys = document.activeElement === button;
           button.replaceWith(show);
+          if (keys) show.focus({ preventScroll: true });
           return;
         }
         if (button.dataset.question) {
@@ -1817,12 +1864,13 @@
           again.textContent = "Ask again";
           box.append(again);
         }
+        if (document.activeElement === button) (box.querySelector("button[data-ask]") || chatInput).focus({ preventScroll: true });
         button.remove();
         return;
       }
     } catch (error) {
       say(`Couldn't follow the read (${error.message}). It may still be running; see Settings.`);
-      button.disabled = false;
+      release(button);
     }
   }
 
@@ -1921,7 +1969,9 @@
     const ask = shared().confirmAfterKeys || ((question) => window.confirm(question));
     if (!(await ask("Delete this conversation and the files added to it?"))) return;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
-    if (!response || !response.ok) return toast("That conversation couldn't be deleted.");
+    // Not there any more (deleted in another window): it comes off this list too.
+    if (!response || (!response.ok && response.status !== 404)) return toast("That conversation couldn't be deleted.");
+    if (!response.ok) toast("That conversation was already deleted.");
     if (live && live.id === id) stopAnswer();
     if (id === chatId) {
       rememberChat(null);
@@ -2402,6 +2452,15 @@
         return;
       }
       if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
+      return;
+    }
+    // z is the Undo of the message while it is up, as in the workspace. Never while typing, or in the chat.
+    if (event.key.toLowerCase() === "z" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !isTyping(event.target) && !chat?.contains(event.target)) {
+      const undo = $("#toast:not([hidden]) button[aria-keyshortcuts='z']");
+      if (undo) {
+        event.preventDefault();
+        if (!event.repeat) undo.click();
+      }
       return;
     }
     // With a preview open the search box is behind it: its draft or correction isn't lost to a "/".

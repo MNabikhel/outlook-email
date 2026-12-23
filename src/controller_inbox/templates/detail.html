@@ -73,7 +73,7 @@
     {{ say(files_said) }}
     {% if files %}
     {% if locked %}
-    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. Verify by phone, then press Not fraud in the fraud check.</p>
+    <p class="warn-box">Files locked: this email may be payment fraud. Their text isn't shown, they don't download and Ask CloseDesk won't open them. {% if 'fraud_confirmed' in email.flags and 'user_trained' not in email.flags %}You marked this email as fraud.{% else %}Verify by phone, then press Not fraud in the fraud check.{% endif %}</p>
     {% endif %}
     <div class="file-grid">
       {% for card in files %}
@@ -174,7 +174,7 @@
     <h3>Filed by your correction</h3>
     <p>{{ lesson.said }}</p>
     <form method="post" action="/lessons/{{ lesson.id }}/forget"><input type="hidden" name="next" value="/inbox/{{ email.id }}"/>
-      <button type="submit" class="ghost tiny">Stop filing mail this way</button></form>
+      <input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny"{% if lesson.frees %} data-asks="Stop filing mail this way?" data-lets="Held mail filed this way may be let go, and its files will open."{% endif %}>Stop filing mail this way</button></form>
   </section>
   {% endif %}
 

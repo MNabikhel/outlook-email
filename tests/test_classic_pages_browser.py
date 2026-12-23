@@ -747,14 +747,14 @@ def test_a_correction_that_releases_a_held_email_says_so_and_asks(desk, page, wh
     form.locator("select").select_option("vendor_statement")
     assert button.inner_text() == "Not fraud: save and learn"
     form.locator("textarea").fill("It is their statement.")
-    asked = []
-    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
     button.click()
+    asked = page.inner_text("dialog.sure")
+    page.locator("dialog.sure button", has_text="Cancel").click()
     page.wait_for_timeout(500)
-    assert "Not fraud?" in asked[0] and "by phone" in asked[0] and _held(desk)
-    page.once("dialog", lambda d: d.accept())
+    assert "Not fraud?" in asked and "by phone" in asked and _held(desk)
+    button.click()
     with page.expect_navigation():
-        button.click()
+        page.locator("dialog.sure button", has_text="OK").click()
     assert not _held(desk)
 
 
@@ -1227,6 +1227,28 @@ def test_done_from_the_keyboard_goes_on_to_the_next_rows_button(desk, page, path
     was = page.url
     at = press_and_wait(page, page.locator("#toast").get_by_role("button", name="Undo"))
     assert page.url == was and (at["tag"], at["words"]) == ("BUTTON", "Done") and at["row"] != after
+
+
+def test_z_undoes_while_the_message_is_up(desk, page):
+    page.goto(desk.url + "/folder/important")
+    row = page.locator(".mail tbody tr[id]").filter(has=page.locator("form button")).first
+    id = row.get_attribute("data-email")
+    press_and_wait(page, row.locator("form button"))
+    undo = page.locator("#toast").get_by_role("button", name="Undo", exact=True)
+    assert undo.locator("kbd").inner_text() == "z" and undo.get_attribute("aria-keyshortcuts") == "z"
+    # Not while typing: a z in the search box is a letter.
+    page.locator(".top-search input").focus()
+    page.keyboard.press("z")
+    page.wait_for_timeout(300)
+    assert page.locator(".top-search input").input_value() == "z" and desk.store.is_done(id)
+    page.locator("main#main").focus()
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(300)
+    assert desk.store.is_done(id)
+    with page.expect_navigation():
+        page.keyboard.press("z")
+    page.wait_for_selector("#toast:not([hidden])")
+    assert _toast(page).startswith("Put back: ") and not desk.store.is_done(id)
 
 
 @pytest.mark.parametrize("path, button, words", [
