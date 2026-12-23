@@ -79,3 +79,17 @@ def test_a_scan_that_runs_charge_and_invoice_together_is_listed(tmp_path):
     )
     listed = _listed(tmp_path, "ticket.txt", page.encode(), subject="ticket from the yard", body="For AP, on account.")
     assert [one["amount"] for one in listed] == [129.9]
+
+
+def test_a_notice_that_says_there_is_nothing_to_pay_with_it_is_not_listed(tmp_path):
+    body = "From January the lift rate goes from $210.00 to $225.00. Nothing to pay with this notice; see your January invoice."
+    assert _listed(tmp_path, "rates.txt", b"Holiday hours\n", subject="New rates", body=body) == []
+
+
+@pytest.mark.parametrize("line", ["Total due $318.40 on 2027-01-08", "Amount due $318.40 on January 8, 2027"])
+def test_the_day_after_the_sum_that_is_due_is_read(line):
+    assert _fields(f"Invoice TL-55\n{line}").due_dates == ["2027-01-08"]
+
+
+def test_the_day_a_sum_was_paid_or_billed_is_not_the_due_day():
+    assert _fields("Invoice TL-56\nTotal paid $318.40 on 2027-01-08").due_dates == []

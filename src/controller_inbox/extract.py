@@ -296,6 +296,8 @@ OWED_RE = when_used(
 _ANY_DATE_SAID = r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|" + _MONTH + r"\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}[\s-]+" + _MONTH + r"\.?,?[\s-]+\d{2,4}"
 # "Please remit $900.00 by October 1, 2026": the day that goes with the sum asked for.
 _PLEASE_BY = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}please[ \t]+(?:pay|remit)[ \t]+(?P<figure>" + _FIGURE + r")[ \t]+by[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
+# "Total due $412.87 on 2027-01-08": the sum that is due and, straight after it, the day.
+_DUE_ON = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?:total|amount|balance)[ \t]+due[ \t]*:?[ \t]*(?P<figure>" + _FIGURE + r")[ \t]+(?:on|by)[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # A row of a schedule that says it is paid: its day is nobody's to pay by.
 _PAID_ROW = when_used(r"\(paid\)|\|[ \t]*(?:[^|:\n]{0,30}:[ \t]*)?paid(?:[ \t]+in[ \t]+full)?[ \t]*(?=\||$)", re.IGNORECASE)
 # "TOTAL AMOUNT TO PAY | $212.50": the same label and its sum, in two cells of a row of their own.
@@ -2438,7 +2440,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if part and part[1] == payable:
         # The part's own day goes with its sum, not the day of the whole or of the last part.
         due_dates = [part[0], *[day for day in due_dates if day != part[0]]]
-    for asked in _PLEASE_BY.finditer(text):
+    for asked in (*_PLEASE_BY.finditer(text), *_DUE_ON.finditer(text)):
         if payable is not None and parse_amount(asked.group("figure")) == payable:
             if day := parse_due_date(asked.group("day"), as_of=as_of, day_first=reads_day_first(text, as_of), past=True):
                 due_dates = [day, *[one for one in due_dates if one != day]]
