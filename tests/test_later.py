@@ -239,3 +239,22 @@ def test_an_undo_left_in_one_tab_doesnt_turn_round_what_another_did(client, load
     assert loaded.later_day(email.id) == "2026-10-05"
     client.post(said, data={"undo": "away"}, headers=same)
     assert loaded.later_day(email.id) == ""
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_an_undo_of_later_leaves_what_another_tab_marked_done(client, loaded, moved):
+    """Put away (and moved to another day) here, marked done in another tab, then Undo here: it stays done, and says so."""
+    email, same = _find(loaded, "Payroll register"), {"origin": "http://testserver"}
+    said, path = f"/api/mail/{email.id}/later", f"/inbox/{email.id}/later"
+    was = ""
+    if moved:
+        later.put_away(loaded, email.id, "2026-09-28", TODAY)
+        was = "2026-09-28"
+    later.put_away(loaded, email.id, "2026-10-05", TODAY)
+    client.post(f"/inbox/{email.id}/done", headers=same)
+    answer = client.post(said, json={"until": was, "undo": True}, headers=PAGE).json()
+    assert answer["message"] == "It has been marked done, so it stays done."
+    assert loaded.is_done(email.id) and loaded.later_day(email.id) == ""
+    back = client.post(path, data={"undo": "away"}, headers=same, follow_redirects=False)
+    assert "notice=later-done" in back.headers["location"] and loaded.is_done(email.id)
+    assert "It has been marked done, so it stays done." in client.get(back.headers["location"]).text

@@ -76,7 +76,14 @@ class Told:
     emails: list[EmailRecord] = field(default_factory=list)
 
 
-def answer(store: Store, settings: Settings, question: str, day: date) -> Told | None:
+_MONTH = r"(?:\s+(?:for\s+)?(?P<{n}>this|last)\s+month)"
+_GONE = _any_of(
+    r"(?:is\s+)?(?:there\s+)?anything\s+(?:still\s+)?missing" + _MONTH.format(n="a") + "?",
+    rf"(?:what(?:['’]s|\s+is)\s+(?:still\s+)?missing|(?:are|am)\s+{_I}\s+missing\s+anything)" + _MONTH.format(n="b") + "?",
+)
+
+
+def answer(store: Store, settings: Settings, question: str, day: date, *, open_email: bool = False) -> Told | None:
     """What the page holds for ``question``; None for any question that isn't one of these, whole."""
     if _LATER.match(question):
         return _put_away(store, day)
@@ -87,6 +94,11 @@ def answer(store: Store, settings: Settings, question: str, day: date) -> Told |
         return _filed(store, settings, day)
     if _MONTH_END.match(question):
         return _month_end(store, settings, day)
+    if (gone := _GONE.match(question)) and (gone["a"] or gone["b"] or not open_email):  # with one open, it may be of that one
+        month = day.replace(day=1)
+        if "last" in (gone["a"], gone["b"]):
+            month = (month - timedelta(days=1)).replace(day=1)
+        return _month_end(store, settings, day, month, only=("expected", "statements"))
     if _DISCOUNTS.match(question):
         found_bills = bills.board(store, settings, day)["groups"]
         if not any(bill["discount"] for group in found_bills for bill in group["bills"]):
@@ -152,9 +164,9 @@ def _filed(store: Store, settings: Settings, day: date) -> Told:
     return Told("\n".join([f"**Today** says: {came['line']}", "Filed:", *lines, *more]), emails)
 
 
-def _month_end(store: Store, settings: Settings, day: date) -> Told:
-    """The Month-end page as it opens, section by section."""
-    page = month_end.view(month_end.board(store, settings, day))
+def _month_end(store: Store, settings: Settings, day: date, month: date | None = None, only: tuple[str, ...] = ()) -> Told:
+    """The Month-end page as it opens, section by section; ``only`` those sections, for what is missing."""
+    page = month_end.view(month_end.board(store, settings, day, month))
     out = [f"**Month-end** for {page['label']}:", *page["notes"]]
     if page["empty"]:
         return Told("\n".join([*out, "No mail has been read yet."]))
@@ -174,7 +186,11 @@ def _month_end(store: Store, settings: Settings, day: date) -> Told:
         if len(found) > _MONTH_END_ROWS:
             out.append(f"  - and {len(found) - _MONTH_END_ROWS} more")
 
+    if only:
+        out.insert(1, "CloseDesk only sees the mail: what came by post or from a website isn't known to it.")
     for section in page["sections"]:
+        if only and section["key"] not in only:
+            continue
         out.append(f"- **{section['title']}**: {section['count']}")
         if section["rows"]:
             out.extend(said(row) for row in section["rows"][:_MONTH_END_ROWS])
