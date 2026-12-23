@@ -394,3 +394,13 @@ def test_the_self_check_leaves_the_database_alone_while_another_computer_has_it(
     found = doctor.checks(port=False, settings=settings)
     assert any(c.state == doctor.PROBLEM and "OFFICE-PC" in c.text for c in found)
     assert not settings.db_path.exists()
+
+
+def test_an_empty_note_of_this_computer_is_written_again(tmp_path, monkeypatch):
+    """A power cut can leave the file empty: it stayed so for good, and a renamed computer had nothing else to go by."""
+    from controller_inbox import shortcut
+
+    monkeypatch.setattr(shortcut, "user_dir", lambda: tmp_path)
+    (tmp_path / "computer-id").write_text("", encoding="utf-8")
+    first = shared_folder.computer_id()
+    assert first and shared_folder.computer_id() == first
