@@ -1143,7 +1143,7 @@ def asks_when_paid(subject: str, own: str) -> bool:
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------
 
 _PARCEL = when_used(
-    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:shipped|been\s+(?:shipped|delivered))|was\s+(?:shipped|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
+    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:(?:shipped|des?patched)|been\s+(?:shipped|des?patched|delivered))|was\s+(?:shipped|des?patched|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
     r"\bpackage\s+(?:delivered|scheduled)\b",
     re.IGNORECASE,
 )
@@ -1154,7 +1154,7 @@ def tracks_a_parcel(own: str) -> bool:
     return bool(_PARCEL.search(own or ""))
 
 
-_ON_ITS_WAY = when_used(r"^\W*(?:shipped|out\s+for\s+delivery|delivered|shipping\s+confirmation|your\s+(?:\w+\s+){0,3}?(?:order|package|parcel|shipment|delivery)\b[^\n]{0,40}?\b(?:shipped|on\s+(?:its|the)\s+way|out\s+for\s+delivery|arriv\w+|delivered))\b", re.IGNORECASE)
+_ON_ITS_WAY = when_used(r"^\W*(?:shipped|dispatched|despatched|out\s+for\s+delivery|delivered|shipping\s+confirmation|your\s+(?:\w+\s+){0,3}?(?:order|package|parcel|shipment|delivery)\b[^\n]{0,40}?\b(?:shipped|dispatched|despatched|on\s+(?:its|the)\s+way|out\s+for\s+delivery|arriv\w+|delivered))\b", re.IGNORECASE)
 _NOT_DELIVERED = when_used(r"\b(?:delay\w*|missed|attempt\w*|undeliverable|on\s+hold|held|returned\s+to|unable|could\s?n[o']t|failed|action|customs|duty|damaged|not\s+(?:be\s+)?deliver\w*|declined|re-?schedule)\b", re.IGNORECASE)
 
 
@@ -1790,7 +1790,7 @@ _LEFT_OPEN = when_used(
     re.IGNORECASE,
 )
 _IS_OVER = when_used(
-    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
+    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|dispatched|despatched|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
     r"(?:statement|report|document|invoice)s?\s+(?:is|are)\s+(?:now\s+)?(?:ready|available)|no\s+(?:reply|problems?|issues?|exceptions?|change))\b",
     re.IGNORECASE,
 )
