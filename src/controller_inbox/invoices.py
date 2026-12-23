@@ -344,7 +344,7 @@ _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 # The day after an invoice's number: "9003318821 / 12/15/2026", and "Invoice TF-0912      12 Sept 2026" with nothing else on
 # the line (and no heading over it that calls it the due date).
-_DATE_BESIDE = when_used(rf"(?:\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))|:(?=[ \t]*[\d A-Za-z,./-]{{6,20}}[ \t]*(?:\||$)))\s*({_ANY_DATE})", re.I | re.M)
+_DATE_BESIDE = when_used(rf"(?:\s*(?:/|(?:,\s*)?(?:date[d:]?|of)(?![a-z]))|:(?=[ \t]*[\d A-Za-z,./-]{{6,20}}[ \t]*(?:\||$)))\s*({_ANY_DATE})", re.I | re.M)
 _ENDS_IN_DATE = when_used(rf"[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M)
 _DATE_BEFORE = when_used(rf"[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?", re.I)
 _FROM_THE_WORK = when_used(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)

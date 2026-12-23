@@ -290,7 +290,7 @@ _PAY_ME = when_used(
     r"\b(?:checks?|cheques?|them|it)\s+(?:out\s+)?(?:payable\s+)?to\s+(?!you\b|your\b)(?=[A-Z])|\bpayable\s+to\b|\bremit\s+to\b|\bremittance\s+(?:address|to)\b|"
     r"\bpay(?:able)?\s+(?:me\s+|us\s+)?(?:by|before|on|within|upon|in\s+person|online|at)\b|\bpayments?\s+(?:is\s+|was\s+|are\s+|now\s+)*(?:due|needed|expected|requested|terms)\b|\bpayments?\s+(?:must|should|needs\s+to|has\s+to)\b|"
     r"\b(?:is|are|was|falls|comes|now)\s+due\b|\bdue\s*(?::|date|on|by|upon|in\s+\d|within|\d|" + _DAY + r")|(?:^|[|.]\s*)(?:net|terms:?)\s+\d\d\b|\bnet\s+\d\d\b|\bdue\s+in\s+(?:two|three|four)\s+weeks\b|"
-    r"\b(?:past\s+due|overdue|days\s+late|unpaid)\b|\bnever\s+did\s+get\s+(?:the\s+)?(?:money|payment)\b|\b(?:haven't|have\s+not|hasn't|not|never)\s+(?:yet\s+)?(?:been\s+)?(?:received|seen|gotten|got|paid)\b|\byou\s+(?:still\s+)?owe\b|(?:^|\n)\s*owed\b|"
+    r"\b(?:past\s+due|overdue|days\s+late|unpaid)\b|\bnever\s+did\s+get\s+(?:the\s+)?(?:money|payment)\b|\b(?:haven't|have\s+not|hasn't|not|never)\s+(?:yet\s+)?(?:been\s+)?(?:received|seen|gotten|got|paid)\b|\byou\s+(?:still\s+)?owe\b|(?:^|\n)[^\S\n]*owed\b|"
     r"\b(?:have|had|need|want|like|get|see|expect|appreciate)\s+(?:it|this|that|payment|the\s+(?:check|money|balance|rest)|checks?|a\s+check)\b" + r"[^.?!\n]{0,40}?\b(?:by|before|this|next|when|on(?!\s+(?:my|our|your|it|this|file)\b))\b|"
     r"\b(?:half|\d\d\s?%)\s+now\b(?=[^.?!\n]{0,20}\b(?:half|rest|balance|remainder|remaining|other|\d\d\s?%))|\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
     r"\b(?:include|put)\s+(?:it|this|that)\s+(?:with|in|on)\s+(?:the|your)\s+next\s+(?:check|payment|pay)\b|\b(?:billed|charged|put\s+it|put)\s+(?:it\s+)?(?:to|on)\s+(?:the|your|an?)\s+(?:\w+\s+){0,2}account\b|"
@@ -299,7 +299,7 @@ _PAY_ME = when_used(
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
     r"\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"
-    r"\b(?:within|in|terms?:?)\s+(?:\d\d|ten|fifteen|twenty|thirty|forty-?five|sixty)\s+days\b|^\W*(?:\d\d|thirty|fifteen|ten)\s+days\W*$|[,;]\s*(?:thirty|fifteen|ten|30|15|10)\s+days\b",
+    r"\b(?:within|in|terms?:?)\s+(?:\d\d|ten|fifteen|twenty|thirty|forty-?five|sixty)\s+days\b|^[^\w\n]*(?:\d\d|thirty|fifteen|ten)\s+days\W*$|[,;]\s*(?:thirty|fifteen|ten|30|15|10)\s+days\b",
     re.IGNORECASE | re.MULTILINE,
 )
 _OWED_NOW = when_used(r"\b(?:owed|owing|you\s+(?:still\s+)?owe|payable|(?:now|still)\s+(?:due|open|unpaid|outstanding)|(?:open|outstanding|remaining|unpaid|past[- ]due|overdue)\s+balance|balance\s+(?:due|remaining|outstanding))\b", re.IGNORECASE)
@@ -664,7 +664,7 @@ def day_to_pay(own: str, *, as_of: date) -> str | None:
 # "Would you be able to send it by Wednesday?", "Can it go out by Friday?", "Could it have gone to the wrong inbox?": about the money. "Need a
 # different size?", "Have you thought about climate control?": an advert's.
 _FOR_IT_BY = when_used(
-    r"^\W*(?:(?:can|could|would|will|may)\s+(?:(?:it|this|that)\b[^?]{0,20}\b(?:go\s+out|sent)|(?:i|we|you)\b[^?]{0,40}\b(?:send|get|have|receive)\s+(?:it|this|that|payment|paid|(?:the|a|your)\s+(?:payment|check)))\b[^?]{0,20}\b(?:by|before|on|this|next)\s+(?:next\s+|this\s+)?" + _DAY + r"|"
+    r"^\W*(?=\w)(?:(?:can|could|would|will|may)\s+(?:(?:it|this|that)\b[^?]{0,20}\b(?:go\s+out|sent)|(?:i|we|you)\b[^?]{0,40}\b(?:send|get|have|receive)\s+(?:it|this|that|payment|paid|(?:the|a|your)\s+(?:payment|check)))\b[^?]{0,20}\b(?:by|before|on|this|next)\s+(?:next\s+|this\s+)?" + _DAY + r"|"
     r"(?![^?]*\b(?:us|me|we|our)\b)(?:need|running|looking|ready|tired|have\s+you\s+(?:thought|considered)|want\s+(?!(?:me|us)\b))\b)|\b(?:wrong\s+(?:inbox|address|person)|(?:being|been)\s+held)\b", re.IGNORECASE)
 
 

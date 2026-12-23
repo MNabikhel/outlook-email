@@ -1244,7 +1244,7 @@ _COUNTED_TO_IT = when_used(r"(?i)(?:\b(?:first|second|third|fourth|fifth|last|[1
 _BY_A_HOLIDAY = when_used(r"(?i),?\s+(after|following|before)\s+(?:the\s+)?(christmas|new\s+year|holidays?)\b")
 
 
-_HOUR_AFTER = when_used(r"(?i)\s*,?\s*(?:(?:at|by|before)\s+)?(?:" + _HOUR + "|" + _DAY_END + r")(?!\w)")
+_HOUR_AFTER = when_used(r"(?i)\s*(?:,\s*)?(?:(?:at|by|before)\s+)?(?:" + _HOUR + "|" + _DAY_END + r")(?!\w)")
 _HOUR_BEFORE = when_used(r"(?i)\b(?:" + _HOUR + "|" + _DAY_END + r")\s*,?\s*(?:(?:on|of)\s+)?$")
 
 

@@ -42,7 +42,7 @@ _MOVED = when_used(
 )
 # The day it is no longer: "by Wednesday, not Thursday", "no need for Monday", "Friday is fine to skip".
 _OLD_DAY = when_used(
-    r",?\s*\bnot\s+(?:on\s+)?" + _WEEKDAY + r"\b|\bno\s+need\s+for\s+" + _WEEKDAY + r"\b|\b" + _WEEKDAY + r"\s+is\s+fine\s+to\s+skip\b",
+    r"(?:,\s*|(?<!\s)\s+)?\bnot\s+(?:on\s+)?" + _WEEKDAY + r"\b|\bno\s+need\s+for\s+" + _WEEKDAY + r"\b|\b" + _WEEKDAY + r"\s+is\s+fine\s+to\s+skip\b",
     re.IGNORECASE,
 )
 _IS_THAT_OK = when_used(r"\b(?:does|will|would|is)\s+(?:that|this|it)\s+(?:work|ok|okay|suit|alright|all\s+right)\b[^.?!]{0,30}\?", re.IGNORECASE)
