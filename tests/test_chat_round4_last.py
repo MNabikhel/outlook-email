@@ -47,9 +47,9 @@ def test_look_alikes_are_not_answered_with_yes_or_no(talk, question):  # noqa: F
 @pytest.fixture
 def owed_talk(owed_mail, monkeypatch):  # noqa: F811
     monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
-    talk = Talk(TestClient(web.create_app(*owed_mail)))
-    talk.settings = owed_mail[0]
-    return talk
+    ask = Talk(TestClient(web.create_app(*owed_mail)))
+    ask.settings = owed_mail[0]
+    return ask
 
 
 def _long_answer(ask, fake):
@@ -60,8 +60,8 @@ def _long_answer(ask, fake):
     return said
 
 
-def _history(model):
-    return [message["content"] for message in model.sent[-1][1:-1]]
+def _history(fake):
+    return [message["content"] for message in fake.sent[-1][1:-1]]
 
 
 @pytest.fixture
