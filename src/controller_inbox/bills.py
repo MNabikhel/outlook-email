@@ -98,7 +98,7 @@ _NUMBERED_WORD = when_used(r"(?<![\w/-])[\w/-]*\d[\w/-]*")
 _WITH_ENDING = when_used(r"(.*\d)(?:-?(?:(?:r|rev)-?\d{1,2}|[a-z]{1,3})){1,3}")
 # A sentence that says money came in ("We received your payment of $400.00", "Less deposit paid: $400.00"), and one
 # that only asks for it or supposes it.
-_CAME_IN = when_used(r"\b(?:received|paid|less\s+(?:payment|deposit))\b", re.I)
+_CAME_IN = when_used(r"\b(?:received|paid|less\s+(?:payment|deposit)|thank(?:s|\s+you)\s+for\s+(?:your|the)\s+(?:\w{1,20}\s+)?payment)\b", re.I)
 _NOT_IN = when_used(r"\b(?:if|not|once|when|until|unless|will|should|please|to\s+be)\b|n't\b|\?", re.I)
 # A figure with cents, written either way: "1,400.00", "1.400,00", "1 400,00", "400,00".
 _CENTS = when_used(r"(?<![\d.,])(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+,\d\d|\d{1,3}(?:\.\d{3})+,\d\d|\d[\d,]*\.\d\d|\d+,\d\d)(?![.,]?\d)")
