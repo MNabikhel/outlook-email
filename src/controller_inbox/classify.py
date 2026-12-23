@@ -1172,6 +1172,8 @@ def score_rules(
     if not filename and not extracted_text:  # what the email asks is not what its file is
         _score_asks(scores, subject=subject, own=own, sender=sender_low)
     _settle_statements(scores, subject=subject, own=own_blob, name=file_low, text=extracted_text, sender=sender_low)
+    if extracted_text and _asks_a_premium(extracted_text) and DocumentType.AP_INVOICE not in scores:
+        scores[DocumentType.AP_INVOICE] = (84, ["A premium notice that names what is now due"], [])
     _settle_invoices(scores, subject=subject, own=own_blob, name=file_low, text=extracted_text, blob=full_blob)
     # Bulk and machine mail asks questions nobody is waiting on.
     if DocumentType.NEWSLETTER in scores or DocumentType.NOTIFICATION in scores:
@@ -1201,6 +1203,20 @@ def _fresh_subject(subject: str, own: str) -> str:
     if mail_words.REPLY_SUBJECT.match(subject) or (mail_words.JUST_TO_KNOW.search(own) and not mail_words.open_question(own) and not mail_words.requests(own)):
         return ""
     return subject
+
+
+# The heading of a notice or bill for a premium or an instalment of one.
+_PREMIUM_HEADED = when_used(r"\b(?:premium|instal?lment)\s+(?:notice|invoice|bill(?:ing)?)\b", re.IGNORECASE)
+_NO_BILL_SAID = when_used(r"\b(?:not\s+a\s+bill|no\s+payment\s+(?:is\s+)?(?:due|needed|required)|do\s+not\s+pay)\b", re.IGNORECASE)
+
+
+def _asks_a_premium(text: str) -> bool:
+    """Whether a file is headed as a premium notice and names a sum that is due."""
+    from controller_inbox.extract import OWED_RE
+
+    if not _PREMIUM_HEADED.search(text[:400]) or _NO_BILL_SAID.search(text):
+        return False
+    return any(not match.group("not") and re.search(r"[1-9]", match.group("figure")) for match in OWED_RE.finditer(text))
 
 
 def _score_asks(scores: dict, *, subject: str, own: str, sender: str) -> None:

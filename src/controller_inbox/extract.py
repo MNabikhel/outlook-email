@@ -286,9 +286,16 @@ OWED_RE = when_used(
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
+_ANY_DATE_SAID = r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|" + _MONTH + r"\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}[\s-]+" + _MONTH + r"\.?,?[\s-]+\d{2,4}"
+# "Please remit $900.00 by October 1, 2026": the day that goes with the sum asked for.
+_PLEASE_BY = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}please[ \t]+(?:pay|remit)[ \t]+(?P<figure>" + _FIGURE + r")[ \t]+by[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
+# A row of a schedule that says it is paid: its day is nobody's to pay by.
+_PAID_ROW = when_used(r"\(paid\)|\|[ \t]*(?:[^|:\n]{0,30}:[ \t]*)?paid(?:[ \t]+in[ \t]+full)?[ \t]*(?=\||$)", re.IGNORECASE)
+# "TOTAL AMOUNT TO PAY | $212.50": the same label and its sum, in two cells of a row of their own.
+_TO_PAY_ROW = when_used(r"^[ \t]*(?:total[ \t]+)?amount[ \t]+to[ \t]+(?:pay|be[ \t]+paid)[ \t]*:?[ \t]*\|[ \t]*(?P<figure>" + _FIGURE + r")[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # "PLEASE PAY   $787.92", "Please remit by 15 December 2026   $1,515.00": a sentence of its own, the sum at the end of its line.
 # Not "For rush delivery please remit $40.00".
-_PLEASE_RE = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$)", re.IGNORECASE | re.MULTILINE)
+_PLEASE_RE = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$|[ \t]+by[ \t]+(?:" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$)", re.IGNORECASE | re.MULTILINE)
 _DAY_AND_MONTH = when_used(r"\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?", re.IGNORECASE)
 # The total printed under a subtotal: what the lines, the discount and the tax come to.
 _SUBTOTAL_RE = when_used(r"(?i)\bsub-?\s?total\b")
@@ -1465,6 +1472,9 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
             continue
         if "\n" in match.group(0) and re.search(r"[|\t]", text[text.rfind("\n", 0, match.start()) + 1 : match.start()]):
             continue  # the last of a row of headings: the next line starts with the first one's value
+        row = text[text.rfind("\n", 0, match.start()) + 1 :].split("\n", 1)[0]
+        if "|" in row and _PAID_ROW.search(row):
+            continue
         if not match.group("owed"):
             clause = re.split(r"[;\n]|\.\s", text[max(0, match.start() - 80) : match.start()])[-1]
             if _PROMISED.search(clause) and not _ASKING.search(clause):
@@ -1929,6 +1939,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
     for match in AMOUNT_CELL_RE.finditer(text):
         if re.search(r"(?i)\bdue$", match.group(1).strip()):
             found.append((match.group(1).lower(), parse_amount(match.group(2)) or 0.0))
+    if not found:
+        found = [("to pay", amount) for match in _TO_PAY_ROW.finditer(text) if (amount := _figure(match))]
     if not found and least and not _WHOLE_BALANCE_RE.search(text):
         found = least
     if ends_in_credit(text):
@@ -2309,6 +2321,11 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if part and part[1] == payable:
         # The part's own day goes with its sum, not the day of the whole or of the last part.
         due_dates = [part[0], *[day for day in due_dates if day != part[0]]]
+    for asked in _PLEASE_BY.finditer(text):
+        if payable is not None and parse_amount(asked.group("figure")) == payable:
+            if day := parse_due_date(asked.group("day"), as_of=as_of, day_first=reads_day_first(text, as_of), past=True):
+                due_dates = [day, *[one for one in due_dates if one != day]]
+            break
     vendors = _unique(m.group(1).strip(" \t-,.") for m in VENDOR_RE.finditer(text))
     if extra_vendor:
         vendors = _unique([extra_vendor, *vendors])

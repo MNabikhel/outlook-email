@@ -354,12 +354,22 @@ _AND_ANOTHER_DAY = when_used(r"\s{0,3}(?:,|&|-|\u2013|and|to|thru|through)\s{0,3
 _ONLY_TERMS = when_used(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
 
 
+_FROM_THIS_PAPER = when_used(r"\bdays?\s+(?:of|from|after)\s+the\s+date\s+of\s+this\s+(?:notice|letter)\b", re.I)
+_PAPERS_DAY = when_used(r"\b(?:date\s+of\s+(?:this\s+)?(?:notice|letter)|(?:notice|letter)\s+date)[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I)
+
+
 def terms_due(text: str, received: date, number: str = "") -> tuple[date | None, str]:
     """The day an invoice's terms come to, and how it was worked out; (None, "") when it prints none, or more than
     one. Counted from the invoice's date where it prints one, else from the day it came, which the words say. One that
     prints no date and says how long it is past due was due that long before it came."""
     text = in_english(text)
     dated = invoice_date(text, received, number)
+    if _FROM_THIS_PAPER.search(text):
+        # "Within 30 days of the date of this notice": counted from the day the notice gives itself, never from arrival.
+        given = {_gone_day(match.group(1), received) for match in _PAPERS_DAY.finditer(text)} - {None}
+        dated = given.pop() if len(given) == 1 else dated
+        if dated is None:
+            return None, ""
     late = _days_late(text) if dated is None else None
     if late is not None:
         return received - timedelta(days=late), f"They say {late} day{'' if late == 1 else 's'} past due"
