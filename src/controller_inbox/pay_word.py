@@ -478,6 +478,10 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
     head = _REASON.split(said.clause, maxsplit=1)[0]
     around = [bill for bill in pool if bill["id"] == note.id] or [bill for bill in pool if bill["id"] in note.talk]
     if _REST.search(head) and (others := _named_in(said.words, note, pool, today)):
+        # "On app 4 pay $40,000 only and hold the rest": the rest of that bill's money, not the other bills.
+        paid = [float(re.sub(r"[^\d.]", "", money).strip(".") or 0) for money in _MONEY.findall(said.words)]
+        if len({_same(bill) for bill in others}) == 1 and paid and all(bill["amount"] is not None and max(paid) < bill["amount"] for bill in others):
+            return others, False
         left = {_same(bill) for bill in others}
         rest = [bill for bill in around if _same(bill) not in left]
         return rest, not rest

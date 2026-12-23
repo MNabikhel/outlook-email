@@ -1117,3 +1117,11 @@ def test_a_corrected_invoice_with_no_amount_is_not_just_a_mention_of_the_old_one
     rows = [bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]]
     again, = [bill for bill in rows if bill["id"] == "fix"]
     assert again["counted"] and "check" in again["note"], again
+
+
+def test_pay_part_and_hold_the_rest_is_about_that_bill(store, settings):
+    _bill(store, settings, "TCC-20418", "6,315.00")
+    _bill(store, settings, "TCC-20533", "900.00")
+    _mail(store, settings, "part", "TCC-20418", "On TCC-20418 pay $4,000.00 only and hold the rest.", days=1)
+    found, rows = _page(store, settings)
+    assert found["asks"] == [] and rows["TCC-20418"]["hold"] and not rows["TCC-20533"]["hold"]
