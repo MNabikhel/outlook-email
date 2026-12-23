@@ -1174,6 +1174,7 @@ def register_workspace(
         today = board_date()
         book = cost_codes.load(settings)
         counts = services.coding_counts(store, settings)
+        copied = bills.copies_by_email(store, settings, today)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
@@ -1193,6 +1194,7 @@ def register_workspace(
                     "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
                     "status": "waiting" if counts["waiting"] and row["status"] == "unmatched" else row["status"],
+                    "copy": copied.get(row["email_id"]),
                     **_importance(emails.get(row["email_id"])),
                 }
                 for row in rows
