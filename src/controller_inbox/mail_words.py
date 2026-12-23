@@ -1679,7 +1679,7 @@ def only_about_the_bill(sentence: str) -> bool:
 
 # "send it by Wednesday", "need these before", "look it over": what the ask is about stands in another sentence.
 _ASKS_FOR_IT = when_used(
-    r"\b(?:send|resend|get|have|need|review|approve|confirm|sign|pay|check|look|finish|complete|return|fix|change|correct|post|enter|process|submit|forward|do|update|handle|void|take\s+care\s+of|look\s+at)\s+"
+    r"\b(?:send|resend|get|have|need|review|approve|confirm|sign|pay|check|look|finish|complete|return|fix|change|correct|post|enter|process|submit|forward|do|update|handle|void|chase(?:\s+(?:up|down))?|follow\s+up\s+(?:on|with)|take\s+care\s+of|look\s+at)\s+"
     r"(?:(?:me|us|over|at|into)\s+)?(?:it|this|them|these|those|that|both|one)\b(?=\s*(?:$|[.,;:!?)]|(?:by|before|when|so|if|or|and|to|for|back|over|in|on|at|as|asap|today|tomorrow|please|first|soon|until|with)\b))",
     re.IGNORECASE,
 )

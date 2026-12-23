@@ -4,6 +4,7 @@ from datetime import date
 
 from controller_inbox import bills_asked
 from controller_inbox.actions import extract_actions
+from controller_inbox.mail_asks import without_your_file
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
 
 DAY = date(2027, 3, 1)
@@ -31,3 +32,16 @@ def test_a_question_about_a_change_order_is_not_answered_from_the_bills():
         assert bills_asked.kind_of(question) == ""
     assert bills_asked.kind_of("Which bills with a change order are approved?") == "ok"
     assert bills_asked.kind_of("What is approved to pay?") == "ok"
+
+
+def test_please_chase_them_says_what_about():
+    body = "Dana, we're still missing waivers from Ironside Steel for February. Please chase them.\n\nMarco"
+    titles = [item.title for item in tasks("Lien waivers missing", body, flags=["asks_you"])]
+    assert any("Lien waivers missing" in title for title in titles), titles
+
+
+def test_notes_attached_to_the_shared_drive_are_no_missing_file():
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE
+
+    assert not ATTACHMENT_MENTION_RE.search(without_your_file("Thanks all, notes attached to the shared drive."))
+    assert ATTACHMENT_MENTION_RE.search(without_your_file("Please see the invoice attached to this email."))
