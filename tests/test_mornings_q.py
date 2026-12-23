@@ -40,3 +40,15 @@ def test_a_tax_notice_with_a_penalty_keeps_its_day_to_file(store, settings):
     )
     email = process_message(raw, store, settings, now=NOW)
     assert [task.due_date for task in email.actions] == ["2027-03-18"]
+
+
+def test_so_many_days_of_a_date_is_not_that_date(store, settings):
+    sentence = "We need a response to this inquiry within 30 days of March 8, 2027 regarding your withholding account."
+    assert within_days(sentence, as_of=MONDAY) == "2027-04-07"
+    raw = RawMessage(
+        id="inquiry", subject="Letter of inquiry - withholding", sender_name="Michigan Treasury",
+        sender_email="notice@treasury.mi.example", received_at=NOW, body_text=sentence, body_preview="",
+        has_attachments=False, attachments=[], internet_message_id="<inquiry@x>",
+    )
+    email = process_message(raw, store, settings, now=NOW)
+    assert [task.due_date for task in email.actions] == ["2027-04-07"]

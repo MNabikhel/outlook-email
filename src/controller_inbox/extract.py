@@ -1289,7 +1289,7 @@ _WITHIN_DAYS = when_used(
     r"(?P<from>\s+(?:of|from|after|following)\s+(?:(?:the\s+)?date\s+of\s+)?(?:receipt|receiving|service|being\s+served|today|(?:this|the)\s+(?:date\s+of\s+(?:this\s+)?)?(?:letter|notice|e-?mail|message|request|date))\b)?(?P<after>[^.;\n]{0,12})")
 _DAY_COUNTS = {"three": 3, "five": 5, "seven": 7, "ten": 10, "fourteen": 14, "fifteen": 15, "twenty": 20, "thirty": 30, "forty-five": 45, "sixty": 60, "two": 2, "four": 4, "one": 1, "a": 1}
 # What the reader is told to do, before it; and what else has so many days: a refund, a reply of theirs, a dispute, a rule.
-_TOLD_TO = when_used(r"(?i)\b(?:complete|approve|return|file|respond|reply|answer|correct|resubmit|submit|provide|send|sign|notify|confirm|contact\s+us|report|appeal|request|we\s+(?:further\s+)?require|cure|remedy|post|upload|deliver|mail|pay|remit)\b")
+_TOLD_TO = when_used(r"(?i)\b(?:complete|approve|return|file|respond|reply|answer|correct|resubmit|submit|provide|send|sign|notify|confirm|contact\s+us|report|appeal|request|we\s+(?:further\s+)?require|need\s+(?:a|your)\s+(?:response|reply)|cure|remedy|post|upload|deliver|mail|pay|remit)\b")
 _THEIR_DAYS = when_used(
     r"(?i)\b(?:if|unless|should\s+you|we(?:['\u2019]ll|\s+will|\s+aim|\s+try|\s+can)|i(?:['\u2019]ll|\s+will)|(?:will|should|can|may)\s+(?:be\s+)?(?:arrive|receive|hear|ship|reply|respond|refund\w*|process\w*|deliver\w*|get)|disput\w*|return(?:s|ed)|refund\w*|exchange\w*|"
     r"discount|shortages?|damag\w*|was|were|usually|typically|normally|invoices|policy|disagree|appeal)\b|%")
@@ -1309,6 +1309,9 @@ _YOU_HAVE_DAYS = when_used(
 )
 
 
+_FROM_A_DATE = when_used(r"\s+(?:of|from|after)\s+(" + _ANY_DATE + ")", re.IGNORECASE)
+
+
 def within_days(sentence: str, *, as_of: date, written: date | None = None) -> str | None:
     """The last of the days a sentence gives the reader to do something in: "Correct and resubmit within 7 calendar days of
     this message". They count from the day the email came, or from the letter's own date (``written``) where it says so."""
@@ -1320,10 +1323,14 @@ def within_days(sentence: str, *, as_of: date, written: date | None = None) -> s
         told = _TOLD_TO.search(before) or "today" in (match.group("from") or "").lower()  # "payment within ten days of today"
         if not count or not told or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
             continue
-        if not match.group("from") and re.match(r"(?i)\s+(?:of|from|after|following|before|prior|past|late)\b", match.group("after")):
+        # "within 30 days of March 10, 2027": counted from the day named, which is not itself the day to act by.
+        named = _FROM_A_DATE.match(sentence, match.end("unit"))
+        since = parse_due_date(named.group(1), as_of=as_of, past=True) if named else None
+        if not since and not match.group("from") and re.match(r"(?i)\s+(?:of|from|after|following|before|prior|past|late)\b", match.group("after")):
             continue  # "within three business days of the start date"
         unit = match.group("unit").lower()
         start = written if written and re.search(r"(?i)\b(?:letter|notice|date|service|served)\b", match.group("from") or "") else as_of
+        start = date.fromisoformat(since) if since else start
         if (match.group("kind") or "").strip().lower() in ("business", "working"):
             day = start
             while count:
