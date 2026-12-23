@@ -63,7 +63,7 @@ def test_an_email_put_away_leaves_today_its_folder_and_the_open_tasks_and_comes_
     # The day before: still away. On the day: back, on Today, though it is older than the digest's window by then.
     assert _digest(loaded, date(2026, 9, 27)) and loaded.counts()["later"] == 1
     row = next(row for row in _digest(loaded, date(2026, 9, 28))["focus"] if row["email_id"] == email.id)
-    assert row["label"] == "Back today" and row["rank"] == 2, "right after the payment-change warning, however much is overdue"
+    assert row["label"].startswith("Back today") and row["rank"] == 2, "right after the payment-change warning, however much is overdue"
     assert loaded.counts() == {**before, "later": 0}
 
 
@@ -83,6 +83,17 @@ def test_one_with_no_date_that_came_back_is_on_today_until_it_is_dealt_with(load
     assert on[email.id] == "Back since Fri Oct 2"
     services.mark_done(loaded, email.id, True)
     assert email.id not in {row["email_id"] for row in _digest(loaded, date(2026, 10, 5))["focus"]}
+
+
+def test_one_that_came_back_isnt_back_today_once_the_computer_clock_went_back_a_day(loaded):
+    email = _find(loaded, "Lakeside Tooling")
+    later.put_away(loaded, email.id, "2026-09-28", TODAY)
+    label = lambda day: next(row["label"] for row in _digest(loaded, day)["focus"] if row["email_id"] == email.id)  # noqa: E731
+    assert label(date(2026, 9, 28)).startswith("Back today")
+    # The clock is put right, a day earlier: it stays on Today (it comes back once), and doesn't say it is today's.
+    assert label(date(2026, 9, 27)).startswith("Back from Later")
+    assert loaded.counts()["later"] == 0
+    assert label(date(2026, 9, 28)).startswith("Back today"), "on the day itself it says so again"
 
 
 def test_a_held_email_cant_be_put_away_and_one_held_since_is_back_at_once(loaded, settings):
@@ -228,3 +239,22 @@ def test_an_undo_left_in_one_tab_doesnt_turn_round_what_another_did(client, load
     assert loaded.later_day(email.id) == "2026-10-05"
     client.post(said, data={"undo": "away"}, headers=same)
     assert loaded.later_day(email.id) == ""
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_an_undo_of_later_leaves_what_another_tab_marked_done(client, loaded, moved):
+    """Put away (and moved to another day) here, marked done in another tab, then Undo here: it stays done, and says so."""
+    email, same = _find(loaded, "Payroll register"), {"origin": "http://testserver"}
+    said, path = f"/api/mail/{email.id}/later", f"/inbox/{email.id}/later"
+    was = ""
+    if moved:
+        later.put_away(loaded, email.id, "2026-09-28", TODAY)
+        was = "2026-09-28"
+    later.put_away(loaded, email.id, "2026-10-05", TODAY)
+    client.post(f"/inbox/{email.id}/done", headers=same)
+    answer = client.post(said, json={"until": was, "undo": True}, headers=PAGE).json()
+    assert answer["message"] == "It has been marked done, so it stays done."
+    assert loaded.is_done(email.id) and loaded.later_day(email.id) == ""
+    back = client.post(path, data={"undo": "away"}, headers=same, follow_redirects=False)
+    assert "notice=later-done" in back.headers["location"] and loaded.is_done(email.id)
+    assert "It has been marked done, so it stays done." in client.get(back.headers["location"]).text

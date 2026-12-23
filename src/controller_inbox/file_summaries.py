@@ -9,6 +9,7 @@ aren't in it are dropped. Files on mail flagged as possible fraud are never summ
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import datetime, timezone
 
@@ -21,15 +22,19 @@ from controller_inbox.fraud import attachments_locked, held_files, held_neighbou
 from controller_inbox.local_llm import (
     ContextOverflow,
     EmptyReply,
+    HeldSince,
     ModelStatus,
     check_model,
     complete_text,
     context_length,
     hung_up,
+    model_now,
     ran_out_of_memory,
     reply_budget,
     request_refused,
     said_briefly,
+    sending_while_free,
+    server_called,
 )
 from controller_inbox.models import AttachmentRecord
 from controller_inbox.store import Store
@@ -83,7 +88,12 @@ def summarize_file(
         return wait.seconds
 
     finished: dict = {}
-    draft = complete_text(settings, messages, max_tokens=MAX_TOKENS, limit=wait_for if model else None, finished=finished)
+    before = set(store.held_ids()) if store is not None else set()
+    try:
+        with sending_while_free(None if store is None else lambda: set(store.held_ids()) != before):
+            draft = complete_text(settings, messages, max_tokens=MAX_TOKENS, limit=wait_for if model else None, finished=finished)
+    except HeldSince:
+        return ""
     if finished.get("reason") == "length":
         # It ran out of room partway through its last line: "Revenue for the quarter was $1" of $1,204,556.
         draft = "\n".join(draft.rstrip().splitlines()[:-1])
@@ -98,7 +108,7 @@ def _checked(draft: str, filename: str, text: str) -> str:
     missing = answer_check.doubted(result.checks)
     # A line goes when one of its own figures is missing; "40" missing doesn't drop a line that says "2,140".
     kept = [
-        line for line in result.text.splitlines() if not any(n.shown in missing for n in answer_check.numbers_in(line))
+        line for line in result.text.splitlines() if not any(n.shown in missing for n in answer_check.numbers_in(line)) and not answer_check.check_days(line, [text])
     ]
     return "\n".join(kept[:6])
 
@@ -149,6 +159,10 @@ def summarize_files(
             continue
         if on_progress:
             on_progress(index, len(queue), att.filename)
+        if model and (now := model_now(settings, model)) != model:
+            # Swapped since the run began: its waits, and what is remembered, are the new one's.
+            model, status = now, check_model(settings)
+            aside = model_fit.set_aside(store, model)
         waits: list[model_fit.Wait] = []
 
         def said(wait: model_fit.Wait, index=index, name=att.filename) -> None:
@@ -162,13 +176,15 @@ def summarize_files(
             # Remembered like an empty summary: this file mustn't be first in line, and fail, every night.
             summary = ""
         except httpx.HTTPStatusError as exc:
-            if model_fit.failed_on(store, model, att.id, summary_key(att)) >= FAILED_MOST:
-                store.save_file_summary(att.id, summary_key(att), "", model=model, at=datetime.now(timezone.utc).isoformat())
-                model_fit.done_with(store, model, att.id)
+            code = exc.response.status_code
+            # Not a server that is down or wants a key, nor a model that is gone: that says nothing about this file.
+            gone = code in {401, 403, 404, 429, 502, 503, 504} or re.search(r"unload|reload|no models? |still loading", exc.response.text, re.I)
+            # It does count when other files were just summarized: the server was working until it reached this one.
+            _failed(store, model, att, counts=not gone or (written > 0 and code not in {401, 403, 429}))
             if request_refused(exc.response):  # it said no to this one, and answers: the others may go
                 refused.append(exc)
                 continue
-            _left(notes, exc, len(queue) - index + 1 + len(refused))
+            _left(notes, exc, len(queue) - index + 1 + len(refused), settings)
             return written
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
             # Not saved: the file is tried again after the others, once the model can wait longer for it.
@@ -181,18 +197,29 @@ def summarize_files(
                     notes.append(note)
             break
         except httpx.HTTPError as exc:
-            _left(notes, exc, len(queue) - index + 1)
+            # An error sent inside a successful reply, or a connection the model dropped: it may be this file.
+            if not isinstance(exc, httpx.ConnectError) and not hung_up():
+                _failed(store, model, att, counts=written > 0)
+            _left(notes, exc, len(queue) - index + 1, settings)
             break
         store.save_file_summary(att.id, summary_key(att), summary, model=model, at=datetime.now(timezone.utc).isoformat())
         if att.id in aside:
             model_fit.done_with(store, model, att.id)
         written += bool(summary)
     if refused:
-        _left(notes, refused[-1], len(refused))
+        _left(notes, refused[-1], len(refused), settings)
     return written
 
 
-def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int) -> None:
+def _failed(store: Store, model: str, att: AttachmentRecord, *, counts: bool) -> None:
+    """The model gave an error on ``att``: the next run does the other files first, so it never holds them up. When
+    the error ``counts`` against the file, it is given up on the ``FAILED_MOST``th time."""
+    if model_fit.failed_on(store, model, att.id, summary_key(att), counts=counts) >= FAILED_MOST:
+        store.save_file_summary(att.id, summary_key(att), "", model=model, at=datetime.now(timezone.utc).isoformat())
+        model_fit.done_with(store, model, att.id)
+
+
+def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int, settings: Settings) -> None:
     """Adds to ``notes`` that ``files`` files are left without a summary, and why. Not when the user pressed Stop."""
     if notes is None or hung_up():
         return
@@ -201,7 +228,8 @@ def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int) -> None:
     elif said := said_briefly(exc).rstrip("."):
         why = f"The local model didn't answer ({said})"
     else:
-        why = "LM Studio stopped answering"
+        name = server_called(settings)
+        why = f"{name[0].upper()}{name[1:]} stopped answering" if name != "llama.cpp's server" else f"{name} stopped answering"
     left = "1 file wasn't summarized; the next run does it" if files == 1 else f"{files} files weren't summarized; the next run does them"
     notes.append(f"{why}, so {left}.")
 

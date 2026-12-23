@@ -19,6 +19,7 @@ import bisect
 import itertools
 import re
 from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from typing import Any
 
 from controller_inbox import memo, totals
@@ -29,14 +30,40 @@ from controller_inbox.patterns import when_used
 _EUROPEAN = r"\d{1,3}(?:\.\d{3})+,\d{1,2}(?!\d)"
 # Under a thousand only the comma shows it, so only beside a euro sign: "€447,15", "447,15 €" (a plain "3,12" is a list).
 _EURO_CENTS = r"(?:(?<=€)|(?<=€ ))\d{1,3},\d{2}(?!\d)|\d{1,3},\d{2}(?=\s?€)"
+# "12.480 €", "12.480 euros": whole euros with dots for the thousands. Two dot groups ("1.234.567") are so anywhere.
+_DOTTED = r"\d{1,3}(?:\.\d{3})+"
+_EURO_WHOLE = (
+    r"(?:(?<=€)|(?<=€ ))" + _DOTTED + r"(?![\d,]|\.\d)|" + _DOTTED + r"(?=\s?(?:€|EUR\b|euros?\b))|\d{1,3}(?:\.\d{3}){2,}(?![\d,]|\.\d)"
+)
+# French spaces the thousands: "1 250,00 €", "12 480 €". A no-break space (plain or narrow) shows it anywhere before the
+# cents; an ordinary space only beside a euro sign, as it may as well part two figures.
+_SPACED = (
+    r"\d{1,3}(?:[\u00a0\u202f]\d{3})+,\d{2}(?!\d)"
+    r"|(?:(?<=€)|(?<=€ )|(?<=€\u00a0)|(?<=€\u202f))\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d{2})?(?![\d,]|\.\d)"
+    r"|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d{2})?(?=[ \u00a0\u202f]?(?:€|EUR\b|euros?\b))"
+)
+_SPACED_RE = when_used(r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d{2})?")
+# Chinese, Japanese and Korean are written without spaces, so their characters end a figure as a space does.
+_CJK = r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
 NUMBER_RE = when_used(
-    r"(?<![\w.,\[])(?P<cur>[$€£])?(?P<num>" + _EUROPEAN + "|" + _EURO_CENTS + r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?P<suf>%| ?percent\b| ?(?:k|K|m|M|bn)\b| (?:thousand|million|billion)\b)?(?![\w\]])"
+    rf"(?:(?<![^\W{_CJK}])|(?<=\bUSD)|(?<=\bEUR)|(?<=\bGBP))(?<![.,\[])(?P<cur>[$€£])?(?P<num>" + _SPACED + "|" + _EUROPEAN + "|" + _EURO_CENTS + "|" + _EURO_WHOLE
+    + r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?P<suf>%| ?percent\b| ?(?:k|K|m|M|bn)\b| (?:thousand|million|billion)\b| ?[万萬亿億])?" + rf"(?![^\W{_CJK}])(?!\])"
 )
 _EUROPEAN_RE = when_used(_EUROPEAN)
-_SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "bn": 1e9, "billion": 1e9}
-_REFERENCE_BEFORE = when_used(r"(?:\bpages?|\bp\.|\bsections?|\brows?|\bsheets?|\bsteps?|\bitems?|\bfinding|#|\bno\.)\s*$", re.I)
-_SENTENCE_RE = when_used(r"(?:[^\n.!?]|[.!?](?!\s|$))+(?:[.!?]+|\n|$)")
+_SCALE = {"k": 1e3, "thousand": 1e3, "m": 1e6, "million": 1e6, "bn": 1e9, "billion": 1e9, "万": 1e4, "萬": 1e4, "亿": 1e8, "億": 1e8}
+_REFERENCE_BEFORE = when_used(r"(?:\bpages?|\bp\.|\bsections?|\brows?|\bsheets?|\bsteps?|\bitems?|\bfinding|#|\bno\.|第)\s*$", re.I)
+# "invoice #77123", "PO no. 4471": a document's number, which can be made up like any figure.
+_DOCUMENT_NUMBER_BEFORE = when_used(r"\b(?:invoice|inv|bill|po|purchase order|order|check|cheque)\s*(?:#|no\.)\s*$", re.I)
+# The number in "INV-77010" or "INV77010", as an answer may give it on its own.
+_IN_A_NAME = when_used(r"(?<=[A-Za-z_])\d{4,}(?!\d)")
+# "am 16. Oktober" is one sentence: that full stop is how German writes "16th".
+_GERMAN_NTH = (
+    r"(?:(?<=\bam \d)|(?<=\bam \d\d)|(?<=\bden \d)|(?<=\bden \d\d)|(?<=\bzum \d)|(?<=\bzum \d\d)|(?<=\bbis \d)|(?<=\bbis \d\d)|"
+    r"(?<=\bab \d)|(?<=\bab \d\d)|(?<=\bvom \d)|(?<=\bvom \d\d))"
+    r"\.(?=\s+(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b)"
+)
+_SENTENCE_RE = when_used(r"(?:[^\n.!?]|[.!?](?!\s|$)|" + _GERMAN_NTH + r")+(?:[.!?]+|\n|$)")
 PAGE_RE = when_used(r"\b(?P<word>pages?|p\.)\s?(?P<page>\d{1,4})\b", re.I)
 CELL_RE = when_used(r"(?:(?P<sheet>'[^'\n]+'|\"[^\"\n]+\"|[A-Za-z][\w]*)!)?\b(?P<cell>[A-Z]{1,3}\d{1,6})\b")
 _SHEET_SPLIT = when_used(r'^\[sheet "([^"]+)"[^\]]*\]\s*$', re.M)
@@ -50,6 +77,11 @@ _WORKED_OUT_BEFORE = when_used(
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _MONTH_AFTER = when_used(r"^(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b", re.I)
 _MONTH_BEFORE = when_used(r"\b" + _MONTH + r"\s+$", re.I)
+# "16. Oktober", "16 de octubre": a German or Spanish day, as above.
+_FOREIGN_MONTH_AFTER = when_used(
+    r"^(?:\.?\s+|\s+de\s+)(?:januar|februar|märz|mai|juni|juli|oktober|dezember|enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|octubre|noviembre|diciembre)\b", re.I,
+)
 _DAY_NEXT = when_used(r"/\d{1,2}(?![\d/%.,]\d|[\d/%])")
 _DAY_BEFORE = when_used(r"(?<![\d/])(?:1[3-9]|2\d|3[01])/$")
 _WORD_RE = when_used(r"[A-Za-z][A-Za-z-]{5,}")
@@ -70,6 +102,8 @@ _WHEN = when_used(
     re.I,
 )
 _RELATIVE = 0.15
+# "about $12,600" for $12,640: a sum said to be a round one.
+_ROUGHLY = when_used(r"(?:\b(?:about|around|roughly|approximately|approx\.?|nearly|almost|some|just (?:over|under)|a little (?:over|under))|~)[ \t*_]*(?:USD )?$", re.I)
 
 
 @dataclass
@@ -81,6 +115,7 @@ class Number:
     end: int
     percent: bool = False
     money: bool = False
+    rough: bool = False  # said to be a round figure ("about $12,600")
 
 
 @dataclass
@@ -124,26 +159,44 @@ def numbers_in(text: str) -> list[Number]:
     found = []
     for match in NUMBER_RE.finditer(text):
         digits = _plain_digits(match["num"])
+        if re.fullmatch(_DOTTED, match["num"]) and (
+            match["num"].count(".") > 1 or re.search(r"€ ?$", text[: match.start("num")]) or re.match(r"\s?(?:€|EUR\b|euros?\b)", text[match.end("num"):])
+        ):
+            digits = match["num"].replace(".", "")
         decimals = len(digits.split(".")[1]) if "." in digits else 0
         suffix = (match["suf"] or "").strip().lower()
         scale = _SCALE.get(suffix, 1.0)
         value = float(digits) * scale
+        slack = 0.5 * 10 ** (-decimals) * scale
+        rough = bool(
+            (match["cur"] or suffix or text.endswith("USD ", 0, match.start()))
+            and suffix not in {"%", "percent"}
+            and _ROUGHLY.search(text, max(0, match.start() - 24), match.start())
+        )
+        if rough and not decimals:
+            # Half of the last place it is written to ("$12,600": 50), and never more than 3 in 100 of it. A figure
+            # written with decimals ("$12,600.00") is already as close as it says, rough word or not.
+            place = 10 ** (len(digits) - len(digits.rstrip("0"))) * scale
+            slack = max(slack, min(0.5 * place, 0.03 * value))
         found.append(
             Number(
                 shown=match.group(0),
                 value=value,
-                tolerance=0.5 * 10 ** (-decimals) * scale,
+                tolerance=slack,
                 start=match.start(),
                 end=match.end(),
                 percent=suffix in {"%", "percent"},
                 money=bool(match["cur"]),
+                rough=rough,
             )
         )
     return found
 
 
 def _plain_digits(num: str) -> str:
-    """The figure as Python reads it: "1,234.56" and "1.234,56" are both 1234.56."""
+    """The figure as Python reads it: "1,234.56", "1.234,56" and "1 234,56" are all 1234.56."""
+    if _SPACED_RE.fullmatch(num):
+        return re.sub(r"\s", "", num).replace(",", ".")
     if _EUROPEAN_RE.fullmatch(num) or re.fullmatch(r"\d{1,3},\d{2}", num):
         return num.replace(".", "").replace(",", ".")
     return num.replace(",", "")
@@ -156,14 +209,19 @@ class Grounding:
     def __init__(self, texts: list[str]):
         values: set[float] = set()
         undated: set[float] = set()
+        names: set[float] = set()
         for text in texts:
+            names.update(float(found) for found in _IN_A_NAME.findall(text or ""))
             every, outside_dates = _values_in(text or "")
             values |= every
             undated |= outside_dates
         self.values = sorted(values)
         self.undated = sorted(undated)
+        self.names = names
 
     def has(self, number: Number) -> bool:
+        if not (number.money or number.percent) and number.value in self.names:
+            return True
         values = self.undated if number.percent or number.money else self.values
         low, high = number.value - number.tolerance, number.value + number.tolerance
         if self._any(values, low, high):
@@ -201,14 +259,22 @@ def _read_values(text: str) -> tuple[frozenset[float], frozenset[float]]:
 
 def _is_claim(text: str, number: Number) -> bool:
     """Figures worth checking: money, percentages, decimals, and whole numbers from 10 up that aren't years or references."""
+    if len(number.shown) >= 4 and _DOCUMENT_NUMBER_BEFORE.search(text[max(0, number.start - 24): number.start]):
+        return True
     if _REFERENCE_BEFORE.search(text[max(0, number.start - 12): number.start]):
         return False
+    after = text[number.end: number.end + 1]
+    if after and after in "年月日号號时時点分页頁" and not (number.money or number.percent):
+        return False  # "10月29日": a day or a time, checked as a date
+    if after and after in "元€":
+        return True
     if any(m.start() <= number.start and number.end <= m.end() for m in _DATE.finditer(text, max(0, number.start - 10), number.end + 11)):
         return False  # a piece of a date such as 2026-10-05 or 11/14/2026, not a figure
     if number.value <= 12 and not number.percent and (_DAY_NEXT.match(text, number.end) or _DAY_BEFORE.search(text, 0, number.start)):
         return False  # the month in "10/15", which the mail may write "October 15": its day is looked for
     if number.value <= 31 and not (number.money or number.percent) and (
         _MONTH_AFTER.search(text[number.end: number.end + 16]) or _MONTH_BEFORE.search(text[max(0, number.start - 12): number.start])
+        or _FOREIGN_MONTH_AFTER.match(text[number.end: number.end + 16])
     ):
         return False
     line_start = text.rfind("\n", 0, number.start) + 1
@@ -221,15 +287,18 @@ def _is_claim(text: str, number: Number) -> bool:
 
 def _format_like(value: float, like: Number) -> str:
     shown = like.shown
-    european = bool(_EUROPEAN_RE.search(shown))
-    digits = _plain_digits(re.sub(r"[^\d.,]", "", shown))
+    spaced = _SPACED_RE.search(shown)
+    european = bool(spaced or _EUROPEAN_RE.search(shown))
+    digits = _plain_digits(spaced[0] if spaced else re.sub(r"[^\d.,]", "", shown))
     decimals = len(digits.split(".")[1]) if "." in digits else 0
-    suffix = re.search(r"(%| ?percent| ?(?:k|K|m|M|bn)| (?:thousand|million|billion))$", shown)
+    suffix = re.search(r"(%| ?percent| ?(?:k|K|m|M|bn)| (?:thousand|million|billion)| ?[万萬亿億])$", shown)
     scale = _SCALE.get(suffix.group(1).strip().lower(), 1.0) if suffix else 1.0
     if like.percent and round(value, decimals) != round(value, max(decimals, 1)):
         decimals = max(decimals, 1)
     body = f"{value / scale:,.{decimals}f}" if "," in shown or value / scale >= 10_000 else f"{value / scale:.{decimals}f}"
-    if european:
+    if spaced:
+        body = f"{value / scale:,.{decimals}f}".translate(str.maketrans(",.", re.search(r"\s", spaced[0])[0] + ","))
+    elif european:
         body = body.translate(str.maketrans(",.", ".,"))
     return (shown[0] if shown[0] in "$€£" else "") + body + (suffix.group(1) if suffix else "")
 
@@ -308,7 +377,185 @@ class _Said:
     warning: str = ""
 
 
-def check_numbers(answer: str, grounding: Grounding) -> Review:
+# A day the answer gives for when something is due or must be done: it can be made up like an amount.
+_DUE_SAID = when_used(
+    r"\b(?:due|deadline|overdue|pay(?:able|ment)?\b[^.\n]{0,20}?\b(?:by|on|date)|expir\w+|venc\w+|antes del|fällig\w*|frist|bis (?:zum|spätestens))\b"
+    r"|到期|截止|之前|支付|付款",
+    re.I,
+)
+# Months by their first three letters: English, then what differs in German and Spanish.
+_MONTHS = {
+    **{name: at for at, name in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)},
+    "mär": 3, "mai": 5, "okt": 10, "dez": 12, "ene": 1, "abr": 4, "ago": 8, "dic": 12,
+}
+_A_MONTH = (
+    r"(?:jan(?:uary?|uar)?|feb(?:ruary?|ruar|rero)?|mar(?:ch|zo)?|märz|apr(?:il)?|abr(?:il)?|may(?:o)?|mai|june?|juni|junio|july?|juli|julio|"
+    r"aug(?:ust)?|agosto|sept?(?:ember|iembre)?|oct(?:ober|ubre)?|oktober|nov(?:ember|iembre)?|dec(?:ember)?|dezember|diciembre|enero)\b\.?"
+)
+_DAY_MONTH = when_used(
+    rf"(?<![\w.,])(?P<d1>\d{{1,2}})(?:st|nd|rd|th|\.)?[\s-]+(?:of\s+|de\s+)?(?P<m1>{_A_MONTH})"
+    rf"|\b(?P<m2>{_A_MONTH})[\s-]*(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?(?![\d%]|[.,]\d)"
+    r"|(?<!\d)(?:19|20)\d\d-(?P<m3>\d{1,2})-(?P<d3>\d{1,2})(?!\d)"
+    r"|(?<!\d)(?P<m4>\d{1,2})月(?P<d4>\d{1,2})[日号號]",
+    re.I,
+)
+# "10/17", "10/17/2026", "17.10.2026". With dots only with the year: "Section 17.1" is no day.
+_FIGURE_DATE = when_used(
+    r"(?<![\d.,/])(\d{1,2})(?:/(\d{1,2})(?:/(?:\d{4}|\d{2}))?|\.(\d{1,2})\.(?:\d{4}|\d{2})?)(?![\d/]|[.,]\d)"
+)
+_THE_NTH = when_used(r"\bthe (\d{1,2})(?:st|nd|rd|th)\b", re.I)
+
+
+def _day_of(match: re.Match) -> tuple[int, int]:
+    """The (month, day) of a ``_DAY_MONTH`` match."""
+    month = next(match[name] for name in ("m1", "m2", "m3", "m4") if match[name])
+    day = next(match[name] for name in ("d1", "d2", "d3", "d4") if match[name])
+    return int(month) if month.isdigit() else _MONTHS[month[:3].lower()], int(day)
+
+
+# "net 30", "within 14 days", "14 Tage", "30 días": payment terms, from which a day can be worked out. From a week up.
+_TERMS = when_used(r"\bnet\s+(\d{1,3})\b|\b(\d{1,3})[\s-]+(?:calendar\s+)?(?:days?\b|tagen?\b|días\b)", re.I)
+# "this week, which ends Sunday, December 27": the week's end, not a due day.
+_WEEK_END_BEFORE = when_used(r"\bweek\b[^.\n]{0,12}?\bend(?:s|ing)\b[\s,]*(?:on\s+)?(?:[a-z]+day,?\s+)?$", re.I)
+
+
+def _not_a_due_day(chunk: str, match: re.Match, days: set[tuple[int, int]]) -> bool:
+    """A day that is named but isn't given as when something is due."""
+    before, after = chunk[: match.start()], chunk[match.end():]
+    if _is_verb(match) or _WEEK_END_BEFORE.search(before) or re.match(r"\s+(?:holiday|break)\b", after, re.I):
+        return True
+    # "no late fee from December 25", the day after a deadline that was read.
+    month, day = _day_of(match)
+    if not re.search(r"\bfrom\s+$", before, re.I):
+        return False
+    try:
+        eve = date(2027, month, day) - timedelta(days=1)
+    except ValueError:
+        return False
+    return (eve.month, eve.day) in days
+
+
+def _is_verb(match: re.Match) -> bool:
+    """"2 may need a check": the verb after a count, not 2 May."""
+    return bool(match["m1"]) and match["m1"] in ("may", "march") and match.group(0).split() == [match["d1"], match["m1"]]
+
+
+def _after_terms(days: set[tuple[int, int]], texts: list[str]) -> set[tuple[int, int]]:
+    """The days that come the terms' number of days after a day that was read."""
+    spans = {int(a or b) for text in texts for a, b in _TERMS.findall(text or "")}
+    later = set()
+    for month, day in days:
+        for span in (n for n in spans if n >= 7):
+            # A common year and a leap year, as the day read may come without one.
+            for year in (2027, 2028):
+                try:
+                    then = date(year, month, day) + timedelta(days=span)
+                except ValueError:
+                    continue
+                later.add((then.month, then.day))
+    return later
+
+
+def check_days(answer: str, texts: list[str]) -> list[str]:
+    """Notes on days given as due dates that nothing read has, in whichever way it writes them."""
+    said = []
+    for _start, chunk in _sentences(answer):
+        # "Due tomorrow, December 24" is counted from today, which needn't be written anywhere.
+        if _DUE_SAID.search(chunk) and not re.search(r"\b(?:tomorrow|yesterday|morgen|gestern|mañana|ayer)\b|明天|昨天", chunk, re.I):
+            said += [(chunk, match) for match in _DAY_MONTH.finditer(chunk)]
+    if not said:
+        return []
+    days: set[tuple[int, int]] = set()
+    of_any_month: set[int] = set()
+    for text in texts:
+        days.update(_day_of(match) for match in _DAY_MONTH.finditer(text or ""))
+        for first, slashed, dotted in _FIGURE_DATE.findall(text or ""):
+            second = slashed or dotted
+            days.update({(int(first), int(second)), (int(second), int(first))})
+        of_any_month.update(int(day) for day in _THE_NTH.findall(text or ""))
+    if not days and not of_any_month:
+        return []  # nothing read has a day at all, so there is nothing to hold it against (a chat always has today's)
+    days |= _after_terms(days, texts)
+    return list(dict.fromkeys(
+        f"{match.group(0).strip()} isn't in the emails or files I read; check it before relying on it."
+        for chunk, match in said
+        if _day_of(match) not in days and _day_of(match)[1] not in of_any_month and not _not_a_due_day(chunk, match, days)
+    ))
+
+
+# A sentence that gives what is owed in all: only such a figure is held against the bills.
+_OWED_IN_ALL = when_used(
+    r"\b(?:total\w*|sum|altogether|combined|together|in all|add(?:s|ed)? up|comes? to|came to|owe[ds]?|owing|outstanding|to pay|"
+    r"insgesamt|gesamt\w*|en total)\b",
+    re.I,
+)
+_COMPANY_ENDING = when_used(r"[\s,]+(?:llc|llp|inc|ltd|limited|co|corp|company|gmbh|sarl|sas|plc)\.?$", re.I)
+# First words of a company's name that are also everyday words, so they don't name it on their own.
+_EVERYDAY_FIRST = {"the", "all", "a", "first", "new", "total", "city", "national", "american", "united", "general", "office"}
+_CURRENCY_SIGNS = {"$": "USD", "€": "EUR", "£": "GBP"}
+
+
+def _says_word(text: str, word: str) -> bool:
+    return bool(word) and re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.I) is not None
+
+
+def _names_vendor(text: str, vendor: str) -> bool:
+    """Whether the words name this company: its name as written, or the first word of it with its capital
+    ("Summit" for Summit Electrical Supply)."""
+    name = _COMPANY_ENDING.sub("", vendor)
+    if _says_word(text, name):
+        return True
+    first = name.split()[0].strip(",.") if name.split() else ""
+    return (
+        len(first) > 2
+        and first[0].isupper()
+        and first.lower() not in _EVERYDAY_FIRST
+        and re.search(rf"(?<!\w){re.escape(first)}(?!\w)", text) is not None
+    )
+
+
+def _bills_total(one: _Said, answer: str, bills: list[dict], grounding: Grounding) -> bool:
+    """Whether a figure is the total of a set of open bills that the words around it name, every one of them read:
+    the bills of the vendors it names; with no vendor named, all of them or all the overdue ones; or the bills whose
+    numbers the answer gives. Never some other choice of bills, which could make almost any figure."""
+    number = one.number
+    if not bills or number.percent or not _amount_like(number) or not _OWED_IN_ALL.search(one.chunk):
+        return False
+    currency = _CURRENCY_SIGNS.get(number.shown[:1]) or ("EUR" if re.match(r"\s?(?:€|EUR\b|euros?\b)", answer[one.at + len(number.shown):]) else "")
+
+    def vendors_in(text: str) -> set[str]:
+        return {bill["vendor"] for bill in bills if _names_vendor(text, bill["vendor"])}
+
+    named = vendors_in(one.chunk)
+    sets = []
+    if named:
+        sets.append([bill for bill in bills if bill["vendor"] in named])
+    else:
+        sets.append(bills)
+        if earlier := vendors_in(answer):
+            sets.append([bill for bill in bills if bill["vendor"] in earlier])
+    sets += [[bill for bill in chosen if bill["overdue"]] for chosen in sets if re.search(r"overdue|past due", one.chunk, re.I)]
+    sets.append([bill for bill in bills if _says_word(answer, bill["invoice"])])
+    for chosen in sets:
+        for code in {currency} if currency else {bill["currency"] for bill in chosen}:
+            parts = [bill["amount"] for bill in chosen if bill["currency"] in (code, "")]  # "": no currency was printed
+            if (
+                len(parts) > 1
+                and _is(number, sum(parts))
+                and all(grounding.has(Number("", part, 0.005, 0, 0, money=True)) for part in parts)
+            ):
+                return True
+    return False
+
+
+def _under_list(one: _Said, answer: str) -> bool:
+    """Whether the figure is on a "Total" line under a list: that list is what it has to add up."""
+    start, _end = _line_of(answer, one.at)
+    above = answer[:start].rstrip().rsplit("\n", 1)[-1]
+    return bool(_TOTAL_LINE.match(answer[start: one.at]) and _ITEM_LINE.match(above))
+
+
+def check_numbers(answer: str, grounding: Grounding, bills: list[dict] | None = None) -> Review:
     said: list[_Said] = []
     for line, (start, chunk) in enumerate(_sentences(answer)):
         for number in numbers_in(chunk):
@@ -334,6 +581,10 @@ def check_numbers(answer: str, grounding: Grounding) -> Review:
         open_ = [one for one in open_ if not (one.known or one.fix or one.warning)]
         if not open_ or len(open_) == before:
             break
+    for one in said:
+        # A true total of bills, whose parts the answer doesn't write out: not flagged, nor "corrected".
+        if not one.known and not _under_list(one, answer) and _bills_total(one, answer, bills or [], grounding):
+            one.known, one.fix, one.warning = True, None, ""
     text, checks = answer, []
     for one in said:
         if one.fix:
@@ -352,6 +603,9 @@ def check_numbers(answer: str, grounding: Grounding) -> Review:
 
 
 def _same(one: Number, other: Number) -> bool:
+    """Whether ``one`` is ``other`` said again. A rough figure that was let pass doesn't vouch for an exact one."""
+    if other.rough and not one.rough:
+        return False
     return one.percent == other.percent and abs(one.value - other.value) <= max(one.tolerance, other.tolerance) + 1e-9
 
 
@@ -874,11 +1128,12 @@ def _fix_cell(chunk: str, books: list[tuple[str, dict[tuple[str, str], str]]], o
     return new, f"Corrected the cell for {figure.shown} in {name}: it is in {where}, not {ref['cell']}."
 
 
-def review(answer: str, *, material: list[str], files: list[tuple[str, str]]) -> Review:
+def review(answer: str, *, material: list[str], files: list[tuple[str, str]], bills: list[dict] | None = None) -> Review:
     """The answer with clear corrections made, and notes on figures that couldn't be found."""
-    numbers = check_numbers(answer, Grounding(material + [body for _name, body in files]))
+    texts = material + [body for _name, body in files]
+    numbers = check_numbers(answer, Grounding(texts), bills)
     cited = check_citations(numbers.text, files)
-    return Review(text=cited.text, checks=numbers.checks + cited.checks + _seen_once(cited.text, files))
+    return Review(text=cited.text, checks=numbers.checks + check_days(cited.text, texts) + cited.checks + _seen_once(cited.text, files))
 
 
 def _seen_once(answer: str, files: list[tuple[str, str]]) -> list[str]:

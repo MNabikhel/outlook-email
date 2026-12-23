@@ -116,7 +116,7 @@ def test_a_correction_in_the_sample_is_dated_on_the_samples_day(client, loaded):
     said = client.post("/api/mail/demo-meeting/category", json={"category": "payment_instruction_change", "reason": "It asks for new details"}, headers=PAGE)
     assert said.status_code == 200
     assert {item.due_date for item in loaded.get_email("demo-meeting").actions if item.status.value == "open"} == {"2026-09-22"}
-    client.post("/api/mail/demo-meeting/fraud", json={"choice": "safe:sender"}, headers=PAGE)
+    client.post("/api/mail/demo-meeting/fraud", json={"choice": "safe:sender", "release": True}, headers=PAGE)
     email = loaded.get_email("demo-meeting")
     assert not attachments_locked(email) and email.category.value != "payment_instruction_change"
     client.post("/inbox/demo-question/correct", data={"category": "payment_instruction_change", "reason": "It asks for new details"})
@@ -164,7 +164,7 @@ def test_mail_held_by_what_was_taught_is_on_the_fraud_page(client, store, settin
 @pytest.mark.parametrize("sender", ["r@münchen.de", "r@my_corp.com"])
 def test_trust_in_a_domain_can_always_be_taken_back(client, loaded, settings, sender):
     _mail(loaded, settings, "a", "Schedule", "Please see the updated schedule.", sender=sender)
-    client.post("/inbox/a/fraud", data={"choice": "safe:domain"})
+    client.post("/inbox/a/fraud", data={"choice": "safe:domain", "release": "1"})
     domain = sender.split("@")[1]
     assert domain in [row["value"] for row in loaded.trust_entries()]
     said = client.post("/fraud/domain/remove", data={"domain": domain}, follow_redirects=False)
@@ -179,7 +179,7 @@ def test_notes_from_a_held_emails_files_are_not_shown_while_it_is_held(client, l
     assert all("9988776612" in client.get(page, headers=PAGE).text for page in pages)
     client.post("/api/mail/demo-inv-10482/fraud", json={"choice": "fraud"}, headers=PAGE)
     assert not any("9988776612" in client.get(page, headers=PAGE).text for page in pages)
-    client.post("/api/mail/demo-inv-10482/fraud", json={"choice": "safe"}, headers=PAGE)
+    client.post("/api/mail/demo-inv-10482/fraud", json={"choice": "safe", "release": True}, headers=PAGE)
     assert all("9988776612" in client.get(page, headers=PAGE).text for page in pages), "back once it is cleared"
 
 
@@ -195,7 +195,7 @@ def test_a_saved_digests_copies_say_what_was_held_since(client, loaded, settings
     services.fraud_verdict(loaded, settings, item["id"], "fraud", now=NOW)
     classic = client.get(f"/digest?date={day}").text
     for text in (client.get(f"/api/digest?date={day}", headers=PAGE).json()["markdown"], classic[classic.index('<pre class="body">'):]):
-        check, _, rest = text.partition("## Do not process — verify by phone")[2].partition("## Your focus today")
+        check, _, rest = text.partition("## Do not process\n")[2].partition("## Your focus today")
         assert item["subject"] in check
         # The other email with that invoice is still there to enter.
         assert rest.partition("### Invoices to enter")[2].count(f"- {item['invoice']} ·") == 1

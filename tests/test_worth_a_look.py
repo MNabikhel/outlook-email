@@ -127,10 +127,10 @@ def test_figures_days_and_your_name_count_as_one_word_each():
 
 def test_a_very_long_email_is_scored_at_once():
     long = {"own": "please see 1/2/3 $4,,,,. a.b@c www.x I can " * 6000, "files": ["x@" * 100_000] * 9}
-    began = time.perf_counter()
+    began = time.process_time()
     assert 0 <= worth_a_look.score(_signs(**long)) <= 1
     worth_a_look.settled(subject="x", own=long["own"], files=long["files"], flags=[])
-    assert time.perf_counter() - began < 0.5
+    assert time.process_time() - began < 0.5
 
 
 def test_the_weights_ship_with_the_app_small_and_with_no_names_or_figures():

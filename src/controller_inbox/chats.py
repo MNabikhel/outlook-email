@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from controller_inbox import answer_check, documents
-from controller_inbox.config import Settings
+from controller_inbox.config import Settings, write_whole
 from controller_inbox.extract import extraction_failed
 from controller_inbox.folder_mail import kept_folder, safe_filename
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, Importance
@@ -108,10 +108,13 @@ def add_file(
     if extraction_failed(text):
         raise ValueError(f"{name}: {DAMAGED[0].lower() + DAMAGED[1:]}")
     if _of_held_mail(store, [{"sha256": sha256, "text": text}]):
-        raise ValueError(f"{name} is a file of an email held as possible payment fraud, so it can't be added. Check that email by phone first.")
+        from controller_inbox.fraud import all_marked
+
+        first = "" if all_marked(store) else "Check that email by phone first. "
+        raise ValueError(f"{name} is also on an email held as possible payment fraud, so it can't be added here. {first}To ask about a genuine copy, open the email it came on and use “Ask about this file”.")
     folder = files_dir(settings, chat_id)
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / name).write_bytes(data)
+    write_whole(folder / name, data)
     row = {
         "filename": name,
         "content_type": content_type,
@@ -182,7 +185,7 @@ def chat_mail(store: Store, chat_id: str) -> EmailRecord | None:
         subject="Files you added to this chat",
         sender_name="You",
         sender_email="",
-        received_at=rows[-1]["added_at"] or "",
+        received_at=max(row["added_at"] or "" for row in rows),
         body_text="",
         body_preview="",
         has_attachments=True,
@@ -201,9 +204,16 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
     """The conversation's turns for the chat pages. Each answer's checks are marked as a warning or not, as a new
     answer's are: one saved before checks were marked has them as plain words (``answer_check.check_items``)."""
     turns = store.chat_turns(chat_id)
+    # A file's number is its place in the list now: one removed since moves those after it up. 0: it is gone.
+    now = {row["filename"]: n for n, row in enumerate(_files(store, chat_id), start=1)}
+    for turn in turns:
+        for card in turn.get("sources") or []:
+            if card.get("id") == f"{PREFIX}{chat_id}":
+                for file in card.get("files") or []:
+                    file["n"] = now.get(file.get("name"), 0)
     for place, turn in enumerate(turns):
         if turn["role"] == "assistant" and _held_since(store, turn):
-            turns[place] = {"role": "assistant", "text": HELD_SINCE, "at": turn["at"], "mode": "safety", "sources": []}
+            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": []}
             continue
         if turn.get("checks"):
             turn["checks"] = answer_check.check_items(turn["checks"])
@@ -222,7 +232,17 @@ def search(store: Store, query: str) -> list[dict[str, Any]]:
     return [row for row in rows if term in _fold(row["title"] or "") or any(term in _fold(turn.get("text") or "") for turn in shown_turns(store, row["id"]))]
 
 
-HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown. Check that email by phone first."
+HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown."
+CHECK_SINCE = " Check that email by phone first."  # said after it, unless you have said the email is fraud
+
+
+def _since_words(store: Store, turn: dict[str, Any]) -> str:
+    """``HELD_SINCE``, with the call to make unless you have said of every held email it drew on that it is fraud."""
+    from controller_inbox.fraud import all_marked, attachments_locked
+
+    ids = [*(card.get("id") for card in turn.get("sources") or [] if isinstance(card, dict)), *(turn.get("drew_on") or [])]
+    held = [email for email in store.get_emails([one for one in ids if one]).values() if attachments_locked(email)]
+    return HELD_SINCE if all_marked(store, held) else HELD_SINCE + CHECK_SINCE
 
 
 def _held_since(store: Store, turn: dict[str, Any]) -> bool:

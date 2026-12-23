@@ -452,14 +452,26 @@ def test_processing_again_after_a_failed_load_still_says_the_mail_is_filed_witho
 # A model that loaded but stopped reading -------------------------------------------------------------------------
 
 
+@pytest.fixture(scope="module")
+def _sample_read_today(read_once):
+    """The sample mailbox read once as of today, for the three runs below to copy."""
+    from controller_inbox.pipeline import ingest_demo
+
+    read, _ = read_once(lambda settings, store, _patch: ingest_demo(store, settings))
+    return read
+
+
+@pytest.fixture
+def sample_today(_sample_read_today, copy_of):
+    copy_of(_sample_read_today)
+
+
 def _out_of_memory_run(settings, store, monkeypatch, *, kind: str, limit: int = 3):
     """Process new mail (``kind`` "process") or Sync now ("outlook") with a model CloseDesk loaded first that then runs
     out of memory on every email, as a 31B did at 4,096 tokens."""
     from controller_inbox import outlook_sync, overnight
     from controller_inbox.local_llm import LocalReader
-    from controller_inbox.pipeline import ingest_demo
 
-    ingest_demo(store, settings)
     settings.llm = True
     loaded = {"model": GEMMA27, "message": f"Loaded {GEMMA27} in LM Studio: it answers your questions and reads the mail."}
     monkeypatch.setattr(model_choice, "ready_to_read", lambda *_a, **_k: dict(loaded))
@@ -477,7 +489,7 @@ def _out_of_memory_run(settings, store, monkeypatch, *, kind: str, limit: int = 
     return overnight.outlook_run(store, settings)
 
 
-def test_a_model_that_loaded_but_read_none_of_the_mail_isn_t_said_to_read_it(settings, store, monkeypatch):
+def test_a_model_that_loaded_but_read_none_of_the_mail_isn_t_said_to_read_it(settings, store, sample_today, monkeypatch):
     """0 of 18 emails read, out of memory, and the toast and the classic page still said "Loaded gemma-4-31b in LM
     Studio: it answers your questions and reads the mail."."""
     result = _out_of_memory_run(settings, store, monkeypatch, kind="process")
@@ -494,7 +506,7 @@ def test_a_model_that_loaded_but_read_none_of_the_mail_isn_t_said_to_read_it(set
     assert '<section class="job error">' in page and "reads the mail" not in page and result["model_note"] in page
 
 
-def test_a_run_of_two_messages_the_model_read_neither_of_needs_a_look(settings, store, monkeypatch):
+def test_a_run_of_two_messages_the_model_read_neither_of_needs_a_look(settings, store, sample_today, monkeypatch):
     """Two messages for the model, out of memory on each: too few in a row to stop the run, so it said nothing of it,
     and the job box was the green of all done ("Processed. The local model read 0."), with no reason."""
     result = _out_of_memory_run(settings, store, monkeypatch, kind="process", limit=2)
@@ -518,7 +530,7 @@ def test_a_run_of_two_messages_the_model_read_neither_of_needs_a_look(settings, 
     assert box.startswith(f"Processed. No new files. Loaded {GEMMA27} in LM Studio. Needs a look: {said}"), box
 
 
-def test_sync_now_says_when_the_model_stopped_reading_the_new_mail(settings, store, monkeypatch):
+def test_sync_now_says_when_the_model_stopped_reading_the_new_mail(settings, store, sample_today, monkeypatch):
     """Sync now with a model that ran out of memory on every new email said only that Outlook synced and the model
     loaded: why the mail wasn't read was said by Process new mail alone."""
     result = _out_of_memory_run(settings, store, monkeypatch, kind="outlook")

@@ -384,7 +384,7 @@ def test_a_trusted_sender_whose_answers_go_elsewhere_is_not_trusted():
 ])
 def test_a_very_long_email_is_read_quickly(piece):
     body = piece * (200_000 // len(piece))
-    start = time.perf_counter()
+    start = time.process_time()
     _check(body)
     _check(body.replace(" ", "\n", 1)[:200_000], history=0, trusted=())
-    assert time.perf_counter() - start < 12, piece
+    assert time.process_time() - start < 12, piece

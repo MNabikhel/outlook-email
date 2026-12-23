@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import sys
 import threading
 import zipfile
 from urllib.parse import parse_qs, urlsplit
@@ -13,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from openpyxl import Workbook
 
-from controller_inbox import cost_codes, documents, services, web
+from controller_inbox import cost_codes, documents, ocr, services, web
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import DocumentType
 from liveserver import serving
@@ -382,13 +383,23 @@ def test_a_zipped_file_opens_and_an_empty_one_says_so(files, page):
     zipped.locator(".file-more summary").click()
     zipped.locator("a:has-text('Page')").click()
     page.locator(".pv-where", has_text="Page 1 of 1").wait_for()
-    page.locator(".pv-box[aria-label='Came in a zip']").wait_for()
+    # So short a PDF is read as a scan is. The OCR reader isn't built for Python 3.13 and up (pyproject.toml leaves it
+    # out there), and the page then says why it shows no boxes. Everywhere else they must be there.
+    if sys.version_info >= (3, 13) and not ocr.engine_name():
+        page.locator(".pv", has_text="isn't built for this version of Python").first.wait_for()
+    else:
+        page.locator(".pv-box[aria-label='Came in a zip']").wait_for()
 
 
 def test_what_the_keyboard_reaches_going_back_up_is_not_under_the_bar(site, page):
     """A small laptop at 200%: the bar stays at the top of the pane, and Shift+Tab went to controls hidden under it."""
     page.set_viewport_size({"width": 683, "height": 384})
     _drafted(page, site)
+    # The reply box glides into view: a slow computer is still gliding, and would carry the pane on past the key press.
+    page.locator(".reader-pane").evaluate(
+        """pane => new Promise(done => { let was = -1, still = 0; const look = () => {
+          still = pane.scrollTop === was ? still + 1 : 0; was = pane.scrollTop; still < 10 ? requestAnimationFrame(look) : done(); }; look(); })"""
+    )
     page.focus("#reader .rd-tasks button, #reader .rd-tasks a, #reader summary >> nth=0")
     page.locator(".reader-pane").evaluate("pane => pane.scrollTop = 420")
     hidden = []

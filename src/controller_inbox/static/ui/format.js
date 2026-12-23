@@ -82,7 +82,7 @@ export function meetingWhen(m) {
 }
 
 /** The calendar on the day of the meeting a citation's sentence names (else the first the answer names), open. */
-function calendarHref(source, context, whole) {
+export function calendarHref(source, context, whole) {
   const meetings = source.meetings || [];
   const named = (text) => {
     const lower = (text || "").toLowerCase();

@@ -658,7 +658,7 @@ def test_a_critical_email_on_classic_today_has_the_red_edge_whatever_its_reason(
 # The digest's lists of emails (not its tasks, which have their own priority): what needs a phone call, the focus
 # list, and what came in, in each folder.
 DIGEST_EMAILS = {
-    "workspace": ".page .card-danger .plain-list li, .page ol.ranked li, .page .cards3 .plain-list li",
+    "workspace": ".page .card-danger .plain-list li, .page ol.ranked li, .page .cards3 .plain-list li:not(.unshown)",
     "classic": ".panel.alert ul.stack li, .focus-item, .split.three ul.stack li",
 }
 
@@ -818,7 +818,7 @@ def test_the_fraud_check_list_marks_critical_high_and_held_as_the_lists_do(brows
             HELD: ["Held"], CAUTIONS[0]: ["Caution", "Critical"], CAUTIONS[1]: ["Caution", "High"]}, rows
         # Cleared by you: no longer held (and checked again, a Caution), so it has its importance's edge and word, as
         # in the other lists.
-        cleared = page.request.post(f"{base}/inbox/{HELD}/fraud", form={"choice": "safe"}, headers={"origin": base})
+        cleared = page.request.post(f"{base}/inbox/{HELD}/fraud", form={"choice": "safe", "release": "1"}, headers={"origin": base})
         assert cleared.ok, cleared.status
         page.reload()
         page.wait_for_selector(".items .item.kind-fraud .item-level")

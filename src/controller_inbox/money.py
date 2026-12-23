@@ -39,9 +39,14 @@ _APOSTROPHES = when_used(
 )
 
 
+# "Fr. 12'480.00", "SFr. 3'500.-": francs by their old short name. Only before thousands with an apostrophe or a dash
+# for the cents, as "Fr. 25.12." is a Friday.
+_FRANCS = when_used(r"(?<![\w.])S?Fr\.[ \t\u00a0]{0,3}(?=\d{1,3}(?:(?:['\u2019]\d{3})+\.(?:\d\d(?!\d)|[-\u2013\u2014])|\.[-\u2013\u2014]))")
+
+
 def with_commas(text: str) -> str:
     """The text with a Swiss figure's apostrophes written as commas: "12'480.00" is 12,480.00, not 480.00."""
-    return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), text)
+    return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), _FRANCS.sub("CHF ", text))
 
 
 def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | None:
@@ -50,7 +55,7 @@ def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | N
     ``decimal`` is the decimal mark when the caller knows it ("." for figures read as US style): the other mark
     then only groups the figures, wherever it stands ("1,23,456" is 123456), and "1.234" is one and a bit."""
     text = _SPACED.sub(lambda spaced: re.sub(r"\s", "", spaced.group(0)), with_commas(text or ""))
-    shape = _SHAPE.match(text)
+    shape = _SHAPE.match(text.strip())  # its \s* would try each way of sharing out a long run of spaces
     if not shape:
         return None
     lead, figure, tail = shape.group("lead"), shape.group("figure"), shape.group("tail")

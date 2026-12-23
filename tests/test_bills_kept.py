@@ -157,3 +157,22 @@ def test_every_table_is_watched_but_those_the_page_does_not_go_by(store):
     assert Store(store.path).bills_word() == word
     store.set_state("profile", "everyday")
     assert store.bills_word() != word
+
+
+def test_new_mail_works_out_only_the_new_bills(filled, settings, monkeypatch):
+    """Reading new mail lists every bill again. One that is as it was isn't worked out again, and each listing gets its
+    own copy."""
+    worked = []
+    work = bills._work_out_bill
+    monkeypatch.setattr(bills, "_work_out_bill", lambda *args: worked.append(args[1].number) or work(*args))
+    first = bills.board(filled, settings, TODAY)
+    assert sorted(worked) == ["TR-1000", "TR-1001", "TR-1002", "TR-1003"]
+    for group in first["groups"]:
+        for one in group["bills"]:
+            one["vendor"] = "changed by the caller"
+    bill(filled, settings, 4)
+    worked.clear()
+    second = bills.board(filled, settings, TODAY)
+    assert worked == ["TR-1004"]
+    listed = [one for group in second["groups"] for one in group["bills"]]
+    assert len(listed) == 5 and all(one["vendor"] != "changed by the caller" for one in listed)

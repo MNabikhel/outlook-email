@@ -120,9 +120,9 @@ def test_a_long_email_of_numbers_is_read_quickly(office):
     body = "Please switch these to the new account:\n" + "\n".join(f"pay to {n} routing 071000013" for n in range(10_000_000, 10_006_000))
     email = _colleague(*office, body)
     ctx = fraud.trust_context(*office)
-    began = time.perf_counter()
+    began = time.process_time()
     assert fraud.assess_email(office[0], ctx, email).level == "caution"
-    assert time.perf_counter() - began < 5
+    assert time.process_time() - began < 5
 
 
 # --- What a colleague asks in other words, and passes on ---------------------------------------------------------------

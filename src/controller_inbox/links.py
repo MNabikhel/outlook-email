@@ -244,12 +244,17 @@ def _numbers(email: EmailRecord, name: str) -> set[str]:
     return {key(n) for n in written if (len(key(n)) >= 4 or sum(ch.isdigit() for ch in n) >= 4) and any(ch.isdigit() for ch in n)}
 
 
+_WORD_TYPED_ON = when_used(r"(?i)(?:-+(?!(?:rev|corr|final|copy|dup|void|credit|cm|cr|ret|adj|part|orig|new)\w*)[a-z]{2,})+$")
+
+
 def _numbers_written(text: str) -> set[str]:
     """The numbers a text writes, each whole, as ``number_key`` gives them ("INV-22918" is not "INV2291")."""
     # Each run of letters is tried from its start only: tried from each of its letters, a long one takes seconds.
-    tokens = re.findall(r"(?<![A-Za-z])[A-Za-z]*[-#\s]?\d[\d-]*[A-Za-z0-9]*", text or "")
+    tokens = re.findall(r"(?<![A-Za-z])[A-Za-z]*[-#\s]?\d[A-Za-z0-9]*(?:-+[A-Za-z0-9]+)*", text or "")
     # "Invoice 22918" names 22918 (the word before it is no part of the number), and "PO-77821" the PO 77821.
-    bare = re.findall(r"(?<![A-Za-z0-9])\d[\d-]*[A-Za-z0-9]*", text or "")
+    bare = re.findall(r"(?<![A-Za-z0-9])\d[A-Za-z0-9]*(?:-+[A-Za-z0-9]+)*", text or "")
+    # "Hold 4471-A-the amount is off": a word typed on to the number is no part of it. "5521-Rev" is another paper than 5521.
+    tokens += [short for token in tokens + bare if (short := _WORD_TYPED_ON.sub("", token)) != token]
     return {number_key(token) for token in tokens + bare} | {po_key(token) for token in tokens}
 
 

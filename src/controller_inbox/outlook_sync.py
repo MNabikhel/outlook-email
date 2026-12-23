@@ -29,8 +29,9 @@ from controller_inbox.clock import format_when
 from controller_inbox.config import Settings
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.mail_identity import content_id, find_existing, same_time, tidy
-from controller_inbox.outlook_desktop import FolderInfo, NotInOutlook, OutlookError, Seen, trouble
+from controller_inbox.outlook_desktop import GONE, FolderInfo, NotInOutlook, OutlookError, Seen, gone, trouble
 from controller_inbox.store import Store
+from controller_inbox.trouble import disk_full
 from controller_inbox.trouble import said as computer_trouble
 
 log = logging.getLogger(__name__)
@@ -372,8 +373,12 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             seen.extend(session.scan(path, looks_back(path)))
             read.add(path)
         except OutlookError as exc:
+            if gone(exc):
+                return _outlook_gone(store, report, now)
             report["failed"].append({"folder": path, "error": str(exc)[:300]})
         except Exception as exc:  # one folder Outlook trips on must not stop the others
+            if gone(exc):
+                return _outlook_gone(store, report, now)
             log.warning("Couldn't read the Outlook folder %s", path, exc_info=True)
             report["failed"].append({"folder": path, "error": f"The folder {path} couldn't be read just now ({str(exc)[:200]})."})
     if not read and report["failed"]:
@@ -422,6 +427,10 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         except Exception as exc:
             if computer_trouble(exc):
                 raise  # the disk is full or the database is in use: the next message would fail too, and all are copied next time
+            if gone(exc):
+                return _outlook_gone(store, report, now)
+            if isinstance(exc, OutlookError) and (full := disk_full(settings.data_dir)):
+                raise full from None
             log.warning("Couldn't copy an Outlook message from %s", item.folder, exc_info=True)
             why = str(exc)[:300] if isinstance(exc, OutlookError) else f"It couldn't be read ({str(exc)[:200]})."
             subject = redact_financial_secrets(tidy(item.subject))[:150] or "(no subject)"
@@ -443,6 +452,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             }
         )
         report[added] += 1
+        store.restore_dealt(email_id)  # deleted earlier and put back: left as it was
         if added == "new":
             report["new_ids"].append(email_id)
 
@@ -466,7 +476,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             where = session.locate(row["entry_id"], row["store_id"])
         except NotInOutlook:
             where = None
-        except Exception:
+        except Exception as exc:
+            if gone(exc):
+                return _outlook_gone(store, report, now)
             ask_again.add(row["entry_id"])  # Outlook couldn't say: ask again next sync, however old it is by then
             continue
         ask_again.discard(row["entry_id"])
@@ -477,7 +489,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
                 return report
             try:
                 moved = _moved_copy(session.find_message(row["message_id"]), row, trash)
-            except Exception:
+            except Exception as exc:
+                if gone(exc):
+                    return _outlook_gone(store, report, now)
                 ask_again.add(row["entry_id"])
                 continue
             if moved is not None:
@@ -503,8 +517,12 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         try:
             report["meetings"] = sync_calendar(store, session, now=now)
         except OutlookError as exc:
+            if gone(exc):
+                return _outlook_gone(store, report, now)
             report["failed"].append({"folder": "Calendar", "error": str(exc)[:300]})
         except Exception as exc:  # the calendar never undoes a mail sync that worked
+            if gone(exc):
+                return _outlook_gone(store, report, now)
             log.warning("Couldn't read Outlook's calendar", exc_info=True)
             report["failed"].append({"folder": "Calendar", "error": trouble("Outlook's calendar couldn't be read just now", exc)[:300]})
     stamp = now.astimezone(timezone.utc).isoformat()
@@ -531,6 +549,17 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             json.dumps({key: report[key] for key in ("new", "updated", "moved", "removed", "already")} | failed | {"at": stamp}),
             conn=conn,
         )
+    return report
+
+
+def _outlook_gone(store: Store, report: dict, now: datetime) -> dict:
+    """Outlook closed or crashed while it was being read: the sync didn't work, said once. What was copied stays; nothing
+    is stamped as read, so the next sync brings the rest, and no email is listed as one that couldn't be read."""
+    log.warning("Outlook closed or stopped answering during a sync")
+    report["note"], report["failed"], report["missing"] = GONE, [], []
+    with store.transaction() as conn:
+        if _connected(store, conn):
+            note_failure(store, GONE, now, conn=conn)
     return report
 
 
@@ -652,7 +681,7 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
     """Save a copy of the message, read it, and file it. Returns its email id, whether CloseDesk filed it from
     Outlook (``owned``: a deletion in Outlook removes it) and whether it is "new" here, "updated" (another copy of a
     message, with a file that wasn't here) or "already" here."""
-    from controller_inbox.folder_mail import _new_files, parse_msg, restore_sample, unique_attachments, without_quoted, write_extracted
+    from controller_inbox.folder_mail import _new_files, parse_msg, remove_sample, restore_sample, unique_attachments, without_quoted, write_extracted
     from controller_inbox.pipeline import process_message
 
     key = hashlib.sha256(f"{item.store_id}:{item.entry_id}".encode()).hexdigest()[:24]
@@ -695,7 +724,7 @@ def _copy_in(store: Store, settings: Settings, session, item: Seen, *, now: date
             return existing.id, existing.source == "outlook", "updated" if raw.attachments else "already"
         cleared = 0
         if not store.real_mail_count():
-            cleared = store.clear_sample()
+            cleared = remove_sample(store, settings)
             report["sample_cleared"] = cleared
         try:
             # Two files with one name ("Invoice.pdf" twice) are kept apart, as the drop folder keeps them.
@@ -742,6 +771,7 @@ def _remove(store: Store, settings: Settings, row: dict) -> bool:
             return False  # dropped in by hand: the user's own copy stays
         if store.outlook_follows(row["email_id"], conn=conn):
             return False  # the same message is still in another synced folder
+        store.remember_dealt(row["email_id"], conn=conn)
         store.delete_emails([row["email_id"]], conn=conn)
     copy_path(settings, row["email_id"]).unlink(missing_ok=True)
     shutil.rmtree(kept_folder(settings, row["email_id"]), ignore_errors=True)

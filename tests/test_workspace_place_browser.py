@@ -90,6 +90,8 @@ def test_a_double_click_on_done_in_the_email_marks_only_that_email(site, page, l
 def test_a_double_click_on_a_task_ticks_it_once(site, page, loaded):
     page.goto(f"{site}/app/mail/demo-close")
     page.wait_for_selector(".task-check")
+    # "4 of 12" comes with the list, after the email, and can wrap the bar onto a second line: both clicks then miss.
+    page.wait_for_selector(".rd-pos:not([hidden])")
     before = loaded.counts()["open_actions"]
     _twice(page, page.locator(".task-check").first, 150)
     for _ in range(50):  # a busy computer takes longer to tick it
@@ -700,3 +702,21 @@ def test_process_new_mail_keeps_the_keys_and_refuses_a_second_press(site, page):
     page.keyboard.press("Enter")
     page.wait_for_timeout(300)
     assert len(posts) == 1 and page.evaluate("document.activeElement.id") == "process-btn"
+
+
+def test_a_ticked_held_task_says_it_is_held_and_one_said_fraud_asks_for_no_verifying(site, page, loaded):
+    held = next(email for email in loaded.list_emails(held=True))
+    page.goto(f"{site}/app/tasks")
+    page.wait_for_selector("body.ready")
+    row = _rows(page).filter(has_text=held.actions[0].title)
+    row.locator(".chip", has_text="Held: possible fraud").wait_for()
+    page.goto(f"{site}/app/mail/{held.id}")
+    page.get_by_role("button", name="This is fraud").click()
+    alert = page.locator(".rd-alert.danger")
+    alert.filter(has_text="You marked this email as fraud").wait_for()
+    assert "verify" not in alert.inner_text().lower()
+    page.goto(f"{site}/app")
+    page.wait_for_selector("body.ready")
+    _rows(page).filter(has_text="Marked as fraud").first.wait_for()
+    page.locator(".card-danger", has_text="Do not process — marked as fraud").first.wait_for()
+    assert page.get_by_text("Do not process — verify by phone").count() == 0

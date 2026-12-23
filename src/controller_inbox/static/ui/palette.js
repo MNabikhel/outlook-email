@@ -246,11 +246,16 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
 
   /* ---------- Later ---------- */
 
-  /** The days an email can be put away until (``data``, from the server); ``pick`` is given the one chosen. */
+  /** The days an email can be put away until (``data``, from the server); ``pick`` is given the one chosen, and calls
+      ``saved`` once it is saved. Until then the dialog stays, so a day that couldn't be saved is still there. */
   function later(data, pick) {
-    const choose = (until) => {
-      hide();
-      pick(until);
+    let saving = false;
+    const choose = async (until) => {
+      if (saving) return;
+      saving = true;
+      day.value = until;
+      await pick(until, () => panel.isConnected && hide());
+      saving = false;
     };
     const day = h("input", { type: "date", min: data.first, max: data.last, required: true, "aria-label": "Another day" });
     const buttons = data.choices.map((choice, i) =>

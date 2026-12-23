@@ -3,7 +3,7 @@
    POST /chat, the same endpoint and events the classic chat uses. The question is about the open email unless you
    un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). */
 
-import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys } from "./dom.js";
+import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
 import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
@@ -15,6 +15,8 @@ const OPEN_KEY = "closedesk-ws-chat";
 const NEWS_KEY = "closedesk-chat-news";
 const HINT = "Enter to send · Shift+Enter for a new line";
 const LOOK_AGAIN_MS = 2500;
+// A question typed and not sent, this tab's: it is in the box again after the page is loaded again.
+const TYPED_KEY = "closedesk-chat-typed";
 
 const store = {
   get(key) {
@@ -218,7 +220,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     }
     if (vision.state === "reading") return h("div", { class: "msg-vision" }, h("p", { class: "muted" }, vision.message));
     const read = async (event) => {
-      event.currentTarget.disabled = true;
+      if (!claim(event.currentTarget)) return;
       const result = visionRead ? await visionRead(vision.email_id, vision.n) : null;
       if (result && result.started) {
         vision.state = "reading";
@@ -246,9 +248,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     if (!offer) return null;
     const minutes = h("input", { type: "number", class: "more-time-minutes", min: "2", max: "120", step: "1", inputmode: "numeric", value: String(offer.suggest || ""), "aria-label": "Minutes to wait" });
     const said = h("p", { class: `more-time-status${offer.failed ? " error" : ""}`, role: "status", "aria-live": "polite" }, offer.failed && offer.message ? icon("alert", 13) : null, offer.message || "");
-    const button = h("button", { type: "submit", class: "btn btn-sm btn-primary", disabled: Boolean(offer.saved) }, icon("refresh", 14), h("span", null, "Save and ask again"));
+    const button = h("button", { type: "submit", class: "btn btn-sm btn-primary", "aria-disabled": offer.saved ? "true" : null }, icon("refresh", 14), h("span", null, "Save and ask again"));
     const save = async (event) => {
       event.preventDefault();
+      if (button.getAttribute("aria-disabled") === "true") return; // saved, or being saved
       if (busy) {
         // The chat asks one question at a time: nothing is saved, so the button still works once the answer is done.
         offer.failed = true;
@@ -257,7 +260,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         repaint(turn);
         return;
       }
-      button.disabled = true;
+      claim(button);
       try {
         const reply = await postJSON("/chat/wait", { model: offer.model, minutes: minutes.value.trim() });
         offer.saved = true;
@@ -292,13 +295,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     if (!offer || offer.dismissed || offer.closed || turn.pending) return null;
     const said = h("p", { class: `step-back-status${offer.failed ? " error" : ""}`, role: "status", "aria-live": "polite" }, offer.failed && offer.message ? icon("alert", 13) : null, offer.message || "");
     const reload = async (event) => {
+      if (event.currentTarget.getAttribute("aria-disabled") === "true") return; // reloading already
       if (busy) {
         offer.failed = true;
         offer.message = "Another answer is being written. Once it is done, reload and ask again.";
         repaint(turn);
         return;
       }
-      event.currentTarget.disabled = true;
+      claim(event.currentTarget);
       offer.failed = false;
       offer.message = `Reloading ${offer.model} in LM Studio with ${Number(offer.size).toLocaleString("en-US")} tokens…`;
       repaint(turn);
@@ -325,7 +329,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         repaint(turn);
       }
     };
-    const keep = () => {
+    const keep = (event) => {
+      if (event.currentTarget.getAttribute("aria-disabled") === "true") return;
       offer.dismissed = true;
       repaint(turn);
       // Kept for good: not offered again when the conversation is opened again.
@@ -341,8 +346,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         : h(
             "div",
             { class: "more-time-row" },
-            h("button", { type: "button", class: "btn btn-sm btn-primary", disabled: working, onclick: reload }, icon("refresh", 14), h("span", null, "Reload and ask again")),
-            h("button", { type: "button", class: "btn btn-sm", disabled: working, onclick: keep }, "Keep as is")
+            h("button", { type: "button", class: "btn btn-sm btn-primary", "aria-disabled": working ? "true" : null, onclick: reload }, icon("refresh", 14), h("span", null, "Reload and ask again")),
+            h("button", { type: "button", class: "btn btn-sm", "aria-disabled": working ? "true" : null, onclick: keep }, "Keep as is")
           ),
       said
     );
@@ -366,7 +371,15 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   function repaint(turn) {
     const el = elements.get(turn);
-    if (el && el.isConnected) turnEl(turn, el);
+    if (!el || !el.isConnected) return;
+    // The keys stay on what they were on, though it is drawn again; when that is gone, they go to the question box.
+    const at = el.contains(document.activeElement) ? document.activeElement : null;
+    const name = (node) => node.getAttribute("href") || node.getAttribute("aria-label") || node.textContent;
+    const wanted = at && name(at);
+    turnEl(turn, el);
+    if (!at || at.isConnected) return;
+    const again = [...el.querySelectorAll(at.tagName)].find((node) => name(node) === wanted);
+    (again || input).focus({ preventScroll: true });
   }
 
   /** The answer's checks, each marked by the server as a warning or not (answer_check.check_items): a correction made
@@ -511,12 +524,21 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     );
   }
 
+  /* Answers link to a file by its place in the list, which changed. */
+  function renumber(list, id, now) {
+    for (const turn of list)
+      for (const source of turn.sources || [])
+        if (source.id === `chat-${id}`) for (const file of source.files || []) file.n = now.find((each) => each.name === file.name)?.n || 0;
+  }
+
   async function removeFile(file) {
     const id = chatId;
     try {
       const reply = await postJSON(`/chats/${encodeURIComponent(id)}/files/${Number(file.n)}/delete`);
       if (id !== chatId) return;
       files = reply.files || [];
+      renumber(turns, id, files);
+      renderLog();
       if (live && live.turns === turns) live.files = files;
       renderFiles();
       news(id);
@@ -556,7 +578,56 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   /* ---------- Conversations ---------- */
 
-  function remember(id) {
+  /* Words typed and not sent belong to the conversation they were typed in ("" is a new one). The box shows the
+     words of the conversation shown; the others wait here, in this tab only. */
+  let boxOf = chatId;
+
+  function drafts(change) {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(TYPED_KEY)) || {};
+      if (change) {
+        change(kept);
+        sessionStorage.setItem(TYPED_KEY, JSON.stringify(kept));
+      }
+      return kept;
+    } catch (error) {
+      return {}; // no storage: nothing is kept
+    }
+  }
+
+  const putAway = () =>
+    drafts((kept) => {
+      if (input.value.trim()) kept[boxOf || ""] = { text: input.value, about: put ? { lead: put } : null };
+      else delete kept[boxOf || ""];
+    });
+
+  function takeOut() {
+    const typed = drafts()[boxOf || ""];
+    drafts((kept) => delete kept[boxOf || ""]);
+    input.value = typed?.text || "";
+    put = typed?.about?.lead || "";
+    requestAnimationFrame(grow); // the box is as tall as the words in it
+  }
+
+  function boxFor(id) {
+    if ((id || "") === (boxOf || "")) return;
+    putAway();
+    boxOf = id;
+    takeOut();
+  }
+
+  /** A question that didn't get there goes back to its conversation's box, in front of what was typed since. */
+  function giveBack(id, question) {
+    const joined = (typed) => (typed?.trim() ? `${question}\n${typed}` : question);
+    if ((id || "") !== (boxOf || "")) return drafts((kept) => (kept[id || ""] = { text: joined(kept[id || ""]?.text), about: null }));
+    input.value = joined(input.value);
+    grow();
+  }
+
+  /** ``same``: the conversation shown has only now got its number. */
+  function remember(id, { same = false } = {}) {
+    if (same) boxOf = id;
+    else boxFor(id);
     chatId = id;
     store.set(CHAT_KEY, id || null);
   }
@@ -583,11 +654,15 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   /** Stop the answer being written in the conversation shown, asked in another window or before the page was loaded
    * again. */
   async function stopElsewhere(event) {
-    if (event && event.currentTarget) event.currentTarget.disabled = true;
+    const button = event && event.currentTarget;
+    if (button && !claim(button)) return;
+    const keys = button && document.activeElement === button;
     const id = chatId;
     await stopWriting({ chatId: id });
     news(id);
-    look(id);
+    await look(id);
+    // The conversation is drawn again: the keys go to its Stop while there is one, else to the question box.
+    if (keys && document.activeElement === document.body) (log.querySelector(".msg-elsewhere button") || input).focus({ preventScroll: true });
   }
 
   function lookLater(id, wait) {
@@ -627,6 +702,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   function load(id) {
     const mine = ++loadRound;
     clearTimeout(lookTimer);
+    boxFor(id); // at once: what is typed while it loads is this conversation's
     loaded = false;
     const done = (async () => {
       let problem = "";
@@ -734,6 +810,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     questionNo = questionId();
     const watch = watchAnswer(answer, paint);
     let refused = "";
+    let taken = false; // CloseDesk has the question
+    let failed = false;
     let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
       await postStream(
@@ -742,11 +820,12 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         (event) => {
           switch (event.type) {
             case "chat":
+              taken = true;
               talk.id = event.id;
               asked.set(event.id);
               if (event.title) talk.title = event.title;
               if (onScreen()) {
-                remember(event.id);
+                remember(event.id, { same: true });
                 title.textContent = talk.title;
               }
               news(event.id);
@@ -822,6 +901,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       );
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
+      failed = true;
       if (error.name === "AbortError") answer.stopped = true;
       // Another answer is being written (409), or the database could not take the question (503): nothing was asked.
       else if (error.status === 409 || error.status === 503) refused = error.message;
@@ -845,6 +925,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       if (chatId) look(chatId);
       return;
     }
+    if (failed && !taken) giveBack(talk.id, question);
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
     news(talk.id);
     if (onScreen()) {
@@ -890,6 +971,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   /* ---------- Past conversations ---------- */
 
+  // The list from before shows while the new one is on its way: keys already on one of its buttons stay on that
+  // button, or go to the search box when it isn't listed any more.
+  function drawHistory(...rows) {
+    const held = historyList.contains(document.activeElement) ? document.activeElement : null;
+    const id = held?.closest(".chat-history-item")?.dataset.id;
+    const at = held?.classList.contains("chat-history-open") ? 0 : 1;
+    replace(historyList, ...rows);
+    if (!held) return;
+    const row = id && [...historyList.querySelectorAll(".chat-history-item")].find((item) => item.dataset.id === id);
+    ((row && row.querySelectorAll("button")[at]) || historySearch).focus({ preventScroll: true });
+  }
+
   async function showHistory(limit = 100) {
     const query = historySearch.value.trim();
     let saved = [];
@@ -900,15 +993,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       total = got.total || 0;
     } catch (error) {
       const why = inSentence(error, (said) => `Past conversations couldn't be loaded (${said}).`);
-      replace(historyList, h("li", { class: "chat-history-empty", role: "status" }, why));
+      drawHistory(h("li", { class: "chat-history-empty", role: "status" }, why));
       return;
     }
     if (!saved.length) {
-      replace(historyList, h("li", { class: "chat-history-empty" }, query ? "No conversation mentions that." : "Your conversations will show up here."));
+      drawHistory(h("li", { class: "chat-history-empty" }, query ? "No conversation mentions that." : "Your conversations will show up here."));
       return;
     }
-    replace(
-      historyList,
+    drawHistory(
       saved.map((item) =>
         h(
           "li",
@@ -947,12 +1039,20 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     try {
       await postJSON(`/chats/${encodeURIComponent(id)}/delete`);
     } catch (error) {
-      return toast("That conversation couldn't be deleted.", { tone: "error" });
+      // Not there any more (deleted in another window): it comes off this list too.
+      if (error.status !== 404) return toast("That conversation couldn't be deleted.", { tone: "error" });
+      toast("That conversation was already deleted.");
     }
     // An answer being written in another conversation goes on.
     const other = Boolean(live && live.id !== id);
     if (live && !other) stop();
     const at = [...historyList.querySelectorAll(".chat-history-item")].findIndex((row) => row.dataset.id === id);
+    // Its words go with it.
+    drafts((kept) => delete kept[id]);
+    if (id === boxOf) {
+      input.value = "";
+      grow();
+    }
     if (id === chatId) newChat({ keepAnswer: other });
     await showHistory();
     focusRow(at);
@@ -1056,6 +1156,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       else if (loaded) look(chatId);
     }
   });
+
+  takeOut();
+  window.addEventListener("pagehide", putAway);
 
   renderScope();
   renderStatus();

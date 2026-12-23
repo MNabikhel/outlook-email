@@ -188,6 +188,20 @@ def test_a_corrected_invoice_replaces_the_one_before_it(store, settings, client)
     assert _bills(store, settings)[0]["totals"] == ["$2,150.00"]
 
 
+@pytest.mark.parametrize("number", ["CP-5521-R", "CP-5521A"])
+def test_one_replaced_under_a_new_ending_stays_out_when_that_one_is_done(store, settings, client, number):
+    """The corrected one has the number with an ending. Paying it and marking it done doesn't bring the old one back."""
+    first = read(store, settings, "a")
+    again = read(store, settings, "b", number=number, amount="950.00", hours=5, body=f"This invoice replaces CP-5521.\nInvoice number: {number}\nAmount due: $950.00\nDue date: October 15, 2026\n")
+    assert _bills(store, settings)[0]["totals"] == ["$950.00"]
+    client.post(f"/api/mail/{again}/done", json={"done": True})
+    found, rows = _bills(store, settings)
+    assert found["totals"] == [] and rows[first]["note"] == "Replaced by the corrected one of Sep 21, which you marked done: not added up"
+    assert any(task["title"].startswith("Don't enter invoice CP-5521") for task in client.get(f"/api/mail/{first}").json()["tasks"])
+    client.post(f"/api/mail/{again}/done", json={"done": False})
+    assert _bills(store, settings)[0]["totals"] == ["$950.00"]
+
+
 def test_the_replaced_one_stays_out_of_the_total_when_the_corrected_one_is_done(store, settings, client):
     first, again = read(store, settings, "a"), read(store, settings, "b", hours=5, body=CORRECTED)
     client.post(f"/api/mail/{again}/done", json={"done": True})
@@ -213,3 +227,88 @@ def test_only_the_same_sender_saying_so_replaces_a_bill(store, settings, body, s
     assert all(bill["counted"] for bill in rows)
     if not sender:
         assert [bill["note"] for bill in rows] == ["Same invoice number as another bill, with a different amount"] * 2
+
+
+# A page left open while the question was answered somewhere else ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("first_said, then", [("other", "this"), ("this", "other")])
+def test_an_old_page_never_closes_both_copies(store, settings, client, first_said, then):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,200.00", hours=5, body="Invoice number: CP-5521\nAmount due: $1,200.00\n")
+    client.post(f"/api/mail/{again}/copy", json={"answer": first_said})
+    reply = client.post(f"/api/mail/{again}/copy", json={"answer": then})
+    assert reply.status_code == 400 and "Nothing was changed" in reply.text
+    assert [store.is_done(first), store.is_done(again)].count(True) == 1
+    where = client.post(f"/inbox/{again}/copy", data={"answer": then}, follow_redirects=False).headers["location"]
+    assert where.endswith("notice=copy-since") and [store.is_done(first), store.is_done(again)].count(True) == 1
+
+
+def test_the_one_left_is_not_offered_to_be_closed_as_a_copy(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", hours=5)
+    client.post(f"/api/mail/{again}/copy", json={"answer": "same"})
+    assert client.post(f"/api/mail/{first}/copy", json={"answer": "same"}).status_code == 400
+    assert not store.is_done(first) and store.is_done(again)
+
+
+@pytest.mark.parametrize("first_said, closed", [("other", "again"), ("this", "first")])
+def test_different_bills_from_an_old_page_opens_the_closed_copy(store, settings, client, first_said, closed):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
+    client.post(f"/api/mail/{again}/copy", json={"answer": first_said})
+    client.post(f"/api/mail/{again}/copy", json={"answer": "different"})
+    assert not store.is_done(first) and not store.is_done(again)
+    assert _bills(store, settings)[0]["totals"] == ["$2,850.00"]
+    # Marked paid later, it is a paid bill, not a copy.
+    shut = {"first": first, "again": again}[closed]
+    client.post(f"/api/mail/{shut}/done", json={"done": True})
+    assert shut not in store.closed_copies()
+
+
+def test_different_bills_leaves_one_marked_paid_as_done(store, settings, client):
+    first, again = read(store, settings, "a"), read(store, settings, "b", amount="1,650.00", hours=5)
+    client.post(f"/api/mail/{first}/done", json={"done": True})
+    client.post(f"/api/mail/{again}/copy", json={"answer": "different"})
+    assert store.is_done(first) and not store.is_done(again)
+
+
+@pytest.mark.parametrize("amount", ["1,650.00", "950.00"])
+def test_same_bill_after_the_first_was_marked_done_asks_when_the_amounts_differ(store, settings, client, monkeypatch, amount):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: TODAY)
+    first = read(store, settings, "a")
+    client.post(f"/api/mail/{first}/done", json={"done": True})
+    again = read(store, settings, "b", amount=amount, hours=5)
+    box = same_bill.view(store, settings, store.get_email(again), TODAY)
+    assert box["paid_differs"] and not box["which"]  # there is no open one to close: the done one holds, or this one stays
+    page = client.get(f"/inbox/{again}").text
+    assert "Same bill: close this copy" not in page and "Same bill: keep this one" not in page
+    assert "the amount you marked done holds, close this one" in page and "leave this one open" in page
+    refused = client.post(f"/api/mail/{again}/copy", json={"answer": "same"})
+    assert refused.status_code >= 400 and not store.is_done(again)
+    assert _bills(store, settings)[0]["totals"] == [f"${amount}"]
+    assert client.post(f"/api/mail/{again}/copy", json={"answer": "other"}).status_code == 200
+    assert store.is_done(again) and _bills(store, settings)[0]["totals"] == []
+
+
+def test_same_bill_after_the_first_was_marked_done_is_one_button_when_the_amount_is_the_same(store, settings, client, monkeypatch):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_said: TODAY)
+    first = read(store, settings, "a")
+    client.post(f"/api/mail/{first}/done", json={"done": True})
+    again = read(store, settings, "b", hours=5)
+    assert not same_bill.view(store, settings, store.get_email(again), TODAY)["which"]
+    assert client.post(f"/api/mail/{again}/copy", json={"answer": "same"}).status_code == 200 and store.is_done(again)
+
+
+@pytest.mark.parametrize("not_a_bill", [True, False])
+def test_a_reminder_of_what_is_not_a_bill_is_no_bill_in_the_chats_count(store, settings, client, not_a_bill):
+    from controller_inbox import bills_asked
+
+    if not_a_bill:
+        first = read(store, settings, "a")
+        bill = _bills(store, settings)[1][first]
+        client.post("/api/bills/mark", json={"id": first, "bill": bill["key"], "mark": "not_bill"})
+    read(store, settings, "c", number="ZZ-1", amount="10.00", hours=1, sender="Zed <ar@zed.example>")
+    read(store, settings, "b", hours=30, body="Just a reminder: invoice CP-5521 is still open. Please pay.\n")
+    said = bills_asked.owed_answer("", bills_asked.who_is_owed(store, settings, "how much do we owe?", TODAY), {})
+    if not_a_bill:
+        assert "$10.00 in all, on 1 bill," in said and "a reminder of one you said is not a bill" in said
+    else:
+        assert "$10.00 in all, on 2 bills," in said and "not a bill" not in said

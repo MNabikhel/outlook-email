@@ -12,18 +12,20 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm, long_scans, shared_folder, trouble
+from controller_inbox import local_llm, long_scans, services, shared_folder, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
-from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
+from controller_inbox.actions import marked_fraud
+from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, MARKED_NOTE, _cell, attachments_locked, doubted
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
-from controller_inbox.pipeline import ingest_demo, ingest_mailbox
+from controller_inbox.pipeline import finish_filing, ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
 from controller_inbox.services import board_day
 from controller_inbox.store import Store
@@ -129,6 +131,8 @@ def main(argv: list[str] | None = None) -> int:
     trust.add_argument("--remove", action="store_true", help="Stop trusting the domain.")
     trust.add_argument("--report", action="store_true", help="Report the domain as fraud instead.")
     trust.add_argument("--note", default="")
+    trust.add_argument("--checked-by-phone", action="store_true",
+                       help="Say yes to letting held mail from the domain go: you checked with them on a number you already had.")
 
     sub.add_parser("doctor", help="Say what is and isn't in order on this computer, and what to do about it.")
     sub.add_parser(
@@ -190,6 +194,20 @@ _MARKS: dict = {}  # this run's mark, for the pages to say when another computer
 _MACHINE_READ = ("tool", "export", "status", "digest", "fraud-log")
 
 
+def _stopped(exc: Exception, settings: Settings) -> int:
+    """A start ended by something not foreseen: said in plain words, its error lines kept in a file and not shown."""
+    kept = settings.data_dir / "last-problem.log"
+    try:
+        kept.write_text(traceback.format_exc(), encoding="utf-8")
+    except OSError:
+        kept = None
+    said = trouble.said(exc, settings.data_dir)
+    print(f"\n{said}" if said else "\nSomething went wrong and CloseDesk had to stop. Your mail is safe. Open CloseDesk again.")
+    if kept is not None:
+        print(f"(For whoever helps you, the details are in {kept.resolve()})")
+    return 1
+
+
 def _checking_said(name: str) -> None:
     print(f"Checking whether CloseDesk is open on another computer ({name}). This takes a few seconds.", flush=True)
 
@@ -224,7 +242,10 @@ def _command(args, mark) -> int:
     _MARKS[settings.data_dir] = mark
 
     if args.cmd == "run":
-        return _run(settings, store, args)
+        try:
+            return _run(settings, store, args)
+        except Exception as exc:
+            return _stopped(exc, settings)
 
     if args.cmd == "demo":
         real = store.real_mail_count()
@@ -364,13 +385,15 @@ def _command(args, mark) -> int:
         return 0
 
     if args.cmd == "trust":
-        from controller_inbox.fraud import set_domain_trust
-
         if args.domain:
+            verdict = "" if args.remove else "fraud" if args.report else "safe"
             try:
-                count = set_domain_trust(
-                    store, settings, args.domain, verdict="fraud" if args.report else "safe", note=args.note, remove=args.remove
-                )
+                services.trust_domain(store, settings, args.domain, verdict, note=args.note, asked=args.checked_by_phone)
+                count = len(store.email_ids_from(domain=args.domain.strip().lower().lstrip("@").strip(".")))
+            except services.Invalid:
+                print("Nothing was changed: this would let go mail from that domain that is held as possible payment fraud. "
+                      "Call the sender on a number you already have, then run it again with --checked-by-phone.")
+                return 2
             except ValueError as exc:
                 print(exc)
                 return 2
@@ -720,7 +743,7 @@ def _port_to_use(host: str, port: int) -> tuple[int, bool]:
     if running:
         return other, True
     if not other:
-        print(f"\nPort {port} and the twenty after it are all in use. Set CONTROLLER_INBOX_PORT in .env to a free port.")
+        print(f"\nPort {port} and the twenty after it are all in use. Restart the computer, then open CloseDesk again.")
         return 0, False
     why = f"{doctor.ANOTHER[found]} is using port {port}" if answers else doctor.KEPT_BACK.format(port=port)
     print(f"\n{why}, so CloseDesk uses {other} this time.")
@@ -902,8 +925,9 @@ def _graph_mailbox(settings: Settings, *, interactive: bool = False):
 
 def _tidy_memory_less_often() -> None:
     """A page of a big mailbox is made of hundreds of thousands of small records, and Python stopped to look for
-    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often."""
-    gc.set_threshold(50_000)
+    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often,
+    and goes through the old records sooner than it would by itself, so they don't pile up while mail is read."""
+    gc.set_threshold(25_000, 10, 5)
 
 
 def _serve(settings: Settings, store: Store, host: str | None, port: int | None, *, startup=None) -> int:
@@ -938,7 +962,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     # background, once.
     # Beside a start's reading, only once that is past what both of them do.
     job = app.state.job if startup is not None else None
-    threading.Thread(target=_link_stored_mail, args=(settings, store, job), name="link-mail", daemon=True).start()
+    threading.Thread(target=_link_stored_mail, args=(settings, store, job, FIRST_PAGE_FIRST), name="link-mail", daemon=True).start()
     # Today's copy of the database (Settings → Backups), beside the start.
     from controller_inbox import backups
 
@@ -1044,6 +1068,8 @@ def _run_server(app, *, host: str, port: int) -> None:
         taken = refused[0].errno in (errno.EADDRINUSE, errno.EACCES)
         why = "it is in use by another program on this computer." if taken else refused[0]
         print(f"\nCloseDesk couldn't open on port {port}: {why}", flush=True)
+        if taken:
+            print("Open CloseDesk again: it then uses another port.", flush=True)
         raise
     finally:
         said.removeFilter(keep)
@@ -1104,18 +1130,32 @@ _PAST_STORED_MAIL = ("model", "reading", "summarizing", "vision", "indexing", "l
 LINK_LOOK = 0.5
 
 
-def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
+# How long the first page is given to itself after a start: working out Month-end beside it doubled its time.
+FIRST_PAGE_FIRST = 10.0
+
+
+def _link_stored_mail(settings: Settings, store: Store, job=None, settle: float = 0.0) -> None:
     """File mail stored by an older version under its conversation keys, in the background. Without the run lock:
     it only writes link keys and conversation headers, a batch at a time, so Process new mail and the Outlook sync
     aren't kept waiting on the first start after an update.
 
+    ``settle``: seconds to leave the first page alone before working out what other pages will want.
+
     ``job``: the start's reading of new mail. It does the same itself first, so this waits until that is done (or a
     model is reading, which can take hours), rather than doing it all twice beside an open page."""
-    from controller_inbox import calendar_events, links
+    from controller_inbox import calendar_events, fraud, links
 
     while job is not None and (now := job.snapshot())["state"] == "running" and now["stage"] not in _PAST_STORED_MAIL:
         time.sleep(LINK_LOOK)
 
+    try:
+        finish_filing(store, settings)  # CloseDesk was closed just after storing an email
+    except Exception:
+        log.warning("Couldn't finish filing mail yet", exc_info=True)
+    try:
+        fraud.finish_rechecks(store, settings)  # CloseDesk was closed while a verdict's mail was being checked again
+    except Exception:
+        log.warning("Couldn't check mail for fraud again yet", exc_info=True)
     try:
         links.catch_up(store, settings)
     except Exception:  # the next run catches up instead
@@ -1125,9 +1165,14 @@ def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
         calendar_events.catch_up_invites(store, settings)
     except Exception:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
-    from controller_inbox import month_end, services
+    from controller_inbox import month_end, services, vendor_page
 
+    time.sleep(settle)
     month_end.ready(store, settings, services.board_day(store, settings))  # so the page opens at once the first time too
+    vendor_page.index(store, settings)  # and the first email opened has its links to hand
+    from controller_inbox import patterns
+
+    patterns.make_ready()  # and the first question asked isn't kept waiting on them
 
 
 # How Outlook can be connected (outlook_sync.routes), as the commands say it.
@@ -1258,7 +1303,7 @@ def export_actions_csv(store: Store, today: str = "") -> str:
                 email.category.value,
                 action.source,
                 email.id,
-                HELD_NOTE if attachments_locked(email) else CHECK_FIRST if doubted(email) else "",
+                (MARKED_NOTE if marked_fraud(email.flags) else HELD_NOTE) if attachments_locked(email) else CHECK_FIRST if doubted(email) else "",
             ]
         )
     return buf.getvalue()

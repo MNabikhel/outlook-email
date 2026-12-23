@@ -130,11 +130,32 @@ def _percent(raw: str) -> Decimal:
     return Decimal(raw.replace(",", "."))
 
 
+# A PDF and a mail program break a long sentence over two lines: the first stops at a word or a mark that can't end one, at
+# a month with its day still to come, or the second goes on in small letters.
+_GOES_ON = when_used(r"(?:\b(?:by|before|until|through|if|paid|applies|of|on|within|than|the|a|and|not)|,)\s*$", re.I)
+_MONTH_LAST = when_used(r"\b" + _MONTHS + r"\s*$", re.I)
+
+
+def _lines(text: str) -> list[str]:
+    """The text's lines, with a sentence broken over several put back on one. A table's rows stay as they are."""
+    found: list[str] = []
+    for line in text.split("\n"):
+        line = line.strip()
+        before = found[-1] if found else ""
+        if line and before and "|" not in before + line and len(before) < 1000 and before[-1] not in ".!?:;" and (
+            line[0].islower() or _GOES_ON.search(before) or (line[0].isdigit() and _MONTH_LAST.search(before))
+        ):
+            found[-1] = f"{before} {line}"
+        else:
+            found.append(line)
+    return found
+
+
 def _clauses(text: str) -> list[str]:
     """The text a sentence or a line at a time, with its spaces made single. A full stop inside "Dec." or "1.5" doesn't
     end one."""
     found = []
-    for line in text.split("\n"):
+    for line in _lines(text):
         for part in re.split(r"(?<=[^.\s][a-z0-9%)])[.!?](?=\s+[A-Z(])|;(?!\s*(?:net\b|n\s?/))", line):
             if part := " ".join(part.split()).rstrip("."):
                 found.append(part)
@@ -229,6 +250,20 @@ WORDS = ("discount", "%", "percent", "deduct", "subtract", "save", " off", "if p
 def mentions(text: str) -> bool:
     low = text.lower()
     return any(word in low for word in WORDS)
+
+
+def could_offer(text: str, received: date) -> bool:
+    """Whether ``read`` could find an offer in ``text``, or in anything longer that has these lines: far cheaper than
+    working out the bills. Says yes when in doubt: both orders of day and month are tried, and no day or total is asked."""
+    if not mentions(text):
+        return False
+    clauses = _clauses(text)
+    for day_first in (False, True):
+        if any(_in_clause(clause, received, received, day_first) for clause in clauses):
+            return True
+        if any(one.off is not None for one in _labelled(text, received, day_first)):
+            return True
+    return False
 
 
 def read(text: str, *, received: date, dated: date | None, total: float | None) -> Offer | None:

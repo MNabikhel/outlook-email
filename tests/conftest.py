@@ -34,6 +34,22 @@ def _no_shortcut_on_this_computer(tmp_path_factory):
         os.environ[name] = before
 
 
+_opened = Store._opened
+
+
+def _opened_without_waiting_for_the_disk(store: Store) -> sqlite3.Connection:
+    """A test's database is thrown away with it, so no save waits until the disk has it: on Windows that wait was much
+    of the suite's time. What is saved, when, and what another connection or program then sees are the same."""
+    conn = _opened(store)
+    conn.execute("PRAGMA synchronous = OFF")
+    return conn
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_for_the_disk(monkeypatch):
+    monkeypatch.setattr(Store, "_opened", _opened_without_waiting_for_the_disk)
+
+
 @pytest.fixture(autouse=True)
 def _isolated_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for key in list(os.environ):
@@ -50,6 +66,7 @@ def _fresh_model_memory():
     caches = (
         version._running,  # the version an app made by a test started as
         local_llm._status_cache,
+        local_llm._server_seen,
         local_llm._reasoning_seen,
         local_llm._opens_think,
         local_llm._thinks_too_long,
@@ -159,6 +176,7 @@ def _apart():
 
         patch.setattr(table_finder, "_download", refuse)
         patch.setattr(table_finder, "_session", None)
+        patch.setattr(Store, "_opened", _opened_without_waiting_for_the_disk)
         memo.clear_all()
         yield patch
         memo.clear_all()

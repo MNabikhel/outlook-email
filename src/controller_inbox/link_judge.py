@@ -33,6 +33,8 @@ from controller_inbox import links, model_fit, semantic
 from controller_inbox.config import Settings
 from controller_inbox.fraud import as_model_reads, attachments_locked
 from controller_inbox.local_llm import (
+    HeldSince,
+    sending_while_free,
     EmptyReply,
     ModelStatus,
     check_model,
@@ -119,25 +121,30 @@ def judge(
     unanswered = [] if unanswered is None else unanswered
     model = settings.llm_model or ""
     wait_for = None
-    # Each as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads).
-    email = as_model_reads(store, email)
-    for other in candidates(store, settings, email, limit=limit):
-        other = as_model_reads(store, other)
-        key = verdict_key(email, other, model)
-        kept = store.ai_link(email.id, other.id)
-        if kept and kept["key"] == key:
-            out.append({"other": other.id, "same": kept["same"], "why": kept["why"]})
-            continue
+    for found in candidates(store, settings, as_model_reads(store, email), limit=limit):
         # As they are now: either may have been held (a fraud verdict, a reported domain) while the model was asked
         # about another pair, and a run reaches emails it picked minutes before.
-        current, theirs = store.get_email(email.id), store.get_email(other.id)
+        current, theirs = store.get_email(email.id), store.get_email(found.id)
         if current is None or _suspect(current):
             return out  # not weighed: weighed when it is cleared
         if theirs is None or _suspect(theirs):
             continue
+        # Each as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads), worked out
+        # for every question, as what it quotes may have been held since the last one.
+        mine, other = as_model_reads(store, current), as_model_reads(store, theirs)
+        key = verdict_key(mine, other, model)
+        kept = store.ai_link(email.id, other.id)
+        if kept and kept["key"] == key:
+            out.append({"other": other.id, "same": kept["same"], "why": kept["why"]})
+            continue
         if wait_for is None:
             wait_for = _wait_for(store, settings, status, waits)
-        verdict = _ask(settings, email, other, wait_for=wait_for)
+        texts = set(store.held_ids())
+        try:
+            with sending_while_free(lambda: set(store.held_ids()) != texts):
+                verdict = _ask(settings, mine, other, wait_for=wait_for)
+        except HeldSince:
+            continue  # mail was held meanwhile: asked again on a later run, if these may still be read
         if spent is not None:
             spent.append(other.id)
         if verdict is None:
@@ -300,6 +307,10 @@ def _ask(
     if not isinstance(same, bool):
         return None
     why = " ".join(str(parsed.get("why") or "").split())[:200]
+    from controller_inbox.reading import _Message
+
+    if set(_Message(a).lacks(why)) & set(_Message(b).lacks(why)):
+        why = ""  # a figure or date that neither email has: the link stands, without the reason
     return {"same": same, "why": why}
 
 

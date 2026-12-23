@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 pytest.importorskip("playwright")
@@ -56,9 +58,37 @@ def test_esc_and_opening_one_keep_the_keys_in_the_chat(history):
     history.locator(".chat-history-item button").first.focus()
     history.keyboard.press("Escape")
     _has(history, "[aria-label='Past conversations'][aria-expanded='false']")
+    # The list from before shows until the one asked for now takes its place: that one is what is waited for.
+    history.locator(".chat-history-item").first.evaluate("row => row.dataset.before = '1'")
     history.keyboard.press("Enter")
-    history.wait_for_selector(".chat-history-item")
+    history.wait_for_selector(".chat-history-item:not([data-before])")
     history.locator(".chat-history-item button").first.focus()
     history.keyboard.press("Enter")
     history.wait_for_timeout(600)
     _has(history, "textarea")
+
+
+def test_deleting_one_already_deleted_elsewhere_takes_it_off_the_list(history, loaded):
+    gone = next(chat for chat in loaded.list_chats() if chat["title"] == TITLES[1])
+    loaded.delete_chat(gone["id"])  # in another window
+    history.on("dialog", lambda dialog: dialog.accept())
+    history.get_by_role("button", name=f"Delete conversation: {TITLES[1]}").click()
+    history.wait_for_function("() => document.querySelectorAll('.chat-history-item').length === 2")
+    assert "couldn't be deleted" not in history.inner_text("body")
+
+
+@pytest.mark.parametrize("button", ["first", "last"])
+def test_the_list_loading_again_keeps_the_keys_on_the_same_button(history, button):
+    """Opened again, the list from before shows while the new one is on its way, and can be tabbed into."""
+    history.keyboard.press("Escape")
+    held = []
+    history.route(re.compile(r"/chats\?q="), held.append)
+    with history.expect_request(re.compile(r"/chats\?q=")):
+        history.keyboard.press("Enter")
+    on = getattr(history.locator(".chat-history-item button"), button)  # a conversation, and a delete button
+    name = on.evaluate("el => el.getAttribute('aria-label') || el.querySelector('b').textContent")
+    on.focus()
+    history.locator(".chat-history-item").first.evaluate("row => row.dataset.before = '1'")
+    held[0].continue_()
+    history.wait_for_selector(".chat-history-item:not([data-before])")
+    assert history.evaluate("() => { const el = document.activeElement; return el.getAttribute('aria-label') || el.querySelector('b')?.textContent; }") == name

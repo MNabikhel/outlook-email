@@ -117,7 +117,7 @@ function show(view, updating) {
   });
   dialog.addEventListener("close", () => {
     if (staying()) return dialog.showModal();
-    if (state === "asking") postJSON("/api/update/question", { answer: "not-now" }).catch(() => {});
+    if (state === "asking") postJSON("/api/update/question", { answer: "not-now" }, { keepalive: true }).catch(() => {});
     dialog.remove();
   });
 

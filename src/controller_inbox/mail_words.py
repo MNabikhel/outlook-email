@@ -14,9 +14,13 @@ from functools import lru_cache
 
 from controller_inbox.patterns import when_used
 
-# A sentence ends at ".", "!" or "?", but not at a month's short form: "by Oct. 15, 2026" is one date.
+# A sentence ends at ".", "!" or "?", but not at a month's short form ("by Oct. 15, 2026" is one date) or a title
+# before a name ("reimburse Mrs. Kelly"). "4 Oak Dr. Please sign" is two: no name starts with those words.
 SENTENCE_SPLIT = when_used(
-    r"(?<=[.!?])(?<!\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)(?<!\bsept\.)\s+|\n+", re.IGNORECASE
+    r"(?<=[.!?])(?<!\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)(?<!\bsept\.)"
+    r"(?:(?<!\bmr\.)(?<!\bmrs\.)(?<!\bms\.)(?<!\bdr\.)(?<!\bfr\.)(?<!\brev\.)\s+"
+    r"|\s+(?=(?:please|can\s+you|could\s+you|would\s+you|also|then|thanks|thank\s+you|let\s+me)\b))|\n+",
+    re.IGNORECASE,
 )
 # Mail programs break long lines at about 72 characters: a long line that ends mid-sentence goes on in the next one,
 # unless that starts a list item or a line of its own ("Owen - bank recs by Friday").
@@ -241,19 +245,19 @@ _WORK = (
 _BY_SELF = r"(?<!\bi )(?<!\bwe )(?<!\bhe )(?<!\bshe )(?<!\bthey )(?<!\bi'll )(?<!\bwe'll )(?<!\bhe'll )(?<!\bshe'll )(?<!\bthey'll )(?<!\bwill )(?<!\bto )(?<!\bcould )(?<!\bshould )(?<!\blet me )"
 _TELLS = when_used(
     _BY_SELF + r"\bgo\s+ahead\s+and\s+[a-z]{2,}|"
-    r"^\W*(?:[a-z]+,\s*)?go\s+ahead\s+with\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:don't|do\s+not|dont|hold\s+off\s+on)\s+(?:pay(?:ing)?|releas(?:e|ing)|process(?:ing)?|post(?:ing)?|approv(?:e|ing)|cut(?:ting)?|mail(?:ing)?)\b|"
+    r"^[^\w\n]*(?:[a-z]+,\s*)?go\s+ahead\s+with\b|"
+    r"^[^\w\n]*(?:[a-z]+\s*[,-]\s*)?(?:don't|do\s+not|dont|hold\s+off\s+on)\s+(?:pay(?:ing)?|releas(?:e|ing)|process(?:ing)?|post(?:ing)?|approv(?:e|ing)|cut(?:ting)?|mail(?:ing)?)\b|"
     r"\b(?:don't|do\s+not|dont)\s+forget\s+(?:to\s+[a-z]{2,}|the\b|your\b|about\s+the\b)|"
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)remember\s+to\s+[a-z]{2,}|"
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)(?:make|be)\s+sure\s+(?!you\s+have\b)[a-z]+\s+[a-z]{2,}|"
     r"\b(?:i|we)\s+(?:(?:'ll|will|do|still|also|really|just)\s+)*need\s+(?:you|someone|somebody)\s+to\s+[a-z]{2,}|"
     r"(?<!if )(?<!do )\byou(?:'ll|\s+will)?\s+(?:(?:still|also|just)\s+)?need\s+to\s+" + _WORK + r"\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
+    r"^[^\w\n]*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
     # "Post it on the 31st and send me the number", "Book it to 6400": said to the reader with no "please".
     r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?!book\s+it\s*!)(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
     r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came|no\s+(?:mind|attention|heed)))|"
     # "Reissue in Thursday's run pls."
-    r"^[^\w\n]{0,20}(?:void|stop|cancel|reverse|re-?issue|reprint|book|accrue|record|post|pay|send|resend|approve|sign|release|enter|upload|call|order|add|remove|fix|correct)\s+(?!(?:to|in|at|on|it|them|this|these|those|that)\b)[^.?!\n]{3,120}?[\s,]+(?:please|pls|plz)\W*$",
+    r"^[^\w\n]{0,20}(?:[a-z]+\s*,\s*)?(?:void|stop|cancel|reverse|re-?issue|reprint|book|accrue|record|post|pay|send|resend|approve|sign|release|enter|upload|call|order|add|remove|fix|correct|set\s+up|run|prepare|chase|renew|arrange)\s+(?!(?:to|in|at|on|it|them|this|these|those|that)\b)[^.?!\n]{3,120}?[\s,]+(?:please|pls|plz)(?:\W*$|,\s+(?:and\s+)?includ\w+\b)",
     re.IGNORECASE | re.MULTILINE,
 )
 _NEEDS = when_used(
@@ -412,13 +416,13 @@ _NEXT_JOB = (
     + _JOB + r"\s+(?:(?:me|us|him|her|them|out|over|up|down)\s+)*(?:the|a|an|your|my|our|his|her|their|any|all|some|who|where|how|why|what|which|to\s+the|for\s+the|\$?\d[\w,.]*|[A-Z][a-z]+)\s+\S)"
 )
 _AND_DO = when_used(
-    r"(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*" + _NEXT_JOB
+    r"(?<!\s)(?:\s*[,;])?\s+(?:and|then|plus)\s+(?:(?:also|then|please|pls|just|kindly|can\s+you|could\s+you)\s+)*" + _NEXT_JOB
 )
 # "Send me the schedule, confirm the balance and chase the waiver": a comma parts them too, when an "and" ends the list.
-_COMMA_DO = when_used(r"\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
+_COMMA_DO = when_used(r"(?<!\s)\s*,\s+(?:(?:also|then|please|pls|just|kindly)\s+)*(?:" + _NEXT_JOB + r"|(?=confirm\s+(?:the|your|our|a|an)\s+\S))")
 # The first half is no whole job of its own: "sign the form and mail the original", "pull the tickets and send me the total".
-_FIRST_HALF = when_used(r"\b(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
-_FINISHES = when_used(r"(?:find\s+out|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
+_FIRST_HALF = when_used(r"\b(?<!\bthe )(?<!\ba )(?:find|reach\s+out|sign|print|complete|fill|download|open|pull|gather|take|go|try|review|look|check|correct|fix|update|revise|stop\s+by|log\s*in|copy|scan)\b", re.IGNORECASE)
+_FINISHES = when_used(r"(?:find\s+out|approve|sign|return|send|e-?mail|forward|mail|give|let|tell|show|fix|submit|upload|attach)\b", re.IGNORECASE)
 
 # "... and make a list of what's missing", "and send the vendor a copy", "and run it again": of what the first half is about.
 _OF_THE_FIRST = when_used(r"[^,;.?!\n]*?\b(?:a\s+copy|copies|the\s+(?:original|total|result|answer)s?|again|a\s+list\s+of\s+what|a\s+new\s+one|give\s+(?:me|us)\s+a\s+(?:call|shout|ring|buzz|holler)|(?:after|afterwards|when\s+(?:it\s+is|it's|you're)\s+done)(?=\s*(?:[.!?]|$)))\b", re.IGNORECASE)
@@ -499,7 +503,7 @@ def wants_a_call(sentence: str) -> bool:
 _ITEM = when_used(r"^[ \t]*(?:[-*\u2022\u2013\u00b7\u25cf\u25aa]|\[ ?\]|\(?(?:\d{1,2}|[a-h])[.)])[ \t]+(?P<item>\S.*)$")
 # The line above the list asks for what is on it: "From you I need:", "please send me the following:", "we need you to:".
 _LEADS_IN = when_used(
-    r"\b(?:i|we)(?:'ll|\s+will)?\s+(?:(?:still|also|just|only)\s+)*need\b|\bneed\s+(?:you|the\s+following)\b|\b(?:can|could|would|will)\s+you\b|"
+    r"\b(?:i|we)(?:'ll|\s+will)?\s+(?:(?:still|also|just|only)\s+)*need\b|\bneeds?\s+(?:you|these|the\s+following)\b|\b(?:can|could|would|will)\s+you\b|"
     r"\b(?:please|pls|kindly)\s+(?:(?:also|just)\s+)?(?:send|provide|e-?mail|forward|upload|submit|return|get|give|complete|prepare|confirm|pull|supply|share|bring|do|take\s+care|help)\b|"
     r"\b(?:waiting|missing|outstanding)\b[^.?!\n]{0,40}\bfrom\s+you\b|^\W*(?:still\s+)?(?:from|left\s+(?:for|on|with)|open\s+(?:for|on|with))\s+you(?:r\s+(?:side|end|part))?\b(?=\s*(?:[:,(-]|$|(?:by|before|for|this|next|today|still|please)\b))",
     re.IGNORECASE,
@@ -507,6 +511,10 @@ _LEADS_IN = when_used(
 # "What's left", above what is still to come from the reader.
 _STILL_OPEN = when_used(r"^\W*what(?:'s|\s+is)\s+(?:still\s+)?(?:left|missing|outstanding)(?:\s+(?:from|for)\s+you)?\W*$", re.IGNORECASE)
 _A_PAPER = when_used(r"\b(?:statements?|forms?|letters?|certificates?|cop(?:y|ies)|reports?|returns?|signed|signatures?|policy|licen[cs]es?|w-?9|documents?)\b", re.IGNORECASE)  # not the punch list, nor the sandwiches
+# Papers of the accounts that go by a word or two: "AR aging", "Bank rec", "P&L".
+_ACCOUNTS_PAPER = when_used(
+    r"\b(?:aging|recs?|reconciliations?|p\s?&\s?l|balance\s+sheets?|cash\s+flows?|trial\s+balance|tb|schedules?|roll-?forwards?|registers?|ledgers?|gl|journals?|accruals?|statements?|"
+    r"reports?|budgets?|forecasts?|invoices?|receipts?|contracts?|leases?|agreements?|returns?|certificates?|coi|timesheets?|w-?[29]s?|1099s?|941s?)\b", re.IGNORECASE)
 _SOMEBODYS = when_used(r"[A-Z][a-z]+(?:\s*/\s*[A-Z][a-z]+)?(?::|\s+[-\u2013])\s")  # "Owen - price the steel": not all of it is the reader's
 # A list inside a sentence: "Can you (a) set up the deduction and (b) tell me who signs?", "I need by Friday: the contract; the date of
 # first work".
@@ -586,7 +594,7 @@ def asked_list(own: str) -> AskedList:
     asking = [any(_is_asked(part) or asks_for_something(part) for part in sentences(item)) or bool(_STARTS_WITH_WORK.match(item) or _OPENS_A_QUESTION.match(item)) for item in items]
     each_asks = _SOME_THINGS.search(lead) and all(asking)
     wanted = (_STILL_OPEN.search(lead) and not any(_SOMEBODYS.match(item) for item in items) and (all(asking) or any(_A_PAPER.search(item) for item in items) or not re.search(r"\bleft\W*$", lead))) or lead.endswith(":") and (_LEADS_IN.search(lead) or (_THINGS_OPEN.search(lead) and about_all))
-    if not (each_asks or wanted) or (not each_asks and sum(len(item.split()) > 2 for item in items) * 2 < len(items)):
+    if not (each_asks or wanted) or (not each_asks and sum(len(item.split()) > 2 or bool(_ACCOUNTS_PAPER.search(item)) for item in items) * 2 < len(items)):
         return AskedList()
     return AskedList(lead, tuple(re.sub(r"[;,]?(?:\s+(?:and|or))?\s*$", "", item) for item in items), about_all)
 
@@ -693,7 +701,12 @@ _CARD = r"(?:(?:credit|debit|company|corporate|business|payment)\s+)?(?:card|vis
 _CHARGED = when_used(
     r"\b(?:charged|billed|debited)\b" + _REST + r"{0,40}?\bto\s+(?:(?:your|the|a)\s+)?(?:[\w.*-]+\s+){0,3}?" + _CARD + r"|"
     r"\b(?:charged|debited)\s+(?:your|the)\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + r"|"
-    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b",
+    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b"
+    + r"|"
+    # A receipt's own line, "Automatically collected from card ending 4417", as a scan may run its words together.
+    # Done already: not "will be collected from".
+    r"(?:^\W*|\b(?:was|has\s+been)\s+)(?:(?:automatically|auto)[\s-]*)?(?:collected|charged|debited)\s*(?:from|to|on)\s*(?:(?:your|the)\s+)?(?:(?:credit|debit)\s+)?"
+    r"(?:card|visa|master\s?card|amex)\s*(?:on\s+file\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)",
     re.IGNORECASE,
 )
 _PAID_ALREADY = when_used(
@@ -703,6 +716,13 @@ _PAID_ALREADY = when_used(
     r"\bpaid\s*:\s*" + _MONEY + r"\s*" + _NOT_ZERO + r"|\bpaid\s+(?:on\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d",
     re.IGNORECASE,
 )
+# "I've sent $640 today which clears invoices 221 and 224", "We received $1,800 with no reference": money already moved.
+_MONEY_MOVED = when_used(
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:sent|wired|transferred)\s+(?:you\s+)?\$\s?\d[\d,.]*[^.?!\n]{0,40}?\bwhich\s+(?:clears|covers|settles|pays)\b|"
+    r"\bwe\s+(?:have\s+)?received\s+\$\s?\d[\d,.]*[^.?!\n]{0,60}?\bwith\s+no\s+reference\b|"
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:sent|wired|transferred|paid)\s+(?:you\s+)?(?:the\s+)?\$\s?\d[\d,.]*\s+for\s+(?:your\s+)?invoice\b|"
+    # A client with a question about your own invoice: "we got invoice 1062 but it shows 14 hours".
+    r"\bwe\s+(?:got|received)\s+(?:your\s+)?invoice\s+#?[a-z]{0,6}-?\d[\w-]*\s+but\s+it\b", re.IGNORECASE)
 _RECEIPT = when_used(r"\breceipt\s+(?:from|for|number|no\b|#)|\b(?:your|payment|sales|order|purchase|e-?)[\s-]?receipt\b", re.IGNORECASE)
 # "Rental Invoice 4409 - PAID", "Invoice 9012 [PAID]": stamped on its title.
 _STAMPED_PAID = when_used(r"(?:[\u2013\u2014:(\[]|\s-)\s*paid\s*[\])!.]*\s*$|^\W*paid\s*[:\u2013\u2014-]", re.IGNORECASE)
@@ -749,7 +769,7 @@ _COLLECTED = when_used(
 _SOME_LEFT = when_used(r"\b(?:balance|remainder|remaining|outstanding|arrears|shortfall|unpaid|returned|failed|rejected|bounced|unsuccessful|due|to\s+pay|still\s+owe\w*|bank\s+transfer|bacs|cheque|not\s+(?:been\s+)?collected)\b", re.IGNORECASE)
 
 
-# A stamp on a line of its own under the total: "*** PAID IN FULL ***", "Paid by VISA ending 4411", "Paid by check #1042".
+# A stamp on a line of its own: "*** PAID IN FULL ***", "Paid by VISA ending 4411", "Paid by check #1042".
 # The whole line, so "to be paid in full by ...", "PAID IN FULL?" and a blank "Paid by: ____" are not one.
 _STAMP = when_used(
     r"[\s*=|<>~-]{0,20}paid(?:\s+in\s+full)?(?P<how>\s+(?:by|with|via)\s+(?:visa|master\s?card|amex|american\s+express|discover|(?:(?:credit|debit)\s+)?card|check|cheque|ach|eft|wire(?:\s+transfer)?|cash))?"
@@ -760,33 +780,81 @@ _TOTAL_PRINTED = when_used(r"\b(?P<name>total|amount\s+due|balance(?:\s+due)?)\b
 _PART_OF_IT = when_used(r"\b(?:deposit|down[\s-]?payment|retainer|previous|prior|partial\w*|last\s+(?:invoice|month))\b", re.IGNORECASE)
 
 
-def stamped_paid(text: str) -> bool:
-    """Whether a bill is stamped as paid under its total: "PAID IN FULL", or "Paid by" a card, check or bank payment. Not
-    when a balance other than the whole is printed, or the line above is about a deposit or an earlier bill."""
+# The one word, in capitals, on a line of its own, with or without its day: "*** PAID ***", "PAID 12/15/2026".
+_BARE_STAMP = when_used(r"[\s*=<>~-]{0,20}PAID(?:\s*[,-]?\s*(?:(?:on|ON)\s+)?\d{1,2}[/-]\d{1,2}[/-]\d{2,4})?[\s*=<>~.!-]{0,20}")
+# What a column is headed: with one over or under it, "PAID" is a heading or a status of a list, and no stamp.
+_HEADS_A_COLUMN = when_used(r"(?:status|date|paid|unpaid|open|amount|invoice(?:\s*(?:no\.?|#|number))?|description|balance|due(?:\s+date)?|qty|reference|ref\.?|method|type|terms)\s*:?", re.IGNORECASE)
+# A sentence that runs on to the next line: "please ensure this is / PAID".
+_RUNS_ON = when_used(r"\b(?:is|are|be|been|being|was|as|not|un|marked|mark|get|gets|it|this|to|if|when|once|until|and|or|the|of|has|have|yet)$", re.IGNORECASE)
+
+
+_A_STATEMENT = when_used(r"(?:[a-z]+\s+)?statement(?:\s+of\s+account)?", re.IGNORECASE)
+
+
+# "Paid by check" or "Paid with credit card" with nothing more, not in capitals: a stamp, or a printed choice of how to pay.
+_MAY_BE_A_CHOICE = when_used(r"[\s*=|<>~-]{0,20}(?-i:[Pp]aid)\s+(?i:(?:by|with|via)\s+(?:check|cheque|cash|(?:(?:credit|debit)\s+)?card))[\s.]*")
+
+
+def _stamp_line(text: str) -> tuple[str, bool]:
+    """The line of a bill that says it is paid, and whether it may only be a choice of how to pay; ("", False) for none."""
+    lines = [line for line in (line.strip() for line in (text or "")[:60_000].split("\n")) if line and len(line) <= 200]
+    a_list = any(_A_STATEMENT.fullmatch(line) for line in lines)
     totals: list[float] = []
     due: list[float] = []
     stamp = None
-    before = ""
-    for line in (text or "")[:60_000].split("\n"):
-        line = line.strip()
-        if not line or len(line) > 200:
-            continue
+    said = ""
+    for n, line in enumerate(lines):
         if total := _TOTAL_PRINTED.search(line):
             figure = float(total.group("sum").replace(",", ""))
             totals.append(figure)
             if total.group("name").lower() != "total":
                 due.append(figure)
-        elif totals and stamp is None and "paid" in line.lower():
-            found = _STAMP.fullmatch(line)
-            if found and (found.group("how") or "in full" in " ".join(line.lower().split())) and not _PART_OF_IT.search(before) and not before.endswith(":"):
-                stamp = found
-        before = line
-    if stamp is None:
-        return False
+            continue
+        if stamp is not None or "paid" not in line.lower():
+            continue
+        before = lines[n - 1] if n else ""
+        after = lines[n + 1] if n + 1 < len(lines) else ""
+        bare = _BARE_STAMP.fullmatch(line)
+        found = _STAMP.fullmatch(line)
+        if not bare and not (found and (found.group("how") or "in full" in " ".join(line.lower().split()))):
+            continue
+        if _PART_OF_IT.search(before) or before.endswith(":"):
+            continue
+        if bare or not totals:  # where a heading or one of several choices could stand
+            if a_list or _HEADS_A_COLUMN.fullmatch(before) or _HEADS_A_COLUMN.fullmatch(after):
+                continue
+            if _RUNS_ON.search(before) or after[:1].islower() or _STAMP.fullmatch(before) or _STAMP.fullmatch(after):
+                continue
+        stamp, said = bare or found, line
+    if stamp is None or not totals:
+        return "", False
     whole = max(totals)
-    if stamp.group("sum") and float(re.sub(r"[^\d.]", "", stamp.group("sum").lstrip(" :-"))) != whole:
-        return False
-    return not any(figure < whole for figure in due)  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+    paid = stamp.groupdict().get("sum")
+    if paid and float(re.sub(r"[^\d.]", "", paid.lstrip(" :-"))) != whole:
+        return "", False
+    if any(figure < whole for figure in due):  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+        return "", False
+    return said.strip(" *=|<>~-"), _MAY_BE_A_CHOICE.fullmatch(said) is not None
+
+
+def stamped_paid(text: str) -> bool:
+    """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
+    of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
+    other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
+    one of its rows', and counts only as a stamp under its total that says how it was paid."""
+    said, unsure = _stamp_line(text)
+    return bool(said) and not unsure
+
+
+def may_be_paid(text: str) -> str:
+    """The line of a bill that may say it is paid, or may be how to pay it ("Paid by check"); else ""."""
+    said, unsure = _stamp_line(text)
+    return said if unsure else ""
+
+
+def money_moved(own: str) -> bool:
+    """Whether the words tell of money that has been sent or has come in, with nothing left to pay."""
+    return _says(_MONEY_MOVED, own) and not still_owed(own)
 
 
 def paid_already(head: str, text: str) -> bool:
@@ -815,6 +883,16 @@ _PAYS_ITSELF = when_used(
     r"\b(?:card|visa|mastercard|amex)\s+(?:on\s+file|(?:ending\s+)?(?:in\s+|with\s+)?[*x.]*\d{4})\s+will\s+be\s+(?:charged|billed)\b(?!\s+(?:only|if|unless)\b)",
     re.IGNORECASE,
 )
+# A UK Direct Debit notice: "will be collected by Direct Debit", "we will take £88.40 from your account by Direct Debit",
+# "payable in 10 monthly instalments of £960.00 by Direct Debit". Not of a numbered invoice, which is still to be entered.
+_BY_DIRECT_DEBIT = when_used(
+    r"\bwill\s+be\s+(?:collected|taken|debited|paid)\b(?:[^.;]|\.(?=\d)){0,60}?\b(?:by|via)\s+direct\s+debit\b|"
+    r"\b(?:we\s+will|we'll)\s+(?:collect|take|debit)\b(?:[^.;]|\.(?=\d)){0,80}?\b(?:by|via)\s+direct\s+debit\b|"
+    r"\binstal+ments?\b(?:[^.;]|\.(?=\d)){0,60}?\bby\s+direct\s+debit\b",
+    re.IGNORECASE,
+)
+# Said anywhere in such a notice, it is yours after all: it bounced, or something is wanted of you first.
+_DEBIT_TROUBLE = when_used(r"\b(?:failed|unpaid|unsuccessful|rejected|declined|bounced|(?:was|been)\s+returned|could\s+not|couldn't|unable\s+to)\b|\bplease\s+(?:check|confirm|update|sign|return|approve|complete|provide|send|pay)\b", re.IGNORECASE)
 _NOT_ENROLLED = when_used(r"\bnot\s+(?:\w+\s+)?enrolled\b|\bto\s+(?:be\s+)?enroll|\benroll\s+(?:in|now|today)\b|\bsign\s+up\b|\bset\s+up\b|\bsave\b|\bavoid\b|\bswitch\b|\b(?:cancel\w*|ends|ended|failed|declined|starts?|begins?)\b|\bnext\s+(?:bill|statement)\b", re.IGNORECASE)
 
 
@@ -832,8 +910,11 @@ def charge_failed(subject: str, own: str) -> bool:
 def pays_itself(own: str) -> bool:
     """Whether a bill's notice says it is paid without anyone doing it: AutoPay is on, or the bank account is debited.
     Not an offer to sign up for it, nor a payment that failed."""
+    text = _straight(own)
+    parts = sentences(text)
+    mine = bool(re.search(r"(?i)\binvoice\b", text)) or any(_DEBIT_TROUBLE.search(part) and not _A_CONDITION.search(part) for part in parts)
     return any(
-        _PAYS_ITSELF.search(part) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in sentences(_straight(own))
+        (_PAYS_ITSELF.search(part) or (not mine and _BY_DIRECT_DEBIT.search(part))) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in parts
     )
 
 
@@ -1119,7 +1200,7 @@ def asks_when_paid(subject: str, own: str) -> bool:
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------
 
 _PARCEL = when_used(
-    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:shipped|been\s+(?:shipped|delivered))|was\s+(?:shipped|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
+    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:(?:shipped|d[ie]spatched)|been\s+(?:shipped|d[ie]spatched|delivered))|was\s+(?:shipped|d[ie]spatched|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
     r"\bpackage\s+(?:delivered|scheduled)\b",
     re.IGNORECASE,
 )
@@ -1130,7 +1211,7 @@ def tracks_a_parcel(own: str) -> bool:
     return bool(_PARCEL.search(own or ""))
 
 
-_ON_ITS_WAY = when_used(r"^\W*(?:shipped|out\s+for\s+delivery|delivered|shipping\s+confirmation|your\s+(?:\w+\s+){0,3}?(?:order|package|parcel|shipment|delivery)\b[^\n]{0,40}?\b(?:shipped|on\s+(?:its|the)\s+way|out\s+for\s+delivery|arriv\w+|delivered))\b", re.IGNORECASE)
+_ON_ITS_WAY = when_used(r"^\W*(?:shipped|dispatched|despatched|out\s+for\s+delivery|delivered|shipping\s+confirmation|your\s+(?:\w+\s+){0,3}?(?:order|package|parcel|shipment|delivery)\b[^\n]{0,40}?\b(?:shipped|dispatched|despatched|on\s+(?:its|the)\s+way|out\s+for\s+delivery|arriv\w+|delivered))\b", re.IGNORECASE)
 _NOT_DELIVERED = when_used(r"\b(?:delay\w*|missed|attempt\w*|undeliverable|on\s+hold|held|returned\s+to|unable|could\s?n[o']t|failed|action|customs|duty|damaged|not\s+(?:be\s+)?deliver\w*|declined|re-?schedule)\b", re.IGNORECASE)
 
 
@@ -1142,7 +1223,7 @@ def is_on_its_way(subject: str, own: str) -> bool:
 
 _RETURN = (
     r"(?:(?:(?:sales(?:\s+(?:and|&)\s+use)?|use|franchise|property|payroll|excise|income|withholding|unemployment|occupancy|lodging|gross\s+receipts|business|corporate|estimated|federal|state|quarterly|annual)\s+)+"
-    r"tax(?:es)?\s+(?:returns?|reports?|filings?|payments?|deposits?)|tax\s+(?:returns?|reports?|filings?))"
+    r"tax(?:es)?\s+(?:returns?|reports?|filings?|payments?|deposits?)|tax\s+(?:returns?|reports?|filings?)|(?:business\s+)?personal\s+property\s+returns?|annual\s+report(?=\s+must\b))"
 )
 _RETURN_DUE = when_used(
     r"\b" + _RETURN + r"\b" + _REST + r"{0,120}?\b(?:(?:is|are|was|were)\s+(?:now\s+)?(?:due|overdue|late|past\s+due|delinquent)|due\s+(?:date|on|by|\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|must\s+be\s+(?:filed|submitted)|"
@@ -1155,6 +1236,30 @@ def tax_return_due(subject: str, own: str) -> bool:
     """Whether the email says a tax return is due: "your Sales and Use Tax return ... is due January 20". Not a question
     about one, nor an invoice for preparing it."""
     return any(_RETURN_DUE.search(part) and not _ASKS.search(part) for part in sentences(f"{subject}\n{unwrap(own)}"))
+
+
+_TAX_OFFICE = when_used(
+    r"(?i)\b(?:department\s+of\s+(?:the\s+)?(?:taxation|revenue|treasury|tax\w*)|(?:revenue|tax(?:ation)?)\s+department|treasury|internal\s+revenue|irs|"
+    r"franchise\s+tax\s+board|comptroller|tax\s+(?:office|commission|collector|administration))\b")
+# "or a penalty of $500.00 will be assessed", "may result in a penalty of $500.00": not charged yet.
+_THREATENED = when_used(r"(?i)\b(?:will|may|shall|could|would|can)\s+(?:be\s+(?:assessed|imposed|charged|added|applied)|(?:result\s+in|apply))\b")
+# The sum is the penalty itself: not "your $1,200.00 is overdue and a penalty will be assessed".
+_PENALTY_SUM = when_used(r"(?i)\bpenalt(?:y|ies)\s+(?:of\s+)?(?:up\s+to\s+)?\$\s?\d|\$\s?\d[\d,]*(?:\.\d\d)?\s+(?:late(?:[- ]filing)?\s+)?penalty\b")
+_OWED_NOW = when_used(
+    r"(?i)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|you\s+(?:now\s+)?owe|(?:has|have)\s+been\s+(?:assessed|imposed|charged)|was\s+(?:assessed|imposed|charged)|"
+    r"voucher|pay|payment|payable|remit)\b")
+
+
+def from_a_tax_office(sender: str) -> bool:
+    return bool(_TAX_OFFICE.search(sender))
+
+
+def only_threatens_a_penalty(sender: str, text: str) -> bool:
+    """Whether a tax office names no sum but a penalty it has yet to charge: something to act on, with nothing to pay."""
+    if not from_a_tax_office(sender) or _OWED_NOW.search(text):
+        return False
+    sums = [part for part in sentences(unwrap(text)) if re.search(r"\$\s?\d|\b\d[\d,]*\.\d\d\b", part)]
+    return bool(sums) and all(_PENALTY_SUM.search(part) and _THREATENED.search(part) and len(re.findall(r"\$\s?\d", part)) == 1 for part in sums)
 
 
 _WANTS_W9 = when_used(
@@ -1173,10 +1278,33 @@ _GIVES_W9 = when_used(
 _OFFERS_W9 = when_used(r"\b(?:our|my)\s+(?:\w+\s+)?w-?9|\byou\s+need\b|^\W*need\b[^?]*\?|\bavailable\b|\bupon\s+request\b", re.IGNORECASE)
 
 
+# "Did Ridgeway send you a W-9?", "Did you get a W-9 from Ridgeway?": whether you have someone else's.
+_ASKS_IF_YOU_GOT = when_used(
+    r"\b(?:did|has|have)\s+(?!(?:you|i|we)\b)(?:[\w&'.-]+\s+){1,5}?(?:send|sent|give|given|gave|e-?mail(?:ed)?)\s+(?:you|us)\b"
+    r"|\b(?:did|have)\s+(?:you|we)\s+(?:ever\s+|already\s+)?(?:get|got|gotten|receive[d]?)\b[^?]{0,60}\bw-?9\b[^?]{0,30}\bfrom\s+(?!(?:you|us)\b)",
+    re.IGNORECASE,
+)
+
+
+# "Send me the list of vendors needing a W-9", "flag anyone with no W-9", "which vendors still owe us a W-9?", "the W-9s
+# you collected": other people's, not yours. Only what is said for certain: "all vendors without a W-9 must send one" and
+# "the list of items we need: W-9, COI" are asked of you.
+_OTHERS_W9 = when_used(
+    r"\b(?:send|give|get|pull|make|prepare|run|e-?mail|share|need|want|update)\s+(?:me\s+|us\s+)?(?:(?:a|the|your|our)\s+)?(?:\w+\s+)?list\s+of\s+(?:(?:all|the|our|any)\s+)*(?:\w+\s+)?"
+    r"(?:vendors?|subs|subcontractors?|contractors?|suppliers?)\b[^.?!:\n]{0,40}\bw-?9s?\b|"
+    r"\bflag\s+(?:any(?:one|body)?|all|the|every)\b[^.?!:\n]{0,40}\bw-?9s?\b|"
+    r"\b(?:which|what)\s+(?:of\s+)?(?:(?:the|our)\s+)?(?:vendors?|subs|subcontractors?|contractors?|suppliers?)\b[^.?!:\n]{0,40}\bw-?9s?\b[^.!\n]{0,40}\?|"
+    r"\bw-?9s\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:collected|got|received|have|on\s+file)\b",
+    re.IGNORECASE,
+)
+_YOUR_W9 = when_used(r"\byour\s+(?:[\w-]+\s+){0,3}?w-?9|\bfrom\s+you\b", re.IGNORECASE)
+
+
 def wants_a_w9(subject: str, own: str) -> bool:
     """Whether the email asks for your W-9, and brings none itself."""
     text = f"{subject}\n{unwrap(own)}"
-    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) for part in sentences(text)) and not _GIVES_W9.search(text)
+    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) and not _ASKS_IF_YOU_GOT.search(part)
+               and (_YOUR_W9.search(part) or not _OTHERS_W9.search(part)) for part in sentences(text)) and not _GIVES_W9.search(text)
 
 
 def sends_the_w9(sentence: str) -> bool:
@@ -1288,6 +1416,7 @@ def from_a_machine(sender: str) -> bool:
 
 _NOTHING_WANTED = when_used(
     r"\bno\s+(?:further\s+|other\s+)?(?:action|reply|response|decision|approval|payment)\s+(?:is\s+|are\s+)?(?:needed|required|necessary)\b|\b(?:don't|do\s+not)\s+(?:need|have)\s+to\s+do\s+(?:anything|a\s+thing)\b|"
+    r"\bno\s+action\s+(?:for\s+you\b|on\s+your\s+(?:part|side|end)\b)|"
     r"\bnothing\s+(?:else\s+|more\s+|further\s+)*(?:for\s+you\s+to\s+do|(?:is\s+)?(?:needed|required)|(?:that\s+)?you\s+(?:need|have)\s+to\s+do|(?:i|we)\s+need)\b|"
     r"\bnothing\s+(?:(?:else|more|further|left)\s+)+to\s+do\b|\bno\s+need\s+to\s+(?:reply|respond|do\s+anything)\b|\bfor\s+your\s+(?:own\s+)?(?:records?|files?|information|reference)\b|\b(?:just|only)\s+for\s+your\s+(?:\w+\s+)?(?:files?|folder|records?|binder)\b|^\W*for\s+your\s+(?:\w+\s+)?(?:folder|binder)\b|\bkeep\s+(?:this|it|a\s+copy)\b" + _REST + r"{0,40}\brecords\b|"
     r"\byou're\s+all\s+set\b|\b(?:we're|you're)\s+(?:all\s+)?(?:caught\s+up|square)\b|\bthis\s+is\s+(?:just\s+)?(?:an?\s+)?(?:fyi|courtesy\s+copy)\b|\b(?:just|only)\s+(?:so\s+(?:that\s+)?you\s+(?:know|have\s+it)|an?\s+fyi|fyi)\b",
@@ -1329,11 +1458,13 @@ def tells_only(subject: str, own: str) -> bool:
 
 # What waits for the reader, said without a "please": a filing that is due, a licence that runs out, a charge that failed.
 _OWED_THING = (
-    r"(?:returns?|reports?|tax(?:es)?|filings?|payroll|timecards?|time\s?sheets?|premiums?|renewals?|registrations?|licen[cs]es?|permits?|fees?|forms?|responses?|certificates?|coverage|polic(?:y|ies)|"
+    r"(?:confirmation\s+statements?|returns?|reports?|tax(?:es)?|filings?|payroll|timecards?|time\s?sheets?|premiums?|renewals?|registrations?|licen[cs]es?|permits?|fees?|forms?|responses?|certificates?|coverage|polic(?:y|ies)|"
     r"contracts?|agreements?|domains?|\w[\w-]*\.(?:com|net|org|co|io|biz|us)|subscriptions?|insurance|bonds?|deposits?|payments?|w-2s?|1099s?|941s?|decisions?|dues|inspections?)"
 )
 _DAY_SAID = (
     r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
+    # Day first, as written in the UK: "22 April", "the 3rd of May".
+    r"\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b|"
     r"\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b)|(?:the\s+)?end\s+of|(?:in\s+)?\d{1,2}\s+days?\b|\d{1,2}(?:st|nd|rd|th)\b)"
 )
 _BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date|:|for)){0,3}\s*:?\s*(?:the\s+)?"
@@ -1375,7 +1506,7 @@ _DO_IT = when_used(
     re.IGNORECASE,
 )
 _IS_LOST = when_used(
-    r"\bto\s+(?:avoid|prevent)\b|\botherwise\b|\bfailure\s+to\b|\blate\s+(?:fees?|charges?|penalt\w+)\b|\bread[\s-]only\b|\b(?:will|may)\s+(?:be\s+)?(?:paused?|suspend\w*|cancel\w*|closed?|locked?|disconnect\w*|interrupt\w*|"
+    r"\bto\s+(?:avoid|prevent)\b|\botherwise\b|\bfailure\s+to\b|\blate\s+(?:fees?|charges?|penalt\w+)\b|\bread[\s-]only\b|\b(?:will|may)\s+(?:be\s+)?(?:paused?|(?:shut|cut|turned)\s+off|suspend\w*|cancel\w*|closed?|locked?|disconnect\w*|interrupt\w*|"
     r"shut\s+off|turned\s+off|deleted?|delay\w*|returned|rejected|declined|stop\w*|lapse|expire|deactivat\w*|remove\w*|lose|not\s+be\s+(?:able|paid|processed|released|filed))\b|\b(?:won't|can't|cannot|has\s+(?:stopped|expired|not)|have\s+(?:stopped|expired|not)|"
     r"is\s+(?:missing|rejected|disconnected|incomplete)|was\s+(?:rejected|declined|returned))\b|\brejected\b|\bnot\s+enrolled\s+in\s+auto",
     re.IGNORECASE,
@@ -1453,7 +1584,7 @@ def duty(subject: str, own: str) -> str:
     return ""
 
 
-_A_DAY = when_used(r"\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d\d-\d\d\b", re.IGNORECASE)
+_A_DAY = when_used(r"\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:,?\s+\d{4})?\b|(?<![\d./])\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?:,?\s+\d{4})?|\b\d{1,2}/\d{1,2}(?:/\d{2,4})?\b|\b\d{4}-\d\d-\d\d\b", re.IGNORECASE)
 
 
 # "Payroll for check date 09/25 has not been submitted": the day says which payroll.
@@ -1542,10 +1673,21 @@ _PAY_THEN = when_used(
 _OPENS_AND_CLOSES = when_used(r"\b(?:beginning|opening)\s+balance\b|\bdeposits\s+and\s+(?:credits|withdrawals)\b|\bstatement\s+period\b", re.IGNORECASE)
 
 
+# A fee that something waits for, with the day to pay it by: "It will not be registered until the filing fee of
+# £50.00 has been paid. Please pay by 30 December".
+_WAITS_FOR_A_FEE = when_used(
+    r"\bnot\b[^.!?]{0,80}?\b(?:until|unless)\s+(?:the|your|a|this)\s+(?:[a-z]+\s+){0,3}fee\s+of\s+" + _MONEY + r"\s*" + _NOT_ZERO + r"\s+(?:has\s+been|is)\s+(?:paid|received)",
+    re.IGNORECASE,
+)
+_PLEASE_PAY_THEN = when_used(r"\bplease\s+pay\s+(?:it\s+|this\s+)?by\s+(?=" + _DAY_SAID + r"|\d{1,2}\s+[a-z]{3})", re.IGNORECASE)
+
+
 def owes_by_a_day(text: str) -> bool:
     """Whether a notice or a statement names what is owed and the day to pay it by: "Statement balance: $14,208.66.
     Payment due date: January 8", "Total amount due $21,880.14, due by January 31". Not a bank account's statement."""
     text = _straight(text)
+    if _WAITS_FOR_A_FEE.search(text) and _PLEASE_PAY_THEN.search(text):
+        return True
     return bool(_OWED_FIGURE.search(text) and _PAY_THEN.search(text)) and not _OPENS_AND_CLOSES.search(text)
 
 
@@ -1655,7 +1797,7 @@ def only_about_the_bill(sentence: str) -> bool:
 
 # "send it by Wednesday", "need these before", "look it over": what the ask is about stands in another sentence.
 _ASKS_FOR_IT = when_used(
-    r"\b(?:send|resend|get|have|need|review|approve|confirm|sign|pay|check|look|finish|complete|return|fix|change|correct|post|enter|process|submit|forward|do|update|handle|void|take\s+care\s+of|look\s+at)\s+"
+    r"\b(?:send|resend|get|have|need|review|approve|confirm|sign|pay|check|look|finish|complete|return|fix|change|correct|post|enter|process|submit|forward|do|update|handle|void|chase(?:\s+(?:up|down))?|follow\s+up\s+(?:on|with)|take\s+care\s+of|look\s+at)\s+"
     r"(?:(?:me|us|over|at|into)\s+)?(?:it|this|them|these|those|that|both|one)\b(?=\s*(?:$|[.,;:!?)]|(?:by|before|when|so|if|or|and|to|for|back|over|in|on|at|as|asap|today|tomorrow|please|first|soon|until|with)\b))",
     re.IGNORECASE,
 )
@@ -1839,6 +1981,29 @@ def wants_money_back(own: str) -> bool:
 
 
 _BESIDE = when_used(r"\b(?:also|another\s+(?:thing|question)|one\s+(?:more|other|last)\s+(?:thing|question|item)|(?:on\s+a\s+)?separate(?:ly|\s+note)|second(?:ly|\s+question|\s+thing)?[,:]|while\s+i\s+have\s+you|unrelated)\b", re.IGNORECASE)
+
+
+# A sentence that only asks after what another one asks for: "Could you send it by Friday?", "Does that work?"
+_OF_THE_SAME = when_used(r"\b(?:can|could|would|will)\s+you\s+(?:(?:please|also|just|kindly)\s+)*[a-z]+\s+(?:(?:me|us)\s+)?(?:it|them|this|that|these|those|one|both)\b|\bplease\s+[a-z]+\s+(?:it|them|this|that|these|those)\b", re.IGNORECASE)
+
+
+def several_asks(own: str) -> bool:
+    """Whether an email asks for more than one thing and says so itself: "also", "and can you", "two things". A second
+    sentence about the same thing, a courtesy and "if you have questions" are not counted."""
+    text = _straight(own)
+    parts = [part for part in sentences(text) if len(part) <= 400 and not _ONLY_IF.search(part) and not _FOR_QUESTIONS.search(part)]
+    asks = [part for part in parts if _is_asked(part) or wants_work(part) or asks_for_something(part)]
+    if not asks:
+        return False
+    if any(len(asks_apart(part)) > 1 for part in asks if wants_work(part) or asks_for_something(part)) or any(_AND_ALSO_ASKS.search(part) for part in asks) or any(_SOME_THINGS.search(part) for part in parts):
+        return True
+    return any(_AND_ANOTHER.search(part) and not _OF_THE_SAME.search(part) and (part in asks or _WANTED_TOO.search(part)) for part in parts[1:])
+
+
+# A second ask joined to the first, and one that opens by saying it is another.
+_AND_ALSO_ASKS = when_used(r"\b(?:and|,)\s+(?:also\s+(?:can|could|would|will)\s+you|(?:can|could|would|will)\s+you\s+also|also\s+(?:please\s+)?(?:let|tell|send|drop|confirm|check|update)\b|\b(?:can|could|would|will)\s+you\b[^?\n]{0,160}\band\s+(?:drop|tell|let|send)\s+(?:me|us)\b)", re.IGNORECASE)
+_WANTED_TOO = when_used(r"\b(?:need|send|please)\b|\?\s*$", re.IGNORECASE)
+_AND_ANOTHER = when_used(r"^\W*(?:(?:and|oh)[\s,]+)?(?:also|one\s+(?:more|other)\s+thing|another\s+thing|second(?:ly)?|separately)\b|\b(?:can|could|would|will)\s+you\s+also\b", re.IGNORECASE)
 
 
 def questions_beside(own: str) -> list[str]:

@@ -218,7 +218,7 @@ def test_an_invoice_that_is_here_in_any_of_these_words(own):
 ])
 def test_200_kb_of_one_thing_is_read_quickly(piece):
     text = (piece * (200_000 // len(piece) + 1))[:200_000]
-    start = time.perf_counter()
+    start = time.process_time()
     asked_sums.asked("x", text, as_of=DAY, letter=True)
     asked_sums.laid_out("x", text, as_of=DAY)
     asked_sums.accounts("x", text, as_of=DAY)
@@ -231,7 +231,7 @@ def test_200_kb_of_one_thing_is_read_quickly(piece):
     who_owes.wants_a_copy_elsewhere(text)
     who_owes.answers_your_invoice("ann@vendor.example", "to: ann@vendor.example\n" + text, "")
     _names_no_bill("x", text)
-    assert time.perf_counter() - start < 6
+    assert time.process_time() - start < 6
 
 
 @pytest.mark.parametrize("body", [

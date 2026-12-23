@@ -4,6 +4,8 @@ took most of the time it needs to open; the first page uses few of them."""
 from __future__ import annotations
 
 import re
+import sys
+import time
 from typing import Any
 
 _ASKED = ("search", "match", "fullmatch", "finditer", "findall", "sub", "subn", "split", "scanner", "flags", "groups", "groupindex")
@@ -31,6 +33,29 @@ class _Pattern:
 
     def __repr__(self) -> str:
         return f"when_used({self.pattern!r})"
+
+
+def make_ready(modules: Any = None, *, pause: float = 0.0005) -> int:
+    """Compile now what would be compiled the first time it is needed, so the first question doesn't wait on it: the
+    patterns of ``modules``, or of every CloseDesk module loaded, also those kept in lists and tables. Rests between
+    each, so a page asked for meanwhile is answered. Returns how many."""
+    if modules is None:
+        modules = [module for name, module in list(sys.modules.items()) if name.startswith("controller_inbox") and module]
+    waiting: list[_Pattern] = []
+    look = [value for module in modules for value in list(vars(module).values())]
+    seen: set[int] = set()
+    while look:
+        value = look.pop()
+        if isinstance(value, _Pattern):
+            if "search" not in vars(value):
+                waiting.append(value)
+        elif isinstance(value, (list, tuple, set, frozenset, dict)) and id(value) not in seen:
+            seen.add(id(value))
+            look.extend(value.values() if isinstance(value, dict) else value)
+    for pattern in waiting:
+        pattern.flags  # asking is what compiles it
+        time.sleep(pause)
+    return len(waiting)
 
 
 def when_used(pattern: str, flags: int = 0) -> Any:

@@ -14,6 +14,7 @@ from openpyxl import Workbook
 from controller_inbox import teach, web
 from controller_inbox.config import Settings
 from controller_inbox.demo import _pdf
+from controller_inbox.documents import xlsx_text
 from controller_inbox.extract import extract_fields, extract_text_from_bytes, parse_due_date, redact_financial_secrets
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import RawAttachment, RawMessage
@@ -337,6 +338,8 @@ def test_relative_dates_anchor_to_the_received_date(store: Store, settings: Sett
     class Check:
         level = "none"
         passes_on = False
+        cuts_quote = False
+        quote_only_cut = False
 
     again = rescore_stored(store, settings, record, Check(), now=NOW)
     assert again.extracted.due_dates == ["2026-09-29"]
@@ -638,3 +641,53 @@ def test_an_invoice_table_keeps_qty_and_price_apart_and_checks_its_amount_due(st
     [parts] = [table for table in data["tables"] if "Part" in table["labels"]]
     assert parts["labels"] == ["Part", "Description", "Qty", "Price", "Ext"]
     assert parts["check"]["matched"] == 1 and not parts["check"]["mismatched"]
+
+
+@pytest.mark.parametrize("written,number", [
+    ("Invoice 1002003004005", "1002003004005"),
+    ("Invoice #: 000123456789012345", "000123456789012345"),
+    ("Invoice INV-2026000000000017", "INV-2026000000000017"),
+    ("Invoice number: FAC202600000000017", "FAC202600000000017"),
+    ("Invoice INV-1042-2026000000000017", "INV-1042-2026000000000017"),
+])
+def test_a_long_invoice_number_is_read_whole(written, number):
+    fields = extract_fields(f"{written}\nAmount due: $450.00", as_of=date(2026, 12, 23))
+    assert fields.invoice_numbers == [number]
+
+
+@pytest.mark.parametrize("written", [
+    "Invoice from us. Phone 1-800-555-0199",
+    "Invoice tracking number 9400111899223817428490",
+    "Invoice account 123456789012345678",
+    "Your card bill: card number 4111111111111111",
+    "Bill 4111111111111111",
+    "Bill 123456789012345678. Account number: 123456789012345678",
+])
+def test_a_card_account_phone_or_tracking_number_is_no_invoice_number(written):
+    assert extract_fields(written, as_of=date(2026, 12, 23)).invoice_numbers == []
+
+
+@pytest.mark.parametrize("last", [["Total", 372.5], ["Total", None, None, 372.5], ["Total", 372.5, "USD"], ["Amount due", None, 372.5]])
+def test_a_workbooks_total_with_one_decimal_is_read(last):
+    book = Workbook()
+    for row in (["INVOICE"], ["Invoice number", "X-1"], ["Item", "Amount"], ["Labor", 250.25], ["Parts", 122.25], last):
+        book.active.append(row)
+    data = io.BytesIO()
+    book.save(data)
+    fields = extract_fields(xlsx_text(data.getvalue()), as_of=date(2026, 9, 22))
+    assert fields.primary_amount == 372.5
+
+
+@pytest.mark.parametrize(
+    "text, due",
+    [
+        ("Total fee | $30,000.00\nPreviously billed | $12,000.00\nThis invoice | $9,000.00", 9000.0),
+        ("Fee: $30,000.00\nPreviously billed: $12,000.00\nThis invoice $9,000.00", 9000.0),
+        # Tax or expenses come on top of it: it isn't the total.
+        ("Previously billed | $12,000.00\nThis invoice | $9,000.00\nSales tax | $720.00\nTotal | $9,720.00", 9720.0),
+        ("Previously billed | $12,000.00\nThis invoice | $9,000.00\nTotal due | $9,450.00", 9450.0),
+    ],
+)
+def test_this_invoice_under_the_fee_and_what_was_billed_is_what_is_due(text, due):
+    fields = extract_fields(f"INVOICE\nInvoice number: A-1\n{text}", as_of=date(2026, 9, 22))
+    assert fields.primary_amount == due

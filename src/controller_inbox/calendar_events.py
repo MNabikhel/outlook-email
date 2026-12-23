@@ -1245,7 +1245,7 @@ def _title_words(text: str) -> list[str]:
 def _name_words(person: str) -> frozenset[str]:
     """A person's name however it is written ("Dana Ortiz <dana@taz.com>", "Ortiz, Dana"); none for a first name
     alone, which many have."""
-    words = frozenset(re.findall(r"[^\W\d_]{2,}", re.sub(r"<[^>]*>|\([^)]*\)|\S+@\S+", " ", person).lower()))
+    words = frozenset(re.findall(r"[^\W\d_]{2,}", re.sub(r"<[^>]*>|\([^)]*\)|(?<![^\s>)])\S+@\S+", " ", person).lower()))
     return words if len(words) > 1 else frozenset()
 
 

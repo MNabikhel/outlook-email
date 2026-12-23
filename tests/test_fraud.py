@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -334,21 +335,35 @@ CRAFTED_200KB = {
 }
 
 
+def _runs_away(name: str, body: str, read) -> None:
+    """Fails when twice the words take far more than twice as long. Both lengths are read next to each other, up to three
+    times: a computer that stood still for a moment is slow once, such a wording always."""
+    spent = _cpu_seconds(lambda: read(body))
+    if spent < 2.5:
+        return
+    half, said = body[: len(body) // 2], []
+    for _ in range(3):
+        before, spent = _cpu_seconds(lambda: read(half)), _cpu_seconds(lambda: read(body))
+        if spent < 6 and spent < 3 * before:
+            return
+        said.append(f"{spent:.1f}s, half of it {before:.1f}s")
+    raise AssertionError(f"{name}: {'; '.join(said)}")
+
+
 def test_long_crafted_bodies_are_read_quickly():
     for name, body in CRAFTED_200KB.items():
-        spent = _cpu_seconds(lambda: _check(body, attachments=[("a.txt", body)]))
-        if spent >= 2.5:  # a slow or busy computer, or a wording whose time runs away: then twice the words take far more than twice as long
-            half = body[: len(body) // 2]
-            # Read again and the quicker taken: a computer that stood still for a moment is slow once, such a wording always.
-            spent = min(spent, _cpu_seconds(lambda: _check(body, attachments=[("a.txt", body)])))
-            before = min(_cpu_seconds(lambda: _check(half, attachments=[("a.txt", half)])) for _ in range(2))
-            assert spent < 6 and spent < 3 * before, f"{name}: {spent:.1f}s, half of it {before:.1f}s"
-        sorts = lambda words: _cpu_seconds(lambda: classify_document(subject="Hello", body=words, extracted_text=words))  # noqa: E731
-        spent = sorts(body)
-        if spent >= 2.5:  # as above
-            half = body[: len(body) // 2]
-            spent, before = min(spent, sorts(body)), min(sorts(half) for _ in range(2))
-            assert spent < 6 and spent < 3 * before, f"{name}: {spent:.1f}s, half of it {before:.1f}s"
+        _runs_away(name, body, lambda words: _check(words, attachments=[("a.txt", words)]))
+        _runs_away(name, body, lambda words: classify_document(subject="Hello", body=words, extracted_text=words))
+
+
+def test_a_wording_whose_time_runs_away_is_still_caught(monkeypatch):
+    # The time is made up from the length, so how fast this computer is doesn't matter.
+    monkeypatch.setattr(sys.modules[__name__], "_cpu_seconds", lambda work: work())
+    with pytest.raises(AssertionError, match="half of it"):
+        _runs_away("squares", "x" * 2000, lambda words: (len(words) / 1000) ** 2)
+    _runs_away("evenly", "x" * 2000, lambda words: len(words) / 500)
+    waits = iter([4.0, 1.0, 4.0, 1.5, 3.0])  # slow once, while something else ran
+    _runs_away("slow once", "x" * 2000, lambda words: next(waits))
 
 
 def test_long_crafted_html_is_read_quickly():
@@ -1204,7 +1219,7 @@ def test_not_fraud_on_the_sample_wire_puts_the_phone_call_first(store, settings)
     settings.ensure_data_dir()
     load_sample(store, settings)
     client = TestClient(web.create_app(settings, store))
-    assert client.post("/api/mail/demo-bec-wire/fraud", json={"choice": "safe:email"}, headers=PAGE).json()["ok"]
+    assert client.post("/api/mail/demo-bec-wire/fraud", json={"choice": "safe:email", "release": True}, headers=PAGE).json()["ok"]
     email = store.get_email("demo-bec-wire")
     open_tasks = [item for item in email.actions if item.status.value == "open"]
     titles = [item.title for item in open_tasks]

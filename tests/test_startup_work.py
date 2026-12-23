@@ -4,12 +4,13 @@ step being done, and what the first page doesn't need waits until that is done."
 from __future__ import annotations
 
 import threading
+import types
 import time
 
 import pytest
 from test_statements import NOW, TODAY, _earlier, _invoice, _mail, _sent, _statement, _task
 
-from controller_inbox import cli, month_end, on_hold, overnight, services, statements, web_api
+from controller_inbox import cli, month_end, on_hold, overnight, patterns, services, statements, vendor_page, web_api
 
 
 @pytest.fixture(autouse=True)
@@ -152,3 +153,64 @@ def test_the_work_beside_a_start_waits_for_the_start(store, settings, monkeypatc
             job.stage = later
         work.join(10)
         assert ready == [1]
+
+
+def test_month_end_is_worked_out_after_the_first_page_has_had_its_turn(store, settings, monkeypatch):
+    """Working it out beside the first page took that page from 4 to 8 seconds at 10,000 emails."""
+    order: list = []
+    monkeypatch.setattr(cli.time, "sleep", lambda seconds: order.append(("wait", seconds)))
+    monkeypatch.setattr(month_end, "ready", lambda *_a: order.append(("month-end",)))
+    monkeypatch.setattr(vendor_page, "index", lambda *_a: order.append(("vendors",)))
+    monkeypatch.setattr(patterns, "make_ready", lambda: None)  # it rests between patterns: not this test's waits
+    cli._link_stored_mail(settings, store, settle=cli.FIRST_PAGE_FIRST)
+    assert order == [("wait", cli.FIRST_PAGE_FIRST), ("month-end",), ("vendors",)]
+    assert cli.FIRST_PAGE_FIRST >= 8
+
+
+def test_process_new_mail_is_done_before_month_end_is_worked_out(store, settings, monkeypatch):
+    """main has no month-end page: working it out inside the job made reading 150 emails half as long again."""
+    asked: dict = {}
+    timers: list = []
+
+    class Timer:
+        def __init__(self, seconds, work):
+            timers.append((seconds, work))
+
+        def start(self):
+            pass
+
+    class Job:
+        stopping = False
+
+        def start(self, target, **_about):
+            target(lambda *_a: None)
+            return True
+
+    ready: list = []
+    monkeypatch.setattr(overnight, "run_overnight", lambda *_a, **how: asked.update(how) or {})
+    monkeypatch.setattr(services.threading, "Timer", Timer)
+    monkeypatch.setattr(month_end, "ready", lambda *_a: ready.append(1))
+    assert services.start_processing(store, settings, Job()) == "processing"
+    assert asked["page_ahead"] is False and not ready
+    monkeypatch.setattr(vendor_page, "index", lambda *_a: ready.append("links"))
+    (links_after, links), (seconds, work) = timers
+    assert (links_after, seconds) == (services.LINKS_AFTER, services.MONTH_END_AFTER)
+    links()
+    work()
+    assert ready == ["links", 1]
+
+
+def test_what_the_first_question_needs_is_made_ready_after_the_start(store, settings, monkeypatch):
+    made: list = []
+    monkeypatch.setattr(patterns, "make_ready", lambda *modules: made.append(modules))
+    monkeypatch.setattr(month_end, "ready", lambda *_a: None)
+    cli._link_stored_mail(settings, store)
+    assert made == [()]  # every module's, not a few picked by name
+
+
+def test_making_patterns_ready_compiles_each_once_also_those_kept_in_a_table():
+    module = types.ModuleType("made_up")
+    module.ONE, module.TABLE, module.NOT = patterns.when_used("a+"), {"x": (patterns.when_used("b+"),)}, "c+"
+    assert patterns.make_ready([module], pause=0) == 2
+    assert "search" in vars(module.ONE) and "search" in vars(module.TABLE["x"][0])
+    assert patterns.make_ready([module], pause=0) == 0

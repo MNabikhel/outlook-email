@@ -5,6 +5,7 @@ open in a mail app or download, where its links and files would work. Marking it
 from __future__ import annotations
 
 import html
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -328,8 +329,9 @@ def test_however_much_mail_is_held_the_overnight_reading_reaches_the_rest(loaded
     from dataclasses import replace
 
     held = loaded.get_email(HELD)
-    for n in range(520):
-        loaded.upsert_email(replace(held, id=f"held-{n}", internet_message_id=f"<held-{n}@example.com>", actions=[]))
+    with loaded.kept_open():  # opening and closing the database for each took much of the time on Windows
+        for n in range(520):
+            loaded.upsert_email(replace(held, id=f"held-{n}", internet_message_id=f"<held-{n}@example.com>", actions=[]))
     waiting = overnight.waiting_for_reading(loaded, 10)
     assert len(waiting) == min(10, loaded.counts()["waiting_on_bionic"]) > 0
 
@@ -531,8 +533,29 @@ def _reply_with_figures(store, settings, *, threaded=True, forward=False, own=No
     return held, reply
 
 
+# What is made up anew on each run, and can spell any of those by chance: ids, the clock time of a timestamp (its date
+# stays, a held due date is one) and the digest an email was read with. None of the held email's text is in them.
+_MADE_UP = re.compile(
+    r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"
+    r"|(?<![0-9A-Za-z])(?=\d*[a-f])[0-9a-f]{20,64}(?![0-9A-Za-z])"
+    r"|(?<=\d{4}-\d\d-\d\d)T\d\d:\d\d:\d\d(?:\.\d+)?"
+    r"""|(?<='read_as': )b(['"])(?:\\.|(?!\1)[^\\])*\1"""
+)
+
+
 def _leaks(text) -> list[str]:
-    return [word for word in ONLY_IN_THE_QUOTE if word in str(text)]
+    said = _MADE_UP.sub("", str(text))
+    return [word for word in ONLY_IN_THE_QUOTE if word in said]
+
+
+def test_the_leak_check_sees_the_figures_in_any_form_and_not_in_ids_or_clock_times():
+    made_up = {"id": "b796ff18-ee69-480a-3322-c588fd9f433c", "email_id": "mail-dfa8b27f73415ffbae74",
+               "created_at": "2026-12-23T02:23:53.903322+00:00", "read_as": b"mail-x\x0090210'\"77812"}
+    assert not _leaks(made_up), _leaks(made_up)
+    for said in ("$73,415.22", "73415.22", "USD 73415", "account 5566773322", "ending 3322", "acct x3322", "****3322",
+                 "['3322']", "INV-90210", "PO-77812", "due 2026-10-09", "2026-10-09T14:00:00+00:00", "00005566773322000000"):
+        assert _leaks(said), said
+        assert _leaks({"id": made_up["id"], "body_text": said, "read_as": made_up["read_as"]}), said
 
 
 def test_a_drafted_reply_doesnt_give_the_model_the_held_email_it_quotes(store, settings, monkeypatch):

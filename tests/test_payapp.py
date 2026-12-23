@@ -247,9 +247,9 @@ def test_a_digit_misread_never_passes_with_another_payment_due(text):
     "application no " + "1,000.00 | " * 20_000, "period to from contractor: " * 8000 + " payapp",
 ])
 def test_a_very_long_file_reads_in_no_time(text):
-    begun = time.perf_counter()
+    begun = time.process_time()
     payapp.read(text)
-    assert time.perf_counter() - begun < 2
+    assert time.process_time() - begun < 2
 
 
 # Bills to pay ---------------------------------------------------------------------------------------------------

@@ -38,6 +38,40 @@ _NOT_THIS_ONE = when_used(r"\b(?:previous|prior|opening|beginning|starting|last|
 _FIGURE = when_used(r"(?<![\d/.,-])\d[\d,]{0,14}\.\d\d(?!\d)")
 
 
+# What may stand before "balance due" or "amount due" where the sum is what the whole bill comes to ("Your current total
+# balance due"). Any other word says it is only a part of it ("Tax amount due", "Retainage balance due", "Credit balance").
+_OF_THE_WHOLE = frozenset("total current net new remaining outstanding unpaid open closing ending final account invoice now statement customer".split())
+_SAID_TO_YOU = frozenset("your the a an this and is shows show of now has have with".split())
+_WORDS_END = when_used(r"[|:;.!?()\[\]]|\d|\s[-\u2013\u2014]\s")
+
+
+def about_the_whole(before: str, after: str = "") -> bool:
+    """Whether a sum said to be due is the whole bill's: ``before`` is what stands on its line in front of "amount due" or
+    "balance", ``after`` what follows those words."""
+    if re.match(r"(?i)\s*(?:on|for|from)\s+(?!\d)", after):
+        return False
+    words = re.findall(r"[a-z'\u2019]+", _WORDS_END.split(before[-200:])[-1].lower())
+    while words and words[-1] in _OF_THE_WHOLE:
+        words.pop()
+    return not words or words[-1] in _SAID_TO_YOU
+
+
+# A sum said to be due, with its figure straight after it.
+_DUE_SUM = when_used(
+    r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?P<minus>[-\u2212(])?\s*(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)?\s*(?P<figure>\d[\d,]{0,15}[.,]\d\d)(?!\d)", re.IGNORECASE)
+
+
+def says_nothing_due(text: str) -> bool:
+    """Whether a bill says that nothing is due: the last sum it gives as due for the whole bill is 0.00. A zero for a part
+    of it (tax, a late fee, an earlier balance) says nothing about the bill."""
+    nothing = False
+    for found in _DUE_SUM.finditer(text or ""):
+        before = text[text.rfind("\n", 0, found.start()) + 1 : found.start()]
+        if about_the_whole(before):
+            nothing = not found["minus"] and not found["figure"].strip("0.,")
+    return nothing
+
+
 def ends_at_zero(text: str) -> bool:
     """Whether a bill or a statement comes to nothing: "BALANCE DUE $0.00", with no other sum due on it. The figure is the
     last one on the line, also where the page was read as a table ("BALANCE DUE | As of 09/20/2026: 0.00")."""
@@ -49,7 +83,7 @@ def ends_at_zero(text: str) -> bool:
         figures = _FIGURE.findall(line, said.end())
         if figures and float(figures[-1].replace(",", "")) != 0:
             return False
-        zero = zero or bool(figures)
+        zero = zero or (bool(figures) and about_the_whole(line[: said.start()], line[said.end() :]))
     return zero
 
 
@@ -110,12 +144,40 @@ _DEMANDS = when_used(
 )
 
 
+# "HP-100 should be paid", "I will confirm it is paid on Friday", "it is paid Friday": not paid yet, or not known to be.
+_WILL_SEE = when_used(r"(?:\bwill|'ll|\bgoing\s+to)\s+(?:\w+\s+){0,2}?(?:confirm|check|verify|see|make\s+sure|ensure|let\s+(?:you|me|us)\s+know)\b|\b(?:make\s+sure|ensure|so\s+that|to\s+see\s+that)\b", re.IGNORECASE)
+_AHEAD = when_used(r"(?:\b(?:will|shall|should|would|may|might|must|expect\w*|plan\w*|hop(?:e|es|ing)|needs?\s+to|ha(?:s|ve)\s+to|going\s+to|before|after)\b|'ll\b)", re.IGNORECASE)
+_PAST_PAID = when_used(r"\b(?:was|were|has\s+been|have\s+been)\b", re.IGNORECASE)
+_DAY_AHEAD = when_used(
+    r"^\W*(?:(?:on|this|next|by|come)\s+){0,2}(?:(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|tomorrow\b|(?:next\s+)?week\b|(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d|the\s+\d{1,2}(?:st|nd|rd|th)\b|\d{1,2}/\d{1,2})",
+    re.IGNORECASE,
+)
+_NOW_PAID = when_used(r"\b(?:is|are|gets?|be)\b" + _REST + r"{0,30}?\b(?:paid|cleared|closed|settled)\b", re.IGNORECASE)
+
+
+def still_to_come(part: str, said: re.Match[str]) -> bool:
+    """Whether the words that would say it is paid only say that it will be, should be or is to be checked."""
+    before = re.split(r"[;:]|,\s+(?:and|but)\s+", part[: said.start()])[-1]
+    if _WILL_SEE.search(before):
+        return True
+    words = said.group(0)
+    if _PAST_PAID.search(words):
+        return bool(re.search(r"\b(?:will|should|would|may|might|must)\s*$|\b(?:will|should|would|may|might|must)\s+have\b", part[: said.end()], re.IGNORECASE))
+    if _AHEAD.search(before) or _AHEAD.search(words):
+        return True
+    return bool(_NOW_PAID.search(words) and _DAY_AHEAD.search(part[said.end() :]))
+
+
+def _says_it_was_paid(part: str) -> bool:
+    return any(not still_to_come(part, said) for said in _WAS_PAID.finditer(part))
+
+
 def settled(subject: str, own: str) -> bool:
     """Whether the sender writes that it is paid, cleared or taken back ("7601 and 7633 are both cleared", "never mind, I
     found your check"), and nothing in the email still asks for money."""
     parts = _parts("", own)
     said = [part for part in parts if not _IF.search(part) and not _ANOTHER_PAYMENT.search(part)
-            and (_NOTHING_OWED.search(part) or _TAKEN_BACK.search(part) or (_WAS_PAID.search(part) and not _NOT_YET.search(part)))]
+            and (_NOTHING_OWED.search(part) or _TAKEN_BACK.search(part) or (_says_it_was_paid(part) and not _NOT_YET.search(part)))]
     if not said:
         return False
     return not any(_DEMANDS.search(_NOTHING_OWED.sub(" ", part)) and part not in said and not _IF.search(part.replace("please pay", "").replace("please remit", "")) for part in parts)
@@ -137,7 +199,9 @@ _BILLED_BY_US = when_used(
 _WONT_PAY_YET = when_used(
     r"\b(?:can't|cannot|can\s+not|unable\s+to|won't|not\s+able\s+to|haven't)\s+(?:be\s+able\s+to\s+)?(?:release|pay|process|approve|issue|get\s+(?:it|this)\s+through|code|match)\b|\bbefore\s+(?:i|we)\s+(?:do|pay|can\s+pay|approve|release|process|send\s+payment)\b|"
     r"\b(?:happy|glad|(?<!invoice\sis\s)(?<!bill\sis\s)ready)\s+to\s+pay\b|\bdoes(?:n't|\s+not)\s+(?:match|agree|tie)\b|\b(?:more|higher|less|lower|different)\s+than\b|\bour\s+agreement\b|\bwe\s+(?:have\s+(?:it|this)|show|agreed|only\s+(?:got|received|ordered))\b|"
-    r"\b(?:send|get|need|issue|have)\s+(?:(?:me|us)\s+)?(?:a|the)\s+(?:revised|corrected|new|updated|amended)\s+(?:one|invoice|bill|copy)\b|\bdispute\b|\boverc?harged?\b|\bquestions?\s+(?:on|about)\b|\bwhat\s+(?:is|was)\s+(?:the|this)\b",
+    r"\b(?:send|get|need|issue|have)\s+(?:(?:me|us)\s+)?(?:a|the)\s+(?:revised|corrected|new|updated|amended)\s+(?:one|invoice|bill|copy)\b|\bdispute\b|\boverc?harged?\b|\bquestions?\s+(?:on|about)\b|\bwhat\s+(?:is|was)\s+(?:the|this)\b|"
+    # "Could you reissue it with PO 7781 so we can pay it": their number goes on your invoice.
+    r"\bso\s+(?:that\s+)?we\s+can\s+pay\s+(?:it|this|them)\b|(?:\b(?:can|could|would|will)\s+you|\bplease|\bkindly)\s+(?:please\s+)?re-?(?:issue|send)\b" + _REST + r"{0,60}?\bwith\s+(?:our|the|a|this)?\s*(?:po\b|p\.o\.|purchase\s+order)",
     re.IGNORECASE,
 )
 _WE_BILLED = when_used(r"\binvoice\s+(?:went|was\s+sent|has\s+gone)\s+out\b|\b(?:has|have|did|hasn't|haven't)\s+(?:[A-Z][\w&'-]*\s+){1,4}(?:paid|pay)\b|\bour\s+(?:customer|client)\b" + _REST + r"{0,60}\b(?:owes?|paid|pay)\b")
@@ -197,6 +261,8 @@ _PAYMENT = r"(?:payment|check|cheque|ach|wire|eft|transfer|remittance|payout)"
 _WENT_OUT = r"(?:mailed|sent|issued|released|initiated|transmitted|remitted|disbursed|wired|overnighted|in\s+the\s+mail|on\s+(?:its|the)\s+way|out\b(?!\s+of))"
 _IT_WENT_OUT = when_used(
     r"\b" + _PAYMENT + r"\b(?:\s+(?:no\.?\s*|number\s+|#\s*)?[a-z]{0,3}\d[\w-]{0,15})?" + _REST + r"{0,40}?\b(?:went|was|were|is|has\s+been|have\s+been|got)\s+(?:(?:just|now|already|finally)\s+)?" + _WENT_OUT + r"|"
+    # "We released payment of $42,500 for pay application 4", not "we released payment to Acme".
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:just|now|already)\s+)?(?:released|issued)\s+(?:(?:the|your|a)\s+)?" + _PAYMENT + r"\b(?!\s+(?:to|on\s+hold)\b)|"
     r"\bpayout\s+(?:sent|issued|on\s+(?:its|the)\s+way)\b",
     re.IGNORECASE,
 )

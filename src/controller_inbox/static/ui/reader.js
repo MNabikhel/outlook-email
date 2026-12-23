@@ -1,11 +1,11 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, claim, release, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
-import { keep, kept } from "./kept.js";
-import { toReview } from "./lists.js";
+import { keep, keepThisOne, saw, kept } from "./kept.js";
+import { markedFraud, toReview } from "./lists.js";
 import { findInParts, piecesFound } from "./find.js";
 import { vendorLink } from "./vendor.js";
 
@@ -117,6 +117,21 @@ function header(d) {
 }
 
 function alertBox(d) {
+  if (d.locked && markedFraud(d)) {
+    return h(
+      "div",
+      { class: "rd-alert danger", role: "note" },
+      icon("lock", 18),
+      h(
+        "div",
+        null,
+        h("b", null, "You marked this email as fraud. Don't pay or reply."),
+        h("p", null, "If something was paid already, call your bank right away.", d.files ? " Its files stay locked." : ""),
+        kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
+        h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
+      )
+    );
+  }
   if (d.locked) {
     return h(
       "div",
@@ -201,13 +216,14 @@ function copyBox(d, ctx) {
             { class: "row-actions" },
             c.bills > 1
               ? h("a", { class: "btn btn-sm", href: "/app/bills", dataset: { nav: "" } }, "Mark it in Bills to pay")
-              : c.which
+              : c.which || c.paid_differs
                 ? null
                 : btn("Same bill: close this copy", { class: "btn-sm btn-primary", onclick: (event) => say("same", event.currentTarget) }),
             // With another amount, which of the two is to be paid is for the user to say.
             c.which ? btn(`Same bill: keep this one, close the ${c.others.length + c.more > 1 ? "others" : "other"}`, { class: "btn-sm btn-primary", onclick: (event) => say("this", event.currentTarget) }) : null,
-            c.which && c.bills <= 1 ? btn("Same bill: keep the other, close this one", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
-            btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) })
+            (c.which || c.paid_differs) && c.bills <= 1 ? btn(c.which ? "Same bill: keep the other, close this one" : "Same bill: the amount you marked done holds, close this one", { class: "btn-sm", onclick: (event) => say("other", event.currentTarget) }) : null,
+            btn("Different bills", { class: "btn-sm", onclick: (event) => say("different", event.currentTarget) }),
+            c.paid_differs && c.bills <= 1 ? h("p", { class: "muted" }, "If this amount holds instead, leave this one open: it stays in Bills to pay.") : null
           )
     )
   );
@@ -381,7 +397,7 @@ function statementCheck(d, ctx) {
   const rows = s.rows.map((row, at) =>
     h(
       "li",
-      { hidden: at >= STATEMENT_ROWS ? true : null },
+      { class: at >= STATEMENT_ROWS ? "unshown" : null },
       line(row, row.text),
       row.can_have ? btn("We have it", { class: "btn-sm stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `We have it: ${row.number}`, title: "It came another way: on paper, through a portal, to a colleague", onclick: () => have(row.number, true) }) : null,
       row.have ? btn("Undo", { class: "btn-sm btn-quiet stmt-have", dataset: { keep: `stmt ${row.number}` }, "aria-label": `Undo: we have ${row.number}`, onclick: () => have(row.number, false) }) : null
@@ -389,7 +405,7 @@ function statementCheck(d, ctx) {
   );
   const all = rows.length > STATEMENT_ROWS
     ? btn(`Show all ${rows.length}`, { class: "btn-sm btn-quiet", onclick: (event) => {
-        rows.forEach((row) => (row.hidden = false));
+        rows.forEach((row) => row.classList.remove("unshown"));
         event.currentTarget.remove();
       } })
     : null;
@@ -483,7 +499,7 @@ function attachments(d, ctx) {
         SEARCH_STATE[file.search] ? h("span", { class: "chip faint" }, SEARCH_STATE[file.search]) : null
       ),
       locked
-        ? h("p", { class: "file-locked" }, d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).")
+        ? h("p", { class: "file-locked" }, d.locked && markedFraud(d) ? "Locked: you marked this email as fraud. Not shown, downloaded or read by Ask CloseDesk." : d.locked ? "Locked: possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud." : "Locked: from an email held as possible payment fraud. Not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).")
         : file.clip
           ? h("p", { class: "file-clip" }, file.clip)
           : h("p", { class: "file-clip muted" }, PICTURED.test(file.kind) ? "No readable text (a scan or a picture)." : "No readable text."),
@@ -508,9 +524,17 @@ function coding(d, ctx) {
       toast(result.message, { tone: "ok" });
       // Confirming the suggested code leaves codes ticked in the list as they are: they weren't saved.
       if (body.codes) keep(d.id, "codes", null);
-      ctx.reload(true);
+      const held = document.activeElement?.closest?.("#rd-coding");
+      await ctx.reload(true);
+      // The button pressed is gone with the answer: the keys stay at the codes, not at the top of the email.
+      const card = held && document.getElementById("rd-coding");
+      if (card && !card.contains(document.activeElement) && (document.activeElement === document.body || document.activeElement.matches(".rd-subject"))) {
+        card.tabIndex = -1;
+        card.focus();
+      }
     } catch (error) {
       toast(error.message, { tone: "error" });
+      if (error.status === 400) ctx.reload(true); // shown as it is now
     }
   };
   let picker = null;
@@ -573,9 +597,9 @@ function coding(d, ctx) {
             )
           )
         )
-      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
+      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, ${c.others && c.others.length ? "and none is chosen for you. The possible ones are below." : "and no description matches what was bought."}` : c.warnings.length ? c.warnings.join(" ") : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
-    c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "On the invoice but not in your workbook: ", c.unlisted.join(", ")) : null,
+    c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "The invoice gives ", c.unlisted.join(", "), c.unlisted.length > 1 ? ", which aren't in the workbook." : ", which isn't in the workbook.") : null,
     h(
       "div",
       { class: "row-actions" },
@@ -752,6 +776,7 @@ function message(d) {
 /* ---------- Fraud check ---------- */
 
 const RELEASE_WORDS = "This email will no longer be held, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
+const OTHERS_WORDS = "Held mail from there may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had.";
 
 function fraudPanel(d, ctx) {
   const f = d.fraud;
@@ -761,12 +786,16 @@ function fraudPanel(d, ctx) {
   note.value = left.note || "";
   const verdict = async (choice) => {
     // On a held email these answers can let it go and open its files: asked first.
-    if (choice.startsWith("safe") && (d.locked || f.held)) {
+    // Trusting a sender or domain can also let other held mail go, from an email that isn't held itself.
+    const others = Boolean(f.others_held?.[choice.split(":")[1]]);
+    const releases = choice.startsWith("safe") && (d.locked || f.held || others);
+    if (releases) {
       const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
-      if (!(await askFirst(`${asked} ${RELEASE_WORDS}`))) return;
+      const words = d.locked || f.held ? `${RELEASE_WORDS}${others ? " Other held mail from there may be let go too." : ""}` : OTHERS_WORDS;
+      if (!(await askFirst(`${asked} ${words}`))) return;
     }
     try {
-      const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value });
+      const result = await postJSON(`/api/mail/${enc(d.id)}/fraud`, { choice, note: note.value, release: releases });
       toast(result.message, { tone: "ok", ms: 6000 });
       keep(d.id, "fraud", null);
       // The keys leave the answers for the heading: a second Enter mustn't answer again, or release anything else.
@@ -778,6 +807,7 @@ function fraudPanel(d, ctx) {
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error", ms: 6000 });
+      ctx.reload(true); // held since this page was loaded: shown as it is now
     }
   };
   const choices = [];
@@ -845,7 +875,7 @@ function relatedRow(r) {
 function lookButton(d, ctx) {
   const button = h("button", { type: "button", class: "btn btn-sm btn-quiet", title: "Have the local model weigh the few emails most likely about the same matter" }, icon("search", 14), "Look for more");
   button.addEventListener("click", async () => {
-    button.disabled = true;
+    if (!claim(button)) return;
     button.lastChild.textContent = "Looking…";
     try {
       const reply = await postJSON(`/api/mail/${enc(d.id)}/related/look`);
@@ -854,10 +884,15 @@ function lookButton(d, ctx) {
       // The model can take a while: put its result in only if this email is still the one on screen.
       const old = document.querySelector(`.rd[data-email="${CSS.escape(d.id)}"] #rd-related`);
       const fresh = related(d, ctx);
-      if (old && fresh) old.replaceWith(fresh);
+      if (old && fresh) {
+        const keys = old.contains(document.activeElement);
+        old.replaceWith(fresh);
+        // The keys were on the button: they go to the one drawn in its place.
+        if (keys) $(".rd-h-aside button, a", fresh)?.focus({ preventScroll: true });
+      } else release(button);
     } catch (error) {
       toast(error.message, { tone: "error" });
-      button.disabled = false;
+      release(button);
       button.lastChild.textContent = "Look for more";
     }
   });
@@ -935,8 +970,10 @@ function findings(d, ctx) {
 
 /** Take back the correction of another email that this one is filed by. */
 async function forgetLesson(d, ctx) {
+  const release = Boolean(d.lesson.frees);
+  if (release && !(await askFirst("Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had."))) return;
   try {
-    toast((await postJSON(`/api/lessons/${enc(d.lesson.id)}/forget`)).message, { tone: "ok", ms: 8000 });
+    toast((await postJSON(`/api/lessons/${enc(d.lesson.id)}/forget`, { release })).message, { tone: "ok", ms: 8000 });
     ctx.reload(true);
   } catch (error) {
     toast(error.message, { tone: "error" });
@@ -983,7 +1020,7 @@ function correction(d, ctx) {
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
     d.locked
-      ? h("p", { class: "note" }, "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
+      ? h("p", { class: "note" }, markedFraud(d) ? "You marked this email as fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open." : "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
       : null,
     h("div", { class: "correct-form" }, select, reason, button)
   );
@@ -1042,6 +1079,13 @@ function newReply(id, name, left) {
   let locked = false;
   let writing = false;
   let typed = Boolean(left.typed); // words of yours: kept when CloseDesk is closed too (kept.js)
+  saw(id, name, left);
+  // Said when the reply was written somewhere else meanwhile: what is here stays in this tab until it is chosen.
+  const apart = h("p", { class: "note draft-apart", role: "status", hidden: !left.apart }, "This reply was changed somewhere else, in another tab say. What you type here is kept in this tab only. ",
+    h("button", { type: "button", class: "btn btn-sm", onclick: () => {
+      typed = true;
+      apart.hidden = !keepThisOne(id, name, now());
+    } }, "Keep this one instead"));
   const mailto = h("a", { class: "btn btn-sm", hidden: true, onclick: () => {
     if ([...text.value].length > MAIL_CHARS) toast(`A mail app gets only the first ${MAIL_CHARS.toLocaleString("en-US")} characters of a reply this long. Use Copy for all of it.`, { ms: 9000 });
   } }, "Open in mail app");
@@ -1051,9 +1095,10 @@ function newReply(id, name, left) {
     const words = [...text.value].slice(0, MAIL_CHARS).join("").replace(/\r?\n/g, "\r\n");
     if (mail) mailto.setAttribute("href", `${mail}&body=${encodeURIComponent(words)}`);
   };
+  const now = () => ({ text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety"), typed });
   const changed = () => {
     link();
-    keep(id, name, { text: text.value, ask: askFor.value, note: note.textContent, mail, safety: box.classList.contains("safety"), typed });
+    apart.hidden = !keep(id, name, now());
   };
   const typing = () => {
     typed = true;
@@ -1082,6 +1127,7 @@ function newReply(id, name, left) {
     "section",
     { class: `draft${left.safety ? " safety" : ""}` },
     h("div", { class: "draft-head" }, h("b", null, "Reply draft"), note, h("button", { type: "button", class: "icon-btn", "aria-label": "Close the draft", onclick: close }, icon("x", 14))),
+    apart,
     text,
     h(
       "div",
@@ -1111,6 +1157,8 @@ function newReply(id, name, left) {
     if (writing) return;
     const before = { text: text.value, note: note.textContent, mail, safety: box.classList.contains("safety") };
     writing = true;
+    // Write it again is switched off while it writes, which would drop the keys: they go into the box.
+    if (document.activeElement === redo) text.focus({ preventScroll: true });
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = redo.disabled = true;
     text.placeholder = "Writing a draft…";
@@ -1391,11 +1439,11 @@ function visionBox(data, ctx, { brief = false } = {}) {
   const status = h("span", { class: "muted small", "aria-live": "polite" });
   const start = (again) => async (event) => {
     const button = event.currentTarget;
-    button.disabled = true;
+    if (!claim(button)) return;
     status.textContent = "Starting…";
     const result = await ctx.visionRead(email.id, file.n, again);
     status.textContent = result ? result.message : "";
-    if (!result || !result.started) button.disabled = false;
+    if (!result || !result.started) release(button);
   };
   let body;
   if (ctx.visionReading(email.id, file.n)) {

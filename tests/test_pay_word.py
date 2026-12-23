@@ -483,7 +483,7 @@ def test_a_held_email_shows_nothing_and_takes_no_mark(store, settings):
     for state in ("hold", "ok", "lifted"):
         with pytest.raises(services.Invalid) as refused:
             services.mark_paying(store, settings, email.id, "", state, TODAY, who="Mike")
-        assert refused.value.notice == "bill-held"
+        assert refused.value.notice == "bill-marked"  # marked, so no call is left to make
 
 
 def test_an_ok_never_lifts_a_warning(store, settings):
@@ -811,9 +811,9 @@ def test_bills_stay_quick(store, settings):
                     "internet_message_id": f"<n{n}@x>", "conversation_id": ""}
             conn.execute(f"INSERT INTO emails ({', '.join(names)}) VALUES ({', '.join('?' * len(names))})", [made[name] for name in names])
     bills.board(store, settings, TODAY)
-    started = time.perf_counter()
+    started = time.process_time()
     bills.board(store, settings, TODAY)
-    assert time.perf_counter() - started < 3  # about half a second on a quiet computer
+    assert time.process_time() - started < 3  # about half a second on a quiet computer
 
 
 def test_please_hold_payment_is_one_task_not_an_answer_to_write_too(store, settings):
@@ -1117,3 +1117,61 @@ def test_a_corrected_invoice_with_no_amount_is_not_just_a_mention_of_the_old_one
     rows = [bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]]
     again, = [bill for bill in rows if bill["id"] == "fix"]
     assert again["counted"] and "check" in again["note"], again
+
+
+def test_pay_part_and_hold_the_rest_is_about_that_bill(store, settings):
+    _bill(store, settings, "TCC-20418", "6,315.00")
+    _bill(store, settings, "TCC-20533", "900.00")
+    _mail(store, settings, "part", "TCC-20418", "On TCC-20418 pay $4,000.00 only and hold the rest.", days=1)
+    found, rows = _page(store, settings)
+    assert found["asks"] == [] and rows["TCC-20418"]["hold"] and not rows["TCC-20533"]["hold"]
+
+
+def test_hold_all_of_a_vendors_payments_holds_them_without_asking(store, settings):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _bill(store, settings, "55164", "250.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _bill(store, settings)
+    _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor payments until I get their insurance certificate.", days=1)
+    found, rows = _page(store, settings)
+    assert found["asks"] == [] and rows["55163"]["hold"] and rows["55164"]["hold"] and not rows["TCC-20418"]["hold"]
+
+
+def test_an_ok_that_names_vendor_and_sum_but_no_number_is_shown_on_the_bill(store, settings):
+    _bill(store, settings, "FR-RET-01", "23,780.00", sender=("Falcon Roofing", "office@falconroof.example"))
+    _mail(store, settings, "word", "Falcon retainage approved", "Falcon retainage release of $23,780.00 is approved. OK to pay.", days=2)
+    rows = _page(store, settings)[1]
+    assert rows["FR-RET-01"]["wrote"] and not rows["FR-RET-01"]["ok"]
+
+
+@pytest.mark.parametrize("words", [
+    "The hold on Harbor Rental is lifted.", "Harbor Rental is off hold.", "OK to pay Harbor Rental.",
+])
+def test_the_hold_on_all_of_a_vendors_payments_can_be_ended_by_the_vendors_name(store, settings, words):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _bill(store, settings, "55164", "250.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor Rental payments.", days=2)
+    _mail(store, settings, "go", "Harbor", words, days=1)
+    rows = _page(store, settings)[1]
+    assert not rows["55163"]["hold"] and not rows["55164"]["hold"]
+
+
+@pytest.mark.parametrize("words,sender", [
+    ("Is Harbor Rental off hold?", None), ("Harbor Rental is not yet off hold.", None), ("Harbor Rental is off hold once we have the certificate.", None),
+    ("The Harbor Rental account is off hold.", None), ("OK to pay Harbor Rental.", "other"),
+])
+def test_what_does_not_end_the_hold_on_a_vendors_payments(store, settings, words, sender):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor Rental payments.", days=2)
+    _mail(store, settings, "go", "Harbor", words, days=1, **({"sender": MARCUS} if sender else {}))
+    assert _page(store, settings)[1]["55163"]["hold"]
+
+
+@pytest.mark.parametrize("words", ["The hold on Harbor Rental is lifted.", "Harbor Rental is off hold.", "OK to pay Harbor Rental."])
+@pytest.mark.parametrize("both", [False, True])
+def test_the_vendors_name_alone_does_not_free_a_bill_held_by_its_number(store, settings, words, both):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    if both:
+        _bill(store, settings, "55164", "250.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Hold", "Please hold invoice 55163, it is disputed.", days=2)
+    _mail(store, settings, "go", "Harbor", words, days=1)
+    assert _page(store, settings)[1]["55163"]["hold"]

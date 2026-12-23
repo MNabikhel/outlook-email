@@ -118,9 +118,13 @@ _ASIDE = when_used(r"\blike\s+last\b|\btwice\b|\b(?:let\s+me\s+know|tell\s+me|ad
 _CAN_YOU = when_used(r"\W{0,9}(?:\w{1,30}\W{1,9})?(?:(?:can|could|would|will)\s+you\b|(?:please|pls)\b(?!\s+(?:confirm|advise|let|tell)))", _I)
 # "The hold is over.": not "over two weeks old", "over the damaged beams" or "over $500".
 _OVER = r"over\b(?=\s*(?:$|[^\w\s$€£]|(?:now|today|already|and|so|since|as|thanks?|please|go|we|you|it)\b))"
+# "The hold on Harbor Rental is lifted": whose it is, as it is named.
+_OR_NAMED = r"|(?:the\s+)?(?-i:[A-Z])[\w&'.-]{0,30}(?:\s+(?-i:[A-Z])[\w&'.-]{0,30}){0,3}(?:\s+(?:payments?|invoices?|bills?|checks?))?"
+# The vendor's name before the number: "the hold on Granite Rentals invoice GR-4007". No word that puts the lift off or denies it.
+_THEIRS = r"(?:(?!(?:not|never|once|until|till|after|when|if|unless|but|before|yet|will|should|may|might|can|cannot|is|are|was|and|or)\b|\w{1,30}n['’]t\b)(?:&|[A-Za-z][\w&'’.-]{0,30})\s+){1,6}?(?:invoice|bill)\s+" + _NUM
 LIFT = when_used(
     r"\b(?:released?|lift(?:ed)?|removed?|take\s+off|took\s+off|drop(?:ped)?|clear(?:ed)?|end(?:ed)?)\s+(?:the\s+|this\s+|that\s+|my\s+|our\s+|\w{1,30}'s\s+)?hold\b|\b(?:take|took|taken|comes?|came)\s+(?:(?:it|this|that|these|both|" + _NUM + r")\s+)?off\s+(?:of\s+)?hold\b|\b(?:off|no\s+longer\s+on)\s+hold\b"
-    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:(?:off|gone)\b(?!\s+(?:on|pay))|" + _OVER + r")|\bhold's\s+(?:(?:released|lifted|removed|off|gone)\b|" + _OVER + r")"
+    r"|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r"|" + _THEIRS + _OR_NAMED + r")\s+)?(?:(?:is|was|has\s+been|can\s+be|are|have\s+been|now|is\s+now)\s+)?(?:released|lifted|removed|ended|dropped|cleared)\b|\bholds?\s+(?:on\s+(?:this|it|that|(?:invoice\s+|bill\s+)?" + _NUM + r"|" + _THEIRS + _OR_NAMED + r")\s+)?(?:is|was|are|has\s+been)\s+(?:now\s+)?(?:(?:off|gone)\b(?!\s+(?:on|pay))|" + _OVER + r")|\bhold's\s+(?:(?:released|lifted|removed|off|gone)\b|" + _OVER + r")"
     r"|\bun-?hold\b|\byou\s+(?:can|may)\s+(?:now\s+)?release\s+(?:invoice\s+|bill\s+)?" + _NUM + r"(?=\W*(?:$|now\b|thanks\b|thank\s+you\b))",
     _I,
 )
@@ -147,6 +151,10 @@ CARE = when_used(
     r"differ\w*|verify|wait\w*|fraud\w*|scam\w*|unless|without|freight|labou?r|materials?|tax|deposit|shipping|retention|withh\w*|net\s+of|paus\w*|suspend\w*|disregard|never\s?mind|scratch\s+that"
     r")\b|\d\s?%|(?<!\w)(?:w/o|minus)(?!\w)",
     _I,
+)
+# "Ferro sent the rest.": what was waited for has come, and nothing of the bill is left out. Not "We sent the rest".
+_SENT_THE_REST = when_used(
+    r"(?<![^.!\n])[^\S\n]*(?!(?:We|I|You)\b)(?:[Tt]hey|[A-Z][\w&'-]*(?:[^\S\n][A-Z][\w&'-]*)?)\s+(?:(?:has|have)\s+)?(?:sent|delivered|emailed|uploaded)\s+(?:(?:us|me|over|in)\s+)?the\s+rest[.!]"
 )
 ASKS = when_used(
     r"^\W{0,9}(?:(?:(?:hi|hey|hello)\s{1,9})?\w{1,30}\s{0,9}[,.:;-]{1,9}\s{0,9}|(?:hi|hey|hello)\s{1,9}(?:\w{1,30}\s{1,9})?)?(?:is|are|was|did|do|does|has|have|can|could|would|should|may|who|which|what|when|please\s+(?:confirm|advise|let|tell)|let\s+me\s+know|"
@@ -341,7 +349,7 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         return ""
     # A bare "Approved" may answer a quoted question about holding it.
     answered = re.compile(r"\bhold", _I) if re.search(r"\bpay|\brelease|\bprocess", clause, _I) else WAITS
-    if ELSE.search(f"{subject}\n{text}") or CARE.search(text) or not _plain(sentence) or answered.search(quoted):
+    if ELSE.search(f"{subject}\n{text}") or CARE.search(_SENT_THE_REST.sub(" ", text)) or not _plain(sentence) or answered.search(quoted):
         return "wrote"
     return "ok"
 

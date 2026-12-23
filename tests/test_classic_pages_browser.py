@@ -747,14 +747,14 @@ def test_a_correction_that_releases_a_held_email_says_so_and_asks(desk, page, wh
     form.locator("select").select_option("vendor_statement")
     assert button.inner_text() == "Not fraud: save and learn"
     form.locator("textarea").fill("It is their statement.")
-    asked = []
-    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
     button.click()
+    asked = page.inner_text("dialog.sure")
+    page.locator("dialog.sure button", has_text="Cancel").click()
     page.wait_for_timeout(500)
-    assert "Not fraud?" in asked[0] and "by phone" in asked[0] and _held(desk)
-    page.once("dialog", lambda d: d.accept())
+    assert "Not fraud?" in asked and "by phone" in asked and _held(desk)
+    button.click()
     with page.expect_navigation():
-        button.click()
+        page.locator("dialog.sure button", has_text="OK").click()
     assert not _held(desk)
 
 
@@ -1229,6 +1229,28 @@ def test_done_from_the_keyboard_goes_on_to_the_next_rows_button(desk, page, path
     assert page.url == was and (at["tag"], at["words"]) == ("BUTTON", "Done") and at["row"] != after
 
 
+def test_z_undoes_while_the_message_is_up(desk, page):
+    page.goto(desk.url + "/folder/important")
+    row = page.locator(".mail tbody tr[id]").filter(has=page.locator("form button")).first
+    id = row.get_attribute("data-email")
+    press_and_wait(page, row.locator("form button"))
+    undo = page.locator("#toast").get_by_role("button", name="Undo", exact=True)
+    assert undo.locator("kbd").inner_text() == "z" and undo.get_attribute("aria-keyshortcuts") == "z"
+    # Not while typing: a z in the search box is a letter.
+    page.locator(".top-search input").focus()
+    page.keyboard.press("z")
+    page.wait_for_timeout(300)
+    assert page.locator(".top-search input").input_value() == "z" and desk.store.is_done(id)
+    page.locator("main#main").focus()
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(300)
+    assert desk.store.is_done(id)
+    with page.expect_navigation():
+        page.keyboard.press("z")
+    page.wait_for_selector("#toast:not([hidden])")
+    assert _toast(page).startswith("Put back: ") and not desk.store.is_done(id)
+
+
 @pytest.mark.parametrize("path, button, words", [
     ("/", ".focus-list > .focus-item form[action*='/done'] button, .focus-list > .focus-item form[action*='/complete'] button", "Done"),
     ("/bills", ".mail.bills button[value=not_bill]", "Not a bill"),
@@ -1397,3 +1419,31 @@ def test_going_back_after_the_database_was_in_use_keeps_what_was_typed(desk, pag
         other.close()
     assert page.url == address
     assert reason.input_value() == "This one is a remittance, not a statement"
+
+
+def test_the_full_page_keeps_why_it_was_wrong_when_the_correction_is_refused(site, page):
+    page.goto(site + "/inbox")
+    href = page.locator("a[href^='/inbox/']", has_text="Lakeside Tooling").first.get_attribute("href")
+    page.goto(site + href)
+    kind, why = page.locator("form[action$='/correct'] select"), page.locator("form[action$='/correct'] textarea")
+    other = kind.evaluate("s => [...s.options].find((o) => !o.selected).value")
+    kind.select_option(other)
+    why.fill("no    ")  # long enough for the box, too short to learn from
+    with page.expect_navigation():
+        page.get_by_role("button", name="Save and learn").click()
+    page.wait_for_selector(".notice")
+    assert (why.input_value(), kind.input_value()) == ("no    ", other)
+    # Another email's box stays empty.
+    second = page.context.new_page()
+    second.goto(site + "/inbox")
+    second.goto(site + second.locator("a[href^='/inbox/']", has_text="Harbor Packaging").first.get_attribute("href"))
+    assert second.locator("form[action$='/correct'] textarea").input_value() == ""
+    second.close()
+    # Saved, the words are done with: the box is empty, and stays so when the page is loaded again.
+    why.fill("It is a remittance advice.")
+    page.wait_for_timeout(1000)  # Chromium drops a click made the instant a sent form's page appears
+    with page.expect_navigation():
+        page.get_by_role("button", name="Save and learn").click()
+    page.wait_for_selector(".notice")
+    page.reload()
+    assert why.input_value() == ""

@@ -163,12 +163,12 @@ def _word_preview(data: bytes, filename: str) -> dict:
 
     really = word_file_kind(data)
     if really == "rtf":
-        return {"kind": "text", "text": _cut_text(_rtf_text(data, accepted=True))}
+        return {"kind": "text", "text": _cut_text(_rtf_text(data, accepted=True, hidden_words="left out"))}
     if really in ("page", "saved page"):
         return {"kind": "doc", "blocks": html_blocks(decode_text(data) if really == "page" else file_kinds.saved_page(data))}
     if really in ("xml", "text"):
         text = decode_text(data)
-        return {"kind": "text", "text": _cut_text(file_kinds.word_xml_text(text) if really == "xml" else text.replace("\r\n", "\n"))}
+        return {"kind": "text", "text": _cut_text(file_kinds.word_xml_text(text, hidden_words="left out") if really == "xml" else text.replace("\r\n", "\n"))}
     suffix = Path(filename).suffix.lower()
     if suffix in (".doc", ".dot") and really != "docx":
         return {"kind": "doc", "blocks": [], "note": file_kinds.cant_read(suffix).strip("[]")}
@@ -621,11 +621,11 @@ def _csv(data: bytes, filename: str, max_rows: int, max_cols: int) -> dict:
     return _plain(Path(filename).stem or "Sheet1", rows, shown, more, max(0, widest - shown))
 
 
-_NUMERIC = when_used(r"^\s*[-+(]?\s*[$€£¥]?\s*[\d,]*\.?\d+\s*%?\)?\s*$")
+_NUMERIC = when_used(r"^\s*[-+(]?\s*[$€£¥]?\s*(?:[\d,]*\.\d+|[\d,]*\d)\s*%?\)?\s*$")
 
 
 def _looks_numeric(value: str) -> bool:
-    return bool(_NUMERIC.match(value))
+    return bool(_NUMERIC.match(value.strip()))  # unstripped, a cell of thousands of spaces never finished
 
 
 # How Excel shows a value ------------------------------------------------------------------------------
@@ -1351,7 +1351,7 @@ def file_text(data: bytes, filename: str) -> str:
 
     suffix = Path(filename or "").suffix.lower()
     if suffix == ".rtf":
-        text = _rtf_text(data, accepted=True)
+        text = _rtf_text(data, accepted=True, hidden_words="left out")
     elif suffix in (".html", ".htm"):
         text = html_to_text(decode_text(data))
     else:

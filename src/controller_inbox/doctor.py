@@ -203,7 +203,7 @@ def _folders(settings) -> Check:
             return Check(PROBLEM, "Folders: this computer's disk is full, so CloseDesk can't save anything", NO_ROOM)
         return Check(
             PROBLEM,
-            f"Folders: CloseDesk can't write here ({exc})",
+            f"Folders: CloseDesk can't write in {settings.data_dir.resolve()} or {settings.inbox_incoming.resolve()}",
             "Move the CloseDesk folder somewhere you can write, such as your home folder, and open it again.",
         )
     return Check(OK, f"Folders: mail goes in {settings.inbox_incoming.resolve()}")
@@ -225,9 +225,8 @@ def _database(settings) -> Check:
         if not backups.is_damage(exc):  # in use, out of reach, no room on the disk
             return Check(
                 PROBLEM,
-                f"Database: {settings.db_path} can't be read ({exc})",
-                "Close any other CloseDesk window and open it again. If this stays, restart the computer, and check that "
-                "the disk isn't full and that you can change files in that folder.",
+                f"Database: {settings.db_path} can't be read just now",
+                "Restart the computer, then open CloseDesk again. Your mail is still there.",
             )
         copy = backups.newest_good(settings)
         if isinstance(exc, backups.Gone) and copy is not None:
@@ -274,7 +273,7 @@ def _port(settings) -> Check:
             NOTE, f"Dashboard: CloseDesk is already running at http://{host}:{other}/ (port {port} is another program's)", _close_the_older(host, other)
         )
     if not other:
-        return Check(PROBLEM, f"Dashboard: port {port} and the twenty after it are all in use", "Set CONTROLLER_INBOX_PORT in .env to a free port.")
+        return Check(PROBLEM, f"Dashboard: port {port} and the twenty after it are all in use", "Restart the computer, then open CloseDesk again.")
     if found == "other":
         return Check(
             NOTE,

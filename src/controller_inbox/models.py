@@ -12,7 +12,7 @@ from controller_inbox.trick_shapes import NOT_A_BILL
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
-READING_VERSION = 3
+READING_VERSION = 4
 
 
 class DocumentType(str, Enum):
@@ -461,9 +461,7 @@ class EmailRecord:
     def asked_about(self) -> list[str]:
         """The invoices an email that is no bill itself names, when it names several ("when are 55120 and 55163 paid?").
         One amount beside them reads as the first one's, and may be another's, so none is shown (``amount_unclear``)."""
-        numbers = self.extracted.invoice_numbers
-        no_bill = self.category not in (DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT)
-        return numbers if no_bill and len(numbers) > 1 and not self.extracted.several and not self.extracted.taught else []
+        return _asked_about(self.category, self.extracted)
 
     @property
     def invoice_shown(self) -> str:
@@ -475,15 +473,30 @@ class EmailRecord:
     def amount_unclear(self) -> bool:
         """Whether its amount may be only one of the several invoices it names. What a customer writes they paid for them
         is known: the one amount given, or the one the others add up to."""
-        if not self.asked_about:
-            return False
-        main, amounts = self.extracted.primary_amount, self.extracted.amounts
-        paid = self.category == DocumentType.REMITTANCE_ADVICE and main is not None
-        return not (paid and (len(amounts) == 1 or abs(sum(amounts) - 2 * main) < 0.005))
+        return _amount_unclear(self.category, self.extracted)
 
     @property
     def amount_shown(self) -> str:
         return "" if self.amount_unclear else self.extracted.primary_amount_text
+
+
+def _asked_about(category: DocumentType, extracted: ExtractedFields) -> list[str]:
+    numbers = extracted.invoice_numbers
+    no_bill = category not in (DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT)
+    return numbers if no_bill and len(numbers) > 1 and not extracted.several and not extracted.taught else []
+
+
+def _amount_unclear(category: DocumentType, extracted: ExtractedFields) -> bool:
+    if not _asked_about(category, extracted):
+        return False
+    main, amounts = extracted.primary_amount, extracted.amounts
+    paid = category == DocumentType.REMITTANCE_ADVICE and main is not None
+    return not (paid and (len(amounts) == 1 or abs(sum(amounts) - 2 * main) < 0.005))
+
+
+def amount_on_lists(category: DocumentType, extracted: ExtractedFields) -> float | None:
+    """The amount a list shows for an email, or None: what its row carries, and what the Amounts filter keeps."""
+    return None if _amount_unclear(category, extracted) else extracted.primary_amount
 
 
 # How the task for an invoice whose total is a credit starts.

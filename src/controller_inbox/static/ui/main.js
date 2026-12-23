@@ -2,10 +2,11 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
+import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
-import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
+import { alsoWaiting, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
@@ -341,7 +342,8 @@ function renderTop() {
 }
 
 async function stopJob(event) {
-  event.currentTarget.disabled = true;
+  const button = event.currentTarget;
+  if (!claim(button)) return;
   S.jobSeq += 1; // a status fetched before the click mustn't bring the button back
   try {
     const reply = await postJSON("/api/process/stop");
@@ -352,6 +354,7 @@ async function stopJob(event) {
       renderTop();
     }
   } catch (error) {
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -583,8 +586,11 @@ function refreshHeader() {
   // The box being typed in and the quick filters stay as they are (renderItems counts those); the title, its links and
   // the line under it are drawn again, with the keys left where they were.
   const at = document.activeElement;
-  const link = at && $(".list-title", old).contains(at) ? at.getAttribute("href") : "";
+  const inTitle = Boolean(at) && $(".list-title", old).contains(at);
+  const link = inTitle ? at.getAttribute("href") : "";
+  const onHeading = inTitle && at.tagName === "H1";
   $(".list-title", old).replaceWith($(".list-title", fresh));
+  if (onHeading) takeKeys($(".list-title h1", old));
   if (link) $(`.list-title a[href="${CSS.escape(link)}"]`, old)?.focus({ preventScroll: true });
   const said = $(".list-sub", fresh);
   $(".list-sub", old)?.remove();
@@ -614,6 +620,17 @@ window.addEventListener("beforeprint", () => {
   }, { once: true });
 });
 
+/** Grey shapes while a list is on its way. While new mail is being read it can take several seconds: said, then. */
+function waitingList() {
+  const box = h("div", null, skeletonList());
+  setTimeout(() => {
+    if (box.isConnected && S.meta && S.meta.job.state === "running")
+      box.prepend(h("p", { class: "muted small", role: "status" }, "CloseDesk is reading new mail, so this list takes a little longer."));
+  }, BUSY_SAID_MS);
+  return box;
+}
+const BUSY_SAID_MS = 2000;
+
 function renderItems() {
   const body = $(".list-body", listPane);
   if (!body) return;
@@ -623,7 +640,7 @@ function renderItems() {
     return;
   }
   if (!items) {
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   if (S.list.loading) {
@@ -632,7 +649,7 @@ function renderItems() {
       chip.classList.toggle("on", chip.dataset.filter === S.filter);
       chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     }
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   // A filter that is only there while it has rows, and has none left: back to all of them.
@@ -702,7 +719,11 @@ function renderItems() {
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
+    // The last row went with the keys on it (brought back from Later, say): they go to the list's heading.
+    const held = body.contains(document.activeElement);
     replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more, foot);
+    const heading = held && $("h1", listPane);
+    if (heading) takeKeys(heading);
     drawPosition();
     return;
   }
@@ -886,8 +907,9 @@ function inPlace(items) {
 function loadMore(spec) {
   S.rows = Infinity; // asked for a page at a time, and all of it drawn
   S.want.set(spec.key, S.list.items.length + pageOf(spec));
-  for (const button of listPane.querySelectorAll(".list-more button")) button.disabled = true;
-  return ensureList(spec.key, { force: true, quiet: true });
+  const buttons = [...listPane.querySelectorAll(".list-more button")];
+  for (const button of buttons) claim(button);
+  return ensureList(spec.key, { force: true, quiet: true }).finally(() => buttons.forEach(release));
 }
 
 const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
@@ -899,7 +921,7 @@ let stepTimer = 0;
 /** At the last of the rows sent so far, the keys ask for the next page, as Load more does. */
 function moreBelow() {
   const button = $(".list-more button", listPane);
-  if (button && !button.disabled) button.click();
+  if (button && button.getAttribute("aria-disabled") !== "true") button.click();
 }
 
 function move(dir) {
@@ -1209,6 +1231,24 @@ function drawEmail({ keepScroll = false } = {}) {
   if (give && document.activeElement === document.body) give();
 }
 
+/** In the place of an email that isn't here any more (the sample making way for your own mail, one deleted in
+    Outlook), with what was typed about it and not saved, so none of it goes without a word. */
+function goneView(id, retry = null) {
+  const view = errorView("That email isn't here any more.", retry);
+  const typed = typedAbout(id);
+  if (typed.length) view.append(h("p", null, "What you typed about it wasn't saved. Copy anything you still need:"));
+  for (const [what, words] of typed) view.append(h("label", { class: "gone-typed" }, what, h("textarea", { class: "draft-text", rows: "4", readonly: true }, words)));
+  return view;
+}
+
+/** The open email was removed: it leaves the screen. */
+function showGone(id) {
+  S.email = null;
+  chat.setScope(null);
+  document.title = "CloseDesk";
+  setReader(goneView(id), "error");
+}
+
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
@@ -1225,7 +1265,8 @@ async function showEmail(id, file, tab) {
     } catch (error) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
-        setReader(errorView(error.status === 404 ? "That email isn't here any more." : inSentence(error, (why) => `Couldn't open it (${why}).`), () => showEmail(id, file, tab)), "error");
+        const again = () => showEmail(id, file, tab);
+        setReader(error.status === 404 ? goneView(id, again) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
       }
       return null;
     }
@@ -1307,7 +1348,8 @@ async function refreshEmail() {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next check, or opening it again, shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next check, or opening it again, shows it */
   }
 }
 
@@ -1322,7 +1364,8 @@ async function reloadEmail(lists = false) {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next visit shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next visit shows it */
   }
   poll();
 }
@@ -1374,16 +1417,15 @@ async function checkCoding(button) {
 
 /** Write today's digest again: what was done since it was written comes off it. */
 async function rebuildDigest(button) {
-  if (button.disabled) return;
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     await postJSON("/api/digest/rebuild");
     toast("Today's digest is written again.");
     if (S.route.view === "digest") showDigest(S.route.date);
   } catch (error) {
-    button.disabled = false;
     toast(error.message, { tone: "error" });
   }
+  release(button);
 }
 
 // What a run started in Settings is called until the next look at it.
@@ -1982,7 +2024,7 @@ function setTask(actionId, status, item = null) {
       }
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
-    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
+    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back, undo: true }),
     message: (result) => result.message || (status === "done" ? taskSaid(result, title) : "Task reopened."),
     short: status === "done" ? taskSaid({}, title) : title ? stop(`Task reopened: ${called(title)}`) : "Task reopened.",
     changed: () => {
@@ -2047,12 +2089,12 @@ const filedDone = (ids, button) =>
 
 /** Put back those marked done together, while the day lasts: the message with Undo goes after a few seconds. */
 async function undoFiled(button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     afterChange((await postJSON("/api/today/filed/done", { undo: true })).counts);
     toast("Put back: the filed emails you had marked done.");
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
   poll();
@@ -2073,7 +2115,7 @@ function showGroup(group) {
 
 /** Mark the long past due bills done, with Undo. */
 async function clearOldBills(button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     const done = await onItsWay(postJSON("/api/bills/old/done"));
     billsChanged(done.counts);
@@ -2087,7 +2129,7 @@ async function clearOldBills(button) {
       }
     }, 8000);
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -2124,12 +2166,22 @@ function setBill(item, mark) {
 
 /** A bill to pay after all: Undo, and Put back in "Taken off this list". */
 async function putBillBack(bill, button) {
-  if (button) button.disabled = true;
+  // Busy, not switched off, which would drop the keys.
+  if (button && button.getAttribute("aria-disabled")) return;
+  if (button) button.setAttribute("aria-disabled", "true");
   try {
     billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+    // Pressed from the keys, its button goes with it: on to the restored row, where Enter only opens it. Never to the
+    // next Put back.
+    if (button && button.matches(":focus-visible") && S.list?.spec.kind === "bill") {
+      await ensureList(S.list.spec.key, { force: true, quiet: true });
+      S.sel = `${bill.id}#${bill.key || ""}`;
+      updateSelection();
+      focusList();
+    }
     return true;
   } catch (error) {
-    if (button) button.disabled = false;
+    if (button) button.removeAttribute("aria-disabled");
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
@@ -2159,7 +2211,7 @@ async function payMark(mark) {
 /** Ask until when to put an email away. */
 async function askLater(id) {
   try {
-    overlays.later(await getJSON(`/api/mail/${enc(id)}/later`), (until) => setLater(id, until));
+    overlays.later(await getJSON(`/api/mail/${enc(id)}/later`), (until, saved) => setLater(id, until, { saved }));
   } catch (error) {
     toast(error.message, { tone: "error" });
   }
@@ -2167,7 +2219,7 @@ async function askLater(id) {
 
 /** Put an email away until a day, or bring it back (""). The day can be refused, so the rows go once the server has
     said yes: every row of the email in the list shown, but on All mail and in search, where it stays and says so. */
-async function setLater(id, until, { undo = false, putBack = null } = {}) {
+async function setLater(id, until, { undo = false, putBack = null, saved = null } = {}) {
   let result;
   try {
     result = await onItsWay(postJSON(`/api/mail/${enc(id)}/later`, { until, undo }));
@@ -2175,6 +2227,7 @@ async function setLater(id, until, { undo = false, putBack = null } = {}) {
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
+  if (saved) saved(); // the dialog goes before anything on the page moves
   const spec = S.list && S.list.spec;
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
@@ -2229,11 +2282,14 @@ function takeKeys(target) {
 }
 
 const CHECK_FIRST = "Held as possible payment fraud: check it by phone first.";
+const MARKED_HELD = "You marked this email as fraud, so it stays in sight.";
 
 function laterSelected() {
   const { email, item } = underKeys();
   if (!email && !item) return;
-  if (email ? email.locked : item.data.locked || needsReview(item)) return email ? showCheck(CHECK_FIRST) : toast(CHECK_FIRST);
+  const data = email || item.data;
+  const why = data.said_fraud || markedFraud(data) ? MARKED_HELD : CHECK_FIRST;
+  if (email ? email.locked : item.data.locked || needsReview(item)) return email ? showCheck(why) : toast(why);
   askLater(email ? email.id : item.emailId);
 }
 
@@ -2277,6 +2333,19 @@ function shortcutNote(meta) {
   if (meta.shortcut_note) toast(meta.shortcut_note, { ms: 20000 });
 }
 
+/** CloseDesk's folder is synced, on a network drive or open on another computer (app.html): kept as it is now on a
+    page left open. A warning that is new opens the line again if it was closed. */
+function folderWarnings(said = []) {
+  const box = $("#folder-warning");
+  const lines = Array.from(box.querySelectorAll("p"));
+  const shown = lines.map((line) => line.textContent);
+  if (shown.length === said.length && said.every((text, i) => text === shown[i])) return;
+  if (said.some((text) => !shown.includes(text))) box.open = true;
+  lines.forEach((line) => line.remove());
+  box.append(...said.map((text) => h("p", { role: "alert" }, text)));
+  box.hidden = !said.length;
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -2292,6 +2361,7 @@ async function poll() {
   try {
     const meta = await getJSON("/api/state");
     shortcutNote(meta);
+    folderWarnings(meta.folder_warnings);
     if (seq !== S.jobSeq) throw new Error("a job started while this was on its way: ask again");
     const before = S.meta;
     if (before && before.whose && !isMine(meta.whose || {}, before.whose)) {
@@ -2491,8 +2561,9 @@ function finished(job) {
     const unread = ((result.outlook && result.outlook.failed) || []).length > 0;
     // An automatic sync that found nothing new says nothing.
     if (!result.quiet || !(job.about && job.about.auto) || failed) {
-      const said = `${result.message || "Outlook synced."}${load ? ` ${load.message}` : ""}${stopped}`;
-      toast(said, { tone: failed || unread ? "error" : "ok", ms: load || stopped || unread ? 12000 : 7000 });
+      const halted = result.stop_note ? ` ${result.stop_note}` : "";
+      const said = `${result.message || "Outlook synced."}${load ? ` ${load.message}` : ""}${stopped}${halted}`;
+      toast(said, { tone: failed || unread ? "error" : "ok", ms: load || stopped || halted || unread ? 12000 : 7000 });
     }
     return;
   }
@@ -2509,21 +2580,22 @@ function finished(job) {
   // would leave the person who just put them there guessing.
   const left = result.files_left ? ` ${result.files_left}` : "";
   const gone = result.sample_note ? ` ${result.sample_note}` : "";
-  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}`;
+  const halted = result.stop_note ? ` ${result.stop_note}` : ""; // what Stop left for next time
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}${halted}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
   // The start loaded a model in LM Studio (or couldn't, and says why).
   const load = result.model_load || null;
   // No model was running: said only to someone whose mail one has read, as the classic page does.
-  const without = !result.model && !load && S.meta && S.meta.counts && S.meta.counts.read_by_bionic;
+  const without = !result.model && !load && !result.stop_note && S.meta && S.meta.counts && S.meta.counts.read_by_bionic;
   const loaded = load ? ` ${load.message}` : without ? " No local model was running, so your mail was sorted without it." : "";
   // The model stopped reading partway (it ran out of memory, say): why, and what to do, never a toast that says all
   // is well while the mail waits unread.
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped || cloud);
-  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left ? 12000 : 6000 });
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted ? 12000 : 6000 });
   // A file that can't be read is moved aside, not retried: which, and Today says why and what to do.
   toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }
@@ -2547,14 +2619,15 @@ async function syncOutlook() {
 }
 
 async function loadSample(event) {
-  event.currentTarget.disabled = true;
+  const button = event.currentTarget; // gone from the event once it has waited
+  if (!claim(button)) return;
   try {
     await postJSON("/api/settings/sample");
     keysAfterReload();
     // The whole mailbox changed: start again on Today, as Settings does.
     location.assign("/app");
   } catch (error) {
-    event.currentTarget.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -2563,14 +2636,14 @@ async function loadSample(event) {
    the one answering and stops the suggestion. */
 async function modelTipAction(path, body, button, busyText) {
   const label = button.textContent;
-  button.disabled = true;
+  if (!claim(button)) return;
   button.textContent = busyText;
   try {
     const reply = await postJSON(path, body);
     toast(reply.message, { tone: "ok" });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 12000 });
-    button.disabled = false;
+    release(button);
     button.textContent = label;
   }
   // The state's version changes with the suggestion: Today (and a phone's list) is drawn again without it.
@@ -2609,7 +2682,7 @@ function keepModel(tip, button) {
 
 /* Today's question after an update, whether to sort the mail again: begun, or put away. */
 async function sortAgain(answer, button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     const reply = await postJSON("/api/sort-again", { answer });
     toast(reply.message, { ms: 7000 });
@@ -2619,7 +2692,7 @@ async function sortAgain(answer, button) {
       renderTop();
     }
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error", ms: 9000 });
   }
   // Today is drawn again without the question.
@@ -2877,7 +2950,16 @@ document.addEventListener("keydown", (event) => {
     goPending = 0;
     if (GO[key]) {
       event.preventDefault();
+      const nowhere = document.activeElement === document.body;
       navigate(GO[key]);
+      // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
+      if (nowhere && !ws.classList.contains("doc") && listPane.offsetParent) {
+        if ($(".items", listPane)) focusList();
+        else {
+          S.toList = true;
+          listPane.focus({ preventScroll: true });
+        }
+      }
     }
     return;
   }

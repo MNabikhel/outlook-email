@@ -382,7 +382,7 @@ def test_safe_url_refuses_backslash_protocol_relative_links():
     pattern = re.search(r"const SAFE_URL = (/.*/[a-z]*);", source).group(1)
     tries = ["/app", "/inbox/x?y=1", "#top", "mailto:a@b.c", "//evil.example", "/\\evil.example", "/\t/evil.example", "\\\\evil", "javascript:alert(1)", "https://evil.example"]
     script = f"const re = {pattern};\nconsole.log(JSON.stringify({json.dumps(tries)}.map(u => re.test(u))));\n"
-    result = json.loads(subprocess.run([node, "-e", script], capture_output=True, text=True, check=True).stdout)
+    result = json.loads(subprocess.run([node, "-e", script], capture_output=True, encoding="utf-8", check=True).stdout)
     assert result == [True, True, True, True, False, False, False, False, False, False]
 
 
@@ -407,7 +407,7 @@ def test_classic_file_page_refuses_a_blocked_emails_file(client, mail):
     refused = client.get(f"/inbox/{scam.id}/files/1")
     assert refused.status_code == 403
     assert "8899" not in refused.text and "Remit to account" not in refused.text
-    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email"})
+    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email", "release": "1"})
     opened = client.get(f"/inbox/{scam.id}/files/1")
     assert opened.status_code == 200 and "Remit to account" in opened.text
 
@@ -542,7 +542,7 @@ def test_sample_reload_is_refused_while_mail_is_processing(settings: Settings, s
     with run_lock(settings):  # another process's run holds the lock
         assert client.post("/demo/reload", headers=SAME).headers["location"] == "/settings?notice=sample-busy"
     assert store.counts()["emails"] == 0
-    assert client.post("/demo/reload", headers=SAME).headers["location"] == "/"
+    assert client.post("/demo/reload", headers=SAME).headers["location"] == "/?notice=sample-loaded"
 
 
 # The flag filter is applied before the row limit.
@@ -929,33 +929,35 @@ def test_the_full_email_page_marks_done_and_undoes_it(client, loaded):
 
 
 def _digests(store, count, first=date(2026, 1, 1)):
-    for i in range(count):
-        day = first + timedelta(days=i)
-        build_digest(store, as_of=day, generated_at=datetime.combine(day, datetime.min.time(), timezone.utc))
+    with store.kept_open():  # opening and closing the database for each day took much of the time on Windows
+        for i in range(count):
+            day = first + timedelta(days=i)
+            build_digest(store, as_of=day, generated_at=datetime.combine(day, datetime.min.time(), timezone.utc))
 
 
 def test_every_past_digest_is_listed_and_steps_to_the_ones_beside_it(settings, store):
-    _digests(store, 151)  # Jan 1 to May 31
+    _digests(store, 102)  # Jan 1 to April 12: more than the 100 a page shows
     client = TestClient(create_app(settings, store))
     old = client.get("/digest?date=2026-01-02").text
     assert 'href="/digest?date=2026-01-01"' in old and 'href="/digest?date=2026-01-03"' in old
     seen, path = [], "/digests"
     while path:
         page = client.get(path).text
-        assert "of 151" in page
+        assert "of 102" in page
         seen += re.findall(r'class="subj" href="/digest\?date=([\d-]+)"', page)
         more = re.search(r'<a href="(/digests\?page=\d+)">Show 100 more</a>', page)
         path = more and more.group(1)
-    assert len(seen) == 151 and seen == sorted(set(seen), reverse=True)
+    assert len(seen) == 102 and seen == sorted(set(seen), reverse=True)
 
 
 def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loaded):
     base = loaded.get_email("demo-newsletter")
-    for i in range(230):
-        email = copy.deepcopy(base)
-        email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
-        loaded.upsert_email(email)
-        loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00")
+    with loaded.transaction() as conn:  # saved together: one at a time took most of the test's time on Windows
+        for i in range(230):
+            email = copy.deepcopy(base)
+            email.id, email.read_as, email.attachments, email.actions, email.subject = f"caution-{i}", b"", [], [], f"Caution {i:03d}"
+            loaded.upsert_email(email, conn=conn)
+            loaded.save_fraud_check(email.id, level="caution", score=30, signals=[], at="2026-09-22T12:00:00+00:00", conn=conn)
     client = TestClient(create_app(settings, loaded))
     total = len(loaded.flagged(limit=1000))
     assert total >= 230
@@ -972,7 +974,7 @@ def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loa
 def test_a_row_you_cleared_says_cleared_not_held(client, loaded):
     """Held rows say "Held", the word the lists use. One you let go isn't held any more."""
     assert ">Held</span>" in client.get("/fraud").text
-    client.post("/inbox/demo-bec-wire/fraud", data={"choice": "safe"})
+    client.post("/inbox/demo-bec-wire/fraud", data={"choice": "safe", "release": "1"})
     loaded.save_fraud_check("demo-bec-wire", level="high", score=90, signals=[], at="2026-09-22T12:00:00+00:00")
     page = client.get("/fraud").text
     (row,) = [row for row in page.split("<tr")[1:] if 'data-email="demo-bec-wire"' in row]
@@ -988,3 +990,14 @@ def test_mail_from_an_earlier_year_says_the_year(settings, loaded):
     assert "Dec 22, 2025, 3:09pm" in client.get("/inbox/demo-newsletter").text
     detail = client.get("/api/mail/demo-newsletter", headers=PAGE).json()
     assert detail["when_full"] == "Dec 22, 2025, 3:09pm"
+
+
+@pytest.mark.parametrize("break_", ["\u2028", "\u2029", "\x85", "\x0b", "\x0c", "\x1c", "\r\n"])
+def test_rebuilt_eml_with_a_line_break_of_any_kind_in_the_subject_or_name(break_):
+    email = SimpleNamespace(
+        subject=f"Quarterly{break_}review", sender_name=f"Bo{break_}Li", sender_email="bo@li.example",
+        received_at="2026-10-01T09:00:00Z", body_text="The report.",
+    )
+    data = web._rebuilt_eml(email)
+    assert b"Subject: Quarterly review" in data
+    assert b"Bo Li" in data

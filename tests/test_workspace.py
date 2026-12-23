@@ -78,9 +78,10 @@ def test_a_file_name_with_a_bracketed_number_stays_one_link(tmp_path):
     script = tmp_path / "answer.mjs"
     script.write_text(
         f"import {{ formatAnswer }} from {json.dumps((UI / 'format.js').as_uri())};\n"
-        f"console.log(formatAnswer('See Invoice [1].pdf for the total [1].', {json.dumps(sources)}));\n"
+        f"console.log(formatAnswer('See Invoice [1].pdf for the total [1].', {json.dumps(sources)}));\n",
+        encoding="utf-8",
     )
-    html = subprocess.run([node, str(script)], capture_output=True, text=True, check=True).stdout
+    html = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", check=True).stdout
     assert html.count("<a ") == 2 and "<a" not in html.split("Invoice [1].pdf</a>")[0].split("<a ", 2)[-1].split(">", 1)[1]
     assert 'title="Open Invoice [1].pdf">Invoice [1].pdf</a> for the total <a class="cite"' in html
 
@@ -109,9 +110,10 @@ def test_a_cell_cited_in_a_csv_links_to_the_cell(settings, store, tmp_path):
         f"import {{ fileHref }} from {json.dumps((UI / 'format.js').as_uri())};\n"
         f"const [source, file] = [{json.dumps(source)}, {json.dumps(source['files'][0])}];\n"
         "console.log(fileHref(source, file, 'Travel in sheet \"q4.csv\", cell C3 is 300 [1].'));\n"
-        "console.log(fileHref(source, file, \"Travel in 'q4.csv'!C3 is 300 [1].\"));\n"
+        "console.log(fileHref(source, file, \"Travel in 'q4.csv'!C3 is 300 [1].\"));\n",
+        encoding="utf-8",
     )
-    hrefs = subprocess.run([node, str(script)], capture_output=True, text=True, check=True).stdout.split()
+    hrefs = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", check=True).stdout.split()
     assert len(hrefs) == 2
     client = TestClient(web.create_app(settings, store))
     for href in hrefs:
@@ -994,7 +996,7 @@ def test_connecting_outlook_asks_first_and_cancel_reads_nothing(loaded, settings
         dialog = page.wait_for_selector("dialog.consent[open]")
         text = dialog.inner_text()
         assert "It only reads." in text and "deleted or sent" in text and "Read my calendar too" in text
-        assert "(the Inbox and the folders inside it)" in text, "which folders are copied is said before the yes"
+        assert "(the Inbox and the folders inside it, mail received in the last 30 days)" in text, "which folders are copied is said before the yes"
         page.click("dialog.consent button:has-text('Cancel')")
         page.wait_for_selector("dialog.consent", state="detached")
         assert not outlook_sync.config(loaded)["consent"], "cancelled: nothing agreed, nothing read"
@@ -1105,6 +1107,34 @@ def test_a_sync_that_didnt_work_turns_the_card_red_and_connecting_says_copying_o
         page.wait_for_selector("#set-outlook-banner.error", timeout=20000)
 
 
+def test_copying_is_not_said_when_the_sync_failed_before_connecting_was_answered(loaded, settings, page, monkeypatch):
+    # A slow computer: the run had ended, and the page had seen it, before the answer to Connect arrived.
+    from contextlib import contextmanager
+
+    from liveserver import serving
+
+    from controller_inbox import outlook_desktop
+
+    @contextmanager
+    def offline(**_options):
+        raise outlook_desktop.OutlookError("Outlook couldn't find a message just now (The server is busy.).")
+        yield
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", offline)
+    held: list = []
+    with serving(web.create_app(settings, loaded)) as base:
+        page.route("**/api/settings/outlook/connect", lambda route: held.append((route, route.fetch())))
+        page.goto(f"{base}/app/settings#set-outlook")
+        page.click("#set-outlook button:has-text('Connect to Outlook')")
+        page.click("dialog.consent button:has-text('Connect')")
+        page.wait_for_selector("#set-outlook-banner.error", timeout=30000)
+        route, answer = held[0]
+        route.fulfill(response=answer)
+        page.wait_for_selector("#set-outlook [data-status='outlook']:has-text('Connected')", state="attached")
+        page.wait_for_function("() => !document.querySelector('#set-outlook').innerText.includes('is copying your mail')", timeout=20000)
+
+
 # The calendar and the mail about a meeting ----------------------------------------------------------
 _FOCUS = "() => { const e = document.activeElement; return e ? `${e.tagName}.${e.className}|${e.textContent.trim().slice(0, 60)}|${e.getAttribute('href') || ''}` : ''; }"
 
@@ -1205,9 +1235,10 @@ def test_an_answers_meeting_citation_opens_that_meeting_on_its_day(tmp_path):
         f"const sources = {json.dumps(sources)};\n"
         "console.log(formatAnswer('The PBC list walkthrough with the auditors is at 11am [1].', sources));\n"
         "console.log(formatAnswer('Your meetings [1]:\\n- Wed Sep 23, 11am–12pm · PBC list walkthrough with the auditors', sources));\n"
-        "console.log(formatAnswer('Nothing then [1].', [{ ...sources[0], meetings: [] }]));\n"
+        "console.log(formatAnswer('Nothing then [1].', [{ ...sources[0], meetings: [] }]));\n",
+        encoding="utf-8",
     )
-    named, listed, none = subprocess.run([node, str(script)], capture_output=True, text=True, check=True).stdout.splitlines()
+    named, listed, none = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", check=True).stdout.splitlines()
     assert 'href="/app/calendar?view=day&amp;date=2026-09-23&amp;meeting=mtg-b"' in named
     assert 'href="/app/calendar?view=day&amp;date=2026-09-23&amp;meeting=mtg-b"' in listed, "the meeting the answer lists"
     assert 'href="/app/calendar"' in none
@@ -1227,7 +1258,8 @@ def test_a_meeting_over_several_days_says_its_last_day(tmp_path):
         "const m = (start, end) => ({ start, end, all_day: !start.includes('T') });\n"
         "for (const [a, b] of [['2026-10-05T09:00', '2026-10-05T10:30'], ['2026-10-05T22:00', '2026-10-06T02:00'], ['2026-10-05T09:00', '2026-10-06T00:00'],\n"
         "  ['2026-10-05T09:00', '2026-10-07T17:00'], ['2026-10-05T17:00', '2026-10-06T09:00'], ['2026-10-05', '2026-10-06'], ['2026-10-05', '2026-10-08'], ['2026-10-30', '2026-11-03']])\n"
-        "  console.log(`${meetingTime(m(a, b))} | ${meetingWhen(m(a, b))}`);\n"
+        "  console.log(`${meetingTime(m(a, b))} | ${meetingWhen(m(a, b))}`);\n",
+        encoding="utf-8",
     )
     said = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", check=True, env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout.splitlines()
     assert said == [
@@ -1255,9 +1287,10 @@ def test_an_answer_from_the_calendar_says_it_looked_at_your_calendar(tmp_path):
         f"import {{ lookedAt }} from {json.dumps((UI / 'format.js').as_uri())};\n"
         "console.log(lookedAt([{ calendar: true }, { id: 'e1' }]));\n"
         "console.log(lookedAt([{ calendar: true }]));\n"
-        "console.log(lookedAt([{ id: 'e1' }, { id: 'e2' }]));\n"
+        "console.log(lookedAt([{ id: 'e1' }, { id: 'e2' }]));\n",
+        encoding="utf-8",
     )
-    both, calendar, mail = subprocess.run([node, str(script)], capture_output=True, text=True, check=True).stdout.splitlines()
+    both, calendar, mail = subprocess.run([node, str(script)], capture_output=True, encoding="utf-8", check=True).stdout.splitlines()
     assert (both, calendar, mail) == ("Looked at your calendar and 1 email", "Looked at your calendar", "Looked at 2 emails")
 
 

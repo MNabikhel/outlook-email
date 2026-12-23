@@ -502,6 +502,54 @@ def test_stopped_and_started_again_it_goes_on(store, settings, drop, monkeypatch
     assert store.get_state(sort_again.RUN_KEY) == ""
 
 
+def test_closed_half_way_today_offers_to_go_on_and_the_counts_are_kept(store, settings, drop, monkeypatch):
+    """The window closed with no warning (kill -9): nothing on Today said the sorting wasn't finished, and what the
+    first part had changed was left out of the count."""
+    for n in range(1, 6):
+        as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n))
+    monkeypatch.setattr(sort_again, "SAVE_EVERY", 0, raising=False)
+    seen, left_behind = [], []
+
+    def ends_here():
+        if len(seen) < 3:
+            return False
+        left_behind.append(store.get_state(sort_again.RUN_KEY))  # what is on disk if it ends now, after three
+        return True
+
+    sort(store, settings, on_progress=lambda stage, n, total, note: stage == "sorting" and seen.append(n), should_stop=ends_here)
+    assert "You stopped" in sort_again.offer(store)["message"]
+    store.set_state(sort_again.RUN_KEY, left_behind[0])
+    offered = sort_again.offer(store)
+    assert offered and offered["count"] == 2 and "cut off" in offered["message"]
+    assert sort_again.describe(store)["button"] == "Go on sorting"
+    sort_again.answered(store)  # "Not now"
+    assert sort_again.offer(store) is None
+    # The last note can be a few emails behind what was sorted: the count isn't.
+    store.set_state(sort_again.RUN_KEY, json.dumps({**json.loads(left_behind[0]), "sorted": 1}))
+    done = sort(store, settings)
+    assert done["message"] == "5 emails sorted again. 5 changed folder, 5 tasks went."
+    assert sort_again.offer(store) is None
+
+
+def test_stopped_by_you_today_offers_to_go_on_until_answered(store, settings, drop):
+    """The Stop button left the rest of the mail as it was, and Today said nothing about it: only Settings did."""
+    for n in range(1, 6):
+        as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n))
+    seen = []
+    watch = lambda stage, n, total, note: stage == "sorting" and seen.append(n)
+    sort(store, settings, on_progress=watch, should_stop=lambda: len(seen) == 2)
+    offered = sort_again.offer(store)
+    assert offered and offered["count"] == 3
+    assert offered["message"] == "You stopped sorting your mail again. Go on with the 3 emails still to do?"
+    seen.clear()
+    sort(store, settings, on_progress=watch, should_stop=lambda: len(seen) == 1)  # stopped once more
+    assert sort_again.offer(store)["count"] == 2
+    sort_again.answered(store)  # "Not now"
+    assert sort_again.offer(store) is None and sort_again.describe(store)["button"] == "Go on sorting"
+    assert sort(store, settings)["message"] == "5 emails sorted again. 5 changed folder, 5 tasks went."
+    assert sort_again.offer(store) is None
+
+
 def test_an_email_looked_at_twice_is_counted_once(store, settings, drop):
     """The first email's bill is misread, so the second is looked at once more after it: two emails, never three."""
     receipt = as_a_bill(store, drop("Payment received", RECEIPT, day=16))
@@ -604,6 +652,14 @@ def test_it_is_asked_again_only_by_a_version_that_reads_differently(store, setti
     monkeypatch.setattr(sort_again, "READING_VERSION", READING_VERSION + 1)
     monkeypatch.setattr(store, "read_before_count", lambda: 1)
     assert sort_again.offer(store)
+
+
+def test_mail_the_released_version_read_is_offered(store, settings, drop):
+    """Version 3 is what was released before the warnings of this one: its mail is offered, also where Today asked then."""
+    email = drop("Invoice 7710", INVOICE)
+    store.set_read_version(email.id, 3)
+    store.set_state(sort_again.ASKED_KEY, "3")
+    assert sort_again.offer(store)["count"] == 1
 
 
 def test_an_empty_mailbox_and_the_sample_are_not_asked_about(store, settings, loaded):
@@ -749,6 +805,9 @@ def test_stop_and_go_on_from_settings(app, store, drop, monkeypatch):
     go.set()
     result = finished(app)["result"]
     assert result["stopped"] and result["left"] == 1
+    today = app.get("/api/state", headers=PAGE).json()["sort_again"]
+    assert today["count"] == 1 and "You stopped" in today["message"]
+    assert "You stopped" in app.get("/").text.split('id="sort-offer"')[1]
     offered = app.get("/api/settings", headers=PAGE).json()["sort_again"]
     assert offered["button"] == "Go on sorting" and "1 email sorted again so far, 1 still to go." in offered["message"]
     app.post("/api/sort-again", json={"answer": "yes"}, headers=PAGE)
@@ -800,3 +859,54 @@ def test_today_asks_in_a_browser_and_says_what_changed(store, settings, drop, pa
         page.wait_for_function("() => location.pathname === '/app/fraud'")
         page.goto(f"{site}/app/settings#set-outlook")
         assert "Your mail was all read by this version." in page.locator("#set-sort-again").inner_text()
+
+
+@pytest.mark.browser
+def test_stopped_in_a_browser_today_offers_to_go_on_without_a_reload(store, settings, drop, page, monkeypatch):
+    import threading
+
+    from playwright.sync_api import expect
+
+    from controller_inbox.web import create_app
+    from liveserver import serving
+
+    for n in range(1, 3):
+        as_a_bill(store, drop(f"Payment received {n}", RECEIPT.replace("5521", f"55{n}1"), day=10 + n))
+    reading, go = threading.Event(), threading.Event()
+    real = sort_again.read_again
+
+    def slow(*args, **kwargs):
+        reading.set()
+        assert go.wait(20)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sort_again, "read_again", slow)
+    app = create_app(settings, store)
+    with serving(app) as site:
+        page.goto(f"{site}/app")
+        offer = page.locator(".sort-offer:visible")
+        offer.get_by_role("button", name="Sort again").click()
+        assert reading.wait(20)
+        expect(offer).to_have_count(0)
+        assert page.request.post(f"{site}/api/process/stop", headers={**PAGE, "Origin": site}).ok
+        go.set()
+        expect(offer).to_contain_text("You stopped sorting your mail again. Go on with the 1 email still to do?", timeout=20000)
+        offer.get_by_role("button", name="Sort again").click()
+        expect(offer).to_have_count(0)
+        expect(page.locator("body")).to_contain_text("2 emails sorted again.", timeout=20000)
+
+
+def test_a_due_day_that_moved_is_said(store, settings, drop):
+    email = drop("Contract", "Hi Dana,\n\nPlease send the W-9 for the new cleaner by December 23.\n\nThanks, Kim")
+    (ask,) = email.actions
+    assert ask.due_date == "2026-12-23"
+    ask.due_date = "2026-12-22"  # the day the older version, or the zone it ran in, gave it
+    store.upsert_email(email)
+    aged(store)
+    result = sort(store, settings)
+    assert store.get_email(email.id).actions[0].due_date == "2026-12-23"
+    assert result["days"] == 1 and result["message"] == "1 email sorted again. 1 due day changed."
+
+
+def test_two_due_days_that_moved_are_counted():
+    assert sort_again.said({"sorted": 2, "days": 2}) == "2 emails sorted again. 2 due days changed."

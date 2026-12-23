@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -24,8 +25,10 @@ from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
 from controller_inbox import backups, config, links, long_scans, sealed, tnef, trouble, unread_files
+from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
+from controller_inbox.digest import write_digest_files
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
@@ -68,6 +71,9 @@ def ingest_folder(
     settings.ensure_data_dir()
     report = report if report is not None else {}
     report.update({"read": 0, "already_read": 0, "failed": [], "waiting": [], "left": ""})
+    from controller_inbox.pipeline import finish_filing
+
+    finish_filing(store, settings, now=now)
     records = []
     seen: set[str] = set()
     batches = collect_batches(settings, report["waiting"])
@@ -106,7 +112,9 @@ def ingest_folder(
             # back the tasks the user snoozed, and a copy without a subject or date would rename and redate it.
             if not raw.attachments and (raw.id in seen or existing is not None):
                 report["already_read"] += 1
-                _file_away(store, settings, path, owned, raw.id if existing is not None and not existing.source_path else "")
+                # A path that leads nowhere was noted just before CloseDesk was closed, ahead of the move.
+                unplaced = existing is not None and not (existing.source_path and os.path.exists(existing.source_path))
+                _file_away(store, settings, path, owned, raw.id if unplaced else "")
                 continue
             if raw.id in seen:
                 records = [item for item in records if item.id != raw.id]
@@ -115,7 +123,7 @@ def ingest_folder(
                 # Only once a real message has parsed, so a bad file cannot empty the board.
                 sample_checked = True
                 if not store.real_mail_count():
-                    cleared = store.clear_sample()
+                    cleared = remove_sample(store, settings)
                     report["sample_cleared"] = cleared
             # The files are saved first: an email is only stored once everything that came with it is.
             write_extracted(settings, raw)
@@ -259,15 +267,62 @@ def _named_few(names: list[str], most: int = 3) -> str:
     return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
+def remove_sample(store: Store, settings: Settings) -> int:
+    """Remove the sample mailbox and the files CloseDesk wrote for it: its emails' kept files, and the digest files that
+    tell of sample mail only. Anything else in those folders stays, and so does a file another program has open."""
+    sample = store.sample_files()
+    cleared = store.clear_sample()
+    if not cleared:
+        return 0
+    for email_id, files in sample.items():
+        folder = kept_folder(settings, email_id)
+        for filename, fingerprint in files:
+            path = folder / safe_filename(filename)
+            try:
+                # Only as CloseDesk wrote it: one saved over since is someone's own.
+                if sha256_bytes(path.read_bytes()) == fingerprint:
+                    path.unlink()
+            except OSError:
+                log.info("%s was left where it is", path, exc_info=True)
+        with contextlib.suppress(OSError):
+            folder.rmdir()  # only when nothing is left in it
+    for told in settings.digest_dir.glob("*.json"):
+        try:
+            named = set(_emails_named(json.loads(told.read_text(encoding="utf-8"))))
+            if named and named <= sample.keys():
+                for kind in (".md", ".html", ".json"):
+                    told.with_suffix(kind).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            log.info("%s was left where it is", told, exc_info=True)
+    return cleared
+
+
+def _emails_named(part):
+    """The ids of the emails a digest's saved figures name."""
+    if isinstance(part, dict):
+        # A task's row has its own "id" beside the email's: an email's row has only "id".
+        email_id = part.get("email_id") or part.get("id")
+        if isinstance(email_id, str) and email_id:
+            yield email_id
+        part = list(part.values())
+    if isinstance(part, list):
+        for one in part:
+            yield from _emails_named(one)
+
+
 def restore_sample(store: Store, settings: Settings, report: dict, now: datetime | None) -> bool:
     """The first real message failed after the sample was cleared: put the sample back, so a bad
     file never leaves an empty board. Returns whether the sample check is still done."""
     if store.real_mail_count():
         return True
+    from controller_inbox.cli import DEMO_NOW, make_digest
     from controller_inbox.pipeline import ingest_demo
 
     try:
         ingest_demo(store, settings, now=now)
+        # Its digest went with it too (``remove_sample``), so it is written again, as loading the sample writes it.
+        as_of = local_today(settings.tz, DEMO_NOW)
+        write_digest_files(make_digest(store, settings, as_of=as_of, now=DEMO_NOW.astimezone(settings.tz)), settings.digest_dir, as_of.isoformat())
     except Exception:
         log.warning("Couldn't restore the sample mailbox", exc_info=True)
     report.pop("sample_cleared", None)
@@ -437,6 +492,10 @@ def _parse_message(path: Path) -> RawMessage:
 
 EMPTY_FILE = "This file is empty: nothing was saved in it. Save it again and drop the new copy in."
 
+DAMAGED_MSG = "This Outlook message couldn't be opened: it is damaged or cut short, or isn't a message at all."
+NOT_AN_EMAIL = "This file is not an email: it may be another kind of file named .eml, or damaged."
+_MAIL_HEADERS = {"from", "to", "subject", "date", "message-id", "received", "content-type", "mime-version"}
+
 
 def parsed_mail(data: bytes, *, headers_only: bool = False):
     """A MIME message from its bytes. A file can hold more than the message as it was sent: a byte-order mark or blank
@@ -455,6 +514,9 @@ def _parse_eml(path: Path) -> RawMessage:
     if not data.strip():
         raise unread_files.NotForReading(EMPTY_FILE)
     parsed = parsed_mail(data)
+    # Read as it came, noise or a PDF would be listed as an email with no sender and nonsense for words.
+    if (b"\x00" in data or data.startswith((b"%PDF-", b"PK\x03\x04"))) and not _MAIL_HEADERS & {key.lower() for key in parsed.keys()}:
+        raise ValueError(NOT_AN_EMAIL)
     subject = _header(parsed, "subject")
     sender_name, sender_email = _split_address(_address_header(parsed, "from"))
     received = _email_date(parsed.get("date"))
@@ -699,8 +761,22 @@ def open_msg(source: str | bytes):
     return extract_msg.Message(source, errorBehavior=ErrorBehavior.SUPPRESS_ALL)
 
 
+def _open_dropped_msg(path: Path):
+    """``open_msg`` for a dropped file, with plain words for one that is empty or not a whole message."""
+    if not path.stat().st_size:
+        raise unread_files.NotForReading(EMPTY_FILE)
+    try:
+        return open_msg(str(path))
+    except (PermissionError, MemoryError, RuntimeError):
+        raise
+    except Exception as exc:
+        if getattr(exc, "errno", None):  # the disk or the folder, not what the file holds
+            raise
+        raise ValueError(DAMAGED_MSG) from exc
+
+
 def parse_msg(path: Path) -> RawMessage:
-    message = open_msg(str(path))
+    message = _open_dropped_msg(path)
     try:
         subject = message.subject or ""
         sender_name, sender_email = _split_address(message.sender or "")
@@ -831,7 +907,9 @@ def _decode_with(data: bytes, charset: str | None) -> str:
     if name in ("", "us-ascii", "ascii", "ansi_x3.4-1968"):
         return decode_text(data)
     try:
-        return data.decode(name, errors="replace")
+        text = data.decode(name, errors="replace")
+        # utf-7 can give half a character pair alone, which nothing can store.
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
     except LookupError:
         return decode_text(data)
 
@@ -1226,7 +1304,7 @@ def _split_address(raw: str) -> tuple[str, str]:
         brackets = list(re.finditer(r"<([^<>]+)>", raw))
         if not brackets:
             # Several addresses ("a@evil.com, b@taz.com"): the first, so a trusted one listed after it isn't taken.
-            first = re.search(r"[^\s,;<>\"]+@[^\s,;<>\"]+", raw)
+            first = re.search(r"(?<![^\s,;<>\"])[^\s,;<>\"]+@[^\s,;<>\"]+", raw)
             return (raw, first.group(0)) if first else (raw, "")
         email = brackets[-1].group(1).strip()
         name = raw[: brackets[-1].start()].strip().strip('"')
@@ -1313,6 +1391,7 @@ _NEW_IN_22 = {
 _REREAD = {".pdf", ".pptx", ".xlsx", ".xlsm", ".xls", ".csv", ".tsv"} | _NEW_IN_22
 # What version 24 reads differently: words a Word file hides, and a workbook's days that were numbers (2015 to 2040).
 _HIDES_WORDS = {".docx", ".docm", ".dotx"}
+_HIDES_WORDS_TOO = {".rtf", ".doc", ".xml"}  # from version 25
 _A_DAY_AS_A_NUMBER = when_used(r"(?<![\d.,])(?:4[2-9]|5[01]),?\d{3}(?![.,]?\d)")
 _MAX_REREAD_BYTES = 40_000_000
 
@@ -1425,6 +1504,8 @@ def reread_attachments(
                     if email is not None:  # what the better reader found may be a reason to hold it
                         ctx = ctx or fraud.trust_context(store, settings)
                         fraud.check_read(store, settings, email, [(filename, new)], ctx=ctx)
+                    if not changed:
+                        store.set_state("figures_read", "")  # said first: after a kill nothing below is run
                     store.set_attachment_text(attachment_id, new)
                     changed += 1
             if index > len(again):
@@ -1458,13 +1539,18 @@ def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
     euro sign that was lost from some PDFs, whose figures then had no sign at all; version 22 only reads Word files, web
     pages saved as .xls and the kinds in ``_NEW_IN_22`` differently; version 23 only parts the cells of a .tsv elsewhere
     (and reads turned pages, which a file's old text can't tell); version 24 says which words a Word file hides, and writes
-    a day that a workbook has as a number ("46374") as a day. A later version that reads files differently must leave this
+    a day that a workbook has as a number ("46374") as a day; version 25 says which words the older kinds of Word file
+    hide, and keeps the later pages of a very long PDF that ask for money. A later version that reads files differently must leave this
     out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    if READER_VERSION != "24" or before not in ("19", "20", "21", "22", "23"):
+    if READER_VERSION != "25" or before not in ("19", "20", "21", "22", "23", "24"):
         return False
     suffix = Path(filename).suffix.lower()
+    if suffix in _HIDES_WORDS_TOO or (suffix == ".pdf" and STOPPED in text[-200:]):
+        return False
+    if before == "24":
+        return True
     if suffix in _HIDES_WORDS or (suffix in (".xlsx", ".xlsm", ".xls") and _A_DAY_AS_A_NUMBER.search(text)):
         return False
     if before == "23":
@@ -1600,7 +1686,8 @@ def _file_away(store: Store, settings: Settings, path: Path, owned: list[Path], 
     """Archive a read message's files, noting where it went on ``email_id`` (when given). Returns where it went.
     Its email is on the board by now, so a failure here is logged rather than reported as an unreadable file."""
     try:
-        archived = _archive(settings, owned)
+        note = (lambda target: store.set_source_path(email_id, str(target.resolve()))) if email_id else None
+        archived = _archive(settings, owned, note)
         if archived and archived[0]:
             if email_id:
                 store.set_source_path(email_id, str(archived[0]))
@@ -1610,23 +1697,29 @@ def _file_away(store: Store, settings: Settings, path: Path, owned: list[Path], 
     return None
 
 
-def _archive(settings: Settings, paths: list[Path]) -> list[Path | None]:
+def _archive(settings: Settings, paths: list[Path], note: Callable[[Path], None] | None = None) -> list[Path | None]:
+    """Move a read message and its files to the processed folder; where each landed, the message first. ``note``: told
+    where the message is about to go. The files beside it go first: CloseDesk closed on the way leaves the message in
+    the drop folder, to be read and moved again, and never a file there without it, to be read as a second bill."""
     day = datetime.now(settings.tz).strftime("%Y-%m-%d")
     dest_root = settings.inbox_processed / day
     dest_root.mkdir(parents=True, exist_ok=True)
-    message = _move_all(dest_root, paths[:1])
+    target = _target_in(dest_root, paths[0])
+    if note is not None:
+        note(target)
     # The files that came beside a message go in a folder with its name, as the drop folder takes them: dropped in again
     # (after a copy of the database was put back), the message brings them along.
     beside = dest_root
-    if len(paths) > 1 and message[0]:
-        named = dest_root / message[0].stem
+    if len(paths) > 1:
+        named = dest_root / target.stem
         if LONGEST_PATH is None or len(os.path.abspath(named)) < LONGEST_PATH - ROOM_FOR_A_NAME:
             try:
                 named.mkdir(exist_ok=True)
                 beside = named
             except OSError:  # a file has that name: they go beside the message
                 log.warning("Couldn't make the folder %s", named, exc_info=True)
-    return message + _move_all(beside, paths[1:])
+    beside_it = _move_all(beside, paths[1:])
+    return _move_all(dest_root, paths[:1]) + beside_it
 
 
 ROOM_FOR_A_NAME = 40
@@ -1641,6 +1734,18 @@ def _that_fits(folder: Path, stem: str, suffix: str) -> str:
     return stem if len(stem) <= room else stem[: max(8, room)].rstrip(" .")
 
 
+def _target_in(dest_root: Path, path: Path) -> Path:
+    """The name ``path`` gets when it is moved into ``dest_root``: its own, or with a mark when that one is taken."""
+    stem, suffix = _that_fits(dest_root, path.stem, path.suffix), path.suffix
+    target = dest_root / f"{stem}{suffix}"
+    if target.exists():
+        # Not a huge file (an Outlook archive) by its content: that would be read whole into memory.
+        huge = path.stat().st_size > _MAX_REREAD_BYTES
+        mark = str(path.stat().st_mtime_ns) if huge else sha256_bytes(path.read_bytes())[:8]
+        target = dest_root / f"{stem}-{mark}{suffix}"
+    return target
+
+
 def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
     """Move files into ``dest_root``; returns where each one landed, in order (None when it could not move)."""
     moved: list[Path | None] = []
@@ -1648,14 +1753,8 @@ def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
         if not path.exists():
             moved.append(None)
             continue
-        stem, suffix = _that_fits(dest_root, path.stem, path.suffix), path.suffix
-        target = dest_root / f"{stem}{suffix}"
         try:
-            if target.exists():
-                # Not a huge file (an Outlook archive) by its content: that would be read whole into memory.
-                huge = path.stat().st_size > _MAX_REREAD_BYTES
-                mark = str(path.stat().st_mtime_ns) if huge else sha256_bytes(path.read_bytes())[:8]
-                target = dest_root / f"{stem}-{mark}{suffix}"
+            target = _target_in(dest_root, path)
             shutil.move(str(path), str(target))
         except OSError:
             log.warning("Couldn't move %s to %s", path, dest_root, exc_info=True)

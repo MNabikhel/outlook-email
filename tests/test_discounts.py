@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from controller_inbox import bills, discounts, fraud, services
+from controller_inbox import bills, discounts, fraud, invoices, services, today
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -456,3 +456,80 @@ def test_an_earlier_day_the_offer_expires_is_the_last_day():
 def test_another_days_end_does_not_move_the_last_day(more):
     plain = read("Pay within 10 days and save 2%.")
     assert read(f"Pay within 10 days and save 2%. {more}").day == plain.day
+
+
+# A PDF and many mail programs break a long sentence over two lines. Made-up bills.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A 2% discount of $160.00 applies if paid by December\n24, 2026.",
+        "A 2% discount of $160.00 applies if paid by\nDecember 24, 2026.",
+        "A 2% discount of $160.00 applies\nif paid by December 24, 2026.",
+        "A 2% discount of $160.00 applies if paid\nby December 24, 2026.",
+    ],
+)
+def test_a_sentence_broken_over_two_lines_is_read_as_one(text):
+    offer = read(f"Total: $8,000.00\n{text}\nThank you", total=8000.0)
+    assert offer.saving == 160.0 and offer.pct == 2 and offer.day == date(2026, 12, 24)
+
+
+def test_a_broken_sentence_that_takes_the_offer_back_is_no_offer():
+    assert read("A 2% discount applies if paid by December 24, 2026 does\nnot apply to this invoice.", total=8000.0) is None
+
+
+def test_two_lines_of_their_own_stay_two():
+    offer = read("Pay by December 26 and take $84.00 off\nLate fee of 1.5% applies after January 13, 2027", total=4200.0)
+    assert offer.saving == 84.0 and offer.day == date(2026, 12, 26)
+
+
+def test_the_discount_is_not_the_bills_total():
+    from controller_inbox.extract import extract_fields
+
+    fields = extract_fields("INVOICE AC-4417\nA 2% discount of $160.00 applies if paid by December 24, 2026.", as_of=RECEIVED)
+    assert fields.payable is None and fields.primary_amount != 160.0
+
+
+def test_todays_line_does_not_work_out_the_bills_for_mail_that_only_has_a_date(store, settings, monkeypatch):
+    """"12/10/2026" has "/10" in it, one of the words a discount could be said with: the words alone don't tell."""
+    plain = "Invoice DT-1\nInvoice date: 12/10/2026\nOur office moved.\nAmount due: $100.00\n"
+    _bill(store, settings, "DT-1", plain)
+    worked = []
+    real = bills.board
+    monkeypatch.setattr(bills, "board", lambda *a, **k: worked.append(1) or real(*a, **k))
+    assert today.discounts_soon(store, settings, TODAY) == {"rows": [], "more": 0}
+    assert not worked
+
+
+def test_one_bills_date_is_read_once_however_often_it_is_asked(monkeypatch):
+    reads = []
+    real = invoices._one_row_tables
+    monkeypatch.setattr(invoices, "_one_row_tables", lambda text: reads.append(1) or real(text))
+    text = "Invoice OD-1\nInvoice date: 12/10/2026\nAmount due: $1.00\n"
+    for _ in range(3):
+        assert invoices.invoice_date(text, RECEIVED, "OD-1") == date(2026, 12, 10)
+    assert len(reads) == 1
+
+
+def test_hidden_words_inside_an_offer_do_not_take_it_off_today(store, settings):
+    import io
+
+    import docx
+
+    from controller_inbox.models import RawAttachment
+
+    page = docx.Document()
+    for line in ("Harbor Packaging", "INVOICE", "Invoice number: HW-1", "Invoice date: December 20, 2026", "Amount due: $1000.00", "Due date: January 19, 2027"):
+        page.add_paragraph(line)
+    offer = page.add_paragraph("2% discount if paid by ")
+    offer.add_run(" (old) ").font.hidden = True
+    offer.add_run("December 26")
+    held = io.BytesIO()
+    page.save(held)
+    kind = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    file = RawAttachment(id="f", filename="invoice.docx", content_type=kind, size_bytes=len(held.getvalue()), content=held.getvalue())
+    process_message(RawMessage(
+        id="hw", subject="Invoice HW-1", sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=NOW - timedelta(hours=3), body_text="See attached.",
+        body_preview="", has_attachments=True, attachments=[file], internet_message_id="<hw@x>",
+    ), store, settings, now=NOW)
+    assert [bill["discount"]["day"] for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]] == ["2026-12-26"]
+    assert len(today.discounts_soon(store, settings, TODAY)["rows"]) == 1

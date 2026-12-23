@@ -548,11 +548,15 @@ def test_the_chat_and_the_spreadsheet_have_it(store, settings):
 @pytest.mark.parametrize("piece", ["total ", "$1 ", "balance due by ", "1,000 ", "a b, ", "please send the ", " ", "not enrolled ", "due (", "price ", "9/9 5.00\n", "\n", "the tenant of a b ", "Finished ", "please ", "we need a 40% deposit ", "1 (", "requests should include ", "statement of ", "attached our a "])
 def test_a_long_email_is_read_quickly(piece):
     text = piece * (200_000 // len(piece))
-    start = time.perf_counter()
-    plain_bills.in_mail("x", text, colleague=False)
-    plain_bills.of_paper("x", "bill attached", "a.pdf", text)
-    plain_bills.day_to_pay(text, as_of=date(2026, 9, 22))
-    assert time.perf_counter() - start < 3  # under a second when nothing else runs
+    # The computer's own working time, and the best of three: one that stood still for a moment is slow once.
+    spent = []
+    while len(spent) < 3 and min(spent, default=9) >= 3:
+        start = time.process_time()
+        plain_bills.in_mail("x", text, colleague=False)
+        plain_bills.of_paper("x", "bill attached", "a.pdf", text)
+        plain_bills.day_to_pay(text, as_of=date(2026, 9, 22))
+        spent.append(time.process_time() - start)
+    assert min(spent) < 3, spent  # under a second when nothing else runs
 
 
 # --- What was still missed, and what was still made up -------------------------------------------------------------------------

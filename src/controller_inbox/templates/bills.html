@@ -6,7 +6,7 @@
       {% for bill in bills %}
       <tr class="{{ bill.importance }}{{ ' uncounted' if not bill.counted and not held }}" data-email="{{ bill.id }}">
         <td class="nowrap">{% if bill.due %}<b>{{ bill.due_label }}</b><small class="muted">{{ bill.due_in }}</small>{% else %}—{% endif %}{% if bill.due_note %}<small class="muted">{{ bill.due_note }}</small>{% endif %}</td>
-        <td class="words"><div class="from">{% if bill.vendor_key and not held %}<a href="/vendor/{{ bill.vendor_key | key_in_path }}">{{ bill.vendor }}</a>{% else %}{{ bill.vendor }}{% endif %}</div>{% if bill.who %}<small class="muted">{{ bill.who }}</small>{% endif %}{% if bill.vendor_email and bill.vendor != bill.vendor_email %}<small class="muted">{{ bill.vendor_email }}</small>{% endif %}</td>
+        <td class="words"><div class="from">{% if bill.vendor_key and not held %}<a href="/vendor/{{ bill.vendor_key | key_in_path }}">{{ bill.vendor }}</a>{% else %}{{ bill.vendor }}{% endif %}</div>{% if bill.who %}<small class="muted">{{ bill.who }}</small>{% endif %}{% if bill.billed_to %}<small class="muted">Billed to {{ bill.billed_to }}</small>{% endif %}{% if bill.vendor_email and bill.vendor != bill.vendor_email %}<small class="muted">{{ bill.vendor_email }}</small>{% endif %}</td>
         <td class="words"><a class="subj" href="/inbox/{{ bill.id }}">{{ [bill.pay_app, bill.invoice] | select | join(' · ') or bill.subject }}</a>{% if bill.pay_app or bill.invoice or bill.file %}<small class="muted">{{ bill.file or bill.subject }}</small>{% endif %}{% if bill.po_label %}<small class="muted">{{ bill.po_label }}</small>{% endif %}{% if bill.retainage_label %}<small class="muted">{{ bill.retainage_label }}</small>{% endif %}{% if bill.check %}<small class="bill-note">{{ bill.check }}</small>{% endif %}{% if bill.note %}<small class="bill-note">{{ bill.note }}</small>{% endif %}{% if bill.warned %}<small class="bill-note bad">{{ warned }}</small>{% endif %}{% if bill.caution %}<small class="bill-note">Check before paying</small>{% endif %}{% if bill.later %}<small class="muted">Put away until {{ bill.later }}</small>{% endif %}{% for one in [bill.hold, bill.ok, bill.wrote] | select %}<small class="bill-said {{ one.kind }}">{% if one.email_id %}<a data-full href="/inbox/{{ one.email_id }}#said" title="Open the email at this sentence">{{ one.line }}</a>{% else %}{{ one.line }}{% endif %}</small>{% endfor %}{% if bill.discount %}<small class="bill-discount"><b>{{ bill.discount.line }}</b> <span class="muted">{{ bill.discount.how }}. The bill says: “{{ bill.discount.quote }}”</span></small>{% endif %}{% if bill.credit %}<small class="bill-said"><a href="/inbox/{{ bill.credit.email_id }}">{{ bill.credit.line }}</a></small>{% endif %}{% if not held %}<small><a data-full class="pay-link" href="/inbox/{{ bill.id }}#paying" aria-label="Paying this bill: {{ bill.vendor }} {{ bill.pay_app or bill.invoice or bill.file or bill.subject }}{{ ', ' ~ bill.which if bill.which }}">Paying this bill</a></small>{% endif %}</td>
         <td class="nowrap num">{{ bill.amount_label or '—' }}</td>
         <td{% if not bill.codes %} class="empty"{% endif %}>{% for code in bill.codes %}<code class="cost-code">{{ code }}</code> {% else %}<span class="muted">—</span>{% endfor %}{% if bill.codes_status == 'suggested' %}<small class="muted">suggested</small>{% endif %}</td>
@@ -23,6 +23,8 @@
 </div>
 {% endmacro %}
 {% block body %}
+{# Right after marking them, the message at the foot of the window offers this Undo too (app.js): it sends no button. #}
+{% if cleared %}<form method="post" action="/bills/old/done"{% if notice_key == 'bills-cleared' %} class="take-back"{% endif %}><input type="hidden" name="undo" value="1"/><button type="submit" class="ghost tiny">Undo ({{ cleared }} marked done)</button></form>{% endif %}
 <p class="lede">
   {% if found.count and found.count == found.uncounted %}Nothing here is added up: each bill says why.
   {% elif found.count %}<b>{{ found.totals | join(' + ') or 'No amounts read' }}</b> in {{ found.count - found.uncounted }} bill{{ '' if found.count - found.uncounted == 1 else 's' }}{% if found.no_amount %}, {{ found.no_amount }} with no amount read{% endif %}.{% if found.uncounted %} {{ found.uncounted }} more not added up: {{ found.uncounted_said }}.{% endif %}
@@ -65,7 +67,7 @@
 {% endif %}
 {% if found.held %}
 <section class="panel bill-held">
-  <h3>Do not pay: verify by phone first</h3>
+  <h3>Do not pay{% if found.held | rejectattr('said_fraud') | list %}: verify by phone first{% endif %}</h3>
   <p>Held as possible payment fraud, and not in the totals.</p>
   {{ bill_table(found.held, held=True) }}
 </section>

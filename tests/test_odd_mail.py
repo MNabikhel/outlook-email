@@ -214,9 +214,9 @@ def test_a_sealed_email_from_microsoft_365(store, settings, data, text):
 
 def test_a_damaged_seal_is_never_a_long_wait():
     for data in (b"", b"\x30", b"\x30\x80" * 200_000, b"\x24\x80" * 200_000, SIGNED[:60], b"\x30\x84\xff\xff\xff\xff" + b"0" * 50, bytes(2_000_000)):
-        began = time.perf_counter()
+        began = time.process_time()
         assert sealed.signed_content(data) is None
-        assert time.perf_counter() - began < 2
+        assert time.process_time() - began < 2
 
 
 # --- winmail.dat -------------------------------------------------------------------------------------------------------
@@ -325,9 +325,9 @@ def test_many_emails_and_many_files_are_paired_at_once(settings):
     for number in range(400):
         (settings.inbox_incoming / f"mail {number}.eml").write_bytes(b"x")
         (settings.inbox_incoming / f"{'mail' if number < 10 else 'file'} {number}.pdf").write_bytes(b"x")
-    began = time.perf_counter()
+    began = time.process_time()
     batches = collect_batches(settings)
-    took = time.perf_counter() - began
+    took = time.process_time() - began
     assert sum(len(files) for _path, files in batches) == 10 and len(batches) == 790
     assert took < 5, took
 

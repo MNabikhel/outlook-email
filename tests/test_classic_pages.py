@@ -47,7 +47,7 @@ def test_done_goes_back_saying_how_many_tasks_were_closed_with_the_email(client,
     page = client.get(f"/folder/important?closed={tasks}").text
     assert "closed=" not in page
     undone = client.post(f"/inbox/demo-inv-10482-dup/done?undo=1&next=/folder/important%3Fclosed%3D{tasks}")
-    assert undone.headers["location"] == "/folder/important"
+    assert undone.headers["location"] == "/folder/important?last=back"
     assert client.post("/inbox/demo-newsletter/done?next=/").headers["location"] == "/?closed=0", "it had no open task, and brings no bill"
 
 
@@ -382,3 +382,15 @@ def test_how_cost_codes_are_matched_is_folded_inside_the_workbook_card(client):
     card = page[page.index('<section class="coding-top'):page.index('class="toolbar coding-toolbar"')]
     assert card.count("<article") == 1 and "<details" in card and "<summary>How codes are matched</summary>" in card
     assert card.index("Nothing is final until you confirm it") < card.index("<details")  # in sight
+
+
+def test_a_task_done_with_its_email_has_reopen_beside_it_on_the_emails_page_and_preview(client, loaded):
+    """A second invoice found after an update is done with its email: the email's page showed it as done, with no button
+    beside it to say it isn't."""
+    email_id = "demo-inv-10482-dup"
+    client.post(f"/inbox/{email_id}/done?next=/")
+    task = next(action for action in loaded.get_email(email_id).actions if action.status.value == "done")
+    for path in (f"/inbox/{email_id}", f"/inbox/{email_id}/preview"):
+        assert f'action="/actions/{task.id}/reopen?next=' in _page(client, path), path
+    client.post(f"/actions/{task.id}/reopen?next=/inbox/{email_id}")
+    assert next(a for a in loaded.get_email(email_id).actions if a.id == task.id).status.value == "open"

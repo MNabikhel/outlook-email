@@ -1,7 +1,7 @@
 /* What the reading pane shows when no email is open (the day's overview, the fraud and coding summaries),
    and the daily digest. The Settings page is settings.js. */
 
-import { h, icon, plural, replace, toast } from "./dom.js";
+import { h, icon, plural, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
 import { cautionChip, edgeClass, levelTag } from "./lists.js";
 
@@ -192,6 +192,13 @@ function comingUp(days, listKey) {
   );
 }
 
+/** The heading over the held mail (digest.alerts_title): "verify by phone" only while all of it waits for that call. */
+function alertsTitle(alerts) {
+  const marked = alerts.filter((item) => item.marked_fraud).length;
+  if (!marked) return "Do not process — verify by phone";
+  return marked === alerts.length ? "Do not process — marked as fraud" : "Do not process";
+}
+
 /** Finished, with an email still held as possible payment fraud: where to look at it. */
 export const fraudCheckLink = (data) =>
   data.today.held_off ? h("p", { class: "small" }, h("a", { class: "link-arrow", href: "/app/fraud", dataset: { nav: "" } }, "Open the fraud check", icon("right", 12))) : null;
@@ -272,7 +279,7 @@ export function todayBrief(data, meta, actions) {
       ? h(
           "section",
           { class: "card card-danger" },
-          h("h2", { class: "rd-h" }, icon("alert", 14), " Do not process — verify by phone"),
+          h("h2", { class: "rd-h" }, icon("alert", 14), ` ${alertsTitle(data.alerts)}`),
           // Each says it is held when Settings → Appearance asks for the importance on each email, as the digest's box does.
           itemList(data.alerts, "", (item) => [levelTag(item), mailLink(item.id, item.subject, "today"), h("small", null, `${item.sender} · ${item.summary || ""}`)])
         )
@@ -559,7 +566,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
         ? h(
             "section",
             { class: "card card-danger" },
-            h("h2", { class: "rd-h" }, icon("alert", 14), " Do not pay — verify by phone"),
+            h("h2", { class: "rd-h" }, icon("alert", 14), data.held.every((bill) => bill.said_fraud) ? " Do not pay" : " Do not pay — verify by phone"),
             itemList(data.held, "", (bill) => [mailLink(bill.id, bill.vendor, "bills"), h("small", null, [bill.subject, bill.amount_label].filter(Boolean).join(" · "))]),
             h("p", { class: "muted small" }, "Held as possible payment fraud, and not in the totals.")
           )
@@ -622,19 +629,22 @@ export function digestView(data, { rebuild } = {}) {
       cautionChip(item),
       mailLink(item.email_id || item.id, item.title || item.subject),
       h("small", null, [item.sender || item.priority || "", item.due_label || item.due_date || item.due ? `due ${item.due_label || item.due_date || item.due}` : "", item.amount ? item.amount_label || `$${Number(item.amount).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : ""].filter(Boolean).join(" · ")),
+      item.mark ? h("p", { class: "small" }, item.mark) : null,
       summary && item.summary ? h("p", { class: "muted small" }, item.summary) : null,
     ]);
   // A card that lists the first few says how many more there are, and shows them: what was open on the digest's own day
   // is only here.
   const few = (items, most, ...how) => {
     items = items || [];
-    if (items.length <= most) return [list(items, ...how)];
-    const box = h("div", null, list(items.slice(0, most), ...how));
+    const box = list(items, ...how);
+    if (items.length <= most) return [box];
+    // The rest are on the page, out of sight on screen only: paper can't be clicked, so it has them all.
+    const rest = [...box.children].slice(most);
+    rest.forEach((row) => row.classList.add("unshown"));
     const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
-      replace(box, list(items, ...how));
+      rest.forEach((row) => row.classList.remove("unshown"));
       more.remove();
-      const next = box.querySelectorAll("li")[most];
-      const link = next && next.querySelector("a");
+      const link = rest[0].querySelector("a");
       if (link) link.focus({ preventScroll: true });
     } }, `Show ${items.length - most} more`);
     return [box, more];
@@ -666,7 +676,7 @@ export function digestView(data, { rebuild } = {}) {
             rebuild ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => rebuild(event.currentTarget) }, "Rebuild today's digest") : null
           )
         : null,
-      p.critical_alerts && p.critical_alerts.length ? h("section", { class: "card card-danger" }, h("h2", { class: "rd-h" }, icon("alert", 14), " Do not process — verify by phone"), list(p.critical_alerts, "")) : null,
+      p.critical_alerts && p.critical_alerts.length ? h("section", { class: "card card-danger" }, h("h2", { class: "rd-h" }, icon("alert", 14), ` ${alertsTitle(p.critical_alerts)}`), list(p.critical_alerts, "")) : null,
       p.focus
         ? card(
             "Your focus",

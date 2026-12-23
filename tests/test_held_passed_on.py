@@ -287,7 +287,8 @@ def test_a_held_email_passed_on_is_known_whatever_the_line_above_it(store, setti
     email = store.get_email("j6")
     assert carries_held_mail(store, email) and held_files(store, email) == {att.id for att in email.attachments}
     read = as_model_reads(store, email)
-    given = f"{read.body_text}\n{read.summary}\n{read.extracted}\n{read.actions}\n{[att.extracted_text for att in read.attachments]}"
+    asked = [(task.title, task.detail, task.due_date) for task in read.actions]  # not its random id, which can hold "0545"
+    given = f"{read.body_text}\n{read.summary}\n{read.extracted}\n{asked}\n{[att.extracted_text for att in read.attachments]}"
     assert "can you look at this one before Friday" in read.body_text
     assert not [word for word in THEIRS if word in given], [word for word in THEIRS if word in given]
     assert "Please note that" not in given
@@ -368,3 +369,105 @@ def test_very_long_mail_is_compared_quickly(store, settings):
     found = held_text.carried(body, held, sender_email="jamie@taz.com", received_at="2026-09-22T10:00:00+00:00", colleague=True)
     assert "h150" in {text.id for text in found}
     assert time.process_time() - started < 2.0
+
+
+# --- Only the file sent on, with a note ---------------------------------------------------------------------------
+
+def _file_sent_on(store, settings, body):
+    _cascade(store, settings)
+    return _put(store, settings, "f0", subject="Fwd: invoice", sender="jamie@taz.com", name="Jamie Ortiz", body=body,
+                files=[("CP-20931 corrected.txt", CP_FILE)], minutes=30)
+
+
+@pytest.mark.parametrize("body", ["FYI", "For payment please.", "For your records.", "Can you take care of this one?"])
+def test_the_file_sent_on_with_a_short_note_has_the_call_to_make(store, settings, body):
+    email = _file_sent_on(store, settings, body)
+    assert "payment_caution" in email.flags and "carries_held_mail" in email.flags, email.flags
+    assert email.actions and email.actions[0].source == "caution_rule" and "held" in email.actions[0].title, _titles(email)
+    assert not {"invoice", "wire"} & {task.source for task in email.actions}
+
+
+def test_a_note_that_it_was_a_scam_has_no_call_to_make(store, settings):
+    email = _file_sent_on(store, settings, "I called them, this was a scam.")
+    assert "caution_rule" not in {task.source for task in email.actions}, _titles(email)
+
+
+@pytest.mark.parametrize("body", [
+    "Not sure if this is a scam - can you check?",
+    "Can you check whether this is a scam before we pay it?",
+    "If it is a scam let me know, otherwise pay it.",
+    "Does this one look right to you? It looks like a fake to me, but I am not certain.",
+    "FYI\n\nJamie\nTAZ Accounts\nWe take phishing seriously: we will never ask for bank details by email.",
+    "For your records.\n\n--\nThis message was scanned for viruses and phishing by MailGuard.",
+])
+def test_a_doubt_or_a_footer_is_not_a_word_that_it_was_a_scam(store, settings, body):
+    email = _file_sent_on(store, settings, body)
+    assert email.actions and email.actions[0].source == "caution_rule", _titles(email)
+
+
+@pytest.mark.parametrize("body", [
+    "Heads up - this is fraud, do not pay it.",
+    "I called Cascade, they never sent this. Ignore.",
+    "Please delete, phishing attempt.",
+    "This was a phishing attempt, delete it.",
+    "Looks like a scam to me.",
+    "FYI - this is a scam. Don't open the file.",
+    "Is everyone aware? This is a fraudulent email.",
+])
+def test_other_words_that_it_was_a_scam_have_no_call_to_make(store, settings, body):
+    email = _file_sent_on(store, settings, body)
+    assert "caution_rule" not in {task.source for task in email.actions}, _titles(email)
+
+
+# --- The held file's figures are not the figures of the email that passes it on -----------------------------------
+
+def _figures(email) -> tuple:
+    fields = email.extracted
+    return fields.primary_amount, fields.primary_due, fields.invoice_numbers, fields.amounts, fields.due_dates
+
+
+def _no_figures(store, settings, email_id):
+    from fastapi.testclient import TestClient
+
+    from controller_inbox.web import create_app
+    from helpers import PAGE
+
+    email = store.get_email(email_id)
+    assert _figures(email) == (None, None, [], [], []), _figures(email)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    files = client.get(f"/api/mail/{email_id}").json()["attachments"]
+    assert files and all(file["locked"] and not file["invoice"] and not file["amount_label"] for file in files), files
+    assert "41,882" not in client.get(f"/inbox/{email_id}").text
+    row = next(item for item in client.get("/api/mail").json()["items"] if item["id"] == email_id)
+    assert (row["amount"], row["due"], row["invoice"]) == (None, "", ""), row
+
+
+def test_the_held_files_figures_are_not_shown_as_the_forwards_own(store, settings):
+    _file_sent_on(store, settings, "FYI")
+    _no_figures(store, settings, "f0")
+
+
+def test_the_figures_go_when_the_hold_comes_later_and_come_back_with_not_fraud(store, settings):
+    _olsen(store, settings)
+    before = _figures(_jamies_forward(store, settings))
+    assert before[:3] == (27615.3, "2027-01-08", ["OF-7731"])
+    services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+    assert _figures(store.get_email("j1")) == (None, None, [], [], [])
+    services.fraud_verdict(store, settings, "o1", "safe", now=NOW)
+    assert _figures(store.get_email("j1")) == before
+
+
+def test_the_figures_come_back_on_a_forward_that_was_read_after_the_hold(store, settings):
+    _file_sent_on(store, settings, "FYI")
+    services.fraud_verdict(store, settings, "h1", "safe", now=NOW)
+    assert _figures(store.get_email("f0"))[:3] == (41882.19, "2027-01-14", ["CP-20931"])
+
+
+def test_reading_the_bills_again_brings_no_held_figures_to_the_forward(store, settings):
+    from controller_inbox import teach
+
+    _file_sent_on(store, settings, "FYI")
+    teach.bills_read_again(store, settings)
+    assert _figures(store.get_email("f0")) == (None, None, [], [], [])
+    again = teach.bill_read_again(store, settings, store.get_email("f0"))
+    assert _figures(again) == (None, None, [], [], [])

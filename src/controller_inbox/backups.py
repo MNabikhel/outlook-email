@@ -27,7 +27,7 @@ import sys
 import threading
 import time
 import zipfile
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Callable
@@ -131,6 +131,7 @@ def opens(settings: Settings) -> None:
     """A quick look, for a start: raises when the database can't be opened at all, and ``Gone`` when it isn't there or
     nothing is in it although CloseDesk has been used here. Asked before ``Store`` opens it, which would begin a new
     one."""
+    finish_swap(settings)
     path = settings.db_path
     begun = False
     if not _empty(path):  # SQLite removes the -wal beside an empty file as it opens it, so it isn't opened
@@ -173,6 +174,7 @@ def look(settings: Settings) -> None:
 def look_at_start(settings: Settings) -> None:
     """At a start: ``look``, unless the database is so large that it would hold the start up; then only when damage was
     noted before. Raises what is wrong with it."""
+    finish_swap(settings)  # first: what was being looked over may be missing its -wal
     path = settings.db_path
     if (folder(settings) / _NOTE).is_file() or (path.is_file() and path.stat().st_size <= LOOK_AT_START):
         look(settings)
@@ -301,7 +303,10 @@ def _push_out(settings: Settings, made: Path) -> None:
         stays = next((path for path in old if _mail_in(path) >= much), None)
     for path in old:
         if path != stays:
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:  # Windows, while another program has it open: it goes another day
+                log.info("The old copy %s can't be removed just now", path, exc_info=True)
 
 
 def make_zip(store: Store, settings: Settings) -> tuple[Path, str]:
@@ -333,7 +338,8 @@ def make_zip(store: Store, settings: Settings) -> tuple[Path, str]:
         finally:
             for leftover in (part, database):
                 if leftover is not None:
-                    leftover.unlink(missing_ok=True)
+                    with suppress(OSError):  # Windows, while an antivirus reads it: ``_tidy`` removes it later
+                        leftover.unlink(missing_ok=True)
     said = f"{target.name} is made. Keep it where you would keep your mail."
     if left_out:
         said += f" {' and '.join(left_out)} couldn't be read, so it isn't in it: close it in Excel, then back up again."
@@ -418,6 +424,9 @@ def _part(target: Path) -> Path:
     """The name a file has while it is being made. A new one each time: the scheduled run may be making one too."""
     name = re.sub(r"[.][0-9a-f]{8}[.]part$", "", target.name)
     return target.with_name(f"{name}.{secrets.token_hex(4)}.part")
+
+
+SWAPPING = ".swapping"  # beside the database while another takes its place: the name the old one is kept under
 
 
 def _side(path: Path, suffix: str) -> Path:
@@ -505,7 +514,8 @@ def by_hand(settings: Settings, copy: Path) -> str:
 
 def ask(settings: Settings, copy: Path, *, answer: Callable[[str], str] = input, gone: bool = False) -> bool:
     """In the launcher's window: whether to put ``copy`` back, and do it on a yes. Returns whether it was. ``gone``: the
-    database isn't damaged but empty or not there, and CloseDesk begins with an empty board without a yes."""
+    database isn't damaged but empty or not there: just Enter (or n) then begins with an empty board. Anything else that
+    isn't a yes changes nothing, and it is asked again at the next start."""
     print(f"\nCloseDesk has a copy of its database from {said_day(copy)}, and that one is in order.")
     print(SINCE)
     if not gone:
@@ -514,13 +524,21 @@ def ask(settings: Settings, copy: Path, *, answer: Callable[[str], str] = input,
     try:
         said = answer(f"Put the copy back? Type Y and press Enter. (Just Enter {'starts with an empty board' if gone else 'leaves everything as it is'}.) ")
     except (EOFError, KeyboardInterrupt):
-        said, gone_on = "", False  # closed, not answered: asked again at the next start
-    else:
-        gone_on = gone
-    if said.strip().lower() not in {"y", "yes"}:
-        if gone_on:
-            start_over(settings)  # begun, so it isn't asked again
-        print("\nNothing was put back. The copies stay where they are." if gone else "\nNothing was changed.")
+        said = None  # closed, not answered: asked again at the next start
+    said = None if said is None else said.strip().lower()
+    if said not in {"y", "yes"}:
+        if not gone or said is None:
+            print("\nNothing was changed.")
+        elif said not in {"", "n", "no"}:  # a slip of the keys doesn't begin an empty board
+            print(f"\nNothing was changed. Open {launcher()} again and type Y, or just press Enter.")
+        else:
+            try:
+                start_over(settings)  # begun, so it isn't asked again
+            except (OSError, sqlite3.Error) as exc:
+                print(f"\nIt couldn't be done, and nothing was changed ({getattr(exc, 'strerror', None) or exc}).")
+                print(f"Close every CloseDesk window and open {launcher()} again.")
+            else:
+                print("\nNothing was put back: CloseDesk starts with an empty board. The copies stay where they are.")
         return False
     try:
         aside = put_back(settings, copy)
@@ -542,21 +560,17 @@ def put_back(settings: Settings, copy: Path) -> Path:
     database = settings.db_path
     ready = _side(database, ".part")
     aside = _aside_name(settings)
-    moved: list[tuple[Path, Path]] = []
     with run_lock(settings) as locked:
         if not locked:
             raise OSError("CloseDesk is reading mail in another window")
         try:
+            _discard(ready)
             shutil.copyfile(copy, ready)  # the copy itself stays with the others
             _check_copy(ready)
             _to_disk(ready)
-            _set_aside(database, aside, moved)
-            ready.rename(database)
-        except BaseException:
-            _move_back(moved)
-            raise
+            _take_its_place(ready, database, aside)
         finally:
-            ready.unlink(missing_ok=True)
+            _discard(ready)
     (folder(settings) / _NOTE).unlink(missing_ok=True)
     return aside
 
@@ -594,19 +608,17 @@ def start_over(settings: Settings) -> Path:
     from controller_inbox.overnight import run_lock
 
     database = settings.db_path
+    ready = _side(database, ".part")
     aside = _aside_name(settings)
-    moved: list[tuple[Path, Path]] = []
     with run_lock(settings) as locked:
         if not locked:
             raise OSError("CloseDesk is reading mail in another window")
         try:
-            _set_aside(database, aside, moved)
-            Store(database)
-        except BaseException:
-            if moved:
-                database.unlink(missing_ok=True)  # the one begun just now, in the old one's place
-            _move_back(moved)
-            raise
+            _discard(ready)
+            Store(ready)  # begun beside the old one, which stays in place until this one is whole
+            _take_its_place(ready, database, aside)
+        finally:
+            _discard(ready)
     (folder(settings) / _NOTE).unlink(missing_ok=True)
     return aside
 
@@ -621,13 +633,69 @@ def _aside_name(settings: Settings) -> Path:
     return aside
 
 
-def _set_aside(database: Path, aside: Path, moved: list[tuple[Path, Path]]) -> None:
-    for suffix in ("", "-wal", "-shm"):
-        if _side(database, suffix).exists():
-            _side(database, suffix).rename(_side(aside, suffix))
-            moved.append((_side(database, suffix), _side(aside, suffix)))
+def _discard(ready: Path) -> None:
+    """Remove a database that was being made ready, with anything SQLite left beside it."""
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        _side(ready, suffix).unlink(missing_ok=True)
 
 
-def _move_back(moved: list[tuple[Path, Path]]) -> None:
-    for before, now in reversed(moved):
-        now.rename(before)
+def _take_its_place(ready: Path, database: Path, aside: Path) -> None:
+    """Keep the database under the name ``aside``, then put ``ready`` in its place. The database never goes missing on
+    the way: stopped at any moment (the window closed, the power off), the next start finds the old one or the new one.
+    Raises, with everything as it was, when it can't be done."""
+    note = _side(database, SWAPPING)
+    beside = [suffix for suffix in ("-wal", "-shm") if _side(database, suffix).exists()]
+    kept = [suffix for suffix in ("", *beside) if _side(database, suffix).exists()]
+    try:
+        for suffix in kept:
+            _keep(_side(database, suffix), _side(aside, suffix))
+        # Said first: stopped from here to the new file being in, the -wal goes back at the next start (finish_swap).
+        note.write_text(aside.name, encoding="utf-8")
+        _to_disk(note)
+        for suffix in beside:  # they belong to the old database alone: the new one must not read them
+            _side(database, suffix).unlink()
+        os.replace(ready, database)
+    except BaseException:
+        if ready.exists():  # not replaced
+            for suffix in beside:
+                if not _side(database, suffix).exists():
+                    _keep(_side(aside, suffix), _side(database, suffix))
+            for suffix in kept:
+                # Windows holds an open file under each of its names: that one stays, and the reason it failed is said.
+                with suppress(OSError):
+                    _side(aside, suffix).unlink(missing_ok=True)
+        note.unlink(missing_ok=True)
+        raise
+    note.unlink(missing_ok=True)
+
+
+def finish_swap(settings: Settings) -> None:
+    """Before the database is opened: when putting a copy back (or starting over) was stopped before the new file was
+    in, the old database gets its -wal back, which holds its last changes. Nothing to do otherwise."""
+    from controller_inbox.overnight import run_lock
+
+    database = settings.db_path
+    note, ready = _side(database, SWAPPING), _side(database, ".part")
+    if not note.exists():
+        return
+    with run_lock(settings) as locked:
+        if not locked or not note.exists():
+            return  # the one that is at it says how it ends
+        aside = database.with_name(Path(note.read_text(encoding="utf-8").strip()).name)
+        if ready.exists() and database.exists() and aside.is_file():  # the new file never got in
+            for suffix in ("-wal", "-shm"):
+                if _side(aside, suffix).exists() and not _side(database, suffix).exists():
+                    _keep(_side(aside, suffix), _side(database, suffix))
+            for suffix in ("", "-wal", "-shm"):
+                _side(aside, suffix).unlink(missing_ok=True)
+        _discard(ready)
+        note.unlink(missing_ok=True)
+
+
+def _keep(path: Path, under: Path) -> None:
+    """Give ``path`` a second name; where the disk can't do that, a copy."""
+    try:
+        os.link(path, under)
+    except OSError:
+        shutil.copy2(path, under)
+        _to_disk(under)

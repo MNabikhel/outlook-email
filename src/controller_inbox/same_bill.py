@@ -12,7 +12,7 @@ from controller_inbox.actions import received_day
 from controller_inbox.clock import day_words, format_when
 from controller_inbox.models import EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
-from controller_inbox.pipeline import repeats
+from controller_inbox.pipeline import _one_company, repeats
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store, invoice_key
 
@@ -70,7 +70,9 @@ def view(store: Store, settings, email: EmailRecord, today: date) -> dict | None
         "others": rows,
         "more": max(0, len(others) - MOST),
         # With another amount, "the same bill" doesn't say which of the two is to be paid: that is asked.
-        "which": _which_holds(store, settings, email, others, today),
+        "which": (which := _which_holds(store, settings, email, others, today)),
+        # One you marked done has another amount: closing this one says that amount holds, so it is asked too.
+        "paid_differs": not which and _paid_differs(store, settings, email, others, today),
         "closed": email.id in store.closed_copies(),
         # An email that brings other bills too isn't closed for one of them.
         "bills": count,
@@ -85,6 +87,30 @@ def _which_holds(store: Store, settings, email: EmailRecord, others: list[EmailR
     return any((bill.get("amount"), bill.get("currency")) != (mine.get("amount"), mine.get("currency")) for bill in theirs)
 
 
+def _paid_differs(store: Store, settings, email: EmailRecord, others: list[EmailRecord], today: date) -> bool:
+    """Whether one you marked done has another amount than this one, where both amounts could be read."""
+    key = invoice_key(email.extracted.primary_invoice or "")
+    mine = _bill(store, settings, email, key, today)[0]
+    if mine.get("amount") is None:
+        return False
+    shut = store.closed_copies()  # closed as a copy, not dealt with: its amount holds nothing
+    theirs = [_bill(store, settings, other, key, today)[0] for other in others if store.is_done(other.id) and other.id not in shut]
+    return any(
+        bill.get("amount") is not None and bill.get("mark") != "not_bill" and (bill["amount"], bill["currency"]) != (mine["amount"], mine["currency"])
+        for bill in theirs
+    )
+
+
+def _said_about(store: Store, settings, email: EmailRecord, found: list[EmailRecord], others: list[str], today: date) -> list[str]:
+    """Which of ``others`` a "different" answer is about. This email may ask for what is left of its sender's own
+    invoice: said beside another company's bill with the same number, "different" is about that one, and the invoice
+    and what is left of it stay together, or both amounts would be added up."""
+    rest_of = {bill["id"] for group in bills.board(store, settings, today)["groups"] for bill in group["bills"] if bill["rest_on"] == email.id}
+    if not any(other.id not in rest_of and not _one_company(email, other) for other in found):
+        return others
+    return [other for other in others if other not in rest_of]
+
+
 def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str:
     """"same": this email is another copy of a bill that is in the mail already, so it is done, without the bill being
     called done. When the amounts differ, it is "other" (the other one holds, and this one is closed) or "this" (this one
@@ -96,13 +122,25 @@ def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str
     if said not in ("same", "this", "other", "different"):
         raise Invalid("Say whether it is the same bill or a different one.")
     if fraud.attachments_locked(email):
-        raise Invalid(notice="copy-held")
+        from controller_inbox.actions import marked_fraud
+
+        raise Invalid(notice="copy-marked" if marked_fraud(email.flags) else "copy-held")
     found = [other for other in store.get_emails(repeats(store, email)).values() if not fraud.attachments_locked(other)]
     others = [other.id for other in found]
-    if "duplicate_invoice" not in email.flags or not others:
+    # A page left open shows the question as it was: it may have been answered since, in another tab or view.
+    shut = store.closed_copies()
+    mine_shut = email_id in shut
+    for_me = [one.id for one in store.get_emails(store.closed_for(email_id)).values() if not fraud.attachments_locked(one)]
+    last_one = not mine_shut and (others or for_me) and set(others) <= shut  # every other copy is closed already
+    if said == "this" and mine_shut and others or said in ("same", "other") and last_one:
+        raise Invalid(notice="copy-since")
+    reopen = for_me + ([email_id] if mine_shut else [])
+    if said == "different":
+        others = list(dict.fromkeys(others + for_me))
+    if not others or "duplicate_invoice" not in email.flags and not (said == "different" and reopen):
         raise Invalid(notice="copy-none")
     today = received_day(None, settings.tz)
-    if said == "same" and _which_holds(store, settings, email, found, today):
+    if said == "same" and (_which_holds(store, settings, email, found, today) or _paid_differs(store, settings, email, found, today)):
         raise Invalid(notice="copy-which")
     if said == "this":
         left = [other for other in found if not store.is_done(other.id)]  # one marked done was dealt with: it is no copy
@@ -121,6 +159,11 @@ def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str
         store.answer_copy(email_id, others, "same")
         store.set_done(email_id, True)
         return "copy-closed"
+    others = _said_about(store, settings, email, found, others, today)
     store.answer_copy(email_id, others, "different")
+    for other in others:  # both ways round, or one marked paid later would still count as a copy
+        store.answer_copy(other, [email_id], "different")
+    for closed in reopen:  # two bills after all: the one closed as a copy is to pay again
+        store.set_done(closed, False)
     fraud.refile_checked(store, settings, email, now=now, settle=False)
     return "copy-different"

@@ -18,7 +18,7 @@ import calendar
 import hashlib
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
@@ -63,6 +63,10 @@ class Invoice:
     account: str = ""
     # Which part of a bill payable in parts it is ("deposit", "balance"): part_payments.py.
     part: str = ""
+    # Another total that another of the email's files gives for this invoice number.
+    other_total: float | None = None
+    # For one bill payable in parts that couldn't be told apart: what is said of it (part_payments.whole).
+    unclear: str = ""
 
     @property
     def pay_app(self) -> dict:
@@ -194,7 +198,9 @@ def _asked_further_on(text: str, found: re.Match[str]) -> bool:
 def reads_as_credit_total(text: str, amount: float | None) -> bool:
     """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
     credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
-    takes a credit memo off and asks for the rest is to pay."""
+    takes a credit memo off and asks for the rest is to pay.
+
+    Not the same question as ``extract.ends_in_credit``, which says that no sum should be read at all."""
     if _headed_credit(text):
         return True
     cents = None if amount is None else round(abs(amount) * 100)
@@ -253,6 +259,25 @@ def overpaid(text: str) -> bool:
     return totals and nothing_left(text)
 
 
+# "Credit due $450.00" on its own: it may be money owed to you, or the day's credit terms running out. Not "Total credit
+# due" (read above as a credit), and not a date.
+_CREDIT_DUE = when_used(
+    r"(?:^|\|)[ \t]*(?P<said>credit[ \t]+due(?:[ \t]+(?:to[ \t]+)?you)?[ \t]*[:=|]?[ \t]*"
+    r"(?:(?:US\$|CA\$|[$\u20ac\u00a3])[ \t]?(?=\d)|(?=\d[\d,]*\.\d\d))(?P<figure>\d[\d,]{0,15}(?:\.\d\d)?))(?![\d/-])",
+    re.I | re.M,
+)
+
+
+def credit_due_note(text: str) -> str:
+    """What to check on a bill that also gives a "Credit due": it stays listed and added up, as what is owed can't be
+    told. "" when it gives none."""
+    for found in _CREDIT_DUE.finditer(text):
+        if float(found["figure"].replace(",", "")):
+            said = " ".join(found["said"].replace("|", " ").split())
+            return f'It also says "{said}": check whether anything is owed'
+    return ""
+
+
 # --- Terms -------------------------------------------------------------------------------------------------------
 
 # Only the terms businesses use: "net 118" is a weight or a figure, not terms.
@@ -261,7 +286,7 @@ _DAYS = r"(7|10|14|15|20|21|25|28|30|35|40|45|50|60|75|90|120)"
 _NET = when_used(
     r"\bnet[\s-]{0,20}" + _DAYS + r"\b(?![.,]?\d|\s*(?:%|kgs?\b|lbs?\b|tons?\b|t\b|\$))"
     r"|(?<![\w/])n\s?/\s?" + _DAYS + r"\b(?![/.,]?\d)"
-    r"|(?<![\d.,/-])" + _DAYS + r"\s*days?,?\s+net\b(?!\s+(?:weight|wt|of)\b)",
+    r"|(?<![\d.,/-])" + _DAYS + r"\s*days?,?\s+net\b(?!\s+(?:weight|wt|of)\b|[\s-]{0,3}\d)",
     re.I,
 )
 # "due within 30 days", "Terms: 30 days from invoice date", "payable 30 days after the date of the invoice".
@@ -297,14 +322,14 @@ _ON_RECEIPT = when_used(
     re.I,
 )
 _LABELLED_DATE = when_used(
-    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document)\s+date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
+    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document|application)\s*date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
     r"invoiced\s+on|tax\s+point|dated)\s{0,20}[:|\-]?\s{0,20}(" + _ANY_DATE + ")",
     re.I,
 )
 # "Invoice BM-7716, $185.00 ... Dated August 20, net 30", "invoice 4 was sent on August 10": said in a sentence, mostly with
 # no year. The contract, the check or the letter it goes with has a date of its own.
 _A_DAY_SAID = r"(?:" + _ANY_DATE + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?![\d,]*\d)|\d{1,2}/\d{1,2}(?![\d/]))"
-_SAID_DATED = when_used(r"\b(?:dated|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + ")", re.I)
+_SAID_DATED = when_used(r"\b(?:dated|invoice\s+date\s+of|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + r"|\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\b(?![\s,]*\d))", re.I)
 _ITS_OWN = when_used(r"\b(?:invoices?|inv|bill|billing)\b", re.I)
 _ANOTHER_PAPERS = when_used(
     r"\b(?:(?:prior|previous|earlier|last|other|original)\s+(?:invoice|bill)|(?:replac\w{1,5}|supersed\w{1,3}|in\s+place\s+of|cancel\w{1,6})(?:\s+(?:our|the|your)\b)?(?:\s+original\b)?(?:\s+(?:invoice|bill)\b)?|(?:sub)?contract|agreement|letter|statement|order|p\.?o\.?|estimate|quote|quotation|proposal|bid|waiver|lien|check|cheque|e-?mail|report|notice|lease|permit|policy|certificate|ticket|amendment|addendum|"
@@ -319,15 +344,40 @@ _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 # The day after an invoice's number: "9003318821 / 12/15/2026", and "Invoice TF-0912      12 Sept 2026" with nothing else on
 # the line (and no heading over it that calls it the due date).
-_DATE_BESIDE = when_used(rf"\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I)
+_DATE_BESIDE = when_used(rf"(?:\s*(?:/|(?:,\s*)?(?:date[d:]?|of)(?![a-z]))|:(?=[ \t]*[\d A-Za-z,./-]{{6,20}}[ \t]*(?:\||$)))\s*({_ANY_DATE})", re.I | re.M)
 _ENDS_IN_DATE = when_used(rf"[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M)
 _DATE_BEFORE = when_used(rf"[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?", re.I)
 _FROM_THE_WORK = when_used(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
 # The day those terms count from: "Delivered 08/18/26", "completed on September 21"; or said beside them ("net 10, we finished yesterday").
 _WORK_DONE = when_used(r"\b(?:delivered|delivery\s+date|date\s+of\s+(?:delivery|service|completion)|service\s+date|completed|completion\s+date|finished|installed|picked\s+up|shipped|ship(?:ped|ment)?\s+date)\b[\s:|]*(?:on\s+)?(?P<day>" + _A_DAY_SAID + r"|yesterday\b)", re.I)
 _FINISHED_THEN = when_used(r"\b(?:we|i|work|job|it|they|crew)\b[^.;\n]{0,30}?\b(?:finished|completed|wrapped)\b(?:\s+(?:up|it|the\s+(?:job|work)|everything|here|there)){0,2}\s+(?:on\s+)?(?P<day>yesterday|(?:last\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day|" + _A_DAY_SAID + r")\b", re.I)
+_EVERY_DAY = when_used(_ANY_DATE, re.I)
 _AND_ANOTHER_DAY = when_used(r"\s{0,3}(?:,|&|-|\u2013|and|to|thru|through)\s{0,3}(?:and\s+)?" + _A_DAY_SAID, re.I)
 _ONLY_TERMS = when_used(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I | re.M)
+
+
+_FROM_THIS_PAPER = when_used(r"\bdays?\s+(?:of|from|after)\s+the\s+date\s+of\s+this\s+(?:notice|letter)\b", re.I)
+_PAPERS_DAY = when_used(r"\b(?:date\s+of\s+(?:this\s+)?(?:notice|letter)|(?:notice|letter)\s+date)[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I)
+
+# What some papers call their own date: a metered bill its "Statement date", a premium or tax notice its "Notice date",
+# a tax bill the day it was "Mailed". Each counts only on that kind of paper.
+_OWN_DAY_NAMES = (
+    (
+        when_used(r"(?<!previous )(?<!prior )(?<!last )(?<!next )(?<!bank )(?<!card )\bstatement\s+date[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"\b(?:meter\w*|therms|kwh|ccf|current\s+charges)\b", re.I),
+        when_used(r"\b(?:invoices?|statement\s+of\s+account|account\s+statement)\b", re.I),
+    ),
+    (
+        when_used(r"\b(?:date\s+of\s+(?:this\s+)?notice|notice\s+date)[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"\b(?:premium\s+notice|(?:tax|assessment)\s+notice|notice\s+of\s+(?:assessment|premium|tax|amount\s+due))\b", re.I),
+        when_used(r"\b(?:invoices?|reminder|past\s+due)\b", re.I),
+    ),
+    (
+        when_used(r"(?<!check )(?<!payment )\bmailed[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"tax[ \t]*bill", re.I),
+        when_used(r"\binvoices?\b", re.I),
+    ),
+)
 
 
 def terms_due(text: str, received: date, number: str = "") -> tuple[date | None, str]:
@@ -336,6 +386,12 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
     prints no date and says how long it is past due was due that long before it came."""
     text = in_english(text)
     dated = invoice_date(text, received, number)
+    if _FROM_THIS_PAPER.search(text):
+        # "Within 30 days of the date of this notice": counted from the day the notice gives itself, never from arrival.
+        given = {_gone_day(match.group(1), received) for match in _PAPERS_DAY.finditer(text)} - {None}
+        dated = given.pop() if len(given) == 1 else dated
+        if dated is None:
+            return None, ""
     late = _days_late(text) if dated is None else None
     if late is not None:
         return received - timedelta(days=late), f"They say {late} day{'' if late == 1 else 's'} past due"
@@ -378,6 +434,12 @@ def terms_due(text: str, received: date, number: str = "") -> tuple[date | None,
         year, month = start.year + start.month // 12, start.month % 12 + 1
         return date(year, month, min(day, calendar.monthrange(year, month)[1])), f"Net {day}{_ordinal(day)} of the next month, {since}"
     if _ON_RECEIPT.search(text):
+        # A dated bill was asked for from its date on, however late its email came.
+        if dated and dated < received:
+            return dated, f"Due on receipt, dated {dated:%b} {dated.day}"
+        if dated is None and (done := _only_work_day(text, received)):
+            # A freight bill with its shipping day and no date of its own: the day it came may be weeks after it was owed.
+            return done, f"Due on receipt, and its only date is {done:%b} {done.day}, when the work was done or shipped: check the day"
         return received, "Due on receipt"
     late = _days_late(text)
     if late is not None:
@@ -405,6 +467,16 @@ def _work_day(text: str, received: date) -> date | None:
         return None  # "delivered 9/10 and 9/15"
     days = {_gone_day(match.group("day"), received, reads_day_first(text, received)) for match in found} - {None}
     return days.pop() if len(days) == 1 else None
+
+
+def _only_work_day(text: str, received: date) -> date | None:
+    """The day of the delivery or the work, gone by, when the paper prints no other day."""
+    day = _work_day(text, received)
+    if day is None or day >= received:
+        return None
+    day_first = reads_day_first(text, received)
+    printed = {parse_due_date(match.group(0), as_of=received, day_first=day_first, past=True) for match in _EVERY_DAY.finditer(text)} - {None}
+    return day if printed <= {day.isoformat()} else None
 
 
 def _finished_on(text: str, received: date) -> date | None:
@@ -438,7 +510,7 @@ _OTHER_DAY = when_used(
 _DATE_CELL = when_used(r"(?:^|[|:])[ \t]*(?:invoice[ \t]+)?date[ \t]*\|[^|:\n]{0,60}:[ \t]*(" + _ANY_DATE + r")[ \t]*(?=\||$)", re.I | re.M)
 # A scan's line, where the customer and the date stand side by side with one space: "Harbor LLC Date 11/17/2026".
 _DATE_AFTER_NAME = when_used(r"([^\n|:]{0,60}?)[ \t]+Date[ \t]+(" + _ANY_DATE + r")[ \t]*", re.I)
-_NOT_THE_PAPERS = when_used(r"\b(?:effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
+_NOT_THE_PAPERS = when_used(r"\b(?:statement|effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
 
 
 def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
@@ -449,6 +521,8 @@ def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
     return own > other if sent else own > other or other < 0
 
 
+# Working out one bill asks this two or three times over, one call after another: a few are kept.
+@lru_cache(maxsize=8)
 def invoice_date(text: str, received: date, number: str = "") -> date | None:
     """The date an invoice prints as its own: the one labelled so, or written with its number ("9003318821 /
     12/15/2026"), or its only "Date", or the one that stands alone near its top as on a letter."""
@@ -517,6 +591,11 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
                 if not re.search(r"(?i)\bdue\b", above):
                     yield found.group(1)
 
+    def called_otherwise() -> Iterable[str]:
+        for label, this_kind, not_on in _OWN_DAY_NAMES:
+            if this_kind.search(text) and not not_on.search(text):
+                yield from (match.group(1) for match in islice(label.finditer(text), 20))
+
     for given in (
         labelled(),
         [found.group(1) for match in named.finditer(text) if (found := _DATE_BESIDE.match(text, match.end()))] if named else [],
@@ -531,7 +610,9 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         days = {day for raw in given if (day := read(raw))}
         if len(days) == 1:
             return days.pop()
-    return None
+    # Only where none of the usual places gives a day.
+    days = {day for raw in called_otherwise() if (day := read(raw))}
+    return days.pop() if len(days) == 1 else None
 
 
 # --- Several, in one sentence --------------------------------------------------------------------------------------
@@ -637,6 +718,11 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
                 Invoice(f"{WHOLE_EMAIL}#part{n}", None, replace(fields, payable=amount, amounts=[amount], due_dates=[day] if day else []), text, number, amount, day, part=name)
                 for n, (name, amount, day) in enumerate(parts, 1)
             ]
+        if not files and not fields.taught and not fields.several and (parts := part_payments.whole(own_words(body), received)) and parts[2]:
+            amount, day, said = parts
+            if amount:
+                fields = replace(part_payments.marked(fields, amount), payable=amount, amounts=[amount, *(one for one in fields.amounts if one != amount)], amount_unsure=False, due_dates=[day] if day else fields.due_dates)
+            return [_dated(Invoice(WHOLE_EMAIL, None, fields, text, number, amount or fields.primary_amount, unclear=said), [fields.primary_due], [text], received)]
         if fields.several and not files:
             from controller_inbox import asked_sums
 
@@ -738,6 +824,11 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
         if key := invoice_key(one.number):
             if key not in numbered or rank(one) > rank(numbered[key]):
                 numbered[key] = one
+    for one in every:
+        key = invoice_key(one.number)
+        if key and _disagree(numbered[key], one):
+            numbered[key] = replace(numbered[key], other_total=one.amount)
+            every = [numbered[key] if invoice_key(other.number) == key and other.key == numbered[key].key else other for other in every]
     kept = {id(one) for one in numbered.values()}
     for one in sorted((one for one in every if not one.number), key=rank, reverse=True):
         others = [other for other in every if id(other) in kept]
@@ -755,6 +846,16 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
         and (not one.fields.amounts and len(one.text) < 200 and not _only_a_note(one) or re.search(r"(?i)(?<![^\W_])invoice(?!\s+date)", f"{one.file_name}\n{one.text[:400]}"))
     ]
     return found, tuple(dict.fromkeys(unread))
+
+
+def _disagree(kept: Invoice, other: Invoice) -> bool:
+    """Whether two files with one number each state a total, the two differ, and neither file prints the other's."""
+    mine, theirs = kept.fields.payable, other.fields.payable
+    if mine is None or theirs is None or kept.amount is None or other.amount is None or kept.amount == other.amount:
+        return False
+    if kept.fields.currency_of(kept.amount) != other.fields.currency_of(other.amount):
+        return False
+    return kept.amount not in other.fields.amounts and other.amount not in kept.fields.amounts
 
 
 def in_file(att: AttachmentRecord, received: date) -> list[Invoice]:
@@ -973,6 +1074,14 @@ _BILLED_TO = when_used(
     r"(?<![^\W_])(?:(?:bill(?:ed)?|sold|ship(?:ped)?|deliver(?:ed)?|invoiced?)[ \t]+to|customer(?:[ \t]+name)?|client|attn|attention)[ \t]*(?:[:|-][ \t]*)?(?:\n[ \t]*)?(" + _NAME_TEXT + ")",
     re.I,
 )
+# Who an invoice is made out to. Not "Ship to" or "Attn", which name a place or a person there: beside or under "Bill
+# to" they are passed over. "Customer" and "Client" are a label only where one stands, not in "our customer portal".
+_MADE_OUT_TO = when_used(
+    r"(?<![^\W_])(?:bill(?:ed)?|sold|invoiced?)[ \t]+to[ \t]*(?:[:|-][ \t]*)?(?:ship(?:ped)?[ \t]+to\b[^\n]*(?=\n))?(?:\n[ \t]*)?"
+    r"(?:(?:attn|attention|accounts?[ \t]+(?:payable|department|dept))\b[^\n|]*\n[ \t]*)?(" + _NAME_TEXT + ")",
+    re.I,
+)
+_CUSTOMER_LABEL = when_used(r"(?:^|\|)[ \t]*(?:customer(?:[ \t]+name)?|client)[ \t]*(?:[:|-][ \t]*(?:\n[ \t]*)?|\n[ \t]*)(" + _NAME_TEXT + ")", re.I | re.M)
 # What stands at the top of an invoice and is nobody's name.
 _NO_NAME = frozenset(
     "a account accounts adjusted advice amount an and any attention bill billed billing by charges commercial confidential copy corrected credit customer date delivery "
@@ -982,6 +1091,9 @@ _NO_NAME = frozenset(
     "second service services statement summary tax tel terms thank the this ticket to total urgent utility vendor void welcome with work your you".split()
 )
 _TITLE_LINE = when_used(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final)\s+)?(?:invoice|bill)\b.{0,40}$", re.I)
+# A title that stands where the name is looked for: "APPLICATION FOR PAYMENT", "FREIGHT BILL".
+_PAPER_TITLE = when_used(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final|rent)\s+)?(?:invoice|bill|facture|factuur|rechnung|application\s+(?:and\s+certificate\s+)?for\s+payment)\s*", re.I)
+_TITLE_AFTER = when_used(r"(?<=[a-z.])[ \t]+(?:(?:TAX|SALES)[ \t]+)?INVOICE(?:[ \t]*(?:No\.?|NO\.?|Number|#)[ \t]*:?[ \t]*(?=[A-Z-]{0,6}\d)[\w-]{1,20})?$")
 _COMPANY = when_used(r"\b(?:Inc|LLC|L\.L\.C|Ltd|Limited|Corp|Corporation|Company|Co|LLP|LP|PLC|GmbH|S\.?A|B\.?V|Pty|P\.?C)\b\.?,?$", re.I)
 _ADDRESS = when_used(
     r"\bP\.?\s?O\.?\s+Box\b|\b\d{1,6}\s+(?:[NSEW]\.?\s+)?[A-Z][\w.' ]{1,40}\b(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Dr|Drive|Ln|Lane|Way|Hwy|Pkwy|Suite|Ct|Court|Pl)\b|\b[A-Z]{2}\s+\d{5}\b|\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b|@|\bwww\.",
@@ -989,12 +1101,17 @@ _ADDRESS = when_used(
 )
 # Words of a sentence, not of a name: "Thank you for your business".
 _SENTENCE = when_used(r"\b(?:you|your|we|our|thanks?|please|is|are|was|will|must|has|have|been)\b", re.I)
+# "Hi,", "Hi Tina,", "Good morning", "Dear Accounts:": how a letter opens, never a name. "Hi Tech Electric" is a name.
+_HELLO = r"(?:hi|hello|hey|greetings|good\s+(?:morning|afternoon|evening|day)|morning)"
+_GREETING = when_used(r"\s*(?:" + _HELLO + r"(?:\s+(?:all|there|team|everyone|both|folks))?\s*[,!:.]?|(?:" + _HELLO + r"|dear)\b[^,|:!\n]{0,40}[,:!]|dear\s+(?:sir|madam)(?:\s+or\s+(?:sir|madam))?|happy\s+(?:mon|tues|wednes|thurs|fri)day\s*[,!.])\s*", re.I)
 _HOST = when_used(r"(?:@|\bwww\.|https?://)([a-z0-9-]{3,63})\.[a-z.]{2,12}", re.I)
 _FROM_LINE = when_used(r"^[ \t>*]*From:[ \t*]{0,20}\"?([^<\[\n\"]{0,120}?)\"?[ \t]{0,20}[<\[(](?:mailto:)?([^\s<>\]\[()]{1,120}@[a-z0-9.-]{3,120})", re.I | re.M)
 
 
 def _name(raw: str) -> str:
     """A company's or person's name in what is written where one goes; "" for an address, a number or a heading."""
+    if _GREETING.fullmatch(raw):
+        return ""
     text = re.sub(r"\s+(?:19|20)\d\d$", "", raw.strip())  # "Harvest Trade Show 2027"
     text = re.split(r"(?<=\bLLC)\.\s|(?<=\bInc)\.\s(?=[A-Z])|(?<=\bLtd)\.\s(?=[A-Z])|\s{3,}|,\s*(?=\d|P\.?\s?O\b|Suite\b|Attn\b)|\s+[\u2013\u2014-]\s+|\s+(?=\d{2,}\s+[A-Z])", text)[0].strip(" \t.,:;*#-")
     # "Kessler GmbH · Industriestraße 12 · 70565 Stuttgart", but "Rapid Plumbing • Heating" is one name.
@@ -1080,8 +1197,50 @@ def billed_to(text: str, domain: str) -> bool:
     return any(goes_with(name, domain) for name in _customers(text[:6000]))
 
 
+# Words for a part of a company, or for another place on the page: no customer's name is made of these alone.
+_NO_CUSTOMER = _NO_NAME | frozenset(
+    "above accounting accounts address admin administration ap as department dept facilities finance hr it maintenance manager marketing office operations "
+    "portal purchasing receiving same sales ship shipping support team to warehouse".split()
+)
+
+
+# A workbook gives "Bill to" in one cell and the name in the next: "A3: Bill to | B3: Bluebell Bakery Ltd".
+_BESIDE_ITS_LABEL = when_used(r"\b((?:bill(?:ed)?|invoiced?|sold)[ \t]+to):?[ \t]*\|[ \t]*[A-Z]{1,3}\d+:[ \t]*", re.I)
+
+
+def made_out_to(text: str, own: Collection[str] = ()) -> str:
+    """The customer an invoice is made out to, as printed; "" when it prints none, or it is the user's own company
+    (its mail domains ``own``): a firm's name on one copy and its client's on another are not two customers."""
+    paper = _BESIDE_ITS_LABEL.sub(r"\1: ", text[:6000])
+    for label in (_MADE_OUT_TO, _CUSTOMER_LABEL):
+        for match in label.finditer(paper):
+            name = _name(match.group(1))
+            words = [word.lower().strip(".") for word in re.findall(r"[^\W\d_][\w.]*", name)]
+            if name and not all(word in _NO_CUSTOMER for word in words) and words[0] not in ("attn", "attention", "same"):
+                return "" if any(goes_with(name, domain) for domain in own) else name
+    return ""
+
+
+def _as_scanned(word: str) -> str:
+    """A word of a name with a scan's usual slips undone: "B1uebell" is Bluebell."""
+    return word.translate(str.maketrans("015", "ols")) if any(char.isalpha() for char in word) else word
+
+
+def other_customer(one: str, two: str) -> bool:
+    """Whether two invoices are made out to two different customers: each name has a word the other has none like.
+    "Harbor St. Dental" is Harbor Street Dental, and a name that isn't printed says nothing."""
+    words = [[_as_scanned(word) for word in re.findall(r"[^\W_]+", _COMPANY.sub("", name.strip()).lower())] for name in (one, two)]
+    return all(any(not any(a.startswith(b) or b.startswith(a) for b in others) for a in mine) for mine, others in (words, words[::-1]))
+
+
 # Whose each invoice is: Bills to pay asks it of every bill at each opening, and it goes through the whole paper.
 _VENDORS = memo.LRU(8_000)
+
+
+# What a workbook's reader puts round its cells, and the name of its first one: no part of a letterhead.
+_SHEET_SCAFFOLD = when_used(r"Workbook with \d+ sheets?:.*|\(\d+ rows? with data\)")
+# A pay application names who it is from: "FROM SUBCONTRACTOR: Acme Electric LLC, 88 Foundry Rd".
+_FROM_CONTRACTOR = when_used(r"\bFROM[ \t]+(?:SUB)?CONTRACTOR[ \t]*:[ \t]*([^,|:\n]{3,60}?\b(?:LLC|Inc|Ltd|Corp|LLP)\b\.?)", re.I)
 
 
 def vendor_name(text: str, own: set[str], hint: str = "") -> str:
@@ -1094,6 +1253,10 @@ def _first_cell(line: str) -> str:
     """A letterhead as a file's reader gives it when the title or the page stands beside it: "Alder Tool Co | INVOICE",
     "Alder Tool Co | Alder Tool Co (2)". "" for any other row of a table."""
     cell, *others = [cell.strip() for cell in line.split("|")]
+    if len(others) == 1 and _PAPER_TITLE.fullmatch(cell) and not _PAPER_TITLE.fullmatch(others[0]):
+        cell, others = others[0], [cell]  # "TAX INVOICE | Kestrel Forwarding Ltd"
+    # "FACTUUR / INVOICE" is one title in two languages.
+    others = [other for other in others if not all(_PAPER_TITLE.fullmatch(part) for part in other.split(" / "))]
     return cell if all(_TITLE_LINE.fullmatch(other) or re.sub(r" \(\d\)$", "", other) == cell for other in others) else ""
 
 
@@ -1110,8 +1273,14 @@ def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
         )
 
     paid = {name for match in _PAID_TO.finditer(text) if (name := _name(match.group(1))) and not ours(name)}
-    lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line)][:12]
-    first = next((n for n, line in enumerate(lines[:3]) if not _TITLE_LINE.match(line) and _name(_first_cell(line) or line)), None)
+    named = {name for match in _FROM_CONTRACTOR.finditer(text[:4000]) if (name := _name(match.group(1))) and not ours(name)}
+    if len(named) == 1:
+        return named.pop()
+    lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line) and not _SHEET_SCAFFOLD.fullmatch(line.strip())]
+    lines = [line.removeprefix("A1: ") for line in lines][:12]
+    numbered = {_TITLE_AFTER.sub("", line) for line in lines if (title := _TITLE_AFTER.search(line)) and title.group(0)[-1].isdigit()}
+    lines = [_TITLE_AFTER.sub("", line) for line in lines]  # "Brightcusp Dental Lab INVOICE", as a scan reads its top
+    first = next((n for n, line in enumerate(lines[:3]) if not _TITLE_LINE.match(_first_cell(line) or line) and _name(_first_cell(line) or line)), None)
     top = _name(_first_cell(lines[first])) if first is not None else ""
     if not top and lines and hint and (small := lines[0]).islower() and len(small) <= 60 and goes_with(small, hint.rpartition("@")[2]) and _name(small.title()):
         first, top = 0, small  # a letterhead all in small letters, of the company it came from
@@ -1120,6 +1289,7 @@ def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
         hosts = {re.sub(r"[^a-z0-9]", "", host.lower()) for host in _HOST.findall(f"{text}\n{hint}")}
         shown = (
             _COMPANY.search(top)
+            or lines[first] in numbered  # "Ferro Lock & Key INVOICE No. 12" heads its own invoice
             or any(_ADDRESS.search(line) and not _BILLED_TO.match(line) for line in near)
             or any(_same_name(host, top) or _same_name(top, host) for host in hosts)
             or text.lower().count(top.lower()) > 1

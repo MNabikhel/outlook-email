@@ -21,6 +21,7 @@ import re
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -34,12 +35,14 @@ from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
+from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord, amount_on_lists
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
 from controller_inbox.config import PROFILES
+from controller_inbox.digest import show_left
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.web_common import (
     DOWNLOADABLE, EMPTY, NOTICES, attachment_or_404, doing, json_body, nearest_step, original_downloads, require_page, same_origin,
@@ -213,7 +216,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "flags": email.flags,
         "summary": email.summary,
         "why": next((reason for reason in email.importance_reasons if reason), ""),
-        "amount": None if email.amount_unclear else email.extracted.primary_amount,
+        "amount": amount_on_lists(email.category, email.extracted),
         "amount_label": email.amount_shown,
         "invoice": email.invoice_shown,
         "due": email.due_day,
@@ -346,6 +349,7 @@ def register_workspace(
             "sort_again": sorting,
             "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
             # Whose CloseDesk this is (/health's fingerprints): a tab left open finds another one answering in its place
@@ -531,10 +535,10 @@ def register_workspace(
         files = []
         for card in file_cards(email):
             att = card["att"]
-            suffix = Path(att.filename).suffix.lower()
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
             unreadable = why_unreadable(att)
             broken = bool(unreadable)
+            passed_on = card["locked"] and not fraud.attachments_locked(email)
             kept = not card["locked"] and agent.has_original(settings, email, att)
             item = {
                 "n": card["n"],
@@ -544,8 +548,9 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
-                "invoice": att.number_label,
-                "amount_label": att.extracted_fields.primary_amount_text,
+                # What was read from a held email's file is never shown on the email that passes it on.
+                "invoice": "" if passed_on else att.number_label,
+                "amount_label": "" if passed_on else att.extracted_fields.primary_amount_text,
                 "has_text": bool(card["chars"]) and not broken,
                 "sections": 0 if broken else card["sections"],
                 "search": card["search"],
@@ -558,14 +563,14 @@ def register_workspace(
                     clip=unreadable or documents.opening(text, CLIP_CHARS),
                     tables=len(table_lookup.tables_in(text)) if text.strip() and not broken else 0,
                     download=bool(card["downloadable"]),
-                    view=suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
-                    preview=not broken and vision.readable_file(att.filename) and vision.can_render() and kept,
-                    show=show_as(att) if kept and not broken else "",
+                    view=Path(agent.seen_name(settings, email, att)).suffix.lower() in agent.VIEWABLE and kept and unreadable != EMPTY,
+                    preview=not broken and vision.readable_file(agent.seen_name(settings, email, att)) and vision.can_render() and kept,
+                    show=show_as(email, att) if kept and not broken else "",
                     zip=came_in(att),
                     left_out=card["left_out"],
                 )
             files.append(item)
-        coding = store.cost_coding(email.id)
+        coding = services.coding_of(store, email)
         copied = bills.copies(store, settings, today, email.actions)
         paying = bills.paying(store, settings, email, today)
         if coding is not None:
@@ -576,21 +581,26 @@ def register_workspace(
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
                 "choices": cost_codes.choices(book, coding),
                 "codebook_size": len(book.codes),
-                "waiting": not book.codes and not book.warnings,
+                "warnings": book.warnings,
+                "waiting": not book.codes and not book.failed,
             }
         check = fraud_view(email)
         sender_domain = fraud.domain_of(email.sender_email)
         signal_keys = {signal.get("key") for signal in check.get("signals") or []}
         fields = email.extracted
+        left = bills.left_to_pay(store, settings.tz, [email]).get(email.id)  # of several invoices, those still to pay
+        card = mail_card(email, settings.tz, today, done=store.is_done(email.id), back_on=store.later_day(email.id))
+        if left:
+            card |= {"amount": left["amount"], "amount_label": left["amount_label"], "due": left["due"], "due_label": day_words(left["due"], today)}
         return {
-            **mail_card(email, settings.tz, today, done=store.is_done(email.id), back_on=store.later_day(email.id)),
+            **card,
             "sender_name": email.sender_name,
             "reply_to": email.reply_to,
             "body": email.body_text or "",
             # What is said under the subject, and whether only its first lines show at first (open_email.py).
             "to": open_email.sent_to(email),
-            "summary": open_email.summary(email),
-            "in_short": open_email.in_short(email, today),
+            "summary": open_email.summary(email, left),
+            "in_short": open_email.in_short(email, today, left),
             "long": open_email.is_long(email.body_text or ""),
             "reasons": [reason for reason in email.importance_reasons if reason],
             # The correction of another email that this one is filed by, which can be taken back here (learn.py).
@@ -639,6 +649,8 @@ def register_workspace(
                 "can_trust_domain": bool(sender_domain)
                 and sender_domain not in fraud.FREEMAIL
                 and "trusted_domain" not in signal_keys,
+                # Trusting them can let this held mail go too, so the page asks first.
+                "others_held": services.held_with(store, email),
             },
             "coding": coding,
             # What was written about paying each bill it brings, and the sentences of a colleague's email read that way.
@@ -749,9 +761,10 @@ def register_workspace(
         if broken:
             text = ""
         found = table_lookup.tables_in(text) if text.strip() else []
-        suffix = Path(att.filename).suffix.lower()
         kept = agent.has_original(settings, email, att)
-        show = show_as(att) if kept and not broken else ""
+        seen = agent.seen_name(settings, email, att)
+        suffix = Path(seen).suffix.lower()
+        show = show_as(email, att) if kept and not broken else ""
         return {
             "email": {"id": email.id, "subject": email.titled, "sender": email.sender_name or email.sender_email},
             "file": {
@@ -761,10 +774,10 @@ def register_workspace(
                 "size": _size(att.size_bytes),
                 "type_label": file_type(att)["type_label"],
                 "search": semantic.file_states(store, settings, email).get(att.id, "no_text"),
-                "view": suffix in agent.VIEWABLE and kept and unreadable != EMPTY,
+                "view": Path(seen).suffix.lower() in agent.VIEWABLE and kept and unreadable != EMPTY,
                 "download": suffix in DOWNLOADABLE and kept,
                 # Its pages can be shown as pictures, with where each piece of text was read (the Page tab).
-                "preview": not broken and vision.readable_file(att.filename) and kept and vision.can_render(),
+                "preview": not broken and vision.readable_file(seen) and kept and vision.can_render(),
                 # How the Preview tab shows the file as it came: "pdf", "image", "pages", "sheet", "doc" or "".
                 # A file that couldn't be read has none.
                 "show": show,
@@ -800,33 +813,35 @@ def register_workspace(
         found = re.match(r"(?i)(.+?\.zip):", att.id.removeprefix(f"{att.email_id}:"))
         return found.group(1) if found else ""
 
-    def show_as(att) -> str:
+    def show_as(email, att) -> str:
         """How the Preview tab shows a file as it came: the browser's own PDF viewer ("pdf"), the picture itself
         ("image"), its pages drawn as pictures ("pages": a TIFF or HEIC the browser can't show), a workbook or CSV as
         a grid ("sheet"), a Word document's text and tables ("doc"), a PowerPoint deck slide by slide ("slides"), a text,
         RTF, web page or calendar file as its text ("text"), a zip kept whole as its list of files ("zip"); "" when it
         has no preview."""
-        suffix = Path(att.filename).suffix.lower()
+        name = agent.seen_name(settings, email, att)
+        suffix = Path(name).suffix.lower()
         if suffix == ".pdf":
             return "pdf"
         if suffix in agent.VIEWABLE:
             return "image"
-        if vision.readable_file(att.filename):
+        if vision.readable_file(name):
             return "pages" if vision.can_render() else ""
-        return sheet_preview.kind(att.filename)
+        return sheet_preview.kind(name)
 
     @api.get("/mail/{email_id}/files/{n}/sheet")
     def mail_file_sheet(email_id: str, n: int, rows: int = sheet_preview.MAX_ROWS, cols: int = sheet_preview.MAX_COLS):
         """A workbook or CSV as a grid, every sheet as Excel shows it, or a Word document's text and tables, for the
         Preview tab. Never a locked file's."""
         email, att = file_of(email_id, n)
-        if not sheet_preview.kind(att.filename):
+        name = agent.seen_name(settings, email, att)
+        if not sheet_preview.kind(name):
             raise HTTPException(status_code=404, detail="Only a workbook, a CSV or a Word document is shown this way.")
         original = agent.original_data(settings, email, att)
         if original is None:
             raise HTTPException(status_code=404, detail="The original file wasn't kept for this email.")
         try:
-            return sheet_preview.preview(original, att.filename, rows=rows, cols=cols)
+            return sheet_preview.preview(original, name, rows=rows, cols=cols)
         except Exception as exc:
             log.warning("Couldn't preview %s", att.filename, exc_info=True)
             raise HTTPException(status_code=422, detail=f"This file couldn't be shown ({type(exc).__name__}). Its text has what was read from it.") from None
@@ -834,6 +849,7 @@ def register_workspace(
     def page_file(email_id: str, n: int) -> tuple[Any, Any, bytes]:
         """The email, the attachment and its bytes as they arrived, for showing its pages; never a locked file's."""
         email, att = file_of(email_id, n)
+        att = replace(att, filename=agent.seen_name(settings, email, att))  # its pages are drawn as what it is
         if not vision.readable_file(att.filename):
             raise HTTPException(status_code=404, detail="Only a PDF or a picture has pages to show.")
         if not vision.can_render():
@@ -990,23 +1006,31 @@ def register_workspace(
             except (TypeError, KeyError, ValueError) as exc:
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
-            fix = teach.learnable(fix, att.extracted_text or "", as_of=anchor_day)
+            had = (att.extracted_fields.taught.get(field) or {}).get("label") or ""  # the label that read this file until now
+            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att)
+            overruled = fix["anchor"].get("overrules") or ""
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]
 
             def learn() -> tuple[Any, int]:
                 taught = teach.teach_file(store, settings, email, n, field, fix["anchor"]["value"], label=label)
-                return taught, teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date())
+                return taught, teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date(), forget=field if overruled else "")
 
             email, others = learn()
             who = email.sender_name or email.sender_email or "this sender"
             message = f"{teach.FIELDS[field]} set to {fix['was']}."
-            if label:
+            if label and teach.day_written(field, label):
+                message += f" “{label}” is usually the day a file was written, so {who}’s next files that print a due date keep their own."
+            elif label:
                 message += f" Learned for {who}: their next files are read after “{label}”."
             elif fix["anchor"].get("unread"):
                 message += f" The label beside it, “{fix['anchor']['unread']}”, doesn't lead to it in the file's text, so it's set for this file only."
             else:
                 message += " No label was printed beside it, so it's set for this file only."
+            if overruled and overruled != label:
+                message += f" “{overruled}” had led to another value here, so it isn't used for them any more."
+            if not label and not overruled and had and any(t["field"] == field and t["label"] == had for t in teach.templates(store, email)):
+                message += f" Their other files are still read after “{had}”."
             if others:
                 message += f" Also read again on {others} other email{'s' if others != 1 else ''} from them."
             return {"ok": True, "id": fix_id, "message": message, "field": field, "value": fix["was"]}
@@ -1095,6 +1119,7 @@ def register_workspace(
                     "subject": email.titled,
                     "sender": email.sender_name or email.sender_email,
                     "caution": fraud.doubted(email),
+                    "locked": fraud.attachments_locked(email),
                     "copy": copied.get(action.id),
                     **_category(email.category),
                 }
@@ -1120,6 +1145,7 @@ def register_workspace(
                 "score": row["score"],
                 "signals": row["why"],
                 "cleared": "fraud_cleared" in row["flags"],
+                "said_fraud": marked_fraud(row["flags"]),
                 **_importance(emails.get(row["email_id"])),
             }
             for row in checked
@@ -1157,6 +1183,7 @@ def register_workspace(
         today = board_date()
         book = cost_codes.load(settings)
         counts = services.coding_counts(store, settings)
+        copied = bills.copies_by_email(store, settings, today)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
@@ -1176,6 +1203,7 @@ def register_workspace(
                     "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
                     "status": "waiting" if counts["waiting"] and row["status"] == "unmatched" else row["status"],
+                    "copy": copied.get(row["email_id"]),
                     **_importance(emails.get(row["email_id"])),
                 }
                 for row in rows
@@ -1264,6 +1292,7 @@ def register_workspace(
             view = services.digest_view(store, board_date(), date)
         except Missing:
             raise HTTPException(status_code=404, detail=f"No digest saved for {date}") from None
+        show_left(store, view, settings.tz)
         current = view["current"]
         return {
             "date": current,
@@ -1302,7 +1331,7 @@ def register_workspace(
     def task_status(action_id: str, data: dict = Depends(json_body)):
         status = str(data.get("status") or "")
         with service_errors(missing="That task isn't here any more."):
-            did = services.set_task_status(store, settings, action_id, status, board_date())
+            did = services.set_task_status(store, settings, action_id, status, board_date(), undo=bool(data.get("undo")))
         if did.get("waits"):
             day = later.day_label(date.fromisoformat(did["waits"]), board_date())
             return {"ok": True, "status": "snoozed", "message": f"Its email is put away until {day}: the task comes back with it.", "counts": store.counts()}
@@ -1346,7 +1375,8 @@ def register_workspace(
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):
         with service_errors():
             notice = services.fraud_verdict(
-                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job
+                store, settings, email_id, str(data.get("choice") or ""), str(data.get("note") or "")[:300], now=board_now(), job=job,
+                asked=data.get("release") is True,
             )
         return answer(notice)
 
@@ -1360,15 +1390,15 @@ def register_workspace(
         return answer(notice)
 
     @api.post("/lessons/{correction_id}/forget")
-    def lesson_forget(correction_id: str):
+    def lesson_forget(correction_id: str, data: dict = Depends(json_body)):
         """Take back what a correction teaches about its sender's other mail."""
         with service_errors(missing="That correction is no longer there."):
-            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id)}
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id, asked=data.get("release") is True)}
 
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):
         # "codes": those picked; "shown", when the suggestion is confirmed: the codes the page suggested.
-        codes, shown = ([str(code) for code in data[name]][:20] if isinstance(data.get(name), list) else None for name in ("codes", "shown"))
+        codes, shown = ([str(code) for code in data[name]][:500] if isinstance(data.get(name), list) else None for name in ("codes", "shown"))
         with service_errors():
             notice = services.code_invoice(store, settings, email_id, codes, shown=shown)
         return answer(notice)

@@ -22,13 +22,14 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
-from controller_inbox import backups, cost_codes, fraud, learn, links, payapp, pipeline, teach
+from controller_inbox import backups, fraud, learn, links, pipeline, teach
 from controller_inbox.actions import received_day
 from controller_inbox.config import Settings
 from controller_inbox.models import READING_VERSION, ActionStatus, DocumentType, EmailRecord
@@ -42,6 +43,7 @@ RUN_KEY = "sort_again_run"  # what a run that isn't through has done so far
 WHERE = "Settings"
 # Left to the pages after each email, so they answer as quickly as before while this runs.
 REST_SHARE, REST_AT_MOST = 0.3, 0.05
+SAVE_EVERY = 5.0  # seconds between notes of how far a run is, for one that ends with no warning
 
 Progress = Callable[[str, int, int, str], None]
 
@@ -53,8 +55,18 @@ def waiting(store: Store) -> int:
 
 def offer(store: Store) -> dict | None:
     """What Today asks, once after an update; None when it was answered or there is nothing to sort again."""
-    if store.get_state(ASKED_KEY) == str(READING_VERSION) or not (count := waiting(store)):
+    run = _run_so_far(store)
+    cut_off = bool(run.get("going"))  # it never got to its end: CloseDesk was closed on it
+    unfinished = cut_off or bool(run.get("stopped"))  # or you stopped it
+    if (store.get_state(ASKED_KEY) == str(READING_VERSION) and not unfinished) or not (count := waiting(store)):
         return None
+    if unfinished:
+        how = "Sorting your mail again was cut off." if cut_off else "You stopped sorting your mail again."
+        return {
+            "count": count,
+            "message": f"{how} Go on with the {_emails(count)} still to do?",
+            "detail": "What you did with them stays: done, Later, your categories, and what you said about fraud.",
+        }
     return {
         "count": count,
         "message": f"CloseDesk reads mail better now. Sort the {count:,} emails you have again?" if count > 1
@@ -77,6 +89,9 @@ def older_said(store: Store) -> str:
 def answered(store: Store) -> None:
     """Not now, or it began: Today doesn't ask again until a later version reads mail differently."""
     store.set_state(ASKED_KEY, str(READING_VERSION))
+    run = _run_so_far(store)
+    if any([run.pop("going", None), run.pop("stopped", None)]):
+        store.set_state(RUN_KEY, json.dumps(run))
 
 
 def describe(store: Store) -> dict:
@@ -105,11 +120,13 @@ class Was:
     held: bool
     open: frozenset[str]
     tasks: frozenset[str]
+    days: dict[str, str | None]  # the due day of each task still to do, or put away with its email
 
     @classmethod
     def of(cls, email: EmailRecord) -> Was:
         return cls(email.folder, email.extracted.primary_amount_text, fraud.attachments_locked(email),
-                   frozenset(item.id for item in email.actions if item.status == ActionStatus.OPEN), frozenset(item.id for item in email.actions))
+                   frozenset(item.id for item in email.actions if item.status == ActionStatus.OPEN), frozenset(item.id for item in email.actions),
+                   {item.id: item.due_date for item in email.actions if item.status != ActionStatus.DONE})
 
 
 @dataclass
@@ -121,7 +138,7 @@ class Changes:
     before: dict[str, Was] = field(default_factory=dict)
 
     def count(self, store: Store) -> dict[str, int]:
-        found = {"sorted": self.sorted, "moved": 0, "amounts": 0, "tasks_gone": 0, "tasks_new": 0, "held": 0, "failed": self.failed}
+        found = {"sorted": self.sorted, "moved": 0, "amounts": 0, "tasks_gone": 0, "tasks_new": 0, "days": 0, "held": 0, "failed": self.failed}
         ids = list(self.before)
         for start in range(0, len(ids), 200):
             for email_id, email in store.get_emails(ids[start : start + 200]).items():
@@ -130,6 +147,7 @@ class Changes:
                 found["amounts"] += now.amount != was.amount
                 found["tasks_gone"] += len(was.open - now.tasks)
                 found["tasks_new"] += len(now.open - was.tasks)
+                found["days"] += sum(now.days[task] != day for task, day in was.days.items() if task in now.days)
                 found["held"] += now.held and not was.held
         return found
 
@@ -143,6 +161,7 @@ class Numbers:
         self.order = store.stored_order()
         self.of: dict[str, set[str]] = {}
         self.having: dict[str, set[str]] = {}
+        self.first_heard = store.domains_first_heard()
         for email_id, number in store.invoice_numbers():
             self._add(email_id, number)
 
@@ -182,6 +201,7 @@ def said(counts: dict[str, int]) -> str:
         some("amounts", "amount was corrected", "amounts were corrected"),
         some("tasks_gone", "task went", "tasks went"),
         some("tasks_new", "task was added", "tasks were added"),
+        some("days", "due day changed", "due days changed"),
         some("held", "is now held as possible payment fraud", "are now held as possible payment fraud"),
     ) if part]
     out = f"{_emails(counts.get('sorted', 0))} sorted again. {', '.join(parts) if parts else 'Nothing changed'}."
@@ -223,16 +243,29 @@ def run(
             store.set_state(RUN_KEY, json.dumps(so_far))
         answered(store)
         done = Changes()
+        left = len(store.read_before())
+        if so_far.get("going") and "of" in so_far:  # cut off: its last note may be a few emails behind
+            so_far["sorted"] = max(so_far.get("sorted", 0), so_far["of"] - left)
+        of = left + so_far.get("sorted", 0)
+
+        def total() -> dict[str, int]:
+            return {key: value + int(so_far.get(key, 0)) for key, value in done.count(store).items()}
+
+        def note() -> None:
+            store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, "going": True, "of": of, **total()}))
+
+        note()
         try:
-            stopped = _sort(store, settings, done, progress, stop, now)
+            stopped = _sort(store, settings, done, progress, stop, now, note)
         finally:
-            counts = {key: value + int(so_far.get(key, 0)) for key, value in done.count(store).items()}
+            counts = total()
             store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, **counts}))
         left = waiting(store)
-        if done.before:
+        if done.before or so_far.get("sorted"):  # also what a run cut off had changed
             progress("digest", 1, 1, "")
             _write_digest(store, settings, now)
         if stopped and left:
+            store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, **counts, "stopped": True}))
             message = f"Stopped. {_emails(counts['sorted'])} sorted again so far, {left:,} still to go: go on in {WHERE}."
         else:
             message = said(counts)
@@ -240,12 +273,14 @@ def run(
         return {"kind": "sort", **counts, "left": left, "stopped": bool(stopped and left), "message": message}
 
 
-def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, stop: Callable[[], bool], now: datetime | None) -> bool:
+def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, stop: Callable[[], bool], now: datetime | None,
+          note: Callable[[], None]) -> bool:
     """Every email read by an older version, the oldest first; then once more those that another one, read after them,
     changes. Returns whether it was stopped."""
     judged = _Judged(store, settings)
     waiting_ids = store.read_before()
     total = len(waiting_ids)
+    noted, took = time.monotonic(), 0.0
     for look, ids in ((1, waiting_ids), (2, None)):
         ids = store.second_looks() if ids is None else ids
         for index, email_id in enumerate(ids, start=1):
@@ -262,6 +297,12 @@ def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, s
                 store.set_read_version(email_id)
                 done.failed += 1
             done.sorted += look == 1
+            # Counting reads every email changed so far: less often as that takes longer.
+            if time.monotonic() - noted >= SAVE_EVERY * (1 + 4 * took):
+                counted = time.monotonic()
+                note()
+                noted = time.monotonic()
+                took = noted - counted
             time.sleep(min(REST_AT_MOST, REST_SHARE * (time.monotonic() - began)))
     return False
 
@@ -294,6 +335,8 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
             if changed:
                 done.before.setdefault(email_id, Was.of(stored))
                 store.upsert_email(email, conn=conn)
+                # Until what follows is done (below, or at the next start: ``pipeline.finish_filing``).
+                pipeline._note_unfiled(store, conn, add=email_id, key=pipeline.REFILED_KEY)
                 for replaced in store.replaced_invitations(email_id, conn=conn):  # as when it was read first
                     store.drop_open_tasks(replaced, source="meeting", conn=conn)
                 same_invoice = judged.numbers.changed(email_id, conn)
@@ -307,14 +350,9 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
         return  # changed again and again: left for the next time
     if not changed:
         return
-    payapp.settle(store, settings, email, now=now)
-    if store.bringing_invoices([email_id]) or store.cost_codings_for([email_id]):
-        cost_codes.refresh(store, settings, email_ids=[email_id])  # to enter in AP now, or no longer
-    if fraud.attachments_locked(email) and not fraud.attachments_locked(stored):
-        from controller_inbox import calendar_events
-
-        calendar_events.follow_hold(store, settings, email, now=now)
-        fraud.recheck_passed_on(store, settings, [email_id], ctx=judged.ctx, now=now)
+    pipeline.settle_refiled(store, settings, email, now=now)
+    with store.transaction() as conn:
+        pipeline._note_unfiled(store, conn, drop=email_id, key=pipeline.REFILED_KEY)
 
 
 def _seen_by_others(email: EmailRecord) -> tuple:
@@ -346,12 +384,17 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
         att.document_type, att.document_confidence, att.classification_reasons = kind.document_type, kind.confidence, kind.reasons
         att.extracted_fields = teach.file_read_again(store, email, att, sent)
     email.extracted = teach.email_read_again(email, sent)
-    check = fraud.assess_email(store, ctx, email)
+    check = fraud.assess_email(store, _as_heard_then(store, ctx, email, numbers.first_heard if numbers else None), email)
     pipeline.score_again(store, settings, email, check, now=now, as_of=received_day(stored.created_at, settings.tz, fallback=today),
                          kinds=kinds, numbers=numbers, ours=ctx.ours)
     was = {item.id: item.status for item in stored.actions}
     for item in email.actions:  # put away or done with its email, as it was: ``Store.upsert_email`` says so of a new one
         item.status = was.get(item.id, item.status)
+    # A request you marked done, now read as several asks: each part of that sentence is done too. A new ask stays open.
+    done = [(item.source, _words(item.detail)) for item in stored.actions if item.status == ActionStatus.DONE]
+    for item in email.actions:
+        if item.id not in was and any(item.source == source and _words(item.detail) in said for source, said in done):
+            item.status = ActionStatus.DONE
     held = fraud.attachments_locked(email)
     if fraud.attachments_locked(stored) and not held:
         return stored, None  # only you let it go
@@ -364,6 +407,25 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
     if stored.model_status == "bionic" and not held and _as_the_model_filed_it(stored, email):
         _keep_model_reading(stored, email)
     return email, check
+
+
+# The signals that compare a sender with the domains you hear from.
+_BY_WHO_WRITES = {"lookalike_domain", "display_name_spoof"}
+
+
+def _as_heard_then(store: Store, ctx: fraud.TrustContext, email: EmailRecord, first_heard: dict[str, str] | None) -> fraud.TrustContext:
+    """What the email is judged by: not a domain that first wrote after it, so the real one isn't called a copy of a
+    newcomer. Domains you trust stay. One already cautioned for how its sender looks is compared with them all."""
+    before = store.fraud_check(email.id)
+    if any(isinstance(item, dict) and item.get("key") in _BY_WHO_WRITES for item in (before or {}).get("signals") or []):
+        return ctx
+    first_heard = store.domains_first_heard() if first_heard is None else first_heard
+    known = {domain: count for domain, count in ctx.known.items() if first_heard.get(domain, "") <= (email.received_at or "")}
+    return ctx if len(known) == len(ctx.known) else replace(ctx, known=known, _read=None)
+
+
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", (text or "").lower())) or "\0"
 
 
 def _as_the_model_filed_it(stored: EmailRecord, email: EmailRecord) -> bool:
