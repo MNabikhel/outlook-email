@@ -993,7 +993,7 @@ def held_answer(store: Store, email: EmailRecord) -> str:
     reasons = hold_reasons(email, store.fraud_check(email.id))
     why = ("It was held because: " + "; ".join(reasons) + ".\n\n") if reasons else ""
     if marked_fraud(email.flags):
-        return ("You marked this email as fraud [1], so I don't read it or its files, and I won't answer questions about "
+        return ("This email is held as possible payment fraud, and you marked it as fraud [1], so I don't read it or its files, and I won't answer questions about "
                 "what it says.\n\nDon't pay anything, change any bank details, open its files or follow its links because "
                 "of it. If money was already sent, call your bank now.")
     return (
