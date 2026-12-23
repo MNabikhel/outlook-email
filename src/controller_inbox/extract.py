@@ -1302,10 +1302,18 @@ _SO_THAT_WE_CAN = when_used(r"(?i)\bso\s+(?:that\s+)?(?:we|i)\s+can\b[^,.\n]*,")
 _FOR_LESS = when_used(r"(?i)\bdiscount\b|\d\s*%|\bsave\b")  # "pay within 10 days to take the discount": the bill has longer
 
 
+# "You have 10 days from the date of this notice to file": the same as "file within 10 days of the date of this notice".
+_YOU_HAVE_DAYS = when_used(
+    r"(?i)\byou\s+have\s+(?P<span>(?:\d{1,3}|ten|fourteen|fifteen|thirty|sixty)\s+(?:(?:calendar|business|working)\s+)?days)"
+    r"(?P<from>\s+(?:of|from|after)\s+(?:(?:the\s+)?date\s+of\s+)?(?:receipt|today|(?:this|the)\s+(?:letter|notice|e-?mail|message)))?\s+to\s+(?P<do>file|respond|reply|pay|return|submit|appeal|send|provide)\b"
+)
+
+
 def within_days(sentence: str, *, as_of: date, written: date | None = None) -> str | None:
     """The last of the days a sentence gives the reader to do something in: "Correct and resubmit within 7 calendar days of
     this message". They count from the day the email came, or from the letter's own date (``written``) where it says so."""
-    for match in _WITHIN_DAYS.finditer(sentence[:1500]):
+    sentence = _YOU_HAVE_DAYS.sub(lambda said: f"{said['do']} within {said['span']}{said['from'] or ''},", sentence[:1500])
+    for match in _WITHIN_DAYS.finditer(sentence):
         before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
         before = _SO_THAT_WE_CAN.sub(" ", before)
         count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))

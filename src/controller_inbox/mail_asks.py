@@ -95,6 +95,16 @@ def last_of_two_days(sentence: str, *, as_of: date) -> str | None:
 _FROM_TO = when_used(r"(?:\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day)\s*(?:-|to|through|thru)\s*(?:the\s+)?(?:\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|mon|tue|wed|thu|fri|sat|sun)[a-z]*\b)", re.IGNORECASE)
 
 
+# "The March 12 pay run is Wednesday March 10": the first day says which payroll, not by when.
+_NAMES_A_RUN = when_used(r"\s+(?:pay(?:roll)?(?:\s+run)?|pay\s+date|pay\s+period|run)\b", re.IGNORECASE)
+
+
+def _day_meant(before: str) -> re.Match[str] | None:
+    """The day "before then" points back to: the first named, passing over one that only says which pay run."""
+    days = list(_DAY.finditer(before))
+    return next((day for day in days if not _NAMES_A_RUN.match(before, day.end())), days[0] if days else None)
+
+
 def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = (), written: date | None = None) -> str | None:
     """The day what an email asks for is needed, when the asking sentence doesn't say it and another one does. None when
     they give more than one. ``asked``: the sentences that ask for something, whose own days are their own. ``written``: the letter's
@@ -120,7 +130,7 @@ def day_for_it(own: str, *, as_of: date, asked: Iterable[str] = (), written: dat
         then = _BEFORE_THAT.search(part) or happens
         if then:
             said = re.compile(rf"\b{happens.group(1)}\w*\b", re.IGNORECASE) if happens else None
-            earlier = next((match for before in (part[: then.start()], *reversed(parts[:n])) if (said is None or said.search(before)) and (match := _DAY.search(before))), None)
+            earlier = next((match for before in (part[: then.start()], *reversed(parts[:n])) if (said is None or said.search(before)) and (match := _day_meant(before))), None)
             if earlier and (day := _day(earlier.group(0), as_of)):
                 found.append(day)
                 continue
