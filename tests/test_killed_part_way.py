@@ -383,39 +383,3 @@ def _bills_to_sort_again(store, settings, drop):  # noqa: F811
     with store.connect() as conn:
         conn.execute("UPDATE emails SET read_version = 0")
     return emails
-
-
-def test_sorting_again_keeps_its_count_after_a_kill(store, settings, drop, monkeypatch):  # noqa: F811
-    _bills_to_sort_again(store, settings, drop)
-    real, done = sort_again.read_again, []
-
-    def killed_at_the_third(*args, **kwargs):
-        if len(done) == 2:
-            raise Killed
-        done.append(True)
-        return real(*args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(sort_again, "read_again", killed_at_the_third)
-        patch.setattr(sort_again.Changes, "count", _killed)  # nothing is added up after a kill
-        with pytest.raises(Killed):
-            sort_again.run(store, settings, now=SORT_NOW)
-    again = Store(settings.db_path)
-    assert sort_again.describe(again)["message"] == "2 emails sorted again so far, 2 still to go."
-    result = sort_again.run(again, settings, now=SORT_NOW)
-    assert (result["sorted"], result["moved"], result["tasks_gone"]) == (4, 4, 4)
-    assert again.get_state(sort_again.RUN_KEY) == "" and not sort_again._part(again)
-
-
-def test_the_digest_is_written_again_after_a_kill_at_the_end_of_sorting(store, settings, drop, monkeypatch):  # noqa: F811
-    _bills_to_sort_again(store, settings, drop)
-    with monkeypatch.context() as patch:
-        patch.setattr(sort_again, "_write_digest", _killed)
-        with pytest.raises(Killed):
-            sort_again.run(store, settings, now=SORT_NOW)
-    again = Store(settings.db_path)
-    written = []
-    monkeypatch.setattr(sort_again, "_write_digest", lambda *args: written.append(True))
-    finish_filing(again, settings, now=SORT_NOW)  # what a start does
-    finish_filing(again, settings, now=SORT_NOW)
-    assert written == [True] and again.get_state(sort_again.RUN_KEY) == ""

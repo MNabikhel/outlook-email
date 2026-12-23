@@ -75,7 +75,9 @@ def test_the_changes_beside_an_emptied_database_are_not_thrown_away(desk, hollow
 
 
 def test_an_empty_file_left_by_a_first_start_is_no_damage(desk, opened):  # noqa: F811
-    shutil.rmtree(desk.data_dir)
+    # What is in it, not the folder itself: Windows keeps the folder this runs in open.
+    for path in desk.data_dir.iterdir():
+        shutil.rmtree(path) if path.is_dir() else path.unlink()
     shutil.rmtree(desk.inbox_dir, ignore_errors=True)
     desk.ensure_data_dir()
     desk.db_path.write_bytes(b"")

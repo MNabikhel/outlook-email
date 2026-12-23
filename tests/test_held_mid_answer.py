@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import agent, assistant, chats, digest, link_judge, local_llm, semantic, services, trick_shapes
+from controller_inbox import agent, assistant, chats, digest, link_judge, local_llm, semantic, services, trick_shapes, vision
 from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from controller_inbox.local_llm import ToolReply
@@ -96,7 +96,7 @@ def test_an_answer_about_a_forward_of_mail_already_held_is_still_there_when_reop
           body=f"Can you look at this one when you get a moment?\n\nFrom: billing@cascadepackaging.example\nSubject: New account\n\n{BANK}")
     client, chat = _said(store, settings, "What did Sam send me?", "f1")
     turn = client.get(f"/chats/{chat}").json()["turns"][-1]
-    assert turn["text"] != chats.HELD_SINCE, turn["text"]
+    assert not turn["text"].startswith(chats.HELD_SINCE), turn["text"]
     assert "7781120043" not in turn["text"] and "Quokka" not in turn["text"]
 
 
@@ -289,3 +289,44 @@ def test_a_later_email_with_a_held_emails_file_is_cautioned_not_held(store, sett
     assert "payment_caution" in again.flags and "fraud_risk" not in again.flags
     record_fraud_verdict(store, settings, "h1", verdict="safe")
     assert "payment_caution" not in store.get_email("a1").flags
+
+
+def test_reading_a_page_again_sends_nothing_once_the_mail_is_held(store, settings, monkeypatch):
+    _known(store, settings)
+    email = _put_to(store, settings, "p1", subject="Scan", sender="billing@cascadepackaging.com", body="See attached.",
+                    files=[("page.png", b"not really a picture")], minutes=30)
+    sent = []
+
+    def transcribe(*_args, **_kwargs):
+        local_llm._not_held()  # as every send does, the second try of a page included
+        sent.append(1)
+        record_fraud_verdict(store, settings, "p1", verdict="fraud")
+        local_llm._not_held()
+        sent.append(2)
+        return "read"
+
+    reader = vision.reader_for("qwen2-vl")
+    monkeypatch.setattr(vision, "reading_model", lambda _s: "qwen2-vl")
+    monkeypatch.setattr(vision, "reader_for", lambda _m: reader)
+    monkeypatch.setattr(vision, "load_for_reading", lambda *_a: "")
+    monkeypatch.setattr(vision, "render", lambda *_a, **_k: b"png")
+    monkeypatch.setattr(vision, "same_file", lambda *_a: True)
+    monkeypatch.setattr(vision, "transcribe", transcribe)
+    result = vision.read_pages(store, settings, email, email.attachments[0], b"not really a picture", [1])
+    assert sent == [1] and result.held and not result.failed
+
+
+def test_vouchers_whose_back_numbers_are_wanted_are_gift_cards(store, settings):
+    email = _mail(store, settings, "g1", subject="Quick one", sender="boss.name@gmail.com",
+                  body="Morning, could you grab vouchers for the offsite winners, 6 x $200, and send me the numbers on the back once bought?")
+    assert "fraud_risk" in email.flags or "payment_caution" in email.flags
+
+
+def test_a_known_name_with_a_word_added_is_still_seen_after_a_few_polite_emails(store, settings):
+    for n in range(6):
+        _mail(store, settings, f"k{n}", subject="Loads", sender="ar@larkmeadfreight.example", body="The loads went out.", minutes=9000 - n)
+    for n in range(3):
+        _mail(store, settings, f"p{n}", subject="Hello", sender="ian@larkmeadfreight-inc.example", body="Good to be in touch.", minutes=600 - n)
+    email = _mail(store, settings, "a1", subject="Re: Hello", sender="ian@larkmeadfreight-inc.example",
+                  body="When you pay it, could you use Larkmead Credit, account 30481402, routing 011401533?")
+    assert "fraud_risk" in email.flags or "payment_caution" in email.flags

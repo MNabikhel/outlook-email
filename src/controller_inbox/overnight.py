@@ -25,7 +25,7 @@ from controller_inbox.pipeline import finish_filing
 from controller_inbox.local_llm import LocalReader, check_model, llm_active, stoppable
 from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
-from controller_inbox.fraud import as_model_reads, attachments_locked, finish_rechecks, rechecks_waiting
+from controller_inbox.fraud import READ_CUT, as_model_reads, attachments_locked, finish_rechecks, left_out_held, rechecks_waiting
 from controller_inbox.reading import build_packet, overlay_reading
 from controller_inbox.semantic import index_mail
 from controller_inbox.services import board_day, refresh_digest
@@ -188,7 +188,8 @@ def _read_waiting(
         email = store.get_email(email.id)
         if email is None or attachments_locked(email):
             continue
-        packet = build_packet(as_model_reads(store, email), corrections)
+        given = as_model_reads(store, email)
+        packet = build_packet(given, corrections)
         failed = reader.stats.failed
         parsed = reader.read(packet)
         if parsed is None and (reader.stats.failed > failed or reader.stats.too_slow):
@@ -208,6 +209,7 @@ def _read_waiting(
             store.upsert_email(current)
         except Changed:
             continue
+        store.set_state(READ_CUT + email.id, "1" if left_out_held(given) else "")
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
     # How long this model takes an email here, for Settings to suggest a faster one when it is slow.

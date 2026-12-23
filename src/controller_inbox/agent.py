@@ -32,6 +32,7 @@ from pathlib import Path
 
 from controller_inbox import answer_check, documents, memo, money, semantic, table_lookup, table_query
 from controller_inbox.config import Settings
+from controller_inbox.actions import marked_fraud
 from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, held_among, left_out_held, says_held_words
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
@@ -447,8 +448,8 @@ class Workspace:
         text = str(ref or "").strip().strip("[]#() ").lower().removeprefix("email").strip()
         if not text:
             return self.primary()
-        if text.isdigit():
-            index = int(text) - 1
+        if text.isdecimal():
+            index = int(text) - 1 if len(text) < 10 else -1  # a number too long to be one of them
             return self.sources[index] if 0 <= index < len(self.sources) else None
         email = self.store.get_email(str(ref).strip())
         # The copy the model may read, as ``number`` keeps it: never a reply with the held mail it quotes.
@@ -469,7 +470,7 @@ class Workspace:
             return None
         if not text:
             return files[0] if len(files) == 1 else None
-        if text.isdigit() and 1 <= int(text) <= len(files):
+        if text.isdecimal() and len(text) < 10 and 1 <= int(text) <= len(files):
             return files[int(text) - 1]
         for att in files:
             if att.filename.lower() == text or Path(att.filename).stem.lower() == text:
@@ -1380,7 +1381,7 @@ def _search_mail(ws: Workspace, query: str) -> str:
             f"[{n}] {when_local(email.received_at, _zone(ws))} · from {email.sender_name or email.sender_email} · “{email.subject}”"
             + (f" · files: {files}" if files else "")
             + (" · related in meaning, not by the same words" if email.id in by_meaning else "")
-            + (" · Warning: payment-detail change — verify by phone." if is_fraud(email) else f" · {note}" if (note := caution_for_model(email)) else "")
+            + ((" · Warning: the user marked this as fraud." if marked_fraud(email.flags) else " · Warning: payment-detail change — verify by phone.") if is_fraud(email) else f" · {note}" if (note := caution_for_model(email)) else "")
         )
     if held:
         lines.append(f"({len(held)} more held as possible payment fraud aren't shown.)")
@@ -1412,7 +1413,7 @@ def _fraud_note(email: EmailRecord) -> str:
     from controller_inbox.assistant import is_fraud
 
     if is_fraud(email):
-        return "Warning: payment-detail change — verify by phone.\n"
+        return "Warning: the user marked this as fraud.\n" if marked_fraud(email.flags) else "Warning: payment-detail change — verify by phone.\n"
     return f"{note}\n" if (note := caution_for_model(email)) else ""
 
 
@@ -1478,8 +1479,8 @@ def related_lines(ws: Workspace, email: EmailRecord) -> str:
         # A held email is listed without its words or a number to open it by. A cautioned one is never taken at its
         # word, and a sender new to the conversation (a lookalike's reply) is named by address, to be checked.
         if attachments_locked(other):
-            return f"- {when_local(other.received_at, _zone(ws))} · an email held as possible payment fraud ({why}): not shown — Warning: verify by phone"
-        warn = " — Warning: payment-detail change, verify by phone" if is_fraud(other) or "payment_caution" in other.flags else ""
+            return f"- {when_local(other.received_at, _zone(ws))} · an email held as possible payment fraud ({why}): not shown — Warning: " + ("the user marked it as fraud" if marked_fraud(other.flags) else "verify by phone")
+        warn = " — Warning: the user marked this as fraud" if marked_fraud(other.flags) else " — Warning: payment-detail change, verify by phone" if is_fraud(other) or "payment_caution" in other.flags else ""
         if other.id in found["new_domains"]:
             warn += " — Warning: this sender's domain is new to the conversation; check it is who it claims"
         who = f"{other.sender_name} <{other.sender_email}>" if other.sender_name and other.sender_email else other.sender_name or other.sender_email or "(no address)"

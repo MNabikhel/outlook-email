@@ -108,7 +108,10 @@ def add_file(
     if extraction_failed(text):
         raise ValueError(f"{name}: {DAMAGED[0].lower() + DAMAGED[1:]}")
     if _of_held_mail(store, [{"sha256": sha256, "text": text}]):
-        raise ValueError(f"{name} is also on an email held as possible payment fraud, so it can't be added here. Check that email by phone first. To ask about a genuine copy, open the email it came on and use “Ask about this file”.")
+        from controller_inbox.fraud import all_marked
+
+        first = "" if all_marked(store) else "Check that email by phone first. "
+        raise ValueError(f"{name} is also on an email held as possible payment fraud, so it can't be added here. {first}To ask about a genuine copy, open the email it came on and use “Ask about this file”.")
     folder = files_dir(settings, chat_id)
     folder.mkdir(parents=True, exist_ok=True)
     write_whole(folder / name, data)
@@ -203,7 +206,7 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
     turns = store.chat_turns(chat_id)
     for place, turn in enumerate(turns):
         if turn["role"] == "assistant" and _held_since(store, turn):
-            turns[place] = {"role": "assistant", "text": HELD_SINCE, "at": turn["at"], "mode": "safety", "sources": []}
+            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": []}
             continue
         if turn.get("checks"):
             turn["checks"] = answer_check.check_items(turn["checks"])
@@ -222,7 +225,17 @@ def search(store: Store, query: str) -> list[dict[str, Any]]:
     return [row for row in rows if term in _fold(row["title"] or "") or any(term in _fold(turn.get("text") or "") for turn in shown_turns(store, row["id"]))]
 
 
-HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown. Check that email by phone first."
+HELD_SINCE = "This answer drew on an email now held as possible payment fraud, so it isn't shown."
+CHECK_SINCE = " Check that email by phone first."  # said after it, unless you have said the email is fraud
+
+
+def _since_words(store: Store, turn: dict[str, Any]) -> str:
+    """``HELD_SINCE``, with the call to make unless you have said of every held email it drew on that it is fraud."""
+    from controller_inbox.fraud import all_marked, attachments_locked
+
+    ids = [*(card.get("id") for card in turn.get("sources") or [] if isinstance(card, dict)), *(turn.get("drew_on") or [])]
+    held = [email for email in store.get_emails([one for one in ids if one]).values() if attachments_locked(email)]
+    return HELD_SINCE if all_marked(store, held) else HELD_SINCE + CHECK_SINCE
 
 
 def _held_since(store: Store, turn: dict[str, Any]) -> bool:

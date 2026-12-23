@@ -308,7 +308,9 @@ DISAVOW_RE = when_used(
 # "eGift cards" and "e-gift cards" are gift cards too.
 GIFT_RE = when_used(
     r"(?:\b(?:(?:itunes|apple|google\s+play|steam|amazon|visa|target|walmart|ebay|best\s*buy)\s+)?(?:e-?)?gift\s*-?\s*cards?\b|"
-    r"\b(?:itunes|google\s+play|steam)\s+cards?\b)",
+    r"\b(?:itunes|google\s+play|steam)\s+cards?\b|"
+    # "Vouchers" only where the numbers on their backs are wanted: an accountant's vouchers are something else.
+    r"\bvouchers?\b(?=[^\n]{0,160}?\b(?:numbers?|codes?|photos?)\b[^.\n]{0,30}?\bbacks?\b))",
     re.I,
 )
 # "Our gift card program", "the gift card policy", "your gift card balance": not an ask by themselves.
@@ -947,7 +949,8 @@ def assess(
         # email from a real amazon.co.uk asks for nothing.
         money = bool(keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}))
         look = _lookalike(domain, ctx, established=domain_history > 0, money=money)
-        if not look and domain_history == 0 and _BILLS_RE.search(own):
+        # A few polite emails first don't make it a domain you know.
+        if not look and (domain_history == 0 and _BILLS_RE.search(own) or domain_history <= 3 and "account_numbers" in keys):
             look = _with_a_word(domain, ctx)
         if look:
             add("lookalike_domain", f"{domain} looks like {look}")
@@ -1460,6 +1463,10 @@ def _held_files_alone(store: "Store", email: "EmailRecord", held: list[HeldText]
             if row["held"] and row["sha256"] not in clean and row["id"] in came and came[row["id"]].before(email.received_at or "")]
 
 
+# Kept per email: the model's reading of it was made with the quoted thread left out (``as_model_reads``).
+READ_CUT = "read_cut:"
+
+
 def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable[str]", *, ctx: TrustContext | None = None,
                       now: datetime | None = None) -> None:
     """The mail that passes these emails on, checked and filed again now that they are held or no longer held: its
@@ -1472,6 +1479,8 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     if not changed:
         return
     targets = set(store.passing_on_held())
+    # One of these that only passes another on is checked again too: it may have been read while that was still held.
+    again = targets & changed
     # A copy of one of their files is cautioned while they are held, and no longer once they aren't (_file_of_held).
     theirs = [att.sha256 for email in store.get_emails(changed).values() for att in email.attachments]
     targets |= {row["id"] for row in store.mail_with_files(theirs) if not row["held"]}
@@ -1496,10 +1505,16 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                 hashes += [att.sha256 for att in email.attachments]
         targets |= {row["id"] for row in store.mail_with_files(hashes) if not row["held"]}
     ctx = ctx or trust_context(store, settings)
-    for email_id in sorted(targets - changed):
+    for email_id in sorted(targets - changed | again):
         email = store.get_email(email_id)
         if email is not None and not attachments_locked(email):
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
+            earlier = [text for text in held if text.before(email.received_at or "")]  # no later one can be quoted
+            if earlier and not store.get_state(READ_CUT + email.id) and _carried(store, email, HeldNear({email.id}, earlier)).quotes:
+                # What a model said of it before may be the held email's words: it is read again without them.
+                store.forget_ai_links(email.id)
+                if email.model_status == "bionic":
+                    email = refile_checked(store, settings, email, ctx=ctx, now=now)
             if any(is_invitation(att) for att in email.attachments):
                 calendar_events.follow_hold(store, settings, email, now=now, again=True)
 
@@ -1557,6 +1572,18 @@ def _marked(email: "EmailRecord") -> bool:
     from controller_inbox.actions import marked_fraud
 
     return marked_fraud(email.flags)
+
+
+def all_marked(store: "Store", emails: "Iterable | None" = None) -> bool:
+    """Whether you have said of every one of these held emails (all held mail, with none given) that it is fraud: then
+    no phone call is left to ask for."""
+    found = list(store.list_emails(held=True, limit=-1, brief=True) if emails is None else emails)
+    return bool(found) and all(_marked(email) for email in found)
+
+
+def left_out_advice(marked: bool) -> str:
+    """What is said after "N emails held as possible payment fraud are left out:"."""
+    return "you marked that mail as fraud, so don't pay anything because of it" if marked else "verify by phone before paying anything"
 
 
 def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
@@ -2083,6 +2110,8 @@ def record_fraud_verdict(
         if domain in FREEMAIL:
             raise ValueError(f"{domain} is a free email service anyone can use. Trust the sender's address instead.")
     at = _stamp(now)
+    # Not fraud on an email you taught as a payment-instruction change takes that lesson back.
+    taught_held = verdict == "safe" and (store.email_correction(email.id) or {}).get("corrected_category") == "payment_instruction_change"
     before = store.fraud_check(email.id)
     ctx = trust_context(store, settings)
     signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
@@ -2144,6 +2173,10 @@ def record_fraud_verdict(
         store.set_state(_RECHECKS_KEY, json.dumps([one for one in notes if not (one["id"] == left and scope == "email")]), conn=conn)
     if scope != "email":
         changed += _recheck_or_leave(store, settings, left, wait=wait, now=now)
+    if taught_held:
+        from controller_inbox.learn import _drop_held_before
+
+        _drop_held_before(store, domain)
     email = store.get_email(email.id) or email
     return {"email": email, "check": store.fraud_check(email.id), "changed": changed, "scope": scope, "verdict": verdict}
 

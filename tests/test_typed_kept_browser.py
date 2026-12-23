@@ -148,8 +148,9 @@ def test_a_held_emails_correction_comes_back_and_still_asks(site, page, loaded):
     page.locator(".drawer-body details.correct summary").click()
     page.select_option(".drawer-body select[name=category]", "remittance_advice")
     page.fill(f".drawer-body {REASON}", "Checked by phone.")
-    page.once("dialog", lambda asked: asked.dismiss())
-    page.click(".drawer-body .correct button[type=submit]")  # said no: nothing sent
+    page.click(".drawer-body .correct button[type=submit]")
+    page.click("dialog.sure button:has-text('Cancel')")  # said no: nothing sent
+    page.wait_for_selector("dialog.sure", state="detached")
     page.click(".drawer-close")
     page.locator(link).first.click()
     page.locator(f".drawer-body {REASON}").wait_for()

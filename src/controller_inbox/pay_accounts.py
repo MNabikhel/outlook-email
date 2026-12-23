@@ -117,6 +117,7 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
     ids = store.account_mail_before(email.received_at or "", exclude=email.id, **({"sender": sender} if domain in FREEMAIL or not domain else {"domain": domain}))
     known: set[str] = set()
     before: list[list[str]] = []  # the latest first
+    unchecked: list[list[str]] = []  # those of them you didn't have to mark Not fraud
     reissued: tuple[str, str] | None = None
     earlier = store.get_emails(ids)
     for email_id in ids:
@@ -127,6 +128,7 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
             continue
         theirs = given(other, own_words(other.body_text or ""))
         before += theirs
+        unchecked += theirs if "fraud_cleared" not in other.flags else []
         # The same invoice again, to be paid somewhere else: one earlier copy is enough.
         again = _bill_numbers(email) & _bill_numbers(other)
         had = {last4 for one in theirs for last4 in one}
@@ -139,15 +141,20 @@ def changed(store: Store, email: EmailRecord, *, ours: Collection[str] = (), lea
         return ""
     if reissued:
         return f"Invoice {reissued[0]} came before with an account ending {reissued[1]}. This copy asks for one ending {' or '.join(sorted(now))}."
-    count, usual = 0, ""
-    for last4 in before[0]:
-        same = next((n for n, one in enumerate(before) if last4 not in one), len(before))
-        count, usual = max((count, usual), (same, last4))
+    count, usual, apart = 0, "", ""
+    # An account you checked by phone and marked Not fraud is known from then on, but it doesn't undo the usual one:
+    # a third account after it is still a change.
+    for row in (before, unchecked):
+        for last4 in row[0] if row else ():
+            same = next((n for n, one in enumerate(row) if last4 not in one), len(row))
+            if (same, last4) > (count, usual):
+                count, usual = same, last4
+                apart = "Apart from mail you marked Not fraud, the" if row is unchecked and len(unchecked) < len(before) else "The"
     if count < 2:
         return ""
     misread = any(sum(a != b for a, b in zip(one, usual)) == 1 for one in now)
     hint = " Only one digit differs, as a file read wrongly would: open it and look." if misread else ""
-    return f"Asks for payment to an account ending {' or '.join(sorted(now))}. The last {count} from this sender gave {usual}.{hint}"
+    return f"Asks for payment to an account ending {' or '.join(sorted(now))}. {apart} last {count} from this sender gave {usual}.{hint}"
 
 
 # A long number beside a word about sending money is an account too, though nobody wrote "account" before it ("switch

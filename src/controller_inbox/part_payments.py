@@ -17,7 +17,7 @@ from controller_inbox.models import ExtractedFields
 from controller_inbox.patterns import when_used
 
 _NOT_TWO_BILLS = when_used(
-    r"\breceived\b|\breceipt\b|(?<!\bbe )\bpaid\b|\bsettled\b|\btaken\b|\bdirect debit\b|\bdebited\b|\bcollected\b|\bthank(?:s| you) for (?:your |the )?(?:payment|deposit)\b|\brefund\w*|\bstatement\b|"
+    r"\breceived\b|\breceipt\b|(?<!\bbe )\bpaid\b|\bsettled\b|\btaken\b|\bdirect debit\b|\bdebited\b|\bcollected\b(?=[^.\n]{0,40}\b(?:direct debit|from your)\b)|\b(?:we|have|has)\s+(?:been\s+|now\s+)?collected\b|\bthank(?:s| you) for (?:your |the )?(?:payment|deposit)\b|\brefund\w*|\bstatement\b|"
     r"\bon your account\b|\baccount balance\b|\bquot(?:e|es|ed|ation)\b|\bestimate\b|\bproposal\b|\bon acceptance\b|"
     r"\bif you (?:accept|wish|would like|want|go ahead|proceed)\b|\b(?:less|minus)\b[^.\n]{0,20}\b(?:deposit|payment)\b|\bto (?:accept|go ahead)\b|\bcredit note\b|\b(?:has|have) cleared\b|\boverdue\b|\bcancel\w*|\bmonthly\b",
     re.I,
@@ -49,7 +49,7 @@ _HOW_MANY = r"(" + "|".join(_COUNTS) + r"|[2-9]|1[0-2])\s+(?:equal\s+|monthly\s+
 _COUNT = when_used(r"\b(?:in\s+" + _HOW_MANY + r"parts|" + _HOW_MANY + r"(?:instal?lments|stages|payments))\b(?:\s+of\s+" + _SUM.pattern + r")?", re.I)
 _ORDINAL = when_used(r"\b(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|sixth|6th|final)\s+(?:instal?lment|payment|stage)\b", re.I)
 _SHARE_OF = when_used(r"\d\s?%\s+of\s+(?:the\s+)?" + _SUM.pattern, re.I)
-_EITHER = when_used(r"\bor\b[^.\n]{0,40}\bin full\b", re.I)
+_EITHER = when_used(r"\bor\b[^.\n]{0,40}\bin full\b|\bin full,?\s+or\s+(?:in|by)\b", re.I)
 
 # The words ask for what is left, or for one instalment of several: that is what is owed, not the whole.
 _ALREADY = when_used(r"\b(?:already|deducted|cleared)\b|\bfurther to your (?:deposit|payment)\b", re.I)

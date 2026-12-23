@@ -449,6 +449,12 @@ def test_working_out_the_page_reads_an_email_once_for_all_the_statements(filled,
     assert asked and max(asked.count(one) for one in set(asked)) <= 3
 
 
+def test_a_part_paid_earlier_bill_is_not_listed_as_come_later(filled, box, settings):
+    bill(box, "GR", "2026-12-02", "$1,000.00", number="GR-7", more="Service date: November 30, 2026", name="whole")
+    bill(box, "GR", "2026-12-05", "$600.00", number="GR-7", more="Service date: November 30, 2026\nWe received your payment of $400.00.", name="rest")
+    assert [(row["email_id"], row["amount_label"]) for row in page(filled, settings)["late"]] == [("rest", "$600.00")]
+
+
 @pytest.mark.parametrize(
     "zone, came, said",
     [

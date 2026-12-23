@@ -28,7 +28,7 @@ _MONTH = (
 )
 # A further "-0457" segment belongs to the number ("INV-2024-0457"); a segment needs a digit, so
 # "12345-due" stays "12345". A date after a "_" is the file's, not the number's ("Invoice_1042_2026-12-16.pdf").
-_ID_TAIL = r"(?:(?!_(?:19|20)\d{2}(?:-\d{2}-\d{2}|[01]\d[0-3]\d)(?!\d))[-_](?=[A-Z0-9]*\d)[A-Z0-9]{1,12})*"
+_ID_TAIL = r"(?:(?!_(?:19|20)\d{2}(?:-\d{2}-\d{2}|[01]\d[0-3]\d)(?!\d))[-_](?=[A-Z0-9]*\d)[A-Z0-9]{1,30})*"
 # "Invoice Number: 12345", "PO No. 4500123", "Invoice-No. 12345", "Invoice: No. 4711", "Invoice N. 4433": the label
 # word is read whole, also after a separator, and the separators are no letters, so a number's own N or O stays
 # ("NW-88001", "ON-7731", "NO-7788"). "No" is the label only before a space, a dot, a colon, a "#" or a digit.
@@ -47,7 +47,8 @@ _A_SUFFIX = r"-(?:RET|REV\d?|CORR|(?-i:[A-Z]))(?![\w-])"
 _ID_ENDING = (
     r"(?:" + _A_SUFFIX + r"|(?:RET|R)(?![\w-])|(?!(?:LBS?|KGS?|HRS?|PCS|EA|DUE|NET|DAY|USD|CAD|EUR|GBP|AM|PM|X|K|M)(?![A-Z0-9]))(?-i:[A-Z]{1,3})(?![\w-]))?"
 )
-_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,12}|(?-i:[A-Z]{1,6}-[A-Z]{1,3}-)\d{3,12}|(?!(?:19|20)\d{2}/\d)\d{3,12})" + _ID_TAIL + _ID_ENDING + ")"
+_INVOICE_ID = r"(?:" + _SLASHED + "|" + _MIXED + "|" + _GROUPS + r"|(?:[A-Z]{1,6}[-_]?\d{2,30}(?!\d)|(?-i:[A-Z]{1,6}-[A-Z]{1,3}-)\d{3,30}(?!\d)|(?!(?:19|20)\d{2}/\d)\d{3,30}(?!\d))" + _ID_TAIL + _ID_ENDING + ")"
+# A long number is read whole or not at all: cut short, two bills would have the same one.
 # The word before a number, also in a file's name ("Invoice_0000214.pdf", "Cedar_Inv 55120.pdf"): "inv" is not the start
 # of "invoice", nor of a number of its own ("INV-20551").
 _INVOICE_WORD = r"(?<![^\W_])(?:invoice|inv(?!oice|[-_/]?\d)\.?|bill)"
@@ -81,7 +82,7 @@ def _listed_invoices(text: str) -> list[tuple[int, str]]:
 
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
-_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,24}\d)[A-Z0-9]{1,16}(?:[/.-](?=[A-Z0-9/.-]{0,16}\d)[A-Z0-9]{1,16}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
+_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,40}\d)[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
 _LABELLED_RE = when_used(
     _INVOICE_WORD + r"[\s#:._-]*(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*(" + _LABELLED_ID + ")",
     re.IGNORECASE,
@@ -121,7 +122,7 @@ def _is_date(value: str) -> bool:
         return False
     return True
 INVOICE_BARE_RE = when_used(
-    r"\b(INV(?:/\d{2,8}){1,3}|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,8})*|IN[-_]?\d{4,8}(?:[-_]\d{1,8})*)" + _ID_ENDING + r")\b", re.IGNORECASE
+    r"\b(INV(?:/\d{2,8}){1,3}|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
 )
 # A PO number runs on through its groups: contractors number theirs by the job ("24118-44", "24-1187", "24-118-031",
 # "SC-24118-03"). Cut short, every PO on a job would be one PO.
@@ -198,6 +199,12 @@ _SHEET_OWED_RE = when_used(
     r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9])?|[0-9]{1,9}(?:\.[0-9])?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
+# A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
+_SHEET_ONE_DECIMAL = when_used(
+    r"(\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*(?:(?:grand|invoice)[ \t]+)?(?:total|(?:amount|balance)[ \t]+due)[ \t]*:?[ \t]*"
+    r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*[0-9][0-9,]{0,11}\.[0-9])(?=[ \t]*(?:\||\(=|$))",
+    re.IGNORECASE | re.MULTILINE,
+)
 # "October 15" with no year: read against the date the mail was sent (see parse_due_date).
 _MONTH_DAY = _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?!\d)"
 # The year after "Oct 15,": four digits, or two not followed by a time or a word, so "Oct 15, 12pm",
@@ -246,7 +253,7 @@ _DUE_DAY = (
     r"(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?![\d/])|"
     + _NTH_DAY + "|" + _NAMED_DAY + "|"
     # "By COB on the 8th": the end of a day that is named, and never of the day it was sent.
-    + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
+    + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|(?<!days of )today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
 )
 DUE_RE = when_used(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # What a sentence that asks says ("I need it before the 5th"), and what one that promises or expects does ("we will ship
@@ -286,9 +293,21 @@ OWED_RE = when_used(
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
+_ANY_DATE_SAID = r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|" + _MONTH + r"\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}[\s-]+" + _MONTH + r"\.?,?[\s-]+\d{2,4}"
+# "Please remit $900.00 by October 1, 2026": the day that goes with the sum asked for.
+_PLEASE_BY = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}please[ \t]+(?:pay|remit)[ \t]+(?P<figure>" + _FIGURE + r")[ \t]+by[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
+# A row of a schedule that says it is paid: its day is nobody's to pay by.
+_PAID_ROW = when_used(r"\(paid\)|\|[ \t]*(?:[^|:\n]{0,30}:[ \t]*)?paid(?:[ \t]+in[ \t]+full)?[ \t]*(?=\||$)", re.IGNORECASE)
+# "TOTAL AMOUNT TO PAY | $212.50": the same label and its sum, in two cells of a row of their own.
+_TO_PAY_ROW = when_used(r"^[ \t]*(?:total[ \t]+)?amount[ \t]+to[ \t]+(?:pay|be[ \t]+paid)[ \t]*:?[ \t]*\|[ \t]*(?P<figure>" + _FIGURE + r")[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # "PLEASE PAY   $787.92", "Please remit by 15 December 2026   $1,515.00": a sentence of its own, the sum at the end of its line.
 # Not "For rush delivery please remit $40.00".
-_PLEASE_RE = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$)", re.IGNORECASE | re.MULTILINE)
+# After a dash too when the sum stands in the next box: "PREPAID & ADD - PLEASE PAY | USD 412.60".
+_PLEASE_RE = when_used(
+    r"(?:(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b|(?<= [-\u2013\u2014] )please\s+(?:pay|remit)\b(?=[ \t]*\|))[ \t]*\|?"
+    + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$|[ \t]+by[ \t]+(?:" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$)",
+    re.IGNORECASE | re.MULTILINE,
+)
 _DAY_AND_MONTH = when_used(r"\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?", re.IGNORECASE)
 # The total printed under a subtotal: what the lines, the discount and the tax come to.
 _SUBTOTAL_RE = when_used(r"(?i)\bsub-?\s?total\b")
@@ -348,7 +367,7 @@ _COLUMNS = (
     (r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?(?!\w)|number|id\b)", r"(?=[\w/.-]*\d)[\w/.-]+"),
     (r"(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?(?:\s*(?:#|no\.?(?!\w)|number))?", r"(?=[\w/.-]*\d)[\w/.-]+"),
     (r"(?:customer|account|order|reference|ref\.?)\s*(?:#|no\.?(?!\w)|number|id\b)", r"[*\w/.-]+"),
-    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:(?:invoice|inv\.?|bill(?:ing)?|statement|issued?|order|ship(?:ping|ped)?|service|posting)\s+)?date|tax\s+point", _ANY_DATE),
+    (r"(?:payment\s+|net\s+)?due\s+date|date\s+due|(?:(?:invoice|inv\.?|bill(?:ing)?|statement|issued?|order|ship(?:ping|ped)?|service|posting)\s+)?date|tax\s+point", _ANY_DATE + "|" + _MONTH_DAY + r"(?![ \t]*,?[ \t]*\d)"),
     (r"(?:(?:total|invoice)\s+)?(?:amount|balance)(?:\s+due)?|(?:grand\s+)?total(?:\s+amount)?(?:\s+due)?", _FIGURE),
     (r"(?:payment\s+)?terms", r"net\s*-?\s*\d+(?:\s+days)?|due\s+(?:up)?on\s+receipt|\d+/\d+,?\s+net\s+\d+"),
 )
@@ -1283,7 +1302,8 @@ def within_days(sentence: str, *, as_of: date, written: date | None = None) -> s
         before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
         before = _SO_THAT_WE_CAN.sub(" ", before)
         count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))
-        if not count or not _TOLD_TO.search(before) or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
+        told = _TOLD_TO.search(before) or "today" in (match.group("from") or "").lower()  # "payment within ten days of today"
+        if not count or not told or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
             continue
         if not match.group("from") and re.match(r"(?i)\s+(?:of|from|after|following|before|prior|past|late)\b", match.group("after")):
             continue  # "within three business days of the start date"
@@ -1341,7 +1361,7 @@ _ASK_VERB = when_used(
     r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have)\b"
 )
 _DAY_ALONE = when_used(
-    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
+    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>(?<!days of )today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
 )
 # "The invoice I sent today", "the payment received today", "the call today": the day of something else.
 _ANOTHERS_DAY = when_used(
@@ -1470,6 +1490,9 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
             continue
         if "\n" in match.group(0) and re.search(r"[|\t]", text[text.rfind("\n", 0, match.start()) + 1 : match.start()]):
             continue  # the last of a row of headings: the next line starts with the first one's value
+        row = text[text.rfind("\n", 0, match.start()) + 1 :].split("\n", 1)[0]
+        if "|" in row and _PAID_ROW.search(row):
+            continue
         if not match.group("owed"):
             clause = re.split(r"[;\n]|\.\s", text[max(0, match.start() - 80) : match.start()])[-1]
             if _PROMISED.search(clause) and not _ASKING.search(clause):
@@ -1812,16 +1835,27 @@ _TOTAL_LINE = when_used(
 )
 
 
+# A paper that calls itself a credit note on a line of its own.
+_CREDIT_PAPER = when_used(r"(?im)^[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*$")
+
+
+def calls_itself_credit(text: str) -> bool:
+    return _CREDIT_PAPER.search(text[:1000]) is not None
+
+
 def ends_in_credit(text: str) -> bool:
-    """Whether the last total printed is a credit: there is nothing to pay. Not where that is a plain "Total" (a column
-    of credits, say) under an amount due that asks for another sum."""
+    """Whether no sum is to be read from this paper, because the last total printed is a credit. Not where that is a plain
+    "Total" or "Balance" (a column of credits, unused credit on the account) under an amount due that asks for another
+    sum, unless the paper calls itself a credit note: no sum is better than a wrong one.
+
+    Not the same question as ``invoices.reads_as_credit_total``, which asks whether one given sum is itself a credit."""
     last = due = None
     for last in _TOTAL_LINE.finditer(text):
         if "due" in last.group(0).lower() and last.group(1) is None:
             due = last
     if last is None or last.group(1) is None:
         return False
-    if due is None or not re.match(r"(?i)\W*total(?!\s+(?:amount\s+)?due)", last.group(0)):
+    if due is None or calls_itself_credit(text) or not re.match(r"(?i)\W*(?:total(?!\s+(?:amount\s+)?due)|balance(?!\s+due))", last.group(0)):
         return True
     asked, credit = (float(re.search(r"[\d,]+\.\d\d", one.group(0))[0].replace(",", "")) for one in (due, last))
     return asked in (0, credit)
@@ -1901,6 +1935,73 @@ def _less_paid(text: str, total: float | None) -> float | None:
     return float(left) if left > 0 else None
 
 
+def says_left_to_pay(text: str, amount: float, total: float) -> bool:
+    """Whether a file says itself that ``amount`` is what is left to pay: printed as the amount or balance due, or what
+    ``total`` comes to once the money taken off under it is taken off."""
+    text = _DUE_ON_THIS.sub(r"\1", on_show(without_long_blanks(text)))  # "Net due this invoice"
+    text = money.with_commas(without_deletions(in_english(text)))
+    due = [_figure(m) for m in OWED_RE.finditer(text) if not m.group("not")]
+    due += [parse_amount(m.group(2)) for m in AMOUNT_CELL_RE.finditer(text) if re.search(r"(?i)\bdue$", m.group(1).strip())]
+    due += [left for _label, left in _left_in_table(text)]
+    if (paid := _PAID_PART.search(text)) is not None:
+        due += [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
+    return amount in due or _less_paid(text, total) == amount
+
+
+# Where a file gives its own number or due date: a label of its own at the start of a line or cell, and the value ending
+# there. "This replaces invoice 4400" and "Discount due date: ..." only mention one.
+_FIELD_START = r"(?im)(?:^|\||[ \t]{2})[ \t]*(?:[A-Z]{1,3}\d{1,7}: )?"
+_FIELD_END = r"(?=[ \t.]{0,4}(?:$|\|)|[ \t]{2}|[ \t]+[A-Za-z][A-Za-z ]{0,20}:)"
+_NUMBER_FIELD = when_used(
+    _FIELD_START + r"(?:(?:tax|sales|commercial|vat)[ \t]+)?(?:invoice|inv\.?|bill)"
+    r"(?:[ \t]{0,4}(?:(?:number|num|no|id)\b\.?|#|\u2116)[ \t:#|]{0,8}|[ \t]{0,4}[:#|][ \t:#|]{0,8})(?:[A-Z]{1,3}\d{1,7}: )?"
+    r"(?P<id>[A-Za-z0-9#][\w\-/.]{0,30}?)" + _FIELD_END
+)
+_DUE_FIELD = when_used(
+    _FIELD_START + r"(?:(?:payment|invoice|balance)[ \t]+(?:is[ \t]+)?)?(?:due(?:[ \t]+(?:date|by|on))?|date[ \t]+due|(?:please[ \t]+)?pay(?:able)?[ \t]+(?:by|on|before))"
+    r"[ \t:|\-]{0,8}(?:[A-Z]{1,3}\d{1,7}: )?(?P<day>[A-Za-z0-9][A-Za-z0-9 ,./\-]{4,24}?)" + _FIELD_END
+)
+
+
+def own_numbers(text: str) -> list[str]:
+    """The numbers a file gives as its invoice's own ("Invoice Number: HP-301"), not ones it only mentions."""
+    return [_normalize_id(m.group("id")) for m in _NUMBER_FIELD.finditer(in_english(on_show(without_long_blanks(text))))]
+
+
+def own_due_days(text: str, *, as_of: date) -> list[str]:
+    """The days a file gives as its own due date ("Due Date: ..."), not ones it only mentions."""
+    text = in_english(on_show(without_long_blanks(text)))
+    return [day for m in _DUE_FIELD.finditer(text) if (day := parse_due_date(m.group("day"), as_of=as_of))]
+
+
+def says_an_amount_is_due(text: str) -> bool:
+    """Whether the words ask for a sum: "Amount due: $500.00"."""
+    return any(not m.group("not") for m in OWED_RE.finditer(money.with_commas(without_long_blanks(text))))
+
+
+def names_the_amount_due(label: str) -> bool:
+    """Whether a label says the figure after it is what is to be paid ("Amount due"), not only a total."""
+    return OWED_RE.search(f"{label.rstrip(' :')}: $1.00") is not None
+
+
+# "This invoice | $9,000.00" under the fee and what was billed before: a consultant's or an architect's sum to pay. Not
+# where tax or expenses are added under it.
+_THIS_INVOICE = when_used(
+    r"(?:^|\|)[ \t]*(?:amount[ \t]+)?this[ \t]+(?:invoice|bill(?:ing)?)(?:[ \t]+(?:amount|total))?[ \t]*[:|]?[ \t]*(?P<figure>" + _FIGURE + r")[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_BILLED_BEFORE = when_used(r"(?i)\b(?:previously|prior)\s+(?:billed|invoiced|billings?)\b|\bbilled\s+to\s+date\b")
+_ADDED_UNDER = when_used(r"(?i)\b(?:tax|vat|gst|hst|expenses?|reimbursabl\w*|shipping|freight|fees?)\b")
+
+
+def _this_invoice(text: str) -> float | None:
+    if not _BILLED_BEFORE.search(text):
+        return None
+    said = [match for match in _THIS_INVOICE.finditer(text) if not _ADDED_UNDER.search(text, match.end())]
+    amounts = {_figure(match) for match in said} - {None, 0.0}
+    return amounts.pop() if len(amounts) == 1 else None
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1934,6 +2035,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
     for match in AMOUNT_CELL_RE.finditer(text):
         if re.search(r"(?i)\bdue$", match.group(1).strip()):
             found.append((match.group(1).lower(), parse_amount(match.group(2)) or 0.0))
+    if not found:
+        found = [("to pay", amount) for match in _TO_PAY_ROW.finditer(text) if (amount := _figure(match))]
     if not found and least and not _WHOLE_BALANCE_RE.search(text):
         found = least
     if ends_in_credit(text):
@@ -1944,6 +2047,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
+    if (this := _this_invoice(text)) is not None:
+        return this, not_owed
     if (paid := _PAID_PART.search(text)) is not None:
         left = [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
         if left and left[-1]:
@@ -2071,8 +2176,45 @@ def _notice_number(text: str) -> list[str]:
     return list(found) if len(found) == 1 else []
 
 
+# A direct debit's words for the sum owed and its day: "Amount to be collected £60.00", "collected by Direct Debit on or after".
+_TO_BE_COLLECTED = when_used(r"\bamount[ \t]+to[ \t]+be[ \t]+(?:collected|debited)\b(?![ \t]+(?:on|by|from)\b)[ \t]*:?[ \t]*", re.IGNORECASE)
+_BY_DEBIT_DAY = when_used(r"\b(?:direct[ \t]+debit[ \t]+date[ \t]*:?|(?:collected|debited|taken)[ \t]+by[ \t]+direct[ \t]+debit[ \t]+on(?:[ \t]+or[ \t]+(?:after|around|about))?)[ \t]*(?=\d)", re.IGNORECASE)
+
+# A rent or service charge demand has no invoice number: its reference is one, when it carries the month it is for.
+_DEMAND_HEADING = when_used(r"^[ \t]*(?:ground[ \t]+rent|rent|service[ \t]+charge)[ \t]+demand[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_DEMAND_REFERENCE = when_used(r"^[ \t]*(?:our[ \t]+)?ref(?:erence)?\.?[ \t]*[:|][ \t]*([A-Z0-9]{1,8}(?:[/-][A-Z0-9]{1,8}){1,4})[ \t]*$", re.IGNORECASE | re.MULTILINE)
+_A_PRINTED_DAY = when_used(_ANY_DATE, re.IGNORECASE)
+
+
+def _demand_number(text: str, *, as_of: date) -> list[str]:
+    """A demand's reference, when its last part is the month of a day it prints ("CE/7/1226"). One that stays the same
+    month after month is the tenant's, and would make each month's demand look like the last one sent again."""
+    reference = _DEMAND_REFERENCE.search(text[:3000]) if _DEMAND_HEADING.search(text[:3000]) else None
+    if reference is None:
+        return []
+    day_first = reads_day_first(text, as_of)
+    days = {parse_due_date(m.group(0), as_of=as_of, day_first=day_first, past=True) for m in _A_PRINTED_DAY.finditer(text[:6000])} - {None}
+    months = {form for day in days for form in (day[5:7] + day[2:4], day[5:7] + day[:4], day[2:4] + day[5:7], day[:4] + day[5:7])}
+    return [_normalize_id(reference.group(1))] if re.split(r"[/-]", reference.group(1))[-1] in months else []
+
+
 _FILE_NAME = when_used(r"[^\n|]{1,200}\.(?:pdf|xlsx?|xlsm|csv|docx?|tiff?|jpe?g|png|html?|txt)(?=\n)", re.IGNORECASE)
 _IN_BRACKETS = when_used(r"(" + _MARK + r"?[ \t]*)\([ \t]*((?:" + _MARK + r"[ \t]*)?(?:" + _BARE_FIGURE + r"))[ \t]*\)")
+
+
+# A card's number by its first digits and length (Visa, Mastercard, American Express, Discover).
+_CARD_SHAPE = when_used(r"4\d{15}|5[1-5]\d{14}|3[47]\d{13}|6011\d{12}")
+
+
+def _card_or_account(value: str, *, named: bool, secrets: list[str]) -> bool:
+    """A long number that is the account or card number the text names elsewhere or, with no "number" or "#" before
+    it, a card's (its check digit adds up)."""
+    if len(value) < 13 or not value.isdigit():
+        return False
+    if any(value in secret for secret in secrets):
+        return True
+    luhn = sum(sum(divmod(int(digit) * (1 + at % 2), 10)) for at, digit in enumerate(reversed(value)))
+    return not named and bool(_CARD_SHAPE.fullmatch(value)) and luhn % 10 == 0
 
 
 def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
@@ -2087,13 +2229,16 @@ def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
     printed: set[str] = set()
     in_name: list[str] = []
     name = _FILE_NAME.match(text)
+    secrets = [re.sub(r"\D", "", match.group(0)) for match in BANK_SECRET_RE.finditer(text)]
     labelled: dict[int, re.Match[str]] = {m.start(): m for m in _LABELLED_RE.finditer(text)}
     for match in sorted([*labelled.values(), *(m for m in INVOICE_RE.finditer(text) if m.start() not in labelled)], key=lambda m: m.start()):
         value, at, end = match.group(1), match.start(1), match.end(1)
         named = match.start() in labelled
-        if named and re.fullmatch(r"(\d{3,12})/\d{3,12}", value) and not re.match(r"(?:19|20)\d{2}/", value):
+        if named and re.fullmatch(r"(\d{3,30})/\d{3,30}", value) and not re.match(r"(?:19|20)\d{2}/", value):
             value = value.split("/")[0]  # "Invoice No. 10482/10483": two invoices, the first of them
         if _is_date(value) or _NO_ID.fullmatch(value) or (value.isdigit() and len(value) < 4 and _COUNTED.match(text, end)):
+            continue
+        if _card_or_account(value, named=named, secrets=secrets):
             continue
         if re.match(_MONTH + r"[-_]?(?:19|20)\d{2}(?!\d)", value, re.IGNORECASE):  # "Bill_Dec2026_5512098.pdf"
             continue
@@ -2200,15 +2345,26 @@ def _counted_first(match: re.Match[str], group: int) -> bool:
     before = text[line_start : match.start()] + text[match.start() : start]
     if "|" in before or re.search(r"\d", before) or _NAMES_A_SUM.search(before):
         return False  # a cell of its own, the quantity already printed, or a sum by its name
+    millions = re.match(r"\d{1,3}(?:[ \u00a0\u202f]\d{3}){2}", match.group(group))
     above = [line for line in text[max(0, line_start - 1500) : line_start].split("\n") if line.strip()]
     if above and not re.search(r"[^\W\d_]{2}", re.sub(_CODE, "", before)) and _NAMES_A_SUM.search(above[-1]) and not _QUANTITY_HEADING.search(above[-1]):
         return False  # "Total TTC" on the line over its figure
+    if millions and not re.search(r"(?i)\bpay", before):
+        return True  # "2 100 200,00" may be 2 at 100 200,00, and nothing says it is one sum
     for line in reversed(above[-15:]):
         if _QUANTITY_HEADING.search(line):
             return True
         if line.rstrip().endswith((".", "?", "!")):
             return False  # a sentence ends the table
     return False
+
+
+# "Total TTC : 3 500 €": thousands apart by a space and no cents, a sum only after a total's name and before its currency.
+_WHOLE_TOTAL_SPACED = when_used(
+    r"(?im)((?:(?<![\w-])(?:total(?:[ \t]+(?:t\.?t\.?c\.?|due|amount|payable|invoice|[àa][ \t]+payer))*|montant[ \t]+(?:total|t\.?t\.?c\.?|d[ûu]|[àa][ \t]+payer)(?:[ \t]+t\.?t\.?c\.?)?|net[ \t]+[àa][ \t]+payer|(?:amount|balance)[ \t]+(?:due|payable))"
+    r"(?:[ \t]*[:|\-][ \t]*|[ \t]+)|^[ \t]*(?:total(?:[ \t]+ttc)?|montant[ \t]+total|net[ \t]+[àa][ \t]+payer|amount[ \t]+due)[ \t]*:?[ \t]*\n[ \t]*)"
+    r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+)(?=[ \u00a0\u202f]?(?:€|(?:EUR|CHF)\b))"
+)
 
 
 def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
@@ -2220,10 +2376,12 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         as_typed = HIDDEN_TEXT_RE.sub(r"\1", text)  # a bank number's label may be shown and its digits not
     text = on_show(text)
     text = _DUE_ON_THIS.sub(r"\1", text)
+    text = _BY_DEBIT_DAY.sub("Due date: ", _TO_BE_COLLECTED.sub("Amount due: ", text))
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
+    text = _WHOLE_TOTAL_SPACED.sub(r"\1,00", text)
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
-    text = _one_row_tables(text)
+    text = _SHEET_ONE_DECIMAL.sub(r"\g<1>0", _one_row_tables(text))
     invoices = _invoice_numbers(text, as_of=as_of)
     invoices += [v for v in _unique(_normalize_id(m.group(1)) for m in INVOICE_BARE_RE.finditer(text)) if v not in invoices]
     invoices = invoices or _unique(_normalize_id(m.group(1)) for m in _PRO_RE.finditer(text))
@@ -2234,7 +2392,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         if credit:
             invoices = [credit, *(number for number in invoices if number != credit)]
     pos = _po_numbers(text)
-    invoices = invoices or _number_of_file(text, pos) or _number_beside_no(text)
+    invoices = invoices or _number_of_file(text, pos) or _number_beside_no(text) or _demand_number(text, as_of=as_of)
     marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
     in_cells = [*AMOUNT_CELL_RE.finditer(text), *_SHEET_OWED_RE.finditer(text)]
     cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
@@ -2279,6 +2437,11 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if part and part[1] == payable:
         # The part's own day goes with its sum, not the day of the whole or of the last part.
         due_dates = [part[0], *[day for day in due_dates if day != part[0]]]
+    for asked in _PLEASE_BY.finditer(text):
+        if payable is not None and parse_amount(asked.group("figure")) == payable:
+            if day := parse_due_date(asked.group("day"), as_of=as_of, day_first=reads_day_first(text, as_of), past=True):
+                due_dates = [day, *[one for one in due_dates if one != day]]
+            break
     vendors = _unique(m.group(1).strip(" \t-,.") for m in VENDOR_RE.finditer(text))
     if extra_vendor:
         vendors = _unique([extra_vendor, *vendors])
