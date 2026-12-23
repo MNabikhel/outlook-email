@@ -437,8 +437,8 @@ _GL_NUMBER = frozenset({"gl", "gl no", "gl number", "gl account no", "gl account
 _COST_CENTRE = frozenset({"cost centre", "cost center"})
 _ACCOUNT_NUMBER = frozenset({"account number", "account no"})
 _NOT_OUR_CODE = frozenset({"sort code", "swift code", "bank code", "zip code", "post code", "postal code"})
-_BANKING = re.compile(r"\b(?:bank|routing|iban|swift|bsb|sort code|transit|institution|vendor|supplier|customer|client|payee|balance)\b")
-_BANK_NUMBER = re.compile(r"(?:\d[ -]?){8,}|[A-Za-z]{2}\d{2}(?: ?[0-9A-Za-z]){11,}")
+_BANKING = when_used(r"\b(?:bank|routing|iban|swift|bsb|sort code|transit|institution|vendor|supplier|customer|client|payee|balance)\b")
+_BANK_NUMBER = when_used(r"(?:\d[ -]?){8,}|[A-Za-z]{2}\d{2}(?: ?[0-9A-Za-z]){11,}")
 
 
 def _joined_columns(labels: list[str]) -> tuple[int, tuple[int, ...]] | None:

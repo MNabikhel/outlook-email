@@ -693,7 +693,12 @@ _CARD = r"(?:(?:credit|debit|company|corporate|business|payment)\s+)?(?:card|vis
 _CHARGED = when_used(
     r"\b(?:charged|billed|debited)\b" + _REST + r"{0,40}?\bto\s+(?:(?:your|the|a)\s+)?(?:[\w.*-]+\s+){0,3}?" + _CARD + r"|"
     r"\b(?:charged|debited)\s+(?:your|the)\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + r"|"
-    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b",
+    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b"
+    + r"|"
+    # A receipt's own line, "Automatically collected from card ending 4417", as a scan may run its words together.
+    # Done already: not "will be collected from".
+    r"(?:^\W*|\b(?:was|has\s+been)\s+)(?:(?:automatically|auto)[\s-]*)?(?:collected|charged|debited)\s*(?:from|to|on)\s*(?:(?:your|the)\s+)?(?:(?:credit|debit)\s+)?"
+    r"(?:card|visa|master\s?card|amex)\s*(?:on\s+file\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)",
     re.IGNORECASE,
 )
 _PAID_ALREADY = when_used(
@@ -706,7 +711,10 @@ _PAID_ALREADY = when_used(
 # "I've sent $640 today which clears invoices 221 and 224", "We received $1,800 with no reference": money already moved.
 _MONEY_MOVED = when_used(
     r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:sent|wired|transferred)\s+(?:you\s+)?\$\s?\d[\d,.]*[^.?!\n]{0,40}?\bwhich\s+(?:clears|covers|settles|pays)\b|"
-    r"\bwe\s+(?:have\s+)?received\s+\$\s?\d[\d,.]*[^.?!\n]{0,60}?\bwith\s+no\s+reference\b", re.IGNORECASE)
+    r"\bwe\s+(?:have\s+)?received\s+\$\s?\d[\d,.]*[^.?!\n]{0,60}?\bwith\s+no\s+reference\b|"
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:sent|wired|transferred|paid)\s+(?:you\s+)?(?:the\s+)?\$\s?\d[\d,.]*\s+for\s+(?:your\s+)?invoice\b|"
+    # A client with a question about your own invoice: "we got invoice 1062 but it shows 14 hours".
+    r"\bwe\s+(?:got|received)\s+(?:your\s+)?invoice\s+#?[a-z]{0,6}-?\d[\w-]*\s+but\s+it\b", re.IGNORECASE)
 _RECEIPT = when_used(r"\breceipt\s+(?:from|for|number|no\b|#)|\b(?:your|payment|sales|order|purchase|e-?)[\s-]?receipt\b", re.IGNORECASE)
 # "Rental Invoice 4409 - PAID", "Invoice 9012 [PAID]": stamped on its title.
 _STAMPED_PAID = when_used(r"(?:[\u2013\u2014:(\[]|\s-)\s*paid\s*[\])!.]*\s*$|^\W*paid\s*[:\u2013\u2014-]", re.IGNORECASE)
@@ -1171,7 +1179,7 @@ def asks_when_paid(subject: str, own: str) -> bool:
 # Parcels, taxes, renewals -----------------------------------------------------------------------------------------------
 
 _PARCEL = when_used(
-    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:shipped|been\s+(?:shipped|delivered))|was\s+(?:shipped|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
+    r"\btracking\s+(?:number|no\b|#|id\b|information)|\b(?:scheduled|estimated|expected)\s+delivery\b|\bout\s+for\s+delivery\b|\b(?:your|the)\s+(?:package|parcel|shipment|order)\s+(?:is\s+on|has\s+(?:(?:shipped|des?patched)|been\s+(?:shipped|des?patched|delivered))|was\s+(?:shipped|des?patched|delivered)|will\s+(?:arrive|be\s+delivered))\b|"
     r"\bpackage\s+(?:delivered|scheduled)\b",
     re.IGNORECASE,
 )
@@ -1182,7 +1190,7 @@ def tracks_a_parcel(own: str) -> bool:
     return bool(_PARCEL.search(own or ""))
 
 
-_ON_ITS_WAY = when_used(r"^\W*(?:shipped|out\s+for\s+delivery|delivered|shipping\s+confirmation|your\s+(?:\w+\s+){0,3}?(?:order|package|parcel|shipment|delivery)\b[^\n]{0,40}?\b(?:shipped|on\s+(?:its|the)\s+way|out\s+for\s+delivery|arriv\w+|delivered))\b", re.IGNORECASE)
+_ON_ITS_WAY = when_used(r"^\W*(?:shipped|dispatched|despatched|out\s+for\s+delivery|delivered|shipping\s+confirmation|your\s+(?:\w+\s+){0,3}?(?:order|package|parcel|shipment|delivery)\b[^\n]{0,40}?\b(?:shipped|dispatched|despatched|on\s+(?:its|the)\s+way|out\s+for\s+delivery|arriv\w+|delivered))\b", re.IGNORECASE)
 _NOT_DELIVERED = when_used(r"\b(?:delay\w*|missed|attempt\w*|undeliverable|on\s+hold|held|returned\s+to|unable|could\s?n[o']t|failed|action|customs|duty|damaged|not\s+(?:be\s+)?deliver\w*|declined|re-?schedule)\b", re.IGNORECASE)
 
 
@@ -1194,7 +1202,7 @@ def is_on_its_way(subject: str, own: str) -> bool:
 
 _RETURN = (
     r"(?:(?:(?:sales(?:\s+(?:and|&)\s+use)?|use|franchise|property|payroll|excise|income|withholding|unemployment|occupancy|lodging|gross\s+receipts|business|corporate|estimated|federal|state|quarterly|annual)\s+)+"
-    r"tax(?:es)?\s+(?:returns?|reports?|filings?|payments?|deposits?)|tax\s+(?:returns?|reports?|filings?))"
+    r"tax(?:es)?\s+(?:returns?|reports?|filings?|payments?|deposits?)|tax\s+(?:returns?|reports?|filings?)|(?:business\s+)?personal\s+property\s+returns?|annual\s+report(?=\s+must\b))"
 )
 _RETURN_DUE = when_used(
     r"\b" + _RETURN + r"\b" + _REST + r"{0,120}?\b(?:(?:is|are|was|were)\s+(?:now\s+)?(?:due|overdue|late|past\s+due|delinquent)|due\s+(?:date|on|by|\d|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|must\s+be\s+(?:filed|submitted)|"
@@ -1381,11 +1389,11 @@ def tells_only(subject: str, own: str) -> bool:
 
 # What waits for the reader, said without a "please": a filing that is due, a licence that runs out, a charge that failed.
 _OWED_THING = (
-    r"(?:returns?|reports?|tax(?:es)?|filings?|payroll|timecards?|time\s?sheets?|premiums?|renewals?|registrations?|licen[cs]es?|permits?|fees?|forms?|responses?|certificates?|coverage|polic(?:y|ies)|"
+    r"(?:confirmation\s+statements?|returns?|reports?|tax(?:es)?|filings?|payroll|timecards?|time\s?sheets?|premiums?|renewals?|registrations?|licen[cs]es?|permits?|fees?|forms?|responses?|certificates?|coverage|polic(?:y|ies)|"
     r"contracts?|agreements?|domains?|\w[\w-]*\.(?:com|net|org|co|io|biz|us)|subscriptions?|insurance|bonds?|deposits?|payments?|w-2s?|1099s?|941s?|decisions?|dues|inspections?)"
 )
 _DAY_SAID = (
-    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
+    r"(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b|today|tomorrow|tonight|noon|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\b|\d{1,2}/\d{1,2}|\d{4}-\d\d-\d\d|"
     r"\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\b)|(?:the\s+)?end\s+of|(?:in\s+)?\d{1,2}\s+days?\b|\d{1,2}(?:st|nd|rd|th)\b)"
 )
 _BY_THEN = r"(?:\s+(?:by|before|on|in|on\s+or\s+before|no\s+later\s+than|is|date|:|for)){0,3}\s*:?\s*(?:the\s+)?"
@@ -1707,7 +1715,7 @@ def only_about_the_bill(sentence: str) -> bool:
 
 # "send it by Wednesday", "need these before", "look it over": what the ask is about stands in another sentence.
 _ASKS_FOR_IT = when_used(
-    r"\b(?:send|resend|get|have|need|review|approve|confirm|sign|pay|check|look|finish|complete|return|fix|change|correct|post|enter|process|submit|forward|do|update|handle|void|take\s+care\s+of|look\s+at)\s+"
+    r"\b(?:send|resend|get|have|need|review|approve|confirm|sign|pay|check|look|finish|complete|return|fix|change|correct|post|enter|process|submit|forward|do|update|handle|void|chase(?:\s+(?:up|down))?|follow\s+up\s+(?:on|with)|take\s+care\s+of|look\s+at)\s+"
     r"(?:(?:me|us|over|at|into)\s+)?(?:it|this|them|these|those|that|both|one)\b(?=\s*(?:$|[.,;:!?)]|(?:by|before|when|so|if|or|and|to|for|back|over|in|on|at|as|asap|today|tomorrow|please|first|soon|until|with)\b))",
     re.IGNORECASE,
 )
@@ -1818,7 +1826,7 @@ _LEFT_OPEN = when_used(
     re.IGNORECASE,
 )
 _IS_OVER = when_used(
-    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
+    r"\b(?:accepted|approved|processed|issued|mailed|posted|filed|finished|finalized|installed|completed?|confirm(?:ed|ation)|shipped|dispatched|despatched|delivered|scheduled|received|receipt|renewed|enrolled|resolved|closed|on\s+(?:the|its)\s+way|out\s+for\s+delivery|will\s+be\s+(?:drafted|debited|charged|mailed|sent)|drafted\s+automatically|canceled|cancelled|maintenance|out\s+of\s+(?:the\s+)?office|"
     r"(?:statement|report|document|invoice)s?\s+(?:is|are)\s+(?:now\s+)?(?:ready|available)|no\s+(?:reply|problems?|issues?|exceptions?|change))\b",
     re.IGNORECASE,
 )

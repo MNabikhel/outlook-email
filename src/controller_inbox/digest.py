@@ -81,6 +81,11 @@ def _since_last_read(store: Store, start: datetime, as_of: date, tz: tzinfo) -> 
     return datetime.combine(came.astimezone(tz).date(), time.min, tzinfo=tz) if came else start
 
 
+def new_since(store: Store, as_of: date, tz: tzinfo, lookback_days: int = 1) -> date:
+    """The first day of what Today calls new: the previous working day, or further back after days closed."""
+    return _since_last_read(store, digest_window(as_of, tz, lookback_days)[0], as_of, tz).date()
+
+
 def build_digest(
     store: Store,
     *,
@@ -348,6 +353,9 @@ def _focus(
             score, kind, label = 40, "waiting", f"Waiting since {_long_date(came.astimezone(start.tzinfo).date(), short=True)}"
         else:
             continue
+        if kind == "back" and overdue:  # back after its day has gone by (put away past it, or CloseDesk not opened): say both
+            days = (as_of - date.fromisoformat(action.own_day or due)).days
+            label = f"{label} · {days} day{'s' if days != 1 else ''} overdue"
         if kind.startswith("due") and (day := (sooner or {}).get(action.id)):
             label = "Asked for today" if day == today else f"Asked for by {_short_day(day)}"
         score += _PRIORITY_WEIGHT.get(action.priority.value, 0) + email.importance_score // 10

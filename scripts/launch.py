@@ -578,10 +578,20 @@ def find_uv() -> str:
     return shutil.which("uv") or ""
 
 
+def _note(text: str) -> None:
+    """Keep ``text`` in the set-up log, for whoever helps: error words aren't shown in the window."""
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8", errors="replace") as log:
+            log.write(text + "\n")
+    except OSError:
+        pass
+
+
 def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None) -> bool:
     """Run a set-up command. Its output goes to the set-up log (shown when a step fails), not the window. ``until``
     (time.monotonic): stopped then, as one that failed."""
-    global _met_full_disk
+    global _met_full_disk, _met_held_file
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8", errors="replace") as log:
@@ -595,7 +605,9 @@ def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None) -> b
         if done.returncode != 0:
             with LOG.open("rb") as log:
                 log.seek(begins)
-                _met_full_disk |= bool(FULL_IN_WORDS.search(log.read().decode("utf-8", "replace")))
+                said = log.read().decode("utf-8", "replace")
+            _met_full_disk |= bool(FULL_IN_WORDS.search(said))
+            _met_held_file |= WINDOWS and bool(HELD_IN_WORDS.search(said))
         return done.returncode == 0
     except subprocess.TimeoutExpired:
         say(f"{cmd[0]} took too long: it was stopped.")
@@ -615,8 +627,15 @@ def _no_room(exc: BaseException) -> bool:
 FULL_IN_WORDS = re.compile(r"No space left on device|not enough space on the disk|os error 112|quota exceeded", re.IGNORECASE)
 # Less than this left, and nothing CloseDesk needs can be installed.
 NO_ROOM_LEFT = 20_000_000
-# Whether a command of the last ``install`` met a full disk (``_run``).
+# Windows: what uv and pip say when another program, most often an antivirus, holds or blocks a file they write.
+HELD_IN_WORDS = re.compile(r"being used by another process|Access is denied|contains a virus|(os error|WinError) (5|32|225)\b", re.IGNORECASE)
+HELD_FILE = (
+    "Another program, most often an antivirus, kept CloseDesk from writing one of its files. Restart the computer, then "
+    "open CloseDesk again."
+)
+# Whether a command of the last ``install`` met a full disk, or a file it was kept from (``_run``).
 _met_full_disk = False
+_met_held_file = False
 
 
 def _installing_met_a_full_disk() -> bool:
@@ -631,16 +650,11 @@ def _installing_met_a_full_disk() -> bool:
 
 
 def _why_install_failed() -> str:
+    if _met_held_file:
+        return HELD_FILE
     if WINDOWS and len(str(ROOT)) > DEEPEST_FOLDER:
         return PATH_TOO_LONG.format(length=len(str(ROOT)))
     return NO_DOWNLOAD
-
-
-def _log_tail(lines: int = 15) -> str:
-    try:
-        return "\n".join(LOG.read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
-    except OSError:
-        return ""
 
 
 def _console_python(executable: str | None = None) -> str:
@@ -656,8 +670,8 @@ def _console_python(executable: str | None = None) -> str:
 def install(*what: str, longest: float | None = None) -> bool:
     """Install into this environment: with ``uv`` when the launcher has it (much faster, and it keeps what it
     downloaded for the next set-up), else with pip. ``longest``: given up on after that many seconds."""
-    global _met_full_disk
-    _met_full_disk = False
+    global _met_full_disk, _met_held_file
+    _met_full_disk = _met_held_file = False
     until = None if longest is None else time.monotonic() + longest
     python = _console_python()
     uv = find_uv()
@@ -781,15 +795,13 @@ def ensure_packages() -> int:
             if wrong and not full and not os.environ.get("CLOSEDESK_REBUILT"):
                 return REBUILD
             say()
-            say(_log_tail())
-            say()
-            say("CloseDesk couldn't install what it needs. The lines above say why; the whole log is in")
-            say(f"  {LOG}")
+            say("CloseDesk couldn't install what it needs.")
             if full:
                 say(NO_ROOM)
                 return 1
             why = _why_install_failed()
             say(why)
+            say(f"(For whoever helps you, the details are in {LOG})")
             if why == NO_DOWNLOAD and sys.version_info[:2] > (3, 12):
                 say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
             return 1
@@ -973,6 +985,8 @@ def create_environment(args: list[str]) -> int:
             say(_why_install_failed())
         elif sys.platform.startswith("linux"):
             say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
+        else:
+            say("Install Python 3.12 from https://www.python.org/downloads/release/python-31210/, then open CloseDesk again.")
         return 1
     return _hand_over(here)
 
@@ -1063,7 +1077,7 @@ def _fetch(url: str, dest: Path) -> bool:
             raise
         if isinstance(exc, urllib.error.HTTPError):
             _refused = str(exc.code)
-        say(f"Couldn't download {url}: {exc}")
+        _note(f"Couldn't download {url}: {exc}")
         return False
 
 
