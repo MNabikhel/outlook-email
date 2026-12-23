@@ -1634,6 +1634,10 @@ def _asks_in(own: str) -> bool:
     return bool(own.strip()) and bool(mail_words.open_question(own) or mail_words.requests(own) or mail_words.asks_approval(own))
 
 
+# "RSVP on our site if interested": come or don't, nobody waits for an answer.
+_OPEN_INVITATION = when_used(r"\b(?:rsvp|register|sign\s+up|join\s+us)\b[^.!?\n]{0,60}\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b", re.I)
+
+
 def _who_acts(
     category: DocumentType, said: DocumentType, subject: str, own: str, *, sender: str, colleague: bool, has_files: bool, as_of: date, to_another: bool = False
 ) -> tuple[DocumentType, list[str]]:
@@ -2004,7 +2008,7 @@ def classify_email(
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
             kind in _SAY_NOTHING_OF_IT and not (colleague or invitation or mail_words.BULK_ADDRESS.search(sender) or AUTO_REPLY_RE.search(subject)) and len(own.split()) >= 7
-            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or sent_to_many.only_advice(subject, own) or mail_words.says_nothing_is_wanted(subject, own))
+            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or sent_to_many.only_advice(subject, own) or mail_words.says_nothing_is_wanted(subject, own) or _OPEN_INVITATION.search(own))
             and (len(own.split()) >= 25 or not mail_words.is_news(subject, own) or any(one.weight == 3 for one in days_said(own, as_of=as_of)))
         ):
             told = ["asks_you"]  # someone outside writes to the reader and it doesn't sound like news: better read than missed
