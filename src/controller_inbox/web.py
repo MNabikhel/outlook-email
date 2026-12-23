@@ -126,13 +126,17 @@ templates.env.filters["shortday"] = _shortday
 
 @pass_context
 def _task_day(context, action, plain: str = "") -> str:
-    """The day of a task: "Mon Dec 28", or "Asked for by Tue Dec 22" for a bill its sender asks for before it falls due."""
+    """The day of a task: "Mon Dec 28", "Overdue · Fri Sep 25" for an open one past it, or "Asked for by Tue Dec 22"
+    for a bill its sender asks for before it falls due."""
     today = context.get("today")
     if today and action.status == ActionStatus.OPEN and (day := action.asked_for(today)):
         late = action.late(today)
         said = f"{'asked' if plain or late else 'Asked'} for by {_shortday(context, day)}"
         return f"{'overdue' if plain else 'Overdue'} · {said}" if late else said
-    return f"{plain}{_shortday(context, action.due_on(today) if today else action.due_date) or ('unspecified' if plain else '—')}"
+    due = action.due_on(today) if today else action.due_date
+    if today and due and due < today and action.status == ActionStatus.OPEN:
+        return f"{'overdue' if plain else 'Overdue'} · {_shortday(context, due)}"
+    return f"{plain}{_shortday(context, due) or ('unspecified' if plain else '—')}"
 
 
 templates.env.filters["task_day"] = _task_day
@@ -579,6 +583,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice_key": request.query_params.get("notice", ""),
             "workspace_url": _in_workspace(request),
             "done_said": _done_said(request.query_params),
+            "take_back": _take_back(request.query_params),
             # The vendors' pages (vendor_page.py): of the sender of an email in a list, by its id.
             "senders_page": lambda: vendor_page.index(store, settings).sender_link,
             # Whether marking this email done takes a bill off Bills to pay.
@@ -755,7 +760,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         # How many of its tasks were closed with it, and of its bills are off Bills to pay, goes along for the page to say
         # (app.js, and ``_done_said`` without scripts), and whether the call to make before paying is still open.
         along = f"{tasks}{f'&bills={bills_off}' if bills_off else ''}{'&call=1' if not undo and store.call_left(email_id) else ''}"
-        back = _local_path(next, "/") if undo else _with_notice(next, "/", along, said="closed")
+        back = _with_notice(next, "/", "back", said="last") if undo else _with_notice(next, "/", along, said="closed")
         if undo and later.shown(store, email_id, board_date()):  # as it was before it was done
             back = _with_notice(next, "/", "later-again")
         return RedirectResponse(back, status_code=303)
@@ -787,18 +792,21 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(back, "/", notice), status_code=303)
 
     @app.post("/inbox/{email_id}/needs-me")
-    def needs_me(email_id: str, next: str = Query("/")):
-        """Put an email CloseDesk filed on Today, until it is dealt with (today.py)."""
+    def needs_me(email_id: str, next: str = Query("/"), undo: int = 0):
+        """Put an email CloseDesk filed on Today, until it is dealt with (today.py), or take that back (``undo``)."""
         with service_errors(back=lambda why: _with_notice(next, "/", why)):
-            today_page.needs_me(store, email_id, True, board_date())
-        return RedirectResponse(_with_notice(next, "/", "needs-me"), status_code=303)
+            today_page.needs_me(store, email_id, not undo, board_date())
+        notice = "needs-me-back" if undo else f"needs-me&take={quote(email_id, safe='')}"
+        return RedirectResponse(_with_notice(next, "/", notice), status_code=303)
 
     @app.post("/today/filed/done")
     def filed_done(id: list[str] = Form([]), undo: str = Form("")):
         """Mark done the filed emails Today showed, or put back the ones it marked today."""
         if undo:
-            with service_errors(back=lambda why: _with_notice("/", "/", why)):
+            try:
                 today_page.undo_filed(store, board_date())
+            except Invalid as refused:
+                return RedirectResponse(f"/?notice={refused.notice}", status_code=303)
             return RedirectResponse("/?notice=filed-back", status_code=303)
         done = today_page.mark_filed_done(store, settings, board_date(), id)
         return RedirectResponse(f"/?notice={'filed-done' if done else 'filed-none'}", status_code=303)
@@ -1160,7 +1168,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def files_not_read_ok(to: str = Form("")):
         """The files that couldn't be read have been seen: they go from Today, and stay in their folder."""
         unread_files.ok(store, to)
-        return RedirectResponse("/", status_code=303)
+        return RedirectResponse("/?notice=files-seen", status_code=303)
 
     @app.post("/drop-folder/open")
     def drop_folder_open(request: Request):
@@ -1535,8 +1543,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
-        return render(request, "bills.html", page="bills", found=bills.board(store, settings, board_date()), warned=bills.WARNED,
-                      older=sort_again.older_said(store))
+        today = board_date()
+        return render(request, "bills.html", page="bills", found=bills.board(store, settings, today), warned=bills.WARNED,
+                      older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")
     def pay_mark(
@@ -1550,6 +1559,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         anchor = "paying" if next.startswith("/inbox/") else ""
         with service_errors(invalid=400, back=lambda why: _with_notice(next, "/bills", why, anchor)):
             notice = services.mark_paying(store, settings, id, bill, state, board_date(), who=who, day=day, reason=reason, note_id=note)
+        # On Bills to pay the answer takes the question, or the bill, from where it was: the page offers Undo. An email's
+        # page has its own (_paying_panel.html).
+        if state != "undo" and not next.startswith("/inbox/"):
+            about = note if bill == "all" or state == "not" and note else id
+            notice += f"&take={quote(about or id, safe='')}&which={quote(bill, safe='')}"
         return RedirectResponse(_with_notice(next, "/bills", notice, anchor), status_code=303)
 
     @app.post("/bills/{email_id}/mark")
@@ -1564,8 +1578,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/bills?notice={notice}{along}", status_code=303)
 
     @app.post("/bills/old/done")
-    def old_bills_done():
-        services.clear_old_bills(store, settings, board_date())
+    def old_bills_done(undo: str = Form("")):
+        """Mark the long past due bills done, or put back those marked so today (``undo``)."""
+        if undo:
+            back = services.undo_old_bills(store, settings, board_date())
+            return RedirectResponse(f"/bills?notice={'bills-uncleared' if back else 'bills-nothing-back'}", status_code=303)
+        today = board_date()
+        services.keep_old_bills(store, services.clear_old_bills(store, settings, today), today)
         return RedirectResponse("/bills?notice=bills-cleared", status_code=303)
 
     @app.get("/bills.csv")
@@ -1669,7 +1688,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def reopen_action(action_id: str, next: str = Query("/actions?status=done")):
         with service_errors(missing="Task not found", gone="task-gone", back=lambda why: _with_notice(next, "/actions?status=done", why)):
             waits = services.set_task_status(store, settings, action_id, "open", board_date())["waits"]
-        back = _with_notice(next, "/actions?status=done", "task-later") if waits else _local_path(next, "/actions?status=done")
+        back = _with_notice(next, "/actions?status=done", "task-later") if waits else _with_notice(next, "/actions?status=done", "open", said="last")
         return RedirectResponse(back, status_code=303)
 
     @app.get("/attachments", response_class=HTMLResponse)
@@ -1736,7 +1755,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/digest/rebuild")
     def digest_rebuild():
         services.write_digest(store, settings, board_date(), datetime.now(settings.tz))
-        return RedirectResponse("/digest", status_code=303)
+        return RedirectResponse("/digest?notice=digest-written", status_code=303)
 
     # Why the last change of chat model in Setup didn't happen, shown with its notice.
     chat_switch = {"problem": ""}
@@ -2023,7 +2042,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/demo/reload")
     def demo_reload():
         refused = load_sample_mailbox()
-        return RedirectResponse(f"/settings?notice={refused}" if refused else "/", status_code=303)
+        return RedirectResponse(f"/settings?notice={refused}" if refused else "/?notice=sample-loaded", status_code=303)
 
     @app.get("/export/actions.csv")
     def export_csv():
@@ -2184,8 +2203,8 @@ def _from_header(name: str, sender: str) -> str:
 
 
 # What an address says of the action just done: a notice's name, how many tasks were closed with an email and how many
-# bills went off Bills to pay with it, whether a call is still to make, and what ticking a task did.
-_SAID = ("notice", "closed", "bills", "call", "last")
+# bills went off Bills to pay with it, whether a call is still to make, what ticking a task did, and what an Undo is of.
+_SAID = ("notice", "closed", "bills", "call", "last", "take", "which")
 _TICKED = {
     "task": "",
     "email": " It was the last task, so the email is done too.",
@@ -2194,10 +2213,16 @@ _TICKED = {
 }
 
 
+# What Reopen and Undo done did.
+_PUT_BACK = {"open": "Task is open again. It is under Tasks, Open.", "back": "Marked not done: it is back in its list."}
+
+
 def _done_said(params) -> str:
     """What Done did, from the address it goes back to, for a browser without scripts (app.js says it with an Undo)."""
     if "notice" in params:
         return ""
+    if params.get("last") in _PUT_BACK:
+        return _PUT_BACK[params["last"]]
     if params.get("last") in _TICKED:
         return f"Task done.{_TICKED[params['last']]} It is under Tasks, Done, if you want it back."
     if not params.get("closed", "").isdigit():
@@ -2207,6 +2232,21 @@ def _done_said(params) -> str:
     off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
     call = " The call to make before paying stays in Tasks." if params.get("call") == "1" else ""
     return f"Marked done{along}.{call}{off} It is in All mail, where Undo done puts it back."
+
+
+# The notices a page offers Undo beside, where the change was made with a form.
+_PAID = ("bill-on-hold", "bill-all-on-hold", "bill-lifted", "bill-ok", "bill-none")
+
+
+def _take_back(params) -> dict | None:
+    """The Undo of what the page says was just done: where its form goes and what it sends. ``take`` in the address is
+    the email, ``which`` its bill."""
+    notice, email_id = params.get("notice", ""), params.get("take", "")
+    if email_id and notice == "needs-me":
+        return {"action": f"/inbox/{quote(email_id, safe='')}/needs-me?undo=1&next=/", "fields": {}}
+    if email_id and notice in _PAID:
+        return {"action": "/bills/pay", "fields": {"id": email_id, "bill": params.get("which", ""), "state": "undo"}}
+    return None
 
 
 def _in_workspace(request: Request) -> str:

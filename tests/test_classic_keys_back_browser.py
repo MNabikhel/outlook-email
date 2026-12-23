@@ -6,8 +6,10 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from test_bills import TODAY, _bill  # noqa: E402
 from test_month_end import bill, box, every_day, filled  # noqa: E402,F401  (fixtures)
 
+from controller_inbox import services  # noqa: E402
 from controller_inbox.web import create_app  # noqa: E402
 from liveserver import serving  # noqa: E402
 
@@ -46,3 +48,20 @@ def test_a_month_end_tick_and_note_keep_the_keys_on_their_row(filled, settings, 
         row.locator("textarea").fill("asked them")
         _press(page, row.get_by_role("button", name="Save note"))
         assert page.evaluate(HAS) == "Change the note: Brightline Cleaning, not here"
+
+
+def test_old_bills_marked_done_from_the_bottom_of_the_page_can_be_undone_in_the_message(settings, store, page, monkeypatch):
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: TODAY)
+    for n in range(1, 25):
+        _bill(store, settings, f"C-{n}00", f"Amount due: $1{n}.00\nDue date: September {n}, 2026", days=20)
+    old = [_bill(store, settings, f"O-{n}00", f"Amount due: $1{n}.00\nDue date: July {n}, 2026", days=80) for n in (1, 2)]
+    with serving(create_app(settings, store)) as base:
+        page.set_viewport_size({"width": 1100, "height": 600})
+        page.goto(base + "/bills")
+        page.locator("#bills-old-list summary").click()
+        with page.expect_navigation():
+            page.get_by_role("button", name="Mark all 2 done").click()
+        with page.expect_navigation():
+            page.locator("#toast").get_by_role("button", name="Undo").click(timeout=3000)
+        page.wait_for_load_state("load")
+        assert not any(store.is_done(email.id) for email in old)

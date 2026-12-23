@@ -132,7 +132,7 @@ def _percent(raw: str) -> Decimal:
 
 # A PDF and a mail program break a long sentence over two lines: the first stops at a word or a mark that can't end one, at
 # a month with its day still to come, or the second goes on in small letters.
-_GOES_ON = when_used(r"(?:\b(?:by|before|until|through|if|paid|of|within|than|the|and|not)|,)\s*$", re.I)
+_GOES_ON = when_used(r"(?:\b(?:by|before|until|through|if|paid|applies|of|on|within|than|the|a|and|not)|,)\s*$", re.I)
 _MONTH_LAST = when_used(r"\b" + _MONTHS + r"\s*$", re.I)
 
 

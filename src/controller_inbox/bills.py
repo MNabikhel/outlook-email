@@ -622,6 +622,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "discount": None if locked or app or settled or credited or voided or scam or paying.maybe else _discount(invoice, email.body_text or "", received, today),
         "cancelled": "",  # that its sender wrote later it is cancelled
         "replaced": "",  # by which corrected invoice
+        "rest_on": "",  # part paid: the email whose bill asks for what is left
         "to_check": bool(scam),
         "_statement": not locked and invoice.file is None and not invoice.number and bool(_CALLS_ITSELF_STATEMENT.search(f"{email.subject}\n{own_words(email.body_text or '')}")),
         "carried": False,  # its day is the one of the invoice or pay app it takes the place of (_keep_earlier_day)
@@ -856,6 +857,7 @@ def _pays_part(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[st
 def _mark_part_paid(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> None:
     came = date.fromisoformat(by["received_on"])
     bill["counted"], bill["replaced"] = False, f"part paid: what is left is on the one of {came:%b} {came.day}{done}"
+    bill["rest_on"] = by["id"]  # the email with what is left
     bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
 
 

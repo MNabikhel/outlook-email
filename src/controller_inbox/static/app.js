@@ -83,7 +83,7 @@
 
   /* What an action did ("Category corrected…") is said once: the notice's name goes from the address, so a reload, Back
      or the next action doesn't say it again. */
-  const SAID = ["notice", "closed", "bills", "call", "last"];
+  const SAID = ["notice", "closed", "bills", "call", "last", "take", "which"];
   const address = new URLSearchParams(location.search);
   const noticed = address.get("notice");
   const closed = Number(address.get("closed")) || 0; // tasks done with their email
@@ -320,8 +320,12 @@
     const said = noticed && !aBill && !putAway && !closedCopy && document.body.dataset.said;
     const notice = said && $$(".main > .notice").find((el) => el.textContent.trim() === said);
     // The notice at the top of the page pushes the rest down by its own height.
-    goTo(place, notice ? notice.nextElementSibling.offsetTop - notice.offsetTop : 0);
-    if (said && !(notice && notice.getBoundingClientRect().top >= 0)) toast(said, Math.max(6000, said.length * 60));
+    let after = notice?.nextElementSibling;
+    if (after?.matches(".take-back")) after = after.nextElementSibling;
+    goTo(place, notice ? after.offsetTop - notice.offsetTop : 0);
+    // Out of sight: said where it can be seen, with the Undo the page offers beside it.
+    const back = $(".take-back", main);
+    if (said && !(notice && notice.getBoundingClientRect().top >= 0)) toast(said, Math.max(back ? 8000 : 6000, said.length * 60), back && (() => back.requestSubmit()));
   }
   backToPlace();
 
