@@ -99,21 +99,46 @@ def _without(figures: list[int], *taken: int) -> list[int]:
     return left
 
 
+_TOTAL_WORDS = when_used(r"(?i)\b(?:total|balance|amount due)\b")
+
+
 def _item_rows(text: str) -> tuple[list[int], list[int]]:
     """The amounts of the lines under a "Description | Amount" heading, and every figure those lines print."""
+    runs: list[tuple[list[int], list[int]]] = [([], [])]
+    seen: list[list[int]] = []  # the runs of this page so far
     rows: list[int] = []
     printed: list[int] = []
     under = False
+
+    def close() -> None:
+        amounts, figures = runs.pop()
+        # The same lines again on the same page are the table read a second way, not more to pay.
+        if amounts and sorted(amounts) not in seen:
+            seen.append(sorted(amounts))
+            rows.extend(amounts)
+            printed.extend(figures)
+        runs.append(([], []))
+
     for line in text.splitlines():
         if _HEADER.match(line.strip()):
+            close()
             under = True
+        elif line.startswith("[page "):
+            close()
+            seen.clear()
         elif under and not _PARTWAY.match(line):
             found = _ITEM.search(line)
             if not found or _SUM_ROW.match(line):
                 under = False  # a later page may head its lines again
                 continue
-            rows.append(_cents(found.group(1)))
-            printed += [_cents(one) for one in _ANY_FIG.findall(line)]
+            amount = _cents(found.group(1))
+            # A total written among the lines, under words the check for a total row didn't know.
+            if len(runs[-1][0]) > 1 and amount == sum(runs[-1][0]) and _TOTAL_WORDS.search(line):
+                under = False
+                continue
+            runs[-1][0].append(amount)
+            runs[-1][1].extend(_cents(one) for one in _ANY_FIG.findall(line))
+    close()
     return rows, printed
 
 

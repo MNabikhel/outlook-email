@@ -4,6 +4,8 @@ thing that is due, is no second reading of this bill. All made up."""
 import pytest
 from test_attach_silent import DUE, bill
 
+from controller_inbox import second_reading
+
 PAPER = DUE + "Total Due: $1,250.00"
 
 
@@ -69,3 +71,15 @@ LINES = DUE + "Description | Amount\nSpraying | $400.00\nTraps | $300.00\n"
 ], ids=["net row", "gross row", "invoice total row", "named subtotal", "two pages"])
 def test_a_row_that_sums_the_lines_is_not_one_of_them(store, settings, paper):
     assert not bill(store, settings, paper)["note"]
+
+
+def test_a_table_read_twice_on_one_page_is_added_once():
+    lines = "Description | Amount\nWater | $61.32\nSewer | $48.90\nStormwater | $11.25\nTotal amount due | $121.47\n"
+    text = "[page 1]\n" + lines + "\n" + lines
+    assert second_reading._item_rows(text)[0] == [6132, 4890, 1125]
+    assert second_reading._item_rows("[page 1]\n" + lines + "[page 2]\n" + lines)[0] == [6132, 4890, 1125] * 2
+
+
+def test_a_total_written_among_the_lines_is_not_added_to_them():
+    rows = "Description | Amount\nWater | $61.32\nSewer | $48.90\nStormwater | $11.25\nBill date: not listed | Total amount due | $121.47\n"
+    assert second_reading._item_rows(rows)[0] == [6132, 4890, 1125]
