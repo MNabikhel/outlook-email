@@ -248,6 +248,8 @@ echo with nothing installed on the computer. For that, press Y. To close, press 
 rem choice takes one key and nothing else. With no window to answer in it fails, and nothing is downloaded.
 choice /c YN /n >nul 2>&1
 if "%ERRORLEVEL%"=="1" goto :asked_for_python
+rem Not answered at all (choice is blocked, say): the window stays, so that the message can be read.
+if not "%ERRORLEVEL%"=="2" pause
 popd
 exit /b 1
 
