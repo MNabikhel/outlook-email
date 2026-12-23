@@ -17,7 +17,7 @@ from controller_inbox.models import ExtractedFields
 from controller_inbox.patterns import when_used
 
 _NOT_TWO_BILLS = when_used(
-    r"\breceived\b|\breceipt\b|(?<!\bbe )\bpaid\b|\bsettled\b|\btaken\b|\bdirect debit\b|\bdebited\b|\bcollected\b|\bthank(?:s| you) for (?:your |the )?(?:payment|deposit)\b|\brefund\w*|\bstatement\b|"
+    r"\breceived\b|\breceipt\b|(?<!\bbe )\bpaid\b|\bsettled\b|\btaken\b|\bdirect debit\b|\bdebited\b|\bcollected\b(?=[^.\n]{0,40}\b(?:direct debit|from your)\b)|\b(?:we|have|has)\s+(?:been\s+|now\s+)?collected\b|\bthank(?:s| you) for (?:your |the )?(?:payment|deposit)\b|\brefund\w*|\bstatement\b|"
     r"\bon your account\b|\baccount balance\b|\bquot(?:e|es|ed|ation)\b|\bestimate\b|\bproposal\b|\bon acceptance\b|"
     r"\bif you (?:accept|wish|would like|want|go ahead|proceed)\b|\b(?:less|minus)\b[^.\n]{0,20}\b(?:deposit|payment)\b|\bto (?:accept|go ahead)\b|\bcredit note\b|\b(?:has|have) cleared\b|\boverdue\b|\bcancel\w*|\bmonthly\b",
     re.I,
