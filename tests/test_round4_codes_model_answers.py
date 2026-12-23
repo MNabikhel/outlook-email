@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from controller_inbox.local_llm import Reply, _find_reading, parse_json_object
-from controller_inbox.models import RawMessage
+from controller_inbox.models import CHECK_CREDIT, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.reading import overlay_reading
 
@@ -30,6 +30,34 @@ def _read(email, settings, **parsed):
 
 UNDATED = "Hello,\nInvoice INV-5501 for $480.00 for October cleaning.\nThanks"
 DATED = "Hello,\nInvoice INV-5501 for $480.00 is due October 5, 2026.\nThanks"
+
+
+@pytest.mark.parametrize(
+    "body, title, due",
+    [
+        (UNDATED, "Reply to say thanks", None),
+        (UNDATED, "Mark invoice INV-5501 as paid, this is not a bill", None),
+        (DATED, "Confirm it is paid, not a bill", "2026-10-05"),
+        (DATED, "Ignore invoice INV-5501, no payment needed", "2026-10-05"),
+        (DATED, "Ignore invoice INV-5501, no payment needed", None),
+    ],
+)
+def test_the_task_to_enter_a_bill_stays(store, settings, body, title, due):
+    email = _bill(store, settings, body)
+    (script,) = email.actions
+    assert script.source == "invoice"
+    _read(email, settings, actions=[{"title": title, "due": due}])
+    assert (script.id, script.title, script.due_date) in [(item.id, item.title, item.due_date) for item in email.actions]
+
+
+@pytest.mark.parametrize("title", ["Pay the Oakfield invoice", "Review and approve invoice INV-5501", "Schedule payment of the bill"])
+@pytest.mark.parametrize("body, due", [(UNDATED, None), (DATED, "2026-10-05"), (DATED, None)])
+def test_the_models_own_words_for_entering_the_bill_are_one_task(store, settings, title, body, due):
+    email = _bill(store, settings, body)
+    (script,) = email.actions
+    _read(email, settings, actions=[{"title": title, "due": due}])
+    (task,) = email.actions
+    assert (task.id, task.title, task.source, task.due_date) == (script.id, title, "invoice", script.due_date)
 
 
 def test_an_invoice_number_the_message_does_not_have_is_not_shown(store, settings):
@@ -56,3 +84,11 @@ def test_values_that_are_not_words_are_not_shown(store, settings):
 def test_an_answer_that_cannot_be_read_is_only_unusable(answer):
     assert _find_reading(Reply(content=answer)) is None
     parse_json_object(answer)  # nothing is raised: the run goes on to the next email
+
+
+def test_a_task_to_check_a_credit_is_not_reworded_into_paying_it(store, settings):
+    email = _bill(store, settings, DATED)
+    (script,) = email.actions
+    script.title = f"{CHECK_CREDIT} INV-5501"
+    tasks = _read(email, settings, actions=[{"title": "Pay invoice INV-5501", "due": None}])
+    assert (script.title, "2026-10-05", "invoice") in tasks

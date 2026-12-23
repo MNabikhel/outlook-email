@@ -25,6 +25,8 @@ from controller_inbox.file_kinds import not_read
 from controller_inbox.fraud import READ_CUT, attachments_locked
 from controller_inbox.models import (
     ASKED_FOR_BY,
+    CHECK_CANCELLED,
+    CHECK_CREDIT,
     CHECK_SAID,
     DOCUMENT_LABELS,
     EVERYDAY_CATEGORIES,
@@ -751,6 +753,16 @@ def _names_numbers(named: str, title: str) -> bool:
     return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
 
 
+# A task that enters or pays a bill, however it is worded ("Pay the Oakfield invoice"), and one that says not to.
+_DOES_THE_BILL = when_used(
+    r"(?i)^\W*(?:please\s+)?(?:(?:review|check|verify)\s+and\s+)?(?:pay|approve|enter|code|post|process|schedule|book|record|settle|review)\b"
+    r".*\b(?:invoice|bill|payment)\b"
+)
+_NOT_TO = when_used(
+    r"(?i)\b(?:no(?!\.)|not|never|nothing|already|ignore|disregard|delete|remove|skip|cancel\w*|void|without|as\s+(?:paid|done))\b|n['’]t\b"
+)
+
+
 def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, keep_open: bool = False) -> list[ActionItem]:
     """The model's tasks, with what the user did with the ones they had kept. A model task for the same purpose
     as an earlier one keeps its id and status (done stays done, snoozed stays snoozed), a snoozed or finished task
@@ -777,18 +789,34 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
     for item in model:
         old = next((b for b in previous if b.id not in claimed and _same_purpose(item, b)), None)
         out.append(item if old is None else stands_for(item, old))
+    # One that says to check first (a credit, a cancellation) keeps its own words, whatever the model names.
+    checks = {item.id for item in previous if item.source == "invoice" and item.title.startswith((CHECK_CREDIT, CHECK_CANCELLED))}
     for n, item in enumerate(out):
         if item.due_date or item.id in claimed:
             continue
-        old = next((b for b in previous if b.id not in claimed and _is_deadline(b) and b.source != "body" and _names_numbers(item.title, b.title)), None)
+        old = next((b for b in previous if b.id not in claimed and b.id not in checks and _is_deadline(b) and b.source != "body" and _names_numbers(item.title, b.title)
+                    and not (b.source == "invoice" and _NOT_TO.search(item.title))), None)
         if old is not None:
             out[n] = stands_for(item, old)
+    # A bill's task gives way only to one that does the same: names its invoice, or enters or pays the only one.
+    several = len({item.bill for item in previous if item.bill}) > 1
+    for old in previous:
+        if old.id in claimed or old.id in checks or old.source != "invoice" or old.status != ActionStatus.OPEN:
+            continue
+        for n, item in enumerate(out):
+            if item.id in claimed or item.due_date not in (None, old.due_date) or _NOT_TO.search(item.title):
+                continue
+            if _names_numbers(item.title, old.title) or (not several and _DOES_THE_BILL.search(item.title)):
+                out[n] = stands_for(item, old)
+                break
     rest = [item for item in previous if item.id not in claimed]
     covered = {item.due_date for item in out if item.status == ActionStatus.OPEN}
     kept = {item.id for item in rest if keep_open or (_is_deadline(item) and item.due_date not in covered)}
-    if len({item.bill for item in previous if item.bill}) > 1:  # several invoices: the ones the model names no task for
-        named = " ".join(item.title for item in out)
-        kept |= {item.id for item in rest if item.bill and not _names_numbers(named, item.title)}
+    named = " ".join(item.title for item in out if not _NOT_TO.search(item.title))
+    # The bills the model names no task for: every one of several, and the only one's when nothing stands for it.
+    kept |= {item.id for item in rest if (several and item.bill and not _names_numbers(named, item.title))
+             or (not several and item.source == "invoice" and not _names_numbers(named, item.title))}
+    kept |= checks
     out += [item for item in rest if item.id in kept and item.status == ActionStatus.OPEN and item.source not in SAFEGUARD_SOURCES]
     guards = [item for item in rest if item.source in SAFEGUARD_SOURCES]
     held = [item for item in rest if item.source not in SAFEGUARD_SOURCES and item.status != ActionStatus.OPEN]
