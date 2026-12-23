@@ -352,3 +352,7 @@ def test_a_retry_keeps_the_first_attempt_s_reading_time(settings, monkeypatch):
 def test_a_number_too_long_to_read_is_unusable_json_not_a_crash():
     assert local_llm.parse_json_object('{"category": "ap_invoice", "summary": ' + "9" * 5000 + "}") is None
     assert local_llm.parse_json_object('{"a": ' + "9" * 5000 + '} {"category": "ap_invoice"}') == {"category": "ap_invoice"}
+
+
+def test_tool_arguments_nested_too_deep_are_no_arguments_not_a_crash():
+    assert local_llm._arguments("[" * 100_000) == {}

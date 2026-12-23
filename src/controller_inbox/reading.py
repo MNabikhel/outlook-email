@@ -427,7 +427,9 @@ def overlay_reading(
                 "Confirm any bank change by phone before acting on it."
             )
     # A bill the scripts read from the message stays on Bills to pay: the message's own words can steer the model.
-    if not fraud and email.category == DocumentType.AP_INVOICE and email.extracted.amounts and category not in (DocumentType.AP_INVOICE, DocumentType.PAYMENT_INSTRUCTION_CHANGE):
+    if not fraud and email.category == DocumentType.AP_INVOICE and email.extracted.amounts and category not in (DocumentType.AP_INVOICE, DocumentType.PAYMENT_INSTRUCTION_CHANGE) and not any(
+        item.document_type == DocumentType.AP_INVOICE for item in email.attachments  # an attached bill stays listed anyway
+    ):
         category = DocumentType.AP_INVOICE
         guard_notes.append("Kept as an invoice to enter: the message states an amount. Change its category if it is no bill.")
     if fraud:
@@ -741,20 +743,36 @@ def _names_numbers(named: str, title: str) -> bool:
     return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
 
 
-_PAYS = when_used(r"\W*(?:(?:please|kindly|urgent)\W+)?(?:(?:review|check|verify)\s+and\s+)?(?:pay|remit|settle)\b(?!\s+attention)", re.I)
+# How a task to enter or pay a bill begins: "Pay ...", "Review, code and enter ...", "Please issue payment ...".
+_LEAD = r"\W*(?:(?:please|kindly|urgent)\W+)?(?:(?:review|check|verify|code)(?:\s*,\s*(?:and\s+)?|\s+and\s+))*"
+_PAYS = when_used(_LEAD + r"(?:(?:pay|remit|settle)\b(?!\s+attention)|payment\s+(?:of|for|to|due)\b)", re.I)
 _ENTERS = when_used(
-    r"\W*(?:(?:please|kindly|urgent)\W+)?(?:(?:review|check|verify)\s+and\s+)?(?:(?:enter|code|key\s+in|book|post|record|log|process|approve|submit|apply)\b"
-    r"|(?:schedule|release|send|make|arrange)\b(?=.*\bpayments?\b))",
+    _LEAD + r"(?:(?:enter|code|key\s+in|book|post|record|log|process|approve|submit|apply)\b"
+    r"|add\s+(?:(?:the|this)\s+)?(?:[\w'-]+\s+){0,2}?(?:invoice|bill)\b"
+    r"|(?:schedule|release|send|make|arrange|initiate|issue|authori[sz]e|prepare|complete|set\s+up|queue)\b(?=.*\bpayments?\b)"
+    r"|(?:ensure|make\s+sure|get)\b(?=.*\b(?:paid|payment|approved|entered|coded)\b)"
+    r"|review\b(?=.*\b(?:for\s+(?:payment|approval|entry|coding|processing)|and\s+(?:pay|enter|code|approve))\b))",
     re.I,
 )
 _A_BILL = when_used(r"\b(?:invoices?|inv|bills?|payments?|credit|application|AP)\b", re.I)
+# Speaks of a payment without being the work: it was paid already, or it is about a call or a confirmation.
+_ONLY_ABOUT_IT = when_used(
+    r"\b(?:as|already|been|was)\s+paid\b|^\W*(?:check|verify)\b.*\bpaid\b|\b(?:a|the)\s+(?:call|meeting)\b"
+    r"|\b(?:payment\s+(?:confirmation|receipt|status|terms|details|history|information)|remittance\s+advice)\b",
+    re.I,
+)
 
 
 def _enters_or_pays(task: ActionItem, old: ActionItem) -> bool:
     """Whether the model's ``task`` is to enter or pay what the task ``old`` is to enter. "Mark it as paid" is not."""
-    if re.search(r"\bpaid\b", task.title, re.I):
+    if _ONLY_ABOUT_IT.search(task.title):
         return False
-    return bool(_PAYS.match(task.title) or (_ENTERS.match(task.title) and (_A_BILL.search(task.title) or _names_numbers(task.title, old.title))))
+    if _PAYS.match(task.title):
+        return True
+    if not _ENTERS.match(task.title):
+        return False
+    figure = re.search(r"\(([^()]*\d)\)$", old.title)  # "Enter Quill's $75.00": the bill by its amount
+    return bool(_A_BILL.search(task.title) or _names_numbers(task.title, old.title) or (figure and figure.group(1) in task.title))
 
 
 def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, keep_open: bool = False) -> list[ActionItem]:

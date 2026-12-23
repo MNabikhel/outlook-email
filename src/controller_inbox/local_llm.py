@@ -2747,7 +2747,7 @@ def _arguments(text: str) -> dict:
     for _attempt in range(2):
         try:
             value = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
             break
         if not isinstance(value, str):
             break
