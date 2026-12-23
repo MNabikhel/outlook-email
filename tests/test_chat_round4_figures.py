@@ -61,7 +61,7 @@ def test_how_many_bills_are_open_is_the_pages_count(talk, filled, question):
     assert f"on {_owed(filled)} bills, as Bills to pay has it" in said and "labelled" not in said, said
 
 
-@pytest.mark.parametrize("question", ["how many Acme bills are open?", "how many bills do we owe Acme?", "how many open bills from Acme?"])
+@pytest.mark.parametrize("question", ["how many Acme bills are open?", "how many bills do we owe Acme?", "how many open bills from Acme?", "how many bills are open from Acme?"])
 def test_how_many_of_one_vendors_bills_are_open(talk, filled, question):
     said = talk(question)
     assert f"on {_owed(filled, 'Acme')} bills" in said and "$4,900.00" in said and "Delta" not in said, said
@@ -70,6 +70,7 @@ def test_how_many_of_one_vendors_bills_are_open(talk, filled, question):
 @pytest.mark.parametrize("question", [
     "how many bills did we get?", "how many invoices do we have?", "how many bills did we pay?", "how many bills are on hold?",
     "how many bills from Nobody Inc are open?", "how many emails are open?",
+    "how many bills are open from last year?",
 ])
 def test_other_counts_are_not_the_open_bills(talk, question):
     assert "in all, on" not in talk(question)

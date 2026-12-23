@@ -405,6 +405,7 @@ _NAME = r"(?!(?:of|the|our|are|do|did|have|we|i)\b)[\w&'’.-]+(?:\s+(?!(?:are|d
 _HOW_MANY_OPEN = when_used(
     rf"\W*how\s+many\s+(?=[^?]*\b(?:{_STILL}|owe|pay|paid)\b)(?:{_STILL}\s+)?(?:(?P<who>(?!{_STILL}\b){_NAME})\s+)?(?:{_STILL}\s+)?{_BILLS}"
     rf"(?:\s+(?:from|for)\s+(?P<from>{_NAME}))??(?:\s+(?:(?:are\s+(?:there\s+)?)?(?:still\s+)?{_STILL}|are\s+there|{_WE_PAY}(?:\s+(?P<from2>(?!(?:now|today|in)\b){_NAME}))??))?"
+    r"(?:\s+(?:from|for)\s+(?P<from3>(?!(?:now|today)\b)" + _NAME + r"))??"
     r"(?:\s+(?:now|right\s+now|in\s+(?:all|total)|altogether))?\W*", _I)
 
 
@@ -425,7 +426,7 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
         return in_full(store, settings, f"{two['owe']}?", today)
     if counted := _HOW_MANY_OPEN.fullmatch(question):
         # "How many bills do we have to pay?": the page's count, not how many emails are labelled an invoice.
-        who = counted["who"] or counted["from"] or counted["from2"] or ""
+        who = counted["who"] or counted["from"] or counted["from2"] or counted["from3"] or ""
         if not who:
             return "how much do we owe?"
         if of_vendor(_every_bill(store, settings, today), _asked_terms(who)):
