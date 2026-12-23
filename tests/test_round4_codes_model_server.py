@@ -99,3 +99,18 @@ def test_a_prompt_too_long_is_not_shown_as_the_servers_json(settings):
     exc = local_llm.ContextOverflow('{"error": "greater than the context length"}')
     said = failure_note(exc)
     assert "{" not in said and "too long" in said
+
+
+def _error_in_a_200(message):
+    return lambda h: h.send(200, {"error": {"message": message}})
+
+
+def test_an_error_inside_a_200_is_not_an_empty_answer(settings):
+    with _server(settings, post=_error_in_a_200("Failed to allocate memory")):
+        with pytest.raises(httpx.HTTPError) as chat:
+            local_llm.complete_text(settings, [{"role": "user", "content": "hi"}])
+        with LocalReader(settings) as reader:
+            for _ in range(3):
+                assert reader.read(PACKET) is None
+    assert "ran out of memory" in failure_note(chat.value)
+    assert "ran out of memory" in reader.stats.stopped_reason

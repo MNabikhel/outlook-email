@@ -1368,6 +1368,12 @@ def _chat_request(
     return url, payload
 
 
+def _error_in_reply(data) -> None:
+    """A reply sent as a success that only says what went wrong: raised as that failure, not read as an empty answer."""
+    if isinstance(data, dict) and data.get("error") and not data.get("choices"):
+        _stream_error(data["error"])
+
+
 def _first_choice(data) -> dict:
     """The first ``choices`` entry, or ``{}`` when the server sent something else."""
     choices = data.get("choices") if isinstance(data, dict) else None
@@ -1545,6 +1551,7 @@ def complete_text(
             data = response.json()
         except ValueError as exc:
             raise httpx.DecodingError(f"unexpected reply: {exc}") from exc
+        _error_in_reply(data)
         reply = _reply_from(data, opened=model in _opens_think)
         _learn_think_tags(model, reply)
         if reply.content:
@@ -1806,6 +1813,7 @@ def _stream_pieces(
             data = json.loads(response.read() or b"{}")
         except ValueError as exc:
             raise httpx.DecodingError(f"unexpected reply: {exc}") from exc
+        _error_in_reply(data)
         whole = _reply_from(data, opened=opened)
         reply.reasoning, reply.finish, reply.lone_close = whole.reasoning, whole.finish, whole.lone_close
         if whole.content:
@@ -2745,6 +2753,7 @@ def chat_with_tools(
             data = response.json()
         except ValueError as exc:
             raise httpx.DecodingError(f"unexpected reply: {exc}") from exc
+        _error_in_reply(data)
         reply = _tool_reply(data)
         if reply.content or reply.calls:
             return reply
