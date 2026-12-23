@@ -34,6 +34,8 @@ def test_these_are_no_bills(store, settings, body):
 
 @pytest.mark.parametrize("body, due", [
     ("This is a reminder that the annual business personal property return for 2027 must be filed no later than April 15, 2027.", "2027-04-15"),
+    ("This is a reminder that the annual business personal property return for tax year 2027 must be filed no later than April 15, 2027. "
+     "Returns filed late are subject to a 10% penalty.", "2027-04-15"),
     ("This is a reminder that your annual report must be filed no later than January 15, 2027.", "2027-01-15"),
 ])
 def test_a_filing_with_a_day_is_a_task(store, settings, body, due):
