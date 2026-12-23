@@ -1436,7 +1436,7 @@ def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bo
     dated = {parse_due_date(match.group(1), as_of=as_of, day_first=day_first, past=True) for match in _BILLS_OWN_DATE.finditer(text[:6000])} - {None}
     if len(dated) == 1:
         since = date.fromisoformat(dated.pop())
-    elif any(not re.search(r"(?i)\b(?:if|once|when|unless)\b", re.split(r"[\n.;]", text[: match.start()])[-1]) for match in _IS_LATE.finditer(text)):
+    elif any(not re.search(r"(?i)\b(?:if|once|when|unless|whether|nothing|none)\b|\bno\s+(?:invoice|bill|account|payment|balance|item)s?\b", re.split(r"[\n.;]", text[: match.start()])[-1]) for match in _IS_LATE.finditer(text)):
         since = None
     else:
         return day
