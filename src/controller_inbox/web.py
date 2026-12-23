@@ -860,7 +860,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
             in_short=open_email.in_short(email, board_date(), left),
             long=open_email.is_long(email.body_text or ""),
-            coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
+            coding=cost_codes.with_named(store, codebook, services.coding_of(store, email), paying),
             codebook=codebook,
             pay_apps=payapp.view(store, settings, email),
             has_original=original_path(email) is not None,
@@ -1048,10 +1048,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#notes", status_code=303)
 
     @app.post("/inbox/{email_id}/fraud")
-    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form(""), release: str | None = Form(None)):
+    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form(""), release: str = Form("")):
         try:
             with service_errors():
-                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job, asked=None if release is None else release == "1")
+                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             notice = refused.notice
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#fraud", status_code=303)
@@ -1086,9 +1086,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
 
     @app.post("/fraud/domain")
-    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form(""), release: str | None = Form(None)):
+    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form(""), release: str = Form("")):
         try:
-            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job, asked=None if release is None else release == "1")
+            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError as exc:
@@ -1097,9 +1097,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/fraud?notice={'trust-reported' if verdict == 'fraud' else 'trust-added'}{going}", status_code=303)
 
     @app.post("/fraud/domain/remove")
-    def fraud_domain_remove(domain: str = Form(...), release: str | None = Form(None)):
+    def fraud_domain_remove(domain: str = Form(...), release: str = Form("")):
         try:
-            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job, asked=None if release is None else release == "1")
+            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError:
@@ -1107,9 +1107,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.post("/fraud/sender/remove")
-    def fraud_sender_remove(sender: str = Form(...), release: str | None = Form(None)):
+    def fraud_sender_remove(sender: str = Form(...), release: str = Form("")):
         try:
-            going = services.forget_sender(store, settings, sender, now=board_now(), job=job, asked=None if release is None else release == "1")
+            going = services.forget_sender(store, settings, sender, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
@@ -1144,7 +1144,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
             in_short=open_email.in_short(email, board_date(), left),
             long=open_email.is_long(email.body_text or ""),
-            coding=store.cost_coding(email.id),
+            coding=services.coding_of(store, email),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
             lesson=learn.lesson_view(store, email),
@@ -1464,10 +1464,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(next, fallback, notice), status_code=303)
 
     @app.post("/lessons/{correction_id}/forget")
-    def forget_lesson(correction_id: str, next: str = Form("/settings#teaching"), release: str | None = Form(None)):
+    def forget_lesson(correction_id: str, next: str = Form("/settings#teaching"), release: str = Form("")):
         notice = "lesson-forgotten"
         try:
-            services.forget_lesson(store, settings, correction_id, asked=None if release is None else release == "1")
+            services.forget_lesson(store, settings, correction_id, asked=release == "1")
         except Missing:
             pass  # gone already, which is what was asked
         except Invalid as exc:

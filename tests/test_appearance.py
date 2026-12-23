@@ -587,7 +587,7 @@ def test_an_email_reported_as_fraud_after_the_digest_was_saved_is_held_on_it(cli
     (item,) = [item for item in _focus_items(html) if f'href="/inbox/{HARBOR}"' in item]
     assert item.split('"', 1)[0].split()[-1] == "is-held", ("the held edge, not High's", item[:80])
 
-    cleared = client.post(f"/inbox/{HARBOR}/fraud", data={"choice": "safe"}, headers=SAME, follow_redirects=False)
+    cleared = client.post(f"/inbox/{HARBOR}/fraud", data={"choice": "safe", "release": "1"}, headers=SAME, follow_redirects=False)
     assert cleared.status_code == 303, cleared.text
     shown = _rows_of(client.get("/api/digest", headers=PAGE).json()["payload"], HARBOR)
     assert shown and not any(item["locked"] for item in shown), shown

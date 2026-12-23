@@ -26,7 +26,7 @@
     {% endfor %}
   </ul>
   {% elif codebook.codes %}
-  <p class="muted">None of your {{ codebook.codes | length }} cost codes is written on this invoice, and no description matches what was bought. Choose one with <b>Choose a code</b>.</p>
+  <p class="muted">None of your {{ codebook.codes | length }} cost codes is written on this invoice, {{ 'and none is chosen for you. The possible ones are below' if coding.others else 'and no description matches what was bought' }}. Choose one with <b>Choose a code</b>.</p>
   {% elif codebook.warnings %}
   {% for warning in codebook.warnings %}<p class="warn-box">{{ warning }}</p>{% endfor %}
   {% else %}

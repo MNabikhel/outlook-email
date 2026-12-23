@@ -407,7 +407,7 @@ def test_classic_file_page_refuses_a_blocked_emails_file(client, mail):
     refused = client.get(f"/inbox/{scam.id}/files/1")
     assert refused.status_code == 403
     assert "8899" not in refused.text and "Remit to account" not in refused.text
-    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email"})
+    client.post(f"/inbox/{scam.id}/fraud", data={"choice": "safe:email", "release": "1"})
     opened = client.get(f"/inbox/{scam.id}/files/1")
     assert opened.status_code == 200 and "Remit to account" in opened.text
 
@@ -972,7 +972,7 @@ def test_the_fraud_page_lists_every_flagged_email_a_page_at_a_time(settings, loa
 def test_a_row_you_cleared_says_cleared_not_held(client, loaded):
     """Held rows say "Held", the word the lists use. One you let go isn't held any more."""
     assert ">Held</span>" in client.get("/fraud").text
-    client.post("/inbox/demo-bec-wire/fraud", data={"choice": "safe"})
+    client.post("/inbox/demo-bec-wire/fraud", data={"choice": "safe", "release": "1"})
     loaded.save_fraud_check("demo-bec-wire", level="high", score=90, signals=[], at="2026-09-22T12:00:00+00:00")
     page = client.get("/fraud").text
     (row,) = [row for row in page.split("<tr")[1:] if 'data-email="demo-bec-wire"' in row]

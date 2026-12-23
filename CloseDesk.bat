@@ -57,7 +57,7 @@ if defined PY goto :start
 
 rem No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
 if exist ".venv" set "CLOSEDESK_AGAIN=1"
-if exist ".venv" rmdir /s /q ".venv"
+if exist ".venv" rmdir /s /q ".venv" >nul 2>&1
 call :find_python
 if defined PY goto :start
 goto :no_python
@@ -121,7 +121,7 @@ if "%CODE%"=="77" goto :updating
 goto :fail
 
 :remake
-if exist ".venv" rmdir /s /q ".venv"
+if exist ".venv" rmdir /s /q ".venv" >nul 2>&1
 goto :again
 
 rem Settings' Update button: fetch the newest CloseDesk (mail and settings are kept), then start the new one.
@@ -243,13 +243,24 @@ echo.
 echo Install Python from https://www.python.org/downloads/release/python-31210/ and tick "Add python.exe to PATH".
 echo "Install for me only" needs no admin rights. Then double-click CloseDesk again.
 echo.
-echo If you can't install it, CloseDesk can download a copy for itself into your own folder instead,
-echo with nothing installed on the computer. Run this in a Command Prompt:
-echo.
-echo   "%~f0" --get-python
-pause
+echo If you can't install it, CloseDesk can download a copy of Python for itself into your own folder instead,
+echo with nothing installed on the computer. For that, press Y. To close, press N.
+rem choice takes one key and nothing else. With no window to answer in it fails, and nothing is downloaded.
+choice /c YN /n >nul 2>&1
+if "%ERRORLEVEL%"=="1" goto :asked_for_python
+rem Not answered at all (choice is blocked, say): the window stays, so that the message can be read.
+if not "%ERRORLEVEL%"=="2" pause
 popd
 exit /b 1
+
+rem Asked for just now: this file again with --get-python, in one block read whole beforehand (as after an update).
+:asked_for_python
+set "CLOSEDESK_BAT=%~f0"
+popd
+(
+  call "%%CLOSEDESK_BAT%%" --get-python %*
+  exit /b
+)
 
 :no_files
 echo.
@@ -263,7 +274,7 @@ exit /b 1
 
 :gave_up
 echo.
-echo CloseDesk couldn't finish setting up. Double-click it again; if this repeats, run: CloseDesk.bat --check
+echo CloseDesk couldn't finish setting up. Double-click CloseDesk-Update.bat in this folder, then open CloseDesk again.
 pause
 popd
 exit /b 1
@@ -272,6 +283,10 @@ exit /b 1
 echo.
 echo CloseDesk stopped. The message above says why.
 if not "%~1"=="" goto :fail_end
+rem Not where the folder takes no files (said above): an update couldn't write there either.
+( type nul > ".closedesk-write-test" ) >nul 2>&1
+if not exist ".closedesk-write-test" goto :fail_end
+del ".closedesk-write-test" >nul 2>&1
 echo If opening it again doesn't help, double-click CloseDesk-Update.bat in this folder: it gets the newest version,
 echo and your mail and settings are kept.
 :fail_end

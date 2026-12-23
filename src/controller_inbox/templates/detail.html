@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_copy.html" import copy_note %}
 {# A change made in one of these parts goes back to that part (/inbox/...#coding): what happened is said there, in sight. #}
-{% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing"] if coding else [] %}
+{% set coding_said = ["coding-confirmed", "coding-revised", "coding-none", "coding-unlisted", "coding-nothing", "coding-already", "coding-held", "coding-gone"] if coding else [] %}
 {% set fraud_said = ["fraud-safe", "fraud-reported", "fraud-safe-going", "fraud-reported-going", "fraud-freemail", "fraud-invalid"] %}
 {% set files_said = ["indexed", "index-failed", "index-off"] %}
 {% set correct_said = ["correct-why", "correct-held"] %}
@@ -48,6 +48,10 @@
         {% if action.status.value != 'done' %}
         <form method="post" action="/actions/{{ action.id }}/complete?next=/inbox/{{ email.id }}">
           <button class="tiny" type="submit" aria-label="Done — {{ action.title }}">Done</button>
+        </form>
+        {% else %}
+        <form method="post" action="/actions/{{ action.id }}/reopen?next=/inbox/{{ email.id }}">
+          <button class="tiny ghost" type="submit" aria-label="Reopen — {{ action.title }}">Reopen</button>
         </form>
         {% endif %}
       </li>
@@ -201,7 +205,7 @@
     <p class="note">{{ lesson.said if lesson else 'This category came from a correction you saved.' }}</p>
     {% endif %}
     {% if locked %}
-    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
+    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open.{% if not ('fraud_confirmed' in email.flags and 'user_trained' not in email.flags) %} Verify it by phone first.{% endif %}</p>
     {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct"{% if locked %} data-held{% endif %}>
       <label>Correct category

@@ -33,6 +33,10 @@
         <form method="post" action="/actions/{{ action.id }}/complete?next={{ back | urlencode }}">
           <button class="tiny" type="submit" aria-label="Done — {{ action.title }}">Done</button>
         </form>
+        {% else %}
+        <form method="post" action="/actions/{{ action.id }}/reopen?next={{ back | urlencode }}">
+          <button class="tiny ghost" type="submit" aria-label="Reopen — {{ action.title }}">Reopen</button>
+        </form>
         {% endif %}
       </li>
       {% endfor %}
@@ -76,7 +80,7 @@
   <details class="preview-part correct">
     <summary>Wrong category? <small class="muted">({{ email.category.value | label_doc }})</small></summary>
     {% if locked %}
-    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.</p>
+    <p class="note">This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open.{% if not ('fraud_confirmed' in email.flags and 'user_trained' not in email.flags) %} Verify it by phone first.{% endif %}</p>
     {% endif %}
     <form method="post" action="/inbox/{{ email.id }}/correct"{% if locked %} data-held{% endif %}>
       <input type="hidden" name="next" value="{{ back }}"/>

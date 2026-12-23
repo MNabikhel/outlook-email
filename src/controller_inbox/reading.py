@@ -22,9 +22,11 @@ from controller_inbox.classify import QUOTE_START_RE, read_part
 from controller_inbox.clock import day_words
 from controller_inbox.extract import extraction_failed, on_show, reads_as_credit
 from controller_inbox.file_kinds import not_read
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.fraud import READ_CUT, attachments_locked
 from controller_inbox.models import (
     ASKED_FOR_BY,
+    CHECK_CANCELLED,
+    CHECK_CREDIT,
     CHECK_SAID,
     DOCUMENT_LABELS,
     EVERYDAY_CATEGORIES,
@@ -128,12 +130,7 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         return line
     if why := _why_no_amount(email):
         line = f"{line}{'' if line.endswith(('.', '!', '?', '…')) else '.'} {why}".lstrip(". ")
-    unread = []
-    for att in email.attachments:
-        inside = _damaged_inside(att.extracted_text)
-        unread += inside
-        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _locked_zip(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip()):
-            unread.append(att.filename)
+    unread = names_not_read(email)
     if not unread:
         return line
     what, them = (unread[0], "it") if len(unread) == 1 else (f"{len(unread)} of its files", "them")
@@ -141,9 +138,20 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
     return f"{line}{end} Couldn't read {what}: open {them} to check.".lstrip(". ")
 
 
-def _locked_zip(text: str) -> bool:
-    """A zip's own text, naming a file in it that wasn't opened for its password (``extract.zip_text``)."""
-    return (text or "").startswith("[Zip file with ") and "(password-protected)" in text
+def names_not_read(email: EmailRecord) -> list[str]:
+    """The names of an email's files that weren't read: empty, damaged, or a zip with files left in it."""
+    unread = []
+    for att in email.attachments:
+        unread += _damaged_inside(att.extracted_text)
+        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _left_packed(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip()):
+            unread.append(att.filename)
+    return unread
+
+
+def _left_packed(text: str) -> bool:
+    """A zip's own text, naming a file left in it: locked, too deep, too large or too many (``extract.zip_text``).
+    Damaged ones are named one by one (``_damaged_inside``)."""
+    return (text or "").startswith("[Zip file with ") and any(not line.endswith(" (damaged)") for line in text.splitlines()[1:])
 
 
 _DAMAGED_ENTRY = when_used(r"(?m)^- (.+) \(damaged\)$")
@@ -548,6 +556,7 @@ def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None =
 
     if (email := store.change_email(email_id, read)) is None:
         raise KeyError(email_id)
+    store.set_state(READ_CUT + email_id, "")  # what this reading was given isn't known
     return email
 
 
@@ -590,8 +599,8 @@ _NOT_FILLED_IN = when_used(r"\s*<[^<>]{1,40}>?\s*")
 
 
 def _said(value) -> str:
-    """What the model wrote in a field, "" when it only sent the reply format back."""
-    text = str(value or "")
+    """What the model wrote in a field, "" when it isn't words or it only sent the reply format back."""
+    text = value if isinstance(value, str) else ""
     return "" if _NOT_FILLED_IN.fullmatch(text) else text
 
 
@@ -625,6 +634,10 @@ _NAMES_A_DAY = when_used(r"\b(mon|tue|wed|thu|fri|sat|sun)(?:s|nes|rs|ur|urs)?(?
 _DAYS_ON = when_used(r"\b(\d{1,3})[ -](?:\w{1,12} )?(day|week)s?\b", re.I)  # "within 10 business days", "2 weeks"
 _MONTH_ENDS = when_used(r"\bend of\b|\b(?:month|year|quarter)[ -]?end\b|\bEO[MY]\b", re.I)
 _THE_NTH = when_used(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
+
+
+# An invoice or order number as a task or a summary names it: "invoice INV-9913", "PO #4411".
+_NUMBER_NAMED = when_used(r"(?i)\b(?:invoice|inv|bill|PO)\b[.:]?\s*(?:(?:#|no\.|number)\s*)?((?:[A-Z]{1,6}-?|(?-i:[A-Z]{1,6}) )?\d{3}[\w-]*)")
 
 
 class _Message:
@@ -673,8 +686,18 @@ class _Message:
         return found
 
     def lacks(self, text: str) -> list[str]:
-        """The figures and dates in ``text`` that the email doesn't have, as written there ("$18,250.00", "Oct 30")."""
-        return [*self.lacks_amounts(text), *self.lacks_dates(text)]
+        """The figures, dates and invoice numbers in ``text`` that the email doesn't have, as written there ("$18,250.00",
+        "Oct 30", "INV-9913")."""
+        return [*self.lacks_amounts(text), *self.lacks_dates(text), *self.lacks_numbers(text)]
+
+    def lacks_numbers(self, text: str) -> list[str]:
+        named = [match.group(1) for match in _NUMBER_NAMED.finditer(text or "")]
+        if not named:
+            return []
+        files = [att.filename for att in self.email.attachments]
+        written = " ".join([*self.parts, *files, *self.email.extracted.invoice_numbers, *self.email.extracted.po_numbers])
+        written += " " + re.sub(r"(?<=\d)[ ,-](?=\d)", "", written)  # "1200" of $1,200.00, "774410" of PO 77-4410
+        return [number for number in named if any(digits not in written for digits in re.findall(r"\d{3,}", number))]
 
     def lacks_amounts(self, text: str) -> list[str]:
         text = _CODE_THEN_FIGURE.sub(r"\1 ", text or "")
@@ -739,8 +762,40 @@ def _same_purpose(model: ActionItem, script: ActionItem) -> bool:
 
 def _names_numbers(named: str, title: str) -> bool:
     """Whether ``named`` names the invoice of the task ``title`` ("Code and enter invoice INV-7001 ($100.00)")."""
-    number = next((word for word in re.sub(r"\([^()]*\)$", "", title).split() if any(ch.isdigit() for ch in word)), "")
+    head = re.sub(r"\([^()]*\)$", "", title)
+    if title.startswith(("Code and enter", "Pay back", "Pay what", "Check ")):
+        # Digits in a subject ("October 2026 cleaning") or in a sender's name are not the bill's number.
+        head = re.sub(r"\bfrom .*?(?= for account |$)", "", head.split(": ", 1)[0])
+    number = next((word for word in head.split() if any(ch.isdigit() for ch in word)), "")
     return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
+
+
+# A task that enters or pays a bill, however it is worded ("Pay the Oakfield invoice"), and one that says not to
+# or is about something else to do with it (a call, a dispute).
+_DOES_THE_BILL = when_used(
+    r"(?i)^\W*(?:please\s+)?(?:(?:review|check|verify)\s+and\s+)?"
+    r"(?:pay|approve|enter|code|post|process|schedule|book|record|settle|review|submit|arrange|initiate|issue|payment(?=\s+(?:of|to|for|due)\b)|(?:make|send)(?=\s+(?:the\s+|a\s+)?payment))\b"
+)
+_BILL_WORD = when_used(r"(?i)\b(?:invoice|inv|bill|payment)\b")
+_PAY_A_NAME = when_used(r"^\W*(?:[Pp]lease\s+)?[Pp]ay\s+[A-Z][\w&'.-]*(?:\s+[A-Z][\w&'.-]*)*\W*$")  # "Pay Quill"
+# "Make sure it gets paid" asks for the payment; it doesn't say it was made.
+_TO_GET_PAID = when_used(r"(?i)^(\W*(?:ensure|make\s+sure|get)\b.*?)\bpaid\b")
+_NOT_TO = when_used(
+    r"(?i)\b(?:no(?!\.|:|\s*[#\d])|not|never|nothing|already|ignore|disregard|delete|remove|skip|cancel\w*|void|without(?!\s+(?:delay|fail))"
+    r"|stop|hold|withhold|dispute\w*|attention|meeting|call(?![ -]?outs?\b)|scam|fraud\w*|paid|as\s+done)\b|n['’]t\b"
+)
+
+
+def _does_bill(title: str, script: str) -> bool:
+    """Whether ``title`` enters or pays the bill of the task ``script``: it says invoice, bill or payment, or its amount,
+    or is only "Pay" and a name."""
+    if _PAY_A_NAME.search(title):
+        return True
+    if not (_DOES_THE_BILL.search(title) or _TO_GET_PAID.search(title)):
+        return False
+    figure = re.search(r"\(([^()]*)\)$", script)
+    amounts = {number.value for number in answer_check.numbers_in(figure.group(1))} if figure else set()
+    return bool(_BILL_WORD.search(title)) or any(number.value in amounts for number in answer_check.numbers_in(title))
 
 
 # How a task to enter or pay a bill begins: "Pay ...", "Review, code and enter ...", "Please issue payment ...".
@@ -757,7 +812,7 @@ _ENTERS = when_used(
 _A_BILL = when_used(r"\b(?:invoices?|inv|bills?|payments?|credit|application|AP)\b", re.I)
 # Speaks of a payment without being the work: it was paid already, or it is about a call or a confirmation.
 _ONLY_ABOUT_IT = when_used(
-    r"\b(?:as|already|been|was)\s+paid\b|^\W*(?:check|verify)\b.*\bpaid\b|\b(?:a|the)\s+(?:call|meeting)\b"
+    r"\b(?:as|already|been|was)\s+paid\b|^\W*(?:check|verify)\b.*\bpaid\b|\b(?:a|the)\s+(?:call(?![ -]?outs?\b)|meeting)\b"
     r"|\b(?:payment\s+(?:confirmation|receipt|status|terms|details|history|information)|remittance\s+advice)\b",
     re.I,
 )
@@ -802,25 +857,46 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
     for item in model:
         old = next((b for b in previous if b.id not in claimed and _same_purpose(item, b)), None)
         out.append(item if old is None else stands_for(item, old))
+    several = len({item.bill for item in previous if item.bill}) > 1
+
+    def does_the_bill(item: ActionItem, old: ActionItem) -> bool:
+        """A bill's task gives way only to one that does the same: it enters or pays it, says nothing against that,
+        and names its invoice, or speaks of the only one."""
+        if _NOT_TO.search(_TO_GET_PAID.sub(r"\1", item.title)) or not _enters_or_pays(item, old):
+            return False
+        return _names_numbers(item.title, old.title) or (not several and _does_bill(item.title, old.title))
+
+    # One that says to check first (a credit, a cancellation) keeps its own words, whatever the model names.
+    checks = {item.id for item in previous if item.source == "invoice" and item.title.startswith((CHECK_CREDIT, CHECK_CANCELLED))}
     for n, item in enumerate(out):
         if item.due_date or item.id in claimed:
             continue
-        old = next((b for b in previous if b.id not in claimed and _is_deadline(b) and b.source != "body" and _names_numbers(item.title, b.title)
-                    and (b.source != "invoice" or _enters_or_pays(item, b))), None)
+        old = next((b for b in previous if b.id not in claimed and b.id not in checks and _is_deadline(b) and b.source != "body" and _names_numbers(item.title, b.title)
+                    and (b.source != "invoice" or does_the_bill(item, b))), None)
         if old is not None:
             out[n] = stands_for(item, old)
+    for old in previous:
+        if old.id in claimed or old.id in checks or old.source != "invoice" or old.status != ActionStatus.OPEN:
+            continue
+        for n, item in enumerate(out):
+            if item.id in claimed or item.due_date not in (None, old.due_date):
+                continue
+            if does_the_bill(item, old):
+                out[n] = stands_for(item, old)
+                break
     rest = [item for item in previous if item.id not in claimed]
     covered = {item.due_date for item in out if item.status == ActionStatus.OPEN}
 
     def done_by_the_models(old: ActionItem) -> bool:
         if old.source != "invoice":
             return not _is_deadline(old) or old.due_date in covered
-        return any(t.status == ActionStatus.OPEN and (not old.due_date or t.due_date == old.due_date) and _enters_or_pays(t, old) for t in out)
+        return any(t.status == ActionStatus.OPEN and (not old.due_date or t.due_date == old.due_date) and does_the_bill(t, old) for t in out)
 
     kept = {item.id for item in rest if keep_open or not done_by_the_models(item)}
-    if len({item.bill for item in previous if item.bill}) > 1:  # several invoices: the ones the model names no task for
-        named = " ".join(item.title for item in out)
+    if several:  # the bills the model names no task for
+        named = " ".join(item.title for item in out if not _NOT_TO.search(_TO_GET_PAID.sub(r"\1", item.title)))
         kept |= {item.id for item in rest if item.bill and not _names_numbers(named, item.title)}
+    kept |= checks
     out += [item for item in rest if item.id in kept and item.status == ActionStatus.OPEN and item.source not in SAFEGUARD_SOURCES]
     guards = [item for item in rest if item.source in SAFEGUARD_SOURCES]
     held = [item for item in rest if item.source not in SAFEGUARD_SOURCES and item.status != ActionStatus.OPEN]
@@ -861,12 +937,12 @@ def _actions_from_model(
     for raw in raw_actions[:8]:
         if not isinstance(raw, dict):
             continue
-        title = str(raw.get("title") or "").strip()[:180]
+        title = _said(raw.get("title")).strip()[:180]
         key = title.lower()
-        if not title or key in seen or _NO_TASK.fullmatch(title) or not _said(title):
+        if not title or key in seen or _NO_TASK.fullmatch(title):
             continue
         seen.add(key)
-        detail = str(raw.get("detail") or "")[:500]
+        detail = _said(raw.get("detail"))[:500]
         if lacks is not None and (wrong := lacks(title)):
             if made_up is not None:
                 made_up.append(wrong)

@@ -440,14 +440,15 @@ def call_ran_out(
     return stopped_note(what, wait, waited, on, after)
 
 
-def failed_on(store: Store | None, model: str, item: str, key: str) -> int:
+def failed_on(store: Store | None, model: str, item: str, key: str, *, counts: bool = True) -> int:
     """The server gave an error on ``item`` (a file's id; ``key``: what it was asked from), not for want of time: it is
-    set aside so the next run does the others first, then tries it again. Returns how many runs that has happened on."""
+    set aside so the next run does the others first, then tries it again. Returns how many runs that has happened on;
+    with ``counts`` off (the server may be at fault, not the file) this run isn't one of them."""
     if store is None or not model:
         return 0
     items = set_aside(store, model)
     old = items.pop(item, {})
-    times = int(old.get("failed") or 0) + 1 if old.get("key") == key else 1
+    times = (int(old.get("failed") or 0) if old.get("key") == key else 0) + counts
     items[item] = {"key": key, "seconds": 0, "failed": times}  # any wait is longer than none: it is tried again
     _keep_set_aside(store, model, items)
     return times

@@ -693,7 +693,12 @@ _CARD = r"(?:(?:credit|debit|company|corporate|business|payment)\s+)?(?:card|vis
 _CHARGED = when_used(
     r"\b(?:charged|billed|debited)\b" + _REST + r"{0,40}?\bto\s+(?:(?:your|the|a)\s+)?(?:[\w.*-]+\s+){0,3}?" + _CARD + r"|"
     r"\b(?:charged|debited)\s+(?:your|the)\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + r"|"
-    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b",
+    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b"
+    + r"|"
+    # A receipt's own line, "Automatically collected from card ending 4417", as a scan may run its words together.
+    # Done already: not "will be collected from".
+    r"(?:^\W*|\b(?:was|has\s+been)\s+)(?:(?:automatically|auto)[\s-]*)?(?:collected|charged|debited)\s*(?:from|to|on)\s*(?:(?:your|the)\s+)?(?:(?:credit|debit)\s+)?"
+    r"(?:card|visa|master\s?card|amex)\s*(?:on\s+file\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)",
     re.IGNORECASE,
 )
 _PAID_ALREADY = when_used(

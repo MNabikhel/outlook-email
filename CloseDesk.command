@@ -153,20 +153,18 @@ no_python() {
   echo "CloseDesk needs Python 3.11 or newer (3.12 is the best choice), and this computer has none it can use."
   echo
   echo "Install Python from https://www.python.org/downloads/release/python-31210/ and open CloseDesk again."
-  if [ "$OS" = "Darwin" ]; then
-    echo
-    echo "Python's installer asks for an administrator on a Mac. If you don't have one, CloseDesk can download"
-    echo "a copy of Python for itself into your own folder instead (nothing is installed on the computer)."
-    echo "Paste this into Terminal:"
-    echo
-    echo "  bash \"$PWD/CloseDesk.command\" --get-python"
-  else
-    echo
-    echo "Without the rights to install it, CloseDesk can download a copy for itself into your own folder:"
-    echo
-    echo "  bash \"$PWD/CloseDesk.command\" --get-python"
-  fi
-  finish 1
+  if [ "$OS" = "Darwin" ]; then echo "(On a Mac, Python's installer asks for an administrator's password.)"; fi
+  # No window to answer in: nothing is asked, and nothing is downloaded.
+  [ -t 0 ] || finish 1
+  echo
+  echo "If you can't install it, CloseDesk can download a copy of Python for itself into your own folder instead,"
+  echo "with nothing installed on the computer. For that, type Y and press Enter. To close, just press Enter."
+  local answer=""
+  read -r answer
+  case "$answer" in
+    y | Y | yes | Yes | YES) exec bash "$PWD/CloseDesk.command" --get-python ${args[@]+"${args[@]}"} ;;
+  esac
+  exit 1
 }
 
 # A --get-python closed half way left the set-up there was beside its own: it goes back.
@@ -200,7 +198,7 @@ while [ "$tries" -lt 3 ]; do
   else
     # No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
     [ -d .venv ] && export CLOSEDESK_AGAIN=1
-    rm -rf .venv
+    rm -rf .venv 2>/dev/null
     PY="$(find_python)" || no_python
   fi
   [ -n "$UV" ] && export CLOSEDESK_UV="$UV"
@@ -208,7 +206,7 @@ while [ "$tries" -lt 3 ]; do
   code=$?
   case "$code" in
     0 | 130) exit 0 ;;
-    76) export CLOSEDESK_REBUILT=1; rm -rf .venv ;;        # launch.py: the environment is beyond repair, make it again
+    76) export CLOSEDESK_REBUILT=1; rm -rf .venv 2>/dev/null ;;        # launch.py: the environment is beyond repair, make it again
     75)
       # Settings' Update button: fetch the newest CloseDesk (mail and settings are kept), then start the new one.
       # The update replaces this file too, so the new file is started in this one's place rather than read on.
@@ -228,7 +226,8 @@ while [ "$tries" -lt 3 ]; do
     *)
       echo
       echo "CloseDesk stopped. The message above says why."
-      if [ "${#args[@]}" -eq 0 ]; then
+      # Not where the folder takes no files (said above): an update couldn't write there either.
+      if [ "${#args[@]}" -eq 0 ] && [ -w . ]; then
         echo "If opening it again doesn't help, double-click CloseDesk-Update.command in this folder: it gets the newest"
         echo "version, and your mail and settings are kept."
       fi
@@ -236,5 +235,5 @@ while [ "$tries" -lt 3 ]; do
       ;;
   esac
 done
-echo "CloseDesk couldn't finish setting up. Open it again; if this repeats, run: ./CloseDesk.command --check"
+echo "CloseDesk couldn't finish setting up. Double-click CloseDesk-Update.command in this folder, then open CloseDesk again."
 finish 1
