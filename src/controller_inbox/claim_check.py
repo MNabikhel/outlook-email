@@ -62,7 +62,8 @@ _ID = when_used(r"(?<![\w-])[A-Z]{1,5}-\d{3,}(?![\w-])")
 _NO_NAME = frozenset(
     "the a an this that these those your their our my its his her all any each both no new next first last other same another some "
     "closedesk outlook bills bill invoice invoices payment vendor supplier monday tuesday wednesday thursday friday saturday sunday "
-    "january february march april may june july august september october november december today tomorrow yesterday".split()
+    "january february march april may june july august september october november december today tomorrow yesterday "
+    "before after by on in at for from to of if when then now only once first early late soon it them him her nothing anything".split()
 )
 
 _MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split()
@@ -72,7 +73,9 @@ _DATE = when_used(
     rf"(?:\b(?P<m1>{_MONTH})\s+(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?(?![\d%]|[.,]\d)(?:,?\s+(?P<y1>20\d\d))?"
     rf"|(?<![\w.,$])(?P<d2>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m2>{_MONTH})(?:,?\s+(?P<y2>20\d\d))?"
     r"|(?<![\d.,/-])(?P<y3>20\d\d)-(?P<m3>\d\d)-(?P<d3>\d\d)(?!\d)"
-    r"|(?<![\d.,/])(?P<m4>\d{1,2})/(?P<d4>\d{1,2})(?:/(?P<y4>(?:20)?\d\d))?(?![\d/%]|[.,]\d))"
+    r"|(?<![\d.,/])(?P<m4>\d{1,2})/(?P<d4>\d{1,2})(?:/(?P<y4>(?:20)?\d\d))?(?![\d/%]|[.,]\d)"
+    r"|(?<![\d.,/])(?P<d5>\d{1,2})\.(?P<m5>\d{1,2})\.(?P<y5>20\d\d)(?![\d%]|[.,]\d))",
+    re.I,
 )
 _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 
@@ -80,11 +83,13 @@ _WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 def _dates(text: str):
     """Each date written in ``text``: (match, month, day, year or 0)."""
     for match in _DATE.finditer(text):
-        for n in "1234":
+        for n in "12345":
             if match["m" + n]:
                 month = match["m" + n]
                 number = int(month) if month.isdigit() else _MONTHS.index(month[:3].lower()) + 1
                 day, year = int(match["d" + n]), int(match["y" + n] or 0)
+                if number > 12 >= day:  # written day first
+                    number, day = day, number
                 if 1 <= number <= 12 and 1 <= day <= 31:
                     yield match, number, day, year + 2000 if 0 < year < 100 else year
                 break
@@ -134,10 +139,13 @@ def _unknown(answer: str, read: str) -> list[str]:
     return [f"{name} isn't in the emails or files I read; check it before relying on it." for name in found.values()]
 
 
+def _near(today: date | None) -> set[tuple[int, int]]:
+    """Yesterday, today and tomorrow, as (month, day)."""
+    return {(day.month, day.day) for day in (today - timedelta(1), today, today + timedelta(1))} if today else set()
+
+
 def _wrong_days(answer: str, read: str, today: date | None) -> list[str]:
-    known = _days(read)
-    if today:
-        known |= {(day.month, day.day) for day in (today - timedelta(1), today, today + timedelta(1))}
+    known = _days(read) | _near(today)
     checks = []
     for match, month, day, year in _dates(answer):
         written = match[0][match.end("weekday") - match.start():].lstrip(" .,") if match["weekday"] else match[0]
@@ -154,7 +162,7 @@ def _wrong_days(answer: str, read: str, today: date | None) -> list[str]:
     return checks
 
 
-def _others(answer: str, read: str, mail: list[tuple[str, str]], own: list[str]) -> list[str]:
+def _others(answer: str, read: str, mail: list[tuple[str, str]], own: list[str], today: date | None) -> list[str]:
     """A sum or a day written beside a sender or an invoice number, that other mail has but none of theirs."""
     senders = {name.strip() for name, text in mail if name.strip() and "$" in text}
     names: dict[str, str] = {}  # as the answer may write it: what their mail writes
@@ -171,7 +179,7 @@ def _others(answer: str, read: str, mail: list[tuple[str, str]], own: list[str])
         return "\n".join(kept + [line for line in lines if entity in line.lower()])
 
     everything = {number.value for number in numbers_in(read)}
-    all_days = _days(read)
+    all_days = _days(read) - _near(today)  # the day it is belongs to nobody's mail
     checks = []
     for _start, sentence in _sentences(answer):
         low = sentence.lower()
@@ -202,5 +210,5 @@ def check(answer: str, *, material: list[str], files: list[tuple[str, str]], mai
         day = date.fromisoformat(today[:10])
     except ValueError:
         day = None
-    checks = _actions(answer, read) + _unknown(answer, read) + _wrong_days(answer, read, day) + _others(answer, read, mail, own)
+    checks = _actions(answer, read) + _unknown(answer, read) + _wrong_days(answer, read, day) + _others(answer, read, mail, own, day)
     return list(dict.fromkeys(checks))

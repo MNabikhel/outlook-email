@@ -57,6 +57,8 @@ def test_what_the_mail_does_not_say_is_marked(talk, model, says, about):  # noqa
     "Invoice SE-2201 was sent to you in November.",
     "Please Pay SE-2201 first, then ask Summit Electrical about the rest.",
     "Next Steps: call Summit Electrical on Monday.",
+    "Pay Before the weekend if you can: SE-2201 was due 20.12.2026, or 20/12/2026.",
+    "As of December 23, Summit Electrical is still waiting.",
 ])
 def test_a_true_answer_is_not_marked(talk, model, says):  # noqa: F811
     warned = _checks(talk, model, "how much do we owe Summit?", says)
