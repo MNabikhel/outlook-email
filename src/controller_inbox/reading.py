@@ -146,7 +146,7 @@ def _locked_zip(text: str) -> bool:
     return (text or "").startswith("[Zip file with ") and "(password-protected)" in text
 
 
-_DAMAGED_ENTRY = re.compile(r"(?m)^- (.+) \(damaged\)$")
+_DAMAGED_ENTRY = when_used(r"(?m)^- (.+) \(damaged\)$")
 
 
 def _damaged_inside(text: str) -> list[str]:
