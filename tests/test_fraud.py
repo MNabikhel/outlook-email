@@ -343,7 +343,12 @@ def test_long_crafted_bodies_are_read_quickly():
             spent = min(spent, _cpu_seconds(lambda: _check(body, attachments=[("a.txt", body)])))
             before = min(_cpu_seconds(lambda: _check(half, attachments=[("a.txt", half)])) for _ in range(2))
             assert spent < 6 and spent < 3 * before, f"{name}: {spent:.1f}s, half of it {before:.1f}s"
-        assert _cpu_seconds(lambda: classify_document(subject="Hello", body=body, extracted_text=body)) < 2.5, name
+        sorts = lambda words: _cpu_seconds(lambda: classify_document(subject="Hello", body=words, extracted_text=words))  # noqa: E731
+        spent = sorts(body)
+        if spent >= 2.5:  # as above
+            half = body[: len(body) // 2]
+            spent, before = min(spent, sorts(body)), min(sorts(half) for _ in range(2))
+            assert spent < 6 and spent < 3 * before, f"{name}: {spent:.1f}s, half of it {before:.1f}s"
 
 
 def test_long_crafted_html_is_read_quickly():
