@@ -243,13 +243,22 @@ echo.
 echo Install Python from https://www.python.org/downloads/release/python-31210/ and tick "Add python.exe to PATH".
 echo "Install for me only" needs no admin rights. Then double-click CloseDesk again.
 echo.
-echo If you can't install it, CloseDesk can download a copy for itself into your own folder instead,
-echo with nothing installed on the computer. Run this in a Command Prompt:
-echo.
-echo   "%~f0" --get-python
-pause
+echo If you can't install it, CloseDesk can download a copy of Python for itself into your own folder instead,
+echo with nothing installed on the computer. For that, press Y. To close, press N.
+rem choice takes one key and nothing else. With no window to answer in it fails, and nothing is downloaded.
+choice /c YN /n >nul 2>&1
+if "%ERRORLEVEL%"=="1" goto :asked_for_python
 popd
 exit /b 1
+
+rem Asked for just now: this file again with --get-python, in one block read whole beforehand (as after an update).
+:asked_for_python
+set "CLOSEDESK_BAT=%~f0"
+popd
+(
+  call "%%CLOSEDESK_BAT%%" --get-python %*
+  exit /b
+)
 
 :no_files
 echo.
@@ -263,7 +272,7 @@ exit /b 1
 
 :gave_up
 echo.
-echo CloseDesk couldn't finish setting up. Double-click it again; if this repeats, run: CloseDesk.bat --check
+echo CloseDesk couldn't finish setting up. Double-click CloseDesk-Update.bat in this folder, then open CloseDesk again.
 pause
 popd
 exit /b 1

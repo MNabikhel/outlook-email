@@ -31,6 +31,8 @@ CloseDesk itself never needs an administrator. Python's installer for the Mac do
 
 - or, with CloseDesk already in place: `bash ~/CloseDesk/CloseDesk.command --get-python`
 
+With no Python on the computer at all, CloseDesk's own window also offers this: type **Y** (on Windows, press **Y**) and it downloads the copy. Nothing is downloaded otherwise.
+
 (On Windows the same is `CloseDesk.bat --get-python`, for a computer where you can't install Python at all.)
 
 ### On a Mac, from a downloaded ZIP
