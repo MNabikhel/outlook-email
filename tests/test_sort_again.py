@@ -606,6 +606,14 @@ def test_it_is_asked_again_only_by_a_version_that_reads_differently(store, setti
     assert sort_again.offer(store)
 
 
+def test_mail_the_released_version_read_is_offered(store, settings, drop):
+    """Version 3 is what was released before the warnings of this one: its mail is offered, also where Today asked then."""
+    email = drop("Invoice 7710", INVOICE)
+    store.set_read_version(email.id, 3)
+    store.set_state(sort_again.ASKED_KEY, "3")
+    assert sort_again.offer(store)["count"] == 1
+
+
 def test_an_empty_mailbox_and_the_sample_are_not_asked_about(store, settings, loaded):
     assert sort_again.offer(store) is None and sort_again.describe(store)["left"] == 0
     aged(loaded)

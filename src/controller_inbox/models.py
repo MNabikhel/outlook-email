@@ -12,7 +12,7 @@ from controller_inbox.trick_shapes import NOT_A_BILL
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
-READING_VERSION = 3
+READING_VERSION = 4
 
 
 class DocumentType(str, Enum):
