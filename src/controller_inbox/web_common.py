@@ -122,6 +122,7 @@ NOTICES = {
     "statement-refused": "Nothing was saved: that invoice isn't on this statement.",
     "copy-closed": "Closed as another copy. The bill itself stays as it was.",
     "copy-this": "The other one is closed: this is the bill to pay.",
+    "copy-since": "Nothing was changed: this was answered somewhere else since this page was opened. Reload it to see how it stands.",
     "copy-which": "The two have different amounts, so nothing was closed. Say which one to keep.",
     "copy-others": "The other email brings other bills too, so it wasn't closed. Mark that one done in Bills to pay.",
     "copy-different": "Saved as a different bill. It is no longer flagged because of the other one, and both count in Bills to pay.",

@@ -99,7 +99,17 @@ def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str
         raise Invalid(notice="copy-held")
     found = [other for other in store.get_emails(repeats(store, email)).values() if not fraud.attachments_locked(other)]
     others = [other.id for other in found]
-    if "duplicate_invoice" not in email.flags or not others:
+    # A page left open shows the question as it was: it may have been answered since, in another tab or view.
+    shut = store.closed_copies()
+    mine_shut = email_id in shut
+    for_me = [one.id for one in store.get_emails(store.closed_for(email_id)).values() if not fraud.attachments_locked(one)]
+    last_one = not mine_shut and (others or for_me) and set(others) <= shut  # every other copy is closed already
+    if said == "this" and mine_shut and others or said in ("same", "other") and last_one:
+        raise Invalid(notice="copy-since")
+    reopen = for_me + ([email_id] if mine_shut else [])
+    if said == "different":
+        others = list(dict.fromkeys(others + for_me))
+    if not others or "duplicate_invoice" not in email.flags and not (said == "different" and reopen):
         raise Invalid(notice="copy-none")
     today = received_day(None, settings.tz)
     if said == "same" and _which_holds(store, settings, email, found, today):
@@ -122,5 +132,9 @@ def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str
         store.set_done(email_id, True)
         return "copy-closed"
     store.answer_copy(email_id, others, "different")
+    for other in others:  # both ways round, or one marked paid later would still count as a copy
+        store.answer_copy(other, [email_id], "different")
+    for closed in reopen:  # two bills after all: the one closed as a copy is to pay again
+        store.set_done(closed, False)
     fraud.refile_checked(store, settings, email, now=now, settle=False)
     return "copy-different"
