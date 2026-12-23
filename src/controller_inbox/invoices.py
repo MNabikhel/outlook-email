@@ -1054,7 +1054,7 @@ _NO_NAME = frozenset(
 _TITLE_LINE = when_used(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final)\s+)?(?:invoice|bill)\b.{0,40}$", re.I)
 # A title that stands where the name is looked for: "APPLICATION FOR PAYMENT", "FREIGHT BILL".
 _PAPER_TITLE = when_used(r"\s*(?:(?:tax|sales|commercial|service|freight|progress|final|rent)\s+)?(?:invoice|bill|facture|factuur|rechnung|application\s+(?:and\s+certificate\s+)?for\s+payment)\s*", re.I)
-_TITLE_AFTER = when_used(r"(?<=[a-z.])[ \t]+(?:(?:TAX|SALES)[ \t]+)?INVOICE$")
+_TITLE_AFTER = when_used(r"(?<=[a-z.])[ \t]+(?:(?:TAX|SALES)[ \t]+)?INVOICE(?:[ \t]*(?:No\.?|NO\.?|Number|#)[ \t]*:?[ \t]*(?=[A-Z-]{0,6}\d)[\w-]{1,20})?$")
 _COMPANY = when_used(r"\b(?:Inc|LLC|L\.L\.C|Ltd|Limited|Corp|Corporation|Company|Co|LLP|LP|PLC|GmbH|S\.?A|B\.?V|Pty|P\.?C)\b\.?,?$", re.I)
 _ADDRESS = when_used(
     r"\bP\.?\s?O\.?\s+Box\b|\b\d{1,6}\s+(?:[NSEW]\.?\s+)?[A-Z][\w.' ]{1,40}\b(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Dr|Drive|Ln|Lane|Way|Hwy|Pkwy|Suite|Ct|Court|Pl)\b|\b[A-Z]{2}\s+\d{5}\b|\(?\b\d{3}\)?[ .-]\d{3}[ .-]\d{4}\b|@|\bwww\.",
@@ -1188,6 +1188,7 @@ def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
 
     paid = {name for match in _PAID_TO.finditer(text) if (name := _name(match.group(1))) and not ours(name)}
     lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line)][:12]
+    numbered = {_TITLE_AFTER.sub("", line) for line in lines if (title := _TITLE_AFTER.search(line)) and title.group(0)[-1].isdigit()}
     lines = [_TITLE_AFTER.sub("", line) for line in lines]  # "Brightcusp Dental Lab INVOICE", as a scan reads its top
     first = next((n for n, line in enumerate(lines[:3]) if not _TITLE_LINE.match(_first_cell(line) or line) and _name(_first_cell(line) or line)), None)
     top = _name(_first_cell(lines[first])) if first is not None else ""
@@ -1198,6 +1199,7 @@ def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
         hosts = {re.sub(r"[^a-z0-9]", "", host.lower()) for host in _HOST.findall(f"{text}\n{hint}")}
         shown = (
             _COMPANY.search(top)
+            or lines[first] in numbered  # "Ferro Lock & Key INVOICE No. 12" heads its own invoice
             or any(_ADDRESS.search(line) and not _BILLED_TO.match(line) for line in near)
             or any(_same_name(host, top) or _same_name(top, host) for host in hosts)
             or text.lower().count(top.lower()) > 1
