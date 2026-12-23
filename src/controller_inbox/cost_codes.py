@@ -135,13 +135,15 @@ def _unit(code: str) -> str:
 
 
 # "Job 24-118", "Project no. 24118", "PROJECT: 24-118 Riverside", "Job #: 24-118".
-_JOB = when_used(r"\b(?:job\s?site|job|project)\s{0,8}(?:(?:no|number|num|id|ref)\b\.?\s{0,8})?(?:[:#|-]\s{0,8}){0,2}(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
+_JOB = when_used(r"\b(?:job\s?site|job(?:\s?/\s?po\b)?|project)\s{0,8}(?:(?:no|number|num|id|ref)\b\.?\s{0,8})?(?:[:#|-]\s{0,8}){0,2}(\d{2,8}(?:-\d{2,6}){0,2})(?![\w.,/-]?\d)", re.IGNORECASE)
+# "Job: Riverside 24-118": the job's name first, then its number written with its dash, on the same line.
+_NAMED_JOB = when_used(r"\bjob(?:[ \t]?name)?[ \t]{0,8}:[ \t]{0,8}(?:(?!(?:invoice|inv|order|no)\b)[a-z][a-z'&.]{0,30}[ \t,–-]{1,4}){1,4}(\d{2}-\d{3})(?![\w.,/-]?\d)", re.IGNORECASE)
 
 
 def jobs_on(email: EmailRecord) -> set[str]:
     """The jobs an invoice names, as a business unit is written: 24118 for "Job 24-118" and for PO 24-118-031 (the number
     up to one of its dashes, never a part of a group: PO 24-1187 is not job 24-118)."""
-    named = {match.group(1) for _where, text in _sources(email) for match in _JOB.finditer(text)}
+    named = {match.group(1) for _where, text in _sources(email) for pattern in (_JOB, _NAMED_JOB) for match in pattern.finditer(text)}
     out = set()
     for number in [*named, *email.extracted.po_numbers]:
         groups = number.split("-")
@@ -654,7 +656,10 @@ def _only_one(book: Codebook, bought: list[dict]) -> list[dict]:
     if not bought:
         return []
     said = _words(bought[0]["description"])
-    return [] if sum(words == said for _code, words in book.words) > 1 else bought[:1]
+    twins = [code for code, words in book.words if words == said]
+    # One account typed as text and again in a number cell, where Excel dropped its last zero, is one code.
+    one = len(twins) == 1 or (any(code.loose for code in twins) and len({code.key.rstrip("0") for code in twins}) == 1)
+    return bought[:1] if one else []
 
 
 def suggest(store, email: EmailRecord, book: Codebook, *, past: _Past | None = None) -> Suggestion:
