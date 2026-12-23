@@ -31,6 +31,13 @@ def _on_this_network(host: str) -> bool:
     return address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified
 
 
+def write_whole(path: Path, text: str) -> None:
+    """Write a text file so that it is there whole or as it was before, also when CloseDesk is closed part way."""
+    part = path.with_name(f"{path.name}.part")
+    part.write_text(text, encoding="utf-8")
+    os.replace(part, path)
+
+
 def _plain_path(value: str | Path) -> str | Path:
     """A folder from .env, refused with a clear message when it holds a control character: a Windows path in double
     quotes ("C:\\Users\\nancy") has its \\n read as a new line."""

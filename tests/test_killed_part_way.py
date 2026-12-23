@@ -6,6 +6,7 @@ import os
 import shutil
 import time
 from email.message import EmailMessage
+from pathlib import Path
 
 import pytest
 from test_held_passed_on import CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
@@ -13,6 +14,7 @@ from helpers import unwatched
 
 from controller_inbox import cost_codes, folder_mail, fraud, services
 from controller_inbox import store as storage
+from controller_inbox.digest import write_digest_files
 from controller_inbox.pipeline import finish_filing
 from controller_inbox.store import Store
 
@@ -147,3 +149,20 @@ def test_an_update_of_the_database_is_done_again_in_full_after_a_kill(store, set
             assert conn.execute("SELECT value FROM sync_state WHERE key = 'profile'").fetchone()[0] == "finance"
         else:
             assert conn.execute("SELECT sender_email FROM cost_codings").fetchone()[0] == "dana@taz.com"
+
+
+def test_a_digest_file_is_never_left_half_written(tmp_path, monkeypatch):
+    payload = {"markdown": "# Monday\n" * 50, "html": "<p>Monday</p>" * 50}
+    write_digest_files(payload, tmp_path, "2026-12-21")
+    write = Path.write_text
+
+    def killed_half_way(path, text, **kwargs):
+        write(path, text[: len(text) // 2], **kwargs)
+        raise Killed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", killed_half_way)
+        with pytest.raises(Killed):
+            write_digest_files({"markdown": "# Again\n" * 50, "html": "<p>Again</p>" * 50}, tmp_path, "2026-12-21")
+    assert (tmp_path / "2026-12-21.md").read_text() == payload["markdown"]
+    assert (tmp_path / "2026-12-21.html").read_text() == payload["html"]
