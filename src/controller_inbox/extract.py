@@ -362,6 +362,13 @@ _ANY_DATE = (
     r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}\.\d{1,2}\.\d{4}|" + _MONTH + r"\.?\s+\d{1,2},?\s+\d{4}|"
     r"\d{1,2}[\s-]+" + _MONTH + r"\.?,?[\s-]+\d{2,4}"
 )
+# A bill's day said as when the money is taken or falls due: "will be collected on 1 March", "DD on 17 Dec 2026",
+# "fall due on the March quarter day, 25 March 2027". Read only when no other day is given.
+_FIXED_DAY = when_used(
+    r"(?:\b(?:direct\s+debit|payment|amount)\b[^\n|.]{0,30}?\b(?:will|to)\s+be\s+(?:collected|taken|debited)\b[^\n|.]{0,30}?\bon|\b(?<!last )(?<!previous )DD\s+on|"
+    r"\bfalls?\s+due\s+on(?:\s+the\s+[a-z]+\s+quarter\s+day,?)?)[\s:]*(?:\|[ \t]*(?:[^|:\n]{0,60}:[ \t]*)?)?(?P<day>" + _ANY_DATE + r")",
+    re.IGNORECASE,
+)
 _DAY_CELL = when_used(_ANY_DATE, re.IGNORECASE)
 _COLUMNS = (
     (r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?(?!\w)|number|id\b)", r"(?=[\w/.-]*\d)[\w/.-]+"),
@@ -1521,7 +1528,11 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     if day := _due_in_its_column(text, as_of=as_of, day_first=day_first):
         owed.append(day)
         every.append(day)
-    return _unique(owed + asked if billed else every)
+    days = _unique(owed + asked if billed else every)
+    if billed and not days:
+        fixed = _unique(parse_due_date(m.group("day"), as_of=as_of, day_first=day_first) for m in _FIXED_DAY.finditer(text))
+        days = [fixed[0]] if len(fixed) == 1 and fixed[0] else []
+    return days
 
 
 _DUE_HEADING = when_used(r"(?:payment[ \t]+|net[ \t]+)?due(?:[ \t]+(?:date|on|by))?|date[ \t]+due|pay(?:able)?[ \t]+by", re.IGNORECASE)

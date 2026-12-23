@@ -83,3 +83,24 @@ def test_a_fee_something_waits_for_with_its_day_is_a_bill():
 )
 def test_a_fee_with_nothing_asked_by_a_day_is_no_bill(body):
     assert _mail_kind(body) != DocumentType.AP_INVOICE
+
+
+@pytest.mark.parametrize(
+    "said, day",
+    [
+        ("The amount will be collected on 4 January 2027.", "2027-01-04"),
+        ("Total to pay £90.00\nPlease pay by: n/a - DD on 28 Dec 2026", "2026-12-28"),
+        ("The following sums fall due on the March quarter day, 25 March 2027.", "2027-03-25"),
+        ("Direct Debit will be collected on | QX-1: 01/02/2027", "2027-02-01"),
+    ],
+)
+def test_a_bills_day_said_as_when_it_is_taken(said, day):
+    assert extract_fields(f"INVOICE 812\nAmount due: £90.00\n{said}", as_of=TODAY).due_dates == [day]
+
+
+@pytest.mark.parametrize(
+    "said",
+    ["Your parcel will be collected on 4 January 2027.", "We took your last DD on 28 Nov 2026.", "The payment was collected on 1 December 2026."],
+)
+def test_other_days_are_not_a_bills_day(said):
+    assert extract_fields(f"INVOICE 812\nAmount due: £90.00\n{said}", as_of=TODAY).due_dates == []
