@@ -340,6 +340,8 @@ def _wanted_again(store: Store, later: EmailRecord, earlier: list[EmailRecord], 
     closed = [task for email in earlier for task in email.actions if task.status == ActionStatus.DONE and note in task.detail]
     if not closed or not before or not store.get_state(f"followed:{before[-1].id}"):
         return False  # only straight after the reply that took it back
+    if any(task.status == ActionStatus.OPEN for task in later.actions):
+        return False  # "Sorry, I still need the balance sheet" makes a task of its own
     with store.transaction() as conn:
         for task in closed:
             store.settle_task(task.id, status=ActionStatus.OPEN.value, detail=task.detail.partition(note)[0], conn=conn)

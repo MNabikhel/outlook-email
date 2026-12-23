@@ -1305,6 +1305,8 @@ _A_NEW_CHARGE = when_used(
 _NOT_ITS_BALANCE = r"(?<!contract )(?<!order )(?<!account )(?<!previous )(?<!prior )(?<!opening )(?<!last )"
 _A_CLIENT = when_used(r"\b((?:[A-Z][\w&'.-]*\s+){1,4}(?:LLC|Inc|Ltd|Corp|LP|LLP|Co)\b)|\bbill(?:ed)?\s+to\s*:?\s*([^\n,]{3,60})")
 
+_FOR_A_CLIENT = when_used(r"\b[Ff]or\s+(?:[A-Z][\w&'.-]*\s+){1,4}(?:LLC|Inc|Ltd|Corp|LP|LLP|Co)\b")
+
 
 def _states_as_the_balance(bill: dict[str, Any]) -> bool:
     """Whether the words give this very sum as what is left: "the balance is $8,000.00", "$400.00 is still outstanding". Not
@@ -1331,6 +1333,7 @@ def _gives_a_lower_balance(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
         and not invoices.other_customer(bill["_for"], filed["_for"]) and not _pays_part(bill, filed, ())
         # "Reminder for Maple Court LLC": a client named in the words only.
         and not any(invoices.other_customer(one or two, filed["_for"]) for one, two in _A_CLIENT.findall(bill["_words"]))
+        and not (not filed["_for"] and _FOR_A_CLIENT.search(bill["_words"]))
     )
 
 
