@@ -442,7 +442,10 @@ _SUM_LINE = when_used(r"^[^\S\n]*(?:total\s+)?(?:balance|(?:amount|balance|total
 _DEPOSIT_IN = when_used(r"\bdeposit\s+(?:is|was|has\s+been)\s+paid(?=[,;]\s{0,3}(?:(?:and|so)\s+)?the\s+(?:balance|rest|remainder)\b)", re.IGNORECASE)
 
 
-def of_mail(subject: str, own: str, *, asked: bool = False) -> PlainBill | None:
+_PARTS_ASKED = when_used(r"\b(?:please|kindly)\s+pay\b|\bpayments?\s+(?:is|will\s+be)\s+(?:due\s+|payable\s+)?in\b|\bpayable\s+in\b", re.IGNORECASE)
+
+
+def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None = None) -> PlainBill | None:
     """The bill an outsider's own words are, or None. ``own``: what they wrote, without the thread under it.
     ``asked``: a colleague who passes it on asks to have it paid."""
     if not own.strip() or not re.search(r"\d", own):
@@ -451,7 +454,12 @@ def of_mail(subject: str, own: str, *, asked: bool = False) -> PlainBill | None:
     text = _straight(own)[:MOST]
     said = _DEPOSIT_IN.sub(" ", _FINE.sub(" ", f"{_straight(subject)}\n{text}"))
     deposit = _deposit(f"{_straight(subject)}\n{text}")
-    if deposit is not None:
+    # Payable in parts: the bill is the whole sum, not the one part that is called owed (part_payments.py).
+    from controller_inbox import part_payments
+
+    parts = part_payments.whole(text, as_of or date.today())
+    in_parts = bool(parts and parts[0]) and (deposit is not None or asked or bool(_PARTS_ASKED.search(text)) or _wants_paying(text))
+    if deposit is not None or in_parts:
         said = _OF_AN_ORDER.sub(" ", said)
     if _NOT_OWED.search(said) or no_bill_yet(own) or _NOT_OWED.search(" ".join(said.split())) or lists_several(f"{subject}\n{text}"):
         return None
@@ -461,6 +469,8 @@ def of_mail(subject: str, own: str, *, asked: bool = False) -> PlainBill | None:
         return None
     if mail_words.paid_already(subject, own) or _not_the_readers(f"{_straight(subject)}\n{text}"):
         return None
+    if in_parts:
+        return PlainBill(parts[0], reminds(subject, own), parts[1] or None)
     if deposit is not None:
         return PlainBill(deposit, reminds(subject, own))
     amount, how = amount_said(text)
@@ -527,7 +537,7 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
         fields = asked_sums.laid_out(subject, _straight(own)[:MOST], as_of=as_of) if as_of else None
         if fields:
             return PlainBill(fields.amount, reminds(subject, own), fields.due, fields.number, laid_out=True)
-        return of_mail(subject, own) or _asked(subject, own, as_of)
+        return of_mail(subject, own, as_of=as_of) or _asked(subject, own, as_of)
     under = mail_asks.handed_on(subject, text)
     if not under:
         return None
@@ -537,14 +547,16 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
         return None
     under = re.sub(r"(?im)^\W*(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b[^\n]*$", "", under)
     subject, under = re.sub(r"(?i)^(?:\W*(?:fwd?|fw)\s*:)+\s*", "", subject), own_words(under)
-    return (of_mail(subject, under, asked=wanted) if wanted or not said else None) or _asked(subject, under, as_of)
+    return (of_mail(subject, under, asked=wanted, as_of=as_of) if wanted or not said else None) or _asked(subject, under, as_of)
 
 
 def with_bill(fields: ExtractedFields, bill: PlainBill, own: str, *, as_of: date) -> ExtractedFields:
     """An email's fields with the sum it says is owed, unless its papers or you say another, and the day it wants it by."""
     if not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
         others = [amount for amount in fields.amounts if amount != bill.amount]
-        fields = replace(fields, payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=[bill.amount, *others][:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
+        from controller_inbox import part_payments
+
+        fields = replace(part_payments.marked(fields, bill.amount), payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=[bill.amount, *others][:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
     if bill.number and not fields.invoice_numbers:
         fields = replace(fields, invoice_numbers=[bill.number])
     if bill.due and not fields.taught.get("due_date"):

@@ -381,6 +381,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append("Couldn't read all the lines: check the amount")
     elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
+    if invoice.unclear:
+        notes.append(invoice.unclear)
     if invoice.came_with:
         notes.append(f"Came with {invoice.came_with}: its backup, or a bill of its own? Not added up")
     return {
