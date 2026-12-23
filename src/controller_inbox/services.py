@@ -240,6 +240,17 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             item["locked"] = held
         else:
             item.setdefault("locked", False)
+    # And the tasks listed by their day: of one held since, only the call to make is left, not what it asked for.
+    for name in ("overdue_actions", "due_today", "due_this_week", "undated_actions"):
+        cards = payload.get(name)
+        if not isinstance(cards, list):
+            continue
+        theirs = store.get_emails([str(card.get("email_id") or "") for card in cards if isinstance(card, dict)])
+        payload[name] = [
+            card for card in cards
+            if not isinstance(card, dict) or (email := theirs.get(str(card.get("email_id") or ""))) is None
+            or not fraud.attachments_locked(email) or card.get("title") == held_words(email.flags).title
+        ]
     # One held since isn't there to enter or to post cash from: it is listed with those not to process.
     alerts = payload.get("critical_alerts")
     if isinstance(alerts, list):
@@ -449,7 +460,7 @@ def mark_paying(
     return {"hold": "bill-on-hold", "lifted": "bill-lifted", "ok": "bill-ok"}[state]
 
 
-def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
+def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool, done_too: bool = False) -> list[str]:
     """The email's tasks to enter one of its invoices. One written before a task said which invoice it is for, or by
     the local model, is known by the invoice's number, or by what it asks when the email has only one."""
     def its(task) -> bool:
@@ -463,7 +474,7 @@ def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool) -> list[str]:
         asks = re.search(r"(?i)^(?:please\s+)?(?:code|enter|post|process|record|pay|book)\b", task.title) is not None
         return asks and (named or (alone and re.search(r"(?i)\b(?:invoice|bill)\b", task.title) is not None))
 
-    return [task.id for task in email.actions if task.status != ActionStatus.DONE and its(task)]
+    return [task.id for task in email.actions if (done_too or task.status != ActionStatus.DONE) and its(task)]
 
 
 def clear_old_bills(store: Store, settings: Settings, today: date) -> list[dict[str, str]]:
@@ -488,6 +499,22 @@ def restore_bills(store: Store, settings: Settings, marked: list, today: date) -
             continue
 
 
+def _keep_other_bills_done(store: Store, settings: Settings, action_id: str, today: date) -> tuple[str, str] | None:
+    """Before a task closed with one bill of a done email is put back: the other bills were done with the email, and
+    stay done when it isn't any more. The email and bill the task was closed with, when it was."""
+    from controller_inbox import bills
+
+    marked = store.marked_bill_of(action_id)
+    if marked is None or not store.is_done(marked[0]) or (email := store.get_email(marked[0])) is None:
+        return marked
+    found = bills.of_email(store, settings, email, today)
+    for invoice in found:
+        if invoice.key != marked[1]:
+            tasks = _tasks_to_enter(email, invoice, alone=len(found) == 1, done_too=True)
+            store.mark_done_with_email(email.id, invoice.key, [task for task in tasks if task != action_id])
+    return marked
+
+
 def focus_copies(store: Store, settings: Settings, today: date, rows: list[dict]) -> dict[str, dict[str, str]]:
     """``bills.copies`` of the tasks on Today's rows."""
     from controller_inbox import bills
@@ -507,8 +534,11 @@ def set_task_status(store: Store, settings: Settings, action_id: str, status: st
     if status not in TASK_STATUSES:
         raise Invalid("A task is either open or done.")
     if status == "open":
+        marked = _keep_other_bills_done(store, settings, action_id, today)
         if not store.reopen_task(action_id):
             raise Missing(action_id)
+        if marked:
+            _settle_pay_app(store, settings, marked[0])  # one that was "not a bill" is one again
         return {"waits": store.later_day_of_task(action_id)}
     if undo and (email_id := store.undo_reopen(action_id)):
         return {"email_id": email_id, "left": 0, "held": False, "bill": False, "closed": True}

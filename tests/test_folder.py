@@ -229,6 +229,18 @@ def test_after_version_22_only_a_file_of_tabs_is_read_again():
     assert not _reads_the_same("18", "invoice.pdf", "Total $1,250.00")
 
 
+def test_version_25_reads_again_only_what_it_reads_differently():
+    """Words an older kind of Word file hides, and a very long PDF whose bill may be on a page that was left out."""
+    from controller_inbox.documents import STOPPED
+    from controller_inbox.folder_mail import _reads_the_same
+
+    for before in ("23", "24"):
+        assert not any(_reads_the_same(before, name, "Total $8,000.00") for name in ("invoice.rtf", "invoice.doc", "invoice.xml"))
+        assert not _reads_the_same(before, "booklet.pdf", f"[page 1]\nWelcome\n\n{STOPPED}")
+        assert _reads_the_same(before, "invoice.pdf", "Total $8,000.00")
+    assert _reads_the_same("24", "invoice.docx", "Total $8,000.00") and _reads_the_same("24", "invoice.xlsx", "A2: Due date | B2: 46374")
+
+
 def test_version_24_reads_again_only_what_it_reads_differently():
     """Words a Word file hides, and a workbook's days that were numbers, in mail filed before the update."""
     from controller_inbox.folder_mail import _reads_the_same

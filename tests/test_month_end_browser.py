@@ -168,3 +168,33 @@ def test_a_note_being_written_keeps_its_month_when_the_page_would_move_on(page, 
         assert page.locator("#month-expected textarea").input_value() == "half a note, e too"
     else:
         page.wait_for_selector(".page-title:has-text('December')")
+
+
+def test_esc_leaves_a_note_and_keeps_what_was_typed(page, url):
+    _open(page, url)
+    row = page.locator("#month-expected .month-row")
+    row.locator("button").click()
+    page.keyboard.type("called them, on its way")
+    page.keyboard.press("Escape")
+    area = row.locator("textarea")
+    assert area.input_value() == "called them, on its way"
+    assert page.evaluate("!['TEXTAREA', 'BODY'].includes(document.activeElement.tagName)")
+    page.keyboard.press("Escape")  # out of the field already: still nothing thrown away
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.tagName") == "TEXTAREA"
+    page.keyboard.press("Escape")
+    page.keyboard.press("g")
+    page.keyboard.press("b")
+    page.wait_for_url("**/app/bills")
+    page.go_back()
+    page.wait_for_selector(".month-section")
+    assert area.input_value() == "called them, on its way"
+
+
+def test_esc_closes_a_note_box_nothing_was_typed_in(page, url):
+    _open(page, url)
+    button = page.locator("#month-expected .month-row button")
+    button.click()
+    page.keyboard.press("Escape")
+    page.wait_for_selector(".month-noting", state="detached")
+    assert page.evaluate("document.activeElement.textContent") == "Add note"

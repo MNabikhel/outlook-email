@@ -97,6 +97,7 @@ def build_digest(
     from controller_inbox import on_hold
 
     tz = tz or generated_at.tzinfo or timezone.utc
+    held_at_start = store.held_ids()
     store.wake_later(as_of.isoformat())  # what was put away until today is back
     start, end = digest_window(as_of, tz, lookback_days)
     start = _since_last_read(store, start, as_of, tz)
@@ -235,6 +236,8 @@ def build_digest(
         return payload
     markdown = render_markdown(payload)
     html = render_html(payload)
+    if store.held_ids() != held_at_start:  # an email was held, or cleared, while this was made: made again
+        return build_digest(store, as_of=as_of, generated_at=generated_at, tz=tz, lookback_days=lookback_days, save=save, finance=finance, whole=whole)
     store.save_digest(today, generated_at.isoformat(), markdown, html, payload)
     return payload | {"markdown": markdown, "html": html}
 

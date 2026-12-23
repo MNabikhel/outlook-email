@@ -433,7 +433,7 @@ class Workspace:
         """Whether an email the model has read, or is about to be given, has been held or reported since the question
         was asked. Not one that was given without its held mail from the start."""
         without = {email.id for email in self.sources if left_out_held(email)}
-        ids = [one for one in self.opened | self.drew_on if one not in without and one != "calendar" and not one.startswith("chat-")]
+        ids = [one for one in self.opened | self.drew_on | {email.id for email in self.sources if not attachments_locked(email)} if one not in without and one != "calendar" and not one.startswith("chat-")]
         return bool(ids) and bool(held_among(self.store, ids))
 
     def number(self, email: EmailRecord) -> int:
@@ -1288,6 +1288,8 @@ def run_tool(ws: Workspace, name: str, args: dict, *, limit: int) -> str:
 
 
 def _dispatch(ws: Workspace, name: str, args: dict) -> str:
+    if ws.turned_held():
+        return HELD  # held since the question was asked: nothing more is read or noted
     if name == "search_mail":
         return _search_mail(ws, str(args.get("query") or ""))
     if name == "note":
