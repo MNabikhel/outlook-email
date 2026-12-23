@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
+from controller_inbox import learn
 from controller_inbox.fraud import record_fraud_verdict
-from test_lessons_spread import NOW, mail  # noqa: F401,F811  (fixtures)
+from test_lessons_spread import NOW, correct, mail  # noqa: F401,F811  (fixtures)
 
 VENDOR = "billing@harbor.com"
 
@@ -37,3 +38,15 @@ def test_an_account_you_cleared_and_the_usual_one_stay_quiet(mail, store, settin
     for n, account in enumerate(["9988776612", "1111222233"]):
         email = mail(f"q{n}", f"Invoice Q-{n}", VENDOR, "Invoice attached.", files=bill(f"Q-{n}", account))
         assert "account_changed" not in _checked(store, email) and "payment_caution" not in email.flags
+
+
+def test_removing_a_payment_change_lesson_takes_its_note_off_other_mail(mail, correct, store, settings):
+    dana = "dana@acme.com"
+    mail("t", "Some note", dana, "Hello, nothing much here.")
+    row = correct("t", "payment_instruction_change")
+    asked = mail("q", "Please approve PO 5", dana, "Please approve PO 5 for $4,000.00 today.")
+    assert learn.HELD_BEFORE in asked.importance_reasons
+    learn.forget(store, settings, row["id"])
+    after = store.get_email("q")
+    assert learn.HELD_BEFORE not in after.importance_reasons
+    assert [item.title for item in after.actions] == [item.title for item in asked.actions]
