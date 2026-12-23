@@ -75,3 +75,14 @@ def test_an_ask_about_money_is_never_nothing(store, settings, body):
 ])
 def test_news_that_names_a_sum_adds_no_line(store, settings, body):
     assert not [t for t in read(store, settings, body).actions if "it names" in t.title]
+
+
+def test_a_bill_that_pays_itself_adds_no_line(store, settings):
+    got = read(store, settings, "Your September bill for account ending 4471 is ready to view.\n\nAmount: 6,318.44\n\nYou pay by Direct Debit, so you don't need to do "
+               "anything. We'll take the payment from your bank account on or just after 2 January 2027.\n\nPlease don't reply to this email.", subject="Your electricity bill is ready")
+    assert not got.actions, [task.title for task in got.actions]
+
+
+def test_a_sum_with_a_comma_is_named_whole(store, settings):
+    got = read(store, settings, "Hi Dana, still waiting on the 6,318.44 for the marquee. Could you send it over this week?")
+    assert not any("318.44" in task.title and "6,318.44" not in task.title for task in got.actions), [task.title for task in got.actions]
