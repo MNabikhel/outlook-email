@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 
-from controller_inbox import bills, services
+from fastapi.testclient import TestClient
+
+from controller_inbox import bills, services, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
+from test_chat_everyday import Talk
 
 TODAY = date(2026, 9, 22)
 NOW = datetime(2026, 9, 22, 13, 0, tzinfo=timezone.utc)
@@ -59,3 +62,11 @@ def test_the_bills_page_says_whose_each_bill_is_once_two_customers_are_billed(st
     found = bills.board(store, settings, TODAY)
     assert sorted(bill["billed_to"] for group in found["groups"] for bill in group["bills"]) == [BAKERY, DENTAL]
     assert "billed_to\r\n" in bills.as_csv(found) and f",{DENTAL}\r\n" in bills.as_csv(found)
+
+
+def test_the_chat_says_what_is_to_pay_for_one_customer(store, settings, monkeypatch):
+    _waste(store, settings, BAKERY, number="2001", days=2)
+    _waste(store, settings, DENTAL, number="2002", amount="$90.00")
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    said = Talk(TestClient(web.create_app(settings, store)))("what do we owe for Harbor Street Dental?")
+    assert "Billed to “Harbor Street Dental”: $90.00 to pay" in said and "$145.00" not in said
