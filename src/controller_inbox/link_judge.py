@@ -33,6 +33,8 @@ from controller_inbox import links, model_fit, semantic
 from controller_inbox.config import Settings
 from controller_inbox.fraud import as_model_reads, attachments_locked
 from controller_inbox.local_llm import (
+    HeldSince,
+    sending_while_free,
     EmptyReply,
     ModelStatus,
     check_model,
@@ -137,7 +139,12 @@ def judge(
             continue
         if wait_for is None:
             wait_for = _wait_for(store, settings, status, waits)
-        verdict = _ask(settings, mine, other, wait_for=wait_for)
+        texts = set(store.held_ids())
+        try:
+            with sending_while_free(lambda: set(store.held_ids()) != texts):
+                verdict = _ask(settings, mine, other, wait_for=wait_for)
+        except HeldSince:
+            continue  # mail was held meanwhile: asked again on a later run, if these may still be read
         if spent is not None:
             spent.append(other.id)
         if verdict is None:
