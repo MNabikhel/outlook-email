@@ -65,11 +65,15 @@ _GOES_ON = when_used(
 _PART = when_used(r"\b(?:first|half|part|some|one\s+of|draft|prelim\w*|old|message|note|e-?mail|request)\b", re.IGNORECASE)
 _WHOLE = when_used(r"\ball\s+set\b|\beverything\b|\bboth\b|\ball\s+of\b", re.IGNORECASE)
 # Asked again, with nothing new in it: "any update on the dishwasher?", "did you get my question about the 10th?"
+# The whole reply has to be this and a name: whatever else it says keeps its own task.
+_SUBJECT = r"(?:\s+(?:on|about)\s+(?P<{}>[\w$'-]+(?:\s+[\w$'-]+){{0,7}}))?"
 _CHASE = when_used(
-    r"\bany\s+(?:update|news)\b|\bdid\s+you\s+(?:get|see)\s+my\s+(?:question|e-?mail|message|request|note)\b|\bjust\s+(?:following\s+up|checking\s+(?:that|on|in|the))\b",
+    r"(?:(?:any\s+(?:updates?|news)" + _SUBJECT.format("a") + r"|did\s+you\s+(?:get|see)\s+my\s+(?:question|e-?mail|message|request|note)" + _SUBJECT.format("b")
+    + r"|just\s+(?:following\s+up|checking(?:\s+(?:in|back))?)" + _SUBJECT.format("c") + r")(?:\s*[?.!,]+|$)\s*)",
     re.IGNORECASE,
 )
-_ALSO = when_used(r"\balso\b|\banother\b|\bone\s+more\b", re.IGNORECASE)
+_SIGNED = {"thanks", "thank", "you", "again", "many", "best", "regards", "cheers"}
+_NO_MATTER = {"a", "an", "the", "my", "our", "your", "on", "about", "of", "for", "to", "in", "at", "this", "that", "it"}
 _BY_ITSELF = when_used(r"\bout\s+of\s+(?:the\s+)?office\b|\bauto(?:matic)?[- ]?repl", re.IGNORECASE)
 # A day for something else: a meeting, a call, somebody being away.
 _AN_EVENT = when_used(
@@ -132,7 +136,7 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if _BY_ITSELF.search(f"{later.subject}\n{own}"):
         return
     parts = mail_words.sentences(own)
-    if _chased(store, settings, later, earlier, own, parts):
+    if _chased(store, settings, later, earlier, own):
         return
     moved = [part for part in parts if _new_day(part)]
     dropped = [part for part in parts if _takes_back(part)]
@@ -201,23 +205,50 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     _drop_its_own(store, later)
 
 
-def _chased(store: Store, settings: Settings, later: EmailRecord, earlier: list[EmailRecord], own: str, parts: list[str]) -> bool:
+def _named(text: str) -> set[str]:
+    """The words that say what is meant, "paying" and "pay" alike."""
+    return {re.sub(r"(?<=\w{3})(?:'s|ing|ed|s)$", "", word) for word in re.findall(r"[\w$'-]+", text.lower()) if word not in _NO_MATTER}
+
+
+def _only_chases(settings: Settings, later: EmailRecord, own: str) -> set[str] | None:
+    """What a reply that only asks again is about (empty: it doesn't say), or None for a reply that says more."""
+    text = " ".join(own.split())
+    greeted = r"(?:(?:(?:hi|hey|hello|dear)(?:\s+\w+)?|" + re.escape(settings.mailbox.partition("@")[0].partition(".")[0] or "hi") + r")\s*[,!:-]*\s*)?"
+    text = text[re.match(greeted, text, re.IGNORECASE).end() :]
+    about: set[str] = set()
+    chases = 0
+    while said := _CHASE.match(text):
+        about |= _named(said["a"] or said["b"] or said["c"] or "")
+        text, chases = text[said.end() :], chases + 1
+    signed = _SIGNED | set(re.findall(r"[a-z']+", (later.sender_name or "").lower()))
+    if not chases or set(re.findall(r"[\w$']+", text.lower())) - signed or "?" in text:
+        return None
+    return about
+
+
+def _asked_in(email: EmailRecord) -> str:
+    """What an email with one task asked, in its own words: the task may only say "waiting on an answer"."""
+    if len([task for task in email.actions if task.source not in ("invoice", "meeting")]) != 1:
+        return ""
+    own = own_words(email.body_text or "")
+    return " ".join([mail_words.open_question(own), *mail_words.requests(own)])
+
+
+def _chased(store: Store, settings: Settings, later: EmailRecord, earlier: list[EmailRecord], own: str) -> bool:
     """The same person asking again about what is still open: said on that task, not as a second one. Anything more
-    in the reply (another question, "also", a day the task hasn't) keeps the reply's own task."""
-    chasing = [part for part in parts if _CHASE.search(part)]
-    rest = " ".join(part for part in parts if part not in chasing)
-    if not chasing or _ALSO.search(own) or mail_words.requests(rest) or mail_words.open_question(rest):
+    in the reply, a file, high importance, or no telling which task is meant keeps the reply's own task."""
+    about = _only_chases(settings, later, own)
+    if about is None or later.has_attachments or (later.outlook_importance or "").lower() == "high":
         return False
-    who = (later.sender_email or "").lower()
-    asks = [task for email in earlier if (email.sender_email or "").lower() == who and not attachments_locked(email)
-            for task in email.actions if task.status == ActionStatus.OPEN and task.source not in ("invoice", "meeting")]
-    said = store.get_state(f"followed:{later.id}")
-    sent = received_day(later.received_at, settings.tz)
-    if not said:
-        days = {one.day for one in days_said(own, as_of=sent)}
-        if not asks or not days <= {task.due_date for task in asks}:
+    if not store.get_state(f"followed:{later.id}"):
+        who = (later.sender_email or "").lower()
+        theirs = [(email, task) for email in earlier if (email.sender_email or "").lower() == who and not attachments_locked(email)
+                  for task in email.actions if task.source not in ("invoice", "meeting")]
+        asks = [task for email, task in theirs if task.status == ActionStatus.OPEN and about <= _named(f"{task.title} {task.detail} {_asked_in(email)}")]
+        if not asks or (not about and len(asks) != len(theirs)):
             return False
         task = asks[-1]
+        sent = received_day(later.received_at, settings.tz)
         name = (later.sender_name or later.sender_email).strip()
         store.settle_task(task.id, detail=f"{task.detail} {name} asked again on {_said(sent)}.")
         store.set_state(f"followed:{later.id}", sent.isoformat())
