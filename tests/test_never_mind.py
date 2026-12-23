@@ -29,6 +29,8 @@ def after(store, settings, reply, ask=ASK):
     "Never mind, Lena is out so it's all yours.", "You can skip this, the P&L is what matters.", "You can disregard that - the deadline is unchanged.",
     "Never mind, I figured out the login.", "Never mind - that was about the balance sheet.", "You can ignore this, it was about the lunch order.",
     "Never mind, I'll come by your desk about it.", "Oh, and never mind: found the login.", "Payroll question is sorted. Never mind that one.",
+    "Never mind, we need it after all.", "Never mind, I need it from you.", "Never mind, I figured out Concur.", "Never mind, I fixed QuickBooks.",
+    "Never mind, found the Deloitte one.", "Never mind, I reset your password. You're all set.",
     "Never mind. Found the W-9 I was after.", "Never mind, wrong person.", "No need to reply.",
 ])
 def test_words_about_something_else_leave_it_open(store, settings, reply):
@@ -38,6 +40,7 @@ def test_words_about_something_else_leave_it_open(store, settings, reply):
 @pytest.mark.parametrize("reply", [
     "Never mind, I found it. No need to reply.", "Never mind, thanks!", "Never mind.", "Never mind, Lena sent it to me.", "You can skip this, I found it.",
     "Never mind, got the P&L from Lena.", "Never mind, we're cancelling the order.", "Dana, you can disregard this. Thank you, Raj", "Never mind, all sorted.",
+    "Never mind, I got it from Priya.", "Never mind, I found it. You're all set.", "Please disregard my last email.",
 ])
 def test_words_that_only_take_it_back_close_it(store, settings, reply):
     assert after(store, settings, reply) == [("done", "2027-02-25")]

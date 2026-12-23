@@ -247,9 +247,9 @@ def _numbers(email: EmailRecord, name: str) -> set[str]:
 def _numbers_written(text: str) -> set[str]:
     """The numbers a text writes, each whole, as ``number_key`` gives them ("INV-22918" is not "INV2291")."""
     # Each run of letters is tried from its start only: tried from each of its letters, a long one takes seconds.
-    tokens = re.findall(r"(?<![A-Za-z])[A-Za-z]*[-#\s]?\d[\d-]*[A-Za-z0-9]*", text or "")
+    tokens = re.findall(r"(?<![A-Za-z])[A-Za-z]*[-#\s]?\d[A-Za-z0-9]*(?:-+[A-Za-z0-9]+)*", text or "")
     # "Invoice 22918" names 22918 (the word before it is no part of the number), and "PO-77821" the PO 77821.
-    bare = re.findall(r"(?<![A-Za-z0-9])\d[\d-]*[A-Za-z0-9]*", text or "")
+    bare = re.findall(r"(?<![A-Za-z0-9])\d[A-Za-z0-9]*(?:-+[A-Za-z0-9]+)*", text or "")
     return {number_key(token) for token in tokens + bare} | {po_key(token) for token in tokens}
 
 

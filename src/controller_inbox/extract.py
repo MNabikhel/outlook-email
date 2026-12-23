@@ -236,6 +236,7 @@ _NAMED_DAY = (
 # "Due on October 12", "due on or before", "due date of", "due no later than" are all read as "due October 12".
 _NO_LATER = r"(?:on\s+or\s+before|not?\s+later\s+than)"
 _OWED_BY = (
+    r"(?:past[ \t-]+due|overdue)\s+since|"
     r"(?:payment\s+due|due)(?:\s+date|\s+in\s+full|\s+for\s+payment|\s+and\s+payable)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before))?|"
     r"(?:payable|to\s+be\s+paid)(?:\s+in\s+full)?\s+(?:" + _NO_LATER + r"|on|by|before)"
 )
@@ -262,7 +263,7 @@ DUE_RE = when_used(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\
 _ASKING = when_used(r"(?i)\b(?:please|kindly|needs?|must|has\s+to|have\s+to|can\s+you|could\s+you|would\s+you|will\s+you|requires?|required|remember|make\s+sure|let\s+(?:me|us)\s+know|if|unless|deadline)\b")
 _TO_DO = when_used(r"(?i)\b(?:due|pay|payable|return|send|submit|approve|respond|reply|sign|complete|get|remit)\b")
 _NOT_YET = when_used(r"(?i)\b(?:not|never|nothing|don['\u2019]t|didn['\u2019]t|won['\u2019]t)\b")  # "do not pay before Friday" says when, not by when
-_WAS_DUE = when_used(r"(?i)\b(?:was|were)\s+(?:due|payable)\b|\b(?:came|fell)\s+due\b|\bdue(?:\s+date)?\s+was\b")
+_WAS_DUE = when_used(r"(?i)\b(?:past[ \t-]+due|overdue)\s+since\b|\b(?:was|were)\s+(?:due|payable)\b|\b(?:came|fell)\s+due\b|\bdue(?:\s+date)?\s+was\b")
 # "It came due yesterday", "was due last Friday".
 _FELL_DUE = when_used(r"(?i)\b(?:(?:was|were)\s+(?:due|payable)|(?:came|fell)\s+due)\s+(?:on\s+)?(yesterday|last\s+(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)\b")
 _PROMISED = when_used(

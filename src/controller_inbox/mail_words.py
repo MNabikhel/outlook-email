@@ -713,6 +713,8 @@ _PAID_ALREADY = when_used(
     r"\bamount\s+paid\b[\s:|]*" + _MONEY + r"\s*" + _NOT_ZERO + r"|"
     r"\bprocessed\s+(?:your|the|a)\s+payment\b|\bpayment\s+(?:has\s+been\s+|was\s+|is\s+)?(?:successfully\s+)?(?:processed|successful|complete[d]?)\b|"
     r"\bpayment\s+method\b[\s:|-]*(?:visa|master\s?card|amex|american\s+express|discover)\b|\bpaid\s+in\s+full\b|\b(?:payment\s+)?status\b[\s:|]*paid\b|"
+    # A receipt's "paid by Visa ending 1009"; the four digits, so "can be paid by card" is no receipt.
+    r"\bpaid\s+(?:by|with|via|using)\s+(?:your\s+)?(?:(?:credit|debit)\s+)?(?:card|visa|master\s?card|amex|american\s+express|discover)\s*(?:card\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)|"
     r"\bpaid\s*:\s*" + _MONEY + r"\s*" + _NOT_ZERO + r"|\bpaid\s+(?:on\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d",
     re.IGNORECASE,
 )
@@ -1286,10 +1288,20 @@ _ASKS_IF_YOU_GOT = when_used(
 )
 
 
+# "The list of vendors needing a W-9", "the W-9 for Acme Electric", "the W-9s you collected": other people's, not yours.
+_OTHERS_W9 = when_used(
+    r"\b(?:list|names?|vendors?|subs|subcontractors?|contractors?|suppliers?|which|who)\b[^.?!\n]{0,60}\bw-?9s?\b|\bw-?9s\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:collected|got|received|have|on\s+file)\b|"
+    r"\b(?:the|a|their|his|her)\s+w-?9s?\s+(?:for|from|of)\s+(?:(?:the|our|all|any|each|every|new)\s+)*(?:vendors?|subs\b|subcontractors?|contractors?|suppliers?|(?-i:[A-Z][\w&'.-]*)(?!\w))",
+    re.IGNORECASE,
+)
+_YOUR_W9 = when_used(r"\byour\s+(?:[\w-]+\s+){0,3}?w-?9|\bfrom\s+you\b", re.IGNORECASE)
+
+
 def wants_a_w9(subject: str, own: str) -> bool:
     """Whether the email asks for your W-9, and brings none itself."""
     text = f"{subject}\n{unwrap(own)}"
-    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) and not _ASKS_IF_YOU_GOT.search(part) for part in sentences(text)) and not _GIVES_W9.search(text)
+    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) and not _ASKS_IF_YOU_GOT.search(part)
+               and (_YOUR_W9.search(part) or not _OTHERS_W9.search(part)) for part in sentences(text)) and not _GIVES_W9.search(text)
 
 
 def sends_the_w9(sentence: str) -> bool:

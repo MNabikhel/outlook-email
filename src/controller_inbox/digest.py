@@ -456,7 +456,7 @@ def coming_up(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """What is due in the next 7 days, a group for each day, the soonest first: ``{"day", "label", "items"}``. One row
     for each email, on its first day (``more``: how many others of its tasks are coming), and none for a day the focus
     list says already ("Due Fri Sep 25"). Worked out from what a digest saves, so an older one has it too."""
-    said = {(row.get("email_id"), row.get("due")) for row in payload.get("focus") or [] if row.get("kind") in {"due_soon", "due_week"}}
+    said = {(row.get("email_id"), row.get("due")) for row in payload.get("focus") or [] if row.get("kind") in {"due_soon", "due_week", "back"}}
     first: dict[str, dict[str, Any]] = {}
     for item in sorted(payload.get("due_this_week") or [], key=lambda item: item["due_date"]):  # within a day by priority, as saved
         if (item["email_id"], item["due_date"]) in said:

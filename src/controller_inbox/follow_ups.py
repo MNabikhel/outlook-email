@@ -125,7 +125,7 @@ _SAYS_LITTLE = {
     "it", "this", "that", "them", "these", "those", "one", "anything", "i", "i'm", "i've", "we", "we've", "he", "she", "they", "me", "us", "you", "your", "the", "a", "an", "and", "so", "oh", "ok", "okay",
     "hi", "hello", "hey", "dear", "sorry", "now", "already", "just", "here", "there", "about", "for", "from", "to", "of", "on", "in", "with", "my", "our", "is", "was", "are", "has", "have", "had", "been",
     "found", "got", "sorted", "sorting", "handled", "covered", "done", "sent", "answered", "resolved", "solved", "fixed", "located", "took", "taken", "care", "figured", "out", "myself", "ourselves",
-    "earlier", "please", "all", "good", "needed", "anymore", "any", "more", "longer", "no", "need", "email", "message", "request", "last", "previous", "then", "after", "team", "see", "other", "folder",
+    "you're", "earlier", "please", "all", "good", "needed", "anymore", "any", "more", "longer", "no", "need", "email", "message", "request", "last", "previous", "then", "after", "team", "see", "other", "folder",
 }
 _SETTLED = when_used(r"\b(?:found|got|have|has|sorted|handled|covered|done|sent|answered|resolved|solved|fixed|located|took\s+care|taken\s+care|figured)\b", re.IGNORECASE)
 _ALL_SET = when_used(r"\byou(?:'re|\s+are)\s+all\s+set\b(?!\s+(?:on|with|for)\b)", re.IGNORECASE)
@@ -148,7 +148,9 @@ def _only_that(own: str, task, names: set[str]) -> bool:
     """Whether a reply that takes something back says nothing beyond it: thanks, that it is found or sorted, or this task's
     own words. "Never mind, I figured out the login" and "never mind, it's all yours" are about something else, or go on."""
     known = _words(f"{task.title} {task.detail}") | _named(f"{task.title} {task.detail}") | names | _SIGNED | _PLEASED | _SAYS_LITTLE
-    if _ALL_SET.search(own):
+    if re.search(r"(?i)\b(?:i|we)\s+(?:(?:do|really|will)\s+)?(?:need|have\s+to\s+have)\s+(?:it|them|this|that)\b", own):
+        return False
+    if _ALL_SET.search(own) and not re.search(r"(?i)\bnever\s*mind\b", own):
         return True  # "Signed copy received by the bank - you're all set, nothing more needed."
     for clause in re.split(r"[.,;:!()\u2013\u2014\n]+|\s-+\s", _DROPPED.sub(" ", own)):
         if _CALLED_OFF.match(clause):
@@ -156,7 +158,9 @@ def _only_that(own: str, task, names: set[str]) -> bool:
         said = re.findall(r"[\w&$][\w&$'-]*", clause)
         left = [word for word in said if word.lower() not in known and not _named(word) <= known]
         if _SETTLED.search(clause):
-            left = [word for word in left if not (word[0].isupper() and word.isalpha() and not word.isupper())]  # "Lena sent it"
+            at = _SETTLED.search(clause)
+            who = set(re.findall(r"[\w&$'-]+", clause[: at.start()])) | set(re.findall(r"\b(?:from|by)\s+([A-Z][a-z'-]+)", clause))
+            left = [word for word in left if not (word in who and word[0].isupper() and word.isalpha() and not word.isupper())]  # "Lena sent it"
         elif any(word.lower() in _TELLS for word in said):
             return False
         if left:
@@ -264,6 +268,9 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         asks = _the_one_named(dropped, asks)
         if len(asks) > 1:
             return
+    if dropped and re.search(r"(?i)\bmy\s+(?:last|previous)\s+(?:e-?mail|message)\b", own):
+        theirs = [email for email in earlier if (email.sender_email or "").lower() == who]
+        asks = [one for one in asks if theirs and one[0].id == theirs[-1].id]
     if dropped:
         asks = [one for one in asks if _only_that(own, one[1], names)]
         done = _named(" ".join(said[1] or said[2] for part in dropped for said in _THIS_IS_DONE.finditer(part))) - {"all", "everything"}

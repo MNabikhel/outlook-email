@@ -100,6 +100,15 @@ def test_somebody_elses_ok_does_not_end_the_hold(desk):
     assert desk.counted() == []
 
 
+def test_a_hold_and_an_ok_reach_a_bill_corrected_twice(desk):
+    for n, (ending, amount) in enumerate((("-R", 1100), ("-R-R", 1200))):
+        desk.bill("Tri County Concrete", f"TCC-20418{ending}", amount, 12 - n, CORRECTED)
+    desk.says("Please hold payment on TCC-20418-R-R.", 5)
+    assert ("TCC-20418-R-R", 1200.0) not in desk.counted()
+    desk.says("OK to pay TCC-20418-R-R.", 3)
+    assert ("TCC-20418-R-R", 1200.0) in desk.counted()
+
+
 def test_a_month_end_tick_changes_what_open_pages_watch(store):
     before = store.marker()
     store.set_month_mark("2026-09", "invoice", "m1", "1", ticked_at="2026-10-01T09:00:00+00:00", note="", said={})

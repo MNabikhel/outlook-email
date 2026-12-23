@@ -261,6 +261,8 @@ _PAYMENT = r"(?:payment|check|cheque|ach|wire|eft|transfer|remittance|payout)"
 _WENT_OUT = r"(?:mailed|sent|issued|released|initiated|transmitted|remitted|disbursed|wired|overnighted|in\s+the\s+mail|on\s+(?:its|the)\s+way|out\b(?!\s+of))"
 _IT_WENT_OUT = when_used(
     r"\b" + _PAYMENT + r"\b(?:\s+(?:no\.?\s*|number\s+|#\s*)?[a-z]{0,3}\d[\w-]{0,15})?" + _REST + r"{0,40}?\b(?:went|was|were|is|has\s+been|have\s+been|got)\s+(?:(?:just|now|already|finally)\s+)?" + _WENT_OUT + r"|"
+    # "We released payment of $42,500 for pay application 4", not "we released payment to Acme".
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:just|now|already)\s+)?(?:released|issued)\s+(?:(?:the|your|a)\s+)?" + _PAYMENT + r"\b(?!\s+(?:to|on\s+hold)\b)|"
     r"\bpayout\s+(?:sent|issued|on\s+(?:its|the)\s+way)\b",
     re.IGNORECASE,
 )

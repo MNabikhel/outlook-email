@@ -811,7 +811,7 @@ def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]]
 
 # The biller's own word that money came: "We received your payment of $337.09".
 _GOT_PAYMENT = when_used(
-    r"\b(?:received\s+(?:(?:your|a|the)\s+)?payment|payment\b[^.!?\n]{0,60}?\b(?:has\s+been|was)\s+received|thank\s+you\s+for\s+your\s+payment)\b", re.I)
+    r"\b(?:received\s+(?:(?:your|a|the)\s+)?payment|payment\b(?:[^.!?\n]|\.(?=\d)){0,60}?\b(?:has\s+been|was)\s+received|thank\s+you\s+for\s+your\s+payment|we(?:\'ve|\s+have)?\s+received\s+(?:your\s+(?:check|cheque)\s+(?:for\s+)?)?\$\s?\d)", re.I)
 _ACCOUNT = when_used(r"\b(?:account|acct)\b[^0-9\n]{0,20}(\d[\d-]{3,}\d)", re.I)
 
 
