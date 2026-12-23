@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from conftest import _test_settings
-from controller_inbox import discounts, month_end, services, today, web
+from controller_inbox import assistant, discounts, month_end, services, today, web
 from controller_inbox.store import Store
 from test_chat_everyday import Talk
 from test_chat_owed import TODAY, _bill, _take
@@ -125,3 +125,13 @@ def test_another_limit_is_not_given_the_whole_list(filled, question):
 def test_a_wrapped_discount_line_is_still_read(text):
     offer = discounts.read(text, received=date(2026, 12, 16), dated=None, total=8000.0)
     assert offer is not None and offer.day == date(2026, 12, 24) and offer.saving == 160.0
+
+
+@pytest.mark.parametrize("question", [
+    "what did I mark done today?", "what did we finish this week", "what is put off until later", "which emails are filed today",
+    "what was done yesterday", "any discounts today",
+])
+def test_an_answer_from_a_page_has_no_note_that_it_was_not_narrowed(filled, question):
+    store, settings, _ask = filled
+    said = "".join(event.get("text", "") for event in assistant.answer_stream(store, settings, question, today=TODAY.isoformat()) if event["type"] == "delta")
+    assert "didn't narrow" not in said, said

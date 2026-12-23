@@ -3051,7 +3051,7 @@ def answer_stream(
         cards = source_cards([emails[one] for one in named if one in emails], settings)
         for card in cards:
             text = text.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield {"type": "sources", "sources": cards, "mode": "lookup"}
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None}  # only the whole question is answered so
         yield {"type": "delta", "text": text}
         yield {"type": "done"}
         return
@@ -3083,7 +3083,7 @@ def answer_stream(
     focus = _unworded_rows(store, focus or [])
     if day and uploads is None and (told := page_asks.answer(store, settings, typed, day)) is not None:
         # "What did I put off?", "how is month end looking?": as that page has it.
-        yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup"}
+        yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup", "applied": None}  # only the whole question is answered so
         yield {"type": "delta", "text": told.text}
         yield {"type": "done"}
         return

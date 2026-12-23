@@ -75,7 +75,8 @@ def both(answers: list[Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
         said.append(re.sub(r"\[(\d+)\]", lambda match, own=own: f"[{own.get(int(match[1]), match[1])}]", text))
     for n, text in enumerate(said[1:], start=1):
         said[n] = text.removeprefix("The local model isn't running, so this is a straight lookup. ")
-    yield head | {"type": "sources", "sources": cards, "drew_on": [one for one in dict.fromkeys(drew_on) if one not in numbers]}
+    yield head | {"type": "sources", "sources": cards, "drew_on": [one for one in dict.fromkeys(drew_on) if one not in numbers],
+                  "applied": None}  # each half has said its own
     yield {"type": "delta", "text": "\n\n".join(said)}
     yield {"type": "done"}
 
