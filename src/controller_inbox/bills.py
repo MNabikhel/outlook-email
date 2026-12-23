@@ -36,6 +36,7 @@ from controller_inbox import cancelled, company, discounts, fraud, invoices, lin
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time
 from controller_inbox.config import Settings
+from controller_inbox.documents import read_in_part
 from controller_inbox.extract import on_show, paid_off
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
@@ -421,6 +422,11 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append("Couldn't read all the lines: check the amount")
     elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
+    if invoice.other_total is not None and not fields.taught.get("total"):
+        low, high = sorted((invoice.amount, invoice.other_total))
+        notes.append(f"Its files give different totals, {fields.amount_text(low)} and {fields.amount_text(high)}: open them to check")
+    if invoice.amount is None and invoice.file is not None and (why := _not_read(invoice.file.extracted_text or "")):
+        notes.append(why)
     if invoice.came_with:
         notes.append(f"Came with {invoice.came_with}: its backup, or a bill of its own? Not added up")
     return {
@@ -508,6 +514,19 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_beside": None,
         "_gone": False,
     }
+
+
+# What a file's text says when it was locked.
+_LOCKED_FILE = when_used(r"^\[This (?:PDF|file) is password-protected|^- .*\(password-protected\)$", re.M)
+
+
+def _not_read(text: str) -> str:
+    """Why a bill's file may hold the amount that isn't shown: it is locked, or wasn't read to its end."""
+    if _LOCKED_FILE.search(text):
+        return "Its file is password-protected: open it for the amount"
+    if read_in_part(text):
+        return "CloseDesk didn't read the whole file: open it for the amount"
+    return ""
 
 
 # A discount whose last day can't be told is kept no longer than this after the bill came in.

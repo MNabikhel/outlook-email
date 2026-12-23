@@ -97,7 +97,40 @@ def cap(text: str) -> str:
     text = _cut_sheets(text)
     if len(text) <= MAX_TEXT:
         return text
+    text = _cut_pages(text)
+    if len(text) <= MAX_TEXT:
+        return text
     return text[: MAX_TEXT - len(STOPPED) - 1].rsplit("\n", 1)[0] + "\n" + STOPPED
+
+
+# A page that asks for money: a total or an amount due with its figure.
+_ASKS_FOR_MONEY = when_used(r"(?i)\b(?:total\s+due|(?:amount|balance)\s+(?:now\s+)?due|invoice\s+total|total\s+amount\s+due)\b[^\n\d]{0,30}\d")
+
+
+def _cut_pages(text: str) -> str:
+    """A very long PDF's first pages, and the later ones that ask for money: an invoice behind a long booklet is
+    still read."""
+    starts = [marker.start() for marker in PAGE_MARKER_RE.finditer(text)]
+    if not starts:
+        return text
+    pages = [text[start:end].rstrip() for start, end in zip(starts, [*starts[1:], len(text)])]
+    head = text[: starts[0]]
+    room = MAX_TEXT - len(head) - len(STOPPED) - 2
+    asking: list[int] = []
+    spare = room // 2
+    for index, page in enumerate(pages):
+        if len(page) + 2 <= spare and _ASKS_FOR_MONEY.search(page):
+            asking.append(index)
+            spare -= len(page) + 2
+    room -= sum(len(pages[index]) + 2 for index in asking)
+    first = 0
+    while first < len(pages) and len(pages[first]) + 2 <= room:
+        room -= len(pages[first]) + 2
+        first += 1
+    later = [pages[index] for index in asking if index >= first]
+    if not later:
+        return text
+    return head + "\n\n".join([*pages[:first], STOPPED, *later])
 
 
 def _cut_sheets(text: str) -> str:

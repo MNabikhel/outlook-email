@@ -63,6 +63,8 @@ class Invoice:
     account: str = ""
     # Which part of a bill payable in parts it is ("deposit", "balance"): part_payments.py.
     part: str = ""
+    # Another total that another of the email's files gives for this invoice number.
+    other_total: float | None = None
 
     @property
     def pay_app(self) -> dict:
@@ -738,6 +740,11 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
         if key := invoice_key(one.number):
             if key not in numbered or rank(one) > rank(numbered[key]):
                 numbered[key] = one
+    for one in every:
+        key = invoice_key(one.number)
+        if key and _disagree(numbered[key], one):
+            numbered[key] = replace(numbered[key], other_total=one.amount)
+            every = [numbered[key] if invoice_key(other.number) == key and other.key == numbered[key].key else other for other in every]
     kept = {id(one) for one in numbered.values()}
     for one in sorted((one for one in every if not one.number), key=rank, reverse=True):
         others = [other for other in every if id(other) in kept]
@@ -755,6 +762,16 @@ def _in_files(files: Files, received: date) -> tuple[list[Invoice], tuple[str, .
         and (not one.fields.amounts and len(one.text) < 200 and not _only_a_note(one) or re.search(r"(?i)(?<![^\W_])invoice(?!\s+date)", f"{one.file_name}\n{one.text[:400]}"))
     ]
     return found, tuple(dict.fromkeys(unread))
+
+
+def _disagree(kept: Invoice, other: Invoice) -> bool:
+    """Whether two files with one number each state a total, the two differ, and neither file prints the other's."""
+    mine, theirs = kept.fields.payable, other.fields.payable
+    if mine is None or theirs is None or kept.amount is None or other.amount is None or kept.amount == other.amount:
+        return False
+    if kept.fields.currency_of(kept.amount) != other.fields.currency_of(other.amount):
+        return False
+    return kept.amount not in other.fields.amounts and other.amount not in kept.fields.amounts
 
 
 def in_file(att: AttachmentRecord, received: date) -> list[Invoice]:
