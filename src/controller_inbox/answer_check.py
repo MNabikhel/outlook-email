@@ -483,11 +483,28 @@ _OWED_IN_ALL = when_used(
     re.I,
 )
 _COMPANY_ENDING = when_used(r"[\s,]+(?:llc|llp|inc|ltd|limited|co|corp|company|gmbh|sarl|sas|plc)\.?$", re.I)
+# First words of a company's name that are also everyday words, so they don't name it on their own.
+_EVERYDAY_FIRST = {"the", "all", "a", "first", "new", "total", "city", "national", "american", "united", "general", "office"}
 _CURRENCY_SIGNS = {"$": "USD", "€": "EUR", "£": "GBP"}
 
 
 def _says_word(text: str, word: str) -> bool:
     return bool(word) and re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.I) is not None
+
+
+def _names_vendor(text: str, vendor: str) -> bool:
+    """Whether the words name this company: its name as written, or the first word of it with its capital
+    ("Summit" for Summit Electrical Supply)."""
+    name = _COMPANY_ENDING.sub("", vendor)
+    if _says_word(text, name):
+        return True
+    first = name.split()[0].strip(",.") if name.split() else ""
+    return (
+        len(first) > 2
+        and first[0].isupper()
+        and first.lower() not in _EVERYDAY_FIRST
+        and re.search(rf"(?<!\w){re.escape(first)}(?!\w)", text) is not None
+    )
 
 
 def _bills_total(one: _Said, answer: str, bills: list[dict], grounding: Grounding) -> bool:
@@ -500,7 +517,7 @@ def _bills_total(one: _Said, answer: str, bills: list[dict], grounding: Groundin
     currency = _CURRENCY_SIGNS.get(number.shown[:1]) or ("EUR" if re.match(r"\s?(?:€|EUR\b|euros?\b)", answer[one.at + len(number.shown):]) else "")
 
     def vendors_in(text: str) -> set[str]:
-        return {bill["vendor"] for bill in bills if _says_word(text, _COMPANY_ENDING.sub("", bill["vendor"]))}
+        return {bill["vendor"] for bill in bills if _names_vendor(text, bill["vendor"])}
 
     named = vendors_in(one.chunk)
     sets = []
