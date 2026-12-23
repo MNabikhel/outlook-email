@@ -25,7 +25,7 @@ import threading
 import weakref
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.cookiejar import CookieJar
@@ -214,12 +214,13 @@ def stoppable():
 
 def _model_http(name: str):
     """``http_method`` for a call that asks the model for an answer: within ``hanging_up``, on a connection of its
-    own that the user's Stop can close (the shared client's connections are shared with other calls)."""
+    own that the user's Stop can close (the shared client's connections are shared with other calls). A reply in one
+    piece is watched as it arrives (``_watch``): one trickled a byte at a time would otherwise be waited on for ever."""
     call = http_method(name)
     handle = _hang_up.get()
-    if handle is None or call != getattr(shared_client(), name):
+    if call != getattr(shared_client(), name) or (handle is None and name == "stream"):
         return call
-    trace = {"trace": handle.trace}
+    trace = {"trace": handle.trace} if handle else {}
     if name == "stream":
 
         @contextmanager
@@ -230,8 +231,11 @@ def _model_http(name: str):
         return stream
 
     def post(url: str, **options) -> httpx.Response:
-        with _model_client() as client:
-            return client.post(url, extensions=trace, **options)
+        with _model_client() if handle else nullcontext(shared_client()) as client:
+            with client.stream("POST", url, extensions=dict(trace), **options) as response:
+                _watch(response)
+                response.read()
+            return response
 
     return post
 
@@ -1032,6 +1036,27 @@ class ReaderStats:
         return statistics.median(self.times) if self.times else self.average_seconds
 
 
+# What the other model servers are called on the page.
+_SERVER_NAMES = {"ollama": "Ollama", "llama.cpp": "llama.cpp's server", "": "your model server"}
+
+
+def _other_server(settings: Settings) -> str | None:
+    """Which server answers when it isn't LM Studio ("ollama", "llama.cpp" or ""), where CloseDesk can't load a model
+    or set its context; None for LM Studio, or when nothing answers."""
+    status = check_model(settings)
+    return status.server if status.reachable and not status.lm_studio else None
+
+
+def _longer_context(settings: Settings) -> str:
+    """What to do about emails too long for the model."""
+    server = _other_server(settings)
+    if server is None:
+        return "Give it a longer context in Settings → Local model"
+    from controller_inbox.agent import _RAISE_CONTEXT  # it imports this module
+
+    return f"To read longer ones, {_RAISE_CONTEXT.get(server, _RAISE_CONTEXT[''])}"
+
+
 # What happens to the mail a stopped reading left, said with why it stopped.
 READ_NEXT_TIME = "The emails not read yet are read the next time mail is processed."
 # How many emails in a row the reading goes on after when the server answers but nothing usable comes back: a few hard
@@ -1121,8 +1146,8 @@ class LocalReader:
             return None
         except ContextOverflow as exc:
             return self._failed(
-                str(exc), stopped=f"{_IN_A_ROW} emails in a row were longer than the local model can read at once. Give it "
-                "a longer context in Settings → Local model", unusable=True,
+                str(exc), stopped=f"{_IN_A_ROW} emails in a row were longer than the local model can read at once. "
+                f"{_longer_context(self.settings)}", unusable=True,
             )
         if parsed is None:
             if isinstance(stuck := _empty_reply(self.settings, self.model, self._max_tokens, reply), ThinksTooLong):
@@ -3031,6 +3056,12 @@ def memory_advice(settings: Settings, offer: dict | None = None) -> str:
     except Exception:  # noqa: BLE001 - the advice is said all the same
         return MEMORY_ADVICE
     key, loaded = status.key, status.context_length
+    if status.reachable and not status.lm_studio:
+        return (
+            "The model is likely too big for this computer's memory. CloseDesk only needs a small one: a 3B to 8B model "
+            f"is plenty and answers faster. Load a smaller one in {_SERVER_NAMES.get(status.server, 'your model server')}, "
+            "or give this one a shorter context there."
+        )
     if not (status.lm_studio and key and loaded > 0):
         return MEMORY_ADVICE
     first = (
