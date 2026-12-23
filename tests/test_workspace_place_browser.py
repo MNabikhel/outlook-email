@@ -657,6 +657,8 @@ def test_after_a_held_email_is_answered_the_keys_are_on_its_heading(site, page, 
     _ready(page, f"{site}/app/mail/demo-bec-wire")
     button = page.locator("#rd-fraud button", has_text=answer).first
     button.focus()
+    page.keyboard.press("Enter")  # asked first, with Cancel where the keys are
+    page.locator("dialog.sure button", has_text="OK").focus()
     page.keyboard.press("Enter")
     page.locator("#rd-fraud", has_text="You marked this email as not fraud.").wait_for()
     page.wait_for_timeout(700)

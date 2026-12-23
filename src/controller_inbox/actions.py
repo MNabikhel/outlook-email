@@ -688,6 +688,10 @@ def extract_actions(
             if question not in asked and not any(question.strip() in item.detail for item in items):
                 add(f"Answer: {_title_from_sentence(question)}", question.strip(), day_asked(question), importance if importance != Importance.LOW else Importance.MEDIUM, "reply")
 
+    if "pay_list" in flags and not items and not held and not waits:
+        add(f"Pay what is listed in the file from {who}: {subject}", "The email asks for payment of what is on its list. Open the file: these are not added to Bills to pay.",
+            due, _due_priority(due, as_of, Importance.HIGH), "body")
+
     if "worth_a_look" in flags and not items and not held and not waits:
         add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
             due, _due_priority(due, as_of, Importance.MEDIUM), "look")
@@ -700,6 +704,27 @@ def extract_actions(
                 items[n] = replace(item, title=f"Send it again: {about} didn't get through", detail="The mail system couldn't deliver your email. Check the address, then send it again.", due_date=None)
 
     return items
+
+
+# "Payment run attached", "these need paying", "vendors to pay are attached": payment asked without "please pay".
+_PAY_A_LIST = when_used(
+    r"\bpayment\s+(?:run|list|batch)\b|\bneeds?\s+(?:paying|to\s+be\s+paid)\b|\b(?:invoices|vendors|bills|these|items)\s+(?:\w+\s+){0,2}?to\s+(?:be\s+)?(?:paid|pay)\b|\bpay\s+when\s+you\s+can\b",
+    re.IGNORECASE,
+)
+# It is told of, or kept from being paid.
+_PAYS_NONE = when_used(
+    r"\b(?:no\s+(?:action|need)|(?:your|my|our)\s+(?:records|reference|information)|for\s+(?:reference|information)|fyi|paid\s+(?:last|yesterday|on)|(?:we|i|was|were|been)\s+paid|"
+    r"went\s+(?:out|through)|already|done|complete\w*|processed|released|review|check(?:ed)?\s+(?:the|this|these|it)|reconcil\w+|before\s+(?:i|we)|from\s+(?:mon|tues|wednes|thurs|fri)day|no\s+\w+\s+to\s+pay|pay\s+attention|last\s+(?:week|month)|do\s*n[o'\u2019]?t|not\s+(?:yet\s+)?(?:to\s+)?(?:be\s+)?(?:pay|paid)|hold\s+off|nothing)\b",
+    re.IGNORECASE,
+)
+
+
+def asks_to_pay_a_list(own: str) -> bool:
+    """Whether an email's own words ask for what is on a list to be paid."""
+    said = _sentences(own)
+    if any(re.search(r"(?i)\b(?:no\s+action|do\s*n[o'\u2019]?t\s+pay|hold\s+off)\b", one) for one in said):
+        return False
+    return any(_PAY_A_LIST.search(one) and not _PAYS_NONE.search(one) and not one.rstrip().endswith("?") for one in said)
 
 
 def tasks_before(email: EmailRecord) -> list[ActionItem]:
@@ -765,7 +790,9 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
             detail = f"{bill.detail.partition(ASKED_FOR_BY)[0]}{ASKED_FOR_BY}{day_words(day)}."
             priority = _due_priority(day, as_of, importance)
             items[bills[0]] = replace(bill, due_date=day, detail=detail, priority=max(priority, bill.priority, key=_RANK.index) if late else priority)
-    return not day or len(bills) == 1 or all(items[n].due_date and items[n].due_date <= day for n in bills)
+    # A bill payable in parts: "please pay the deposit by the 18th" is said on the part that is due then.
+    a_part = any("#part" in items[n].bill and items[n].due_date == day for n in bills)
+    return not day or len(bills) == 1 or a_part or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:

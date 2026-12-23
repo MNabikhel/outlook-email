@@ -96,7 +96,11 @@ def test_today_isnt_loaded_again_under_what_is_being_typed(desk, page, using):
         page.wait_for_timeout(AFTER_POLL)
         assert field.input_value() == "Friday files from this vendor are"
         assert page.locator("#drawer").is_visible() == (using == "preview")
+    if using == "preview":
+        page.keyboard.press("Escape")  # out of the field: the preview stays
+        assert page.locator("#drawer").is_visible() and field.input_value() == "Friday files from this vendor are"
     page.keyboard.press("Escape")
+    assert not page.locator("#drawer").is_visible()
     page.click(".job.done a")
     page.wait_for_selector(".job.done:has-text('Read 2 new files')")
 
@@ -518,6 +522,9 @@ def test_a_form_pressed_twice_is_sent_once(desk, page, path, button, gap, again)
     # The answer takes a second to come, as with a big mailbox.
     page.context.new_cdp_session(page).send("Network.emulateNetworkConditions", {"offline": False, "latency": 1000, "downloadThroughput": -1, "uploadThroughput": -1})
     _twice(page, box["x"] + box["width"] / 2, box["y"] + box["height"] / 2, gap, again)
+    if "Not fraud" in button:  # a held email: it is asked first, and nothing is sent until the OK
+        assert sent == []
+        page.locator("dialog.sure button", has_text="OK").click()
     page.wait_for_timeout(2500)
     assert len(sent) == 1, sent
 
@@ -1261,7 +1268,9 @@ def test_a_held_enter_marks_one_row_done(desk, page):
 def test_after_a_fraud_answer_the_keys_are_on_no_button(desk, page, answer):
     """A second Enter must not release another held email, or this one twice."""
     page.goto(f"{desk.url}/inbox/demo-bec-wire")
-    at = press_and_wait(page, page.locator(".verdict-form button", has_text=answer).first)
+    page.locator(".verdict-form button", has_text=answer).first.focus()
+    page.keyboard.press("Enter")  # asked first, with Cancel where the keys are
+    at = press_and_wait(page, page.locator("dialog.sure button", has_text="OK"))
     assert at["tag"] in ("P", "H1", "H3"), at
     logged = len(desk.store.fraud_log(limit=100))
     page.keyboard.press("Enter")

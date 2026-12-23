@@ -1014,6 +1014,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "fraud.html",
             page="fraud",
+            # Trusting one of these can let held mail go, so the page asks first.
+            held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000)})),
             configured=settings.trusted_domain_list,
             domains=[row for row in entries if row["kind"] == "domain"],
             senders=[row for row in entries if row["kind"] == "sender"],

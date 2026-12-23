@@ -245,7 +245,7 @@ function cameLine(came, actions) {
 /** Discounts for paying early that end within a week. */
 function discountCard({ rows, more }) {
   if (!rows.length) return null;
-  return card(
+  const box = card(
     "Pay early and save",
     h(
       "ul",
@@ -255,6 +255,8 @@ function discountCard({ rows, more }) {
     more ? h("p", { class: "small" }, `${more} more on `, h("a", { href: "/app/bills", dataset: { nav: "" } }, "Bills to pay"), ".") : null,
     h("p", { class: "muted small" }, "CloseDesk can't see what has been paid. Check the bill's terms before you take anything off.")
   );
+  box.classList.add("pay-early");
+  return box;
 }
 
 /** The day is done: what comes next, as far as the calendar and the bills say. */
@@ -503,7 +505,7 @@ function takenOff(data, putBack) {
     itemList(data.off, "", (bill) => [
       mailLink(bill.id, bill.vendor, "bills"),
       h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label].filter(Boolean).join(" · ")),
-      h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
+      h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}${bill.which ? `, ${bill.which}` : ""}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
     ])
   );
 }
