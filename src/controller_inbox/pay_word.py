@@ -641,10 +641,10 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
 
     stands = {}
     for which, once in heard.items():
-        if len(kin[copies[which][0]["_kin"]]) > 1:
-            stands[which] = _after(sorted([*once, *taken(which, "lift", heard.get)], key=_order))[0].values()
+        # Every one, those alone too: copies of one bill need not be kin, and another may ask what stands on any of them.
+        stands[which] = _after(sorted([*once, *taken(which, "lift", heard.get)], key=_order))[0].values()
     for which, same in copies.items():
-        theirs = [*taken(which, "lift", heard.get), *taken(which, "hold", stands.get)] if which in stands else []
+        theirs = [*taken(which, "lift", heard.get), *taken(which, "hold", stands.get)]
         state = _standing(sorted([*heard[which], *theirs], key=_order), today)
         for bill in same:
             bill.update(state)
