@@ -63,3 +63,23 @@ def test_a_workbook_laid_out_as_one_invoice_is_a_bill():
 def test_a_workbook_listing_invoices_is_no_bill():
     text = "A1: Invoice log\nA2: Invoice number | B2: Vendor | C2: Total due\nA3: 5521 | B3: Printco | C3: 60.00\nA4: 5522 | B4: Gas Co | C4: 10.00"
     assert _sheet_kind(text) != DocumentType.AP_INVOICE
+
+
+def _mail_kind(body):
+    return classify_document(subject="Your application", body=body, sender="no-reply@registry.example", received_at="2026-12-22").document_type
+
+
+def test_a_fee_something_waits_for_with_its_day_is_a_bill():
+    body = "Your change of address will not be recorded until the fee of £35.00 has been paid. Please pay by 4 January 2027."
+    assert _mail_kind(body) == DocumentType.AP_INVOICE
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Your change of address was recorded. The fee of £35.00 has been paid, thank you.",
+        "Orders will not be sent until the fee of £35.00 has been paid. Ask us if you would like one.",
+    ],
+)
+def test_a_fee_with_nothing_asked_by_a_day_is_no_bill(body):
+    assert _mail_kind(body) != DocumentType.AP_INVOICE

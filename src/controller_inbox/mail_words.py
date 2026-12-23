@@ -1599,10 +1599,21 @@ _PAY_THEN = when_used(
 _OPENS_AND_CLOSES = when_used(r"\b(?:beginning|opening)\s+balance\b|\bdeposits\s+and\s+(?:credits|withdrawals)\b|\bstatement\s+period\b", re.IGNORECASE)
 
 
+# A fee that something waits for, with the day to pay it by: "It will not be registered until the filing fee of
+# £50.00 has been paid. Please pay by 30 December".
+_WAITS_FOR_A_FEE = when_used(
+    r"\bnot\b[^.!?]{0,80}?\b(?:until|unless)\s+(?:the|your|a|this)\s+(?:[a-z]+\s+){0,3}fee\s+of\s+" + _MONEY + r"\s*" + _NOT_ZERO + r"\s+(?:has\s+been|is)\s+(?:paid|received)",
+    re.IGNORECASE,
+)
+_PLEASE_PAY_THEN = when_used(r"\bplease\s+pay\s+(?:it\s+|this\s+)?by\s+(?=" + _DAY_SAID + r"|\d{1,2}\s+[a-z]{3})", re.IGNORECASE)
+
+
 def owes_by_a_day(text: str) -> bool:
     """Whether a notice or a statement names what is owed and the day to pay it by: "Statement balance: $14,208.66.
     Payment due date: January 8", "Total amount due $21,880.14, due by January 31". Not a bank account's statement."""
     text = _straight(text)
+    if _WAITS_FOR_A_FEE.search(text) and _PLEASE_PAY_THEN.search(text):
+        return True
     return bool(_OWED_FIGURE.search(text) and _PAY_THEN.search(text)) and not _OPENS_AND_CLOSES.search(text)
 
 
