@@ -579,6 +579,7 @@ src/controller_inbox/
   wordings.py       The many ways an everyday question is typed to Ask CloseDesk, read as one; anything it is not sure of stays as typed
   talk_on.py        With no model, questions that go on from the last answer ("how late is it", "is it paid?") and two questions asked in one
   answer_check.py   Checks a finished answer's figures and citations against what was read
+  claim_check.py    Marks what a chat answer says that the mail doesn't bear out
   chats.py          Ask CloseDesk conversations kept with their files, to reopen and to inform later answers
   file_summaries.py Overnight summaries of long attachments, checked against the file
   semantic.py       Search by meaning with a local embedding model

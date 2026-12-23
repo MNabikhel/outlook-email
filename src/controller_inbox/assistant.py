@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, limits, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, claim_check, documents, later, limits, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -3460,6 +3460,8 @@ def answer_stream(
             why = f" {memory_advice(settings, offer=state.get('step_back'))}" if ran_out_of_memory(exc) else ""
             if isinstance(exc, CutShort):
                 why = " The connection to it closed, so the answer is cut off here. Ask again."
+            # What did come is checked like a whole answer.
+            yield from _own_first(_checked(ws, state["text"], history=history, today=today, own=state.get("own") or ""), state)
             yield {"type": "delta", "text": f"\n\n(The local model stopped answering partway.{why})"}
         else:
             note = failure_note(exc, settings, offer=state.get("step_back"))
@@ -3492,6 +3494,7 @@ def answer_stream(
                 yield {"type": "revise", "text": ""}
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
         else:
+            said = state["text"]
             if ws.shown and (missing := agent.missing_points(ws.points, state["text"], exact=ws.exact)):
                 # The answer left out figures the question asks for: they are added from the table, as read.
                 head = "Worked out exactly from the table" if ws.exact and len(missing) == len(ws.points) else "Also from the table"
@@ -3513,7 +3516,10 @@ def answer_stream(
             if against := bills_asked.against_paying(question, state["text"], stands, standing):
                 state["text"] += against
                 yield {"type": "delta", "text": against}
-            yield from _own_first(_checked(ws, state["text"], history=history, today=today, focus=state.get("focus")), state)
+            checked = _checked(
+                ws, state["text"], history=history, today=today, focus=state.get("focus"), said=said, own=state.get("own") or ""
+            )
+            yield from _own_first(checked, state)
             if beside_said and (beside_said == bills_asked.NO_BANK_DETAILS or not re.search(r"\b(?:Bills to pay|accounting system)\b", state["text"], re.I)):
                 yield {"type": "delta", "text": f"\n\n{beside_said}"}
     advice = agent.context_advice(context_length(settings), ws.left_out, model_server(settings), _cut_emails(ws, state["text"]) if state["wrote"] else [])
@@ -4210,14 +4216,37 @@ def _figures(text: str) -> set[str]:
     return set(re.findall(r"\d[\d,]*\.\d+", text or ""))
 
 
-def _checked(ws: agent.Workspace, answer: str, *, history, today: str, focus: list[dict] | None = None) -> Iterator[dict[str, Any]]:
+def _checked(
+    ws: agent.Workspace, answer: str, *, history, today: str, focus: list[dict] | None = None, said: str = "", own: str = ""
+) -> Iterator[dict[str, Any]]:
     """Correct clear arithmetic and citation slips in the finished answer, and flag figures that weren't in what was read."""
-    result = answer_check.review(answer, **_read_material(ws, history=history, today=today, focus=focus))
+    read = _read_material(ws, history=history, today=today, focus=focus)
+    # What CloseDesk itself said above the model's words is read too: a model repeating it made nothing up.
+    result = answer_check.review(answer, material=[*read["material"], own], files=read["files"])
     if result.changed(answer):
         yield {"type": "revise", "text": result.text}
-    if result.checks:
+    # ``said``: the model's own words, without what CloseDesk added under them.
+    claims = claim_check.check(said or answer, **read, mail=_mail_read(ws), own=[own, *ws.told, *ws.evidence, *ws.worked.values()], today=today)
+    if checks := result.checks + claims:
         # Each marked as a warning (a figure to check before relying on it) or not (a correction made).
-        yield {"type": "check", "items": answer_check.check_items(result.checks)}
+        yield {"type": "check", "items": answer_check.check_items(checks)}
+
+
+def _mail_read(ws: agent.Workspace) -> list[tuple[str, str]]:
+    """Each email read, as its sender and all its words. Held mail is left out."""
+    tz = getattr(ws.settings, "tz", None)
+    return [
+        (
+            email.sender_name or "",
+            "\n".join(
+                [_source_block(0, email, len(email.body_text or "") + 1, on_screen=False, tz=tz), email.subject or "", email.body_text or ""]
+                + [att.extracted_text or "" for att in email.attachments]
+                + [agent.invitation_text(att, tz) for att in email.attachments if agent.is_invitation(att)]
+            ),
+        )
+        for email in ws.sources
+        if not agent.attachments_locked(email)
+    ]
 
 
 def _grounded(ws: agent.Workspace, draft: str, *, history, today: str) -> bool:
