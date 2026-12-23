@@ -1,0 +1,52 @@
+"""A property manager's mornings: one utility with an account for each building, and what came of it."""
+
+from __future__ import annotations
+
+from datetime import date
+
+from controller_inbox.monthly_bills import by_account, expected, Mail, by_vendor
+
+from test_monthly_bills import NOV, b
+
+ADDRESS = {"rivertown water", "@rivertownexample"}
+
+
+def water(day: str, account: str, amount: float) -> object:
+    return b(day, amount, vendor="Rivertown Water", goes_by=set(ADDRESS), number="", key=f"{day}-{account}", id=f"{day}-{account}",
+             said=f"{day}-{account}", paper=f"city of rivertown water\naccount number: rw-{account}\namount due")
+
+
+def look(bills, today: str, sent=()):
+    today = date.fromisoformat(today)
+    days = [date.fromordinal(n) for n in range(date(2026, 1, 1).toordinal(), today.toordinal() + 1)]
+    mail = Mail(days, [], [], list(bills), set(ADDRESS), sent=list(sent))
+    return [found for vendor in by_vendor(bills) for one in by_account(vendor) if (found := expected(one, NOV, today, mail))]
+
+
+BUILDINGS = (("100112", 412.0), ("100140", 388.0), ("100107", 263.0))
+HISTORY = [water(f"2026-{month:02}-03", account, amount) for month in (8, 9, 10) for account, amount in BUILDINGS]
+
+
+def test_the_one_account_whose_bill_did_not_come_is_missing():
+    came = [water("2026-11-03", account, amount) for account, amount in BUILDINGS[:2]]
+    (found,) = look([*HISTORY, *came], "2026-11-20")
+    assert (found.state, found.vendor) == ("missing", "Rivertown Water, account ending 0107")
+    assert [one.id for one in found.based_on] == ["2026-08-03-100107", "2026-09-03-100107", "2026-10-03-100107"]
+
+
+def test_every_account_that_came_leaves_nothing():
+    assert look([*HISTORY, *(water("2026-11-03", account, amount) for account, amount in BUILDINGS)], "2026-11-20") == []
+
+
+def test_a_bank_account_that_changes_is_not_a_second_account():
+    """One bill a month that names one account, then another: still one vendor, whose bill is here."""
+    bills = [water("2026-08-03", "111111", 400), water("2026-09-03", "111111", 400), water("2026-10-03", "222222", 400), water("2026-11-03", "222222", 400)]
+    assert look(bills, "2026-11-20") == []
+
+
+def test_their_mail_about_another_account_casts_no_doubt_on_this_one():
+    came = [water("2026-11-03", account, amount) for account, amount in BUILDINGS[:2]]
+    sent = [{"id": one.id, "goes_by": set(ADDRESS), "day": one.day, "received_at": one.received_at, "subject": "Your water bill",
+             "body": f"Account number: RW-{one.id[-6:]}. $412.00 is due on November 24."} for one in came]
+    (found,) = look([*HISTORY, *came], "2026-11-20", sent)
+    assert (found.state, found.why) == ("missing", "")
