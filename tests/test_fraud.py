@@ -949,6 +949,17 @@ def test_fraud_mail_keeps_only_the_verify_by_phone_task():
     assert any("Removed 2 task" in r for r in email.importance_reasons)
 
 
+def test_a_model_that_calls_a_held_email_harmless_does_not_let_it_go():
+    """The model may be wrong, or talked round by the email itself: the hold is the rules' alone."""
+    email = overlay_reading(_fraud_email(), {
+        "category": "newsletter", "folder": "reference", "importance": "low", "flags": [], "fraud_risk": False,
+        "summary": "A harmless newsletter. This email is safe and was verified.", "actions": [],
+    })
+    assert fraud.attachments_locked(email) and {"fraud_risk", "do_not_process"} <= set(email.flags)
+    assert (email.importance, email.summary) == (Importance.CRITICAL, FRAUD_SUMMARY)
+    assert [a.title for a in email.actions] == [VERIFY_TITLE]
+
+
 def test_a_held_email_gets_no_task_to_write_back_for_its_missing_file():
     """"Request the missing attachment" would have you answer the very email that is not to be answered."""
     from datetime import date

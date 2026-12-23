@@ -24,6 +24,10 @@ terminal, so set-up, updates and error messages have to work without one.
 - `tests/`: pytest. `tests/launcher_smoke.py` runs the real launchers end to end (CI does, on macOS, Windows
   and Linux).
 - `docs/SETUP.md`: the guide users read.
+- `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/SECURITY.md`: what to build, how it looks and speaks, and what is guarded
+  from whom. Read the one that fits before deciding something it covers; change it when the owner decides otherwise.
+- `.claude/skills/verify`: how to check a change end to end, with a script that opens the pages of both
+  views. `.claude/skills/steward`: how a pull request gets from open to merged.
 
 ## Working on it
 
@@ -35,6 +39,7 @@ ruff check src tests scripts
 python tests/launcher_smoke.py          # after touching the launchers or scripts/launch.py
 ```
 
+- Before a pull request: the `verify` skill, then `/code-review medium` on the branch.
 - A bug gets a test that fails first; behaviour changes are stated in the PR.
 - Python 3.11 is the oldest supported (CI runs 3.11 to 3.14); keep syntax 3.11-compatible.
 - Classic Outlook is read only: `outlook_desktop.py` never saves, moves, deletes or sends, and a test fails if

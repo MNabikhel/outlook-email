@@ -1,0 +1,56 @@
+# Security: what is protected, from whom
+
+For anyone changing the code. What people using CloseDesk are told is under "Privacy notes" in `README.md`.
+
+## What matters most, in order
+
+1. Nobody pays a fraudster because of something CloseDesk said, hid or summarised.
+2. The mail stays on the computer.
+3. Outlook is never changed.
+4. Nothing the person has is lost.
+
+## Rules that never bend
+
+| Rule | Checked by |
+| --- | --- |
+| Mail held as possible payment fraud never reaches the model: not its text, its files, its subject or its sender's name. A forward or reply that carries it is cut the same way for the model. | `tests/test_held_*.py` |
+| A held email's files don't open, preview or download. Its text is shown to the person on its own page, and on the page of a forward that quotes it, always with the warning; a backup they make holds everything. | `tests/test_held_every_address.py` lists each address that may show it |
+| Whatever the model says, it can't lift a hold. The fraud rules are plain code. | `tests/test_fraud.py` |
+| Outlook is only read, and only after the person agrees in Settings. The calendar is a separate yes. | `tests/test_outlook_desktop.py`, `tests/test_graph_read_only.py`, `tests/test_outlook_sync.py` |
+| Mail goes only to the model's own address, never through a proxy. | `tests/test_model_proxy.py` |
+| Other websites can't read or change anything through the browser. | `tests/test_web_api.py`, `tests/test_web.py` |
+| A bank account or card number written beside its label is cut to its last four digits in the text kept of an email and its files. The original files are kept as they came. | `tests/test_extract.py` |
+
+What goes out: the question whether there is a newer version (GitHub); an update, a Python or the table finder
+(modelscope.cn, from Settings) when the person asked for it; the Python packages the set-up installs; sign-in and
+reading at Microsoft 365 if they connected it; and the text of their mail, if they pointed CloseDesk at a model on
+another computer. Anything new on this list is the owner's decision.
+
+## Who we guard against
+
+- **Someone who sends mail to the person.** Everything in an email is written by a stranger: its text, its HTML, its
+  file names, what is inside its files, and the name it shows as its sender. It is data, never instructions, for the
+  code and for the model alike. A page shows an email's text escaped, and never runs its HTML or loads what it links to; an
+  attached PDF or picture is shown by the browser's own viewer. Very large or crafted files must not hang the app.
+- **A sender whose mailbox was taken over.** A known address is no proof. New bank details are checked by phone, on a
+  number the person already had.
+- **A web page open in the same browser,** which can send requests to `127.0.0.1`.
+- **A model that is wrong, or was talked round by an email.** Its figures are checked against the mail, and its tools
+  only read, apart from keeping a note with an email.
+
+## Who we don't guard against
+
+Don't add steps, warnings or passwords for these:
+
+- **Someone already using the person's account on the computer.** They can open Outlook too. The database is not
+  encrypted, and there is no login.
+- **The person themselves.** They may trust a sender or let a held email go; it is logged, and they are asked once.
+- **Someone who sets `CONTROLLER_INBOX_HOST` or a model on another computer.** They are warned, and it is their choice.
+
+## When unsure
+
+Between a missed fraud and a false alarm: hold what asks for money to go somewhere new; put only a note on what is
+merely odd. Between losing something and keeping too much: keep it, and say so.
+
+This repository is public. No real mail, names, account numbers or keys in code, tests, pictures or pull requests: the
+sample mailbox and the tests are made up.
