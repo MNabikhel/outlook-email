@@ -203,6 +203,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         invoice_key=invoice_key(fields.primary_invoice),
         amount=fields.primary_amount,
         files={att.sha256 for att in att_records if att.sha256},
+        attachments=att_records,
     )
     invitation = invitation_method([*raw.attachments, *att_records], raw.meetings)
     # The meetings its invitations name, but not those of a held email's invitation that it passes on. Read before the
@@ -1203,6 +1204,13 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
         return found
     found = [other for other in found if other not in heads or not (attachments_locked(heads[other]) or "carries_held_mail" in heads[other].flags)]
     found = [other for other in found if other not in heads or heads[other].invoice_file or heads[other].category not in ONLY_NAMES_IT]
+    own = company.own_mail(me, ())  # its own company is no customer
+    if found and (mine := _made_out_to(getattr(me, "attachments", ()), own)):  # nor one made out to another customer: each has its own numbers
+        apart = {
+            email.id for email in store.get_emails(found).values()
+            if (theirs := _made_out_to(email.attachments, own)) and all(invoices.other_customer(a, b) for a in mine for b in theirs)
+        }
+        found = [other for other in found if other not in apart]
     from controller_inbox.links import one_senders
 
     if one_senders(getattr(me, "invoice_key", "")):
@@ -1222,14 +1230,19 @@ def _repeats(store: Store, me, holders: list[str], conversation: set[str], *, ow
     if _talk(me) and not own_file:
         # Written about an invoice in its conversation, from its side: no copy of it. From anyone else (a lookalike
         # the fraud check didn't catch), it keeps a "Code and enter" of its own, so it is compared with the invoice.
-        invoices = [other for other in found if other in conversation and other in heads and not _talk(heads[other])]
-        return [] if any(_sent_to(heads[other], me) for other in invoices) else invoices
+        billed = [other for other in found if other in conversation and other in heads and not _talk(heads[other])]
+        return [] if any(_sent_to(heads[other], me) for other in billed) else billed
     if me.received_at and not _replying(me):
         found = [
             other for other in found
             if not (other in conversation and other in heads and _replying(heads[other]) and (heads[other].received_at or "") > me.received_at)
         ]
     return found
+
+
+def _made_out_to(attachments, own: set[str]) -> set[str]:
+    """The names the files of an email are made out to."""
+    return {name for att in attachments if (name := invoices.made_out_to(att.extracted_text or "", own))}
 
 
 def _cancels(number: str | None, subject: str, body: str, flags: list[str]) -> bool:
@@ -1482,6 +1495,7 @@ def score_again(
                                                 invoice_key="")
     me.invoice_key = invoice_key(fields.primary_invoice)
     me.invoice_file = any(c.document_type == DocumentType.AP_INVOICE for c in attachments)
+    me.attachments = email.attachments
     _as_when_first_read(me)  # judged under ``check``, the level it is filed again under
     holders = numbers.holders(fields.primary_invoice) if numbers else _holders(store, fields.primary_invoice)
     # What its invitation is: its .ics file, else the meetings saved from it (an Outlook meeting request has no file).
@@ -1601,6 +1615,7 @@ def repeats(store: Store, email: EmailRecord, *, fraud: str = "") -> list[str]:
     conversation = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
     me = heads[0]
     _as_when_first_read(me)
+    me.attachments = email.attachments
     return _repeats(store, me, _holders(store, email.extracted.primary_invoice), conversation, own_file=me.invoice_file, fraud=fraud, asks=_asks_when_paid(email),
                     cancels=not me.invoice_file and _cancels(email.extracted.primary_invoice, email.subject, email.body_text, []))
 

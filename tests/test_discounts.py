@@ -456,3 +456,34 @@ def test_an_earlier_day_the_offer_expires_is_the_last_day():
 def test_another_days_end_does_not_move_the_last_day(more):
     plain = read("Pay within 10 days and save 2%.")
     assert read(f"Pay within 10 days and save 2%. {more}").day == plain.day
+
+
+# A PDF and many mail programs break a long sentence over two lines. Made-up bills.
+@pytest.mark.parametrize(
+    "text",
+    [
+        "A 2% discount of $160.00 applies if paid by December\n24, 2026.",
+        "A 2% discount of $160.00 applies if paid by\nDecember 24, 2026.",
+        "A 2% discount of $160.00 applies\nif paid by December 24, 2026.",
+        "A 2% discount of $160.00 applies if paid\nby December 24, 2026.",
+    ],
+)
+def test_a_sentence_broken_over_two_lines_is_read_as_one(text):
+    offer = read(f"Total: $8,000.00\n{text}\nThank you", total=8000.0)
+    assert offer.saving == 160.0 and offer.pct == 2 and offer.day == date(2026, 12, 24)
+
+
+def test_a_broken_sentence_that_takes_the_offer_back_is_no_offer():
+    assert read("A 2% discount applies if paid by December 24, 2026 does\nnot apply to this invoice.", total=8000.0) is None
+
+
+def test_two_lines_of_their_own_stay_two():
+    offer = read("Pay by December 26 and take $84.00 off\nLate fee of 1.5% applies after January 13, 2027", total=4200.0)
+    assert offer.saving == 84.0 and offer.day == date(2026, 12, 26)
+
+
+def test_the_discount_is_not_the_bills_total():
+    from controller_inbox.extract import extract_fields
+
+    fields = extract_fields("INVOICE AC-4417\nA 2% discount of $160.00 applies if paid by December 24, 2026.", as_of=RECEIVED)
+    assert fields.payable is None and fields.primary_amount != 160.0
