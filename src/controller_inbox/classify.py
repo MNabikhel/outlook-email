@@ -1189,6 +1189,8 @@ def score_rules(
     if not filename and not extracted_text:  # what the email asks is not what its file is
         _score_asks(scores, subject=subject, own=own, sender=sender_low)
     _settle_statements(scores, subject=subject, own=own_blob, name=file_low, text=extracted_text, sender=sender_low)
+    if extracted_text and _asks_a_premium(extracted_text) and DocumentType.AP_INVOICE not in scores:
+        scores[DocumentType.AP_INVOICE] = (84, ["A premium notice that names what is now due"], [])
     _settle_invoices(scores, subject=subject, own=own_blob, name=file_low, text=extracted_text, blob=full_blob)
     # Bulk and machine mail asks questions nobody is waiting on.
     if DocumentType.NEWSLETTER in scores or DocumentType.NOTIFICATION in scores:
@@ -1218,6 +1220,20 @@ def _fresh_subject(subject: str, own: str) -> str:
     if mail_words.REPLY_SUBJECT.match(subject) or (mail_words.JUST_TO_KNOW.search(own) and not mail_words.open_question(own) and not mail_words.requests(own)):
         return ""
     return subject
+
+
+# The heading of a notice or bill for a premium or an instalment of one.
+_PREMIUM_HEADED = when_used(r"\b(?:premium|instal?lment)\s+(?:notice|invoice|bill(?:ing)?)\b", re.IGNORECASE)
+_NO_BILL_SAID = when_used(r"\b(?:not\s+a\s+bill|no\s+payment\s+(?:is\s+)?(?:due|needed|required)|do\s+not\s+pay)\b", re.IGNORECASE)
+
+
+def _asks_a_premium(text: str) -> bool:
+    """Whether a file is headed as a premium notice and names a sum that is due."""
+    from controller_inbox.extract import OWED_RE
+
+    if not _PREMIUM_HEADED.search(text[:400]) or _NO_BILL_SAID.search(text):
+        return False
+    return any(not match.group("not") and re.search(r"[1-9]", match.group("figure")) for match in OWED_RE.finditer(text))
 
 
 def _score_asks(scores: dict, *, subject: str, own: str, sender: str) -> None:
@@ -1382,6 +1398,10 @@ def invoice_digits(text: str) -> str:
 _OUR_AGING = when_used(r"(?<![\w/])(?:a/?p|accounts[ \t]+payable)[ \t]+ag(?:e)?ing\b", re.IGNORECASE)
 
 
+_BILLED_APART = when_used(r"\bwill\s+be\s+(?:billed|invoiced)\s+(?:on\s+a\s+separate\s+invoice|separately)\b|\b(?:invoice|bill)\s+will\s+follow\b", re.IGNORECASE)
+_ANY_MONEY = when_used(r"[$\u20ac\u00a3]\s?\d|\b(?:total|amount|balance)\b[^\n]{0,30}\d\.\d\d\b|\d\.\d\d[ \t]*(?:USD|EUR|GBP|CAD)\b", re.IGNORECASE)
+
+
 def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     """Why a file with an invoice's words is none: it is a quote, or a receipt for what is paid already. The file's own
     words decide; the email's only when the file says nothing against it."""
@@ -1395,8 +1415,13 @@ def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
     if not says_invoice and mail_words.brings_a_quote(subject, own):
         return A_QUOTE
-    if text.strip() and (mail_words.paid_already(f"{name}\n{text[:200]}", text) or who_owes.ends_at_zero(text)):
+    from controller_inbox import to_pay  # it reads extract.py, which reads this file
+
+    if text.strip() and to_pay.says_it_is_paid(name, text):
         return A_RECEIPT
+    # An hour sheet or a delivery list with no money on it: "Hours will be billed on a separate invoice".
+    if _BILLED_APART.search(text) and not _ANY_MONEY.search(text):
+        return "What it lists is billed later, on an invoice of its own"
     if mail_words.pays_itself(own):
         return "It pays itself"  # "The card ending 4406 will be charged $89.00 on September 25", over its invoice
     # The email says it is paid. A scan nobody could read, or a file with another number than the one it says was paid, may
@@ -1565,6 +1590,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
             scores.pop(kind, None)
         old = scores.get(DocumentType.REPLY_NEEDED, (45, [], []))
         scores[DocumentType.REPLY_NEEDED] = (old[0], ["A quote to decide on", *old[1]], [*old[2], "quote"])
+    if not attachments and DocumentType.AP_INVOICE in scores and mail_words.money_moved(own):
+        return only(DocumentType.REPLY_NEEDED if "?" in own else DocumentType.NOTIFICATION, "The money it names has moved: nothing to pay")
     if DocumentType.AP_INVOICE in scores or A_RECEIPT in says:
         if A_RECEIPT in says or mail_words.paid_already(subject, own) or (not attachments and who_owes.ends_at_zero(own) and not mail_words.still_owed(own)):
             return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")

@@ -17,6 +17,7 @@
           {% if item.due_label or item.due_date or item.due %} · due {{ item.due_label or (item.due_date or item.due) | shortday }}{% endif %}
           {% if item.amount %} · {{ item.amount_label or (item.amount | money) }}{% endif %}
         </small>
+        {% if item.mark %}<p class="summary">{{ item.mark }}</p>{% endif %}
         {% if show_summary and item.summary %}<p class="summary">{{ item.summary }}</p>{% endif %}
       </div>
     </li>

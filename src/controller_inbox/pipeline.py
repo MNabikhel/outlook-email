@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Callable, Collection
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
@@ -31,6 +31,7 @@ from controller_inbox.fraud import (
     FREEMAIL,
     assess_email,
     attachments_locked,
+    domain_matches,
     domain_of,
     passes_for,
     reassess_email,
@@ -350,6 +351,9 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
+        if existing is None:  # once, when it first comes: put away again after that, it stays away
+            _wake_revised(store, store.get_email(record.id) or record, conversation, said if check.passes_on else body_text, ctx.ours,
+                          anchor=anchor, today=now.astimezone(settings.tz).date())
         _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
         _settle_paid_word(store, settings, record)
         payapp.settle(store, settings, record, now=now)
@@ -768,7 +772,9 @@ def ingest_mailbox(
             # The first real message from Outlook replaces the sample mailbox, as one from the drop folder does.
             sample_checked = True
             if not store.real_mail_count():
-                report["sample_cleared"] = store.clear_sample()
+                from controller_inbox.folder_mail import remove_sample
+
+                report["sample_cleared"] = remove_sample(store, settings)
         try:
             record = process_message(raw, store, settings, mailbox, now=now) if filed is None else _add_new_files(store, settings, mailbox, raw, filed, now=now)
             if record is not None:
@@ -1295,6 +1301,41 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
         elif not flagged and (_doubtful(head) or (_replying(head) and _has_invoice_file(head))):
             again.append(head.id)
     _refile_others(store, settings, again, now=now)
+
+
+# A sum in a reply that is about something else than what the bill asks ("a late fee of $50 applies", "thanks for your
+# payment of ..."), unless the same words say it is the bill's new figure.
+_OTHER_SUM = when_used(r"\b(?:fees?|surcharge|interest|penalt\w+|retainage|P\.?O\.?|purchase order|account balance|open invoices|received|your (?:payment|check|cheque)|paid)\b", re.I)
+_NEW_FIGURE = when_used(r"\b(?:revised|corrected|amended|correct amount|new (?:total|amount)|(?:amount|balance|total) (?:is )?(?:now )?due)\b", re.I)
+
+
+# "The due date is now December 24": read as "Due date: December 24".
+_DAY_MOVED = when_used(r"\b(?:due date (?:is now|(?:has |was )?(?:been )?(?:changed|moved) to)|(?:changed|moved) the due date to)\s+", re.I)
+
+
+def _wake_revised(store: Store, record: EmailRecord, conversation: set[str], said: str, ours: Collection[str], *, anchor: date, today: date) -> None:
+    """Bring back a bill put away until later (later.py) when a reply from its side, which brings no invoice file and so
+    gets no task of its own, gives another amount for it or an earlier day. A plain resend leaves it where it is, and so
+    does anything held or cautioned, or a colleague's word."""
+    if not _talk(record) or _doubtful(record) or domain_matches(domain_of(record.sender_email or ""), list(ours)):
+        return
+    away = [one for one in store.later_days() if one in conversation and one != record.id]
+    if not away:
+        return
+    own = own_words(said or "")
+    about_this = "\n".join(line for line in re.split(r"(?<=[.!?])\s+|\n", own) if _NEW_FIGURE.search(line) or not _OTHER_SUM.search(line))
+    amount = extract_fields(about_this, as_of=anchor).primary_amount
+    day = min(extract_fields(_DAY_MOVED.sub("due date: ", own), as_of=anchor).due_dates, default="")
+    about = invoice_key(record.extracted.primary_invoice)
+    for bill in store.get_emails(away).values():
+        if _talk(bill) or _doubtful(bill) or bill.category != DocumentType.AP_INVOICE or not _sent_to(bill, record):
+            continue
+        if (about and invoice_key(bill.extracted.primary_invoice) != about) or (bill.received_at or "") > (record.received_at or ""):
+            continue
+        was = bill.extracted.primary_amount
+        changed = amount is not None and was is not None and abs(amount - was) >= 0.005
+        if changed or (day and bill.due_day and day < bill.due_day):
+            store.set_later(bill.id, "", back=today.isoformat())
 
 
 def _paid_word(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:

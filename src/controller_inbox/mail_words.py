@@ -693,7 +693,12 @@ _CARD = r"(?:(?:credit|debit|company|corporate|business|payment)\s+)?(?:card|vis
 _CHARGED = when_used(
     r"\b(?:charged|billed|debited)\b" + _REST + r"{0,40}?\bto\s+(?:(?:your|the|a)\s+)?(?:[\w.*-]+\s+){0,3}?" + _CARD + r"|"
     r"\b(?:charged|debited)\s+(?:your|the)\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + r"|"
-    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b",
+    r"\byour\s+(?:[\w.*-]+\s+){0,2}?" + _CARD + _REST + r"{0,40}?\b(?:was|were|has\s+been|will\s+be)\s+(?:successfully\s+|automatically\s+)?(?:charged|billed|debited)\b"
+    + r"|"
+    # A receipt's own line, "Automatically collected from card ending 4417", as a scan may run its words together.
+    # Done already: not "will be collected from".
+    r"(?:^\W*|\b(?:was|has\s+been)\s+)(?:(?:automatically|auto)[\s-]*)?(?:collected|charged|debited)\s*(?:from|to|on)\s*(?:(?:your|the)\s+)?(?:(?:credit|debit)\s+)?"
+    r"(?:card|visa|master\s?card|amex)\s*(?:on\s+file\s*)?(?:ending\s*)?(?:in\s*)?[*x.#\s]*\d{4}(?!\d)",
     re.IGNORECASE,
 )
 _PAID_ALREADY = when_used(
@@ -703,6 +708,10 @@ _PAID_ALREADY = when_used(
     r"\bpaid\s*:\s*" + _MONEY + r"\s*" + _NOT_ZERO + r"|\bpaid\s+(?:on\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d",
     re.IGNORECASE,
 )
+# "I've sent $640 today which clears invoices 221 and 224", "We received $1,800 with no reference": money already moved.
+_MONEY_MOVED = when_used(
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:sent|wired|transferred)\s+(?:you\s+)?\$\s?\d[\d,.]*[^.?!\n]{0,40}?\bwhich\s+(?:clears|covers|settles|pays)\b|"
+    r"\bwe\s+(?:have\s+)?received\s+\$\s?\d[\d,.]*[^.?!\n]{0,60}?\bwith\s+no\s+reference\b", re.IGNORECASE)
 _RECEIPT = when_used(r"\breceipt\s+(?:from|for|number|no\b|#)|\b(?:your|payment|sales|order|purchase|e-?)[\s-]?receipt\b", re.IGNORECASE)
 # "Rental Invoice 4409 - PAID", "Invoice 9012 [PAID]": stamped on its title.
 _STAMPED_PAID = when_used(r"(?:[\u2013\u2014:(\[]|\s-)\s*paid\s*[\])!.]*\s*$|^\W*paid\s*[:\u2013\u2014-]", re.IGNORECASE)
@@ -771,16 +780,18 @@ _RUNS_ON = when_used(r"\b(?:is|are|be|been|being|was|as|not|un|marked|mark|get|g
 _A_STATEMENT = when_used(r"(?:[a-z]+\s+)?statement(?:\s+of\s+account)?", re.IGNORECASE)
 
 
-def stamped_paid(text: str) -> bool:
-    """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
-    of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
-    other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
-    one of its rows', and counts only as a stamp under its total that says how it was paid."""
+# "Paid by check" or "Paid with credit card" with nothing more, not in capitals: a stamp, or a printed choice of how to pay.
+_MAY_BE_A_CHOICE = when_used(r"[\s*=|<>~-]{0,20}(?-i:[Pp]aid)\s+(?i:(?:by|with|via)\s+(?:check|cheque|cash|(?:(?:credit|debit)\s+)?card))[\s.]*")
+
+
+def _stamp_line(text: str) -> tuple[str, bool]:
+    """The line of a bill that says it is paid, and whether it may only be a choice of how to pay; ("", False) for none."""
     lines = [line for line in (line.strip() for line in (text or "")[:60_000].split("\n")) if line and len(line) <= 200]
     a_list = any(_A_STATEMENT.fullmatch(line) for line in lines)
     totals: list[float] = []
     due: list[float] = []
     stamp = None
+    said = ""
     for n, line in enumerate(lines):
         if total := _TOTAL_PRINTED.search(line):
             figure = float(total.group("sum").replace(",", ""))
@@ -803,14 +814,36 @@ def stamped_paid(text: str) -> bool:
                 continue
             if _RUNS_ON.search(before) or after[:1].islower() or _STAMP.fullmatch(before) or _STAMP.fullmatch(after):
                 continue
-        stamp = bare or found
+        stamp, said = bare or found, line
     if stamp is None or not totals:
-        return False
+        return "", False
     whole = max(totals)
     paid = stamp.groupdict().get("sum")
     if paid and float(re.sub(r"[^\d.]", "", paid.lstrip(" :-"))) != whole:
-        return False
-    return not any(figure < whole for figure in due)  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+        return "", False
+    if any(figure < whole for figure in due):  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+        return "", False
+    return said.strip(" *=|<>~-"), _MAY_BE_A_CHOICE.fullmatch(said) is not None
+
+
+def stamped_paid(text: str) -> bool:
+    """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
+    of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
+    other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
+    one of its rows', and counts only as a stamp under its total that says how it was paid."""
+    said, unsure = _stamp_line(text)
+    return bool(said) and not unsure
+
+
+def may_be_paid(text: str) -> str:
+    """The line of a bill that may say it is paid, or may be how to pay it ("Paid by check"); else ""."""
+    said, unsure = _stamp_line(text)
+    return said if unsure else ""
+
+
+def money_moved(own: str) -> bool:
+    """Whether the words tell of money that has been sent or has come in, with nothing left to pay."""
+    return _says(_MONEY_MOVED, own) and not still_owed(own)
 
 
 def paid_already(head: str, text: str) -> bool:

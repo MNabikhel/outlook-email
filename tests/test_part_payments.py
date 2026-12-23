@@ -208,3 +208,11 @@ def test_the_first_of_three_payments_alone_is_not_called_the_whole(store, settin
     mail(store, settings, "The season is $2,700 in three payments. The first payment of $900 is due 18 December.", subject="Snow plan")
     (row,) = rows(store, settings)
     assert (row["amount"], row["due"]) == (900.0, "2026-12-18") and "there is more than is shown here" in row["note"]
+
+
+def test_goods_being_collected_are_not_money_collected():
+    said = "Your order comes to £1,200. 50% deposit (£600) due by 18 December, and the balance of £600 on 8 January before the units are collected."
+    assert [(sum_, due) for _name, sum_, due in part_payments.read(said, TODAY)] == [(600.0, "2026-12-18"), (600.0, "2027-01-08")]
+    for taken in ("We have collected your deposit of £600; the balance of £600 is due on 8 January.",
+                  "A deposit of £600 and a balance of £600 will be collected by direct debit."):
+        assert part_payments.read(taken, TODAY) == [], taken

@@ -878,6 +878,9 @@ a.tr-card:hover, a.tr-card:focus-visible { background: var(--surface-2); }
 .rd-empty { height: 100%; min-height: 260px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); text-align: center; padding: 24px; }
 .rd-empty .ic { color: var(--faint); }
 .rd-empty p { margin: 0; }
+/* What was typed about an email that has gone: from the top, so a long one can be read from its start. */
+.rd-empty:has(.gone-typed) { justify-content: flex-start; height: auto; }
+.gone-typed { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 560px; text-align: left; }
 .keys kbd { margin: 0 1px; }
 
 /* ---------- Attachment view: tabs, tables, text ---------- */
