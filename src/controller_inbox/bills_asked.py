@@ -881,10 +881,12 @@ def asks_if_paid(question: str) -> bool:
 _NOT_SENT = when_used(
     rf"\b(?:who|anyone|anybody|everyone|{_VENDORS})\b[^?.!\n]{{0,30}}\b(?:(?:has|have|had|did)(?:n['’]?t|\s+not)\s+(?:yet\s+)?(?:sen[dt]|billed|invoiced|bill|invoice|submit(?:ted)?)|still\s+(?:needs?|has|have)\s+to\s+(?:send|bill|invoice|submit))\b", _I)
 # "Which bills are missing?", "which bills haven't come?", "what bills are we still waiting for?", "what hasn't come that
-# usually does?". Not a bill that is missing something ("a due date").
+# usually does?". Not a bill that is missing something ("a due date", "receipts"), or one that waits for something.
+_AND_NO_MORE = (r"(?=\s*(?:in\b(?=\s*(?:[?.!]|$|yet\b|this\b|so\b))\s*)?(?:[?.!]|$|yet\b|so\s+far\b|this\s+month\b|that\s+usually\b|"
+                r"from\s+(?!quickbooks\b|the\s+system\b)|for\s+(?!approval\b|payment\b|review\b|entry\b|coding\b|processing\b|posting\b)))")
 _NOT_HERE = when_used(
-    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:missing(?=\s*(?:\?|$|this\s+month|for\s+\w+))|not\s+(?:here|in)\b)|"
-    r"(?:(?:has|have|did)(?:n['’]?t|\s+not))\s+(?:yet\s+)?(?:come|arrived?|shown?\s+up|been\s+received)|(?:am\s+I|are\s+we)\s+(?:still\s+)?(?:waiting\s+(?:for|on)|missing))\b|"
+    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:missing|not\s+(?:here|in))|"
+    r"(?:(?:has|have|did)(?:n['’]?t|\s+not))\s+(?:yet\s+)?(?:come|arrived?|shown?\s+up|been\s+received)|(?:am\s+I|are\s+we)\s+(?:still\s+)?(?:waiting\s+(?:for|on)|missing))\b" + _AND_NO_MORE + "|"
     r"\b(?:hasn['’]?t|has\s+not|haven['’]?t|have\s+not|didn['’]?t)\s+(?:come|arrived?|shown?\s+up)\b[^?.!\n]{0,20}\bthat\s+usually\b|^\s*(?:any\s+)?missing\s+(?:bills|invoices)\s*\??\s*$", _I)
 NOT_COME = ("CloseDesk can't tell what hasn't come for sure: it only sees the mail that did. **Month-end**, in the left menu, lists the vendors who bill every month "
             "and whose bill isn't in your mail yet. Pick the month at the top of that page.")

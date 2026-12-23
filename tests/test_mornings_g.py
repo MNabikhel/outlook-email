@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+import pytest
+
 
 from controller_inbox import bills_asked, month_end
 from controller_inbox.demo import make_pdf
@@ -65,3 +67,22 @@ def test_an_account_that_got_a_new_number_is_not_said_to_be_missing():
     came = [water("2026-11-03", "100112", 400.0), water("2026-11-03", "100999", 400.0)]
     (found,) = look([*old, *came], "2026-11-20")
     assert found.state == "unsure" and "0999" in found.why
+
+
+@pytest.mark.parametrize("question", [
+    "Which invoices are we waiting on payment for?", "Which bills are we waiting on approval for?", "What bills am I waiting on a PO for?",
+    "Which bills are we missing lien waivers for?", "Which invoices are we missing W-9s for?", "Which bills are missing for approval?",
+    "Which invoices are not in the system yet?", "Which bills are not in QuickBooks?", "Which invoices haven't arrived at the job site?",
+    "Which bills have not been received by accounting?", "Which invoices have not come due?", "Which invoices are we still waiting on the customer to pay?",
+    "Which invoices are we waiting for a reply on?",
+])
+def test_the_chat_keeps_questions_about_something_else_of_a_bill(question):
+    assert not bills_asked.asks_what_did_not_come(question)
+
+
+@pytest.mark.parametrize("question", [
+    "Which bills haven't come in yet?", "Which bills are not in yet?", "What bills are we still waiting for this month?",
+    "Which bills are missing for November?", "Which invoices are we missing?", "Which bills haven't arrived so far?",
+])
+def test_the_chat_still_takes_these_to_month_end(question):
+    assert bills_asked.asks_what_did_not_come(question)
