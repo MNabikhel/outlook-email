@@ -279,7 +279,8 @@ _TO_BE_ATTACHED = when_used(
 
 # "notes attached to the shared drive": put somewhere else, not on this email.
 _ATTACHED_ELSEWHERE = when_used(
-    r"\battached\s+(?:(?:it|them|this|that)\s+)?(?:to|in|on)\s+(?:(?:the|our|your)\s+)?(?:(?:shared|team|project|job|network)\s+(?:drive|folder|site)|sharepoint|procore|teams\s+(?:channel|folder))\b", re.IGNORECASE
+    r"\battached\s+(?:(?:it|them|this|that)\s+)?(?:to|in|on)\s+(?:(?:the|our|your)\s+)?(?:(?:shared|team|project|job|network)\s+(?:drive|folder|site)|sharepoint|procore|workday|onedrive|teams\s+(?:channel|folder)"
+    r"|(?:(?:hr|payroll|hris|erp|accounting|document|ap)\s+)?(?:system|portal))\b", re.IGNORECASE
 )
 
 
