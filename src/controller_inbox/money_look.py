@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import uuid
 
+from controller_inbox import mail_words
 from controller_inbox.extract import AMOUNT_RE, in_figures
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, Importance
 from controller_inbox.patterns import when_used
@@ -58,6 +59,8 @@ def line(actions: list[ActionItem], *, email_id: str, subject: str, own: str, ca
     if any(AMOUNT_RE.search(action.title) or action.source not in {"reply", "missing_attachment", "not_read_rule"} for action in actions):
         return actions
     text = in_figures(own or "")
+    if mail_words.asks_when_paid(subject, text):
+        return actions  # when they will be paid: a question to answer, and the reply says so
     said = _sum_named(text)
     if not said or _NOTHING_WANTED.search(text) or not _ASKS.search(text):
         return actions
