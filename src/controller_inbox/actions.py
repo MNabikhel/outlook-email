@@ -749,8 +749,9 @@ def extract_actions(
 
     listed_asks = [] if held or "fraud_risk" in flags or "carries_held_mail" in flags else asked_lists.asked(body, files or [], mailbox=mailbox, sent=read_from)
     if listed_asks:
-        # In place of the one "send each item" task.
-        items = [item for item in items if item.source not in ("audit", "look") and not (item.source in ("body", "reply", "deadline") and _THE_LIST.search(item.detail))]
+        # In place of the one "send each item" task, which stays when a row still owed has no task of its own.
+        if not listed_asks.some_left_out:
+            items = [item for item in items if item.source not in ("audit", "look") and not (item.source in ("body", "reply", "deadline") and _THE_LIST.search(item.detail))]
         who = (sender or "").split("<")[0].strip()
         for what, day, line in listed_asks:
             add(f"{what} (from {who})" if who else what, line, day, _due_priority(day, as_of, Importance.MEDIUM), "list")

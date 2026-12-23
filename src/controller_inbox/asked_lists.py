@@ -24,6 +24,8 @@ _ASKS_FOR_THE_LIST = when_used(
 _WHAT = when_used(r"^(?:request|item|document|deliverable|description|information)(?:s|\s+(?:requested|needed|description))?$", re.IGNORECASE)
 _DUE = when_used(r"^(?:due(?:\s+date)?|date\s+(?:due|needed)|needed\s+by|required\s+by)$", re.IGNORECASE)
 _HAD = when_used(r"^(?:received|provided|complete[d]?|closed|done|uploaded|sent)\b", re.IGNORECASE)
+# "Received partial", "Sent back": it came in short, or went back, so it is still owed.
+_NOT_HAD = when_used(r"\bpartial|\bincomplete\b|\bsent\s+back\b|\breturned\b", re.IGNORECASE)
 _CELL = when_used(r"^(?P<at>[A-Z]{1,2})\d+(?: \((?P<head>[^)]*)\))?: (?P<value>.*)$")
 _ISO_DAY = when_used(r"\s*(\d{4}-\d\d-\d\d)")
 _OWNER = when_used(r"(?:owner|assigned|responsible)", re.IGNORECASE)
@@ -37,6 +39,8 @@ def _rows(text: str):
     for line in (text or "")[:60_000].split("\n"):
         cells = [cell.strip() for cell in line.split(" | ")]
         if len(cells) < 2:
+            if (alone := _CELL.match(cells[0])) and _WHAT.match(alone["head"] or ""):  # a row with nothing filled in but what is wanted
+                yield {alone["head"].strip(): alone["value"].strip()}
             heads = {}
             continue
         found = [_CELL.match(cell) for cell in cells]
@@ -58,7 +62,13 @@ def _day(said: str, sent: date) -> str | None:
     return days.pop() if len(days) == 1 else None
 
 
-def asked(body: str, files: list[str], *, mailbox: str, sent: date) -> list[tuple[str, str | None, str]]:
+class Asked(list):
+    """What a list asks for. ``some_left_out``: a row still owed names no day, so it has no task of its own."""
+
+    some_left_out = False
+
+
+def asked(body: str, files: list[str], *, mailbox: str, sent: date) -> Asked:
     """(what, day, the line it was read from) for each thing on a list that is asked of the reader."""
     names = reader_names([mailbox])
     body = own_words(body)  # not the calendar a reply quotes under its answer
@@ -68,21 +78,27 @@ def asked(body: str, files: list[str], *, mailbox: str, sent: date) -> list[tupl
         # "Bank recs: done (Dana)" and "Rent: $4,000 (Dana)" name no day: a report, not a thing to do.
         found = [(line["what"].strip(), day, line[0].strip()) for line in lines if line["who"].lower() in names and (day := _day(line["day"], sent))]
     if not _ASKS_FOR_THE_LIST.search(body or ""):
-        return _short(found, "email")
+        return Asked(_short(found, "email"))
+    left_out = False
     for text in files:
         for row in _rows(text):
             what = next((value for head, value in row.items() if _WHAT.match(head)), "")
             due = next((value for head, value in row.items() if _DUE.match(head)), "")
             owner = next((value for head, value in row.items() if _OWNER.match(head)), "")
             status = next((value for head, value in row.items() if head.lower() == "status"), "")
-            if not what or not (day := _day(due, sent)) or _HAD.match(status):
+            if not what or (_HAD.match(status) and not _NOT_HAD.search(status)):
                 continue
             if owner and owner != "not listed" and names and not names & set(_NAME.findall(owner.lower())):  # an empty cell is written "not listed"
                 continue
+            if not (day := _day(due, sent)):  # ASAP, TBD, blank
+                left_out = True
+                continue
             found.append((what, day, f"{what}, due {day}"))
     if found and all(day < sent.isoformat() for _what, day, _line in found):
-        return []  # a record of days gone by, not a list of what is wanted
-    return _short(found, "file")
+        return Asked()  # a record of days gone by, not a list of what is wanted
+    listed = Asked(_short(found, "file"))
+    listed.some_left_out = left_out
+    return listed
 
 
 def _short(found: list, where: str) -> list:
