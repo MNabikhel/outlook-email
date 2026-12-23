@@ -7,7 +7,7 @@ from datetime import date
 import pytest
 
 
-from controller_inbox import asked
+from controller_inbox import asked, mail_words
 from controller_inbox.models import DocumentType
 from controller_inbox.the_day import the_day
 
@@ -75,3 +75,8 @@ def test_a_direct_debit_that_bounced_or_wants_something_of_you_is_still_yours(dr
 @pytest.mark.parametrize("typed", ["Who sent the offer of 1/2 price toner?", "What did we order of 3/4 inch pipe?"])
 def test_a_fraction_typed_to_the_chat_in_the_uk_is_not_a_date(typed):
     assert asked.day_first_dates(typed, "Europe/London") == typed
+
+
+def test_a_version_number_before_a_month_is_no_day():
+    assert mail_words.duty_day("The licence is due, see the version 2.5 May release notes.", as_of=date(2027, 3, 10)) is None
+    assert mail_words.duty_day("The licence is due 5 May.", as_of=date(2027, 3, 10)) == "2027-05-05"
