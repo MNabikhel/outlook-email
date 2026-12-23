@@ -21,6 +21,7 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from decimal import Decimal
 from functools import lru_cache
 
 from controller_inbox import bills, billing_period, company, fraud, invoices, memo, senders
@@ -104,6 +105,10 @@ class Bill:
     ends: bool = False  # it says it is the last one
     corrects: bool = False  # it says it takes the place of one sent before
     not_bill: bool = field(default=False, compare=False)
+    # What Bills to pay goes by to tell a part payment (``bills._pays_part``).
+    sender: str = ""
+    paid: tuple[Decimal, ...] = ()
+    in_parts: bool = False  # one part of a bill payable in parts, or a pay application
 
     @property
     def ref(self) -> tuple[str, str]:
@@ -211,7 +216,7 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
             id=email.id, key=one.key, day=day, received_at=email.received_at, vendor=vendor, goes_by=goes_by, amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"],
             number=one.number, dated=dated, period=period, work=billing_period.work_day(text, came), paper=text[:20_000].casefold(), sha256=bill["_sha256"], said=bill["_said"],
             conversation=bill["_conversation"], subject=own.subject or "", asks=asks or (bill["_reminds"] and one.file is None), counts=bill["counted"], ends=_is_last(f"{own.subject}\n{one.file_name}\n{text[:3000]}"),
-            corrects=bill["_corrects"],
+            corrects=bill["_corrects"], sender=bill["_from"], paid=bill["_paid"], in_parts=bool(bill["_part"] or bill["pay_app"]),
         ))
     return tuple(out)
 

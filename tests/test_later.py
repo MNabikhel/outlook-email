@@ -85,6 +85,17 @@ def test_one_with_no_date_that_came_back_is_on_today_until_it_is_dealt_with(load
     assert email.id not in {row["email_id"] for row in _digest(loaded, date(2026, 10, 5))["focus"]}
 
 
+def test_one_that_came_back_isnt_back_today_once_the_computer_clock_went_back_a_day(loaded):
+    email = _find(loaded, "Lakeside Tooling")
+    later.put_away(loaded, email.id, "2026-09-28", TODAY)
+    label = lambda day: next(row["label"] for row in _digest(loaded, day)["focus"] if row["email_id"] == email.id)  # noqa: E731
+    assert label(date(2026, 9, 28)) == "Back today"
+    # The clock is put right, a day earlier: it stays on Today (it comes back once), and doesn't say it is today's.
+    assert label(date(2026, 9, 27)) == "Back from Later"
+    assert loaded.counts()["later"] == 0
+    assert label(date(2026, 9, 28)) == "Back today", "on the day itself it says so again"
+
+
 def test_a_held_email_cant_be_put_away_and_one_held_since_is_back_at_once(loaded, settings):
     held = _find(loaded, "Updated wiring instructions")
     with pytest.raises(Invalid, match="possible payment fraud"):

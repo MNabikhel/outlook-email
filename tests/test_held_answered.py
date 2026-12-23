@@ -3,6 +3,7 @@ settled, and once you have said it is fraud no page asks you to verify it any mo
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import services, web
@@ -90,3 +91,30 @@ def test_marked_as_fraud_and_done_leaves_the_open_lists_and_stays_on_fraud_check
     assert found["kpis"]["fraud_alerts"] == 1 == store.counts()["fraud_alerts"]
     assert attachments_locked(store.get_email(email.id))
     assert [item["id"] for item in _api(client, "/api/fraud")["flagged"]] == [email.id]
+
+
+def test_nothing_asks_to_verify_an_email_you_marked_as_fraud(store, settings):
+    """Locked files, the file page, Put away and the spreadsheets say it is marked, not that a call is to make."""
+    from datetime import date
+
+    from controller_inbox import bills, fraud, later
+    from test_same_bill import read
+
+    held = read(store, settings, "x", sender="Vendor <ar@vendor.example>",
+                body="Our bank details have changed. Please send the payment to our new account 12345678, routing 021000021.\nInvoice number: V-1\nAmount due: $10.00\n")
+    assert "verify" in fraud.why_original_locked(store, store.get_email(held)).lower()
+    client = TestClient(web.create_app(settings, store), headers={"X-CloseDesk": "1"})
+    assert client.post(f"/api/mail/{held}/fraud", json={"choice": "fraud"}).status_code == 200
+    email = store.get_email(held)
+    said = [fraud.why_original_locked(store, email), fraud.why_file_locked(store, email, type("F", (), {"id": "none"})())]
+    with pytest.raises(services.Invalid) as refused:
+        later.put_away(store, held, "2099-01-04", date(2026, 1, 1))
+    said.append(str(refused.value))
+    said += [line for line in bills.as_csv(bills.board(store, settings, date(2026, 9, 22))).splitlines() if line.count(",") > 5 and "Held" in line]
+    for text in said:
+        assert "marked" in text.lower() and "verify" not in text.lower(), text
+    mail(store, settings, "F-9", body=HELD, paper="Invoice number: F-9\nTotal due: $5.00\n", sender="ar@other.example", name="Other Co")
+    paper = next(one.id for one in store.list_emails() if one.sender_email == "ar@other.example")
+    assert client.post(f"/api/mail/{paper}/fraud", json={"choice": "fraud"}).status_code == 200
+    box = client.get(f"/inbox/{paper}/files/1").text.split('class="warn-box">')[1].split("</p>")[0]
+    assert "marked this email as fraud" in box and "Verify" not in box

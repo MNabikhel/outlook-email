@@ -30,16 +30,16 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
-from controller_inbox.classify import DATA_FILE_EXTENSIONS, own_words
+from controller_inbox.classify import _INVITATION_REASONS, DATA_FILE_EXTENSIONS, own_words
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import new_since
 from controller_inbox.extract import extraction_failed
-from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, held_subject, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import CAUTION_FLAGS, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -48,6 +48,8 @@ from controller_inbox.local_llm import (
     ToolsUnsupported,
     WasThinking,
     ask_again_if_silent,
+    HeldSince,
+    sending_while_free,
     chat_with_tools,
     chat_load_size,
     check_model,
@@ -75,6 +77,7 @@ from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, AttachmentRec
 from controller_inbox.money import fmt_money
 from controller_inbox.patterns import when_used
 from controller_inbox.reading import ungrounded_amounts
+from controller_inbox.senders import billing_service
 from controller_inbox.store import Store, invoice_key
 
 log = logging.getLogger(__name__)
@@ -3076,6 +3079,8 @@ def answer_stream(
     opened = store.get_email(email_id) if email_id else None
 
     def whole(text: str) -> str:
+        if day is not None and uploads is None and opened is None:
+            text = morning_asks.whole(text, day)  # "today's payments?": the bills due today
         if opened is not None and uploads is None and bills_asked.of_open_aging(opened, text):
             return f"{text.rstrip(' ?.!')} on this aging?"
         # "summit balance", "pay run for Friday": not what the open email, or a file added to the chat, answers itself.
@@ -3091,6 +3096,11 @@ def answer_stream(
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
     focus = _unworded_rows(store, focus or [])
+    if uploads is None and opened is None and (where := morning_asks.pointer(question)):
+        yield {"type": "sources", "sources": [], "mode": "lookup"}
+        yield {"type": "delta", "text": where}
+        yield {"type": "done"}
+        return
     if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
         brought = store.get_emails(sent[1])
@@ -3203,8 +3213,11 @@ def answer_stream(
     # A task to enter a bill says it is on hold, or replaced by a corrected one, here as on Today and in Tasks.
     on_hold.refresh(store, settings, day)
     sources = [_unworded(replace(email, actions=on_hold.titled(store, email.actions)) if email.actions else email) for email in sources]
+    from controller_inbox import bills
+
+    sources = bills.as_shown(store, settings.tz, sources)  # of several invoices, those still to pay
     if came is not None:
-        came.emails = [_unworded(email) for email in came.emails]
+        came.emails = bills.as_shown(store, settings.tz, [_unworded(email) for email in came.emails])
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
@@ -3975,8 +3988,7 @@ def _had_longest_wait(state: dict, settings: Settings, exc: Exception) -> bool:
 HELD_MEANWHILE = "An email this answer was reading has just been held as possible payment fraud, so the answer stops here. Check that email by phone first."
 
 
-class HeldMeanwhile(Exception):
-    """An email the answer reads from was held after the question was asked: nothing more goes to the model."""
+HeldMeanwhile = HeldSince  # mail the answer is written from was held meanwhile: the model is sent nothing more
 
 
 def _calling(call: dict | None, messages: list[dict]) -> None:
@@ -3985,6 +3997,12 @@ def _calling(call: dict | None, messages: list[dict]) -> None:
         if (held := call.get("held")) is not None and held():
             raise HeldMeanwhile
         call.update(tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, started=time.monotonic())
+
+
+def _still_free(call: dict | None) -> dict:
+    """What a model call is given so that no retry of it sends mail held meanwhile (``sending_while_free``)."""
+    held = (call or {}).get("held")
+    return {"held": held} if held is not None else {}
 
 
 def _reading_text(ws: agent.Workspace, about_files: bool) -> str:
@@ -4071,7 +4089,8 @@ def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[d
         yield _reading_progress(state.get("store"), state["call"])
     # The reasoning of a model that thinks first comes too, to show as it streams: never part of the answer's text.
     raw = _Recorded(stream_text(
-        settings, messages, max_tokens=settings.chat_max_tokens, finished=finished, limit=_limit(state), thoughts=True
+        settings, messages, max_tokens=settings.chat_max_tokens, finished=finished, limit=_limit(state), thoughts=True,
+        **_still_free(state.get("call")),
     ))
     thought = False
     echoed = True
@@ -4317,7 +4336,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         _calling(ws.call, messages)
         ws.call.pop("loading", None)
         try:
-            return complete_text(settings, messages, limit=ws.wait or None, **options)
+            return complete_text(settings, messages, limit=ws.wait or None, **_still_free(ws.call), **options)
         finally:
             state["loaded"] = True
 
@@ -4367,7 +4386,9 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         messages = build_messages(question, ws.sources, budget=budget, files=files, **base)
         _calling(ws.call, messages)
         yield _reading_progress(ws.store, ws.call, written=reply_budget(settings, settings.chat_max_tokens))
-        draft = complete_text(settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None, finished=finished)
+        draft = complete_text(
+            settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None, finished=finished, **_still_free(ws.call)
+        )
     except EmptyReply:
         # A turn with no answer (a thinking model out of room) after the tools have read something: answer
         # from what was read below, rather than drop it all for the lookup answer.
@@ -4496,7 +4517,7 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished:
     for _step in range(agent.MAX_STEPS):
         _calling(ws.call, messages)
         yield _reading_progress(ws.store, ws.call, written=reply_budget(ws.settings, ws.settings.chat_max_tokens))
-        reply = chat_with_tools(ws.settings, messages, agent.TOOLS, max_tokens=ws.settings.chat_max_tokens, limit=ws.wait or None)
+        reply = chat_with_tools(ws.settings, messages, agent.TOOLS, max_tokens=ws.settings.chat_max_tokens, limit=ws.wait or None, **_still_free(ws.call))
         if not reply.calls:
             if finished is not None:
                 finished["reason"] = reply.finish
@@ -4571,7 +4592,8 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         messages = [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}]
         finished: dict = {}
         try:
-            text = _write_draft(settings, store, messages, finished)
+            with sending_while_free(lambda: _held_while_written(store, email) is not None):
+                text = _write_draft(settings, store, messages, finished)
             mode = "model"
             if finished.get("reason") == "length":
                 note = "The draft was cut off at the end: finish it before you send it."
@@ -4584,8 +4606,18 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
     if not text:
-        text = template_reply(email, careful=careful)
+        typed = instructions.strip()
+        other = bool(typed) and not _JUST_YES.fullmatch(typed)  # something else than yes is in the box
+        text = template_reply(email, careful=careful, other=other)
         mode = "template"
+        if other:
+            missing = "what you asked for isn't in it: add it yourself."
+            if note:
+                note = f"{note} {missing[0].upper()}{missing[1:]}"
+            elif llm_active(settings):
+                note = f"This is a starter template, so {missing}"
+            else:
+                note = f"With no model running, {missing}"
         note = note or "Starter template. Start a local model for a written draft."
     return _reply(email, text, mode, f"{CALL_FIRST_NOTE} {note}".strip() if careful else note)
 
@@ -4615,11 +4647,13 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     """The reply to "where is our payment?", from what is known (payment_questions.py). A model is asked only to work in
     what you typed, and is given that, the email and the plain reply: never the box, which has what stays inside."""
     plain, note = payment_questions.draft(box, _first_name(email.sender_name, email.sender_email))
+    # When the box says to check who they are first, the draft is not addressed anywhere new.
+    reply = functools.partial(_reply, redirect=not box["careful"])
     if not instructions:
-        return _reply(email, plain, "facts", note)
+        return reply(email, plain, "facts", note)
     ask_again_if_silent(settings)
     if not llm_active(settings):
-        return _reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
+        return reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
     theirs = f"Subject: {email.subject}\n\n{own_words(email.body_text or '')[:2500]}"
     ask = (
         f"Email from {email.sender_name or email.sender_email}\n{theirs}\n\nThe reply so far:\n\n{plain}\n\n"
@@ -4627,29 +4661,91 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     )
     finished: dict = {}
     try:
-        text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
+        with sending_while_free(lambda: _held_while_written(store, email) is not None):
+            text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
     except Exception as exc:  # any model failure leaves the plain reply
         why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
-        return _held_while_written(store, email) or _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+        return _held_while_written(store, email) or reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
     if safe := _held_while_written(store, email):
         return safe
     if finished.get("reason") == "length":
-        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")
+        return reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")
     if not text or not payment_questions.keeps_the_facts(text, plain, instructions):
-        return _reply(email, plain, "facts", f"{note} The model changed or added a fact, so this is the reply without what you asked for.")
-    return _reply(email, text, "facts", f"Written by your local model. {note}")
+        return reply(email, plain, "facts", f"{note} The model changed or added a fact, so this is the reply without what you asked for.")
+    return reply(email, text, "facts", f"Written by your local model. {note}")
 
 
-def _reply(email: EmailRecord, text: str, mode: str, note: str) -> dict[str, Any]:
-    if _automated(email):
-        note = "This came from an automated sender; replies usually go nowhere. " + note
+def _service_reply_to(email: EmailRecord) -> str:
+    """The address a billing service's email (Xero, QuickBooks, Bill.com) asks answers to go to, when it has no
+    caution and isn't held: a reply to the service itself reaches nobody. "" for any other email, as a Reply-To that
+    differs is also how fraudsters get the answer."""
+    to = (email.reply_to or "").strip()
+    flags = set(email.flags)
+    if not re.fullmatch(r"[^\s,;<>@]+@[^\s,;<>@]+", to) or to.lower() == (email.sender_email or "").strip().lower():
+        return ""
+    if attachments_locked(email) or flags & CAUTION_FLAGS:
+        return ""
+    return to if billing_service(domain_of(email.sender_email)) else ""
+
+
+def _reply(email: EmailRecord, text: str, mode: str, note: str, *, redirect: bool = True) -> dict[str, Any]:
+    address = _service_reply_to(email) if redirect else ""
+    if address:
+        note = f"This goes to {address}, where this email asks replies to go, not to {email.sender_email}, the billing service that sent it. Check that it is their address before you send. {note}"
+    else:
+        address = email.sender_email or ""
+        if _automated(email):
+            note = "This came from an automated sender; replies usually go nowhere. " + note
     subject = email.subject if email.subject.lower().startswith("re:") else f"Re: {email.subject}"
-    mailto = f"mailto:{quote(email.sender_email or '')}?subject={quote(subject)}&body={quote(text[:1500])}"
+    mailto = f"mailto:{quote(address)}?subject={quote(subject)}&body={quote(text[:1500])}"
     return {"mode": mode, "text": text, "mailto": mailto, "note": note}
 
 
-def template_reply(email: EmailRecord, *, careful: bool = False) -> str:
-    """A plain reply for this kind of email; ``careful``: one that confirms nothing."""
+# "Yes", "approve it": what was typed agrees with the starter reply.
+_AGREES = r"(?:yes|yep|sure|ok(?:ay)?|approved?(?: (?:it|this))?|agreed?|go ahead|looks good|sounds good)"
+_JUST_YES = when_used(rf"(?:please )?{_AGREES}(?:[ ,]+(?:please|thanks|{_AGREES}))*[.!]?", re.I)
+# Outlook's own subjects for an answer to an invitation, or for a meeting that is off.
+_ANSWER_OR_OFF = when_used(r"^\s*(?:(?:re|fw|fwd):\s*)*(?:accepted|declined|tentative(?:ly\s+accepted)?|cancell?ed(?:\s+event(?:\s+with\s+note)?)?)\s*:", re.I)
+_A_MEETING = r"(?:meeting|call|sync|interview|catch[- ]?up|session|review|1:1|one-on-one|invite|invitation)"
+# Outlook's and Google's own subject for an invitation, whatever its words say was cancelled before it.
+_INVITES = when_used(r"^\s*(?:(?:re|fw|fwd):\s*)*(?:updated\s+)?invitation\b", re.I)
+# What may stand between the meeting and "is cancelled": its day, time and who it is with. Not another thing that was
+# cancelled ("the call about the order that was cancelled", "the meeting room booking was cancelled").
+_OF_THE_MEETING = (
+    r"(?:(?:,(?=\s+(?:\d|(?:mon|tues|wednes|thurs|fri|satur|sun)day|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)))?\s+"
+    r"(?:with\s+(?:(?:the|our)\s+)?[\w'’-]+|the\s+\d{1,2}(?:st|nd|rd|th)"
+    r"|(?!(?:with|the|a|an|our|your|their|his|her|that|which|who|whose|about|of|why|because|where|whether|if|when|and|but|so|room|booking|link|line|order|invoice)\b)"
+    r"[\w:'’-]+)){0,8}?"
+)
+# "Our 2pm call tomorrow is cancelled", "I have to cancel our meeting". Not "if the call is cancelled".
+_CALLED_OFF = when_used(
+    rf"\b{_A_MEETING}\b{_OF_THE_MEETING}(?:\s+(?:is|has\s+been|was|got)|['’]s(?:\s+been)?)\s+(?:now\s+)?(?:cancell?ed|called\s+off)\b"
+    rf"|\b(?:cancell?ing|(?:have|had|need|going)\s+to\s+cancel|(?:i|we)(?:\s+have|['’]ve)?\s+cancell?ed)\s+(?:the|our|today['’]s|tomorrow['’]s|this|my)\s+"
+    rf"(?:[\w:'’-]+\s+){{0,3}}?{_A_MEETING}\b",
+    re.I,
+)
+# Before those words, ones that make them no news of this meeting: "if ...", "before cancelling", "since last week's
+# call was cancelled".
+_NOT_THIS_ONE = when_used(r"\b(?:if|unless|whether|in case|should (?:you|we)|when(?:ever)?)\b|\b(?:before|than|without|avoid)\s+$|\b(?:since|after)\s+(?:[\w'’]+\s+){0,3}$", re.I)
+
+
+def _asks_no_answer(email: EmailRecord) -> bool:
+    """Whether a meeting email is no invitation to accept: someone's answer to one, or word that it is off."""
+    if _ANSWER_OR_OFF.match(email.subject or "") or set(email.importance_reasons) & set(_INVITATION_REASONS.values()):
+        return True
+    if _INVITES.match(email.subject or "") or "Meeting invitation" in email.importance_reasons:
+        return False
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", own_words(email.body_text or "")):
+        low = sentence.lower()
+        off = _CALLED_OFF.search(sentence) if "cancel" in low or "called off" in low else None
+        if off and not _NOT_THIS_ONE.search(sentence[: off.start()]):
+            return True
+    return False
+
+
+def template_reply(email: EmailRecord, *, careful: bool = False, other: bool = False) -> str:
+    """A plain reply for this kind of email; ``careful``: one that confirms nothing. ``other``: the person typed
+    something that isn't a plain yes, so the reply neither approves nor accepts."""
     first = _first_name(email.sender_name, email.sender_email)
     invoice = email.extracted.primary_invoice
     middle = {
@@ -4662,6 +4758,10 @@ def template_reply(email: EmailRecord, *, careful: bool = False) -> str:
         DocumentType.AUDIT_REQUEST: "Thanks — we're pulling these together and will share them by [date].",
         DocumentType.EXPENSE_REPORT: "Thanks — I'll review the report and get back to you by [day].",
     }.get(email.category, "Thanks for your email. [Your reply here]")
+    if email.category == DocumentType.MEETING and _asks_no_answer(email):
+        middle = "Thanks for letting me know."
+    elif other and email.category in {DocumentType.APPROVAL_REQUEST, DocumentType.MEETING}:
+        middle = "Thanks for sending this over. [Your answer here]"
     if careful:
         middle = "Thanks. We have your email and will come back to you."
     return f"Hi {first},\n\n{middle}\n\nBest,\n[Your name]"

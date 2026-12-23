@@ -6,6 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReloa
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
@@ -617,6 +618,17 @@ window.addEventListener("beforeprint", () => {
   }, { once: true });
 });
 
+/** Grey shapes while a list is on its way. While new mail is being read it can take several seconds: said, then. */
+function waitingList() {
+  const box = h("div", null, skeletonList());
+  setTimeout(() => {
+    if (box.isConnected && S.meta && S.meta.job.state === "running")
+      box.prepend(h("p", { class: "muted small", role: "status" }, "CloseDesk is reading new mail, so this list takes a little longer."));
+  }, BUSY_SAID_MS);
+  return box;
+}
+const BUSY_SAID_MS = 2000;
+
 function renderItems() {
   const body = $(".list-body", listPane);
   if (!body) return;
@@ -626,7 +638,7 @@ function renderItems() {
     return;
   }
   if (!items) {
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   if (S.list.loading) {
@@ -635,7 +647,7 @@ function renderItems() {
       chip.classList.toggle("on", chip.dataset.filter === S.filter);
       chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     }
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   // A filter that is only there while it has rows, and has none left: back to all of them.
@@ -1216,6 +1228,24 @@ function drawEmail({ keepScroll = false } = {}) {
   if (give && document.activeElement === document.body) give();
 }
 
+/** In the place of an email that isn't here any more (the sample making way for your own mail, one deleted in
+    Outlook), with what was typed about it and not saved, so none of it goes without a word. */
+function goneView(id, retry = null) {
+  const view = errorView("That email isn't here any more.", retry);
+  const typed = typedAbout(id);
+  if (typed.length) view.append(h("p", null, "What you typed about it wasn't saved. Copy anything you still need:"));
+  for (const [what, words] of typed) view.append(h("label", { class: "gone-typed" }, what, h("textarea", { class: "draft-text", rows: "4", readonly: true }, words)));
+  return view;
+}
+
+/** The open email was removed: it leaves the screen. */
+function showGone(id) {
+  S.email = null;
+  chat.setScope(null);
+  document.title = "CloseDesk";
+  setReader(goneView(id), "error");
+}
+
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
@@ -1232,7 +1262,8 @@ async function showEmail(id, file, tab) {
     } catch (error) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
-        setReader(errorView(error.status === 404 ? "That email isn't here any more." : inSentence(error, (why) => `Couldn't open it (${why}).`), () => showEmail(id, file, tab)), "error");
+        const again = () => showEmail(id, file, tab);
+        setReader(error.status === 404 ? goneView(id, again) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
       }
       return null;
     }
@@ -1314,7 +1345,8 @@ async function refreshEmail() {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next check, or opening it again, shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next check, or opening it again, shows it */
   }
 }
 
@@ -1329,7 +1361,8 @@ async function reloadEmail(lists = false) {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next visit shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next visit shows it */
   }
   poll();
 }
@@ -2295,6 +2328,19 @@ function shortcutNote(meta) {
   if (meta.shortcut_note) toast(meta.shortcut_note, { ms: 20000 });
 }
 
+/** CloseDesk's folder is synced, on a network drive or open on another computer (app.html): kept as it is now on a
+    page left open. A warning that is new opens the line again if it was closed. */
+function folderWarnings(said = []) {
+  const box = $("#folder-warning");
+  const lines = Array.from(box.querySelectorAll("p"));
+  const shown = lines.map((line) => line.textContent);
+  if (shown.length === said.length && said.every((text, i) => text === shown[i])) return;
+  if (said.some((text) => !shown.includes(text))) box.open = true;
+  lines.forEach((line) => line.remove());
+  box.append(...said.map((text) => h("p", { role: "alert" }, text)));
+  box.hidden = !said.length;
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -2310,6 +2356,7 @@ async function poll() {
   try {
     const meta = await getJSON("/api/state");
     shortcutNote(meta);
+    folderWarnings(meta.folder_warnings);
     if (seq !== S.jobSeq) throw new Error("a job started while this was on its way: ask again");
     const before = S.meta;
     if (before && before.whose && !isMine(meta.whose || {}, before.whose)) {

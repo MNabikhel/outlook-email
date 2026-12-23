@@ -6,6 +6,7 @@ Nothing is worked out here: the bills, their holds and OKs, the sums and the ret
 
 from __future__ import annotations
 
+import dataclasses
 import difflib
 import re
 from dataclasses import dataclass, field
@@ -66,7 +67,7 @@ _SAID = set(
     """hold holds holding held ok okay okayed ok'd ok’d oked okd okays approve approves approved approval unapproved good cleared clear fine safe pay pays paid paying payment
     retainage withheld withholding subcontractor subcontractors sub subs match matche matches matched mismatch mismatche mismatches add adds agree tie wrong right correct incorrect
     duplicate duplicated copy copie twice double billed error mistake problem off figure number total put say said gave give why reason currently still already yet everyone everybody anybody somebody someone nobody colleague any
-    subs contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
+    ready subs contract job jobs across newest each every line back owe keep keeping kept waiting without missing except excluding besides other apart longer placed""".split()
 )
 MOST = 12  # bills an answer lists
 
@@ -424,7 +425,8 @@ _AND_IS_IT_LATE = when_used(
 # "What bills do I have to pay?", "what do we need to pay?", "list my bills": every bill to pay, as the page has them. Only
 # the whole question: a vendor, a day or an amount said with it has its own answer.
 _WHAT_TO_PAY = when_used(
-    rf"\W*(?:(?:what|which)\s+(?:{_BILLS}\s+)?(?:do|must)\s+(?:i|we)\s+(?:(?:have|need|got)\s+to\s+)?pay|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my|our)\s+{_BILLS})"
+    rf"\W*(?:(?:what|which)\s+(?:{_BILLS}\s+)?(?:do|must)\s+(?:i|we)\s+(?:(?:have|need|got)\s+to\s+)?pay|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my|our)\s+{_BILLS}"
+    r"|(?:is\s+there\s+)?anything\s+(?:i|we)\s+(?:have|need|got)\s+to\s+pay|what(?:['’]?s|\s+is)\s+waiting\s+(?:for\s+payment|to\s+be\s+paid))"
     r"(?:\s+(?:right\s+)?now)?\W*", _I)
 
 
@@ -1151,6 +1153,10 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
     if len(vendors) != 1:
         return None
     vendor = vendors[0]
+    # A bill a corrected invoice replaced isn't the one that came: the corrected one is, with its amount.
+    page = bills.board(store, settings, today)
+    replaced = {(row["id"], row["key"]) for row in (*(row for group in page["groups"] for row in group["bills"]), *page["extra"]) if row["replaced"]}
+    vendor = dataclasses.replace(vendor, bills=[one for one in vendor.bills if one.ref not in replaced])
     theirs = monthly_bills._once(one for one in vendor.bills if not one.not_bill and not one.asks and one.counts)
     if not theirs:
         return None

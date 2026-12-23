@@ -4,10 +4,12 @@ is offered and kept. And files read again for a new version: nothing already rea
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sqlite3
 from contextlib import closing
 from datetime import timedelta
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -152,6 +154,50 @@ def test_enter_starts_with_an_empty_board_and_isnt_asked_again(desk, mail, store
     assert cli.main(["run"]) == 0
     assert opened[0].counts()["emails"] == 0 and copy.is_file()
     assert cli.main(["run"]) == 0 and len(asked) == 1
+
+
+@pytest.mark.parametrize("answer", ["yy", "ye", "ja", "what?"])
+def test_a_slip_of_the_keys_begins_no_empty_board(desk, mail, store, monkeypatch, capsys, opened, answer):  # noqa: F811
+    backups.daily(store, desk)
+    missing(desk)
+    person(monkeypatch, answer)
+    assert cli.main(["run"]) == 1
+    assert not opened and not desk.db_path.exists() and "Nothing was changed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["put_back", "start_over"])
+def test_stopped_at_any_step_the_database_is_never_missing(desk, mail, store, monkeypatch, how):  # noqa: F811
+    """The window closed or the power off between two steps: the next start must find a database, old or new, not
+    none (which asks again, and there Enter begins an empty board)."""
+    copy = backups.daily(store, desk)
+    old = desk.db_path.read_bytes()
+    seen = []
+
+    def watched(real):
+        def step(*args, **kwargs):
+            seen.append(desk.db_path.is_file())
+            done = real(*args, **kwargs)
+            seen.append(desk.db_path.is_file())
+            return done
+
+        return step
+
+    for owner, name in ((os, "replace"), (os, "link"), (Path, "rename"), (Path, "unlink")):
+        monkeypatch.setattr(owner, name, watched(getattr(owner, name)))
+    aside = backups.put_back(desk, copy) if how == "put_back" else backups.start_over(desk)
+    assert seen and all(seen)
+    assert aside.read_bytes() == old
+
+
+def test_where_files_cant_have_two_names_the_old_database_is_copied_aside(desk, mail, store, monkeypatch):  # noqa: F811
+    copy = backups.daily(store, desk)
+    old = desk.db_path.read_bytes()
+
+    def cant(*_):
+        raise OSError("not supported")
+
+    monkeypatch.setattr(os, "link", cant)
+    assert backups.put_back(desk, copy).read_bytes() == old
 
 
 @pytest.mark.parametrize("ruin", [empty, missing])

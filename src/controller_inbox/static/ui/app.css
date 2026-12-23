@@ -241,6 +241,13 @@ code { font: calc(13px * var(--size)) var(--mono); }
 .list-pane { grid-area: list; }
 .reader-pane { grid-area: reader; }
 .chat { grid-area: chat; }
+/* The warning about CloseDesk's folder has its own row: the workspace takes what is left, and the warning scrolls in
+   itself when it is long (a phone, the largest text). Closing its line gives the room back. */
+body:has(> .folder-warning:not([hidden])) { display: flex; flex-direction: column; height: 100vh; height: 100dvh; }
+body:has(> .folder-warning:not([hidden])) > .ws { flex: 1 1 0; height: auto; min-height: 0; }
+.folder-warning { flex: none; max-height: 28vh; max-height: 28dvh; overflow-y: auto; padding: 8px 14px; background: var(--warn-soft); border-bottom: 2px solid var(--warn); overflow-wrap: anywhere; }
+.folder-warning summary { cursor: pointer; color: var(--warn); }
+.folder-warning p { margin: 4px 0; }
 .ws.doc .list-pane, .ws.wide .list-pane { display: none; }
 .ws.doc .reader-pane, .ws.wide .reader-pane { grid-column: 2 / 4; }
 
@@ -871,6 +878,9 @@ a.tr-card:hover, a.tr-card:focus-visible { background: var(--surface-2); }
 .rd-empty { height: 100%; min-height: 260px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); text-align: center; padding: 24px; }
 .rd-empty .ic { color: var(--faint); }
 .rd-empty p { margin: 0; }
+/* What was typed about an email that has gone: from the top, so a long one can be read from its start. */
+.rd-empty:has(.gone-typed) { justify-content: flex-start; height: auto; }
+.gone-typed { display: flex; flex-direction: column; gap: 4px; width: 100%; max-width: 560px; text-align: left; }
 .keys kbd { margin: 0 1px; }
 
 /* ---------- Attachment view: tabs, tables, text ---------- */
@@ -1234,7 +1244,11 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 
 .page-inner.set-layout { max-width: 1080px; display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 20px 28px; align-items: start; }
 .set-head { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; }
-.set-nav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 16px; padding-top: 2px; }
+/* Taller than the pane (large text, a low window): it scrolls by itself, so its last sections are within reach. */
+.set-nav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 16px; padding-top: 2px; max-height: calc(100vh - var(--top-h) - 8px); max-height: calc(100dvh - var(--top-h) - 8px); overflow-y: auto; }
+/* With the folder warning above, the workspace can be as little as the rest of its 28%. */
+body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var(--top-h) - 8px); max-height: calc(72dvh - var(--top-h) - 8px); }
+.set-nav > * { flex: none; }
 .set-nav-group { display: flex; flex-direction: column; gap: 1px; }
 .set-nav-heading { padding: 0 10px 4px; font-size: calc(12px * var(--size)); font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); }
 .set-nav-link { display: block; padding: 5px 10px; border-radius: var(--radius-sm); color: var(--text-2); font-size: calc(13px * var(--size)); text-decoration: none; transition: background var(--dur) var(--ease), color var(--dur) var(--ease); }
@@ -1357,6 +1371,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
   .page-inner.set-layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
   .set-nav { z-index: 2; flex-direction: row; gap: 6px; margin: 0 -16px; padding: 8px 16px; overflow-x: auto; background: var(--bg); border-bottom: 1px solid var(--border); scrollbar-width: none; }
   .set-nav::-webkit-scrollbar { display: none; }
+  body .set-nav, body:has(> .folder-warning) .set-nav { max-height: none; overflow-y: hidden; } /* a row here */
   .set-nav-group { display: contents; }
   .set-nav-heading { display: none; }
   .set-nav-link { flex: none; padding: 4px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: calc(13px * var(--size)); white-space: nowrap; }
@@ -1919,6 +1934,8 @@ dialog.update-ask progress { width: 100%; }
   .tag, .chip, .pill, .pill.imp-high, .pill.imp-low, .rail-count { background: none; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
   .tag-fraud, .tag-held, .tag-overdue, .tag-prio-critical, .pill.imp-critical { color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
   .ws, .ws.reading { display: block; height: auto; overflow: visible; }
+  body:has(> .folder-warning:not([hidden])) { display: block; height: auto; }
+  body > .folder-warning { display: none; }
   .ws .list-pane, .ws .reader-pane { display: block; height: auto; overflow: visible; border: 0; }
   .ws.reading .list-pane, .ws .reader-pane:has(> .rd-empty) { display: none; }
   .list-body, .grid-wrap, .xl-scroll, .text-file, .vision-first, .vision-reading, .md-copy { height: auto; max-height: none; overflow: visible; }

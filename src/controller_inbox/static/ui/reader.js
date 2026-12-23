@@ -588,7 +588,7 @@ function coding(d, ctx) {
             )
           )
         )
-      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
+      : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, and no description matches what was bought.` : c.warnings.length ? c.warnings.join(" ") : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "On the invoice but not in your workbook: ", c.unlisted.join(", ")) : null,
     h(
@@ -961,8 +961,10 @@ function findings(d, ctx) {
 
 /** Take back the correction of another email that this one is filed by. */
 async function forgetLesson(d, ctx) {
+  const release = Boolean(d.lesson.frees);
+  if (release && !(await askFirst("Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had."))) return;
   try {
-    toast((await postJSON(`/api/lessons/${enc(d.lesson.id)}/forget`)).message, { tone: "ok", ms: 8000 });
+    toast((await postJSON(`/api/lessons/${enc(d.lesson.id)}/forget`, { release })).message, { tone: "ok", ms: 8000 });
     ctx.reload(true);
   } catch (error) {
     toast(error.message, { tone: "error" });

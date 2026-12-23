@@ -15,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from controller_inbox.actions import marked_fraud
 from controller_inbox import fraud
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
@@ -91,6 +92,8 @@ def put_away(store: Store, email_id: str, until: str, today: date, *, undo: bool
     if not until:
         store.set_later(email_id, "", back="" if undo else today.isoformat())
         return Put("It is back.", "later-back")
+    if fraud.attachments_locked(email) and marked_fraud(email.flags):
+        raise Invalid("You marked this email as fraud, so it stays in sight.", notice="later-marked")
     if fraud.attachments_locked(email):
         raise Invalid("This email is held as possible payment fraud, so it stays in sight. Check it by phone first.", notice="later-held")
     try:

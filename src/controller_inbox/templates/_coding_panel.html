@@ -4,10 +4,10 @@
 <section class="{{ coding_class }} coding {{ coding.status }}" id="coding">
   <div class="coding-head">
     <h3>AP coding</h3>
-    <span class="coding-state {{ 'waiting' if coding.status == 'unmatched' and not codebook.codes and not codebook.warnings else coding.status }}">
+    <span class="coding-state {{ 'waiting' if coding.status == 'unmatched' and not codebook.codes and not codebook.failed else coding.status }}">
       {%- if coding.status == 'confirmed' %}Confirmed{% if coding.decided_at %} · {{ coding.decided_at | shortdt }}{% endif %}
       {%- elif coding.status == 'suggested' %}Suggested · check and confirm
-      {%- elif not codebook.codes and not codebook.warnings %}Waiting for your codes
+      {%- elif not codebook.codes and not codebook.failed %}Waiting for your codes
       {%- else %}No code found{% endif -%}
     </span>
   </div>
@@ -27,6 +27,8 @@
   </ul>
   {% elif codebook.codes %}
   <p class="muted">None of your {{ codebook.codes | length }} cost codes is written on this invoice, and no description matches what was bought. Choose one with <b>Choose a code</b>.</p>
+  {% elif codebook.warnings %}
+  {% for warning in codebook.warnings %}<p class="warn-box">{{ warning }}</p>{% endfor %}
   {% else %}
   <p class="muted">Your cost code workbook is empty. Fill it in from the <a data-full href="/coding">AP coding</a> page, and this invoice is checked against it.</p>
   {% endif %}
