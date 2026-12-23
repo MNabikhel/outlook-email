@@ -53,3 +53,56 @@ def test_a_summary_line_with_a_made_up_day_or_amount_is_dropped():
     text = "Lease. Rent is 1,200.00 a month, due October 1, 2026."
     draft = "- Rent is 1,200.00 a month.\n- Payment is due November 9, 2026.\n- 押金为99999元。"
     assert file_summaries._checked(draft, "lease.pdf", text) == "- Rent is 1,200.00 a month."
+
+
+@pytest.mark.parametrize("answer", [
+    "Of the 3, 1 may be overdue.", "Bills due: 2 may need a phone check first.", "The 2 march-end items aren't due yet.",
+    "Nothing was due yesterday, October 16.", "Nothing more is due this week, which ends Sunday, October 18.",
+])
+def test_a_verb_or_a_day_counted_from_today_is_no_made_up_day(answer):
+    assert _checks(answer) == [], answer
+
+
+@pytest.mark.parametrize("answer,terms", [
+    ("It is due by November 1.", "Please pay within 30 days."), ("Payment is due on November 16.", "Terms: net 45."),
+    ("Zahlung fällig am 16. Oktober.", "Zahlbar innerhalb von 14 Tagen."),
+])
+def test_a_due_day_worked_out_from_the_terms_is_not_warned(answer, terms):
+    assert answer_check.review(answer, material=[*MATERIAL, terms], files=[]).checks == [], answer
+
+
+def test_a_day_the_terms_do_not_give_is_still_said():
+    assert answer_check.review("It is due by November 9.", material=[*MATERIAL, "Please pay within 30 days."], files=[]).checks
+
+
+def test_a_document_number_read_in_a_file_name_is_not_warned():
+    assert answer_check.review("It is invoice #58213.", material=["Attachments: Invoice_58213.pdf"], files=[]).checks == []
+
+
+@pytest.mark.parametrize("answer", [
+    "Ich habe gesehen, dass du die Rechnung als bezahlt markiert hast.", "Ich habe Ihnen unten die drei Rechnungen markiert.",
+    "Ich habe dir die Liste gesendet.", "Te he enviado la lista arriba.", "我已将列表发送给您。", "I've marked the dates below for you.",
+])
+def test_showing_or_telling_the_user_is_not_a_change(answer):
+    assert not assistant.claimed_changes(answer, "what needs me?"), answer
+
+
+@pytest.mark.parametrize("answer", ["I've marked the invoice as paid.", "I marked your bill paid.", "I've marked them."])
+def test_marking_a_bill_is_still_a_claim(answer):
+    assert assistant.claimed_changes(answer, "is it paid?"), answer
+
+
+@pytest.mark.parametrize("answer", [
+    "Nothing is due until after the 2 Jan holiday.", "Pay by October 17 so no late fee applies from October 18.",
+])
+def test_a_holiday_or_the_day_after_the_deadline_is_no_made_up_due_day(answer):
+    assert _checks(answer) == [], answer
+
+
+@pytest.mark.parametrize("answer", ["Ich habe nichts bezahlt.", "Ich habe nie etwas gesendet."])
+def test_saying_nothing_was_done_in_german_is_not_a_claim(answer):
+    assert not assistant.claimed_changes(answer, "bezahlt?"), answer
+
+
+def test_a_made_up_german_day_written_with_a_dot_is_said():
+    assert _checks("Die Rechnung ist am 3. Oktober fällig.")
