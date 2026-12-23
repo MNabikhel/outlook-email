@@ -127,7 +127,13 @@ make_managed() {
   tmp="$(mktemp -d)" || return 1
   managed_environment "$tmp/venv"
   made=$?
+  # Another person's set-up isn't replaced, even when asked for a Python.
+  if [ "$made" -eq 0 ]; then
+    "$tmp/venv/bin/python" scripts/launch.py --whose-environment
+    if [ $? -eq 78 ]; then made=4; fi
+  fi
   rm -rf "$tmp"
+  if [ "$made" -eq 4 ]; then return 4; fi
   [ "$made" -eq 0 ] || return 1
   # The one there is steps aside until the new one is made (a full disk can stop it), and comes back if it isn't.
   rm -rf .venv-before
@@ -180,6 +186,7 @@ while [ "$tries" -lt 3 ]; do
     # Asked for: the environment is made again, with the downloaded Python.
     make_managed
     made_it=$?
+    if [ "$made_it" -eq 4 ]; then finish 1; fi             # launch.py said whose set-up it is
     if [ "$made_it" -eq 3 ]; then
       echo
       echo "Close CloseDesk first: it is open, and its set-up can't be replaced meanwhile."
@@ -197,9 +204,14 @@ while [ "$tries" -lt 3 ]; do
     PY=.venv/bin/python
   else
     # No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
-    [ -d .venv ] && export CLOSEDESK_AGAIN=1
-    rm -rf .venv 2>/dev/null
     PY="$(find_python)" || no_python
+    if [ -d .venv ]; then
+      # In a folder two people can write in, it can be the other one's, whose Python this one can't run.
+      "$PY" scripts/launch.py --whose-environment
+      if [ $? -eq 78 ]; then finish 1; fi
+      export CLOSEDESK_AGAIN=1
+    fi
+    rm -rf .venv 2>/dev/null
   fi
   [ -n "$UV" ] && export CLOSEDESK_UV="$UV"
   "$PY" scripts/launch.py ${args[@]+"${args[@]}"}
