@@ -776,16 +776,18 @@ _RUNS_ON = when_used(r"\b(?:is|are|be|been|being|was|as|not|un|marked|mark|get|g
 _A_STATEMENT = when_used(r"(?:[a-z]+\s+)?statement(?:\s+of\s+account)?", re.IGNORECASE)
 
 
-def stamped_paid(text: str) -> bool:
-    """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
-    of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
-    other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
-    one of its rows', and counts only as a stamp under its total that says how it was paid."""
+# "Paid by check" or "Paid with credit card" with nothing more, not in capitals: a stamp, or a printed choice of how to pay.
+_MAY_BE_A_CHOICE = when_used(r"[\s*=|<>~-]{0,20}(?-i:[Pp]aid)\s+(?i:(?:by|with|via)\s+(?:check|cheque|cash|(?:(?:credit|debit)\s+)?card))[\s.]*")
+
+
+def _stamp_line(text: str) -> tuple[str, bool]:
+    """The line of a bill that says it is paid, and whether it may only be a choice of how to pay; ("", False) for none."""
     lines = [line for line in (line.strip() for line in (text or "")[:60_000].split("\n")) if line and len(line) <= 200]
     a_list = any(_A_STATEMENT.fullmatch(line) for line in lines)
     totals: list[float] = []
     due: list[float] = []
     stamp = None
+    said = ""
     for n, line in enumerate(lines):
         if total := _TOTAL_PRINTED.search(line):
             figure = float(total.group("sum").replace(",", ""))
@@ -808,14 +810,31 @@ def stamped_paid(text: str) -> bool:
                 continue
             if _RUNS_ON.search(before) or after[:1].islower() or _STAMP.fullmatch(before) or _STAMP.fullmatch(after):
                 continue
-        stamp = bare or found
+        stamp, said = bare or found, line
     if stamp is None or not totals:
-        return False
+        return "", False
     whole = max(totals)
     paid = stamp.groupdict().get("sum")
     if paid and float(re.sub(r"[^\d.]", "", paid.lstrip(" :-"))) != whole:
-        return False
-    return not any(figure < whole for figure in due)  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+        return "", False
+    if any(figure < whole for figure in due):  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+        return "", False
+    return said.strip(" *=|<>~-"), _MAY_BE_A_CHOICE.fullmatch(said) is not None
+
+
+def stamped_paid(text: str) -> bool:
+    """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
+    of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
+    other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
+    one of its rows', and counts only as a stamp under its total that says how it was paid."""
+    said, unsure = _stamp_line(text)
+    return bool(said) and not unsure
+
+
+def may_be_paid(text: str) -> str:
+    """The line of a bill that may say it is paid, or may be how to pay it ("Paid by check"); else ""."""
+    said, unsure = _stamp_line(text)
+    return said if unsure else ""
 
 
 def paid_already(head: str, text: str) -> bool:

@@ -415,10 +415,21 @@ def personal_handover(own: str) -> re.Match[str] | None:
     return found if found and _AT_A_BANK.search(own) and not _NOT_PAID_TO.search(own) else None
 
 
+# The account itself is kept out of the email, to be had by answering or ringing: "we'll give you the new account over
+# the phone", "reply and we will send the new coordinates".
+_NEW_TO_COME = when_used(
+    r"\bwe(?:['’]ll|\s+will|\s+can)\s+(?:then\s+)?(?:send|give|share|provide|read)\s+(?:you\s+)?(?:the|our)\s+(?:new|updated)\s+"
+    r"(?:(?:bank(?:ing)?|payment|remittance)\s+(?:account|details|information|coordinates)|account\b(?!\s+(?:manager|team|rep))|coordinates\b)",
+    re.I,
+)
+
+
 def another_account(own: str) -> re.Match[str] | None:
     """Money said to go somewhere new in words the bank-change wording misses: a colleague passing on an account
     ("the new account for them is …, at …"), or "our old account is shut", "payments should now go to …"."""
     if found := _DO_NOT_USE.search(own) or _CHEQUES_ELSEWHERE.search(own):
+        return found
+    if (found := _NEW_TO_COME.search(own)) and not _NOT_PAID_TO.search(own):
         return found
     if _OVER.search(own) and (found := _BACK_TO.search(own)) and not _THEY_WILL.search(own[max(0, found.start() - 60) : found.end()]):
         return found

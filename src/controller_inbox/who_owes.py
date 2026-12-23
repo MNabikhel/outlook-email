@@ -38,6 +38,40 @@ _NOT_THIS_ONE = when_used(r"\b(?:previous|prior|opening|beginning|starting|last|
 _FIGURE = when_used(r"(?<![\d/.,-])\d[\d,]{0,14}\.\d\d(?!\d)")
 
 
+# What may stand before "balance due" or "amount due" where the sum is what the whole bill comes to ("Your current total
+# balance due"). Any other word says it is only a part of it ("Tax amount due", "Retainage balance due", "Credit balance").
+_OF_THE_WHOLE = frozenset("total current net new remaining outstanding unpaid open closing ending final account invoice now statement customer".split())
+_SAID_TO_YOU = frozenset("your the a an this and is shows show of now has have with".split())
+_WORDS_END = when_used(r"[|:;.!?()\[\]]|\d|\s[-\u2013\u2014]\s")
+
+
+def about_the_whole(before: str, after: str = "") -> bool:
+    """Whether a sum said to be due is the whole bill's: ``before`` is what stands on its line in front of "amount due" or
+    "balance", ``after`` what follows those words."""
+    if re.match(r"(?i)\s*(?:on|for|from)\s+(?!\d)", after):
+        return False
+    words = re.findall(r"[a-z'\u2019]+", _WORDS_END.split(before[-200:])[-1].lower())
+    while words and words[-1] in _OF_THE_WHOLE:
+        words.pop()
+    return not words or words[-1] in _SAID_TO_YOU
+
+
+# A sum said to be due, with its figure straight after it.
+_DUE_SUM = when_used(
+    r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?P<minus>[-\u2212(])?\s*(?:US\$|CA\$|[$\u20ac\u00a3]|USD|CAD|EUR|GBP)?\s*(?P<figure>\d[\d,]{0,15}[.,]\d\d)(?!\d)", re.IGNORECASE)
+
+
+def says_nothing_due(text: str) -> bool:
+    """Whether a bill says that nothing is due: the last sum it gives as due for the whole bill is 0.00. A zero for a part
+    of it (tax, a late fee, an earlier balance) says nothing about the bill."""
+    nothing = False
+    for found in _DUE_SUM.finditer(text or ""):
+        before = text[text.rfind("\n", 0, found.start()) + 1 : found.start()]
+        if about_the_whole(before):
+            nothing = not found["minus"] and not found["figure"].strip("0.,")
+    return nothing
+
+
 def ends_at_zero(text: str) -> bool:
     """Whether a bill or a statement comes to nothing: "BALANCE DUE $0.00", with no other sum due on it. The figure is the
     last one on the line, also where the page was read as a table ("BALANCE DUE | As of 09/20/2026: 0.00")."""
@@ -49,7 +83,7 @@ def ends_at_zero(text: str) -> bool:
         figures = _FIGURE.findall(line, said.end())
         if figures and float(figures[-1].replace(",", "")) != 0:
             return False
-        zero = zero or bool(figures)
+        zero = zero or (bool(figures) and about_the_whole(line[: said.start()], line[said.end() :]))
     return zero
 
 

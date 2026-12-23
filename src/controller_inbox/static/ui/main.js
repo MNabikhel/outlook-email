@@ -6,6 +6,7 @@ import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReloa
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
@@ -583,8 +584,11 @@ function refreshHeader() {
   // The box being typed in and the quick filters stay as they are (renderItems counts those); the title, its links and
   // the line under it are drawn again, with the keys left where they were.
   const at = document.activeElement;
-  const link = at && $(".list-title", old).contains(at) ? at.getAttribute("href") : "";
+  const inTitle = Boolean(at) && $(".list-title", old).contains(at);
+  const link = inTitle ? at.getAttribute("href") : "";
+  const onHeading = inTitle && at.tagName === "H1";
   $(".list-title", old).replaceWith($(".list-title", fresh));
+  if (onHeading) takeKeys($(".list-title h1", old));
   if (link) $(`.list-title a[href="${CSS.escape(link)}"]`, old)?.focus({ preventScroll: true });
   const said = $(".list-sub", fresh);
   $(".list-sub", old)?.remove();
@@ -614,6 +618,17 @@ window.addEventListener("beforeprint", () => {
   }, { once: true });
 });
 
+/** Grey shapes while a list is on its way. While new mail is being read it can take several seconds: said, then. */
+function waitingList() {
+  const box = h("div", null, skeletonList());
+  setTimeout(() => {
+    if (box.isConnected && S.meta && S.meta.job.state === "running")
+      box.prepend(h("p", { class: "muted small", role: "status" }, "CloseDesk is reading new mail, so this list takes a little longer."));
+  }, BUSY_SAID_MS);
+  return box;
+}
+const BUSY_SAID_MS = 2000;
+
 function renderItems() {
   const body = $(".list-body", listPane);
   if (!body) return;
@@ -623,7 +638,7 @@ function renderItems() {
     return;
   }
   if (!items) {
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   if (S.list.loading) {
@@ -632,7 +647,7 @@ function renderItems() {
       chip.classList.toggle("on", chip.dataset.filter === S.filter);
       chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     }
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   // A filter that is only there while it has rows, and has none left: back to all of them.
@@ -702,7 +717,11 @@ function renderItems() {
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
+    // The last row went with the keys on it (brought back from Later, say): they go to the list's heading.
+    const held = body.contains(document.activeElement);
     replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more, foot);
+    const heading = held && $("h1", listPane);
+    if (heading) takeKeys(heading);
     drawPosition();
     return;
   }
@@ -1209,6 +1228,24 @@ function drawEmail({ keepScroll = false } = {}) {
   if (give && document.activeElement === document.body) give();
 }
 
+/** In the place of an email that isn't here any more (the sample making way for your own mail, one deleted in
+    Outlook), with what was typed about it and not saved, so none of it goes without a word. */
+function goneView(id, retry = null) {
+  const view = errorView("That email isn't here any more.", retry);
+  const typed = typedAbout(id);
+  if (typed.length) view.append(h("p", null, "What you typed about it wasn't saved. Copy anything you still need:"));
+  for (const [what, words] of typed) view.append(h("label", { class: "gone-typed" }, what, h("textarea", { class: "draft-text", rows: "4", readonly: true }, words)));
+  return view;
+}
+
+/** The open email was removed: it leaves the screen. */
+function showGone(id) {
+  S.email = null;
+  chat.setScope(null);
+  document.title = "CloseDesk";
+  setReader(goneView(id), "error");
+}
+
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
@@ -1225,7 +1262,8 @@ async function showEmail(id, file, tab) {
     } catch (error) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
-        setReader(errorView(error.status === 404 ? "That email isn't here any more." : inSentence(error, (why) => `Couldn't open it (${why}).`), () => showEmail(id, file, tab)), "error");
+        const again = () => showEmail(id, file, tab);
+        setReader(error.status === 404 ? goneView(id, again) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
       }
       return null;
     }
@@ -1307,7 +1345,8 @@ async function refreshEmail() {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next check, or opening it again, shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next check, or opening it again, shows it */
   }
 }
 
@@ -1322,7 +1361,8 @@ async function reloadEmail(lists = false) {
     S.email = d;
     redrawEmail();
   } catch (error) {
-    /* the next visit shows it */
+    if (error.status === 404 && S.email && S.email.id === id) showGone(id);
+    /* anything else: the next visit shows it */
   }
   poll();
 }
@@ -2124,12 +2164,22 @@ function setBill(item, mark) {
 
 /** A bill to pay after all: Undo, and Put back in "Taken off this list". */
 async function putBillBack(bill, button) {
-  if (button) button.disabled = true;
+  // Busy, not switched off, which would drop the keys.
+  if (button && button.getAttribute("aria-disabled")) return;
+  if (button) button.setAttribute("aria-disabled", "true");
   try {
     billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+    // Pressed from the keys, its button goes with it: on to the restored row, where Enter only opens it. Never to the
+    // next Put back.
+    if (button && button.matches(":focus-visible") && S.list?.spec.kind === "bill") {
+      await ensureList(S.list.spec.key, { force: true, quiet: true });
+      S.sel = `${bill.id}#${bill.key || ""}`;
+      updateSelection();
+      focusList();
+    }
     return true;
   } catch (error) {
-    if (button) button.disabled = false;
+    if (button) button.removeAttribute("aria-disabled");
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
@@ -2278,6 +2328,19 @@ function shortcutNote(meta) {
   if (meta.shortcut_note) toast(meta.shortcut_note, { ms: 20000 });
 }
 
+/** CloseDesk's folder is synced, on a network drive or open on another computer (app.html): kept as it is now on a
+    page left open. A warning that is new opens the line again if it was closed. */
+function folderWarnings(said = []) {
+  const box = $("#folder-warning");
+  const lines = Array.from(box.querySelectorAll("p"));
+  const shown = lines.map((line) => line.textContent);
+  if (shown.length === said.length && said.every((text, i) => text === shown[i])) return;
+  if (said.some((text) => !shown.includes(text))) box.open = true;
+  lines.forEach((line) => line.remove());
+  box.append(...said.map((text) => h("p", { role: "alert" }, text)));
+  box.hidden = !said.length;
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -2293,6 +2356,7 @@ async function poll() {
   try {
     const meta = await getJSON("/api/state");
     shortcutNote(meta);
+    folderWarnings(meta.folder_warnings);
     if (seq !== S.jobSeq) throw new Error("a job started while this was on its way: ask again");
     const before = S.meta;
     if (before && before.whose && !isMine(meta.whose || {}, before.whose)) {
@@ -2878,7 +2942,16 @@ document.addEventListener("keydown", (event) => {
     goPending = 0;
     if (GO[key]) {
       event.preventDefault();
+      const nowhere = document.activeElement === document.body;
       navigate(GO[key]);
+      // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
+      if (nowhere && !ws.classList.contains("doc") && listPane.offsetParent) {
+        if ($(".items", listPane)) focusList();
+        else {
+          S.toList = true;
+          listPane.focus({ preventScroll: true });
+        }
+      }
     }
     return;
   }

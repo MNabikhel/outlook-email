@@ -27,6 +27,7 @@ from controller_inbox.models import (
     EmailRecord,
     ExtractedFields,
     Importance,
+    amount_on_lists,
     plain_reasons,
     plain_summary,
 )
@@ -673,6 +674,7 @@ class Store:
         conn.create_function("fold", 1, _fold, deterministic=True)
         conn.create_function("invoice_key", 1, _invoice_key, deterministic=True)
         conn.create_function("has_word", 2, _has_word, deterministic=True)
+        conn.create_function("shows_amount", 2, _shows_amount, deterministic=True)
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
         return conn
@@ -2024,6 +2026,12 @@ class Store:
                 "SELECT substr(received_at, 1, 10) AS day, MIN(received_at) FROM emails WHERE COALESCE(received_at, '') != '' GROUP BY day ORDER BY day DESC"
             )]
 
+    def mail_span(self) -> tuple[str, str]:
+        """When the first mail came and the latest one, as stored (UTC): "" and "" with none."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT MIN(received_at), MAX(received_at) FROM emails WHERE COALESCE(received_at, '') != ''").fetchone()
+        return row[0] or "", row[1] or ""
+
     def answer_copy(self, email_id: str, others: list[str], answer: str) -> None:
         """Remember whether this email's invoice is the ``others``' ("same") or a bill of its own ("different")."""
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -2188,13 +2196,20 @@ class Store:
                 return False
             self.set_action_status(action_id, "open", conn=conn)
             self.set_state(f"reopened:{action_id}", "", conn=conn)
-            if not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
+            # One closed with its bill (Bills to pay): that bill is to pay again, or it is open and its bill nowhere.
+            marks = [dict(mark) for mark in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (row["email_id"],))
+                     if action_id in _ids(mark["tasks"])]
+            for mark in marks:
+                conn.execute("DELETE FROM bill_marks WHERE email_id = ? AND bill = ?", (row["email_id"], mark["bill"]))
+            if marks:  # for Undo
+                self.set_state(f"reopened:{action_id}", json.dumps({"marks": marks}), conn=conn)
+            if not marks and not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
                 return True
             was = conn.execute(
                 "SELECT done_at, done_tasks, done_later, later_back FROM emails WHERE id = ? AND COALESCE(done_at, '') != ''", (row["email_id"],)
             ).fetchone()
             if was:  # for Undo (``undo_reopen``)
-                self.set_state(f"reopened:{action_id}", json.dumps(dict(was)), conn=conn)
+                self.set_state(f"reopened:{action_id}", json.dumps({**dict(was), "marks": marks}), conn=conn)
             # One that had come back from Later says so again, and is on Today however old it is.
             back = self._put_by(conn, row["email_id"])["done_later"][1]
             conn.execute(
@@ -2214,8 +2229,12 @@ class Store:
             if not was or row is None:
                 return None
             conn.execute("UPDATE action_items SET status = 'done' WHERE id = ?", (action_id,))
-            conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_back = ? WHERE id = ?",
-                         (was["done_at"], was["done_tasks"], was["done_later"], was["later_back"], row["id"]))
+            if "done_at" in was:
+                conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_back = ? WHERE id = ?",
+                             (was["done_at"], was["done_tasks"], was["done_later"], was["later_back"], row["id"]))
+            for mark in was.get("marks") or []:
+                conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
+                             (mark["email_id"], mark["bill"], mark["mark"], mark["tasks"], mark["at"]))
             self.set_state(f"reopened:{action_id}", "", conn=conn)
             return row["id"]
 
@@ -2228,6 +2247,19 @@ class Store:
                 for row in conn.execute(f"SELECT email_id, bill, mark, at FROM bill_marks WHERE email_id IN ({marks})", chunk):
                     out.setdefault(row["email_id"], {})[row["bill"]] = {"mark": row["mark"], "at": row["at"] or ""}
         return out
+
+    def marked_bill_of(self, action_id: str) -> tuple[str, str] | None:
+        """The email and the bill a task was closed with in Bills to pay."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT b.email_id, b.bill, b.tasks FROM bill_marks b JOIN action_items a ON a.email_id = b.email_id WHERE a.id = ?",
+                                (action_id,)).fetchall()
+        return next(((row["email_id"], row["bill"]) for row in rows if action_id in _ids(row["tasks"])), None)
+
+    def mark_done_with_email(self, email_id: str, bill: str, tasks: list[str]) -> None:
+        """A bill that was done when its email was keeps that, with its time, and its tasks, once the email isn't done."""
+        with self.connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) SELECT id, ?, 'done', ?, done_at FROM emails"
+                         " WHERE id = ? AND COALESCE(done_at, '') != ''", (bill, json.dumps(tasks), email_id))
 
     def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str]) -> int:
         """Remember one bill of an email as done or not a bill, and close its own ``tasks``. How many were open."""
@@ -2817,6 +2849,19 @@ class Store:
                 (message_id, source, limit),
             ).fetchall()
         return [row["id"] for row in rows]
+
+    def sample_files(self) -> dict[str, list[tuple[str, str]]]:
+        """The sample's emails, each with the name and fingerprint of every file it came with."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT e.id, a.filename, a.sha256 FROM emails e LEFT JOIN attachments a ON a.email_id = e.id WHERE e.source = 'demo'"
+            ).fetchall()
+        sample: dict[str, list[tuple[str, str]]] = {}
+        for row in rows:
+            files = sample.setdefault(row["id"], [])
+            if row["filename"]:
+                files.append((row["filename"], row["sha256"] or ""))
+        return sample
 
     def clear_sample(self) -> int:
         """Remove the sample mailbox (and its digests) so real mail starts on a clean board."""
@@ -4366,7 +4411,9 @@ _TEACHES = (
 QUICK_FILTERS = {
     "high": "importance IN ('critical', 'high')",
     "files": "EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id)",
-    "money": "json_valid(extracted) AND (json_array_length(extracted, '$.amounts') > 0 OR json_extract(extracted, '$.taught.total.value') IS NOT NULL)",
+    # Only a row with a figure somewhere is worked out in full (``_shows_amount``): the others can't show one.
+    "money": "CASE WHEN json_valid(extracted) AND (json_array_length(extracted, '$.amounts') > 0 OR json_extract(extracted, '$.payable') IS NOT NULL"
+    " OR json_extract(extracted, '$.taught.total.value') IS NOT NULL) THEN shows_amount(extracted, category) ELSE 0 END",
     "tasks": "EXISTS (SELECT 1 FROM action_items t WHERE t.email_id = emails.id AND t.status = 'open')",
     "flagged": f"({_HELD_SQL} OR flags LIKE '%\"payment_caution\"%')",
 }
@@ -4802,6 +4849,12 @@ def _invoice_key(text: str | None) -> str | None:
         return text
     key = re.sub(r"^([^\W\d_]*)[\W_]*0*(?=\d)", r"\1", text.casefold().strip())
     return re.sub(r"[\W_]+", "-", key).strip("-")
+
+
+def _shows_amount(extracted: str, category: str) -> bool:
+    """Whether a list shows an amount for a stored email (models.amount_on_lists). Registered as shows_amount()."""
+    fields = ExtractedFields.from_dict(json.loads(extracted))
+    return amount_on_lists(DocumentType(category), fields) is not None
 
 
 def _like_escape(text: str) -> str:

@@ -3,7 +3,7 @@
    Each change goes to the same server code as the classic form; the page is then drawn again from what the
    server says now, with a line under the change saying what happened. */
 
-import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast, confirmAfterKeys } from "./dom.js";
+import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast, confirmAfterKeys, askFirst } from "./dom.js";
 import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 
@@ -323,6 +323,8 @@ export function createSettings(ctx) {
           { class: `set-choice${option.value === current ? " on" : ""}` },
           h("input", {
             type: "radio",
+            // Named, so the keys go back to it when the section is drawn again (Enter on it saves).
+            id: `set-${name}-${option.value}`,
             name,
             value: option.value,
             checked: option.value === current,
@@ -967,7 +969,11 @@ export function createSettings(ctx) {
           { class: "src-card", dataset: { lesson: row.id } },
           h("p", null, b(row.category_label), ` because you corrected “${row.subject}” from ${row.sender || "an unknown sender"}`),
           h("p", { class: "set-help" }, [row.when, row.reason].filter(Boolean).join(" · ")),
-          h("div", null, h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: (event) => save("teaching", `/api/lessons/${encodeURIComponent(row.id)}/forget`, {}, event.currentTarget, { busyText: "Removing…" }) }, "Remove"))
+          h("div", null, h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: async (event) => {
+            const button = event.currentTarget;
+            if (row.frees && !(await askFirst("Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had."))) return;
+            save("teaching", `/api/lessons/${encodeURIComponent(row.id)}/forget`, { release: Boolean(row.frees) }, button, { busyText: "Removing…" });
+          } }, "Remove"))
         )
       ),
       actions("teaching"),

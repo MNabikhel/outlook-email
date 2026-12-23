@@ -97,6 +97,7 @@ def build_digest(
     from controller_inbox import on_hold
 
     tz = tz or generated_at.tzinfo or timezone.utc
+    held_at_start = store.held_ids()
     store.wake_later(as_of.isoformat())  # what was put away until today is back
     start, end = digest_window(as_of, tz, lookback_days)
     start = _since_last_read(store, start, as_of, tz)
@@ -235,6 +236,8 @@ def build_digest(
         return payload
     markdown = render_markdown(payload)
     html = render_html(payload)
+    if store.held_ids() != held_at_start:  # an email was held, or cleared, while this was made: made again
+        return build_digest(store, as_of=as_of, generated_at=generated_at, tz=tz, lookback_days=lookback_days, save=save, finance=finance, whole=whole)
     store.save_digest(today, generated_at.isoformat(), markdown, html, payload)
     return payload | {"markdown": markdown, "html": html}
 
@@ -281,7 +284,7 @@ def _focus(
         if fraud:
             score, kind, label = 1000, "fraud", MARKED_LABEL if marked_fraud(email.flags) else "Verify by phone"
         elif back.get(email.id, "") >= today:
-            score, kind, label = BACK_TODAY, "back", "Back today"
+            score, kind, label = BACK_TODAY, "back", _back_label(back[email.id], today)
         elif email.id in asked:
             score, kind, label = ASKED, "back", "You asked for it"
         elif overdue:
@@ -420,8 +423,11 @@ def _nothing_said(payload: dict[str, Any]) -> str:
 
 
 def _back_label(day: str, today: str) -> str:
-    """"Back today", or "Back since Mon Sep 28"."""
-    return "Back today" if day >= today else f"Back since {_short_day(day)}"
+    """"Back today", or "Back since Mon Sep 28". A day still to come is one the computer clock has since gone back
+    from: it stays back, and no day is named."""
+    if day > today:
+        return "Back from Later"
+    return "Back today" if day == today else f"Back since {_short_day(day)}"
 
 
 def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=None, stopped: str = "") -> dict[str, Any]:

@@ -143,6 +143,9 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
     }
     if not days:
         return page
+    # The days kept are UTC ones. The first and the last are said on the page, so those are the days the mail came here.
+    first_came, last_came = (received_day(stamp, settings.tz, fallback=today) for stamp in store.mail_span())
+    days = sorted({first_came, *days[1:-1], last_came})
     ours = company.ours(store, settings)
     near = bills.held_near(store)
     first, last = _back(month, BACK), min(today, end + timedelta(days=LATER))
@@ -293,8 +296,8 @@ def _row(kind: str, email_id: str, bill: str, vendor: str, **more: Any) -> dict[
 
 
 def _not_replaced(store: Store, settings: Settings, every: list[Bill], near: Any) -> list[Bill]:
-    """The bills without those a later one took the place of, as Bills to pay tells it: a revised pay application, or a
-    corrected invoice from the same sender for another amount."""
+    """The bills without those a later one took the place of, as Bills to pay tells it: a revised pay application, a
+    corrected invoice from the same sender for another amount, or what is left of a part-paid one."""
     apps = payapp.known(store, settings, near=near)
     gone = {(one.email_id, one.key) for one in apps if payapp.replaced_by(one, apps)}
     by_number: dict[str, list[Bill]] = {}
@@ -307,7 +310,21 @@ def _not_replaced(store: Store, settings: Settings, every: list[Bill], near: Any
         for old in by_number.get(invoice_key(newer.number), []):
             if old.received_at < newer.received_at and old.amount not in (None, newer.amount) and old.currency == newer.currency and old.goes_by & newer.goes_by and newer.id not in store.different_bills(old.id):
                 gone.add(old.ref)
+    for newer in every:
+        if newer.not_bill or not newer.paid:
+            continue
+        for old in by_number.get(invoice_key(newer.number), []):
+            if bills._pays_part(_as_paid(newer), _as_paid(old), store.different_bills(old.id)):
+                gone.add(old.ref)
     return [one for one in every if one.ref not in gone]
+
+
+def _as_paid(one: Bill) -> dict[str, Any]:
+    """A bill as ``bills._pays_part`` reads it."""
+    return {
+        "id": one.id, "received_at": one.received_at, "amount": one.amount, "currency": one.currency,
+        "_from": one.sender, "_paid": one.paid, "_part": one.in_parts, "pay_app": "",
+    }
 
 
 def _late(every: list[Bill], month: date, end: date) -> list[dict[str, Any]]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import io
 import json
 import logging
@@ -24,8 +25,10 @@ from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
 from controller_inbox import backups, config, links, long_scans, sealed, tnef, trouble, unread_files
+from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings
+from controller_inbox.digest import write_digest_files
 from controller_inbox.documents import decode_text
 from controller_inbox.extract import _rtf_text, explode_archives, extraction_failed, html_to_text, sha256_bytes
 from controller_inbox.mail_identity import file_id, find_existing, stable_id, tidy
@@ -120,7 +123,7 @@ def ingest_folder(
                 # Only once a real message has parsed, so a bad file cannot empty the board.
                 sample_checked = True
                 if not store.real_mail_count():
-                    cleared = store.clear_sample()
+                    cleared = remove_sample(store, settings)
                     report["sample_cleared"] = cleared
             # The files are saved first: an email is only stored once everything that came with it is.
             write_extracted(settings, raw)
@@ -264,15 +267,62 @@ def _named_few(names: list[str], most: int = 3) -> str:
     return parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
+def remove_sample(store: Store, settings: Settings) -> int:
+    """Remove the sample mailbox and the files CloseDesk wrote for it: its emails' kept files, and the digest files that
+    tell of sample mail only. Anything else in those folders stays, and so does a file another program has open."""
+    sample = store.sample_files()
+    cleared = store.clear_sample()
+    if not cleared:
+        return 0
+    for email_id, files in sample.items():
+        folder = kept_folder(settings, email_id)
+        for filename, fingerprint in files:
+            path = folder / safe_filename(filename)
+            try:
+                # Only as CloseDesk wrote it: one saved over since is someone's own.
+                if sha256_bytes(path.read_bytes()) == fingerprint:
+                    path.unlink()
+            except OSError:
+                log.info("%s was left where it is", path, exc_info=True)
+        with contextlib.suppress(OSError):
+            folder.rmdir()  # only when nothing is left in it
+    for told in settings.digest_dir.glob("*.json"):
+        try:
+            named = set(_emails_named(json.loads(told.read_text(encoding="utf-8"))))
+            if named and named <= sample.keys():
+                for kind in (".md", ".html", ".json"):
+                    told.with_suffix(kind).unlink(missing_ok=True)
+        except (OSError, ValueError):
+            log.info("%s was left where it is", told, exc_info=True)
+    return cleared
+
+
+def _emails_named(part):
+    """The ids of the emails a digest's saved figures name."""
+    if isinstance(part, dict):
+        # A task's row has its own "id" beside the email's: an email's row has only "id".
+        email_id = part.get("email_id") or part.get("id")
+        if isinstance(email_id, str) and email_id:
+            yield email_id
+        part = list(part.values())
+    if isinstance(part, list):
+        for one in part:
+            yield from _emails_named(one)
+
+
 def restore_sample(store: Store, settings: Settings, report: dict, now: datetime | None) -> bool:
     """The first real message failed after the sample was cleared: put the sample back, so a bad
     file never leaves an empty board. Returns whether the sample check is still done."""
     if store.real_mail_count():
         return True
+    from controller_inbox.cli import DEMO_NOW, make_digest
     from controller_inbox.pipeline import ingest_demo
 
     try:
         ingest_demo(store, settings, now=now)
+        # Its digest went with it too (``remove_sample``), so it is written again, as loading the sample writes it.
+        as_of = local_today(settings.tz, DEMO_NOW)
+        write_digest_files(make_digest(store, settings, as_of=as_of, now=DEMO_NOW.astimezone(settings.tz)), settings.digest_dir, as_of.isoformat())
     except Exception:
         log.warning("Couldn't restore the sample mailbox", exc_info=True)
     report.pop("sample_cleared", None)
@@ -1341,6 +1391,7 @@ _NEW_IN_22 = {
 _REREAD = {".pdf", ".pptx", ".xlsx", ".xlsm", ".xls", ".csv", ".tsv"} | _NEW_IN_22
 # What version 24 reads differently: words a Word file hides, and a workbook's days that were numbers (2015 to 2040).
 _HIDES_WORDS = {".docx", ".docm", ".dotx"}
+_HIDES_WORDS_TOO = {".rtf", ".doc", ".xml"}  # from version 25
 _A_DAY_AS_A_NUMBER = when_used(r"(?<![\d.,])(?:4[2-9]|5[01]),?\d{3}(?![.,]?\d)")
 _MAX_REREAD_BYTES = 40_000_000
 
@@ -1453,6 +1504,8 @@ def reread_attachments(
                     if email is not None:  # what the better reader found may be a reason to hold it
                         ctx = ctx or fraud.trust_context(store, settings)
                         fraud.check_read(store, settings, email, [(filename, new)], ctx=ctx)
+                    if not changed:
+                        store.set_state("figures_read", "")  # said first: after a kill nothing below is run
                     store.set_attachment_text(attachment_id, new)
                     changed += 1
             if index > len(again):
@@ -1486,13 +1539,18 @@ def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
     euro sign that was lost from some PDFs, whose figures then had no sign at all; version 22 only reads Word files, web
     pages saved as .xls and the kinds in ``_NEW_IN_22`` differently; version 23 only parts the cells of a .tsv elsewhere
     (and reads turned pages, which a file's old text can't tell); version 24 says which words a Word file hides, and writes
-    a day that a workbook has as a number ("46374") as a day. A later version that reads files differently must leave this
+    a day that a workbook has as a number ("46374") as a day; version 25 says which words the older kinds of Word file
+    hide, and keeps the later pages of a very long PDF that ask for money. A later version that reads files differently must leave this
     out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    if READER_VERSION != "24" or before not in ("19", "20", "21", "22", "23"):
+    if READER_VERSION != "25" or before not in ("19", "20", "21", "22", "23", "24"):
         return False
     suffix = Path(filename).suffix.lower()
+    if suffix in _HIDES_WORDS_TOO or (suffix == ".pdf" and STOPPED in text[-200:]):
+        return False
+    if before == "24":
+        return True
     if suffix in _HIDES_WORDS or (suffix in (".xlsx", ".xlsm", ".xls") and _A_DAY_AS_A_NUMBER.search(text)):
         return False
     if before == "23":

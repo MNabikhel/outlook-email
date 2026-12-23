@@ -36,7 +36,7 @@ from controller_inbox import (
 )
 from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
-from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord
+from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord, amount_on_lists
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
@@ -214,7 +214,7 @@ def mail_card(email: EmailRecord, tz, today: date, *, done: bool | None = None, 
         "flags": email.flags,
         "summary": email.summary,
         "why": next((reason for reason in email.importance_reasons if reason), ""),
-        "amount": None if email.amount_unclear else email.extracted.primary_amount,
+        "amount": amount_on_lists(email.category, email.extracted),
         "amount_label": email.amount_shown,
         "invoice": email.invoice_shown,
         "due": email.due_day,
@@ -347,6 +347,7 @@ def register_workspace(
             "sort_again": sorting,
             "not_read": not_read,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+            "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
             "closedesk": {key: update[key] for key in ("label", "newer", "message")},
             # Whose CloseDesk this is (/health's fingerprints): a tab left open finds another one answering in its place
@@ -577,7 +578,8 @@ def register_workspace(
                 "decided_label": format_when(coding.get("decided_at") or "", settings.tz),
                 "choices": cost_codes.choices(book, coding),
                 "codebook_size": len(book.codes),
-                "waiting": not book.codes and not book.warnings,
+                "warnings": book.warnings,
+                "waiting": not book.codes and not book.failed,
             }
         check = fraud_view(email)
         sender_domain = fraud.domain_of(email.sender_email)
@@ -1366,10 +1368,10 @@ def register_workspace(
         return answer(notice)
 
     @api.post("/lessons/{correction_id}/forget")
-    def lesson_forget(correction_id: str):
+    def lesson_forget(correction_id: str, data: dict = Depends(json_body)):
         """Take back what a correction teaches about its sender's other mail."""
         with service_errors(missing="That correction is no longer there."):
-            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id)}
+            return {"ok": True, "message": services.forget_lesson(store, settings, correction_id, asked=data.get("release") is True if "release" in data else None)}
 
     @api.post("/mail/{email_id}/coding")
     def mail_coding(email_id: str, data: dict = Depends(json_body)):

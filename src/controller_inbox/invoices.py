@@ -198,7 +198,9 @@ def _asked_further_on(text: str, found: re.Match[str]) -> bool:
 def reads_as_credit_total(text: str, amount: float | None) -> bool:
     """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
     credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
-    takes a credit memo off and asks for the rest is to pay."""
+    takes a credit memo off and asks for the rest is to pay.
+
+    Not the same question as ``extract.ends_in_credit``, which says that no sum should be read at all."""
     if _headed_credit(text):
         return True
     cents = None if amount is None else round(abs(amount) * 100)
