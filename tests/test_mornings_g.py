@@ -12,6 +12,7 @@ from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 
+from test_mail_kinds import drop  # noqa: F401
 from test_month_end import NOV, TODAY, box, every_day, page  # noqa: F401
 from test_mornings_d import look, water
 
@@ -86,3 +87,13 @@ def test_the_chat_keeps_questions_about_something_else_of_a_bill(question):
 ])
 def test_the_chat_still_takes_these_to_month_end(question):
     assert bills_asked.asks_what_did_not_come(question)
+
+
+@pytest.mark.parametrize("body, asked", [
+    ("RSVP by Friday if you are interested in keeping your slot at the lender dinner.", True),
+    ("Sign up before Friday if you are interested, after that your seat goes to the next firm.", True),
+    ("Join us at the landlord breakfast. RSVP by email if you are interested.", False),
+])
+def test_an_invitation_with_a_day_or_something_to_lose_wants_an_answer(drop, body, asked):  # noqa: F811
+    email = drop("Lender dinner", body, sender="Priya Shah <priya@shahcpa.example>")
+    assert bool(email.actions) is asked

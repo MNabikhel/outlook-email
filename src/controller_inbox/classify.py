@@ -1611,8 +1611,11 @@ def _asks_in(own: str) -> bool:
     return bool(own.strip()) and bool(mail_words.open_question(own) or mail_words.requests(own) or mail_words.asks_approval(own))
 
 
-# "RSVP on our site if interested": come or don't, nobody waits for an answer.
-_OPEN_INVITATION = when_used(r"\b(?:rsvp|register|sign\s+up|join\s+us)\b[^.!?\n]{0,60}\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b", re.I)
+# "RSVP on our site if interested": come or don't, nobody waits for an answer. One with a day to answer by, or that says
+# more after it ("if you are interested in keeping your slot"), does.
+_OPEN_INVITATION = when_used(
+    r"\b(?:rsvp|register|sign\s+up|join\s+us)\b(?:(?!\b(?:before\b|by\s+(?!e-?mail\b|phone\b|text\b|replying\b)))[^.!?\n]){0,60}"
+    r"\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b(?=\s*(?:[.!]|$))", re.I)
 
 
 def _who_acts(
