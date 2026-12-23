@@ -15,6 +15,8 @@ const OPEN_KEY = "closedesk-ws-chat";
 const NEWS_KEY = "closedesk-chat-news";
 const HINT = "Enter to send · Shift+Enter for a new line";
 const LOOK_AGAIN_MS = 2500;
+// A question typed and not sent, this tab's: it is in the box again after the page is loaded again.
+const TYPED_KEY = "closedesk-chat-typed";
 
 const store = {
   get(key) {
@@ -1082,6 +1084,26 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       if (atWork()) missed = true;
       else if (!isOpen()) loaded = false;
       else if (loaded) look(chatId);
+    }
+  });
+
+  try {
+    const typed = JSON.parse(sessionStorage.getItem(TYPED_KEY));
+    sessionStorage.removeItem(TYPED_KEY);
+    if (typed?.text) {
+      input.value = typed.text;
+      requestAnimationFrame(grow); // the box is as tall as the words in it
+      put = typed.about?.lead || "";
+    }
+  } catch (error) {
+    /* no storage: the box starts empty */
+  }
+  window.addEventListener("pagehide", () => {
+    try {
+      if (input.value.trim()) sessionStorage.setItem(TYPED_KEY, JSON.stringify({ text: input.value, about: put ? { lead: put } : null }));
+      else sessionStorage.removeItem(TYPED_KEY);
+    } catch (error) {
+      /* no storage */
     }
   });
 

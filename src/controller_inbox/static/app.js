@@ -1070,6 +1070,7 @@
   // The conversation something was just asked, answered or added in, and when: other windows showing it look again.
   const NEWS_KEY = "closedesk-chat-news";
   const LOOK_AGAIN_MS = 2500;
+  const TYPED_KEY = "closedesk-chat-typed"; // a question typed and not sent, this tab's
   let chatId = null;
   let turns = [];
   let chatFiles = [];
@@ -2210,6 +2211,26 @@
       if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         chatForm.requestSubmit();
+      }
+    });
+    // A question typed and not sent is in the box again after the page is loaded again or another is opened (this tab
+    // only; the workspace's box keeps its own in the same place, ui/chat.js).
+    try {
+      const typed = JSON.parse(sessionStorage.getItem(TYPED_KEY));
+      sessionStorage.removeItem(TYPED_KEY);
+      if (typed?.text && !chatInput.value) {
+        chatInput.value = typed.text;
+        about = typed.about || null;
+      }
+    } catch (error) {
+      /* no storage: the box starts empty */
+    }
+    window.addEventListener("pagehide", () => {
+      try {
+        if (chatInput.value.trim()) sessionStorage.setItem(TYPED_KEY, JSON.stringify({ text: chatInput.value, about }));
+        else sessionStorage.removeItem(TYPED_KEY);
+      } catch (error) {
+        /* no storage */
       }
     });
     chatInput.addEventListener("paste", (event) => {
