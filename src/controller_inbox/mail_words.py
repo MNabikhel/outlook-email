@@ -1234,6 +1234,28 @@ def tax_return_due(subject: str, own: str) -> bool:
     return any(_RETURN_DUE.search(part) and not _ASKS.search(part) for part in sentences(f"{subject}\n{unwrap(own)}"))
 
 
+_TAX_OFFICE = when_used(
+    r"(?i)\b(?:department\s+of\s+(?:the\s+)?(?:taxation|revenue|treasury|tax\w*)|(?:revenue|tax(?:ation)?)\s+department|treasury|internal\s+revenue|irs|"
+    r"franchise\s+tax\s+board|comptroller|tax\s+(?:office|commission|collector|administration))\b")
+# "or a penalty of $500.00 will be assessed", "may result in a penalty of $500.00": not charged yet.
+_THREATENED = when_used(r"(?i)\b(?:will|may|shall|could|would|can)\s+(?:be\s+(?:assessed|imposed|charged|added|applied)|(?:result\s+in|apply))\b")
+_OWED_NOW = when_used(
+    r"(?i)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|you\s+(?:now\s+)?owe|(?:has|have)\s+been\s+(?:assessed|imposed|charged)|was\s+(?:assessed|imposed|charged)|"
+    r"voucher|pay|payment|payable|remit)\b")
+
+
+def from_a_tax_office(sender: str) -> bool:
+    return bool(_TAX_OFFICE.search(sender))
+
+
+def only_threatens_a_penalty(sender: str, text: str) -> bool:
+    """Whether a tax office names no sum but a penalty it has yet to charge: something to act on, with nothing to pay."""
+    if not from_a_tax_office(sender) or _OWED_NOW.search(text):
+        return False
+    sums = [part for part in sentences(unwrap(text)) if re.search(r"\$\s?\d|\b\d[\d,]*\.\d\d\b", part)]
+    return bool(sums) and all(re.search(r"(?i)\bpenalt", part) and _THREATENED.search(part) and len(re.findall(r"\$\s?\d", part)) == 1 for part in sums)
+
+
 _WANTS_W9 = when_used(
     r"\b(?:send|provide|return|submit|complete|e-?mail|forward|upload|attach|needs?|requires?|request\w*|fill\s+(?:out|in)|have|get|missing|update)\b" + _REST + r"{0,80}?\bw-?9s?\b|"
     r"\bw-?9s?\b" + _REST + r"{0,30}?\b(?:needed|required|requested?|missing|on\s+file|expired)\b",
