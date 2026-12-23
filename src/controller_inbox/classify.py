@@ -1542,6 +1542,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
             scores.pop(kind, None)
         old = scores.get(DocumentType.REPLY_NEEDED, (45, [], []))
         scores[DocumentType.REPLY_NEEDED] = (old[0], ["A quote to decide on", *old[1]], [*old[2], "quote"])
+    if not attachments and DocumentType.AP_INVOICE in scores and mail_words.money_moved(own):
+        return only(DocumentType.REPLY_NEEDED if "?" in own else DocumentType.NOTIFICATION, "The money it names has moved: nothing to pay")
     if DocumentType.AP_INVOICE in scores or A_RECEIPT in says:
         if A_RECEIPT in says or mail_words.paid_already(subject, own) or (not attachments and who_owes.ends_at_zero(own) and not mail_words.still_owed(own)):
             return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")

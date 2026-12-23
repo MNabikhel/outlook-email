@@ -246,7 +246,7 @@ _DUE_DAY = (
     r"(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?![\d/])|"
     + _NTH_DAY + "|" + _NAMED_DAY + "|"
     # "By COB on the 8th": the end of a day that is named, and never of the day it was sent.
-    + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
+    + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|(?<!days of )today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
 )
 DUE_RE = when_used(r"\b(?:(?P<owed>" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # What a sentence that asks says ("I need it before the 5th"), and what one that promises or expects does ("we will ship
@@ -1253,7 +1253,8 @@ def within_days(sentence: str, *, as_of: date, written: date | None = None) -> s
         before = re.split(r"[;\n]|\.\s", sentence[max(0, match.start() - 200) : match.start()])[-1]
         before = _SO_THAT_WE_CAN.sub(" ", before)
         count = int(match.group("count") or _DAY_COUNTS.get(" ".join((match.group("word") or "").lower().split()).replace(" ", "-"), 0))
-        if not count or not _TOLD_TO.search(before) or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
+        told = _TOLD_TO.search(before) or "today" in (match.group("from") or "").lower()  # "payment within ten days of today"
+        if not count or not told or _THEIR_DAYS.search(before) or _FOR_LESS.search(sentence[match.end("unit") : match.end("unit") + 80]):
             continue
         if not match.group("from") and re.match(r"(?i)\s+(?:of|from|after|following|before|prior|past|late)\b", match.group("after")):
             continue  # "within three business days of the start date"
@@ -1311,7 +1312,7 @@ _ASK_VERB = when_used(
     r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have)\b"
 )
 _DAY_ALONE = when_used(
-    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
+    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>(?<!days of )today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
 )
 # "The invoice I sent today", "the payment received today", "the call today": the day of something else.
 _ANOTHERS_DAY = when_used(

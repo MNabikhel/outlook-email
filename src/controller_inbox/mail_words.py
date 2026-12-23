@@ -703,6 +703,10 @@ _PAID_ALREADY = when_used(
     r"\bpaid\s*:\s*" + _MONEY + r"\s*" + _NOT_ZERO + r"|\bpaid\s+(?:on\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d",
     re.IGNORECASE,
 )
+# "I've sent $640 today which clears invoices 221 and 224", "We received $1,800 with no reference": money already moved.
+_MONEY_MOVED = when_used(
+    r"\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:sent|wired|transferred)\s+(?:you\s+)?\$\s?\d[\d,.]*[^.?!\n]{0,40}?\bwhich\s+(?:clears|covers|settles|pays)\b|"
+    r"\bwe\s+(?:have\s+)?received\s+\$\s?\d[\d,.]*[^.?!\n]{0,60}?\bwith\s+no\s+reference\b", re.IGNORECASE)
 _RECEIPT = when_used(r"\breceipt\s+(?:from|for|number|no\b|#)|\b(?:your|payment|sales|order|purchase|e-?)[\s-]?receipt\b", re.IGNORECASE)
 # "Rental Invoice 4409 - PAID", "Invoice 9012 [PAID]": stamped on its title.
 _STAMPED_PAID = when_used(r"(?:[\u2013\u2014:(\[]|\s-)\s*paid\s*[\])!.]*\s*$|^\W*paid\s*[:\u2013\u2014-]", re.IGNORECASE)
@@ -787,6 +791,11 @@ def stamped_paid(text: str) -> bool:
     if stamp.group("sum") and float(re.sub(r"[^\d.]", "", stamp.group("sum").lstrip(" :-"))) != whole:
         return False
     return not any(figure < whole for figure in due)  # a balance of 0.00 is read elsewhere: "It says nothing is due"
+
+
+def money_moved(own: str) -> bool:
+    """Whether the words tell of money that has been sent or has come in, with nothing left to pay."""
+    return _says(_MONEY_MOVED, own) and not still_owed(own)
 
 
 def paid_already(head: str, text: str) -> bool:
