@@ -19,6 +19,7 @@ import bisect
 import itertools
 import re
 from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from typing import Any
 
 from controller_inbox import memo, totals
@@ -47,8 +48,14 @@ _REFERENCE_BEFORE = when_used(r"(?:\bpages?|\bp\.|\bsections?|\brows?|\bsheets?|
 # "invoice #77123", "PO no. 4471": a document's number, which can be made up like any figure.
 _DOCUMENT_NUMBER_BEFORE = when_used(r"\b(?:invoice|inv|bill|po|purchase order|order|check|cheque)\s*(?:#|no\.)\s*$", re.I)
 # The number in "INV-77010" or "INV77010", as an answer may give it on its own.
-_IN_A_NAME = when_used(r"(?<=[A-Za-z])\d{4,}(?!\d)")
-_SENTENCE_RE = when_used(r"(?:[^\n.!?]|[.!?](?!\s|$))+(?:[.!?]+|\n|$)")
+_IN_A_NAME = when_used(r"(?<=[A-Za-z_])\d{4,}(?!\d)")
+# "am 16. Oktober" is one sentence: that full stop is how German writes "16th".
+_GERMAN_NTH = (
+    r"(?:(?<=\bam \d)|(?<=\bam \d\d)|(?<=\bden \d)|(?<=\bden \d\d)|(?<=\bzum \d)|(?<=\bzum \d\d)|(?<=\bbis \d)|(?<=\bbis \d\d)|"
+    r"(?<=\bab \d)|(?<=\bab \d\d)|(?<=\bvom \d)|(?<=\bvom \d\d))"
+    r"\.(?=\s+(?:Januar|Februar|März|April|Mai|Juni|Juli|August|September|Oktober|November|Dezember)\b)"
+)
+_SENTENCE_RE = when_used(r"(?:[^\n.!?]|[.!?](?!\s|$)|" + _GERMAN_NTH + r")+(?:[.!?]+|\n|$)")
 PAGE_RE = when_used(r"\b(?P<word>pages?|p\.)\s?(?P<page>\d{1,4})\b", re.I)
 CELL_RE = when_used(r"(?:(?P<sheet>'[^'\n]+'|\"[^\"\n]+\"|[A-Za-z][\w]*)!)?\b(?P<cell>[A-Z]{1,3}\d{1,6})\b")
 _SHEET_SPLIT = when_used(r'^\[sheet "([^"]+)"[^\]]*\]\s*$', re.M)
@@ -62,6 +69,11 @@ _WORKED_OUT_BEFORE = when_used(
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
 _MONTH_AFTER = when_used(r"^(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b", re.I)
 _MONTH_BEFORE = when_used(r"\b" + _MONTH + r"\s+$", re.I)
+# "16. Oktober", "16 de octubre": a German or Spanish day, as above.
+_FOREIGN_MONTH_AFTER = when_used(
+    r"^(?:\.?\s+|\s+de\s+)(?:januar|februar|märz|mai|juni|juli|oktober|dezember|enero|febrero|marzo|abril|mayo|junio|julio|agosto|"
+    r"septiembre|octubre|noviembre|diciembre)\b", re.I,
+)
 _DAY_NEXT = when_used(r"/\d{1,2}(?![\d/%.,]\d|[\d/%])")
 _DAY_BEFORE = when_used(r"(?<![\d/])(?:1[3-9]|2\d|3[01])/$")
 _WORD_RE = when_used(r"[A-Za-z][A-Za-z-]{5,}")
@@ -237,6 +249,7 @@ def _is_claim(text: str, number: Number) -> bool:
         return False  # the month in "10/15", which the mail may write "October 15": its day is looked for
     if number.value <= 31 and not (number.money or number.percent) and (
         _MONTH_AFTER.search(text[number.end: number.end + 16]) or _MONTH_BEFORE.search(text[max(0, number.start - 12): number.start])
+        or _FOREIGN_MONTH_AFTER.match(text[number.end: number.end + 16])
     ):
         return False
     line_start = text.rfind("\n", 0, number.start) + 1
@@ -372,13 +385,56 @@ def _day_of(match: re.Match) -> tuple[int, int]:
     return int(month) if month.isdigit() else _MONTHS[month[:3].lower()], int(day)
 
 
+# "net 30", "within 14 days", "14 Tage", "30 días": payment terms, from which a day can be worked out. From a week up.
+_TERMS = when_used(r"\bnet\s+(\d{1,3})\b|\b(\d{1,3})[\s-]+(?:calendar\s+)?(?:days?\b|tagen?\b|días\b)", re.I)
+# "this week, which ends Sunday, December 27": the week's end, not a due day.
+_WEEK_END_BEFORE = when_used(r"\bweek\b[^.\n]{0,12}?\bend(?:s|ing)\b[\s,]*(?:on\s+)?(?:[a-z]+day,?\s+)?$", re.I)
+
+
+def _not_a_due_day(chunk: str, match: re.Match, days: set[tuple[int, int]]) -> bool:
+    """A day that is named but isn't given as when something is due."""
+    before, after = chunk[: match.start()], chunk[match.end():]
+    if _is_verb(match) or _WEEK_END_BEFORE.search(before) or re.match(r"\s+(?:holiday|break)\b", after, re.I):
+        return True
+    # "no late fee from December 25", the day after a deadline that was read.
+    month, day = _day_of(match)
+    if not re.search(r"\bfrom\s+$", before, re.I):
+        return False
+    try:
+        eve = date(2027, month, day) - timedelta(days=1)
+    except ValueError:
+        return False
+    return (eve.month, eve.day) in days
+
+
+def _is_verb(match: re.Match) -> bool:
+    """"2 may need a check": the verb after a count, not 2 May."""
+    return bool(match["m1"]) and match["m1"] in ("may", "march") and match.group(0).split() == [match["d1"], match["m1"]]
+
+
+def _after_terms(days: set[tuple[int, int]], texts: list[str]) -> set[tuple[int, int]]:
+    """The days that come the terms' number of days after a day that was read."""
+    spans = {int(a or b) for text in texts for a, b in _TERMS.findall(text or "")}
+    later = set()
+    for month, day in days:
+        for span in (n for n in spans if n >= 7):
+            # A common year and a leap year, as the day read may come without one.
+            for year in (2027, 2028):
+                try:
+                    then = date(year, month, day) + timedelta(days=span)
+                except ValueError:
+                    continue
+                later.add((then.month, then.day))
+    return later
+
+
 def check_days(answer: str, texts: list[str]) -> list[str]:
     """Notes on days given as due dates that nothing read has, in whichever way it writes them."""
     said = []
     for _start, chunk in _sentences(answer):
         # "Due tomorrow, December 24" is counted from today, which needn't be written anywhere.
-        if _DUE_SAID.search(chunk) and not re.search(r"\btomorrow\b|\bmorgen\b|\bmañana\b|明天", chunk, re.I):
-            said += [(_day_of(match), match.group(0).strip()) for match in _DAY_MONTH.finditer(chunk)]
+        if _DUE_SAID.search(chunk) and not re.search(r"\b(?:tomorrow|yesterday|morgen|gestern|mañana|ayer)\b|明天|昨天", chunk, re.I):
+            said += [(chunk, match) for match in _DAY_MONTH.finditer(chunk)]
     if not said:
         return []
     days: set[tuple[int, int]] = set()
@@ -391,9 +447,11 @@ def check_days(answer: str, texts: list[str]) -> list[str]:
         of_any_month.update(int(day) for day in _THE_NTH.findall(text or ""))
     if not days and not of_any_month:
         return []  # nothing read has a day at all, so there is nothing to hold it against (a chat always has today's)
+    days |= _after_terms(days, texts)
     return list(dict.fromkeys(
-        f"{written} isn't in the emails or files I read; check it before relying on it."
-        for day, written in said if day not in days and day[1] not in of_any_month
+        f"{match.group(0).strip()} isn't in the emails or files I read; check it before relying on it."
+        for chunk, match in said
+        if _day_of(match) not in days and _day_of(match)[1] not in of_any_month and not _not_a_due_day(chunk, match, days)
     ))
 
 

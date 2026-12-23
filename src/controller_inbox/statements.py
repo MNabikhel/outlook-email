@@ -228,6 +228,9 @@ def _vendor(mail: _Mail, email: EmailRecord) -> _Vendor:
 # Finding each invoice -------------------------------------------------------------------------------------------
 
 
+_APP = when_used(r"(?:pay\s*)?app(?:lication)?\.?\s*(?:no\.?\s*)?[#-]?\s*0*(\d{1,3})", re.IGNORECASE)
+
+
 def _digits(number: str) -> str:
     return max(re.findall(r"\d+", number), key=len, default="").lstrip("0")
 
@@ -336,6 +339,13 @@ class _Finder:
                     who = other.sender_name or other.sender_email or "a file"
                     amount = f" for {one.amount_text}" if one.amount is not None else ""
                     return self._look(other, one.file, f"An invoice with this number{amount} came from {who} {self._day(received)}: open it and look")
+        # "APP-3" on a subcontractor's statement is their pay application 3, which prints no invoice number.
+        app = _APP.fullmatch(self.wanted[key].number.strip()) if theirs else None
+        for one in brought if app else ():
+            if not one.number and one.fields.pay_app.get("n") == int(app[1]):
+                hit = self._compared(key, one, other, received, done, marks)
+                if hit.state == SAME:
+                    return replace(hit, rank=2)
         for one in brought if theirs and key in self.patterns else ():
             if _short_of_letters(one.number, self.wanted[key].number) and _cents(one.amount) is not None:
                 hit = self._compared(key, one, other, received, done, marks)

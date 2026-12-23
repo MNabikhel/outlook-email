@@ -286,7 +286,7 @@ _DAYS = r"(7|10|14|15|20|21|25|28|30|35|40|45|50|60|75|90|120)"
 _NET = when_used(
     r"\bnet[\s-]{0,20}" + _DAYS + r"\b(?![.,]?\d|\s*(?:%|kgs?\b|lbs?\b|tons?\b|t\b|\$))"
     r"|(?<![\w/])n\s?/\s?" + _DAYS + r"\b(?![/.,]?\d)"
-    r"|(?<![\d.,/-])" + _DAYS + r"\s*days?,?\s+net\b(?!\s+(?:weight|wt|of)\b)",
+    r"|(?<![\d.,/-])" + _DAYS + r"\s*days?,?\s+net\b(?!\s+(?:weight|wt|of)\b|[\s-]{0,3}\d)",
     re.I,
 )
 # "due within 30 days", "Terms: 30 days from invoice date", "payable 30 days after the date of the invoice".
@@ -322,7 +322,7 @@ _ON_RECEIPT = when_used(
     re.I,
 )
 _LABELLED_DATE = when_used(
-    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document)\s+date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
+    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document|application)\s*date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
     r"invoiced\s+on|tax\s+point|dated)\s{0,20}[:|\-]?\s{0,20}(" + _ANY_DATE + ")",
     re.I,
 )
@@ -344,7 +344,7 @@ _LONGEST_AGO, _LONGEST_AHEAD = 366, 62
 
 # The day after an invoice's number: "9003318821 / 12/15/2026", and "Invoice TF-0912      12 Sept 2026" with nothing else on
 # the line (and no heading over it that calls it the due date).
-_DATE_BESIDE = when_used(rf"\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))\s*({_ANY_DATE})", re.I)
+_DATE_BESIDE = when_used(rf"(?:\s*(?:/|,?\s*(?:date[d:]?|of)(?![a-z]))|:(?=[ \t]*[\d A-Za-z,./-]{{6,20}}[ \t]*(?:\||$)))\s*({_ANY_DATE})", re.I | re.M)
 _ENDS_IN_DATE = when_used(rf"[ \t]*[,|\u2013-]?[ \t]*({_ANY_DATE})(?:[ |\t]+(?:terms:?[ \t]*)?net[ \t]*\d+(?:[ \t]+days)?)?[ \t]*$", re.I | re.M)
 _DATE_BEFORE = when_used(rf"[ \t|]*({_ANY_DATE})[ \t|]+(?:(?:invoice|inv|bill)\b\.?[ \t|]*#?[ \t]*)?", re.I)
 _FROM_THE_WORK = when_used(r"\s*(?:from|of|after)\s+(?:the\s+)?(?:date\s+of\s+)?(?:delivery|service|completion|pickup|shipment|installation)\b", re.I)
@@ -358,6 +358,26 @@ _ONLY_TERMS = when_used(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I
 
 _FROM_THIS_PAPER = when_used(r"\bdays?\s+(?:of|from|after)\s+the\s+date\s+of\s+this\s+(?:notice|letter)\b", re.I)
 _PAPERS_DAY = when_used(r"\b(?:date\s+of\s+(?:this\s+)?(?:notice|letter)|(?:notice|letter)\s+date)[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I)
+
+# What some papers call their own date: a metered bill its "Statement date", a premium or tax notice its "Notice date",
+# a tax bill the day it was "Mailed". Each counts only on that kind of paper.
+_OWN_DAY_NAMES = (
+    (
+        when_used(r"(?<!previous )(?<!prior )(?<!last )(?<!next )(?<!bank )(?<!card )\bstatement\s+date[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"\b(?:meter\w*|therms|kwh|ccf|current\s+charges)\b", re.I),
+        when_used(r"\b(?:invoices?|statement\s+of\s+account|account\s+statement)\b", re.I),
+    ),
+    (
+        when_used(r"\b(?:date\s+of\s+(?:this\s+)?notice|notice\s+date)[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"\b(?:premium\s+notice|(?:tax|assessment)\s+notice|notice\s+of\s+(?:assessment|premium|tax|amount\s+due))\b", re.I),
+        when_used(r"\b(?:invoices?|reminder|past\s+due)\b", re.I),
+    ),
+    (
+        when_used(r"(?<!check )(?<!payment )\bmailed[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"tax[ \t]*bill", re.I),
+        when_used(r"\binvoices?\b", re.I),
+    ),
+)
 
 
 def terms_due(text: str, received: date, number: str = "") -> tuple[date | None, str]:
@@ -490,7 +510,7 @@ _OTHER_DAY = when_used(
 _DATE_CELL = when_used(r"(?:^|[|:])[ \t]*(?:invoice[ \t]+)?date[ \t]*\|[^|:\n]{0,60}:[ \t]*(" + _ANY_DATE + r")[ \t]*(?=\||$)", re.I | re.M)
 # A scan's line, where the customer and the date stand side by side with one space: "Harbor LLC Date 11/17/2026".
 _DATE_AFTER_NAME = when_used(r"([^\n|:]{0,60}?)[ \t]+Date[ \t]+(" + _ANY_DATE + r")[ \t]*", re.I)
-_NOT_THE_PAPERS = when_used(r"\b(?:effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
+_NOT_THE_PAPERS = when_used(r"\b(?:statement|effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
 
 
 def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
@@ -569,6 +589,11 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
                 if not re.search(r"(?i)\bdue\b", above):
                     yield found.group(1)
 
+    def called_otherwise() -> Iterable[str]:
+        for label, this_kind, not_on in _OWN_DAY_NAMES:
+            if this_kind.search(text) and not not_on.search(text):
+                yield from (match.group(1) for match in islice(label.finditer(text), 20))
+
     for given in (
         labelled(),
         [found.group(1) for match in named.finditer(text) if (found := _DATE_BESIDE.match(text, match.end()))] if named else [],
@@ -583,7 +608,9 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         days = {day for raw in given if (day := read(raw))}
         if len(days) == 1:
             return days.pop()
-    return None
+    # Only where none of the usual places gives a day.
+    days = {day for raw in called_otherwise() if (day := read(raw))}
+    return days.pop() if len(days) == 1 else None
 
 
 # --- Several, in one sentence --------------------------------------------------------------------------------------
@@ -1203,6 +1230,12 @@ def other_customer(one: str, two: str) -> bool:
 _VENDORS = memo.LRU(8_000)
 
 
+# What a workbook's reader puts round its cells, and the name of its first one: no part of a letterhead.
+_SHEET_SCAFFOLD = when_used(r"Workbook with \d+ sheets?:.*|\(\d+ rows? with data\)")
+# A pay application names who it is from: "FROM SUBCONTRACTOR: Acme Electric LLC, 88 Foundry Rd".
+_FROM_CONTRACTOR = when_used(r"\bFROM[ \t]+(?:SUB)?CONTRACTOR[ \t]*:[ \t]*([^,|:\n]{3,60}?\b(?:LLC|Inc|Ltd|Corp|LLP)\b\.?)", re.I)
+
+
 def vendor_name(text: str, own: set[str], hint: str = "") -> str:
     """``_vendor_name``, worked out once for each paper."""
     key = (hashlib.sha1(text.encode("utf-8", "replace")).digest(), frozenset(own), hint)
@@ -1233,7 +1266,11 @@ def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
         )
 
     paid = {name for match in _PAID_TO.finditer(text) if (name := _name(match.group(1))) and not ours(name)}
-    lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line)][:12]
+    named = {name for match in _FROM_CONTRACTOR.finditer(text[:4000]) if (name := _name(match.group(1))) and not ours(name)}
+    if len(named) == 1:
+        return named.pop()
+    lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line) and not _SHEET_SCAFFOLD.fullmatch(line.strip())]
+    lines = [line.removeprefix("A1: ") for line in lines][:12]
     numbered = {_TITLE_AFTER.sub("", line) for line in lines if (title := _TITLE_AFTER.search(line)) and title.group(0)[-1].isdigit()}
     lines = [_TITLE_AFTER.sub("", line) for line in lines]  # "Brightcusp Dental Lab INVOICE", as a scan reads its top
     first = next((n for n, line in enumerate(lines[:3]) if not _TITLE_LINE.match(_first_cell(line) or line) and _name(_first_cell(line) or line)), None)

@@ -108,7 +108,7 @@ class World:
 
 class Reader:
     model, stopped = "m", False
-    stats = SimpleNamespace(typical_seconds=1.0, read=0, failed=0, stopped_reason="", last_error="", too_slow=False, none_read=lambda settings: "")
+    stats = SimpleNamespace(typical_seconds=1.0, read=0, before_swap=0, failed=0, stopped_reason="", last_error="", too_slow=False, none_read=lambda settings: "")
 
     def read(self, packet):
         return READING

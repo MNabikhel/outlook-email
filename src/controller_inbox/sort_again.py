@@ -55,13 +55,16 @@ def waiting(store: Store) -> int:
 
 def offer(store: Store) -> dict | None:
     """What Today asks, once after an update; None when it was answered or there is nothing to sort again."""
-    cut_off = bool(_run_so_far(store).get("going"))  # it never got to its end: CloseDesk was closed on it
-    if (store.get_state(ASKED_KEY) == str(READING_VERSION) and not cut_off) or not (count := waiting(store)):
+    run = _run_so_far(store)
+    cut_off = bool(run.get("going"))  # it never got to its end: CloseDesk was closed on it
+    unfinished = cut_off or bool(run.get("stopped"))  # or you stopped it
+    if (store.get_state(ASKED_KEY) == str(READING_VERSION) and not unfinished) or not (count := waiting(store)):
         return None
-    if cut_off:
+    if unfinished:
+        how = "Sorting your mail again was cut off." if cut_off else "You stopped sorting your mail again."
         return {
             "count": count,
-            "message": f"Sorting your mail again was cut off. Go on with the {_emails(count)} still to do?",
+            "message": f"{how} Go on with the {_emails(count)} still to do?",
             "detail": "What you did with them stays: done, Later, your categories, and what you said about fraud.",
         }
     return {
@@ -86,7 +89,8 @@ def older_said(store: Store) -> str:
 def answered(store: Store) -> None:
     """Not now, or it began: Today doesn't ask again until a later version reads mail differently."""
     store.set_state(ASKED_KEY, str(READING_VERSION))
-    if (run := _run_so_far(store)).pop("going", None):
+    run = _run_so_far(store)
+    if any([run.pop("going", None), run.pop("stopped", None)]):
         store.set_state(RUN_KEY, json.dumps(run))
 
 
@@ -257,6 +261,7 @@ def run(
             progress("digest", 1, 1, "")
             _write_digest(store, settings, now)
         if stopped and left:
+            store.set_state(RUN_KEY, json.dumps({"version": READING_VERSION, "copied": today, **counts, "stopped": True}))
             message = f"Stopped. {_emails(counts['sorted'])} sorted again so far, {left:,} still to go: go on in {WHERE}."
         else:
             message = said(counts)

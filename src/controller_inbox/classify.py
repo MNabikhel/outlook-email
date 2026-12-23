@@ -739,6 +739,10 @@ _VENDORS_OWN = when_used(
     r"\baging\b|\b(?:0|1)\s*-\s*30\b|\b31\s*-\s*60\b",
     re.IGNORECASE,
 )
+# The heading of a list of invoices ("Invoice No | Date | Job | Amount"): a bank prints no invoice numbers.
+_LISTS_BY_NUMBER = when_used(
+    r"^(?=[^\n]*\binvoice\s*(?:no\b|number\b|#))(?=[^\n]*\bdate\b)(?=[^\n]*\b(?:amount|balance)\b)", re.IGNORECASE | re.MULTILINE
+)
 # "Statement date" stands on a phone or power bill.
 _STATEMENT = when_used(r"\b(?:statement|stmt)s?\b(?!\s+date)", re.IGNORECASE)
 _ACCOUNT_STATEMENT = when_used(r"\b(?:statement\s+of\s+(?:your\s+)?account|account\s+statement)\b", re.IGNORECASE)
@@ -871,7 +875,9 @@ RULES: tuple[Rule, ...] = (
         keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", "fee note", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
         # "Total due $480.00": the landlord's bill, which never says "invoice".
-        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE)),
+        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE),
+                 # A scan that runs the two words together, and a pay request's own last line.
+                 when_used(r"\bcharge\s?invoice\b|\bnet\s+due\s+this\s+(?:request|application|draw)\b", re.IGNORECASE)),
         reason="Vendor invoice language",
     ),
     Rule(
@@ -1109,6 +1115,9 @@ _READ_END = 50_000
 
 def read_part(text: str) -> str:
     """``text`` as it is, or for one longer than ``READ_LIMIT`` its top and its end, cut between lines where it can."""
+    from controller_inbox.extract import in_figures
+
+    text = in_figures(text)
     if len(text or "") <= READ_LIMIT:
         return text
     top = READ_LIMIT - _READ_END
@@ -1317,7 +1326,7 @@ def _settle_statements(scores: dict, *, subject: str, own: str, name: str, text:
         return
     due = _ACCOUNT_STATEMENT.search(everything) and re.search(r"\b(?:amount|balance)\s+due\b", everything, re.IGNORECASE)
     adds_up = bool(text and re.search(r"\b(?:total|account|current)\s+balance\b|\btotal\s+outstanding\b", text, re.IGNORECASE))
-    if not _VENDORS_OWN.search(everything) and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
+    if not _VENDORS_OWN.search(everything) and not _LISTS_BY_NUMBER.search(text or "") and not adds_up and not (due and not re.search(r"\b(?:invoice|bill)\b", everything, re.IGNORECASE)):
         return
     if any(_sender_hit(sender, needle) for rule in RULES if rule.document_type == DocumentType.BANK_STATEMENT for needle in rule.sender_keywords):
         return
@@ -1634,8 +1643,16 @@ def _asks_in(own: str) -> bool:
     return bool(own.strip()) and bool(mail_words.open_question(own) or mail_words.requests(own) or mail_words.asks_approval(own))
 
 
-# "RSVP on our site if interested": come or don't, nobody waits for an answer.
-_OPEN_INVITATION = when_used(r"\b(?:rsvp|register|sign\s+up|join\s+us)\b[^.!?\n]{0,60}\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b", re.I)
+# "RSVP on our site if interested": come or don't, nobody waits for an answer. One with a day to answer by, or that says
+# more after it ("if you are interested in keeping your slot"), does.
+_OPEN_INVITATION = when_used(
+    r"\b(?:rsvp|register|sign\s+up|join\s+us)\b(?:(?!\b(?:before\b|by\s+(?!e-?mail\b|phone\b|text\b|replying\b)))[^.!?\n]){0,60}"
+    r"\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b(?=\s*(?:[.!]|$))", re.I)
+
+
+# What the money is for, by name or number: it still has to be put against it.
+_NAMES_WHAT = when_used(r"\b(?:invoices?|inv|remittance|bill|ref(?:erence)?)\b|#\s*\d|\b[a-z]{2,5}-\d{3,}", re.I)
+_NO_ACTION = when_used(r"\bno\s+(?:further\s+)?action\s+(?:is\s+)?(?:needed|required)(?:\s+(?:from|by)\s+you)?\s*(?:[.!]|$)", re.I)
 
 
 def _who_acts(
@@ -1686,6 +1703,8 @@ def _who_acts(
     told = category == DocumentType.AR_INVOICE or mail_words.tells_only(subject, own)
     if category == DocumentType.REMITTANCE_ADVICE:
         told = mail_words.not_here_yet(subject, own) or who_owes.arrives_later(own, as_of=as_of) or (not has_files and (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
+        # "We have paid £5,000.00 to your account today. No action is needed.": money told of, with no invoice to put it to.
+        told = told or (not has_files and bool(_NO_ACTION.search(own)) and not _NAMES_WHAT.search(f"{subject}\n{own}"))
     if category == DocumentType.TAX_DOCUMENT and mail_words.tax_return_due(subject, own):
         told = False  # a return to file by a day is work, however it is worded
     if has_files and category in {DocumentType.TAX_DOCUMENT, DocumentType.AUDIT_REQUEST, DocumentType.PAYROLL}:
@@ -1701,6 +1720,19 @@ def is_data_file(filename: str, content_type: str = "") -> bool:
     """A spreadsheet or CSV: rows of data rather than a document someone wrote."""
     ctype = (content_type or "").lower()
     return (filename or "").lower().endswith(DATA_FILE_EXTENSIONS) or "spreadsheet" in ctype or ctype in {"text/csv", "application/csv"}
+
+
+# A workbook laid out as one invoice: its own number beside a label once, and a row saying what it comes to. A list
+# of invoices has that label as a column's heading, with no number beside it.
+_SHEET_OWN_NUMBER = when_used(
+    r"(?im)(?:^|\|)[ \t]*(?:[A-Z]{1,3}\d{1,6}:[ \t]*)?inv(?:oice|\.)?[ \t]*(?:number|no\.?|num\.?|#|ref(?:erence)?\.?)[ \t]*:?[ \t]*"
+    r"\|[ \t]*(?:[A-Z]{1,3}\d{1,6}:[ \t]*)?[A-Z/-]{0,8}\d[\w/-]{0,20}[ \t]*(?=\||$)"
+)
+_SHEET_OWN_TOTAL = when_used(r"(?i)\b(?:invoice[ \t]+total|(?:amount|balance|total)[ \t]+(?:now[ \t]+)?due)\b[^\n]*\d")
+
+
+def _one_invoice_sheet(text: str) -> bool:
+    return len(_SHEET_OWN_NUMBER.findall(text)) == 1 and _SHEET_OWN_TOTAL.search(text) is not None
 
 
 _HEADED_INVOICE = when_used(r"(?im)^[^\S\n]*invoice\b[\s:#]*(?:no\.?|number)?[\s:#]*[\w-]*\d")
@@ -1818,7 +1850,7 @@ def classify_document(
         return Classification(DocumentType.OTHER, 0.2, [A_LETTER if asks else "no stronger pattern matched"], importance=Importance.LOW, importance_score=20)
 
     best_type, (weight, reasons, flags) = max(scores.items(), key=lambda item: item[1][0])
-    if best_type in INVOICE_DOCUMENTS and is_data_file(filename, content_type) and "filename" not in reasons:
+    if best_type in INVOICE_DOCUMENTS and is_data_file(filename, content_type) and "filename" not in reasons and not _one_invoice_sheet(extracted_text) and not re.search(r"(?i)\bnet\s+due\s+this\s+(?:request|application|draw)\b", extracted_text):
         # A workbook or CSV with an "Invoice" column lists invoices; it is one only when its name or the email says so.
         if best_type not in score_rules(subject=subject, body=body, sender=sender):
             rest = {kind: score for kind, score in scores.items() if kind not in INVOICE_DOCUMENTS}
@@ -2010,7 +2042,8 @@ def classify_email(
             kind = DocumentType.REPLY_NEEDED if kind in _SAY_NOTHING_OF_IT else kind
         elif (
             kind in _SAY_NOTHING_OF_IT and not (colleague or invitation or mail_words.BULK_ADDRESS.search(sender) or AUTO_REPLY_RE.search(subject)) and len(own.split()) >= 7
-            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or sent_to_many.only_advice(subject, own) or mail_words.says_nothing_is_wanted(subject, own) or _OPEN_INVITATION.search(own))
+            and not (who_owes.settled(subject, own) or who_owes.is_over(subject, own) or who_owes.tells_how_invoices_come(own) or mail_words.sells(own) or mail_words.pitches(own) or mail_words.to_everybody(own) or sent_to_many.only_advice(subject, own) or mail_words.says_nothing_is_wanted(subject, own) or _OPEN_INVITATION.search(own)
+                     or (mail_words.is_on_its_way(subject, own) and not mail_words.leaves_open(subject, own)))  # "Your order has been dispatched"
             and (len(own.split()) >= 25 or not mail_words.is_news(subject, own) or any(one.weight == 3 for one in days_said(own, as_of=as_of)))
         ):
             told = ["asks_you"]  # someone outside writes to the reader and it doesn't sound like news: better read than missed

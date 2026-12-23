@@ -86,6 +86,29 @@ def spelled_out(question: str) -> str:
     return text
 
 
+# Where 03/04 is 3 April: the time zones of the UK, Ireland, Europe, Australia and New Zealand.
+_DAY_FIRST_ZONES = ("Europe/", "Australia/", "Pacific/Auckland", "GB")
+_TYPED_DAY = when_used(
+    r"(?i)\b(?P<before>(?:by|on|before|after|since|until|till|due|from|to|through|between|and|of|week\s+of)\s+)(?P<first>\d{1,2})/(?P<second>\d{1,2})(?:/(?P<year>\d{4}|\d{2}))?(?![\d/])(?!\s*(?:price\b|off\b|inch\b|[%\"]))"
+)
+
+
+def day_first_dates(question: str, zone: str) -> str:
+    """The question with each date typed as 03/04/2027 written out as "3 April 2027", where the computer's time zone
+    puts the day first. Elsewhere as typed."""
+    if not zone.startswith(_DAY_FIRST_ZONES):
+        return question
+
+    def words(match: re.Match) -> str:
+        day, month = int(match["first"]), int(match["second"])
+        if not (1 <= day <= 31 and 1 <= month <= 12):
+            return match[0]
+        year = match["year"]
+        return f"{match['before']}{day} {MONTHS_ALL[month - 1].capitalize()}" + (f" {int(year) + (2000 if len(year) == 2 else 0)}" if year else "")
+
+    return _TYPED_DAY.sub(words, question or "")
+
+
 def named_day(question: str, today: date, *, deadline: bool = False) -> date | None:
     """The date a question names ("Nov 23", "December 1st", "23 November", "12/1", "the 23rd", "2026-12-01"); None
     when it names none. Without a year it is the nearest one: this year's (or this month's) when it is still to

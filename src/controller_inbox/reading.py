@@ -480,7 +480,7 @@ def overlay_reading(
                 f"Left out {len(made_up)} task(s) the model wrote with {', '.join(dict.fromkeys(sum(made_up, [])))}, which is not in the message."
             )
         if tasks:  # none it can use ("No action required"): the scripts' stay, as when it gives an empty list
-            email.actions = _with_user_tasks(previous_actions, tasks, keep_open=bool(made_up))
+            email.actions = _with_user_tasks(previous_actions, tasks, keep_open=bool(made_up), sender=email.sender_name)
         dropped = [item for item in email.actions if item.detail.startswith(_DATE_NOTE)]
         if dropped:
             guard_notes.append(
@@ -774,16 +774,29 @@ def _names_numbers(named: str, title: str) -> bool:
 # or is about something else to do with it (a call, a dispute).
 _DOES_THE_BILL = when_used(
     r"(?i)^\W*(?:please\s+)?(?:(?:review|check|verify)\s+and\s+)?"
-    r"(?:pay|approve|enter|code|post|process|schedule|book|record|settle|review|submit|arrange|initiate|issue|payment(?=\s+(?:of|to|for|due)\b)|(?:make|send)(?=\s+(?:the\s+|a\s+)?payment))\b"
+    r"(?:pay|approve|enter|code|post|process|schedule|book|record|settle|review|submit|arrange|initiate|issue|add|remit|complete|key\s+in|payment(?=\s+(?:of|to|for|due)\b)|(?:make|send)(?=\s+(?:the\s+|a\s+)?payment))\b"
 )
-_BILL_WORD = when_used(r"(?i)\b(?:invoice|inv|bill|payment)\b")
+_BILL_WORD = when_used(r"(?i)\b(?:invoice|inv|bill|payment|balance)\b")
 _PAY_A_NAME = when_used(r"^\W*(?:[Pp]lease\s+)?[Pp]ay\s+[A-Z][\w&'.-]*(?:\s+[A-Z][\w&'.-]*)*\W*$")  # "Pay Quill"
 # "Make sure it gets paid" asks for the payment; it doesn't say it was made.
 _TO_GET_PAID = when_used(r"(?i)^(\W*(?:ensure|make\s+sure|get)\b.*?)\bpaid\b")
 _NOT_TO = when_used(
-    r"(?i)\b(?:no(?!\.|:|\s*[#\d])|not|never|nothing|already|ignore|disregard|delete|remove|skip|cancel\w*|void|without(?!\s+(?:delay|fail))"
-    r"|stop|hold|withhold|dispute\w*|attention|meeting|call(?![ -]?outs?\b)|scam|fraud\w*|paid|as\s+done)\b|n['’]t\b"
+    r"(?i)\b(?:no(?!\.|:|\s*[#\d])|not|never|nothing|already|ignore|disregard|delete|remove|skip(?!\s+hire)|cancel\w*|void|without(?!\s+(?:delay|fail))"
+    r"|(?<!avoid\sa\s)stop|hold|withhold|dispute\w*|attention|meeting(?![ -]room)|(?<!conference\s)call(?![ -]?outs?\b)|scam"
+    r"|fraud(?!\s+(?:monitoring|protection|detection|prevention))\w*|paid|as\s+done)\b|n['’]t\b"
 )
+
+
+_COMPANY_END = when_used(r"(?i)\W+(?:ltd|limited|llc|inc|co|plc)\W*$")
+
+
+def _says_not_to(title: str, sender: str) -> bool:
+    """Whether ``title`` says not to, or is about something else. Words in the sender's own name ("Peak Stop Signs")
+    are a name, not an instruction."""
+    name = _COMPANY_END.sub("", sender).strip()
+    if len(name.split()) > 1:
+        title = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", "them", title, flags=re.I)
+    return bool(_NOT_TO.search(_TO_GET_PAID.sub(r"\1", title)))
 
 
 def _does_bill(title: str, script: str) -> bool:
@@ -812,8 +825,9 @@ _ENTERS = when_used(
 _A_BILL = when_used(r"\b(?:invoices?|inv|bills?|payments?|credit|application|AP)\b", re.I)
 # Speaks of a payment without being the work: it was paid already, or it is about a call or a confirmation.
 _ONLY_ABOUT_IT = when_used(
-    r"\b(?:as|already|been|was)\s+paid\b|^\W*(?:check|verify)\b.*\bpaid\b|\b(?:a|the)\s+(?:call(?![ -]?outs?\b)|meeting)\b"
-    r"|\b(?:payment\s+(?:confirmation|receipt|status|terms|details|history|information)|remittance\s+advice)\b",
+    r"\b(?:as|already|been|was)\s+paid\b|^\W*(?:check|verify)\b.*\bpaid\b|\b(?:a|the)\s+(?:call(?![ -]?outs?\b)|meeting(?![ -]room))\b"
+    r"|\b(?:payment\s+(?:confirmation|receipt|status|terms|details|history|information)|remittance\s+advice)\b"
+    r"|^\W*send\b.*\bpayment\s+(?:reminder|query)\b",
     re.I,
 )
 
@@ -830,7 +844,7 @@ def _enters_or_pays(task: ActionItem, old: ActionItem) -> bool:
     return bool(_A_BILL.search(task.title) or _names_numbers(task.title, old.title) or (figure and figure.group(1) in task.title))
 
 
-def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, keep_open: bool = False) -> list[ActionItem]:
+def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, keep_open: bool = False, sender: str = "") -> list[ActionItem]:
     """The model's tasks, with what the user did with the ones they had kept. A model task for the same purpose
     as an earlier one keeps its id and status (done stays done, snoozed stays snoozed), a snoozed or finished task
     the model doesn't repeat is kept, so is the task to enter one of several invoices it leaves out, and a payment safeguard ("Confirm the bank-detail change by phone before
@@ -862,7 +876,7 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
     def does_the_bill(item: ActionItem, old: ActionItem) -> bool:
         """A bill's task gives way only to one that does the same: it enters or pays it, says nothing against that,
         and names its invoice, or speaks of the only one."""
-        if _NOT_TO.search(_TO_GET_PAID.sub(r"\1", item.title)) or not _enters_or_pays(item, old):
+        if _says_not_to(item.title, sender) or not _enters_or_pays(item, old):
             return False
         return _names_numbers(item.title, old.title) or (not several and _does_bill(item.title, old.title))
 
@@ -894,7 +908,7 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
 
     kept = {item.id for item in rest if keep_open or not done_by_the_models(item)}
     if several:  # the bills the model names no task for
-        named = " ".join(item.title for item in out if not _NOT_TO.search(_TO_GET_PAID.sub(r"\1", item.title)))
+        named = " ".join(item.title for item in out if not _says_not_to(item.title, sender))
         kept |= {item.id for item in rest if item.bill and not _names_numbers(named, item.title)}
     kept |= checks
     out += [item for item in rest if item.id in kept and item.status == ActionStatus.OPEN and item.source not in SAFEGUARD_SOURCES]

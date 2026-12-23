@@ -35,7 +35,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from controller_inbox import long_scans, memo, ocr, tables
+from controller_inbox import file_kinds, long_scans, memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
 from controller_inbox.local_llm import (
     HeldSince,
@@ -45,6 +45,7 @@ from controller_inbox.local_llm import (
     check_model,
     forget_reader_failures,
     hung_up,
+    stoppable,
     load_for_reading,
     reader_load_problem,
     stream_text,
@@ -1808,6 +1809,7 @@ class Result:
     stopped: bool = False
     left: int = 0  # pages not asked for: past what one read takes, or after the model's server stopped answering
     down: bool = False  # the model's server stopped answering
+    hung_up: bool = False  # Stop closed the connection on a page being read
     held: bool = False  # what was read has the email held as possible payment fraud
 
 
@@ -1840,7 +1842,8 @@ def read_pages(
     with _reading_lock:
         _reading += 1
     try:
-        result = _read_pages(store, settings, email, att, data, pages, on_progress=on_progress, should_stop=should_stop)
+        with stoppable():  # the page's Stop hangs up on the page being read
+            result = _read_pages(store, settings, email, att, data, pages, on_progress=on_progress, should_stop=should_stop)
         if result.pages:
             from controller_inbox import teach
 
@@ -1871,7 +1874,8 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         if model not in status.models and model not in {key for key, _size in status.instances.values()}:
             result.failed.append(problem)  # LM Studio won't load it when asked either: nothing is counted against the pages
             return result
-    suffix = Path(att.filename).suffix.lower()
+    name = file_kinds.true_name(att.filename, data)  # a picture named ".pdf" is drawn as a picture
+    suffix = Path(name).suffix.lower()
     scanned = set(scanned_pages(data, sha256=att.sha256)) if suffix == ".pdf" else set()
     stored_text = store.stored_text(att.id)
     raw = (att.extracted_text or "") if stored_text is None else stored_text
@@ -1903,7 +1907,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         started = time.monotonic()
         sure: dict = {}
         try:
-            png = render(data, att.filename, page, reader=reader)
+            png = render(data, name, page, reader=reader)
             # Asked before every send, a page read a second time included: it may be held while the first is read.
             with sending_while_free(lambda: (now := _as_now(store, email)) is None or fraud.attachments_locked(now)):
                 raw_reading = transcribe(settings, png, model=model, confidence=sure)
@@ -1914,7 +1918,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
             raw_reading = ""  # a blank page (the back of a sheet): nothing on it to read
         except Exception as exc:  # one page failing doesn't lose the others
             if stopping():  # CloseDesk hung up on the model as asked: the page didn't fail, and can be read later
-                result.stopped = True
+                result.stopped, result.hung_up = True, hung_up()
                 break
             log.warning("Vision reading of %s page %s failed: %s", att.filename, page, exc)
             slow = slow + 1 if isinstance(exc, httpx.ReadTimeout) else 0
@@ -2025,12 +2029,13 @@ def unread_pages(
     done = {page for page, row in readings.items() if not upgrade or trusted_reader(row.get("model") or "")}
     if not retry_failed:
         done |= {page for page, tries in store.page_failures(att.id, att.sha256, model).items() if tries >= TRIES}
+    name = file_kinds.true_name(att.filename, data)
     if doubtful:
-        wanted = wanted_pages(data, att.filename, att.extracted_text or "", sha256=sha256)
-    elif Path(att.filename or "").suffix.lower() in IMAGE_SUFFIXES:
+        wanted = wanted_pages(data, name, att.extracted_text or "", sha256=sha256)
+    elif Path(name).suffix.lower() in IMAGE_SUFFIXES:
         wanted = list(range(1, ocr.picture_pages(data) + 1))
     else:
-        wanted = scanned_pages(data, sha256=sha256) if Path(att.filename or "").suffix.lower() == ".pdf" else []
+        wanted = scanned_pages(data, sha256=sha256) if Path(name).suffix.lower() == ".pdf" else []
     return [page for page in wanted if page not in done]
 
 
@@ -2151,7 +2156,7 @@ def read_waiting(
             total.shown_model += one.shown_model
             total.failed += one.failed
             if one.stopped:
-                total.stopped = True
+                total.stopped, total.hung_up = True, one.hung_up
                 return total
             if one.down:
                 total.down = True

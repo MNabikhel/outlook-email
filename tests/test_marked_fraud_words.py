@@ -80,7 +80,7 @@ def _asking(store, settings, client):
         assert page.status_code < 500, url
     for path in settings.data_dir.rglob("*"):
         if path.suffix in (".md", ".txt", ".html", ".csv") and "digest" in str(path):
-            found += [(path.name, m.group()) for m in ASKS.finditer(path.read_text())]
+            found += [(path.name, m.group()) for m in ASKS.finditer(path.read_text(encoding="utf-8"))]
     ids = [email.id for email in store.list_emails(limit=-1)]
     for question in QUESTIONS:
         for email_id in (None, *ids):

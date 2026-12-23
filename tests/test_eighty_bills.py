@@ -158,18 +158,20 @@ def address(vendor):
 def write(settings, store, patch):
     settings.ensure_data_dir()
     ids = {}
-    for count, (vendor, subject, body, files, _owed) in enumerate(CASES):
-        message = EmailMessage()
-        message["From"], message["To"], message["Subject"] = address(vendor), "dana@harborpointgroup.com", subject
-        message["Date"] = datetime(2026, 12, 15, 9, count % 60, count // 60, tzinfo=timezone.utc)
-        message["Message-ID"] = f"<b{count}@test.example>"
-        message.set_content(body)
-        for n, (kind, data) in enumerate(files):
-            message.add_attachment(_file(kind, data), maintype="application", subtype="octet-stream", filename=f"{vendor.split()[0].lower()}-{n + 1}.{kind}")
-        (settings.inbox_incoming / f"b{count}.eml").write_bytes(message.as_bytes())
-        records = ingest_folder(store, settings, now=NOW)
-        assert len(records) == 1, vendor
-        ids[vendor] = records[0].id
+    # The database stays open for all eighty: opening and closing it for each took much of the time on Windows.
+    with store.kept_open():
+        for count, (vendor, subject, body, files, _owed) in enumerate(CASES):
+            message = EmailMessage()
+            message["From"], message["To"], message["Subject"] = address(vendor), "dana@harborpointgroup.com", subject
+            message["Date"] = datetime(2026, 12, 15, 9, count % 60, count // 60, tzinfo=timezone.utc)
+            message["Message-ID"] = f"<b{count}@test.example>"
+            message.set_content(body)
+            for n, (kind, data) in enumerate(files):
+                message.add_attachment(_file(kind, data), maintype="application", subtype="octet-stream", filename=f"{vendor.split()[0].lower()}-{n + 1}.{kind}")
+            (settings.inbox_incoming / f"b{count}.eml").write_bytes(message.as_bytes())
+            records = ingest_folder(store, settings, now=NOW)
+            assert len(records) == 1, vendor
+            ids[vendor] = records[0].id
     return ids
 
 

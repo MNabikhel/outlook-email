@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import re
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.models import RawMessage
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
 # A .msg and an .eml of one message can disagree on the sent time by a few seconds, and a message keeps its
@@ -52,6 +54,19 @@ def alternative_id(raw: RawMessage) -> str:
     return stable_id("\n".join([raw.internet_message_id, subject, raw.sender_email, sent]))
 
 
+# What a mail gateway writes in front of a subject ("[EXTERNAL]", "CAUTION:").
+_GATEWAY_TAG = when_used(r"^(?:\s*(?:\[\s*(?:ext|external|caution|secure|encrypt)[^\]]*\]|(?:external|caution)\s*:))+", re.IGNORECASE)
+
+
+def untagged(subject: str) -> str:
+    return _GATEWAY_TAG.sub("", tidy(subject))
+
+
+def subject_key(subject: str) -> str:
+    """A subject's fingerprint: the same for two spellings ``another_message`` takes as one."""
+    return hashlib.sha256(tidy(subject).casefold().encode("utf-8")).hexdigest()[:20]
+
+
 def same_time(first: datetime, second: datetime) -> bool:
     """Whether two stamps of one message are close enough to be the same (``SAME_MESSAGE_SLACK``). A time without
     a zone is UTC."""
@@ -65,16 +80,19 @@ def another_message(stored, raw: RawMessage) -> bool:
 
     Only what the message itself says counts: a message without a subject is named after its file and one
     without a date is dated by its file, and those differ between two copies of it saved at different times."""
+    return _differs(subject_key(stored.subject), stored.sender_email, stored.received_at, raw)
+
+
+def _differs(subject: str, sender: str, received: str, raw: RawMessage) -> bool:
     # The stored subject has its account numbers masked, as this one's will be.
-    subject = redact_financial_secrets(raw.subject)
-    if "subject" not in raw.from_file and tidy(stored.subject).casefold() != tidy(subject).casefold():
+    if "subject" not in raw.from_file and subject != subject_key(redact_financial_secrets(raw.subject)):
         return True
-    if (stored.sender_email or "").strip().lower() != (raw.sender_email or "").strip().lower():
+    if (sender or "").strip().lower() != (raw.sender_email or "").strip().lower():
         return True
     if "sent" in raw.from_file:
         return False
     try:
-        sent = datetime.fromisoformat(str(stored.received_at))
+        sent = datetime.fromisoformat(str(received))
     except ValueError:
         return False
     return not same_time(sent, raw.received_at)
@@ -85,6 +103,9 @@ def find_existing(store: Store, raw: RawMessage):
     Message-ID gives it (``alternative_id``), or from another source (``_stored_elsewhere``). ``raw`` takes the id
     it is filed under. None when it is new. The drop folder and the Outlook sync both file mail through this."""
     existing = store.get_email(raw.id)
+    if existing is None and raw.internet_message_id and _another_was_there(store, raw):
+        raw.id = alternative_id(raw)
+        existing = store.get_email(raw.id)
     if existing is not None and raw.internet_message_id and another_message(existing, raw):
         # Some scanners and mail tools give every message the same Message-ID. A stored email with another subject,
         # sender or date is a different message, so this one gets an id from those too, which a copy of it saved
@@ -94,6 +115,22 @@ def find_existing(store: Store, raw: RawMessage):
     if existing is None:
         existing = _stored_elsewhere(store, raw)
     return existing
+
+
+def _another_was_there(store: Store, raw: RawMessage) -> bool:
+    """Whether this message, not stored now, goes under the id a reused Message-ID gives it: it was filed there before
+    it was deleted, or the deleted email under its own id was another message, whose confirmed codes aren't its."""
+    def differs(was: dict) -> bool:
+        # The same email put back must not be taken for another: a gateway's tag in front of the subject doesn't
+        # count, nor does a sender one of the two couldn't give as an address.
+        sender = was["sender"] if "@" in was["sender"] and "@" in (raw.sender_email or "") else raw.sender_email
+        return _differs(was["subject"], sender, was["sent"], replace(raw, subject=untagged(raw.subject)))
+
+    before = store.which_was(alternative_id(raw))
+    if before is not None and not differs(before):
+        return True
+    there = store.which_was(raw.id)
+    return there is not None and differs(there)
 
 
 def stored_from(store: Store, raw: RawMessage, sources: tuple[str, ...]):

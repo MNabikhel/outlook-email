@@ -765,7 +765,8 @@ class Store:
             conn.execute("DELETE FROM requests_gone")
             conn.execute("DELETE FROM month_marks")
             keep = ", ".join("?" for _ in SETTING_KEYS)
-            conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
+            # Codes confirmed on mail deleted in Outlook stay, and so does which message each of those was.
+            conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep}) AND key NOT LIKE 'was:%'", sorted(SETTING_KEYS))
         return removed
 
     def change_email(self, email_id: str, change: Callable[[EmailRecord], object]) -> EmailRecord | None:
@@ -1883,6 +1884,14 @@ class Store:
             )
             return cur.rowcount > 0
 
+    def settle_task(self, action_id: str, *, detail: str, status: str | None = None, due: str | None = None, title: str | None = None) -> None:
+        """What a later email says of a task (``follow_ups.settle``): its new day, or that it is done with."""
+        with self._use(None) as conn:
+            conn.execute(
+                "UPDATE action_items SET detail = ?, status = COALESCE(?, status), due_date = COALESCE(?, due_date), title = COALESCE(?, title) WHERE id = ?",
+                (detail, status, due, title, action_id),
+            )
+
     def later_day_of_task(self, action_id: str) -> str:
         """The day the email of a task comes back, when it is put away; "" when it isn't."""
         with self.connect() as conn:
@@ -2527,7 +2536,7 @@ class Store:
         with self.connect() as conn:
             rows = conn.execute(
                 """SELECT a.* FROM action_items a JOIN emails e ON e.id = a.email_id
-                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval', 'expense') ORDER BY a.id""", (first, last))
+                   WHERE e.received_at >= ? AND e.received_at < ? AND a.status != 'done' AND a.source IN ('body', 'reply', 'approval', 'expense', 'list') ORDER BY a.id""", (first, last))
             return [_action_from_row(row) for row in rows]
 
     def month_marks(self, month: str) -> list[dict[str, Any]]:
@@ -2915,8 +2924,29 @@ class Store:
                 _keep_held(conn, email_id)
             conn.execute(f"DELETE FROM cost_codings WHERE email_id IN ({marks}) AND status != 'confirmed'", ids)
             conn.execute(f"INSERT OR IGNORE INTO requests_gone (email_id) SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND email_id IN ({marks})", ids)
+            self._remember_which(ids, conn=conn)
             _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES | {"cost_codings"})
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
+
+    def _remember_which(self, email_ids: list[str], *, conn: sqlite3.Connection) -> None:
+        """Which message a deleted email was, where something you did is kept under its id: another message with the
+        same Message-ID mustn't get it (``mail_identity.find_existing``). Of its subject only a fingerprint is kept."""
+        from controller_inbox.mail_identity import subject_key, untagged
+
+        for email_id in email_ids:
+            row = conn.execute("SELECT subject, sender_email, received_at FROM emails WHERE id = ?", (email_id,)).fetchone()
+            kept = (
+                self.get_state(f"dealt:{email_id}", conn=conn)
+                or conn.execute("SELECT 1 FROM cost_codings WHERE email_id = ?", (email_id,)).fetchone()
+                or conn.execute("SELECT 1 FROM corrections WHERE email_id = ?", (email_id,)).fetchone()
+            )
+            if row and kept:
+                was = {"subject": subject_key(untagged(row["subject"])), "sender": row["sender_email"] or "", "sent": row["received_at"]}
+                self.set_state(f"was:{email_id}", json.dumps(was), conn=conn)
+
+    def which_was(self, email_id: str) -> dict | None:
+        """Which message the deleted email with this id was (``_remember_which``); None when nothing says."""
+        return _loads(self.get_state(f"was:{email_id}"), None)
 
     def remember_dealt(self, email_id: str, *, conn: sqlite3.Connection) -> None:
         """Before an email deleted in Outlook is removed: what you did with it, for when it is put back
@@ -5080,6 +5110,9 @@ _NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_ove
 # these columns of ``emails``.
 _MARKS_ONLY = frozenset({"action_items", "bill_marks", "pay_marks", "copy_answers", "cost_codings", "statement_have", "sync_state"})
 _MARK_COLUMNS = frozenset({"is_read", "done_at", "done_tasks", "later_until", "later_back", "done_later", "later_was", "asked_on"})
+# The columns Bills to pay shows of a table, where a row is saved again with only the others new: opening an email checks
+# its cost code again and stamps it, which threw the kept page away and took half a second at 10,000 emails.
+_SHOWN = {"cost_codings": ("email_id", "status", "codes")}
 
 
 def _watch_bills(conn: sqlite3.Connection) -> None:
@@ -5092,7 +5125,7 @@ def _watch_bills(conn: sqlite3.Connection) -> None:
     for table in tables:
         columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
         for event, now in (("INSERT", "NEW"), ("DELETE", "OLD"), ("UPDATE", "NEW")):
-            when = [f"({_differs(columns)})"] if event == "UPDATE" else []
+            when = [f"({_differs(list(_SHOWN.get(table, columns)))})"] if event == "UPDATE" else []
             mail = "" if table in _MARKS_ONLY else ", mail = lower(hex(randomblob(16)))"
             if table == "emails" and event == "UPDATE":
                 mail = f", mail = CASE WHEN {_differs([one for one in columns if one not in _MARK_COLUMNS])} THEN lower(hex(randomblob(16))) ELSE mail END"

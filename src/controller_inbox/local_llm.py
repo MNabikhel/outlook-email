@@ -223,6 +223,10 @@ def stoppable():
     """A step of a run whose model calls the job's Stop hangs up on (a file's summary can take the model half an hour
     on a laptop): the calls made inside go out on connections of their own, and the ``HangUp`` given says, once the
     step is over, whether they were hung up on (``done``). Outside a job, nothing can stop them."""
+    outer = _hang_up.get()
+    if outer is not None:  # inside a chat answer or a step already: its Stop stays the one that hangs up
+        yield outer
+        return
     handle = HangUp()
     slot = _stop_slot.get()
     if slot is not None:
@@ -470,7 +474,29 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
             return before
         status.error = _not_answering(exc)
     _status_cache[key] = (time.monotonic(), status, 0.0)
+    if status.reachable and not (status.server == "" and _server_seen.get(base) in ("ollama", "llama.cpp")):
+        _server_seen[base] = status.server  # kept for the words said once it has stopped answering
     return status
+
+
+# By address: which server answered there last (``ModelStatus.server``).
+_server_seen: dict[str, str] = {}
+
+
+def server_called(settings: Settings | None) -> str:
+    """The model server's name for a message, also when it has just stopped: LM Studio unless another answered."""
+    seen = _server_seen.get(settings.llm_base_url.rstrip("/"), "lm_studio") if settings else "lm_studio"
+    return _SERVER_NAMES.get(seen, "LM Studio")
+
+
+def model_now(settings: Settings, model: str) -> str:
+    """The model to ask next in a run that began with ``model``: another one when the user has since unloaded it and
+    loaded that one in LM Studio. Asking for the old one would have LM Studio load it again beside the new one."""
+    status = check_model(settings, use_cache=False)
+    if not (status.lm_studio and status.model != model and status.model in status.loaded):
+        return model
+    still_in = any(model in (instance, key) for instance, (key, _context) in status.instances.items())
+    return model if still_in else status.model
 
 
 def _not_answering(exc: Exception) -> str:
@@ -679,6 +705,10 @@ def _pick_model(
         names = {item: {item, (keys or {}).get(item, item)} for item in chat}
         mine = [item for item in chat if remembered and remembered in names[item]]
         others = [item for item in chat if not reader or reader not in names[item]]
+        # Only the page reader is left (loading it for a scan can push the chat model out): the chat model is asked
+        # for again, so the page reader doesn't take over. Picked in Setup to answer, it is the remembered one.
+        if lm_studio and not (mine or others) and remembered != reader and remembered in ids and not document_reader(remembered):
+            return remembered
         return (mine or others or chat)[0]
     if lm_studio:
         return remembered if remembered in ids and not document_reader(remembered) else ""
@@ -686,7 +716,9 @@ def _pick_model(
         return "" if requested in {"", "local-model"} else requested
     others = [item for item in ids if not document_reader(item)]
     # By the model's own name, not the folders it is in; "embedded" is not a search model.
-    usable = [item for item in others if not re.search(r"embed(?!ded)", re.split(r"[\\/]", item)[-1], re.I)]
+    # Some search models (MiniLM, BGE, rerankers) don't say "embed": Ollama lists them beside the others.
+    only_search = r"embed(?!ded)|minilm|rerank|(?:^|[-_.])bge[-_]"
+    usable = [item for item in others if not re.search(only_search, re.split(r"[\\/]", item)[-1], re.I)]
     return (usable or [""])[0]  # one that only searches can't answer
 
 
@@ -999,6 +1031,8 @@ def _post_chat(post, url: str, payload: dict, settings: Settings, **options) -> 
 def _post_chat_once(post, url: str, payload: dict, settings: Settings, **options) -> httpx.Response:
     def send():
         _not_held()
+        if hung_up():  # Stop was pressed: nothing more is sent
+            raise httpx.ReadError("stopped")
         return post(url, json=payload, headers=auth_headers(settings), **options)
 
     with _using(str(payload.get("model")), options.get("timeout")):
@@ -1034,6 +1068,7 @@ class ReaderStats:
     too_slow: bool = False  # stopped because the model sent nothing for longer than even the longer wait allows
     memory_failed: int = 0  # of the failed, the ones that ran out of memory
     unusable: bool = False  # stopped because the replies couldn't be used: the server itself answers
+    before_swap: int = 0  # of those read, the ones by a model swapped out since
 
     def none_read(self, settings: Settings) -> str:
         """Why the model read none of the emails it was given, when it failed on each of them but on too few in a row
@@ -1103,11 +1138,6 @@ class LocalReader:
         # A client this reader made is closed with it (or when it is garbage-collected); a passed-in one is the caller's.
         self._closer = weakref.finalize(self, self.client.close) if client is None else None
         self.stats = ReaderStats()
-        self._structured = True
-        self._effort = reasoning_effort(settings, self.model)
-        self._max_tokens = settings.llm_max_tokens
-        if _thinks(settings, self.model, self._effort):
-            self._max_tokens = max(self._max_tokens, THINKING_ROOM)
         self._consecutive_failures = 0
         self._memory_failures = 0  # of those, the ones that ran out of memory
         self._unread = 0  # emails not read in a row, whatever the reason
@@ -1116,6 +1146,19 @@ class LocalReader:
         # the whole reply in one piece instead.
         self._streams = True
         self._longer = 0.0  # the longer wait, once a model needed it: kept for the rest of the run
+        self._partial = Reply(content="")
+        self._store = store
+        self._set_up_for_model()
+        self._sent_at = 0.0  # when the request the reply in ``_partial`` answers went (time.perf_counter())
+
+    def _set_up_for_model(self) -> None:
+        """What depends on which model is asked: again when it is swapped part way."""
+        settings, store = self.settings, self._store
+        self._structured = True
+        self._effort = reasoning_effort(settings, self.model)
+        self._max_tokens = settings.llm_max_tokens
+        if _thinks(settings, self.model, self._effort):
+            self._max_tokens = max(self._max_tokens, THINKING_ROOM)
         # How long this model may need, worked out for it (a big model on a laptop reads an email for minutes before it
         # writes a word) or set by the user: the reading waits at least that long between words.
         self._model_wait = 0.0
@@ -1123,9 +1166,6 @@ class LocalReader:
             from controller_inbox import model_fit  # it imports this module
 
             self._model_wait = model_fit.reading_wait(store, settings, self.model)
-        self._partial = Reply(content="")
-        self._store = store
-        self._sent_at = 0.0  # when the request the reply in ``_partial`` answers went (time.perf_counter())
 
     def close(self) -> None:
         if self._closer is not None:
@@ -1144,6 +1184,14 @@ class LocalReader:
     def read(self, packet: dict) -> dict | None:
         if self.stopped:
             return None
+        if self.stats.read or self.stats.failed:
+            now = model_now(self.settings, self.model)
+            if now != self.model:
+                self.model = now
+                self.stats.times.clear()  # how long the other one took says nothing about this one
+                self.stats.before_swap = self.stats.read
+                self._longer = 0.0
+                self._set_up_for_model()
         started = time.monotonic()
         prompt = build_prompt(packet, budget=self.settings.llm_max_prompt_chars)
         try:
@@ -1152,10 +1200,16 @@ class LocalReader:
             if parsed is None and self._adapt(reply):
                 reply = self._complete(prompt)
                 parsed = _find_reading(reply)
+            if hung_up():  # a reply cut off by Stop isn't a reading
+                return None
         except ModelUnavailable as exc:
+            if hung_up():  # CloseDesk closed the connection: not the model's failure, and the email waits
+                return None
             self.stats.stopped_reason = str(exc)
             return None
         except httpx.HTTPError as exc:
+            if hung_up():
+                return None
             if not ran_out_of_memory(exc):
                 words = said_briefly(exc)
                 return self._failed(
@@ -1268,7 +1322,7 @@ class LocalReader:
             try:
                 return self._ask(url, user)
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
-                raise ModelUnavailable(_server_gone(exc)) from exc
+                raise ModelUnavailable(_server_gone(exc, self.settings)) from exc
             except httpx.TimeoutException as exc:
                 # Nothing came for the whole wait: asked again once the reason is known, or the reading stops.
                 loads_waited += self._after_timeout(exc, loads_waited)
@@ -1278,7 +1332,7 @@ class LocalReader:
         0 when it is to be asked again with the longer wait. Raises ``ModelUnavailable`` to stop the reading."""
         root = lm_studio_root(self.settings.llm_base_url.rstrip("/"))
         if _gone(self.settings, root):
-            raise ModelUnavailable(_server_gone(exc)) from exc
+            raise ModelUnavailable(_server_gone(exc, self.settings)) from exc
         status = check_model(self.settings, use_cache=False)
         if status.lm_studio and not _is_loaded(self.settings, self.model) and loads_waited < 2:
             # LM Studio unloaded the model (idle auto-unload, a restart) and this request had it load it again: the
@@ -1348,6 +1402,8 @@ class LocalReader:
         reply = self._partial = Reply(content="")
         raw: list[str] = []
         self._sent_at = time.perf_counter()  # the reply's first piece comes once the model has read the prompt
+        if (handle := _hang_up.get()) is not None:  # notes the connection, for Stop to close
+            options["extensions"] = {"trace": handle.trace}
         with self.client.stream("POST", url, json=json, headers=headers, **options) as response:
             if response.status_code >= 400:
                 response.read()
@@ -3163,11 +3219,19 @@ def said_briefly(exc: Exception) -> str:
     return textwrap.shorten(said, 120, placeholder="…")
 
 
-def _server_gone(exc: Exception) -> str:
+def _server_gone(exc: Exception, settings: Settings | None = None) -> str:
     """Why the reading of the mail stopped when the model's server is no longer there, and what to do."""
+    name = server_called(settings)
+    start = "Start its server" if name == "LM Studio" else "Start it"
+    running = "its server is running" if name == "LM Studio" else "it is running"
     if isinstance(exc, httpx.ConnectError):
-        return f"LM Studio isn't answering. Start its server. {READ_NEXT_TIME}"
-    return f"LM Studio stopped answering. Check that its server is running. {READ_NEXT_TIME}"
+        return f"{_first_up(name)} isn't answering. {start}. {READ_NEXT_TIME}"
+    return f"{_first_up(name)} stopped answering. Check that {running}. {READ_NEXT_TIME}"
+
+
+def _first_up(name: str) -> str:
+    """``name`` to start a sentence with: "Your model server", and "llama.cpp" as it is."""
+    return "Your" + name[4:] if name.startswith("your") else name
 
 
 def failure_note(exc: Exception, settings: Settings | None = None, offer: dict | None = None) -> str:
@@ -3188,15 +3252,18 @@ def failure_note(exc: Exception, settings: Settings | None = None, offer: dict |
             f"The local model was {doing} when it went quiet for longer than CloseDesk waits between words: a big "
             "model on a busy computer can pause. Ask again; on a slow computer, give it longer in Settings → Local model."
         )
+    name = server_called(settings)
+    start = "Start its server" if name == "LM Studio" else "Start it"
+    running = "its server is running" if name == "LM Studio" else "it is running"
     if isinstance(exc, httpx.TimeoutException):
         return (
-            "The local model took too long to start answering: LM Studio may still be loading it or reading a long "
+            f"The local model took too long to start answering: {name} may still be loading it or reading a long "
             "prompt. Ask again in a minute; on a slow computer, give it longer in Settings → Local model."
         )
     if isinstance(exc, httpx.ConnectError):
-        return "LM Studio isn't answering. Start its server, then ask again."
+        return f"{_first_up(name)} isn't answering. {start}, then ask again."
     if isinstance(exc, httpx.TransportError):  # the connection broke off: "peer closed connection without sending…"
-        return "LM Studio stopped answering. Check that its server is running, then ask again."
+        return f"{_first_up(name)} stopped answering. Check that {running}, then ask again."
     if said := said_briefly(exc):
         return f"The local model didn't answer ({said})."
-    return "LM Studio had an error and didn't answer. Look at LM Studio, then ask again."
+    return f"{_first_up(name)} had an error and didn't answer. Look at {name}, then ask again."

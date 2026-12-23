@@ -56,21 +56,33 @@ if exist ".venv\Scripts\python.exe" call :try ".venv\Scripts\python.exe"
 if defined PY goto :start
 
 rem No environment, or one whose Python is gone (it was removed, upgraded, or made on another computer).
-if exist ".venv" set "CLOSEDESK_AGAIN=1"
-if exist ".venv" rmdir /s /q ".venv" >nul 2>&1
 call :find_python
-if defined PY goto :start
-goto :no_python
+if not defined PY goto :no_python
+if not exist ".venv" goto :start
+rem In a folder two people can write in, it can be the other one's, whose Python this one can't run.
+call %PY% scripts\launch.py --whose-environment
+if "%ERRORLEVEL%"=="78" goto :another_persons
+set "CLOSEDESK_AGAIN=1"
+rmdir /s /q ".venv" >nul 2>&1
+goto :start
 
 :get_python
 call :managed
 if defined PY goto :start
+if defined THEIRS goto :another_persons
 echo.
 if defined BUSY echo Close CloseDesk first: it is open, and its set-up can't be replaced meanwhile.
 if defined BUSY goto :get_failed
 echo The download didn't work. Check the internet connection, and that the disk isn't full, then try again.
 :get_failed
 echo Nothing was changed.
+pause
+popd
+exit /b 1
+
+rem launch.py said whose set-up it is.
+:another_persons
+echo.
 pause
 popd
 exit /b 1
@@ -205,6 +217,7 @@ rem no rights are asked. Never done unasked.
 :managed
 set "PY="
 set "BUSY="
+set "THEIRS="
 rem The environment there is isn't replaced under a CloseDesk that runs from it.
 if exist ".venv\Scripts\python.exe" ".venv\Scripts\python.exe" -c "import sys; from controller_inbox import doctor; sys.exit(3 if doctor.open_here() else 0)" >nul 2>&1
 if exist ".venv\Scripts\python.exe" if "%ERRORLEVEL%"=="3" set "BUSY=1"
@@ -220,6 +233,10 @@ rem One elsewhere first: it fetches all that is needed, so a download that fails
 set "TMPENV=%TEMP%\closedesk-env-%RANDOM%"
 "%UV%" venv --quiet --seed --python 3.12 "%TMPENV%" >nul 2>&1
 if exist "%TMPENV%\Scripts\python.exe" call :try "%TMPENV%\Scripts\python.exe"
+rem Another person's set-up isn't replaced, even when asked for a Python.
+if defined PY if exist ".venv" "%TMPENV%\Scripts\python.exe" scripts\launch.py --whose-environment
+if defined PY if exist ".venv" if "%ERRORLEVEL%"=="78" set "THEIRS=1"
+if defined THEIRS set "PY="
 if exist "%TMPENV%" rmdir /s /q "%TMPENV%"
 if not defined PY exit /b 0
 set "PY="
