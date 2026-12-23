@@ -252,6 +252,20 @@ def mentions(text: str) -> bool:
     return any(word in low for word in WORDS)
 
 
+def could_offer(text: str, received: date) -> bool:
+    """Whether ``read`` could find an offer in ``text``, or in anything longer that has these lines: far cheaper than
+    working out the bills. Says yes when in doubt: both orders of day and month are tried, and no day or total is asked."""
+    if not mentions(text):
+        return False
+    clauses = _clauses(text)
+    for day_first in (False, True):
+        if any(_in_clause(clause, received, received, day_first) for clause in clauses):
+            return True
+        if any(one.off is not None for one in _labelled(text, received, day_first)):
+            return True
+    return False
+
+
 def read(text: str, *, received: date, dated: date | None, total: float | None) -> Offer | None:
     """The early-payment offer a bill's words make, or None: none, or two that differ. ``dated``: the invoice's own date
     where it prints one; ``total``: what it comes to."""

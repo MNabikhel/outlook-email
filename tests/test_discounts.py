@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from controller_inbox import bills, discounts, fraud, services
+from controller_inbox import bills, discounts, fraud, services, today
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -487,3 +487,14 @@ def test_the_discount_is_not_the_bills_total():
 
     fields = extract_fields("INVOICE AC-4417\nA 2% discount of $160.00 applies if paid by December 24, 2026.", as_of=RECEIVED)
     assert fields.payable is None and fields.primary_amount != 160.0
+
+
+def test_todays_line_does_not_work_out_the_bills_for_mail_that_only_has_a_date(store, settings, monkeypatch):
+    """"12/10/2026" has "/10" in it, one of the words a discount could be said with: the words alone don't tell."""
+    plain = "Invoice DT-1\nInvoice date: 12/10/2026\nOur office moved.\nAmount due: $100.00\n"
+    _bill(store, settings, "DT-1", plain)
+    worked = []
+    real = bills.board
+    monkeypatch.setattr(bills, "board", lambda *a, **k: worked.append(1) or real(*a, **k))
+    assert today.discounts_soon(store, settings, TODAY) == {"rows": [], "more": 0}
+    assert not worked
