@@ -164,6 +164,11 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     ]
 
 
+def copy_tasks(store: Store) -> set[str]:
+    """The tasks to enter a bill that is another copy of one already here."""
+    return set(_kept(store).get("copies", {}))
+
+
 def line_of_task(store: Store) -> dict[str, str]:
     """By the task to enter it, what Bills to pay says of each bill on hold."""
     return _kept(store).get("tasks", {})

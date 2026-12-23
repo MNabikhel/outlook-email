@@ -8,7 +8,7 @@ from io import BytesIO
 import openpyxl
 import pytest
 
-from controller_inbox import bills_asked
+from controller_inbox import bills_asked, services
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import DocumentType, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -61,3 +61,14 @@ def test_a_bill_that_came_twice_is_one_bill_when_the_chat_counts_what_is_held_or
     said = bills_asked.answer("", stands, {row["id"]: n for n, row in enumerate(stands.rows, 1)})
     assert len(stands.rows) == 1, said
     assert "This bill" in said
+
+
+def test_the_digest_says_that_an_invoice_to_enter_is_another_copy(store: Store, settings):
+    settings.mailbox = "ap@ours.example"
+    pdf = make_pdf([["Cobalt Lumber", "INVOICE", "Invoice No: CL-88122", "Total Due: $3,215.60", "Due Date: 03/05/2027"]])
+    for mail_id, subject in (("b1", "Invoice CL-88122"), ("b2", "Reminder: CL-88122")):
+        file = RawAttachment(mail_id, "CL-88122.pdf", "application/pdf", len(pdf), pdf)
+        _mail(store, settings, mail_id, subject, "Attached is invoice CL-88122.", "billing@cobaltlumber.com", "Cobalt Lumber", file)
+    services.write_digest(store, settings, date(2027, 3, 2), datetime(2027, 3, 2, 9, tzinfo=timezone.utc))
+    cards = {card["id"]: card for card in services.digest_view(store, date(2027, 3, 2))["payload"]["invoices_to_enter"]}
+    assert sorted("Another copy" in card.get("mark", "") for card in cards.values()) == [False, True]
