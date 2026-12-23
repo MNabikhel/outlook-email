@@ -1774,6 +1774,24 @@ def _less_paid(text: str, total: float | None) -> float | None:
     return float(left) if left > 0 else None
 
 
+# "This invoice | $9,000.00" under the fee and what was billed before: a consultant's or an architect's sum to pay. Not
+# where tax or expenses are added under it.
+_THIS_INVOICE = when_used(
+    r"(?:^|\|)[ \t]*(?:amount[ \t]+)?this[ \t]+(?:invoice|bill(?:ing)?)(?:[ \t]+(?:amount|total))?[ \t]*[:|]?[ \t]*(?P<figure>" + _FIGURE + r")[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_BILLED_BEFORE = when_used(r"(?i)\b(?:previously|prior)\s+(?:billed|invoiced|billings?)\b|\bbilled\s+to\s+date\b")
+_ADDED_UNDER = when_used(r"(?i)\b(?:tax|vat|gst|hst|expenses?|reimbursabl\w*|shipping|freight|fees?)\b")
+
+
+def _this_invoice(text: str) -> float | None:
+    if not _BILLED_BEFORE.search(text):
+        return None
+    said = [match for match in _THIS_INVOICE.finditer(text) if not _ADDED_UNDER.search(text, match.end())]
+    amounts = {_figure(match) for match in said} - {None, 0.0}
+    return amounts.pop() if len(amounts) == 1 else None
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1817,6 +1835,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
+    if (this := _this_invoice(text)) is not None:
+        return this, not_owed
     if (paid := _PAID_PART.search(text)) is not None:
         left = [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
         if left and left[-1]:

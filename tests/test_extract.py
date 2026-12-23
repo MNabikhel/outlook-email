@@ -650,3 +650,18 @@ def test_a_workbooks_total_with_one_decimal_is_read(last):
     book.save(data)
     fields = extract_fields(xlsx_text(data.getvalue()), as_of=date(2026, 9, 22))
     assert fields.primary_amount == 372.5
+
+
+@pytest.mark.parametrize(
+    "text, due",
+    [
+        ("Total fee | $30,000.00\nPreviously billed | $12,000.00\nThis invoice | $9,000.00", 9000.0),
+        ("Fee: $30,000.00\nPreviously billed: $12,000.00\nThis invoice $9,000.00", 9000.0),
+        # Tax or expenses come on top of it: it isn't the total.
+        ("Previously billed | $12,000.00\nThis invoice | $9,000.00\nSales tax | $720.00\nTotal | $9,720.00", 9720.0),
+        ("Previously billed | $12,000.00\nThis invoice | $9,000.00\nTotal due | $9,450.00", 9450.0),
+    ],
+)
+def test_this_invoice_under_the_fee_and_what_was_billed_is_what_is_due(text, due):
+    fields = extract_fields(f"INVOICE\nInvoice number: A-1\n{text}", as_of=date(2026, 9, 22))
+    assert fields.primary_amount == due
