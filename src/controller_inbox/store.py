@@ -4052,6 +4052,13 @@ class Store:
             ).fetchall()
         return [(row["domain"], row["n"]) for row in rows]
 
+    def domains_first_heard(self) -> dict[str, str]:
+        """When the first email from each domain came, the domain in lower case."""
+        with self.connect() as conn:
+            return dict(conn.execute(
+                "SELECT lower(substr(sender_email, instr(sender_email, '@') + 1)), MIN(received_at) FROM emails "
+                "WHERE instr(sender_email, '@') > 0 GROUP BY 1"))
+
     def domains_not_held(self) -> frozenset[str]:
         """Every domain that has sent mail which isn't held as possible payment fraud, the sample's too, in lower case."""
         with self.connect() as conn:

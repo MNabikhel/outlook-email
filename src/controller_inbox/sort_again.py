@@ -26,7 +26,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 
 from controller_inbox import backups, fraud, learn, links, pipeline, teach
@@ -154,6 +154,7 @@ class Numbers:
         self.order = store.stored_order()
         self.of: dict[str, set[str]] = {}
         self.having: dict[str, set[str]] = {}
+        self.first_heard = store.domains_first_heard()
         for email_id, number in store.invoice_numbers():
             self._add(email_id, number)
 
@@ -374,7 +375,7 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
         att.document_type, att.document_confidence, att.classification_reasons = kind.document_type, kind.confidence, kind.reasons
         att.extracted_fields = teach.file_read_again(store, email, att, sent)
     email.extracted = teach.email_read_again(email, sent)
-    check = fraud.assess_email(store, ctx, email)
+    check = fraud.assess_email(store, _as_heard_then(store, ctx, email, numbers.first_heard if numbers else None), email)
     pipeline.score_again(store, settings, email, check, now=now, as_of=received_day(stored.created_at, settings.tz, fallback=today),
                          kinds=kinds, numbers=numbers, ours=ctx.ours)
     was = {item.id: item.status for item in stored.actions}
@@ -397,6 +398,21 @@ def read_again(store: Store, settings: Settings, stored: EmailRecord, ctx, *, no
     if stored.model_status == "bionic" and not held and _as_the_model_filed_it(stored, email):
         _keep_model_reading(stored, email)
     return email, check
+
+
+# The signals that compare a sender with the domains you hear from.
+_BY_WHO_WRITES = {"lookalike_domain", "display_name_spoof"}
+
+
+def _as_heard_then(store: Store, ctx: fraud.TrustContext, email: EmailRecord, first_heard: dict[str, str] | None) -> fraud.TrustContext:
+    """What the email is judged by: not a domain that first wrote after it, so the real one isn't called a copy of a
+    newcomer. Domains you trust stay. One already cautioned for how its sender looks is compared with them all."""
+    before = store.fraud_check(email.id)
+    if any(isinstance(item, dict) and item.get("key") in _BY_WHO_WRITES for item in (before or {}).get("signals") or []):
+        return ctx
+    first_heard = store.domains_first_heard() if first_heard is None else first_heard
+    known = {domain: count for domain, count in ctx.known.items() if first_heard.get(domain, "") <= (email.received_at or "")}
+    return ctx if len(known) == len(ctx.known) else replace(ctx, known=known, _read=None)
 
 
 def _words(text: str) -> str:
