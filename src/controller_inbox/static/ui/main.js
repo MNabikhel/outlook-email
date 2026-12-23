@@ -583,8 +583,11 @@ function refreshHeader() {
   // The box being typed in and the quick filters stay as they are (renderItems counts those); the title, its links and
   // the line under it are drawn again, with the keys left where they were.
   const at = document.activeElement;
-  const link = at && $(".list-title", old).contains(at) ? at.getAttribute("href") : "";
+  const inTitle = Boolean(at) && $(".list-title", old).contains(at);
+  const link = inTitle ? at.getAttribute("href") : "";
+  const onHeading = inTitle && at.tagName === "H1";
   $(".list-title", old).replaceWith($(".list-title", fresh));
+  if (onHeading) takeKeys($(".list-title h1", old));
   if (link) $(`.list-title a[href="${CSS.escape(link)}"]`, old)?.focus({ preventScroll: true });
   const said = $(".list-sub", fresh);
   $(".list-sub", old)?.remove();
@@ -702,7 +705,11 @@ function renderItems() {
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
+    // The last row went with the keys on it (brought back from Later, say): they go to the list's heading.
+    const held = body.contains(document.activeElement);
     replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more, foot);
+    const heading = held && $("h1", listPane);
+    if (heading) takeKeys(heading);
     drawPosition();
     return;
   }

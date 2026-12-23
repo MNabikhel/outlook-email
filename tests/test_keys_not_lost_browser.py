@@ -41,6 +41,24 @@ def test_put_back_goes_to_the_row_it_put_back(site, page, width):
     assert page.locator("#list .item.is-sel").get_attribute("data-key") == f"{bill['id']}#{bill['key']}"
 
 
+@pytest.mark.parametrize("put_away", [1, 2])
+def test_bring_back_now_stays_in_the_list(site, page, put_away):
+    ids = [row["id"] for row in page.request.get(f"{site}/api/mail?folder=important", headers=HEADERS).json()["items"] if not row.get("locked")][:put_away]
+    assert len(ids) == put_away
+    for id in ids:
+        until = page.request.get(f"{site}/api/mail/{id}/later", headers=HEADERS).json()["choices"][0]["until"]
+        assert page.request.post(f"{site}/api/mail/{id}/later", data={"until": until}, headers=HEADERS).ok
+    _ready(page, f"{site}/app/later")
+    _enter(page, page.locator("#list .item .item-done").first)
+    assert page.locator("#list .item").count() == put_away - 1
+    tag, _ = page.evaluate(FOCUSED)
+    assert tag == ("UL" if put_away > 1 else "H1")
+    # Pressed again, it brings nothing else back.
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(800)
+    assert page.locator("#list .item").count() == put_away - 1
+
+
 @pytest.mark.parametrize("path, box", [("/app/mail/demo-inv-10482", ".draft"), ("/inbox/demo-inv-10482", ".detail .draft-box")])
 def test_write_it_again_keeps_the_keys_in_the_reply(site, page, path, box):
     page.goto(site + path)
