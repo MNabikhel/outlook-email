@@ -3636,12 +3636,12 @@ class Store:
             conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
     def add_chat_file(self, chat_id: str, row: dict[str, Any]) -> bool:
-        """Adds a file to the conversation, replacing one with the same name. False, and nothing kept, when the
-        conversation was deleted while the file was being read."""
+        """Adds a file to the conversation, replacing one with the same name in its place, as answers link to files by
+        their number. False, and nothing kept, when the conversation was deleted while the file was being read."""
         with self.transaction() as conn:
             if conn.execute("SELECT 1 FROM chats WHERE id = ?", (chat_id,)).fetchone() is None:
                 return False
-            before = conn.execute("SELECT sha256 FROM chat_files WHERE chat_id = ? AND filename = ?", (chat_id, row["filename"])).fetchone()
+            before = conn.execute("SELECT id, sha256 FROM chat_files WHERE chat_id = ? AND filename = ?", (chat_id, row["filename"])).fetchone()
             if before is not None and before["sha256"] != row.get("sha256", ""):
                 # Notes written from the file it replaces would come back as "notes from earlier reading".
                 _drop_file_notes(conn, chat_id, row["filename"])
@@ -3649,8 +3649,8 @@ class Store:
             conn.execute("DELETE FROM page_readings WHERE attachment_id = ?", (f"chat-{chat_id}:{row['filename']}",))
             conn.execute("DELETE FROM page_failures WHERE attachment_id = ?", (f"chat-{chat_id}:{row['filename']}",))
             conn.execute(
-                "INSERT INTO chat_files(chat_id, filename, content_type, size_bytes, sha256, text, added_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (chat_id, row["filename"], row.get("content_type", ""), row.get("size_bytes", 0), row.get("sha256", ""), row.get("text", ""), _now()),
+                "INSERT INTO chat_files(id, chat_id, filename, content_type, size_bytes, sha256, text, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (before["id"] if before else None, chat_id, row["filename"], row.get("content_type", ""), row.get("size_bytes", 0), row.get("sha256", ""), row.get("text", ""), _now()),
             )
             conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (_now(), chat_id))
         return True

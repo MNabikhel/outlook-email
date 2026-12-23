@@ -1171,6 +1171,10 @@ _GOING_ON = when_used(
 _A_LONGER_TIME = when_used(r"\b(?:week|month|quarter|year|q[1-4])|" + _A_MONTH + r"\s*(?:20\d\d)?$", re.I)
 
 
+# The day a question about what came in names.
+_CAME_WHEN = when_used(r"\b(?:this\s+(?:morning|afternoon)|today|yesterday|(?:this|last)\s+(?:week|month))\b", re.I)
+
+
 def goes_on(last: str, question: str, *, listing: bool = False) -> str:
     """A question that only names other days, another amount, or the largest ("and Friday?", "what about under $5,000?",
     "only the overdue ones"), as the whole of it: ``last``, the question before it, with its day or amount replaced, or
@@ -1189,6 +1193,11 @@ def goes_on(last: str, question: str, *, listing: bool = False) -> str:
     rest = _cut(rest, [when.span()]) if when else rest
     if not (amounts or wanted or when) or not _GOING_ON.fullmatch(rest):
         return ""
+    if when is not None and not (amounts or wanted) and names_came(last):
+        # "And yesterday?" after "what came in this morning?": the mail of that day, not what is due on it.
+        swapped, count = _CAME_WHEN.subn(when.group(0).strip(), _plain(last), count=1)
+        if count:
+            return f"{swapped}?"
     before = limits_typed(last)
     if not (listing or before or names_due(last) or order(last)[0]):
         return ""
