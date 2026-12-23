@@ -8,11 +8,11 @@ from datetime import date, datetime, timedelta, timezone, tzinfo
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, trick_shapes, who_owes
+from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp, plain_bills, to_pay, trick_shapes, who_owes
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words, read_part
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
-from controller_inbox.invoices import credit_due_note, reads_as_credit_total
+from controller_inbox.invoices import credit_due_note
 from controller_inbox.the_day import days_said, the_day
 from controller_inbox.models import (
     ASKED_FOR_BY,
@@ -389,7 +389,7 @@ def extract_actions(
                     None, Importance.MEDIUM, "invoice", key,
                 )
                 continue
-            if bill and not app and reads_as_credit_total(on_show(bill.text), bill.amount):
+            if bill and not app and to_pay.is_credit(bill.text, bill.amount, in_words=bill.file is None):
                 add(
                     _named("Check", "credit", number, bill.file_name if len(bills) > 1 else subject) + (f" ({figure})" if figure else ""),
                     "Its total reads as a credit, not money to pay. Check it, and apply it against the vendor account.",

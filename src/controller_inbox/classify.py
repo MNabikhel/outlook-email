@@ -1395,7 +1395,9 @@ def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
     if not says_invoice and mail_words.brings_a_quote(subject, own):
         return A_QUOTE
-    if text.strip() and (mail_words.paid_already(f"{name}\n{text[:200]}", text) or who_owes.ends_at_zero(text)):
+    from controller_inbox import to_pay  # it reads extract.py, which reads this file
+
+    if text.strip() and to_pay.says_it_is_paid(name, text):
         return A_RECEIPT
     if mail_words.pays_itself(own):
         return "It pays itself"  # "The card ending 4406 will be charged $89.00 on September 25", over its invoice

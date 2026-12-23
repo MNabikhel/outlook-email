@@ -199,6 +199,12 @@ _SHEET_OWED_RE = when_used(
     r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9])?|[0-9]{1,9}(?:\.[0-9])?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
+# A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
+_SHEET_ONE_DECIMAL = when_used(
+    r"(\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*(?:(?:grand|invoice)[ \t]+)?(?:total|(?:amount|balance)[ \t]+due)[ \t]*:?[ \t]*"
+    r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*[0-9][0-9,]{0,11}\.[0-9])(?=[ \t]*(?:\||\(=|$))",
+    re.IGNORECASE | re.MULTILINE,
+)
 # "October 15" with no year: read against the date the mail was sent (see parse_due_date).
 _MONTH_DAY = _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?!\d)"
 # The year after "Oct 15,": four digits, or two not followed by a time or a word, so "Oct 15, 12pm",
@@ -1811,16 +1817,27 @@ _TOTAL_LINE = when_used(
 )
 
 
+# A paper that calls itself a credit note on a line of its own.
+_CREDIT_PAPER = when_used(r"(?im)^[ \t]*credit[ \t]+(?:memo(?:randum)?|note)(?:[ \t]*(?:no\.?|number|#)?[ \t]*:?[ \t]*[\w-]{0,12}\d[\w-]{0,12})?[ \t]*$")
+
+
+def calls_itself_credit(text: str) -> bool:
+    return _CREDIT_PAPER.search(text[:1000]) is not None
+
+
 def ends_in_credit(text: str) -> bool:
-    """Whether the last total printed is a credit: there is nothing to pay. Not where that is a plain "Total" (a column
-    of credits, say) under an amount due that asks for another sum."""
+    """Whether no sum is to be read from this paper, because the last total printed is a credit. Not where that is a plain
+    "Total" or "Balance" (a column of credits, unused credit on the account) under an amount due that asks for another
+    sum, unless the paper calls itself a credit note: no sum is better than a wrong one.
+
+    Not the same question as ``invoices.reads_as_credit_total``, which asks whether one given sum is itself a credit."""
     last = due = None
     for last in _TOTAL_LINE.finditer(text):
         if "due" in last.group(0).lower() and last.group(1) is None:
             due = last
     if last is None or last.group(1) is None:
         return False
-    if due is None or not re.match(r"(?i)\W*total(?!\s+(?:amount\s+)?due)", last.group(0)):
+    if due is None or calls_itself_credit(text) or not re.match(r"(?i)\W*(?:total(?!\s+(?:amount\s+)?due)|balance(?!\s+due))", last.group(0)):
         return True
     asked, credit = (float(re.search(r"[\d,]+\.\d\d", one.group(0))[0].replace(",", "")) for one in (due, last))
     return asked in (0, credit)
@@ -1949,6 +1966,24 @@ def names_the_amount_due(label: str) -> bool:
     return OWED_RE.search(f"{label.rstrip(' :')}: $1.00") is not None
 
 
+# "This invoice | $9,000.00" under the fee and what was billed before: a consultant's or an architect's sum to pay. Not
+# where tax or expenses are added under it.
+_THIS_INVOICE = when_used(
+    r"(?:^|\|)[ \t]*(?:amount[ \t]+)?this[ \t]+(?:invoice|bill(?:ing)?)(?:[ \t]+(?:amount|total))?[ \t]*[:|]?[ \t]*(?P<figure>" + _FIGURE + r")[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+_BILLED_BEFORE = when_used(r"(?i)\b(?:previously|prior)\s+(?:billed|invoiced|billings?)\b|\bbilled\s+to\s+date\b")
+_ADDED_UNDER = when_used(r"(?i)\b(?:tax|vat|gst|hst|expenses?|reimbursabl\w*|shipping|freight|fees?)\b")
+
+
+def _this_invoice(text: str) -> float | None:
+    if not _BILLED_BEFORE.search(text):
+        return None
+    said = [match for match in _THIS_INVOICE.finditer(text) if not _ADDED_UNDER.search(text, match.end())]
+    amounts = {_figure(match) for match in said} - {None, 0.0}
+    return amounts.pop() if len(amounts) == 1 else None
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -1992,6 +2027,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         last = found[-1][0]
         owed = max(amount for label, amount in found if label == last)
         return (owed if owed >= 0.01 else None), not_owed
+    if (this := _this_invoice(text)) is not None:
+        return this, not_owed
     if (paid := _PAID_PART.search(text)) is not None:
         left = [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
         if left and left[-1]:
@@ -2289,7 +2326,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
-    text = _one_row_tables(text)
+    text = _SHEET_ONE_DECIMAL.sub(r"\g<1>0", _one_row_tables(text))
     invoices = _invoice_numbers(text, as_of=as_of)
     invoices += [v for v in _unique(_normalize_id(m.group(1)) for m in INVOICE_BARE_RE.finditer(text)) if v not in invoices]
     invoices = invoices or _unique(_normalize_id(m.group(1)) for m in _PRO_RE.finditer(text))

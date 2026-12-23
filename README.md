@@ -500,6 +500,7 @@ src/controller_inbox/
   who_is_asked.py   An email to several people that is put to one of the others: theirs, unless it asks the reader or everybody
   the_day.py        The one day an email's work is for, when the sentence that asks names none
   who_owes.py       Who owes whom, and whether anything is still owed: paid, taken back, ending at 0.00, money a customer owes you
+  to_pay.py         The one place that says whether there is anything to pay on an invoice, and if it may be paid already
   mail_asks.py      What one sentence doesn't say: the day another one gives, an answer you waited for, a bill or receipts passed on
   worth_a_look.py   Mail the rules would file away that reads like mail needing someone: small weights for its words (worth_a_look.json, learned from made-up mail by scripts/train_worth_a_look.py) bring it up
   plain_bills.py    Bills that never say "invoice" with a number: what a vendor says you owe, by when, and what makes it no bill (a quote, a paid one, your own money)

@@ -14,6 +14,7 @@ from openpyxl import Workbook
 from controller_inbox import teach, web
 from controller_inbox.config import Settings
 from controller_inbox.demo import _pdf
+from controller_inbox.documents import xlsx_text
 from controller_inbox.extract import extract_fields, extract_text_from_bytes, parse_due_date, redact_financial_secrets
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import RawAttachment, RawMessage
@@ -662,3 +663,29 @@ def test_a_long_invoice_number_is_read_whole(written, number):
 ])
 def test_a_card_account_phone_or_tracking_number_is_no_invoice_number(written):
     assert extract_fields(written, as_of=date(2026, 12, 23)).invoice_numbers == []
+
+
+@pytest.mark.parametrize("last", [["Total", 372.5], ["Total", None, None, 372.5], ["Total", 372.5, "USD"], ["Amount due", None, 372.5]])
+def test_a_workbooks_total_with_one_decimal_is_read(last):
+    book = Workbook()
+    for row in (["INVOICE"], ["Invoice number", "X-1"], ["Item", "Amount"], ["Labor", 250.25], ["Parts", 122.25], last):
+        book.active.append(row)
+    data = io.BytesIO()
+    book.save(data)
+    fields = extract_fields(xlsx_text(data.getvalue()), as_of=date(2026, 9, 22))
+    assert fields.primary_amount == 372.5
+
+
+@pytest.mark.parametrize(
+    "text, due",
+    [
+        ("Total fee | $30,000.00\nPreviously billed | $12,000.00\nThis invoice | $9,000.00", 9000.0),
+        ("Fee: $30,000.00\nPreviously billed: $12,000.00\nThis invoice $9,000.00", 9000.0),
+        # Tax or expenses come on top of it: it isn't the total.
+        ("Previously billed | $12,000.00\nThis invoice | $9,000.00\nSales tax | $720.00\nTotal | $9,720.00", 9720.0),
+        ("Previously billed | $12,000.00\nThis invoice | $9,000.00\nTotal due | $9,450.00", 9450.0),
+    ],
+)
+def test_this_invoice_under_the_fee_and_what_was_billed_is_what_is_due(text, due):
+    fields = extract_fields(f"INVOICE\nInvoice number: A-1\n{text}", as_of=date(2026, 9, 22))
+    assert fields.primary_amount == due
