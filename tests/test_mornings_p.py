@@ -47,3 +47,19 @@ def test_a_reminder_that_adds_something_is_looked_at(store, settings, more):
 def test_money_for_something_named_is_still_applied(store, settings, body):
     paid = _mail(store, settings, "paid", "ap@riversidefdn.org", "Payment sent", body)
     assert [task.source for task in paid.actions] == ["cash_app"], paid.flags
+
+
+@pytest.mark.parametrize("body", [
+    "Please don't cancel my request, we still need the ladder.",
+    "Please do not withdraw my approval request.",
+    "Did you cancel my request? Please approve it.",
+    "We no longer need the old quote; this one still needs your approval.",
+    "If you no longer need the second ladder we can drop it, but please approve.",
+    "Please disregard my request for the ladder rack; the purchase of the new ladder still needs you.",
+])
+def test_a_request_that_is_not_taken_back_still_waits(store, settings, body):
+    ask = _mail(store, settings, "c", "rita@acme.com", "Approval needed: new ladder", "Dana, please approve the purchase of a new ladder.", days=2)
+    _mail(store, settings, "d", "rita@acme.com", "RE: Approval needed: new ladder", body, days=1)
+    talk = Talk(TestClient(web.create_app(settings, store)))
+    said = talk("what approvals are waiting on me?")
+    assert ask.id in talk.ids, said

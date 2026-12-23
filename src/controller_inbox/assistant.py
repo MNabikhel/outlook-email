@@ -716,8 +716,15 @@ def is_fraud(email: EmailRecord) -> bool:
 _WAITING_APPROVAL = when_used(r"(?=.*\bapprov)(?=.*\b(?:waiting|pending|outstanding|open|still|needs?)\b)", re.I)
 # "Please cancel my request", "we no longer need it": the one who asked takes it back.
 _TAKEN_BACK = when_used(
-    r"\b(?:cancel|withdraw|disregard)\w*\s+(?:my|our|the|this|that)\s+(?:approval\s+)?request\b|\bno\s+longer\s+need(?:ed)?\b"
+    r"\b(?:cancel|withdraw|disregard)\w*\s+(?:my|our|the|this|that)\s+(?:approval\s+)?request\b(?!\s+(?:for|to|of)\b)"
+    r"|\bno\s+longer\s+need(?:ed)?\b(?=\s*(?:(?:it|this|that|the\s+approval)\b)?\s*(?:[.,!;]|$))"
     r"|\b(?:request|approval)\s+(?:is\s+|has\s+been\s+)?(?:cancell?ed|withdrawn)\b", re.I)
+# "Please don't cancel my request", "Did you cancel it?", "If you no longer need it": nothing is taken back.
+_NOT_TAKEN_BACK = when_used(r"\b(?:not|if|unless|whether)\b|n['\u2019]t\b|\?\s*$", re.I)
+
+
+def _takes_back(text: str) -> bool:
+    return any(_TAKEN_BACK.search(one) and not _NOT_TAKEN_BACK.search(one) for one in re.split(r"(?<=[.!?])\s+|\n", text))
 
 
 def _no_longer_waiting(store: Store, emails: list[EmailRecord]) -> set[str]:
@@ -725,7 +732,7 @@ def _no_longer_waiting(store: Store, emails: list[EmailRecord]) -> set[str]:
     gone = store.done_ids() & {email.id for email in emails}
     taken: dict[tuple[str, str], str] = {}
     for email in emails:
-        if _TAKEN_BACK.search(own_words(email.body_text or "")):
+        if _takes_back(own_words(email.body_text or "")):
             key = ((email.sender_email or "").lower(), mail_words.without_lead(email.subject or "").lower())
             taken[key] = max(taken.get(key, ""), email.received_at or "")
     return gone | {
