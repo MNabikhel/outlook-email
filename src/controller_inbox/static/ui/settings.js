@@ -1262,7 +1262,8 @@ export function createSettings(ctx) {
         save("outlook", "/api/settings/outlook/connect", { agreed: true, calendar: calendar.checked }, opener, {
           busyText: "Connecting…",
           after: (reply) => {
-            if (reply.job && reply.job.state === "running") flash.untilDone = true;
+            // The run may be over already, or seen to end before this answer came: the next look takes the words away.
+            if (reply.job) flash.untilDone = true;
           },
         });
       }
@@ -1538,10 +1539,10 @@ export function createSettings(ctx) {
     // A run that ended (a sync that didn't work ends before the page sees it running): the cards say what it did.
     const ended = !running && (now.finished_at || "") !== lastFinished;
     if (!running) lastFinished = now.finished_at || "";
-    if (running !== wasRunning || ended) {
+    if (running !== wasRunning || ended || (!running && flash && flash.untilDone)) {
       wasRunning = running;
       // "Copying your mail now" is said until the copy is done.
-      if (ended && flash && flash.untilDone) flash = null;
+      if (!running && flash && flash.untilDone) flash = null;
       // "Indexing started" is said until it ends, and an index that stopped says so here.
       if (!running && flash && flash.id === "search") flash = null;
       if (!running && now.state === "error" && now.about && now.about.kind === "index") flash = { id: "search", tone: "error", text: `Indexing stopped: ${now.error}` };

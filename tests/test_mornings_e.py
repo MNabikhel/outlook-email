@@ -75,7 +75,7 @@ def test_what_came_back_after_its_day_says_it_is_overdue(store, settings):
 def test_what_did_i_miss_after_days_closed_covers_all_of_them(store, settings):
     """Opened five days after the last time: "what did I miss while I was away?" listed only yesterday's mail."""
     settings.ensure_data_dir()
-    now = datetime.now(timezone.utc).replace(hour=0, minute=1)
+    now = datetime.now(settings.tz).replace(hour=0, minute=1).astimezone(timezone.utc)  # today where the reader is
     for number, came, read in ((1, 6, 5), (2, 4, 0), (3, 2, 0)):
         body = f"Hello, here is news number {number}."
         raw = RawMessage(
