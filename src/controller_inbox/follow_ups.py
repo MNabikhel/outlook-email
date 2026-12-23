@@ -62,18 +62,28 @@ _BY_ITSELF = when_used(r"\bout\s+of\s+(?:the\s+)?office\b|\bauto(?:matic)?[- ]?r
 _AN_EVENT = when_used(
     r"\b(?:meet(?:ing)?|call|stand-?up|off-?site|lunch|sync|talk|chat|catch\s+up|see\s+you|together|i'?m\s+(?:out|off|away)|i\s+am\s+(?:out|off|away))\b", re.IGNORECASE
 )
+_WORD = when_used(r"[a-z&]{3,}")
+_LONG_WORD = when_used(r"[a-z]{4,}")
+_BEFORE_NOT_NEEDED = when_used(r"(?:^|[,:;])\s*(?:(?:it|this|that)(?:\s+is|'s)?\s+)?$", re.IGNORECASE)  # "it is no longer needed"
+_CAN_YOU = when_used(r"\b(?:can|could)\s+you\b", re.IGNORECASE)
+_MY = when_used(r"\bmy\b", re.IGNORECASE)
+_IT = when_used(r"\b(?:it|this|that)\b", re.IGNORECASE)
+_TWO_THINGS = when_used(r"\band\b|,")
+_STILL = when_used(r"\bstill\b", re.IGNORECASE)
+_STILL_WANTED = when_used(r"\bstill\s+(?:need|want|waiting)\b", re.IGNORECASE)
+_ANSWERS = when_used(r"\banswers\b", re.IGNORECASE)
 _PLAIN = {"the", "and", "for", "you", "can", "please", "send", "need", "have", "with", "get", "our", "your", "from", "monday", "tuesday", "wednesday", "thursday", "friday"}
 
 
 def _words(text: str) -> set[str]:
-    return set(re.findall(r"[a-z&]{3,}", text.lower())) - _PLAIN
+    return set(_WORD.findall(text.lower())) - _PLAIN
 
 
 def _takes_back(part: str) -> bool:
     if _NOT_SO.search(part):
         return False
     for said in _DROPPED.finditer(part):
-        if said[0].lower() == "no longer needed" and not re.search(r"(?:^|[,:;])\s*(?:(?:it|this|that)(?:\s+is|'s)?\s+)?$", part[: said.start()], re.IGNORECASE):
+        if said[0].lower() == "no longer needed" and not _BEFORE_NOT_NEEDED.search(part[: said.start()]):
             continue  # "the Q3 tab is no longer needed"
         if _ENDS.match(part, said.end()):
             return True
@@ -87,7 +97,7 @@ def _had_it(part: str) -> bool:
 def _new_day(part: str) -> bool:
     if not _MOVED.search(part) or _AN_EVENT.search(part) or _NOT_SO.search(_OLD_DAY.sub(" ", part).rstrip(" ?")):
         return False
-    return not part.endswith("?") or bool(re.search(r"\b(?:can|could)\s+you\b", part, re.IGNORECASE))
+    return not part.endswith("?") or bool(_CAN_YOU.search(part))
 
 
 def settle(store: Store, settings: Settings, email_ids: set[str]) -> None:
@@ -134,12 +144,12 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         sender = (email.sender_email or "").lower()
         # A colleague's word counts only as an answer to the ask itself, and not about something of their own.
         colleague = (bool(dropped) and who.rpartition("@")[2] in ours and sender.rpartition("@")[2] in ours
-                     and answers == email.internet_message_id and not any(re.search(r"\bmy\b", part, re.IGNORECASE) for part in dropped))
+                     and answers == email.internet_message_id and not any(_MY.search(part) for part in dropped))
         if (sender == who or colleague) and not attachments_locked(email):
             asks += [(email, task) for task in email.actions if task.status == ActionStatus.OPEN and task.source not in ("invoice", "meeting")]
     if moved and not (dropped or answered):
         said_words = _words(" ".join(moved))
-        asks = [one for one in asks if said_words & _words(f"{one[1].title} {one[1].detail}") or any(re.search(r"\b(?:it|this|that)\b", part, re.IGNORECASE) for part in moved)]
+        asks = [one for one in asks if said_words & _words(f"{one[1].title} {one[1].detail}") or any(_IT.search(part) for part in moved)]
         if len(asks) > 1:
             asks = _the_one_named(moved, asks)
     elif dropped and len(asks) > 1 and not _WHOLE.search(own):
@@ -148,14 +158,14 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
             return
     if answered and not dropped and not _WHOLE.search(own):
         # "Got the P&L, thank you" of "the P&L and balance sheet" is half of it.
-        asks = [one for one in asks if not re.search(r"\band\b|,", one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)]
-    if not asks or (len(asks) == 1 and not moved and re.search(r"\bstill\b", own, re.IGNORECASE)):
+        asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)]
+    if not asks or (len(asks) == 1 and not moved and _STILL.search(own)):
         return
-    if re.search(r"\bstill\s+(?:need|want|waiting)\b", own, re.IGNORECASE):
+    if _STILL_WANTED.search(own):
         return
     name = (later.sender_name or later.sender_email).strip()
     sent = received_day(later.received_at, settings.tz)
-    if dropped or (answered and (len(asks) == 1 or (len({email.id for email, _ in asks}) == 1 and re.search(r"\banswers\b", own, re.IGNORECASE)))):
+    if dropped or (answered and (len(asks) == 1 or (len({email.id for email, _ in asks}) == 1 and _ANSWERS.search(own)))):
         for _email, task in asks:
             store.settle_task(task.id, status=ActionStatus.DONE.value, detail=f"{task.detail} No longer needed: {name} wrote so on {_said(sent)}.")
     elif moved and len(asks) == 1:
@@ -181,8 +191,8 @@ def _drop_its_own(store: Store, later: EmailRecord) -> None:
 
 def _the_one_named(moved: list[str], asks: list) -> list:
     """Of several asks, the one the sentence with the new day is about: two of its words or more, and more than any other."""
-    words = set(re.findall(r"[a-z]{4,}", " ".join(moved).lower()))
-    scored = [(len(words & set(re.findall(r"[a-z]{4,}", task.title.partition(" (")[0].lower()))), n) for n, (_email, task) in enumerate(asks)]
+    words = set(_LONG_WORD.findall(" ".join(moved).lower()))
+    scored = [(len(words & set(_LONG_WORD.findall(task.title.partition(" (")[0].lower()))), n) for n, (_email, task) in enumerate(asks)]
     best = max(scored)[0]
     return [asks[n] for score, n in scored if score == best] if best >= 2 else asks
 

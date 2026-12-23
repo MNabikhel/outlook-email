@@ -25,6 +25,9 @@ _WHAT = when_used(r"^(?:request|item|document|deliverable|description|informatio
 _DUE = when_used(r"^(?:due(?:\s+date)?|date\s+(?:due|needed)|needed\s+by|required\s+by)$", re.IGNORECASE)
 _HAD = when_used(r"^(?:received|provided|complete[d]?|closed|done|uploaded|sent)\b", re.IGNORECASE)
 _CELL = when_used(r"^(?P<at>[A-Z]{1,2})\d+(?: \((?P<head>[^)]*)\))?: (?P<value>.*)$")
+_ISO_DAY = when_used(r"\s*(\d{4}-\d\d-\d\d)")
+_OWNER = when_used(r"(?:owner|assigned|responsible)", re.IGNORECASE)
+_NAME = when_used(r"[a-z]+")
 
 
 def _rows(text: str):
@@ -49,7 +52,7 @@ def _rows(text: str):
 
 
 def _day(said: str, sent: date) -> str | None:
-    if iso := re.match(r"\s*(\d{4}-\d\d-\d\d)", said):
+    if iso := _ISO_DAY.match(said):
         return iso[1]
     days = {one.day for one in days_said(f"Due by {said}.", as_of=sent)}
     return days.pop() if len(days) == 1 else None
@@ -70,11 +73,11 @@ def asked(body: str, files: list[str], *, mailbox: str, sent: date) -> list[tupl
         for row in _rows(text):
             what = next((value for head, value in row.items() if _WHAT.match(head)), "")
             due = next((value for head, value in row.items() if _DUE.match(head)), "")
-            owner = next((value for head, value in row.items() if re.match(r"(?i)(?:owner|assigned|responsible)", head)), "")
+            owner = next((value for head, value in row.items() if _OWNER.match(head)), "")
             status = next((value for head, value in row.items() if head.lower() == "status"), "")
             if not what or not (day := _day(due, sent)) or _HAD.match(status):
                 continue
-            if owner and owner != "not listed" and names and not names & set(re.findall(r"[a-z]+", owner.lower())):  # an empty cell is written "not listed"
+            if owner and owner != "not listed" and names and not names & set(_NAME.findall(owner.lower())):  # an empty cell is written "not listed"
                 continue
             found.append((what, day, f"{what}, due {day}"))
     if found and all(day < sent.isoformat() for _what, day, _line in found):
