@@ -151,6 +151,13 @@ def test_a_mark_that_goes_or_cannot_be_read_refuses_nobody(monkeypatch, tmp_path
     assert _held(tmp_path)[0] == ""
 
 
+def test_a_mark_nested_too_deep_to_read_stops_no_start(monkeypatch, tmp_path):
+    _computer(monkeypatch, tmp_path, "HOME-LAPTOP")
+    (tmp_path / sf.MARK_NAME).write_text("[" * 200_000)
+    held, clock = _held(tmp_path)
+    assert held == "" and clock.now <= sf.POLL
+
+
 def test_a_laptop_that_wakes_and_finds_another_computer_there_says_so_until_it_is_gone(monkeypatch, tmp_path):
     laptop = _mark_of(monkeypatch, tmp_path, "HOME-LAPTOP", tmp_path)
     office = _mark_of(monkeypatch, tmp_path, "OFFICE-PC", tmp_path)  # opened while the laptop slept

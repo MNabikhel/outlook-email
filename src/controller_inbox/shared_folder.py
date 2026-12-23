@@ -97,7 +97,7 @@ def _mine(mark: dict) -> bool:
 def read_mark(data_dir: Path) -> dict | None:
     try:
         found = json.loads((Path(data_dir) / MARK_NAME).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return found if isinstance(found, dict) and found.get("computer") else None
 
