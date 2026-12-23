@@ -109,3 +109,13 @@ def test_a_file_put_on_the_shared_drive_is_not_a_missing_one():
     from controller_inbox.mail_asks import without_your_file
 
     assert not ATTACHMENT_MENTION_RE.search(without_your_file("I attached it to the shared drive."))
+
+
+def test_the_vendor_sent_the_rest_lifts_the_hold_and_we_sent_the_rest_does_not(store, settings):
+    ferro = ("Ferro Metals", "ar@ferro.example")
+    _bill(store, settings, "90211", "900.00", sender=ferro)
+    _mail(store, settings, "stop", "Ferro", "Please hold invoice 90211 until Ferro sends the certificates.", days=3)
+    _mail(store, settings, "word", "Ferro", "We sent the rest. Invoice 90211 is OK to pay.", days=2)
+    assert _held(store, settings)[0] == ["90211"]
+    _mail(store, settings, "over", "Ferro", "Ferro sent the rest. Invoice 90211 is OK to pay.", days=1)
+    assert _held(store, settings)[0] == [] and _page(store, settings)[1]["90211"]["ok"]
