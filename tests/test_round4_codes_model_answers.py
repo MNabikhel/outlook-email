@@ -78,12 +78,18 @@ def test_values_that_are_not_words_are_not_shown(store, settings):
 
 @pytest.mark.parametrize(
     "answer",
-    ['{"category": "ap_invoice", "summary": ' + "9" * 5000 + "}", '{"category": "a", "x": ' + "[" * 100_000 + "]" * 100_000 + "}"],
-    ids=["a number without end", "brackets without end"],
+    ['{"category": "ap_invoice", "summary": ' + "9" * 5000 + "}", '{"category": "a", "x": ' + "[" * 100_000 + "]" * 100_000 + "}",
+     '{"category": "a", "x": ' + "[" * 500 + "]" * 500 + "}"],
+    ids=["a number without end", "brackets without end", "brackets that Python reads"],
 )
 def test_an_answer_that_cannot_be_read_is_only_unusable(answer):
     assert _find_reading(Reply(content=answer)) is None
     parse_json_object(answer)  # nothing is raised: the run goes on to the next email
+
+
+def test_many_brackets_side_by_side_or_in_words_are_read():
+    tasks = ", ".join('{"title": "Pay [it]", "due": null}' for _ in range(300))
+    assert len(_find_reading(Reply(content='{"category": "a", "summary": "' + "[" * 300 + '", "actions": [' + tasks + "]}"))["actions"]) == 300
 
 
 def test_a_task_to_check_a_credit_is_not_reworded_into_paying_it(store, settings):

@@ -1445,6 +1445,19 @@ def _is_reply_shape(reading: dict) -> bool:
     )
 
 
+_DEEPEST = 100  # an answer has a list of tasks in it, and no more
+
+
+def _loads(text: str):
+    """JSON, unless its brackets go on without end: how deep Python itself reads depends on its version and the computer."""
+    depth = 0
+    for mark in re.findall(r"[\[\]{}]", re.sub(r'"(?:[^"\\]|\\.)*"', "", text)) if text.count("[") + text.count("{") > _DEEPEST else ():
+        depth += 1 if mark in "[{" else -1
+        if depth > _DEEPEST:
+            raise ValueError("nested too deep")
+    return json.loads(text)
+
+
 def _json_objects(content: str):
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", (content or "").strip(), flags=re.I | re.M)
     start = text.find("{")
@@ -1454,7 +1467,7 @@ def _json_objects(content: str):
         if chunk:
             for candidate in (chunk, re.sub(r",\s*([}\]])", r"\1", chunk)):
                 try:
-                    data = json.loads(candidate)
+                    data = _loads(candidate)
                     break
                 except (ValueError, RecursionError):  # also a number or a nest of brackets with no end to it, or too long
                     continue
@@ -2950,7 +2963,7 @@ def _arguments(text: str) -> dict:
     value = text
     for _attempt in range(2):
         try:
-            value = json.loads(value)
+            value = _loads(value)
         except (ValueError, RecursionError):
             break
         if not isinstance(value, str):
