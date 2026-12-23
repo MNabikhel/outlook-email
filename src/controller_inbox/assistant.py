@@ -3436,9 +3436,13 @@ def answer_stream(
         if more_time:
             yield more_time
     else:
+        if state["wrote"] and (tidy := _tidied(state["text"])) != state["text"]:
+            state["text"], state["wrote"] = tidy, bool(tidy)
+            if tidy:
+                yield from _own_first(iter([{"type": "revise", "text": tidy}]), state)
         if not state["wrote"]:
             yield {"type": "mode", "mode": "lookup", "note": "The local model sent an empty answer."}
-            if state.get("led"):
+            if state.get("led") or state["text"] == "":
                 yield {"type": "revise", "text": ""}
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
         else:
@@ -4081,6 +4085,22 @@ def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[d
             # still reasoned. Once it is known to (``local_llm._opens_think``), this isn't sent back as its answer.
             event["cut_off"] = str(finished.get("model") or "")
         yield event
+
+
+_ECHOED_LABEL = when_used(rf"\A(?:\s*(?:\*\*)?{THE_MODEL_ADDS}(?:\*\*)?)+\s*")
+_ROUND_AND_ROUND = when_used(r"(?P<once>\S[^\n]{6,200}?[.!?\n])(?:\s*(?P=once)){9,}")  # ten times over, and more
+REPEATED = "(The local model kept repeating itself, so the rest is left out.)"
+
+
+def _tidied(text: str) -> str:
+    """The model's answer without the label it copied from an earlier one, and with what it said over and over at its end
+    said once; "" when it has no words at all."""
+    text = _ECHOED_LABEL.sub("", text)
+    if (loop := _ROUND_AND_ROUND.search(text)) and len(loop[0]) >= 300:
+        after = text[loop.end() :].replace(CUT_OFF.strip(), "").strip()
+        if len(after) <= len(loop["once"]):  # half a copy more, or nothing: it never got out of it
+            text = f"{text[: loop.start()]}{loop['once'].rstrip()}\n\n{REPEATED}"
+    return text if re.search(r"\w", text) else ""
 
 
 def _keep_stated_figures(checked: str, draft: str, file_text: str) -> str:
