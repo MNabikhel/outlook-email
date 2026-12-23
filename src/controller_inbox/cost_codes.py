@@ -259,6 +259,7 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
     try:
         numbers, left_out = 0, 0
         found, unheaded = False, False
+        in_sight = False  # a sheet that isn't hidden has codes
         unread: list[str] = []  # sheets and tables that look like codes and weren't read
         hidden: list[str] = []
         # Hidden sheets last: a retired list kept out of sight is used only when nothing in sight has codes.
@@ -279,6 +280,8 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                     break
             listed: list[tuple] = []  # code, loose, description, the row's cells
             missing = 0
+            # "Object Code" is a heading of codes by itself: a row of such a list is a code without a business unit too.
+            alone = bool(parts) and "code" in labels[parts[1]]
             if columns:
                 describe, coded = columns
                 heading = str(row[coded].value).strip().casefold()
@@ -290,10 +293,16 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                         unit, account = pieces[0], pieces[1]
                         if not any(ch.isdigit() for ch in account):
                             continue
-                        if not unit or unit.casefold() in _NO_CODE or unit.startswith("#"):
-                            missing += 1
-                            continue
-                        code, loose = ".".join(piece for piece in pieces if piece and not piece.startswith("#")), False
+                        # A business unit has a number in it: "All" or a department's name is not one.
+                        if not any(ch.isdigit() for ch in unit) or unit.startswith("#"):
+                            if not alone:
+                                missing += 1
+                                continue
+                            code, loose = _cell_code(row, coded)
+                        else:
+                            if len(_segments(account)) > 1 and _unit(account) == _unit(unit):
+                                pieces = pieces[1:]  # the object cell already starts with the business unit
+                            code, loose = ".".join(piece for piece in pieces if piece and not piece.startswith("#")), False
                     else:
                         code, loose = _cell_code(row, coded)
                         if not _segments(code) or not _is_code(code, heading, values, columns):
@@ -309,7 +318,7 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                 if not out_of_sight and _looks_like_codes(sheet):
                     unread.append(f'the sheet "{sheet.title}"')
                 continue
-            if out_of_sight and found:
+            if out_of_sight and in_sight:
                 if any(code_key(item[0]) not in seen for item in listed):
                     hidden.append(f'"{sheet.title}"')
                 continue
@@ -327,6 +336,7 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
                     )
             for code, loose, description, _values in listed:
                 found = True
+                in_sight = in_sight or not out_of_sight
                 key = code_key(code)
                 if key in seen:
                     if description and seen[key] and description.casefold().split() != seen[key].casefold().split():
@@ -473,6 +483,9 @@ def _half_codes(headings: list[str], columns: tuple[int, int], listed: list[tupl
         pairs = [(str(values[at]).strip(), code) for code, _loose, _said, values in listed if at < len(values) and values[at] is not None]
         # Words ("Framing") only group the rows, except a cost type; a part already written in the code is no other part.
         short = [(part, code) for part, code in pairs if part and (label == "cost type" or len(part) <= 3 or any(ch.isdigit() for ch in part))]
+        # A phase that starts each code ("03" of 03300) only groups them.
+        if label.startswith("phase") and sum(code.startswith(part) for part, code in short) * 2 > len(short):
+            continue
         inside = sum(part.casefold() in re.split(r"[\s./-]+", code.casefold()) or (len(part) > 3 and part.casefold() in code.casefold()) for part, code in short)
         if short and inside * 2 <= len(short):
             out.append(at)

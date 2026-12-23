@@ -108,3 +108,32 @@ def test_a_hidden_sheet_is_not_suggested_from(tmp_path):
 def test_a_hidden_sheet_is_used_when_it_is_the_only_list(tmp_path):
     book = _load(tmp_path, {"Form": [["Notes"]], "Lists": [["Description", "Cost Code"], ["Rent", "1100.6110"]]}, hidden={"Lists"})
     assert _codes(book) == ["1100.6110"] and book.warnings == []
+
+
+def test_an_object_code_list_keeps_the_rows_without_a_business_unit(tmp_path):
+    # Overheads have no business unit of their own: the object is still the code.
+    rows = [["Business Unit", "Object Code", "Description"], [None, "6110", "Supplies"], [None, "6120", "Fuel"], ["1100", "6130", "Tools"]]
+    book = _load(tmp_path, {"Codes": rows})
+    assert _codes(book) == ["6110", "6120", "1100.6130"] and book.warnings == []
+
+
+def test_words_in_a_business_unit_column_are_not_part_of_the_code(tmp_path):
+    rows = [["Business Unit", "Object Code", "Description"], ["Head Office", "6110", "Supplies"], ["All", "6120", "Fuel"]]
+    assert _codes(_load(tmp_path, {"Codes": rows})) == ["6110", "6120"]
+
+
+def test_a_business_unit_already_in_the_object_cell_is_not_written_twice(tmp_path):
+    rows = [["Business Unit", "Object", "Description"], ["1100", "1100.6110", "Supplies"], ["1200", "6120.100", "Fuel"]]
+    assert _codes(_load(tmp_path, {"Codes": rows})) == ["1100.6110", "1200.6120.100"]
+
+
+def test_every_hidden_list_is_used_when_none_is_in_sight(tmp_path):
+    head = ["Description", "Cost Code"]
+    sheets = {"Notes": [["Read me"]], "Jobs": [head, ["Rent", "1100.6110"]], "Overheads": [head, ["Power", "1.6200"]]}
+    book = _load(tmp_path, sheets, hidden={"Jobs", "Overheads"})
+    assert _codes(book) == ["1100.6110", "1.6200"] and book.warnings == []
+
+
+def test_a_phase_that_starts_each_code_is_a_grouping(tmp_path):
+    rows = [["Phase", "Cost Code", "Description"], ["03", "03300", "Concrete"], ["09", "09900", "Paint"]]
+    assert _load(tmp_path, {"Codes": rows}).warnings == []
