@@ -63,6 +63,17 @@ def offer(store: Store) -> dict | None:
     }
 
 
+def older_said(store: Store) -> str:
+    """What Bills to pay says while some mail is as an older version read it; "" when none is. The list is left as it is:
+    what may be no bill is for this version to read again, not to be guessed away."""
+    if not waiting(store):
+        return ""
+    return (
+        "Some mail was read by an older version of CloseDesk, so a receipt or a statement may be counted here as a bill. "
+        f"{WHERE} → Sort my mail again reads it afresh. What you marked stays."
+    )
+
+
 def answered(store: Store) -> None:
     """Not now, or it began: Today doesn't ask again until a later version reads mail differently."""
     store.set_state(ASKED_KEY, str(READING_VERSION))

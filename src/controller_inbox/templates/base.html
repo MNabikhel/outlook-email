@@ -106,6 +106,7 @@
           <a class="kpi-link {{ 'hot' if counts.fraud_alerts else '' }}" href="/fraud"><span>Held for fraud</span><b>{{ counts.fraud_alerts }}</b></a>
         </div>
       </header>
+      {% for warning in folder_warnings | default([]) %}<p class="notice folder-warning" role="alert">{{ warning }}</p>{% endfor %}
       {# A page that goes back to the section that was changed says so there, in sight (settings.html). #}
       {% set shortcut_new = shortcut_note() if shortcut_note is defined else "" %}
       {% if shortcut_new %}<p class="notice" role="status">{{ shortcut_new }}</p>{% endif %}

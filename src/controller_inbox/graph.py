@@ -21,6 +21,7 @@ import msal
 import requests  # what MSAL signs in with
 
 from controller_inbox.clock import parse_stamp
+from controller_inbox.config import write_whole
 from controller_inbox.extract import html_to_text
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox import links
@@ -110,7 +111,7 @@ class GraphClient:
     def _persist_cache(self) -> None:
         if self.cache_path and self._cache.has_state_changed:
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.cache_path.write_text(self._cache.serialize(), encoding="utf-8")
+            write_whole(self.cache_path, self._cache.serialize())
 
     def acquire_token(self, *, device_code_printer=None) -> str:
         """The token to read mail with. A sign-in that has run out asks for a new one only where someone is there to

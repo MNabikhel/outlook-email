@@ -40,19 +40,56 @@ function load() {
   return all;
 }
 
-/** What was kept of an email under this name, or null. A reply typed in another tab since is the newer one. */
-export const kept = (emailId, name) => (name.endsWith("reply") ? replies().get(`${name}:${emailId}`) : null) ?? load().get(`${name}:${emailId}`) ?? null;
+// The month-long copy of each reply as this tab last saw or wrote it: one that reads otherwise was written somewhere
+// else, and isn't written over.
+const seen = new Map();
+const words = (one) => (one && (one.text.trim() || one.ask.trim()) ? JSON.stringify([one.text, one.ask]) : "");
 
-/** Keep this for the email, or forget it (null). */
+/** A reply is put in its box: ``left`` is what it is filled with. */
+export function saw(emailId, name, left) {
+  seen.set(`${name}:${emailId}`, left?.apart ? null : words(replies().get(`${name}:${emailId}`)));
+}
+
+/** True when the reply kept for a month holds other words than this tab has seen, and than ``value``'s. */
+function elsewhere(key, value) {
+  const theirs = words(replies().get(key));
+  return Boolean(theirs) && theirs !== seen.get(key) && theirs !== words(value);
+}
+
+/** This tab's reply takes the place of the one written elsewhere, which it has been told of. */
+export function keepThisOne(emailId, name, value) {
+  seen.set(`${name}:${emailId}`, words(replies().get(`${name}:${emailId}`)));
+  return keep(emailId, name, value);
+}
+
+/** What was kept of an email under this name, or null. A reply typed in another tab since is the newer one, unless this
+    tab's own was kept apart from it. */
+export function kept(emailId, name) {
+  const own = load().get(`${name}:${emailId}`);
+  if (name.endsWith("reply") && !own?.apart) return replies().get(`${name}:${emailId}`) ?? own ?? null;
+  return own ?? null;
+}
+
+/** Keep this for the email, or forget it (null). True when it is a reply kept in this tab only, as it was written
+    somewhere else meanwhile. */
 export function keep(emailId, name, value) {
   const notes = load();
-  if (value === null) notes.delete(`${name}:${emailId}`);
-  else notes.set(`${name}:${emailId}`, value);
+  const key = `${name}:${emailId}`;
+  const reply = name.endsWith("reply");
+  const apart = reply && Boolean(value?.typed) && elsewhere(key, value);
+  // Closed here: the other tab's words aren't thrown away with this tab's.
+  const theirs = reply && value === null && elsewhere(key, null);
+  if (value === null) notes.delete(key);
+  else notes.set(key, apart ? { ...value, apart } : value);
   try {
     sessionStorage.setItem(STORE, JSON.stringify([...notes]));
   } catch (error) {
     /* kept in memory only */
   }
   // Emptied, there are no words of yours left to stay.
-  if (name.endsWith("reply") && (value === null || value.typed)) keepReply(`${name}:${emailId}`, value && (value.text.trim() || value.ask.trim()) ? value : null);
+  if (reply && !apart && !theirs && (value === null || value.typed)) {
+    seen.set(key, words(value));
+    keepReply(key, words(value) ? value : null);
+  }
+  return apart;
 }
