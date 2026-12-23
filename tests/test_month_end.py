@@ -422,3 +422,22 @@ def test_working_out_the_page_reads_an_email_once_for_all_the_statements(filled,
     monkeypatch.setattr(type(filled), "get_emails", lambda self, ids, *a, **k: asked.extend(ids := list(ids)) or real(self, ids, *a, **k))
     page(filled, settings)
     assert asked and max(asked.count(one) for one in set(asked)) <= 3
+
+
+@pytest.mark.parametrize(
+    "zone, came, said",
+    [
+        ("America/New_York", "2026-12-01T01:55:00", "Mon Nov 30"),  # 8:55pm on the 30th there
+        ("Australia/Sydney", "2026-11-30T22:00:00", "Tue Dec 1"),  # 9am on the 1st there
+        ("America/New_York", "2026-11-30T17:00:00", "Mon Nov 30"),
+    ],
+)
+def test_the_day_the_mail_goes_up_to_is_the_day_it_came_here(settings, store, zone, came, said):
+    settings.timezone = zone
+    at = datetime.fromisoformat(came).replace(tzinfo=timezone.utc)
+    body = "Please see the note about the office move."
+    process_message(RawMessage(id="late", subject="Office move", sender_name="Maya Chen", sender_email="maya@taz.com", received_at=at,
+                               body_text=body, body_preview=body, has_attachments=False, source="folder", attachments=[]), store, settings, now=at)
+    page = month_end.board(store, settings, date(2026, 12, 1), date(2026, 11, 1))
+    assert page["read_to"] == said
+    assert said in page["stops"] + page["too_little"] + page["read_to"]

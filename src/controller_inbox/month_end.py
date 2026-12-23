@@ -142,6 +142,9 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
     }
     if not days:
         return page
+    # The days kept are UTC ones. The first and the last are said on the page, so those are the days the mail came here.
+    first_came, last_came = (received_day(stamp, settings.tz, fallback=today) for stamp in store.mail_span())
+    days = sorted({first_came, *days[1:-1], last_came})
     ours = company.ours(store, settings)
     near = bills.held_near(store)
     first, last = _back(month, BACK), min(today, end + timedelta(days=LATER))
