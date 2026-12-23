@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from controller_inbox import bills, company, fraud, invoices, links, memo, pay_accounts, senders, statements, vendors
-from controller_inbox.actions import received_day
+from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
@@ -37,6 +37,7 @@ _VENDORS_MAIL = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType
 _PASSES_HELD = {"carries_held_mail", "quotes_held_mail", "follows_held_mail"}
 PASSES_HELD = "An email that passes on held mail"
 CALL = "Call them on a number you already have before paying anything."
+MARKED = "You marked that mail as fraud: don't pay anything because of it."  # in its place once you have
 NOBODY = "No mail from this vendor is here now. It may have been deleted in Outlook, or be held as possible payment fraud."
 
 _INDEX = memo.LRU(2)
@@ -302,7 +303,7 @@ def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[di
         reasons = [reason for email in held[:3] for reason in fraud.hold_reasons(email, store.fraud_check(email.id), limit=1)]
         out.append({
             "tone": "stop",
-            "text": f"{_so_many(len(held), 'email')} held as possible payment fraud {'uses' if len(held) == 1 else 'use'} this vendor's name, an address that is or copies theirs, or an invoice number of theirs. {CALL}",
+            "text": f"{_so_many(len(held), 'email')} held as possible payment fraud {'uses' if len(held) == 1 else 'use'} this vendor's name, an address that is or copies theirs, or an invoice number of theirs. {MARKED if fraud.all_marked(store, held) else CALL}",
             "why": list(dict.fromkeys(reason for reason in reasons if reason in _FIXED_WORDS)),
             "mail": [{"id": email.id, "label": "Open the fraud check" if len(held) == 1 else f"Open fraud check {at}"} for at, email in enumerate(held[:3], 1)],
         })
@@ -339,10 +340,11 @@ def _bank(store: Store, direct: list, key: str, days: _Days) -> dict[str, str]:
     # What the fraud check found, which also knows the accounts given before this mail and the bills that gave none.
     found = {email_id: said for signal, said in _ACCOUNT_SIGNALS for email_id in store.with_signal(signal)}
     if last := next((head for head in direct if head.id in found and head.id in ids), None):
-        return {"text": f"An email dated {days.said(last.received_at)} {found[last.id]}. {CALL}", "id": last.id, "tone": "check"}
+        return {"text": f"An email dated {days.said(last.received_at)} {found[last.id]}. {MARKED if marked_fraud(last.flags) else CALL}", "id": last.id, "tone": "check"}
     count, other, email_id = _READ.get_or((str(store.path), word, key, "bank"), lambda: _accounts(store, ids)) if word else _accounts(store, ids)
     if other:
-        return {"text": f"An email dated {days.said(other)} gives another account to pay than those before it. {CALL}", "id": email_id, "tone": "check"}
+        said = MARKED if (one := store.get_email(email_id)) is not None and marked_fraud(one.flags) else CALL
+        return {"text": f"An email dated {days.said(other)} gives another account to pay than those before it. {said}", "id": email_id, "tone": "check"}
     if not count:
         return {"text": "None of their emails gives an account to pay, so a change would not show here.", "id": "", "tone": ""}
     if count == 1:

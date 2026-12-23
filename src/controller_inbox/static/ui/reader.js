@@ -523,7 +523,14 @@ function coding(d, ctx) {
       toast(result.message, { tone: "ok" });
       // Confirming the suggested code leaves codes ticked in the list as they are: they weren't saved.
       if (body.codes) keep(d.id, "codes", null);
-      ctx.reload(true);
+      const held = document.activeElement?.closest?.("#rd-coding");
+      await ctx.reload(true);
+      // The button pressed is gone with the answer: the keys stay at the codes, not at the top of the email.
+      const card = held && document.getElementById("rd-coding");
+      if (card && !card.contains(document.activeElement) && (document.activeElement === document.body || document.activeElement.matches(".rd-subject"))) {
+        card.tabIndex = -1;
+        card.focus();
+      }
     } catch (error) {
       toast(error.message, { tone: "error" });
     }
@@ -1011,7 +1018,7 @@ function correction(d, ctx) {
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
     h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
     d.locked
-      ? h("p", { class: "note" }, "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
+      ? h("p", { class: "note" }, markedFraud(d) ? "You marked this email as fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open." : "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
       : null,
     h("div", { class: "correct-form" }, select, reason, button)
   );

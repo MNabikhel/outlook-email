@@ -322,7 +322,8 @@ def _line(asked: _Asked, number: str, says: tuple[str, float] | None, ids: list[
             if same_number(bill["invoice"]) == key:
                 side = "theirs" if asked.colleague else _source_side(card, bill, email)
                 {"theirs": theirs, "other": others}.get(side, unsure).append((card, bill))
-    verify = "Another email about it is held as possible payment fraud: verify by phone"
+    marked = fraud.all_marked(store, held)
+    verify = "You marked another email about it as fraud" if marked else "Another email about it is held as possible payment fraud: verify by phone"
     if theirs:
         # Not marked done before done, the first received before its copies.
         card, line = _here(asked, theirs, number, says, on_bills)
@@ -332,7 +333,8 @@ def _line(asked: _Asked, number: str, says: tuple[str, float] | None, ids: list[
         line["notes"] = _notes(asked, number, card, cards, several=len({_side(card) for card, _bill in [*theirs, *others]}) > 1)
         return line
     if held:
-        return _blank(number, "held", "an email about it is held as possible payment fraud. Verify by phone first", held[-1].id)
+        text = "only an email you marked as fraud names it" if marked else "an email about it is held as possible payment fraud. Verify by phone first"
+        return _blank(number, "held", text, held[-1].id)
     if unsure:
         card, bill = unsure[0]
         return _blank(number, "look", f"one came in {asked.day(card.received_at)}, {bill['vendor'][:1].lower() + bill['vendor'][1:] if bill['vendor'].startswith('Vendor not read') else 'from ' + bill['vendor']}. Check that it is theirs", card.id)

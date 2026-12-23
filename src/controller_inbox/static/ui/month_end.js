@@ -1,7 +1,7 @@
 /* The Month-end page (/app/month-end?month=2026-11): which monthly bills aren't here yet, what came later for the month,
    and what is still open, each with a tick and a note of your own. The classic page is templates/month_end.html. */
 
-import { h, icon, plural, replace } from "./dom.js";
+import { h, icon, plural, replace, claim, release } from "./dom.js";
 
 const enc = encodeURIComponent;
 const mail = (id, text, title) => h("a", { href: `/app/mail/${enc(id)}`, dataset: { nav: "" }, title: title || null }, text);
@@ -105,13 +105,12 @@ export function monthEndView(data, { save, say, notes, open }) {
       });
       form.addEventListener("submit", async (event) => {
         event.preventDefault();
-        if (saveButton.disabled) return;
-        saveButton.disabled = true;
+        if (!claim(saveButton)) return;
         try {
           await keep({ note: area.value, was }, "Note saved.");
           close();
         } catch (error) {
-          saveButton.disabled = false;
+          release(saveButton);
           // Refused: the page is drawn again with what is there now, and saving once more puts this in its place.
           if (error.status === 400) notes.set(d.item, { words: area.value, was: null });
           say(error);

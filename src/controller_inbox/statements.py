@@ -496,7 +496,8 @@ def _row(store: Store, key: str, line: Line, finder: _Finder, have: str, since: 
     if hit is not None and hit.rank > 1:
         state, text, other = hit.state, hit.text, hit.email
     elif held is not None:
-        state, text, other = HELD, "Only in an email held as possible fraud: check it by phone", held
+        state, other = HELD, held
+        text = "Only in an email you marked as fraud" if (found := store.get_email(held.id)) is not None and fraud.all_marked(store, [found]) else "Only in an email held as possible fraud: check it by phone"
     elif hit is not None:
         state, text, other = hit.state, hit.text, hit.email
     elif day and since and day < since:
