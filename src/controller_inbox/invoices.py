@@ -1186,6 +1186,12 @@ def billed_to(text: str, domain: str) -> bool:
 _VENDORS = memo.LRU(8_000)
 
 
+# What a workbook's reader puts round its cells, and the name of its first one: no part of a letterhead.
+_SHEET_SCAFFOLD = when_used(r"Workbook with \d+ sheets?:.*|\(\d+ rows? with data\)")
+# A pay application names who it is from: "FROM SUBCONTRACTOR: Acme Electric LLC, 88 Foundry Rd".
+_FROM_CONTRACTOR = when_used(r"\bFROM[ \t]+(?:SUB)?CONTRACTOR[ \t]*:[ \t]*([^,|:\n]{3,60}?\b(?:LLC|Inc|Ltd|Corp|LLP)\b\.?)", re.I)
+
+
 def vendor_name(text: str, own: set[str], hint: str = "") -> str:
     """``_vendor_name``, worked out once for each paper."""
     key = (hashlib.sha1(text.encode("utf-8", "replace")).digest(), frozenset(own), hint)
@@ -1216,7 +1222,11 @@ def _vendor_name(text: str, own: set[str], hint: str = "") -> str:
         )
 
     paid = {name for match in _PAID_TO.finditer(text) if (name := _name(match.group(1))) and not ours(name)}
-    lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line)][:12]
+    named = {name for match in _FROM_CONTRACTOR.finditer(text[:4000]) if (name := _name(match.group(1))) and not ours(name)}
+    if len(named) == 1:
+        return named.pop()
+    lines = [line.strip() for line in text[:3000].split("\n") if line.strip() and not _MARKER.match(line) and not _SHEET_SCAFFOLD.fullmatch(line.strip())]
+    lines = [line.removeprefix("A1: ") for line in lines][:12]
     numbered = {_TITLE_AFTER.sub("", line) for line in lines if (title := _TITLE_AFTER.search(line)) and title.group(0)[-1].isdigit()}
     lines = [_TITLE_AFTER.sub("", line) for line in lines]  # "Brightcusp Dental Lab INVOICE", as a scan reads its top
     first = next((n for n, line in enumerate(lines[:3]) if not _TITLE_LINE.match(_first_cell(line) or line) and _name(_first_cell(line) or line)), None)

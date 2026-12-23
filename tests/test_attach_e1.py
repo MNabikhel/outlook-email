@@ -93,3 +93,16 @@ def test_the_day_after_the_sum_that_is_due_is_read(line):
 
 def test_the_day_a_sum_was_paid_or_billed_is_not_the_due_day():
     assert _fields("Invoice TL-56\nTotal paid $318.40 on 2027-01-08").due_dates == []
+
+
+@pytest.mark.parametrize("text, name", [
+    ('Workbook with 1 sheet: "Req"\n\n[sheet "Req" A1:D4]\n(3 rows with data)\nA1: Vance Pipe Works LLC\nA2: Request #2 | C2: Date | D2: 12/07/2026', "Vance Pipe Works LLC"),
+    ("APPLICATION FOR PAYMENT TO: Harbor Ridge Builders FROM SUBCONTRACTOR: Vance Pipe Works LLC, 4 Mill Row CONTRACT FOR: Piping", "Vance Pipe Works LLC"),
+])
+def test_the_vendor_of_a_pay_request_is_read(text, name):
+    assert invoices.vendor_name(text, {"harborridge.example"}) == name
+
+
+def test_the_users_own_company_as_subcontractor_is_no_vendor():
+    text = "APPLICATION FOR PAYMENT FROM SUBCONTRACTOR: Harbor Ridge Builders Inc, 4 Mill Row"
+    assert invoices.vendor_name(text, {"harborridge.example"}) == ""
