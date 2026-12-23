@@ -29,9 +29,17 @@ _CLAUSES = when_used(
     r"(?<=[.!?:;])\s+|\n+|,?\s+(?:and|then|with)\s+(?=(?:(?:the|a)\s+)?(?:balance|remain|second|final|rest\b|\d{1,2}\s?%|[$\u20ac\u00a3]))",
     re.I,
 )
+# "Due now, balance $4,500 on January 29" is two parts; "your deposit is in, balance ..." and "balance forward" are not.
+_AT_BALANCE = when_used(r",\s+(?=(?:(?:the|a)\s+)?balance\b(?!\s+(?:forward|brought|carried)))", re.I)
+_ASKS_FIRST = when_used(r"\b(?:due|payable|pay|now)\b", re.I)
 _FIRST = when_used(r"\b(deposit|(?:first|1st)\s+(?:instal?lment|payment|half))\b", re.I)
 _LATER = when_used(r"\b(balance|remainder|remaining|the rest|(?:second|2nd|final)\s+(?:instal?lment|payment|half))\b", re.I)
 _NOW = when_used(r"\b(?:now|up\s?front|with (?:the )?order)\b", re.I)
+# A part to be paid at once, however late the other parts are.
+_DUE_NOW = when_used(r"\b(?:due|payable|pay)\b[^.\n]{0,30}?\b(?:now|immediately|at once)\b|\bnow\s+(?:due|payable)\b", re.I)
+# ... said of a sum or a part, and not denied: not "nothing is due now", nor "you can pay online now".
+_A_PART = when_used(r"[$\u20ac\u00a3]\s?\d|\b(?:first|1st|deposit|half)\b", re.I)
+_NONE_NOW = when_used(r"\b(?:no|not|nothing)\b|n't\b", re.I)
 _AFTERWARDS = when_used(r"\b(?:on|before|after|upon) (?:delivery|completion|installation|collection)\b", re.I)
 # A third part and on, or money kept back for later: more than the two named here, so which is owed when can't be told.
 _MORE = when_used(r"\b(?:third|3rd|fourth|4th|fifth|5th|sixth|6th)\s+(?:instal?lment|payment)\b|\b(?:another|further)\s+[$\u20ac\u00a3]|\bretention\b|\bretainage\b", re.I)
@@ -83,6 +91,19 @@ def _sums_in(clause: str) -> tuple[list[int], list[int]]:
     return [_cents(one) for one in found[:first]], [_cents(one) for one in found[first:]]
 
 
+def _clauses(text: str) -> list[str]:
+    out = []
+    for clause in _CLAUSES.split(text):
+        cut = _AT_BALANCE.split(clause, maxsplit=1)
+        out += cut if len(cut) == 2 and _ASKS_FIRST.search(cut[0]) else [clause]
+    return out
+
+
+def _part_due_now(text: str) -> bool:
+    pieces = [piece for clause in _clauses(text) for piece in re.split(r",\s", clause)]
+    return any(_DUE_NOW.search(piece) and _A_PART.search(piece) and not _NONE_NOW.search(piece) and not _DAY.search(piece) for piece in pieces)
+
+
 def read(text: str, received: date) -> list[tuple[str, float, str]]:
     """The parts a bill is payable in, as (what it is called, its sum, the day it is due or ""); [] unless there are two
     or more that are told apart for certain."""
@@ -91,7 +112,7 @@ def read(text: str, received: date) -> list[tuple[str, float, str]]:
     day_first = reads_day_first(text, received)
     totals = {_cents((None, found[1], found[2])) for found in _TOTAL.finditer(text)}
     parts, others = [], []
-    for clause in _CLAUSES.split(text[:6000]):
+    for clause in _clauses(text[:6000]):
         first, later = _FIRST.search(clause), _LATER.search(clause)
         percents = _PERCENT.findall(clause)
         sums, after_total = _sums_in(clause)
@@ -159,14 +180,14 @@ def whole(text: str, received: date) -> tuple[float | None, str, str] | None:
         return None
     counted = _COUNT.search(said)
     count = (_COUNTS.get((counted[1] or counted[2]).lower()) or int(counted[1] or counted[2])) if counted else len({_named(found[0].split()[0]) for found in _ORDINAL.finditer(said)})
-    with_sum = [clause for clause in _CLAUSES.split(said) if _SUM.search(clause)]
+    with_sum = [clause for clause in _clauses(said) if _SUM.search(clause)]
     now_and_later = any(_NOW.search(clause) and not _AFTERWARDS.search(clause) for clause in with_sum) and any(_AFTERWARDS.search(clause) and not _NOW.search(clause) for clause in with_sum)
     if not (count > 1 or (_FIRST.search(said) and _LATER.search(said)) or now_and_later):
         return None
     totals = [_cents((None, found[1], found[2])) for pattern in (_TOTAL, _SHARE_OF) for found in pattern.finditer(said)]
     labelled: dict[str, int] = {}
     extra, shares = [], []
-    for clause in _CLAUSES.split(said):
+    for clause in _clauses(said):
         sums = _sums_in(clause)[0]
         if len(sums) != 1:
             continue
@@ -196,6 +217,9 @@ def whole(text: str, received: date) -> tuple[float | None, str, str] | None:
         return None  # it says itself what is due
     day_first = reads_day_first(said, received)
     days = [day for found in _DAY.finditer(said) if (day := parse_due_date(found[1], as_of=received, day_first=day_first))]
+    # "A payment is due now": the day it was asked for is the first, not the day of the part after it.
+    if _part_due_now(said):
+        days.append(received.isoformat())
     if not totals and count > 1 and amount is not None and max(every) > amount:
         # "$2,700 in three payments, the first of $900 is due": what is owed now is left as it was read.
         return None, "", MORE_THAN_THIS

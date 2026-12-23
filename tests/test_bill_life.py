@@ -10,8 +10,9 @@ from decimal import Decimal
 
 import pytest
 
-from controller_inbox import bills, services
-from controller_inbox.models import RawMessage
+from controller_inbox import bills, on_hold, services
+from controller_inbox.demo import make_pdf
+from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 
 TODAY = date(2026, 12, 22)
@@ -92,3 +93,42 @@ def test_another_senders_part_payment_takes_nothing_off(store, settings):
           "We received your partial payment of $400.00 on invoice AG-100. The remaining balance due is $500.05.",
           who=("Acme Gravel", "billing@acme-gravel-pay.example"))
     assert _sum(store, settings) >= Decimal("900.05")
+
+
+def _asked(store):
+    on_hold.refresh(store, store.settings_for_test, TODAY)
+    return {(email_id, task.title): task.status.value for email_id in ("A1", "A2", "A3") if (email := store.get_email(email_id)) for task in on_hold.titled(store, email.actions)}
+
+
+@pytest.fixture
+def copy_with_the_balance(store, settings):
+    """The invoice, and then the same invoice as a file that says what is left to pay."""
+    def paper(*lines):
+        return [RawAttachment(id="f", filename="AG-100.pdf", content_type="application/pdf", size_bytes=1, content=make_pdf([["Acme Gravel", "INVOICE", "Invoice Number: AG-100", *lines]]))]
+
+    for one, days, text, lines in (
+        ("A1", 6, "Invoice attached.", ["Total Due: $1,400.00", "Due date: 12/28/2026"]),
+        ("A2", 2, "We received your payment of $400.00. Updated invoice attached, balance due $1,000.00.", ["Invoice total $1,400.00", "Less payment received $400.00", "Balance Due: $1,000.00"]),
+    ):
+        at = NOW - timedelta(days=days)
+        process_message(RawMessage(
+            id=one, subject="Invoice AG-100", sender_name=ACME[0], sender_email=ACME[1], received_at=at, body_text=text, body_preview="",
+            has_attachments=True, attachments=paper(*lines), internet_message_id=f"<{one}@life.example>",
+        ), store, settings, now=at)
+    store.settings_for_test = settings
+    return store
+
+
+def test_of_an_invoice_and_its_copy_with_the_balance_one_is_said_to_be_the_one_to_pay(copy_with_the_balance):
+    tasks = _asked(copy_with_the_balance)
+    assert [title for (email_id, title) in tasks if email_id == "A1" and title.startswith("Don't enter")]
+    assert [title for (email_id, title) in tasks if email_id == "A2" and title.endswith("this is the one to pay")], tasks
+    assert [status for (_email, title), status in tasks.items() if title.startswith("Review possible duplicate")] == ["done"]
+
+
+def test_a_third_email_with_the_number_keeps_the_question_of_a_duplicate(copy_with_the_balance):
+    store = copy_with_the_balance
+    settings = store.settings_for_test
+    _mail(store, settings, "A3", 1, "Invoice AG-100", _invoice("$1,250.00"))
+    tasks = _asked(store)
+    assert "open" in [status for (_email, title), status in tasks.items() if title.startswith("Review possible duplicate")], tasks

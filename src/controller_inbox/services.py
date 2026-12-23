@@ -417,8 +417,8 @@ def mark_paying(
     if state not in pay_word.STATES:
         raise Invalid("A bill is put on hold, taken off hold, or given an OK.")
     who, reason = " ".join(who.split())[:80], " ".join(reason.split())[:200]
-    if state == "undo":
-        dropped = store.drop_pay_mark([(email_id, bill)])
+    if state == "undo":  # "all": the holds taken from a colleague's email, whose id ``email_id`` then is
+        dropped = store.drop_note_holds(email_id) if bill == "all" else store.drop_pay_mark([(email_id, bill)])
         on_hold.refresh(store, settings, today)
         return "bill-undone" if dropped else "bill-nothing"
     email = store.get_email(note_id if note_id and bill == "all" else email_id)
@@ -492,6 +492,40 @@ def clear_old_bills(store: Store, settings: Settings, today: date) -> list[dict[
     for bill in old:
         mark_bill(store, settings, bill["id"], bill["key"], "done", today)
     return [{"id": bill["id"], "bill": bill["key"]} for bill in old]
+
+
+# The long past due bills the classic page marked done today, kept for its Undo (the workspace keeps its own).
+OLD_CLEARED = "old_bills_cleared"
+
+
+def old_bills_cleared(store: Store, today: date) -> list[dict[str, str]]:
+    """Those of them that are still done: one you have put back or marked otherwise since is left as it is."""
+    try:
+        kept = json.loads(store.get_state(OLD_CLEARED) or "{}")
+    except ValueError:
+        return []
+    if kept.get("day") != today.isoformat():
+        return []
+    marks = store.bill_marks([one["id"] for one in kept["bills"]])
+
+    def done(one: dict) -> bool:
+        mark = marks.get(one["id"], {}).get(one["bill"], {}).get("mark")
+        return mark == "done" or mark is None and store.is_done(one["id"])
+
+    return [one for one in kept["bills"] if done(one)]
+
+
+def keep_old_bills(store: Store, marked: list[dict[str, str]], today: date) -> None:
+    before = [one for one in old_bills_cleared(store, today) if one not in marked]
+    store.set_state(OLD_CLEARED, json.dumps({"day": today.isoformat(), "bills": [*before, *marked]}))
+
+
+def undo_old_bills(store: Store, settings: Settings, today: date) -> int:
+    """Put back what was marked done with the old bills today. How many."""
+    marked = old_bills_cleared(store, today)
+    restore_bills(store, settings, marked, today)
+    store.set_state(OLD_CLEARED, "")
+    return len(marked)
 
 
 def restore_bills(store: Store, settings: Settings, marked: list, today: date) -> None:
