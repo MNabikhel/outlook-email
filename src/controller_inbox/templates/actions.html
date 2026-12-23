@@ -46,6 +46,7 @@
         <td class="nowrap">{{ action | task_day }}</td>
         <td class="words long">
           <strong>{{ action.title }}</strong>
+          {% if email is held %}<span class="tag fraud">Held: possible fraud</span>{% endif %}
           {% if email is doubted %}<span class="tag caution">Check before paying</span>{% endif %}
           <small class="why">{{ action.detail }}</small>
           {{ copy_note(copied.get(action.id)) }}

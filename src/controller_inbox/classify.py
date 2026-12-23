@@ -719,8 +719,8 @@ POSITIVE_PAY_RE = when_used(
 )
 _NO_EXCEPTIONS = when_used(r"\b(?:no|0|zero|without)\s+(?:new\s+|open\s+)?(?:positive\s+pay\s+)?(?:exceptions?|items?)\b", re.IGNORECASE)
 
-# An invoice from a German, French, Spanish or Italian supplier (``extract.in_english`` reads its fields).
-FOREIGN_INVOICES = ("rechnung", "facture", "factura", "fattura")
+# An invoice from a German, French, Spanish, Italian or Dutch supplier (``extract.in_english`` reads its fields).
+FOREIGN_INVOICES = ("rechnung", "facture", "factura", "fattura", "factuur")
 
 BANKS = ("chase.com", "bankofamerica.com", "wellsfargo.com", "pnc.com", "usbank.com", "bofa.com")
 
@@ -789,7 +789,7 @@ _NO_INVOICE_YET_RE = when_used(
     r"\binvoices?\s+(?:will|shall|are\s+to|may)\s+be\s+(?:rendered|issued|submitted|billed|sent|presented|prepared)\b|\bsend\s+(?:us\s+|me\s+)?(?:the|your|an|all)\s+invoices?\b",
     re.IGNORECASE,
 )
-_INVOICE_WORDS_RE = when_used(r"\b(?:invoices?|rechnung|factur[ea]|fattura|bill|amount\s+due|remit\s+to|payment\s+terms|net\s+\d\d)\b", re.IGNORECASE)
+_INVOICE_WORDS_RE = when_used(r"\b(?:invoices?|rechnung|factur[ea]|factuur|fattura|bill|amount\s+due|remit\s+to|payment\s+terms|net\s+\d\d)\b", re.IGNORECASE)
 
 
 def brings_an_invoice(subject: str, body: str) -> bool:
@@ -1100,6 +1100,23 @@ def _name_hit(filename: str, keyword: str) -> bool:
     return re.search(before + re.escape(keyword) + after, filename) is not None
 
 
+# The most of one email's text the rules below read to tell what it is and what it asks. Each of them goes over the
+# whole text, so a pasted ledger of several megabytes took minutes to read. A longer one is read from its top and its
+# end. The fraud check is not limited: it reads every word (fraud.py).
+READ_LIMIT = 200_000
+_READ_END = 50_000
+
+
+def read_part(text: str) -> str:
+    """``text`` as it is, or for one longer than ``READ_LIMIT`` its top and its end, cut between lines where it can."""
+    if len(text or "") <= READ_LIMIT:
+        return text
+    top = READ_LIMIT - _READ_END
+    stop = text.rfind("\n", top - 2_000, top)
+    start = text.find("\n", len(text) - _READ_END, len(text) - _READ_END + 2_000)
+    return f"{text[:stop if stop >= 0 else top]}\n\n{text[start + 1 if start >= 0 else -_READ_END:]}"
+
+
 def score_rules(
     *,
     subject: str,
@@ -1361,12 +1378,18 @@ def invoice_digits(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", (text or "").lower())
 
 
+# The heading of the list of what a company owes its own vendors, by how late.
+_OUR_AGING = when_used(r"(?<![\w/])(?:a/?p|accounts[ \t]+payable)[ \t]+ag(?:e)?ing\b", re.IGNORECASE)
+
+
 def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     """Why a file with an invoice's words is none: it is a quote, or a receipt for what is paid already. The file's own
     words decide; the email's only when the file says nothing against it."""
     subject, filename, text = normalize_text(subject), normalize_text(filename), normalize_text(text)
     own = own_words(normalize_text(body))
     name = re.sub(r"[_]+", " ", re.sub(r"(?<=[a-z])(?=[A-Z])", " ", filename or ""))
+    if _OUR_AGING.search(text[:400]):
+        return "An aging of what is owed to vendors: a report, not a bill"
     if mail_words.is_a_quote(name, text):
         return A_QUOTE
     says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
@@ -1424,7 +1447,7 @@ _HERE_OR_OWED = when_used(
     r"\b(?:past\s+due|overdue|(?:amount|balance|payment|total)\s+(?:is\s+|was\s+)?(?:due|owed|owing))\b", re.IGNORECASE
 )
 _OWED_WORDS = when_used(r"\b(?:past\s+due|overdue|you\s+owe|unpaid|outstanding|(?:amount|balance|payment|total|invoice|bill)\s+(?:is\s+|was\s+)?(?:now\s+)?(?:due|owed|owing))\b", re.IGNORECASE)
-_BILL_WORD = when_used(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|factur[ae]|fattura|rechnung|charges?)\b(?!\s+(?:address|cop(?:y|ies))\b)", re.IGNORECASE)
+_BILL_WORD = when_used(r"\b(?:invoices?|inv|bills?|billed|billing\s+statement|factur[ae]|factuur|fattura|rechnung|charges?)\b(?!\s+(?:address|cop(?:y|ies))\b)", re.IGNORECASE)
 # "$1,950 a push", "$185 per application": what one of something costs.
 _A_RATE = when_used(r"\$\s?\d[\d,]*(?:\.\d\d)?\s*(?:/|\b(?:an?|per|each)\b)", re.IGNORECASE)
 
@@ -1848,6 +1871,7 @@ def classify_email(
     owed: plain_bills.PlainBill | None = None,
     me: str = "",
     went_to: tuple[str, ...] = (),
+    whole_body: str | None = None,
 ) -> Classification:
     """Pick the email's category and importance.
 
@@ -1864,6 +1888,7 @@ def classify_email(
     it is in plain words, without "invoice" and a number (plain_bills.py). ``me``: the reader's own address, where it is
     known, and ``went_to`` everyone's it went to, to tell a letter to one of the others (who_is_asked.py).
     """
+    # ``whole_body``: all of a very long email, where ``body`` is only its top and end (``read_part``).
     if fraud is not None:
         attachments = [item for item in attachments if item.document_type != DocumentType.PAYMENT_INSTRUCTION_CHANGE]
     attachment_types = [item.document_type for item in attachments]
@@ -2019,7 +2044,7 @@ def classify_email(
         combined_flags.append("payment_caution")
         # A request to pay new bank details that was cleared as not fraud (or comes from someone trusted) is still a
         # request to send money: filed with wire requests, not as other mail. Only a "high" check blocks it.
-        if category in _LOOSE_TYPES and DocumentType.PAYMENT_INSTRUCTION_CHANGE in score_rules(subject=subject, body=body, sender=sender, payment_rule=True):
+        if category in _LOOSE_TYPES and DocumentType.PAYMENT_INSTRUCTION_CHANGE in score_rules(subject=subject, body=whole_body or body, sender=sender, payment_rule=True):
             category = DocumentType.WIRE_ACH_REQUEST
             reasons.append("Asks to pay changed bank details: confirm by phone before paying")
 

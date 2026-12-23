@@ -6,16 +6,29 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, chats
+from controller_inbox import agent, assistant, chats, digest, link_judge, local_llm, semantic, services, trick_shapes
+from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from controller_inbox.local_llm import ToolReply
 from controller_inbox.web import create_app
 from helpers import PAGE
 from test_fraud import NOW, _mail
+from test_held_passed_on import _known, _outlook, _put as _put_to
 
 US = "larchmontglass.example"
 BODY = "Hello, the November loads are on the attached invoice. Code word QUOKKABODY. Regards, Billing"
 PAPER = b"Cascade Packaging\nINVOICE CP-20931\nTotal amount due: $41,882.19\nQUOKKAFILE account ref 7781120043"
+
+
+class _Answer:
+    def __init__(self, status, content):
+        self.status_code, self.text, self.content = status, content, content
+
+    def json(self):
+        return {"choices": [{"message": {"content": self.content, "reasoning_content": "thinking"}, "finish_reason": "length"}]}
+
+    def raise_for_status(self):
+        pass
 
 
 def _put(store, settings):
@@ -98,3 +111,181 @@ def test_searching_the_chats_does_not_find_a_hidden_answer_by_its_words(store, s
     record_fraud_verdict(store, settings, "h1", verdict="fraud")
     assert client.get("/chats?q=quokkabody").json()["chats"] == []
     assert [row["id"] for row in client.get("/chats?q=what does it say").json()["chats"]] == [chat]
+
+
+def test_the_refusal_of_a_file_says_how_to_ask_about_a_genuine_copy(store, settings):
+    _put(store, settings)
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    store.create_chat("c3")
+    with pytest.raises(ValueError, match="open the email it came on and use “Ask about this file”"):
+        chats.add_file(store, settings, "c3", "CP-20931.txt", "text/plain", PAPER)
+
+
+def test_one_a_search_only_listed_and_a_note_on_one_just_held(store, settings):
+    email = _put(store, settings)
+    ws = agent.Workspace(store, settings, [], question="Anything from Cascade?")
+    agent.run_tool(ws, "search_mail", {"query": "CP-20931"}, limit=2000)
+    assert not ws.turned_held()
+    record_fraud_verdict(store, settings, email.id, verdict="fraud")
+    assert ws.turned_held(), "its subject and file name are in what the next call would send"
+    assert agent.run_tool(ws, "note", {"text": "QUOKKAFILE", "email": 1}, limit=600) != "Noted." and ws.notes == []
+
+
+def test_a_reply_draft_whose_email_is_held_while_it_is_written_is_not_given(store, settings, monkeypatch):
+    email = _put(store, settings)
+
+    def write(*_a, **_k):
+        record_fraud_verdict(store, settings, email.id, verdict="fraud")
+        return "We have your invoice and it is queued."
+
+    monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
+    monkeypatch.setattr(assistant, "_write_draft", write)
+    draft = assistant.draft_reply(settings, email, store=store)
+    assert draft["mode"] == "safety" and draft["mailto"] == "" and "queued" not in draft["text"]
+
+
+def test_a_digest_saved_while_an_email_is_held_has_none_of_its_tasks(store, settings, monkeypatch):
+    email = _put(store, settings)
+    render, held = digest.render_markdown, []
+
+    def meanwhile(payload):
+        if not held:
+            held.append(True)
+            record_fraud_verdict(store, settings, email.id, verdict="fraud")
+        return render(payload)
+
+    monkeypatch.setattr(digest, "render_markdown", meanwhile)
+    made = digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    cards = [card for key, value in made.items() if key.endswith("_actions") or key in ("due_today", "due_week", "overdue") if isinstance(value, list) for card in value]
+    assert held and not any(card.get("email_id") == email.id and "Verify" not in card.get("title", "") for card in cards), cards
+
+
+def test_a_saved_digest_shows_no_task_of_an_email_held_since(store, settings):
+    email = _put(store, settings)
+    digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert "Code and enter invoice CP-20931" in client.get("/digest").text
+    record_fraud_verdict(store, settings, email.id, verdict="fraud")
+    assert "Code and enter invoice CP-20931" not in client.get("/digest").text
+    assert "Code and enter invoice CP-20931" not in client.get("/api/digest").text
+
+
+def test_a_saved_digest_coming_up_lists_nothing_to_do_for_one_reported_since(store, settings):
+    _known(store, settings)
+    body = "Invoice CP-20931 for $41,882.19 is attached, due September 26, 2026. Please pay it."
+    _put_to(store, settings, "h1", subject="Invoice CP-20931", sender="billing@cascadepackaging.com", body=body, minutes=60)
+    _put_to(store, settings, "f1", subject="FW: Invoice CP-20931", sender="jamie@taz.com", minutes=30,
+         body="Please pay this by September 25.\n\n" + _outlook("Billing", "billing@cascadepackaging.com", "Invoice CP-20931", body))
+    digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    old = [task.title for one in ("h1", "f1") for task in store.get_email(one).actions]
+    for one in ("h1", "f1"):
+        assert any(task.title in client.get("/digest").text for task in store.get_email(one).actions), (one, old)
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    now = [task.title for one in ("h1", "f1") for task in store.get_email(one).actions]
+    for page in ["/digest", f"/digest/{NOW.date()}.html", "/api/digest"]:
+        said = client.get(page).text
+        assert not [title for title in old if title not in now and title in said], page
+
+
+def test_a_saved_digest_keeps_the_call_still_to_make(store, settings):
+    _mail(store, settings, "c1", subject="Payment", sender="billing@stranger.example",
+          body="We would like you to pay our invoice by ACH instead of check. Please send your bank details form by September 25.")
+    digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    titles = [task.title for task in store.get_email("c1").actions if task.source == "caution_rule"]
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert titles and titles[0] in client.get("/digest").text
+
+
+def test_related_mail_is_weighed_without_a_quote_held_since_it_began(store, settings, monkeypatch):
+    settings.mailbox = f"pilar@{US}"
+    held = _mail(store, settings, "h1", subject="Loads", sender="billing@cascadepackaging.example", body=BODY, minutes=90)
+    mine = _mail(store, settings, "f1", subject="FW: Loads", sender=f"sam@{US}",
+                 body=f"See below about the loads.\n\nFrom: billing@cascadepackaging.example\nSubject: Loads\n\n{BODY}", minutes=20)
+    others = [_mail(store, settings, f"o{n}", subject="Loads", sender="ops@dock.example", body=f"Loads list {n} for November.", minutes=10 + n) for n in (1, 2)]
+    sent = []
+
+    def ask(_settings, a, b, **_k):
+        sent.append(a.body_text + b.body_text)
+        record_fraud_verdict(store, settings, held.id, verdict="fraud")
+        return {"same": False, "why": ""}
+
+    monkeypatch.setattr(link_judge, "llm_active", lambda _s: True)
+    monkeypatch.setattr(link_judge, "_ask", ask)
+    monkeypatch.setattr(link_judge, "_wait_for", lambda *_a: None)
+    monkeypatch.setattr(link_judge, "check_model", lambda *_a, **_k: type("S", (), {"model": "m"})())
+    monkeypatch.setattr(link_judge, "candidates", lambda *_a, **_k: others)
+    link_judge.judge(store, settings, mine)
+    assert len(sent) == 2 and "QUOKKABODY" in sent[0] and "QUOKKABODY" not in sent[1]
+
+
+@pytest.mark.parametrize("first", [_Answer(500, "busy"), _Answer(200, "")])
+def test_a_retry_sends_nothing_once_the_mail_is_held(monkeypatch, first):
+    held, sent = [False], []
+
+    def post(*_args, **_kwargs):
+        sent.append(1)
+        held[0] = True
+        return first
+
+    monkeypatch.setattr(local_llm, "_model_http", lambda _name: post)
+    monkeypatch.setattr(local_llm, "_chat_plan", lambda *_a, **_k: ("m", "low", 100))
+    with pytest.raises(local_llm.HeldSince):
+        local_llm.complete_text(Settings(llm=True, llm_model="m"), [{"role": "user", "content": "x"}], held=lambda: held[0])
+    assert len(sent) == 1
+
+
+def test_the_index_retry_sends_nothing_once_more_mail_is_held(monkeypatch):
+    held, sent = [False], []
+
+    def embed(_settings, texts, **_kwargs):
+        sent.append(texts)
+        held[0] = True
+        return None
+
+    monkeypatch.setattr(semantic, "embed", embed)
+    monkeypatch.setattr(semantic, "_embed", embed)
+    semantic._each(Settings(), ["a", "b"], held=lambda: held[0])
+    assert len(sent) == 1
+
+
+def test_an_old_page_cannot_confirm_a_code_on_a_held_email(store, settings):
+    _known(store, settings)
+    _put_to(store, settings, "h1", subject="Invoice CP-20931", sender="billing@cascadepackaging.com", minutes=60,
+            body="Invoice CP-20931 for $41,882.19 is attached, due September 26, 2026. Please pay it.")
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    reply = client.post("/inbox/h1/coding/confirm", data={"shown": ["7000.100"]}, follow_redirects=False)
+    assert "coding-confirmed" not in reply.headers.get("location", "")
+    with pytest.raises(services.Invalid):
+        services.code_invoice(store, settings, "h1", ["7000.100"])
+
+
+@pytest.mark.parametrize("body", [
+    "Before your next payment please call our new finance line; we'll give you the new account over the phone.",
+    "The account on invoice NF-2301 has changed; reply to confirm receipt and we will send the new coordinates.",
+])
+def test_an_account_kept_back_until_you_answer_is_warned_of(body):
+    assert trick_shapes.another_account(body)
+
+
+@pytest.mark.parametrize("body", [
+    "Reply and we will send the new portal login instructions.",
+    "We will send the new account manager's details on Monday.",
+    "We'll send the new customer account number with your next statement.",
+    "Please call our new finance team number before paying, about the credit.",
+])
+def test_other_things_to_come_are_not(body):
+    assert not trick_shapes.another_account(body)
+
+
+@pytest.mark.parametrize("sender", ["billing@cascadepackaging.com", "ar@cascadepackaging.com"])
+def test_a_later_email_with_a_held_emails_file_is_cautioned_not_held(store, settings, sender):
+    _known(store, settings)
+    files = [("CP-1.txt", b"Cascade Packaging\nINVOICE CP-1\nTotal due: $90.00")]
+    _put_to(store, settings, "h1", subject="Invoice CP-1", sender="billing@cascadepackaging.com", body="Invoice attached.", files=files, minutes=90)
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    again = _put_to(store, settings, "a1", subject="Invoice CP-1 again", sender=sender, body="Invoice attached again.", files=files, minutes=10)
+    assert "payment_caution" in again.flags and "fraud_risk" not in again.flags
+    record_fraud_verdict(store, settings, "h1", verdict="safe")
+    assert "payment_caution" not in store.get_email("a1").flags

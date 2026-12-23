@@ -700,3 +700,21 @@ def test_process_new_mail_keeps_the_keys_and_refuses_a_second_press(site, page):
     page.keyboard.press("Enter")
     page.wait_for_timeout(300)
     assert len(posts) == 1 and page.evaluate("document.activeElement.id") == "process-btn"
+
+
+def test_a_ticked_held_task_says_it_is_held_and_one_said_fraud_asks_for_no_verifying(site, page, loaded):
+    held = next(email for email in loaded.list_emails(held=True))
+    page.goto(f"{site}/app/tasks")
+    page.wait_for_selector("body.ready")
+    row = _rows(page).filter(has_text=held.actions[0].title)
+    row.locator(".chip", has_text="Held: possible fraud").wait_for()
+    page.goto(f"{site}/app/mail/{held.id}")
+    page.get_by_role("button", name="This is fraud").click()
+    alert = page.locator(".rd-alert.danger")
+    alert.filter(has_text="You marked this email as fraud").wait_for()
+    assert "verify" not in alert.inner_text().lower()
+    page.goto(f"{site}/app")
+    page.wait_for_selector("body.ready")
+    _rows(page).filter(has_text="Marked as fraud").first.wait_for()
+    page.locator(".card-danger", has_text="Do not process — marked as fraud").first.wait_for()
+    assert page.get_by_text("Do not process — verify by phone").count() == 0

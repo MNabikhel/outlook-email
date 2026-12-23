@@ -5,7 +5,8 @@
 - "Came later": bills that came after the month ended and say they are for it (billing_period.py), with the words they
   say it in. The first that a bill has decides: the time it is for, the day of the work, its own date.
 - "Still open": what came in the month and waits. Bills on hold, with no amount or no due date; statements that don't
-  agree; approvals asked for; questions not answered. What is on hold from before stands apart.
+  agree; approvals asked for; questions not answered. What is on hold from before stands apart. A bill that only waits to
+  be paid is not listed: the page says how many, and that they are in Bills to pay.
 
 Each row can be ticked and noted, for its month alone. That changes nothing in Bills to pay, the tasks or Outlook. A row
 that goes off the page (the bill came, the hold is over) stays below with what it said, once it was ticked or noted. One
@@ -138,10 +139,13 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
         "after": f"{_next(month):%Y-%m}" if month < now else "", "after_label": f"{_next(month):%B}" if month < now else "",
         "empty": not days, "read_to": "", "held": 0, "too_little": "", "stops": "", "unread": [],
         "expected": [], "waiting": [], "unsure": [], "statements": [], "late": [],
-        "open": [], "off": [], "later": f"{_short(end + timedelta(days=1))}",
+        "open": [], "to_pay": 0, "off": [], "later": f"{_short(end + timedelta(days=1))}",
     }
     if not days:
         return page
+    # The days kept are UTC ones. The first and the last are said on the page, so those are the days the mail came here.
+    first_came, last_came = (received_day(stamp, settings.tz, fallback=today) for stamp in store.mail_span())
+    days = sorted({first_came, *days[1:-1], last_came})
     ours = company.ours(store, settings)
     near = bills.held_near(store)
     first, last = _back(month, BACK), min(today, end + timedelta(days=LATER))
@@ -156,7 +160,7 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
     page["read_to"] = day_words(days[-1].isoformat(), today) if days[-1].year == today.year else day_words(days[-1].isoformat())
     _expected(store, settings, page, month, today, days, every, told, others, billing, near, ours)
     page["late"] = _late(_not_replaced(store, settings, every, near), month, end)
-    page["open"] = _open(store, settings, month, end, today, sent, near)
+    page["open"], page["to_pay"] = _open(store, settings, month, end, today, sent, near)
     return page
 
 
@@ -354,7 +358,9 @@ def _for_month(one: Bill, month: date, end: date) -> tuple[int, str]:
 # Still open ------------------------------------------------------------------------------------------------------
 
 
-def _open(store: Store, settings: Settings, month: date, end: date, today: date, sent: list[str], near: Any) -> list[dict[str, Any]]:
+def _open(store: Store, settings: Settings, month: date, end: date, today: date, sent: list[str], near: Any) -> tuple[list[dict[str, Any]], int]:
+    """The groups of what still waits, and how many bills of the month only wait to be paid."""
+    to_pay = 0
     groups: dict[str, list[dict[str, Any]]] = {key: [] for key, _label in OPEN_GROUPS}
     shown: set[str] = set()
     for group in bills.board(store, settings, today)["groups"]:
@@ -372,6 +378,8 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
             if bill["hold"] or missing:
                 where = "hold" if bill["hold"] else "no_amount" if bill["amount"] is None else "no_due"
                 groups[where].append(_bill_row(bill, ". ".join([*([bill["hold"]["line"]] if bill["hold"] else []), *missing])))
+            else:
+                to_pay += 1
     waiting = [task for task in store.statement_tasks()]
     mine = {task["email_id"] for task in waiting}
     looked_up = statements._Mail(store, settings, kept={})  # every statement looks at the held mail, and a vendor's: once
@@ -397,7 +405,9 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         own = fraud.as_model_reads(store, email, near=near)
         if own is not email and not any(one.id == task.id for one in own.actions):
             continue  # only the held email's words asked for it
-        where = "approvals" if task.source == "approval" or own.category == DocumentType.APPROVAL_REQUEST else "questions" if task.source == "reply" or own.category == DocumentType.REPLY_NEEDED else ""
+        # "Review and approve expense report" is an approval asked for; receipts to record are not.
+        approval = task.source == "approval" or (task.source == "expense" and "receipts" not in own.flags)
+        where = "approvals" if approval or own.category == DocumentType.APPROVAL_REQUEST else "questions" if task.source == "reply" or own.category == DocumentType.REPLY_NEEDED else ""
         if not where:
             continue
         title = next((one.title for one in own.actions if one.id == task.id), task.title)
@@ -409,7 +419,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         rows = sorted(groups[key], key=lambda row: (row["day"], row["vendor"].casefold()))
         if rows:
             out.append({"key": key, "label": f"{label} {month:%B}" if key == "before" else label, "rows": rows, "fold": key == "before" or len(rows) > MOST_SHOWN})
-    return out
+    return out, to_pay
 
 
 def _bill_row(bill: dict[str, Any], why: str) -> dict[str, Any]:
@@ -569,8 +579,10 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
         "about": f"Bills that came after {name} ended and say they are for it, paid or not." if page["late"] else "",
         "empty": f"No later bill is for {name}." if page["over"] else f"Starts {page['later']}, when {name} is over.",
     }
+    n = page["to_pay"]
+    to_pay = f"{n} bill{'' if n == 1 else 's'} that came in {name} only {'waits' if n == 1 else 'wait'} to be paid, and {'is' if n == 1 else 'are'} not listed here." if n else ""
     still = {
-        "key": "open", "title": "Still open", "rows": [], "about": f"What came in {name} and waits." if page["open"] else "", "empty": f"Nothing from {name} is still open.", "unread": [],
+        "key": "open", "title": "Still open", "rows": [], "about": f"What came in {name} and waits." if page["open"] else "", "empty": f"Nothing {'else ' if n else ''}from {name} is still open.", "unread": [], "to_pay": to_pay,
         "folds": [{**_fold(group["key"], group["label"], "", group["rows"]), "open": not group["fold"]} for group in page["open"]],
     }
     off = {

@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -47,6 +47,8 @@ from controller_inbox.local_llm import (
     ToolsUnsupported,
     WasThinking,
     ask_again_if_silent,
+    HeldSince,
+    sending_while_free,
     chat_with_tools,
     chat_load_size,
     check_model,
@@ -1269,6 +1271,7 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
 MESSAGE_CHARS = 20  # role and separators per message, as the server lays the chat out
 HISTORY_TURNS = 6
 HISTORY_TURN_CHARS = 400
+THE_MODEL_ADDS = "The local model adds:"  # stands between CloseDesk's own words and the model's in an answer
 
 
 def build_messages(
@@ -1357,14 +1360,28 @@ def build_messages(
     return messages
 
 
+def _earlier_answer(text: str, chars: int) -> str:
+    """An earlier answer as the model is given it back: its start, and where CloseDesk's own words stand above the
+    model's, the start of each, so a follow-up has both the figures and what the model said of them."""
+    own, marker, said = text.partition(f"\n\n{THE_MODEL_ADDS}\n\n")
+    if not marker:
+        return text[:chars]
+    if len(own) > chars:
+        own = own[:chars].rsplit("\n", 1)[0]  # whole lines: half an amount would read as another one
+    return own + marker + said[:chars]
+
+
 def _history_turns(history: list[dict] | None, room: int) -> list[dict]:
     """The latest turns of the conversation that fit ``room`` characters, oldest first."""
     kept: list[dict] = []
     for turn in reversed((history or [])[-HISTORY_TURNS:]):
         role = turn.get("role")
-        text = str(turn.get("text") or "")[:HISTORY_TURN_CHARS]
+        whole = str(turn.get("text") or "")
+        text = _earlier_answer(whole, HISTORY_TURN_CHARS) if role == "assistant" else whole[:HISTORY_TURN_CHARS]
         if role not in {"user", "assistant"} or not text:
             continue
+        if agent.prompt_size(text) + MESSAGE_CHARS > room:  # both parts, shorter, before neither
+            text = _earlier_answer(whole, HISTORY_TURN_CHARS // 2)
         if agent.prompt_size(text) + MESSAGE_CHARS > room:
             break
         kept.append({"role": role, "content": text})
@@ -2945,7 +2962,7 @@ def _own_first(events: Iterator[dict[str, Any]], state: dict) -> Iterator[dict[s
     answer is written over (``revise``)."""
     for event in events:
         if state.get("own") and (event["type"] == "revise" or (event["type"] == "delta" and event.get("text"))):
-            lead = f"{state['own']}\n\nThe local model adds:\n\n"
+            lead = f"{state['own']}\n\n{THE_MODEL_ADDS}\n\n"
             if event["type"] == "revise":
                 event = event | {"text": lead + event["text"]}
             elif not state.get("led"):
@@ -3028,6 +3045,8 @@ def answer_stream(
     opened = store.get_email(email_id) if email_id else None
 
     def whole(text: str) -> str:
+        if day is not None and uploads is None and opened is None:
+            text = morning_asks.whole(text, day)  # "today's payments?": the bills due today
         if opened is not None and uploads is None and bills_asked.of_open_aging(opened, text):
             return f"{text.rstrip(' ?.!')} on this aging?"
         # "summit balance", "pay run for Friday": not what the open email, or a file added to the chat, answers itself.
@@ -3043,6 +3062,11 @@ def answer_stream(
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
     focus = _unworded_rows(store, focus or [])
+    if uploads is None and opened is None and (where := morning_asks.pointer(question)):
+        yield {"type": "sources", "sources": [], "mode": "lookup"}
+        yield {"type": "delta", "text": where}
+        yield {"type": "done"}
+        return
     if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
         brought = store.get_emails(sent[1])
@@ -3187,7 +3211,7 @@ def answer_stream(
         emails.sort(key=lambda email: next(n for n, row in enumerate(found_off) if row["id"] == email.id))
         cards = source_cards(emails, settings)
         yield {"type": "sources", "sources": cards, "mode": "lookup"}
-        yield {"type": "delta", "text": bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards})}
+        yield {"type": "delta", "text": bills_asked.discounts_answer(found_off, {card["id"]: card["n"] for card in cards}, typed, day)}
         yield {"type": "done"}
         return
     if uploads is None and asks_to_act(typed):
@@ -3257,7 +3281,7 @@ def answer_stream(
         "count": searched.get("count") if searched.get("listed") is None and calendar is None else None,
         "more": more if about_today else "",
         "stands": stands, "came": came, "owed": owed, "beside": beside_said,
-        "standing": {one: bills_asked.said_of(rows) for one, rows in standing.items()},
+        "standing": {one: bills_asked.said_of(rows) for one, rows in standing.items()} | (bills_asked.done_said(store, sources) if stands is None and searched.get("listed") is None else {}),
         "away": _away_said(store, sources, today),
     }
     if not use_model:
@@ -3429,9 +3453,13 @@ def answer_stream(
         if more_time:
             yield more_time
     else:
+        if state["wrote"] and (tidy := _tidied(state["text"])) != state["text"]:
+            state["text"], state["wrote"] = tidy, bool(tidy)
+            if tidy:
+                yield from _own_first(iter([{"type": "revise", "text": tidy}]), state)
         if not state["wrote"]:
             yield {"type": "mode", "mode": "lookup", "note": "The local model sent an empty answer."}
-            if state.get("led"):
+            if state.get("led") or state["text"] == "":
                 yield {"type": "revise", "text": ""}
             yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
         else:
@@ -3916,8 +3944,7 @@ def _had_longest_wait(state: dict, settings: Settings, exc: Exception) -> bool:
 HELD_MEANWHILE = "An email this answer was reading has just been held as possible payment fraud, so the answer stops here. Check that email by phone first."
 
 
-class HeldMeanwhile(Exception):
-    """An email the answer reads from was held after the question was asked: nothing more goes to the model."""
+HeldMeanwhile = HeldSince  # mail the answer is written from was held meanwhile: the model is sent nothing more
 
 
 def _calling(call: dict | None, messages: list[dict]) -> None:
@@ -3926,6 +3953,12 @@ def _calling(call: dict | None, messages: list[dict]) -> None:
         if (held := call.get("held")) is not None and held():
             raise HeldMeanwhile
         call.update(tokens=prompt_chars(messages) // agent.CHARS_PER_TOKEN, started=time.monotonic())
+
+
+def _still_free(call: dict | None) -> dict:
+    """What a model call is given so that no retry of it sends mail held meanwhile (``sending_while_free``)."""
+    held = (call or {}).get("held")
+    return {"held": held} if held is not None else {}
 
 
 def _reading_text(ws: agent.Workspace, about_files: bool) -> str:
@@ -4012,7 +4045,8 @@ def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[d
         yield _reading_progress(state.get("store"), state["call"])
     # The reasoning of a model that thinks first comes too, to show as it streams: never part of the answer's text.
     raw = _Recorded(stream_text(
-        settings, messages, max_tokens=settings.chat_max_tokens, finished=finished, limit=_limit(state), thoughts=True
+        settings, messages, max_tokens=settings.chat_max_tokens, finished=finished, limit=_limit(state), thoughts=True,
+        **_still_free(state.get("call")),
     ))
     thought = False
     echoed = True
@@ -4083,6 +4117,22 @@ def _stream(settings: Settings, messages: list[dict], state: dict) -> Iterator[d
             # still reasoned. Once it is known to (``local_llm._opens_think``), this isn't sent back as its answer.
             event["cut_off"] = str(finished.get("model") or "")
         yield event
+
+
+_ECHOED_LABEL = when_used(rf"\A(?:\s*(?:\*\*)?{THE_MODEL_ADDS}(?:\*\*)?)+\s*")
+_ROUND_AND_ROUND = when_used(r"(?P<once>\S[^\n]{6,200}?[.!?\n])(?:\s*(?P=once)){9,}")  # ten times over, and more
+REPEATED = "(The local model kept repeating itself, so the rest is left out.)"
+
+
+def _tidied(text: str) -> str:
+    """The model's answer without the label it copied from an earlier one, and with what it said over and over at its end
+    said once; "" when it has no words at all."""
+    text = _ECHOED_LABEL.sub("", text)
+    if (loop := _ROUND_AND_ROUND.search(text)) and len(loop[0]) >= 300:
+        after = text[loop.end() :].replace(CUT_OFF.strip(), "").strip()
+        if len(after) <= len(loop["once"]):  # half a copy more, or nothing: it never got out of it
+            text = f"{text[: loop.start()]}{loop['once'].rstrip()}\n\n{REPEATED}"
+    return text if re.search(r"\w", text) else ""
 
 
 def _keep_stated_figures(checked: str, draft: str, file_text: str) -> str:
@@ -4242,7 +4292,7 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         _calling(ws.call, messages)
         ws.call.pop("loading", None)
         try:
-            return complete_text(settings, messages, limit=ws.wait or None, **options)
+            return complete_text(settings, messages, limit=ws.wait or None, **_still_free(ws.call), **options)
         finally:
             state["loaded"] = True
 
@@ -4292,7 +4342,9 @@ def _read_and_answer(ws: agent.Workspace, question: str, state: dict, *, history
         messages = build_messages(question, ws.sources, budget=budget, files=files, **base)
         _calling(ws.call, messages)
         yield _reading_progress(ws.store, ws.call, written=reply_budget(settings, settings.chat_max_tokens))
-        draft = complete_text(settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None, finished=finished)
+        draft = complete_text(
+            settings, messages, max_tokens=settings.chat_max_tokens, limit=ws.wait or None, finished=finished, **_still_free(ws.call)
+        )
     except EmptyReply:
         # A turn with no answer (a thinking model out of room) after the tools have read something: answer
         # from what was read below, rather than drop it all for the lookup answer.
@@ -4421,7 +4473,7 @@ def _tool_loop(ws: agent.Workspace, messages: list[dict], budget: int, finished:
     for _step in range(agent.MAX_STEPS):
         _calling(ws.call, messages)
         yield _reading_progress(ws.store, ws.call, written=reply_budget(ws.settings, ws.settings.chat_max_tokens))
-        reply = chat_with_tools(ws.settings, messages, agent.TOOLS, max_tokens=ws.settings.chat_max_tokens, limit=ws.wait or None)
+        reply = chat_with_tools(ws.settings, messages, agent.TOOLS, max_tokens=ws.settings.chat_max_tokens, limit=ws.wait or None, **_still_free(ws.call))
         if not reply.calls:
             if finished is not None:
                 finished["reason"] = reply.finish
@@ -4496,13 +4548,16 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         messages = [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}]
         finished: dict = {}
         try:
-            text = _write_draft(settings, store, messages, finished)
+            with sending_while_free(lambda: _held_while_written(store, email) is not None):
+                text = _write_draft(settings, store, messages, finished)
             mode = "model"
             if finished.get("reason") == "length":
                 note = "The draft was cut off at the end: finish it before you send it."
         except Exception as exc:  # any model failure falls back to the template
             why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
             note = f"This is a starter template. {why}"
+        if safe := _held_while_written(store, email):
+            return safe
         if text and ungrounded_amounts(text, email, also=instructions):
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
@@ -4511,6 +4566,14 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         mode = "template"
         note = note or "Starter template. Start a local model for a written draft."
     return _reply(email, text, mode, f"{CALL_FIRST_NOTE} {note}".strip() if careful else note)
+
+
+def _held_while_written(store: Store | None, email: EmailRecord) -> dict[str, Any] | None:
+    """The safety advice in place of a draft whose email, or one it quotes, was held while the model wrote it."""
+    fresh = store.get_email(email.id) if store is not None else None
+    if fresh is None or not (is_fraud(fresh) or attachments_locked(fresh) or (not left_out_held(email) and held_among(store, [email.id]))):
+        return None
+    return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
 
 
 def _write_draft(settings: Settings, store: Store | None, messages: list[dict[str, Any]], finished: dict) -> str:
@@ -4542,10 +4605,13 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     )
     finished: dict = {}
     try:
-        text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
+        with sending_while_free(lambda: _held_while_written(store, email) is not None):
+            text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
     except Exception as exc:  # any model failure leaves the plain reply
         why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
-        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+        return _held_while_written(store, email) or _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+    if safe := _held_while_written(store, email):
+        return safe
     if finished.get("reason") == "length":
         return _reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")
     if not text or not payment_questions.keeps_the_facts(text, plain, instructions):
