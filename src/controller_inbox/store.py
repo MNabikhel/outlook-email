@@ -1710,7 +1710,9 @@ class Store:
             tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
             bills = conn.execute("SELECT COUNT(*), total(rowid * length(mark)) FROM bill_marks").fetchone()
             paying = conn.execute("SELECT COUNT(*), total(n) FROM pay_marks").fetchone()
-        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying)])
+        with self.connect() as conn:
+            month = conn.execute("SELECT COUNT(*), total(rowid * length(ticked_at || note)) FROM month_marks").fetchone()
+        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying), tuple(month)])
 
     def count_mentions(self, terms: list[str], *, sender: bool = False, categories: Iterable[str] = (), held: bool | None = None) -> int:
         """How many emails have every one of ``terms`` as a word of their subject, sender, summary or text (their files

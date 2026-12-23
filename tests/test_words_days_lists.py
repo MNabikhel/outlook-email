@@ -78,3 +78,11 @@ def test_what_a_contract_is_worth_is_no_sum_asked_for(store, settings):
     found = tasks(store, settings, "Dana,\n\nPlease reissue the schedule of values with that change before the meeting on 3/4. The contract total of $4,872,000 must not change.\n\nImani",
                   subject="Revised schedule of values required")
     assert [task.source for task in found] and not any("4,872,000" in task.title for task in found)
+
+
+def test_a_calendar_with_names_gives_each_of_your_lines_once_and_nobody_elses(store, settings):
+    lines = "- AP cutoff: Mon 3/1 (Lena)\n- Bank recs: Wed 3/3 (Dana)\n- Flux commentary: Fri 3/5 (Dana)\n"
+    found = tasks(store, settings, f"Dana, please confirm the close calendar below by Friday:\n{lines}", subject="Close calendar", sender="raj@alderquay.example")
+    assert not any("AP cutoff" in task.title for task in found)
+    assert sorted((task.due_date for task in found if "Bank recs" in task.title or "Flux" in task.title)) == ["2027-03-03", "2027-03-05"]
+    assert any("confirm" in task.title.lower() and task.due_date == "2027-02-26" for task in found)

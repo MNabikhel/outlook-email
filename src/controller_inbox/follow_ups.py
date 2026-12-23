@@ -44,7 +44,7 @@ _ANY_OF_IT = {"figure", "number", "file", "document"}  # with "all set" beside i
 _ASKS_TOO = when_used(r"\b(?:please|pls|send|too|also|as\s+well|(?:can|could|would|will)\s+you|(?:i|we)\s+(?:still\s+)?need)\b", re.IGNORECASE)
 # Another day for the same thing.
 _MOVED = when_used(
-    r"\binstead\b|\bmoved\s+up\b|\btake\s+until\b|\bcan\s+wait\s+(?:un)?til\b|\bis\s+fine\s+now\b|\bchange\s+of\s+plan\b|"
+    r"\binstead\b(?!\s+of\s+(?!(?:on\s+)?" + _WEEKDAY + r"\b|today\b|tomorrow\b|(?:the\s+)?\d))|\bmoved\s+up\b|\btake\s+until\b|\bcan\s+wait\s+(?:un)?til\b|\bis\s+fine\s+now\b|\bchange\s+of\s+plan\b|"
     r"\bactually,?\s+(?:i|we)\s+(?:need|want)\b|\bmove\s+(?:the|our)\s+[\w -]{1,40}?\bto\b|\blet'?s\s+do\s+it\b|\bpushed\s+(?:back\s+)?to\b",
     re.IGNORECASE,
 )
@@ -93,6 +93,8 @@ _WORD = when_used(r"[a-z&]{3,}")
 _LONG_WORD = when_used(r"[a-z]{4,}")
 _BEFORE_NOT_NEEDED = when_used(r"(?:^|[,:;])\s*(?:(?:it|this|that)(?:\s+is|'s)?\s+)?$", re.IGNORECASE)  # "it is no longer needed"
 _NO_REPLY = when_used(r"\bneed\s+(?:for\s+you\s+)?to\s+(?:reply|respond|answer)\b", re.IGNORECASE)
+# Work on a file, which "got the file, thanks" doesn't say is done.
+_WORK_ON_IT = when_used(r"\b(?:please|to|and|you)\s+(?:review|reconcile|check|approve|go\s+over|look\s+(?:at|over|through))\b", re.IGNORECASE)
 _THEM = when_used(r"\b(?:it|them|these|those|both)\b", re.IGNORECASE)
 _OTHER_DAY = when_used(r"\b(?:instead\s+of|not)\s+(?:on\s+)?" + _WEEKDAY + r"\b", re.IGNORECASE)
 _CAN_YOU = when_used(r"\b(?:can|could)\s+you\b", re.IGNORECASE)
@@ -118,6 +120,19 @@ def _words(text: str) -> set[str]:
     return set(_WORD.findall(text.lower())) - _PLAIN
 
 
+# Words that add nothing to "never mind", those that say it is settled, and those that say something of it after all.
+_SAYS_LITTLE = {
+    "it", "this", "that", "them", "these", "those", "one", "anything", "i", "i'm", "i've", "we", "we've", "he", "she", "they", "me", "us", "you", "your", "the", "a", "an", "and", "so", "oh", "ok", "okay",
+    "hi", "hello", "hey", "dear", "sorry", "now", "already", "just", "here", "there", "about", "for", "from", "to", "of", "on", "in", "with", "my", "our", "is", "was", "are", "has", "have", "had", "been",
+    "found", "got", "sorted", "sorting", "handled", "covered", "done", "sent", "answered", "resolved", "solved", "fixed", "located", "took", "taken", "care", "figured", "out", "myself", "ourselves",
+    "earlier", "please", "all", "good", "needed", "anymore", "any", "more", "longer", "no", "need", "email", "message", "request", "last", "previous", "then", "after", "team", "see", "other", "folder",
+}
+_SETTLED = when_used(r"\b(?:found|got|have|has|sorted|handled|covered|done|sent|answered|resolved|solved|fixed|located|took\s+care|taken\s+care|figured)\b", re.IGNORECASE)
+_ALL_SET = when_used(r"\byou(?:'re|\s+are)\s+all\s+set\b(?!\s+(?:on|with|for)\b)", re.IGNORECASE)
+_CALLED_OFF = when_used(r"\s*(?:we|i)(?:'re|'m|\s+are|\s+am|'ve|\s+have)?\s+cancel\w*\b", re.IGNORECASE)
+_TELLS = {"was", "is", "are"}
+
+
 def _takes_back(part: str) -> bool:
     if _NOT_SO.search(part):
         return False
@@ -127,6 +142,26 @@ def _takes_back(part: str) -> bool:
         if _ENDS.match(part, said.end()):
             return True
     return False
+
+
+def _only_that(own: str, task, names: set[str]) -> bool:
+    """Whether a reply that takes something back says nothing beyond it: thanks, that it is found or sorted, or this task's
+    own words. "Never mind, I figured out the login" and "never mind, it's all yours" are about something else, or go on."""
+    known = _words(f"{task.title} {task.detail}") | _named(f"{task.title} {task.detail}") | names | _SIGNED | _PLEASED | _SAYS_LITTLE
+    if _ALL_SET.search(own):
+        return True  # "Signed copy received by the bank - you're all set, nothing more needed."
+    for clause in re.split(r"[.,;:!()\u2013\u2014\n]+|\s-+\s", _DROPPED.sub(" ", own)):
+        if _CALLED_OFF.match(clause):
+            continue
+        said = re.findall(r"[\w&$][\w&$'-]*", clause)
+        left = [word for word in said if word.lower() not in known and not _named(word) <= known]
+        if _SETTLED.search(clause):
+            left = [word for word in left if not (word[0].isupper() and word.isalpha() and not word.isupper())]  # "Lena sent it"
+        elif any(word.lower() in _TELLS for word in said):
+            return False
+        if left:
+            return False
+    return True
 
 
 def _had_it(part: str) -> bool:
@@ -230,12 +265,15 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         if len(asks) > 1:
             return
     if dropped:
+        asks = [one for one in asks if _only_that(own, one[1], names)]
         done = _named(" ".join(said[1] or said[2] for part in dropped for said in _THIS_IS_DONE.finditer(part))) - {"all", "everything"}
         asks = [one for one in asks if done <= _named(f"{one[1].title} {one[1].detail}")]
     if moved and not (dropped or answered):
         asks = [one for one in asks if not _half_of(one[1], " ".join(moved), names)]
     if answered and not dropped:
         asks = [one for one in asks if all(_came(part, own, *one, names) for part in answered)]
+        if not _WHOLE.search(own):
+            asks = [one for one in asks if not _WORK_ON_IT.search(one[1].detail.partition(" Moved to ")[0] or one[1].title)]
     if answered and not dropped and not _WHOLE.search(own):
         # "Got the P&L, thank you" of "the P&L and balance sheet" is half of it.
         asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)]

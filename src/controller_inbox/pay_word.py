@@ -478,7 +478,7 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
         same = [other for other in named if other["_number"] == bill["_number"] and other["_app"] == bill["_app"]]
         # The parts of one invoice (a deposit and a balance) are one invoice: the OK is for each, or the one whose sum it says.
         parts = len({other["id"] for other in same}) == 1 and all("#part" in other["key"] for other in same)
-        if (_several(same) and not parts) or (parts and len(same) > 1 and amounts & figures and bill["amount"] not in amounts):
+        if (_several([other for other in same if other.get("counted")] or same) and not parts) or (parts and len(same) > 1 and amounts & figures and bill["amount"] not in amounts):
             continue
         if bill["id"] != note.id and _stamp(bill["received_at"]) > note.at:
             continue
@@ -515,8 +515,8 @@ def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) ->
     if _REST.search(head) and (others := _named_in(said.words, note, pool, today)):
         # "On app 4 pay $40,000 only and hold the rest": the rest of that bill's money, not the other bills.
         paid = [float(re.sub(r"[^\d.]", "", money).strip(".") or 0) for money in _MONEY.findall(said.words)]
-        if len({_same(bill) for bill in others}) == 1 and _PART_PAID.search(said.words) and not any(
-                bill["amount"] in paid for bill in pool) and all(bill["amount"] is not None and max(paid, default=0) < bill["amount"] for bill in others):
+        if len({bill["_kin"] for bill in others}) == 1 and _PART_PAID.search(said.words) and not any(
+                bill["amount"] in paid for bill in pool if bill["vendor"].casefold() == others[0]["vendor"].casefold()) and all(bill["amount"] is not None for bill in others) and max(paid, default=0) < max(bill["amount"] for bill in others):
             return others, False
         left = {_same(bill) for bill in others}
         rest = [bill for bill in around if _same(bill) not in left]
@@ -817,7 +817,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         stands[which] = _after(sorted([*once, *taken(which, "lift", heard.get)], key=_order))[0].values()
     for which, same in copies.items():
         theirs = [*taken(which, "lift", heard.get), *taken(which, "hold", stands.get)]
-        state = _standing(sorted([*heard[which], *theirs], key=_order), today)
+        freed = [(e["person"], e["at"]) for root in {bill["_kin"] for bill in same} if len(kin.get(root, ())) > 1 for other in kin[root] for e in heard[other] if e["kind"] == "ok" and e["by"] == "mail"]
+        state = _standing(sorted([e for e in [*heard[which], *theirs] if not (e["kind"] == "hold" and any(e["person"] == who and at >= e["at"] for who, at in freed))], key=_order), today)
         for bill in same:
             bill.update(state)
             bill["credit"] = _credit(bill, credits, state["hold"], today)

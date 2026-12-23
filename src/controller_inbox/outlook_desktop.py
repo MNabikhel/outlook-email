@@ -200,14 +200,16 @@ class OutlookSession:
                 if getattr(store, "ExchangeStoreType", None) == _PUBLIC_FOLDERS:
                     continue  # can hold thousands of folders, none of them anyone's mail
                 stores.append((str(store.StoreID), store))
-            except Exception:  # a mailbox that is offline or no longer shared, or a data file that is missing
+            except Exception as exc:  # a mailbox that is offline or no longer shared, or a data file that is missing
+                _stop_if_gone(exc)
                 self._left_out = True
         stores.sort(key=lambda pair: pair[0] != default_store)
         names: set[str] = set()
         for store_id, store in stores:
             try:
                 root = store.GetRootFolder()
-            except Exception:  # a mailbox that is offline or no longer shared
+            except Exception as exc:  # a mailbox that is offline or no longer shared
+                _stop_if_gone(exc)
                 self._left_out = True
                 continue
             # Each mailbox's own Deleted Items and Junk, whatever their names in this Outlook's language.
@@ -231,7 +233,8 @@ class OutlookSession:
                         continue
                     entry = str(folder.EntryID)
                     english_bin = depth == 1 and str(folder.Name).lower() in ("deleted items", "junk email", "junk e-mail")
-                except Exception:
+                except Exception as exc:
+                    _stop_if_gone(exc)
                     continue
                 in_bin = entry in bins or (bool(prefix) and english_bin) or any(path.startswith(b + "/") for b in binned)
                 if in_bin and not any(path.startswith(b + "/") for b in binned):
@@ -402,13 +405,15 @@ def _walk(folder, path: str, depth: int):
     try:
         children = folder.Folders
         count = children.Count
-    except Exception:
+    except Exception as exc:
+        _stop_if_gone(exc)
         return
     for i in range(1, count + 1):
         try:
             child = children.Item(i)
             child_path = f"{path}/{child.Name}" if path else str(child.Name)
-        except Exception:
+        except Exception as exc:
+            _stop_if_gone(exc)
             continue
         yield child, child_path, depth + 1
         yield from _walk(child, child_path, depth + 1)
@@ -501,6 +506,11 @@ def _not_found(exc: Exception) -> bool:
 def gone(exc: Exception) -> bool:
     """Whether Outlook has gone, by the error itself or by what ``trouble`` said of it."""
     return str(exc) == GONE or any(code in _GONE_CODES for code in _codes(exc) if code is not None)
+
+
+def _stop_if_gone(exc: Exception) -> None:
+    if gone(exc):
+        raise OutlookError(GONE) from None
 
 
 def trouble(what: str, exc: Exception) -> str:

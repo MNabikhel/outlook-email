@@ -533,7 +533,8 @@ def extract_actions(
             asked_day = the_day(own, as_of=read_from, subject=subject or "") or (the_day(body, as_of=read_from) if handed_on else None)
         listed = mail_words.AskedList()
         if not (told or theirs or waits or "bank_change_caution" in flags or category in _NO_LIST or any(item.source in ("invoice", "deadline") for item in items)):
-            listed = mail_words.asked_list(own)
+            # A calendar with a name behind each line has its tasks from asked_lists: the reader's lines, each for its own day.
+            listed = mail_words.asked_list(own) if not asked_lists.names_who(own) else listed
         own_days = {day for item in listed.items if (day := day_asked(item))}
         for item in listed.items:
             if _only_sets_up(item, items):
@@ -947,7 +948,7 @@ _DEAL_WITH_IT = when_used(
     r"\b(?:pay(?:s|ing|ment|ments|able)?|paid|remit\w*|settl\w+|(?:the\s+)?money|cheques?|checks?|cash|transfer|wire|zelle|venmo|funds?|deposit|process\w*|approv\w+|enter(?:ed)?|code|book|fund|"
     r"(?:payment\s+|pay\s+|your\s+|the\s+next\s+|\w+day'?s\s+)run|need(?:ed)?\s+(?:it|this|that|them)|clear\s+(?:the|this|our)\s+balance|(?:sort|get|put|have|take\s+care\s+of)\s+(?:\w+\s+){0,2}?(?:it|this|that|them|one)\b|(?:it|this)\s+(?:goes|to\s+go)\s+out|due(?!\s+(?:for|to)\b)|"
     # What stops if it isn't paid, or when the card is tried again.
-    r"cut-?\s?off(?:\s+(?:date|day|time))?\s+is|(?:be|is|are|get)\s+(?:suspended|disconnected|terminated|cancell?ed|shut\s+off|cut\s+off|turned\s+off)|your\s+account\s+(?:closes|will\s+(?:be\s+closed|close))|"
+    r"is\s+(?:the|our|your)\s+(?:final\s+)?(?:deadline|cut-?\s?off|last\s+day)|(?:deadline|last\s+day)\s+is|cut-?\s?off(?:\s+(?:date|day|time))?\s+is|(?:be|is|are|get)\s+(?:suspended|disconnected|terminated|cancell?ed|shut\s+off|cut\s+off|turned\s+off)|your\s+account\s+(?:closes|will\s+(?:be\s+closed|close))|"
     r"(?:keep|have|lose)\s+(?:your\s+)?access|(?:access|service|account|plan)\s+(?:ends|stops|until)|try\s+(?:it\s+|the\s+card\s+|again\s+)?again|update\s+(?:your\s+|the\s+)?(?:payment|card)|"
     r"(?:would|will)\s+be\s+(?:good|great|ideal|perfect|best)(?=\W*$))\b",
     re.IGNORECASE,

@@ -7,8 +7,11 @@ from contextlib import contextmanager
 
 import pytest
 
+import test_outlook_desktop
 from controller_inbox import outlook_desktop, outlook_sync, overnight, trouble
 from test_outlook_sync import NOW, FakeOutlook
+
+outlook_objects = test_outlook_desktop.outlook
 
 GONE = "Outlook closed or stopped answering. Open it and click Sync now."
 
@@ -93,3 +96,30 @@ def test_a_copy_that_failed_on_a_full_disk_is_the_disks_not_outlooks(store, sett
     else:
         assert len(tried) == 1 and report["note"] == trouble.FULL, "said once, as the disk's"
         assert outlook_sync.last_failure(store)["error"] == trouble.FULL
+
+
+@pytest.mark.parametrize("dies_at", ["Item", "GetRootFolder", "Folders"])
+def test_outlook_closing_while_its_folders_are_listed_is_said_as_that(outlook_objects, dies_at):
+    """Not that a folder is gone, nor a sync that found nothing new."""
+    def dies(*_):
+        raise ComError(-2147023174, "The RPC server is unavailable.", None, None)
+
+    class Dying:
+        """A mailbox, or its top folder, that stops answering."""
+
+        StoreID, ExchangeStoreType = "S2", 0
+
+        def __getattr__(self, name):
+            dies()
+
+    session = outlook_objects[0]
+    stores = session.ns.Stores
+    if dies_at == "Item":
+        object.__setattr__(stores, "Item", dies)
+    elif dies_at == "GetRootFolder":
+        object.__setattr__(stores, "Item", lambda _n: Dying())
+    else:
+        top = type("Top", (), {"GetRootFolder": lambda self: Dying(), "StoreID": "S2", "ExchangeStoreType": 0})()
+        object.__setattr__(stores, "Item", lambda _n: top)
+    with pytest.raises(outlook_desktop.OutlookError, match="Outlook closed or stopped answering"):
+        session.folders()

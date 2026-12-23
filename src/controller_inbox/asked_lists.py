@@ -62,6 +62,11 @@ def _day(said: str, sent: date) -> str | None:
     return days.pop() if len(days) == 1 else None
 
 
+def names_who(own: str) -> bool:
+    """Whether the email has a list whose lines each say whose they are."""
+    return len(_OWNED.findall(own or "")) > 1
+
+
 class Asked(list):
     """What a list asks for. ``some_left_out``: a row still owed names no day, so it has no task of its own."""
 
