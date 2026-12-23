@@ -1798,13 +1798,45 @@ def _less_paid(text: str, total: float | None) -> float | None:
 def says_left_to_pay(text: str, amount: float, total: float) -> bool:
     """Whether a file says itself that ``amount`` is what is left to pay: printed as the amount or balance due, or what
     ``total`` comes to once the money taken off under it is taken off."""
-    text = money.with_commas(without_deletions(in_english(on_show(without_long_blanks(text)))))
+    text = _DUE_ON_THIS.sub(r"\1", on_show(without_long_blanks(text)))  # "Net due this invoice"
+    text = money.with_commas(without_deletions(in_english(text)))
     due = [_figure(m) for m in OWED_RE.finditer(text) if not m.group("not")]
     due += [parse_amount(m.group(2)) for m in AMOUNT_CELL_RE.finditer(text) if re.search(r"(?i)\bdue$", m.group(1).strip())]
     due += [left for _label, left in _left_in_table(text)]
     if (paid := _PAID_PART.search(text)) is not None:
         due += [parse_amount(m.group(1)) for m in _BALANCE_LINE.finditer(text, paid.end())]
     return amount in due or _less_paid(text, total) == amount
+
+
+# Where a file gives its own number or due date: a label of its own at the start of a line or cell, and the value ending
+# there. "This replaces invoice 4400" and "Discount due date: ..." only mention one.
+_FIELD_START = r"(?im)(?:^|\||[ \t]{2})[ \t]*(?:[A-Z]{1,3}\d{1,7}: )?"
+_FIELD_END = r"(?=[ \t.]{0,4}(?:$|\|)|[ \t]{2}|[ \t]+[A-Za-z][A-Za-z ]{0,20}:)"
+_NUMBER_FIELD = when_used(
+    _FIELD_START + r"(?:(?:tax|sales|commercial|vat)[ \t]+)?(?:invoice|inv\.?|bill)"
+    r"(?:[ \t]{0,4}(?:(?:number|num|no|id)\b\.?|#|\u2116)[ \t:#|]{0,8}|[ \t]{0,4}[:#|][ \t:#|]{0,8})(?:[A-Z]{1,3}\d{1,7}: )?"
+    r"(?P<id>[A-Za-z0-9#][\w\-/.]{0,30}?)" + _FIELD_END
+)
+_DUE_FIELD = when_used(
+    _FIELD_START + r"(?:(?:payment|invoice|balance)[ \t]+(?:is[ \t]+)?)?(?:due(?:[ \t]+(?:date|by|on))?|date[ \t]+due|(?:please[ \t]+)?pay(?:able)?[ \t]+(?:by|on|before))"
+    r"[ \t:|\-]{0,8}(?:[A-Z]{1,3}\d{1,7}: )?(?P<day>[A-Za-z0-9][A-Za-z0-9 ,./\-]{4,24}?)" + _FIELD_END
+)
+
+
+def own_numbers(text: str) -> list[str]:
+    """The numbers a file gives as its invoice's own ("Invoice Number: HP-301"), not ones it only mentions."""
+    return [_normalize_id(m.group("id")) for m in _NUMBER_FIELD.finditer(in_english(on_show(without_long_blanks(text))))]
+
+
+def own_due_days(text: str, *, as_of: date) -> list[str]:
+    """The days a file gives as its own due date ("Due Date: ..."), not ones it only mentions."""
+    text = in_english(on_show(without_long_blanks(text)))
+    return [day for m in _DUE_FIELD.finditer(text) if (day := parse_due_date(m.group("day"), as_of=as_of))]
+
+
+def says_an_amount_is_due(text: str) -> bool:
+    """Whether the words ask for a sum: "Amount due: $500.00"."""
+    return any(not m.group("not") for m in OWED_RE.finditer(money.with_commas(without_long_blanks(text))))
 
 
 def names_the_amount_due(label: str) -> bool:

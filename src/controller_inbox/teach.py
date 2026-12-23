@@ -27,7 +27,7 @@ from itertools import islice
 from typing import TYPE_CHECKING
 
 from controller_inbox.actions import tasks_before
-from controller_inbox.extract import INVOICE_RE, names_the_amount_due, parse_due_date, says_left_to_pay
+from controller_inbox.extract import names_the_amount_due, own_due_days, own_numbers, parse_due_date, says_left_to_pay
 from controller_inbox.money import fmt_money, parse_amount
 from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, DocumentType, ExtractedFields
 from controller_inbox.patterns import when_used
@@ -401,7 +401,7 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
         if value is not None and _same_value(fix["now"], value, anchor["value"]):
             known = {"pick": pick, "vendor": letterhead(text)}
             # Shown where the file says another value under its proper name: that was the choice, for the next files too.
-            if not _names(fix["now"], anchor["label"]) and _says_another(fix["now"], extract_fields(text, as_of=as_of), text, anchor["value"]):
+            if not _names(fix["now"], anchor["label"]) and _says_another(fix["now"], extract_fields(text, as_of=as_of), text, anchor["value"], as_of=as_of):
                 known["over_own"] = True
             return {**fix, "anchor": {**anchor, **known}}
     return {**fix, "anchor": {**anchor, "label": "", "position": "", "unread": anchor["label"]}}
@@ -419,15 +419,16 @@ def _names(field: str, label: str) -> bool:
     return True
 
 
-def _says_another(field: str, read: ExtractedFields, text: str, value: str) -> bool:
+def _says_another(field: str, read: ExtractedFields, text: str, value: str, *, as_of: date) -> bool:
     """Whether the file says itself, by its proper name, that the field (``read`` from ``text``) is other than ``value``."""
     if field == "total":
         own = read.payable
         return own is not None and not _same_value(field, str(own), value) and says_left_to_pay(text, own, float(value))
     if field == "due_date":
-        return bool(read.due_dates) and read.due_dates[0] != value
+        own = read.due_dates[0] if read.due_dates else None
+        return bool(own) and own != value and own in own_due_days(text, as_of=as_of)
     own = read.primary_invoice if field == "invoice_number" else None
-    return bool(own) and not _same_value(field, own, value) and any(_same_value(field, found.group(1), own) for found in INVOICE_RE.finditer(text))
+    return bool(own) and not _same_value(field, own, value) and any(_same_value(field, number, own) for number in own_numbers(text))
 
 
 def read_with(text: str, learnt: list[dict], *, as_of: date) -> dict[str, dict]:
@@ -481,7 +482,7 @@ def with_learnt(fields: ExtractedFields, text: str, learnt: list[dict], *, as_of
         if (fields.taught.get(field) or {}).get("by") == "you":
             continue
         bare = not got.get("over_own") and not _names(field, got["label"])
-        said = bare and _says_another(field, without_taught(fields, field), text, got["value"])
+        said = bare and _says_another(field, without_taught(fields, field), text, got["value"], as_of=as_of)
         if said or got.get("other_vendor") and _was_read(fields, field):
             if field in fields.taught:
                 fields = without_taught(fields, field)

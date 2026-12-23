@@ -21,6 +21,7 @@ from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
+from controller_inbox.extract import says_an_amount_is_due
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, Changed, DocumentType, EmailRecord, Importance
 from controller_inbox.patterns import when_used
 from controller_inbox.profile import is_finance
@@ -131,8 +132,12 @@ def holds_for(store: Store, correction: dict, fresh: Classification, email, *, f
 
 
 def _brings_a_bill(email: EmailRecord) -> bool:
+    """An invoice file, or one written in the mail that asks for its sum. A payment advice or an order that only names an
+    invoice and its figure brings none."""
+    if any(att.document_type in INVOICE_TYPES for att in email.attachments):
+        return True
     fields = email.extracted
-    return any(att.document_type in INVOICE_TYPES for att in email.attachments) or bool(fields.primary_invoice and fields.primary_amount is not None)
+    return bool(fields.primary_invoice and fields.primary_amount is not None) and says_an_amount_is_due(email.body_text or "")
 
 
 def trusted_since(store: Store, correction: dict, *, sender_email: str) -> bool:
