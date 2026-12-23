@@ -21,3 +21,19 @@ def test_a_form_attached_in_another_system_is_no_missing_file(store, settings, w
     assert "missing_attachment" not in email.flags
     assert not any("missing attachment" in title for title in titles)
     assert any("final pay" in title.lower() for title in titles), titles
+
+
+@pytest.mark.parametrize("question", [
+    "Did Ridgeway send you a new W-9 this year?", "Has Ridgeway Electric sent you their W-9 yet?", "Did you get a new W-9 from Ridgeway this year?",
+])
+def test_asking_whether_you_received_a_w9_is_no_request_for_yours(store, settings, question):
+    _email, titles = _read(store, settings, "Ridgeway W-9", f"Hi Dana,\n\n{question}\n\nThanks\nEd", sender=("Ed Marsh", "ed@brightco.example"))
+    assert not any("W-9 to" in title for title in titles), titles
+
+
+@pytest.mark.parametrize("words", [
+    "Can you send us a new W-9?", "Did you send us your W-9? We need it before we can pay.", "Has anything changed? Please send us your W-9.",
+])
+def test_a_customer_asking_for_your_w9_still_makes_the_task(store, settings, words):
+    _email, titles = _read(store, settings, "W-9", f"Hi Dana,\n\n{words}\n\nThanks\nJo", sender=("Jo Park", "jo@client.example"))
+    assert any(title.startswith("Send the W-9 to") for title in titles), titles

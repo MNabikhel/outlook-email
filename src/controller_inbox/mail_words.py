@@ -1272,10 +1272,18 @@ _GIVES_W9 = when_used(
 _OFFERS_W9 = when_used(r"\b(?:our|my)\s+(?:\w+\s+)?w-?9|\byou\s+need\b|^\W*need\b[^?]*\?|\bavailable\b|\bupon\s+request\b", re.IGNORECASE)
 
 
+# "Did Ridgeway send you a W-9?", "Did you get a W-9 from Ridgeway?": whether you have someone else's.
+_ASKS_IF_YOU_GOT = when_used(
+    r"\b(?:did|has|have)\s+(?!(?:you|i|we)\b)(?:[\w&'.-]+\s+){1,5}?(?:send|sent|give|given|gave|e-?mail(?:ed)?)\s+(?:you|us)\b"
+    r"|\b(?:did|have)\s+(?:you|we)\s+(?:ever\s+|already\s+)?(?:get|got|gotten|receive[d]?)\b[^?]{0,60}\bw-?9\b[^?]{0,30}\bfrom\s+(?!(?:you|us)\b)",
+    re.IGNORECASE,
+)
+
+
 def wants_a_w9(subject: str, own: str) -> bool:
     """Whether the email asks for your W-9, and brings none itself."""
     text = f"{subject}\n{unwrap(own)}"
-    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) for part in sentences(text)) and not _GIVES_W9.search(text)
+    return any(_WANTS_W9.search(part) and not _OFFERS_W9.search(part) and not _ASKS_IF_YOU_GOT.search(part) for part in sentences(text)) and not _GIVES_W9.search(text)
 
 
 def sends_the_w9(sentence: str) -> bool:
