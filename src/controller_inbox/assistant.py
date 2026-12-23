@@ -3034,6 +3034,9 @@ def answer_stream(
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     typed = question
     day = date.fromisoformat(today) if today else None
+    if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
+        question = dated
+        yield {"type": "step", "text": f"Read as: {question}"}
     if day and not email_id and uploads is None and (plain := _plain_wording(store, settings, question, day)) != question:
         question = plain
         yield {"type": "step", "text": f"Read as: {question}"}
