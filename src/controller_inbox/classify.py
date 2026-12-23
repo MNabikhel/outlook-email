@@ -1395,7 +1395,9 @@ def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     says_invoice = re.search(r"\binvoice\b", f"{name}\n{text}", re.IGNORECASE)
     if not says_invoice and mail_words.brings_a_quote(subject, own):
         return A_QUOTE
-    if text.strip() and (mail_words.paid_already(f"{name}\n{text[:200]}", text) or who_owes.ends_at_zero(text)):
+    from controller_inbox import to_pay  # it reads extract.py, which reads this file
+
+    if text.strip() and to_pay.says_it_is_paid(name, text):
         return A_RECEIPT
     if mail_words.pays_itself(own):
         return "It pays itself"  # "The card ending 4406 will be charged $89.00 on September 25", over its invoice
@@ -1565,6 +1567,8 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
             scores.pop(kind, None)
         old = scores.get(DocumentType.REPLY_NEEDED, (45, [], []))
         scores[DocumentType.REPLY_NEEDED] = (old[0], ["A quote to decide on", *old[1]], [*old[2], "quote"])
+    if not attachments and DocumentType.AP_INVOICE in scores and mail_words.money_moved(own):
+        return only(DocumentType.REPLY_NEEDED if "?" in own else DocumentType.NOTIFICATION, "The money it names has moved: nothing to pay")
     if DocumentType.AP_INVOICE in scores or A_RECEIPT in says:
         if A_RECEIPT in says or mail_words.paid_already(subject, own) or (not attachments and who_owes.ends_at_zero(own) and not mail_words.still_owed(own)):
             return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")

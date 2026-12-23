@@ -198,7 +198,9 @@ def _asked_further_on(text: str, found: re.Match[str]) -> bool:
 def reads_as_credit_total(text: str, amount: float | None) -> bool:
     """Whether what an invoice comes to is written as a credit ("Total -$450.00", "(450.00)", "450.00 CR", "Total
     credit"): money taken off, not money to pay. Not where a total line gives the same figure as owed: an invoice that
-    takes a credit memo off and asks for the rest is to pay."""
+    takes a credit memo off and asks for the rest is to pay.
+
+    Not the same question as ``extract.ends_in_credit``, which says that no sum should be read at all."""
     if _headed_credit(text):
         return True
     cents = None if amount is None else round(abs(amount) * 100)
@@ -327,7 +329,7 @@ _LABELLED_DATE = when_used(
 # "Invoice BM-7716, $185.00 ... Dated August 20, net 30", "invoice 4 was sent on August 10": said in a sentence, mostly with
 # no year. The contract, the check or the letter it goes with has a date of its own.
 _A_DAY_SAID = r"(?:" + _ANY_DATE + r"|" + _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?![\d,]*\d)|\d{1,2}/\d{1,2}(?![\d/]))"
-_SAID_DATED = when_used(r"\b(?:dated|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + ")", re.I)
+_SAID_DATED = when_used(r"\b(?:dated|invoice\s+date\s+of|(?P<sent>(?:sent|issued|mailed|e-?mailed|billed|invoiced)(?:\s+(?:it|this|out|over|(?:to\s+)?you)){0,2}\s+on))\s+(?P<day>" + _A_DAY_SAID + r"|\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH + r"\b(?![\s,]*\d))", re.I)
 _ITS_OWN = when_used(r"\b(?:invoices?|inv|bill|billing)\b", re.I)
 _ANOTHER_PAPERS = when_used(
     r"\b(?:(?:prior|previous|earlier|last|other|original)\s+(?:invoice|bill)|(?:replac\w{1,5}|supersed\w{1,3}|in\s+place\s+of|cancel\w{1,6})(?:\s+(?:our|the|your)\b)?(?:\s+original\b)?(?:\s+(?:invoice|bill)\b)?|(?:sub)?contract|agreement|letter|statement|order|p\.?o\.?|estimate|quote|quotation|proposal|bid|waiver|lien|check|cheque|e-?mail|report|notice|lease|permit|policy|certificate|ticket|amendment|addendum|"

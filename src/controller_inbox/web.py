@@ -66,7 +66,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import alerts_title, FOCUS_LIMIT, more_said, page_to_show
+from controller_inbox.digest import alerts_title, FOCUS_LIMIT, more_said, page_to_show, show_left
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, DocumentType, Importance
 from controller_inbox.overnight import GRAPH_NOTE_KEY
@@ -857,8 +857,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email),
-            in_short=open_email.in_short(email, board_date()),
+            summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
+            in_short=open_email.in_short(email, board_date(), left),
             long=open_email.is_long(email.body_text or ""),
             coding=cost_codes.with_named(store, codebook, store.cost_coding(email.id), paying),
             codebook=codebook,
@@ -1141,8 +1141,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             known=payment_questions.known(store, settings, email, board_date()),
             copy=same_bill.view(store, settings, email, board_date()),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email),
-            in_short=open_email.in_short(email, board_date()),
+            summary=open_email.summary(email, left := bills.left_to_pay(store, settings.tz, [email]).get(email.id)),
+            in_short=open_email.in_short(email, board_date(), left),
             long=open_email.is_long(email.body_text or ""),
             coding=store.cost_coding(email.id),
             codebook=cost_codes.load(settings),
@@ -1699,6 +1699,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         as_of = board_date()
         with service_errors(missing=f"No digest saved for {date}"):
             view = services.digest_view(store, as_of, date)
+        show_left(store, view, settings.tz)
         return render(
             request,
             "digest.html",
@@ -1718,6 +1719,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             view = services.digest_view(store, board_date(), period)
         except services.Missing:
             raise HTTPException(status_code=404, detail=f"No digest saved for {period}") from None
+        show_left(store, view, settings.tz)
         row = view["row"]
         # In the colors chosen in Setup, as the other pages are, and in today's colors even when it was saved by an
         # earlier version; the file saved for printing keeps the standard ones.
@@ -2151,7 +2153,8 @@ def _ascii_name(subject: str) -> str:
 def _rebuilt_eml(email) -> bytes:
     """A readable .eml from what CloseDesk stored, for mail that has no original file (sample, Graph sync)."""
     message = EmailMessage()
-    one_line = lambda value: re.sub(r"[\r\n]+", " ", value or "").strip()  # noqa: E731
+    # A header takes no line break of any kind, such as the one a mis-read "..." turns into.
+    one_line = lambda value: " ".join((value or "").splitlines()).strip()  # noqa: E731
     message["Subject"] = one_line(email.subject)
     sender = one_line(email.sender_email)
     message["From"] = _from_header(one_line(email.sender_name), sender)

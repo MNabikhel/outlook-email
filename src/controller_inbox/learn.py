@@ -21,6 +21,7 @@ from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES, read_part
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
+from controller_inbox.extract import says_an_amount_is_due
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, Changed, DocumentType, EmailRecord, Importance
 from controller_inbox.patterns import when_used
 from controller_inbox.profile import is_finance
@@ -85,7 +86,8 @@ def holds_for(store: Store, correction: dict, fresh: Classification, email, *, f
 
     An address that passes on many companies' mail (``senders.many_senders``) is no one sender: there it must be the same
     vendor's, or mail with the same subject and nothing to enter. Mail with an invoice to enter, or something urgent, is
-    never filed away as a newsletter or the like. A payment-instruction change you found holds the sender's
+    never filed away as a newsletter or the like, and what you said of mail with no bill never refiles one that brings a
+    bill. A payment-instruction change you found holds the sender's
     later mail; a colleague's, whose name anyone can borrow, or what a shared address sends, only when the check warns
     of it too."""
     target, previous = DocumentType(correction["corrected_category"]), correction.get("previous_category") or ""
@@ -117,11 +119,25 @@ def holds_for(store: Store, correction: dict, fresh: Classification, email, *, f
         return same_sender and (kind.value == previous or (alike and kind not in _ASKS))
     if not same_sender:
         return False
+    if target not in INVOICE_TYPES and previous not in {made.value for made in INVOICE_TYPES} and _brings_a_bill(email):
+        # What was said of mail with nothing to enter never takes an invoice's task.
+        taught_on = store.get_email(correction.get("email_id") or "")
+        if taught_on is None or not _brings_a_bill(taught_on):
+            return False
     if kind == target or alike:
         return True
     if target in INVOICE_TYPES and not (has_bill or fields.primary_invoice or fields.primary_amount is not None):
         return False  # nothing in it to enter
     return kind.value == previous or (kind in _QUIET and previous in {quiet.value for quiet in _QUIET})
+
+
+def _brings_a_bill(email: EmailRecord) -> bool:
+    """An invoice file, or one written in the mail that asks for its sum. A payment advice or an order that only names an
+    invoice and its figure brings none."""
+    if any(att.document_type in INVOICE_TYPES for att in email.attachments):
+        return True
+    fields = email.extracted
+    return bool(fields.primary_invoice and fields.primary_amount is not None) and says_an_amount_is_due(email.body_text or "")
 
 
 def trusted_since(store: Store, correction: dict, *, sender_email: str) -> bool:
