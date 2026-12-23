@@ -653,7 +653,16 @@ def extraction_failed(text: str) -> bool:
     return (text or "").lstrip().startswith(EXTRACTION_ERROR)
 
 
+def _storable(text: str) -> str:
+    """Text with no half of a character pair left alone in it (a PDF's font map can give one): nothing can store that."""
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
+
+
 def extract_text_from_bytes(filename: str, content_type: str, data: bytes) -> str:
+    return _storable(_read_bytes(filename, content_type, data))
+
+
+def _read_bytes(filename: str, content_type: str, data: bytes) -> str:
     name = (filename or "").lower()
     ctype = (content_type or "").lower()
     if not data:
@@ -1407,6 +1416,37 @@ def reads_day_first(text: str, as_of: date | None = None) -> bool:
     return _EUROS.search(text) is not None and not _IN_DOLLARS.search(text) and (as_of is None or _nearer_day_first(dates, as_of))
 
 
+# The day this invoice says it was made: labelled as its own, or a plain "Date:" line. Not a contract's or an order's.
+_BILLS_OWN_DATE = when_used(
+    r"(?im)(?:^|\|)[ \t]*(?:(?:invoice|bill|statement)[ \t]+date|date)[ \t]*[:|]?[ \t]*"
+    r"([a-z]{3,9}\.?[ \t]+\d{1,2},?[ \t]+\d{4}|\d{1,2}[ \t]+[a-z]{3,9}\.?[ \t]+\d{4}|\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4})(?=[ \t]*(?:\||$))"
+)
+# Said of the bill in hand, not as a rule about late accounts.
+_IS_LATE = when_used(r"(?i)(?:\b(?:is|now)\s+(?:\d+\s+days?\s+)?(?:past[ \t-]+due|overdue)\b|^\W*(?:past[ \t-]+due|overdue)\W*$)", re.MULTILINE)
+
+
+def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bool) -> str:
+    """A day printed with no year was read as the next such day. On a bill that prints its own date it is the first one
+    on or after that; on one said to be past due it is never still to come."""
+    if len(re.findall(r"\d+", raw)) >= 2 and not re.fullmatch(r"\s*\d{1,2}/\d{1,2}\s*", raw):
+        return day
+    found = date.fromisoformat(day)
+    if found <= as_of:
+        return day
+    dated = {parse_due_date(match.group(1), as_of=as_of, day_first=day_first, past=True) for match in _BILLS_OWN_DATE.finditer(text[:6000])} - {None}
+    if len(dated) == 1:
+        since = date.fromisoformat(dated.pop())
+    elif any(not re.search(r"(?i)\b(?:if|once|when|unless)\b", re.split(r"[\n.;]", text[: match.start()])[-1]) for match in _IS_LATE.finditer(text)):
+        since = None
+    else:
+        return day
+    try:
+        earlier = found.replace(year=found.year - 1)
+    except ValueError:
+        return day
+    return earlier.isoformat() if since is None or earlier >= since else day
+
+
 def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     """The days the text names as due, in the order it does. On a bill (``billed``) the day it says it is due comes
     before any other day it asks for something by ("let me know by Tuesday if the PO is right"). The last day of an
@@ -1419,6 +1459,8 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
         day = parse_due_date(match.group("day"), as_of=as_of, day_first=day_first, past=_WAS_DUE.search(text[max(0, match.start() - 12) : match.end()]) is not None)
         if day:
             day = meant_day(day, match.group("day"), text[max(0, match.start("day") - 40) : match.start("day")], text[match.end() : match.end() + 40], as_of=as_of)
+        if day:
+            day = _this_bills_day(day, match.group("day"), text, as_of=as_of, day_first=day_first)
         if not day:
             continue
         if "\n" in match.group(0) and re.search(r"[|\t]", text[text.rfind("\n", 0, match.start()) + 1 : match.start()]):
@@ -1442,6 +1484,7 @@ def _due_dates(text: str, *, as_of: date, billed: bool) -> list[str]:
     for match in _DAYS_WORKED_OUT.finditer(text):
         clause = re.split(r"[;\n]|\.\s", text[max(0, match.start() - 80) : match.end()])[-1] + re.split(r"[;\n]|\.(?:\s|$)", text[match.end() : match.end() + 80])[0]
         if _FOR_THE_BILL.search(clause) and not _NOT_FOR_THE_BILL.search(clause) and (day := parse_due_date(match.group(1), as_of=as_of, day_first=day_first)):
+            day = _this_bills_day(day, match.group(1), text, as_of=as_of, day_first=day_first)
             owed.append(day)
             every.append(day)
     if day := _due_in_its_column(text, as_of=as_of, day_first=day_first):
