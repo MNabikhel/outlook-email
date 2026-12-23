@@ -172,14 +172,64 @@ LOCAL_CLIENTS = {"127.0.0.1", "::1", "localhost", "testclient"}
 MAX_PAGE_ROWS = 2000
 
 
-def open_file(path: Path) -> None:
-    """Open a file with the computer's default app (Outlook for .msg/.eml on most work laptops)."""
+# How long a button waits for the computer to take a file. Past that it is most likely asking something of its own
+# (which program to use), and the page is told to look for it.
+OPEN_WAIT = 3.0
+STILL_WAITING = (
+    "CloseDesk asked this computer to open it and is still waiting. If it asks which program to use, look for that "
+    "question: it may be behind this window."
+)
+_opening: set[str] = set()  # asked for and not yet taken: pressing again doesn't ask twice
+_opening_lock = threading.Lock()
+
+
+def _hand_over(path: Path) -> None:
+    """Give the file to the computer's default app; OSError when it can't open it."""
     if sys.platform.startswith("win"):
         os.startfile(str(path))  # type: ignore[attr-defined]
-    elif sys.platform == "darwin":
-        subprocess.Popen(["open", str(path)])
+        return
+    if sys.platform == "darwin":
+        opener = subprocess.Popen(["open", str(path)])
     else:
-        subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        opener = subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        code = opener.wait(timeout=OPEN_WAIT)
+    except subprocess.TimeoutExpired:
+        return  # still running: on some desktops it lasts as long as the program it opened
+    if code:  # no program for this kind of file, or none could be started
+        raise OSError(f"the computer couldn't open {path.name}")
+
+
+def open_file(path: Path) -> bool:
+    """Open a file with the computer's default app (Outlook for .msg/.eml on most work laptops). True when the
+    computer hasn't answered yet. It is asked on a thread of its own, one that closing CloseDesk doesn't wait for:
+    on Windows the call can stay until a question is answered, and each press would hold one of the server's threads
+    until none were left to answer with."""
+    key = str(path)
+    with _opening_lock:
+        if key in _opening:
+            return True
+        _opening.add(key)
+    done = threading.Event()
+    failed: list[BaseException] = []
+
+    def ask() -> None:
+        try:
+            _hand_over(path)
+        except BaseException as exc:  # handed to the request that asked
+            failed.append(exc)
+        finally:
+            with _opening_lock:
+                _opening.discard(key)
+            done.set()
+
+    threading.Thread(target=ask, name="open-file", daemon=True).start()
+    # A little longer than the opener itself is given, so that its answer is heard.
+    if not done.wait(OPEN_WAIT + 0.5):
+        return True
+    if failed:
+        raise failed[0]
+    return False
 
 
 class LocalHostOnly:
@@ -1128,10 +1178,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=403, detail="Folders open on the computer running CloseDesk only.")
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            open_file(folder)
+            waiting = open_file(folder)
         except OSError:
             return JSONResponse({"ok": False, "message": f"The folder didn't open. It is {folder}."})
-        return JSONResponse({"ok": True, "message": opened})
+        return JSONResponse({"ok": True, "message": STILL_WAITING if waiting else opened})
 
     @app.post("/inbox/{email_id}/open")
     def open_original(request: Request, email_id: str):
@@ -1160,13 +1210,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 {"ok": False, "download": download, "message": f"This came in as a {path.suffix or 'plain'} file, so it downloads instead of opening."}
             )
         try:
-            open_file(path)
+            waiting = open_file(path)
         except OSError:
             return JSONResponse(
                 {"ok": False, "download": download,
                  "message": "Couldn't open it with a mail app on this computer, so a copy is downloading instead."}
             )
-        return JSONResponse({"ok": True, "message": f"Opening {path.name} in your mail app."})
+        return JSONResponse({"ok": True, "message": STILL_WAITING if waiting else f"Opening {path.name} in your mail app."})
 
     @app.get("/inbox/{email_id}/original")
     def download_original(email_id: str):
@@ -1564,10 +1614,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=403, detail="Files open on the computer running CloseDesk only.")
         path = cost_codes.ensure_workbook(settings)
         try:
-            open_file(path if path.exists() else settings.cost_codes_folder)
+            waiting = open_file(path if path.exists() else settings.cost_codes_folder)
         except OSError:
             return JSONResponse({"ok": False, "message": f"Couldn't open it with an app on this computer. It is at {path}."})
-        return JSONResponse({"ok": True, "message": f"Opening {path.name}. Save it when you're done; CloseDesk reads it again by itself."})
+        opening = f"Opening {path.name}. Save it when you're done; CloseDesk reads it again by itself."
+        return JSONResponse({"ok": True, "message": STILL_WAITING if waiting else opening})
 
     @app.post("/process")
     def process():

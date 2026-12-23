@@ -216,6 +216,10 @@ def _give_focus_rows_their_importance(store: Store, payload: dict) -> None:
         if row["locked"] and (row.get("kind") != "fraud" or (marked and row.get("label") != MARKED_LABEL)):
             words = held_words(email.flags)
             row.update(kind="fraud", label=MARKED_LABEL if marked else "Verify by phone", title=words.title, summary=words.summary)
+        elif not row["locked"] and "carries_held_mail" in email.flags and email.actions and row.get("title") not in {task.title for task in email.actions}:
+            # It passes on one held since: what it asks for now is that call, and no figure from the held one.
+            task = email.actions[0]
+            row.update(label="Verify by phone", title=task.title, summary=email.summary, action_id=task.id, amount=None, amount_label="")
 
 
 def _say_which_are_held(store: Store, payload: dict) -> None:
@@ -249,7 +253,8 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
         payload[name] = [
             card for card in cards
             if not isinstance(card, dict) or (email := theirs.get(str(card.get("email_id") or ""))) is None
-            or not fraud.attachments_locked(email) or card.get("title") == held_words(email.flags).title
+            or not (fraud.attachments_locked(email) or "carries_held_mail" in email.flags)
+            or card.get("title") in {task.title for task in email.actions}  # the call to make, as it is now
         ]
     # One held since isn't there to enter or to post cash from: it is listed with those not to process.
     alerts = payload.get("critical_alerts")
