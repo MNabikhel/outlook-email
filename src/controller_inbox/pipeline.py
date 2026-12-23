@@ -528,6 +528,8 @@ def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, k
         return None
     if fields.invoice_numbers and (mail_words.asks_when_paid(subject, own_words(said)) or re.search(r"\bstatement\b", f"{subject}\n{said}", re.IGNORECASE)):
         return None  # it names an invoice that has, or will have, its own email: a question about that one, or a statement of it
+    if mail_words.only_threatens_a_penalty(f"{email.sender_name} {email.sender_email}", own_words(said)):
+        return None  # a tax office's "file or a penalty of $500.00 will be assessed": nothing is owed
     return plain_bills.in_mail(subject, said, colleague=company.likely(email, ours), as_of=sent)
 
 

@@ -1,7 +1,7 @@
 /* What the reading pane shows when no email is open (the day's overview, the fraud and coding summaries),
    and the daily digest. The Settings page is settings.js. */
 
-import { h, icon, plural, replace, toast } from "./dom.js";
+import { h, icon, plural, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
 import { cautionChip, edgeClass, levelTag } from "./lists.js";
 
@@ -636,13 +636,15 @@ export function digestView(data, { rebuild } = {}) {
   // is only here.
   const few = (items, most, ...how) => {
     items = items || [];
-    if (items.length <= most) return [list(items, ...how)];
-    const box = h("div", null, list(items.slice(0, most), ...how));
+    const box = list(items, ...how);
+    if (items.length <= most) return [box];
+    // The rest are on the page, out of sight on screen only: paper can't be clicked, so it has them all.
+    const rest = [...box.children].slice(most);
+    rest.forEach((row) => row.classList.add("unshown"));
     const more = h("button", { type: "button", class: "btn btn-sm", onclick: () => {
-      replace(box, list(items, ...how));
+      rest.forEach((row) => row.classList.remove("unshown"));
       more.remove();
-      const next = box.querySelectorAll("li")[most];
-      const link = next && next.querySelector("a");
+      const link = rest[0].querySelector("a");
       if (link) link.focus({ preventScroll: true });
     } }, `Show ${items.length - most} more`);
     return [box, more];

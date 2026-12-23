@@ -754,7 +754,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     @app.post("/inbox/{email_id}/done")
     def mark_done(email_id: str, undo: int = 0, next: str = Query("/")):
-        with service_errors(back=lambda why: _with_notice(next, "/", why)):
+        with service_errors(invalid=400, back=lambda why: _with_notice(next, "/", why)):
             bills_off = 0 if undo else services.bills_leaving(store, settings, email_id, board_date())
             tasks = services.mark_done(store, email_id, not undo)
         # How many of its tasks were closed with it, and of its bills are off Bills to pay, goes along for the page to say

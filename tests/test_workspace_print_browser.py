@@ -71,3 +71,26 @@ def test_labels_are_dark_on_paper_in_either_theme(site, page):
             .map((el) => el.className + ': ' + el.textContent.trim().slice(0, 40))"""
     )
     assert pale == []
+
+
+def test_the_digest_prints_every_email_that_came_in(site, page, loaded, settings):
+    """A card shows twelve and "Show 8 more" on screen; paper can't be clicked, so it has all twenty."""
+    services.write_digest(loaded, settings, date(2026, 9, 22), AS_OF_NOW)
+
+    def twenty(route):
+        data = route.fetch().json()
+        data["payload"]["new_mail"]["informational"] = [{"id": f"note{n}", "title": f"Office note {n}"} for n in range(20)]
+        route.fulfill(json=data)
+
+    page.route("**/api/digest*", twenty)
+    _ready(page, f"{site}/app/digest", ".cards3")
+    card = page.locator(".cards3 .card", has_text="Worth knowing (20)")
+    rows = card.locator("li:visible")
+    assert rows.count() == 12
+    page.emulate_media(media="print")
+    assert rows.count() == 20
+    page.emulate_media(media="screen")
+    assert rows.count() == 12
+    card.get_by_role("button", name="Show 8 more").click()
+    assert rows.count() == 20 and card.get_by_role("button", name="Show 8 more").count() == 0
+    assert page.evaluate("() => document.activeElement.textContent") == "Office note 12"
