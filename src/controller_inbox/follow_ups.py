@@ -39,6 +39,13 @@ _THING = when_used(r"\b(?:got|received)\s+(?:the|your)\s+(.*?)(?=\s*(?:[,;:(.!?\
 _A_REPLY = {"answer", "reply", "response", "explanation"}
 _WHEN_IT_CAME = {"and", "both", "just", "now", "this", "morn", "morning", "afternoon"}
 _ANY_OF_IT = {"figure", "number", "file", "document"}  # with "all set" beside it: whatever was sent for
+# The thing that came, as the reply names it: "got the balance sheet, thanks".
+_THING = when_used(r"\b(?:got|received)\s+(?:the|your)\s+(.*?)(?=\s*(?:[,;:(.!?\u2013\u2014]|\s-\s|\bthank|$))", re.IGNORECASE)
+_A_REPLY = {"answer", "reply", "response", "explanation"}
+_WHEN_IT_CAME = {"and", "both", "just", "now", "this", "morn", "morning", "afternoon"}
+_ANY_OF_IT = {"figure", "number", "file", "document"}  # with "all set" beside it: whatever was sent for
+# The same sentence asks for something: "got it, thanks - please send the rest too".
+_ASKS_TOO = when_used(r"\b(?:please|pls|send|too|also|as\s+well|(?:can|could|would|will)\s+you|(?:i|we)\s+(?:still\s+)?need)\b", re.IGNORECASE)
 # Another day for the same thing.
 _MOVED = when_used(
     r"\binstead\b|\bmoved\s+up\b|\btake\s+until\b|\bcan\s+wait\s+(?:un)?til\b|\bis\s+fine\s+now\b|\bchange\s+of\s+plan\b|"
@@ -113,7 +120,26 @@ def _takes_back(part: str) -> bool:
 
 
 def _had_it(part: str) -> bool:
-    return bool(_ANSWERED.search(part)) and not (_NOT_SO.search(part) or _PART.search(part))
+    return bool(_ANSWERED.search(part)) and not (_NOT_SO.search(part) or _PART.search(part) or _ASKS_TOO.search(part))
+
+
+def _came(part: str, own: str, email: EmailRecord, task) -> bool:
+    """Whether what the reply says came is what this task asked for. "Thanks for your reply" is only about a question."""
+    asked = _asked_in(email)
+    question = task.source == "reply" and bool(asked) and not mail_words.requests(own_words(email.body_text or ""))
+    thing = _THING.search(part)
+    if not thing:
+        if re.search(r"\bsigned\s+copy\b", part, re.IGNORECASE):
+            return "sign" in _named(f"{task.title} {task.detail} {asked}")
+        return question or not re.search(r"\b(?:answers?|reply|explanations?)\b", part, re.IGNORECASE)
+    words = _named(thing[1]) - _WHEN_IT_CAME
+    if words & _A_REPLY:
+        return question and words <= _A_REPLY
+    if _WHOLE.search(own):
+        words -= _ANY_OF_IT
+    elif not words:
+        return False
+    return "question" not in words and words <= _named(f"{task.title} {task.detail} {asked}")
 
 
 def _came(part: str, own: str, email: EmailRecord, task) -> bool:
@@ -201,6 +227,8 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         asks = _the_one_named(dropped, asks)
         if len(asks) > 1:
             return
+    if answered and not dropped:
+        asks = [one for one in asks if all(_came(part, own, *one) for part in answered)]
     if answered and not dropped:
         asks = [one for one in asks if all(_came(part, own, *one) for part in answered)]
     if answered and not dropped and not _WHOLE.search(own):

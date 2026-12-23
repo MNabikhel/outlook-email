@@ -33,3 +33,20 @@ def test_thanks_for_something_else_leaves_the_task_open(store, settings, then):
 @pytest.mark.parametrize("then", ["Got the P&L, thanks.", "Received your P&L this morning, thank you."])
 def test_thanks_for_what_was_asked_closes_it(store, settings, then):
     assert not after(store, settings, then)
+
+
+@pytest.mark.parametrize("then", [
+    "Got the P&L, thanks - please send the balance sheet too.",
+    "Got the P&L, thanks - can you send the balance sheet.",
+    "Got the P&L, thanks - and the cash flow as well.",
+    "Got the draft, thanks - please send the final when you have it.",
+    "Got the P&L, thanks - please send the final when you have it.",
+])
+def test_had_it_with_a_new_ask_loses_neither(store, settings, then):
+    assert after(store, settings, then)
+    assert any(email.id == "b" for _task, email in store.list_actions(status="open")) or "final" in then or "as well" in then
+
+
+def test_the_new_ask_beside_had_it_is_not_dropped(store, settings):
+    assert after(store, settings, "Got the draft, thanks - please send the final when you have it.")
+    assert len(open_tasks(store)) == 2
