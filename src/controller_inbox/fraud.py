@@ -82,6 +82,7 @@ POINTS = {
     "first_contact": 10,
     "model_said_bank_change": 12,
     "carries_held": 20,
+    "held_file": 20,
     "follows_held": 20,
     "held_account": 20,
     "account_changed": 20,
@@ -124,6 +125,7 @@ LABELS = {
     "first_contact": "First email from this address",
     "model_said_bank_change": "The local model read a bank-detail change",
     "carries_held": "Passes on an email held as possible payment fraud",
+    "held_file": "Has a file that also came on an email held as possible payment fraud",
     "follows_held": "From the sender of an email held as possible payment fraud, in the same conversation",
     "held_account": "Gives the bank account of an email held as possible payment fraud",
     "account_changed": "Gives another account to pay than this sender did before",
@@ -149,7 +151,7 @@ ASKS = SCAMS | {"account_numbers", "payment_request", "lookalike_domain"}
 # today, as every vendor's ordinary invoice does.
 LEARNABLE = {
     key for key, points in POINTS.items()
-    if points > 0 and key not in {"reported", "carries_held", "follows_held", "held_account", "account_changed", "account_unseen", "account_numbers", "payment_request", "pressure", "first_contact"}
+    if points > 0 and key not in {"reported", "carries_held", "held_file", "follows_held", "held_account", "account_changed", "account_unseen", "account_numbers", "payment_request", "pressure", "first_contact"}
 }
 
 # What a check puts on an email besides the hold itself: all of it goes when the check comes out otherwise.
@@ -1117,6 +1119,19 @@ def _cut(text: str) -> list[str]:
     return [text[at : at + _LOOKED_AT - 2] for at in range(0, max(len(text), 1), _LOOKED_AT - 1_000)]
 
 
+def _file_of_held(store: "Store", email: "EmailRecord") -> str:
+    """The name of a file of this email that also came, byte for byte, on a held one: on one that came before it, or
+    from another address. Only files with words in them: a logo under every email proves nothing."""
+    read = {att.sha256: att.filename for att in email.attachments if att.sha256 and (att.extracted_text or "").strip()}
+    sender = (email.sender_email or "").lower()
+    for row in store.mail_with_files(read):
+        if row["held"] and row["id"] != email.id and (
+            (row["sender_email"] or "").lower() != sender or (row["received_at"] or "") < (email.received_at or "")
+        ):
+            return f"“{read[row['sha256']]}”"
+    return ""
+
+
 def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, also: "Iterable[tuple[str, str]]" = ()) -> FraudCheck:
     """The check of an email stored, or about to be: what it says itself (``assess``), and whether it passes on one
     that is held, which nobody should pay from either. ``also``: text just read from its files (file name, text), not
@@ -1146,6 +1161,11 @@ def assess_email(store: "Store", ctx: TrustContext, email: "EmailRecord", *, als
         check.signals.append(Signal("carries_held", POINTS["carries_held"], f"“{passed.subject}” from {passed.sender_name or passed.sender_email}"))
         check.score += POINTS["carries_held"]
         if check.level == "none" and check.verdict != "safe" and not told:
+            check.level = "caution"
+    if check.verdict != "safe" and not carried.passes_on and not told and (also_on := _file_of_held(store, email)):
+        check.signals.append(Signal("held_file", POINTS["held_file"], also_on))
+        check.score += POINTS["held_file"]
+        if check.level == "none":
             check.level = "caution"
     if check.verdict != "safe":
         about = ("", "")
@@ -1446,6 +1466,9 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     if not changed:
         return
     targets = set(store.passing_on_held())
+    # A copy of one of their files is cautioned while they are held, and no longer once they aren't (_file_of_held).
+    theirs = [att.sha256 for email in store.get_emails(changed).values() for att in email.attachments]
+    targets |= {row["id"] for row in store.mail_with_files(theirs) if not row["held"]}
     held = [text for text in held_texts(store) if text.id in changed]
     if held:
         # A word of each sentence that others are unlikely to use finds the few emails worth comparing.
@@ -1882,7 +1905,7 @@ def _check_and_file(
     to change on it first, given the email as it is now each time; nothing is done when it returns False. ``keep``: what
     is put back on it once it is filed, before it is saved. ``also``: see ``assess_email``."""
     from controller_inbox import calendar_events
-    from controller_inbox.pipeline import rescore_stored
+    from controller_inbox.pipeline import kept_in_part, rescore_stored
 
     ctx = ctx or trust_context(store, settings)
     while True:
@@ -1890,6 +1913,10 @@ def _check_and_file(
         if change is not None and change(email) is False:
             return email, None
         check = assess_email(store, ctx, email, also=also)
+        # Of a very long email only the start is kept, so this check can't see what may hold it further down. It was
+        # held on all of it: only your Not fraud on it lets it go.
+        if check.level != "high" and attachments_locked(email) and kept_in_part(email.body_text):
+            return email, check
 
         def save(filed: "EmailRecord", changed: bool = True, check: FraudCheck = check) -> None:
             if keep is not None and changed:

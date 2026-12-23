@@ -689,8 +689,13 @@ def forget_lesson(store: Store, settings: Settings, correction_id: str, *, asked
 def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[str] | None = None, *, shown: list[str] | None = None) -> str:
     """Confirm the suggested cost code (``codes`` None; ``shown``: the codes the page suggested), or change it to
     ``codes`` and confirm that."""
-    if not store.has_email(email_id):
+    email = store.get_email(email_id)
+    if email is None:
         raise Missing(email_id)
+    # A page opened before it was held still has the buttons: a code confirmed then would stay, and be suggested
+    # for the vendor's next invoice.
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="bill-held")
     try:
         if codes is None:
             cost_codes.confirm(store, settings, email_id, shown)

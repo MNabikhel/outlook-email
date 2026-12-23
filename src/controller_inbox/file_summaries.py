@@ -21,6 +21,7 @@ from controller_inbox.fraud import attachments_locked, held_files, held_neighbou
 from controller_inbox.local_llm import (
     ContextOverflow,
     EmptyReply,
+    HeldSince,
     ModelStatus,
     check_model,
     complete_text,
@@ -30,6 +31,7 @@ from controller_inbox.local_llm import (
     reply_budget,
     request_refused,
     said_briefly,
+    sending_while_free,
 )
 from controller_inbox.models import AttachmentRecord
 from controller_inbox.store import Store
@@ -83,7 +85,12 @@ def summarize_file(
         return wait.seconds
 
     finished: dict = {}
-    draft = complete_text(settings, messages, max_tokens=MAX_TOKENS, limit=wait_for if model else None, finished=finished)
+    before = set(store.held_ids()) if store is not None else set()
+    try:
+        with sending_while_free(None if store is None else lambda: set(store.held_ids()) != before):
+            draft = complete_text(settings, messages, max_tokens=MAX_TOKENS, limit=wait_for if model else None, finished=finished)
+    except HeldSince:
+        return ""
     if finished.get("reason") == "length":
         # It ran out of room partway through its last line: "Revenue for the quarter was $1" of $1,204,556.
         draft = "\n".join(draft.rstrip().splitlines()[:-1])

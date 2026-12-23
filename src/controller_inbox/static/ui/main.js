@@ -619,6 +619,17 @@ window.addEventListener("beforeprint", () => {
   }, { once: true });
 });
 
+/** Grey shapes while a list is on its way. While new mail is being read it can take several seconds: said, then. */
+function waitingList() {
+  const box = h("div", null, skeletonList());
+  setTimeout(() => {
+    if (box.isConnected && S.meta && S.meta.job.state === "running")
+      box.prepend(h("p", { class: "muted small", role: "status" }, "CloseDesk is reading new mail, so this list takes a little longer."));
+  }, BUSY_SAID_MS);
+  return box;
+}
+const BUSY_SAID_MS = 2000;
+
 function renderItems() {
   const body = $(".list-body", listPane);
   if (!body) return;
@@ -628,7 +639,7 @@ function renderItems() {
     return;
   }
   if (!items) {
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   if (S.list.loading) {
@@ -637,7 +648,7 @@ function renderItems() {
       chip.classList.toggle("on", chip.dataset.filter === S.filter);
       chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     }
-    replace(body, skeletonList());
+    replace(body, waitingList());
     return;
   }
   // A filter that is only there while it has rows, and has none left: back to all of them.
