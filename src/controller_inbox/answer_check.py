@@ -358,7 +358,10 @@ _DAY_MONTH = when_used(
     r"|(?<!\d)(?P<m4>\d{1,2})月(?P<d4>\d{1,2})[日号號]",
     re.I,
 )
-_FIGURE_DATE = when_used(r"(?<![\d.,/])(\d{1,2})([/.])(\d{1,2})(?:\2(?:\d{4}|\d{2}))?(?![\d/]|[.,]\d)")
+# "10/17", "10/17/2026", "17.10.2026". With dots only with the year: "Section 17.1" is no day.
+_FIGURE_DATE = when_used(
+    r"(?<![\d.,/])(\d{1,2})(?:/(\d{1,2})(?:/(?:\d{4}|\d{2}))?|\.(\d{1,2})\.(?:\d{4}|\d{2})?)(?![\d/]|[.,]\d)"
+)
 _THE_NTH = when_used(r"\bthe (\d{1,2})(?:st|nd|rd|th)\b", re.I)
 
 
@@ -382,7 +385,8 @@ def check_days(answer: str, texts: list[str]) -> list[str]:
     of_any_month: set[int] = set()
     for text in texts:
         days.update(_day_of(match) for match in _DAY_MONTH.finditer(text or ""))
-        for first, _mark, second in _FIGURE_DATE.findall(text or ""):
+        for first, slashed, dotted in _FIGURE_DATE.findall(text or ""):
+            second = slashed or dotted
             days.update({(int(first), int(second)), (int(second), int(first))})
         of_any_month.update(int(day) for day in _THE_NTH.findall(text or ""))
     if not days and not of_any_month:
