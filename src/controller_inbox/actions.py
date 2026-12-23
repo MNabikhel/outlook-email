@@ -529,8 +529,8 @@ def extract_actions(
         listed_words = " ".join(" ".join((listed.lead, *listed.items, *listed.about_all)).split())
         plain = [part for part in _sentences(own) if part in asked or ACTION_RE.search(_FOR_YOUR.sub(" ", part))]
         if open_kind and not plain and not mail_words.REPLY_SUBJECT.match(subject or ""):
-            asked = [f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
-        found = _sentences(own if theirs else f"{subject}.\n{own}")
+            asked = [part if part.endswith(("?", "!")) else f"{part.rstrip('.')}." for part in mail_words.requests(subject or "")]  # "Please book the audit accrual", and an empty email
+        found = _sentences(own if theirs else f"{subject}{'' if subject.rstrip().endswith(('?', '!')) else '.'}\n{own}")
         reports: set[str] = set()  # whose expense report the task for one is about
         # "Please reply by Monday" is the day for what was asked, not a day of its own.
         answer_by = category in (DocumentType.REPLY_NEEDED, DocumentType.APPROVAL_REQUEST)

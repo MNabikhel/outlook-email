@@ -78,3 +78,12 @@ def test_tasks_to_enter_two_customers_bills_say_whose_each_is(store, settings):
     on_hold.refresh(store, settings, TODAY)
     said = [on_hold.titled(store, email.actions)[0].title for email in (first, second)]
     assert said == [f"Code and enter invoice 2001 ($145.00) for {name}" for name in (BAKERY, DENTAL)]
+
+
+def test_a_question_asked_in_the_subject_keeps_its_own_punctuation(store, settings):
+    raw = RawMessage(
+        id="pl", subject="Can you send the February P&L?", sender_name="Tom Reyes", sender_email="tom@harborstreetdental.com", received_at=NOW,
+        body_text="Hi Nora,\n\nCould you send me the February profit and loss by Thursday?\n\nTom", body_preview="", has_attachments=False, attachments=[], internet_message_id="<pl@x>",
+    )
+    titles = [action.title for action in process_message(raw, store, settings, now=NOW).actions]
+    assert titles and not any("?." in title for title in titles)
