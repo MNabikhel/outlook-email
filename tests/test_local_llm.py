@@ -347,3 +347,8 @@ def test_a_retry_keeps_the_first_attempt_s_reading_time(settings, monkeypatch):
     assert finished["read_seconds"] == 270.0, "the cached second reading was recorded as the model's reading speed"
     assert finished["prompt_tokens"] == 8000
     assert finished["write_seconds"] == 9.0 and finished["written"] == 40
+
+
+def test_a_number_too_long_to_read_is_unusable_json_not_a_crash():
+    assert local_llm.parse_json_object('{"category": "ap_invoice", "summary": ' + "9" * 5000 + "}") is None
+    assert local_llm.parse_json_object('{"a": ' + "9" * 5000 + '} {"category": "ap_invoice"}') == {"category": "ap_invoice"}

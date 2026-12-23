@@ -1327,7 +1327,7 @@ def _json_objects(content: str):
                 try:
                     data = json.loads(candidate)
                     break
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):  # also a number too long for Python to read, or too deep
                     continue
         if isinstance(data, dict):
             yield data

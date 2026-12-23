@@ -426,6 +426,10 @@ def overlay_reading(
                 "The model read a bank-detail change that the fraud check did not flag. "
                 "Confirm any bank change by phone before acting on it."
             )
+    # A bill the scripts read from the message stays on Bills to pay: the message's own words can steer the model.
+    if not fraud and email.category == DocumentType.AP_INVOICE and email.extracted.amounts and category not in (DocumentType.AP_INVOICE, DocumentType.PAYMENT_INSTRUCTION_CHANGE):
+        category = DocumentType.AP_INVOICE
+        guard_notes.append("Kept as an invoice to enter: the message states an amount. Change its category if it is no bill.")
     if fraud:
         if folder != "important" or importance != Importance.CRITICAL:
             guard_notes.append(
@@ -737,6 +741,22 @@ def _names_numbers(named: str, title: str) -> bool:
     return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
 
 
+_PAYS = when_used(r"\W*(?:(?:please|kindly|urgent)\W+)?(?:(?:review|check|verify)\s+and\s+)?(?:pay|remit|settle)\b(?!\s+attention)", re.I)
+_ENTERS = when_used(
+    r"\W*(?:(?:please|kindly|urgent)\W+)?(?:(?:review|check|verify)\s+and\s+)?(?:(?:enter|code|key\s+in|book|post|record|log|process|approve|submit|apply)\b"
+    r"|(?:schedule|release|send|make|arrange)\b(?=.*\bpayments?\b))",
+    re.I,
+)
+_A_BILL = when_used(r"\b(?:invoices?|inv|bills?|payments?|credit|application|AP)\b", re.I)
+
+
+def _enters_or_pays(task: ActionItem, old: ActionItem) -> bool:
+    """Whether the model's ``task`` is to enter or pay what the task ``old`` is to enter. "Mark it as paid" is not."""
+    if re.search(r"\bpaid\b", task.title, re.I):
+        return False
+    return bool(_PAYS.match(task.title) or (_ENTERS.match(task.title) and (_A_BILL.search(task.title) or _names_numbers(task.title, old.title))))
+
+
 def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, keep_open: bool = False) -> list[ActionItem]:
     """The model's tasks, with what the user did with the ones they had kept. A model task for the same purpose
     as an earlier one keeps its id and status (done stays done, snoozed stays snoozed), a snoozed or finished task
@@ -744,7 +764,8 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
     paying") stays at the top.
 
     A deadline is never lost to the model's reading: an open task with a due date stays too, unless one of the model's
-    is due that day. When the model names no date for the same task, or for the same invoice, its task gets the earlier
+    is due that day. The task to enter an invoice gives way only to one that enters or pays it (due that day, when the
+    invoice's has a date). When the model names no date for the same task, or for the same invoice, its task gets the earlier
     one's. ``keep_open``: some of the model's tasks were left out, so nothing says it covered the others: every open
     task stays."""
     claimed: dict[str, ActionItem] = {}
@@ -766,12 +787,19 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
     for n, item in enumerate(out):
         if item.due_date or item.id in claimed:
             continue
-        old = next((b for b in previous if b.id not in claimed and _is_deadline(b) and b.source != "body" and _names_numbers(item.title, b.title)), None)
+        old = next((b for b in previous if b.id not in claimed and _is_deadline(b) and b.source != "body" and _names_numbers(item.title, b.title)
+                    and (b.source != "invoice" or _enters_or_pays(item, b))), None)
         if old is not None:
             out[n] = stands_for(item, old)
     rest = [item for item in previous if item.id not in claimed]
     covered = {item.due_date for item in out if item.status == ActionStatus.OPEN}
-    kept = {item.id for item in rest if keep_open or (_is_deadline(item) and item.due_date not in covered)}
+
+    def done_by_the_models(old: ActionItem) -> bool:
+        if old.source != "invoice":
+            return not _is_deadline(old) or old.due_date in covered
+        return any(t.status == ActionStatus.OPEN and (not old.due_date or t.due_date == old.due_date) and _enters_or_pays(t, old) for t in out)
+
+    kept = {item.id for item in rest if keep_open or not done_by_the_models(item)}
     if len({item.bill for item in previous if item.bill}) > 1:  # several invoices: the ones the model names no task for
         named = " ".join(item.title for item in out)
         kept |= {item.id for item in rest if item.bill and not _names_numbers(named, item.title)}
