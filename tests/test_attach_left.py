@@ -10,6 +10,7 @@ from controller_inbox import extract, file_kinds
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.sheet_preview import preview
 from msgfactory import write_msg
+from pdffactory import Text, build_pdf, grid
 
 NOW = datetime(2026, 12, 21, 14, tzinfo=timezone.utc)
 AS_OF = date(2026, 12, 21)
@@ -97,3 +98,38 @@ def test_hidden_cells_keep_the_table_apart():
     assert text == "Qty | [hidden text: 9] | Price"
     said = file_kinds.word_xml_text(_xml(_p("a", "<w:vanish/>") + _p("b")).decode())
     assert said == "[hidden text: a]\nb"
+
+
+def _table(store, settings, heads: list[str], *rows: list[str]):
+    pdf = build_pdf([[Text(54, 760, "Harbor Steel LLC"), Text(54, 745, "INVOICE"),
+                      *grid([54, 170, 290, 400, 500][: len(heads)], [heads, *rows], top=700)]])
+    record = _read(store, settings, "invoice.pdf", pdf)
+    [file] = record.attachments
+    return extract.extract_fields(file.extracted_text, as_of=AS_OF)
+
+
+BOXES = ["Invoice No", "Invoice Date", "Due Date", "Total Due"]
+UNDER = ["INV-20417", "12/14/2026", "12/28/2026"]
+
+
+@pytest.mark.parametrize("heads, value, amount", [
+    (BOXES, "500", 500.0), (BOXES, "12500", 12500.0), (BOXES, "$500", 500.0),
+    (["Invoice No", "Invoice Date", "Due Date", "Amount Due"], "750", 750.0),
+    (["Invoice No", "Invoice Date", "Due Date", "Invoice Total"], "750", 750.0),
+])
+def test_a_total_without_cents_under_its_heading_is_read(store, settings, heads, value, amount):
+    fields = _table(store, settings, heads, [*UNDER, value])
+    assert fields.payable == amount and fields.due_dates == ["2026-12-28"] and fields.invoice_numbers == ["INV-20417"]
+
+
+@pytest.mark.parametrize("heads, rows", [
+    (["Invoice No", "Invoice Date", "Due Date", "Qty"], [[*UNDER, "500"]]),
+    (["Invoice No", "Invoice Date", "Due Date", "Total"], [[*UNDER, "12"]]),
+    (["Invoice No", "Invoice Date", "Due Date", "Total Qty"], [[*UNDER, "12"]]),
+    (["Invoice No", "Invoice Date", "Due Date", "PO Number"], [[*UNDER, "4500"]]),
+    (["Item", "Unit", "Pack", "Total Due"], [["Bolts", "box", "10", "500"]]),
+    (BOXES, [[*UNDER, "500"], ["INV-20418", "12/15/2026", "12/29/2026", "750"]]),
+], ids=["quantity", "bare total", "total quantity", "PO", "no invoice", "a list"])
+def test_other_figures_are_no_total(store, settings, heads, rows):
+    fields = _table(store, settings, heads, *rows)
+    assert fields.payable is None and fields.amounts == []

@@ -1496,17 +1496,27 @@ def _boxes_read(heads: list[tuple[str, str]], under: list[tuple[str, str]], more
     is the row after them: with another number or day in the same place it is a list, which names no one invoice."""
     if len(heads) != len(under) or len(heads) < 2 or any(a[0] != b[0] for a, b in zip(heads, under)):
         return []
-    out = []
+    out, whole = [], []  # ``whole``: where a sum without cents was put
     for n, ((_name, label), (_same, value)) in enumerate(zip(heads, under)):
         label = label.rstrip(" :")
         kinds = [pattern for heading, pattern in _BOXES if heading.fullmatch(label)]
         kind = next((pattern for pattern in kinds if pattern.fullmatch(value)), None)
+        if kind is None and _OWED_HEADING.fullmatch(label) and _WHOLE_SUM.fullmatch(value):
+            kind, value = _WHOLE_SUM, f"{value}.00"
+            whole.append(len(out))
         if kind is None or (n + 1 < len(heads) and kind.fullmatch(heads[n + 1][1])):
             continue  # no such value under it, or the value is beside it
         if len(more) == len(heads) and more[n][0] == heads[n][0] and more[n][1] != value and kind.fullmatch(more[n][1]):
             return []
         out.append(f"{'Due date' if label.lower().endswith((' due', 'by', 'on')) and _DAY_CELL.fullmatch(value) else label}: {value}")
-    return out if any(_SAYS_WHICH.fullmatch(pair.partition(":")[0]) for pair in out) else []
+    # A sum without cents counts only where the row says which invoice it is, or when it is due.
+    which = [n for n, pair in enumerate(out) if _SAYS_WHICH.fullmatch(pair.partition(":")[0]) and n not in whole]
+    return out if which else []
+
+
+# A heading that names money to pay, so a figure without cents under it is a sum: not "Total", which may count things.
+_OWED_HEADING = when_used(r"(?:(?:total|net)\s+)?(?:amount|balance)\s+due|total\s+due|(?:invoice|grand)\s+total|(?:invoice|total)\s+amount", re.IGNORECASE)
+_WHOLE_SUM = when_used(r"(?:[$€£]\s?)?(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{0,6})")
 
 
 def _total_read(row: list[tuple[str, str]]) -> list[str]:
