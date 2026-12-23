@@ -235,14 +235,15 @@ def test_a_reply_that_never_gets_anywhere_ends(settings, monkeypatch, answer):
 
 
 def test_keep_alives_while_a_long_prompt_is_read_do_not_cut_the_model_off(settings, monkeypatch):
-    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 0.5)
-    settings.llm_timeout = 0.5
+    # Waits long enough that a busy computer's late beats don't add up to a server that says nothing.
+    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 1.5)
+    settings.llm_timeout = 1.5
 
     def post(handler):
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream")
         handler.end_headers()
-        for _beat in range(11):  # longer than the wait for a server that says nothing
+        for _beat in range(18):  # longer than the wait for a server that says nothing
             handler.wfile.write(b": ping\n\n")
             handler.wfile.flush()
             time.sleep(0.1)

@@ -59,10 +59,14 @@ def test_a_reply_in_one_piece_dripped_byte_by_byte_ends(settings, call, stoppabl
 
 
 @pytest.mark.parametrize("call", CALLS)
-def test_a_slow_reply_in_one_piece_is_not_cut_off(settings, call):
+def test_a_slow_reply_in_one_piece_is_not_cut_off(settings, monkeypatch, call):
+    # Waits long enough that a busy computer's late beats don't add up to a server that says nothing.
+    monkeypatch.setattr(local_llm, "CHAT_TIMEOUT", 1.5)
+    settings.llm_timeout = 1.5
+
     def post(handler):
         _headers(handler)
-        for _beat in range(11):  # longer than the wait for a server that says nothing
+        for _beat in range(18):  # longer than the wait for a server that says nothing
             handler.wfile.write(b" ")
             handler.wfile.flush()
             time.sleep(0.1)

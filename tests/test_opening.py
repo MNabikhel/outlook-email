@@ -65,9 +65,10 @@ def test_a_folder_that_no_program_opens_is_said_so(settings: Settings, store: St
         def wait(self, timeout=None):
             return 3
 
+    app = create_app(settings, store)  # a Mac asks a real program about its disks as it starts
     monkeypatch.setattr(web, "sys", SimpleNamespace(platform=platform))
     monkeypatch.setattr(web.subprocess, "Popen", NoProgram)
-    with serving(create_app(settings, store)) as site:
+    with serving(app) as site:
         reply = httpx.post(f"{site}/drop-folder/open", headers=PAGE).json()
     assert reply["ok"] is False and "didn't open" in reply["message"]
 
