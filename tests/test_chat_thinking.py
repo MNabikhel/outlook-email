@@ -131,13 +131,13 @@ def test_a_reply_that_closes_a_think_tag_it_never_opened_is_split_at_it_as_it_st
     client = TestClient(web.create_app(settings, loaded))
     lines = _ask(client, "When is it due?")
     first = next(i for i, line in enumerate(lines) if line["type"] == "delta" and "Friday" in line["text"])
-    assert _shown(lines[:first]) == "", "the reasoning shown so far was taken back before the answer came"
+    assert _shown(lines[:first]).split("The local model adds:")[-1].strip() == "", "the reasoning shown so far was taken back before the answer came"
     assert "REASONMARK" in "".join(line["text"] for line in lines[:first] if line["type"] == "thinking")
     after = lines[first:]
     assert not any("REASONMARK" in line.get("text", "") for line in after if line["type"] in ("delta", "revise"))
     states = [line.get("state") for line in lines[:first] if line["type"] == "progress"]
     assert states[-2:] == ["thinking", "writing"], states
-    assert _shown(lines).strip() == "It is due on Friday [1]."
+    assert _shown(lines).split("The local model adds:")[-1].strip() == "It is due on Friday [1]."
     assert "REASONMARK" not in loaded.chat_turns(lines[0]["id"])[-1]["text"]
 
 

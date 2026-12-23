@@ -114,6 +114,31 @@ export function isTyping(target, { text = false } = {}) {
   return !text && target.tagName === "SELECT";
 }
 
+/* A question in the computer's own window (window.confirm) has OK chosen: Enter still held, or pressed again, would
+   answer it before it was read. Asked from the keys, it waits until Enter is let go and quiet for a moment; a second
+   press meanwhile is the same question, not another. */
+let enterDown = false;
+let enterAt = -Infinity;
+let asking = false;
+const QUIET = 400; // ms
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") [enterDown, enterAt] = [true, performance.now()];
+}, true);
+for (const name of ["keyup", "blur"]) window.addEventListener(name, (event) => {
+  if (name === "blur" || event.key === "Enter") enterDown = false;
+}, true);
+
+export async function confirmAfterKeys(question) {
+  if (asking) return false;
+  asking = true;
+  try {
+    while (enterDown || performance.now() - enterAt < QUIET) await new Promise((resolve) => setTimeout(resolve, 50));
+    return window.confirm(question);
+  } finally {
+    asking = false;
+  }
+}
+
 export const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /* Icons: stroke paths on a 24px grid, drawn with SVG elements (no markup strings). */
@@ -261,4 +286,30 @@ export function skeletonReader() {
     h("div", { class: "sk-block" }, h("span", { class: "sk sk-box" }), h("span", { class: "sk sk-box" }), h("span", { class: "sk sk-box" })),
     ...Array.from({ length: 6 }, (_, i) => h("span", { class: "sk sk-line sk-faint", style: { width: `${60 + ((i * 13) % 35)}%` } }))
   );
+}
+
+/* A question before something that can't be taken back with one press, with the safe answer where the keys are. A held
+   or repeated Enter, or the second click of a double-click, never says yes. */
+export function askFirst(words) {
+  if (document.querySelector("dialog.sure")) return Promise.resolve(false);
+  const from = document.activeElement;
+  const no = h("button", { type: "button", class: "btn", onclick: () => box.close() }, "Cancel");
+  const yes = h("button", { type: "button", class: "btn btn-danger", onclick: (event) => event.detail < 2 && box.close("yes") }, "OK");
+  const box = h("dialog", { class: "sure", role: "alertdialog", "aria-labelledby": "sure-words" }, h("p", { id: "sure-words" }, words), h("div", { class: "row-actions" }, no, yes));
+  // A click beside the buttons (the second of a double-click) leaves the keys on Cancel.
+  box.addEventListener("mousedown", (event) => event.target.closest("button") || (event.preventDefault(), no.focus()));
+  box.addEventListener("keydown", (event) => {
+    event.stopPropagation(); // the page behind doesn't take these keys
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+  });
+  return new Promise((resolve) => {
+    box.addEventListener("close", () => {
+      box.remove();
+      if (from && from.isConnected) from.focus({ preventScroll: true });
+      resolve(box.returnValue === "yes");
+    });
+    document.body.append(box);
+    box.showModal();
+    no.focus();
+  });
 }

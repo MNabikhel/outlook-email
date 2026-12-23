@@ -156,7 +156,7 @@ def test_deleting_another_conversation_leaves_the_answer_being_written_alone(set
         _history(page, "Older question")
         _said(page, "Two invoices")
         page.click("#chat [aria-label='Past conversations']")
-        page.locator("#chat .chat-history-item", has_text="Older question").locator("[aria-label='Delete this conversation']").click()
+        page.locator("#chat .chat-history-item", has_text="Older question").locator("[aria-label='Delete conversation: Older question']").click()
         assert _until(page, lambda: page.locator("#chat .msg", has_text="Two invoices").count() == 0)
         if page.locator("#chat .chat-history-open").first.is_hidden():
             page.click("#chat [aria-label='Past conversations']")

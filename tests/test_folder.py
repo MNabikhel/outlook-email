@@ -225,5 +225,18 @@ def test_after_version_22_only_a_file_of_tabs_is_read_again():
     from controller_inbox.folder_mail import _reads_the_same
 
     assert not _reads_the_same("22", "remittance.tsv", "A1: Harlan, Inc | B1: 250.00")  # it was 1,250.00, cut at its comma
-    assert all(_reads_the_same("22", name, "Total $1,250.00") for name in ("invoice.pdf", "budget.xlsx", "list.csv", "letter.docx"))
+    assert all(_reads_the_same("22", name, "Total $1,250.00") for name in ("invoice.pdf", "budget.xlsx", "list.csv"))
     assert not _reads_the_same("18", "invoice.pdf", "Total $1,250.00")
+
+
+def test_version_24_reads_again_only_what_it_reads_differently():
+    """Words a Word file hides, and a workbook's days that were numbers, in mail filed before the update."""
+    from controller_inbox.folder_mail import _reads_the_same
+
+    for before in ("22", "23"):
+        assert not _reads_the_same(before, "invoice.docx", "Total $8,000.00\nTotal $1,500.00")
+        assert not _reads_the_same(before, "invoice.xlsx", "A2: Due date | B2: 46374")
+        assert not _reads_the_same(before, "invoice.xlsx", "A2: Due date | B2: 46,374")
+        assert _reads_the_same(before, "invoice.xlsx", "A2: Total | B2: 46,374.50 | C2: 146,374")
+        assert _reads_the_same(before, "invoice.pdf", "Customer 46374")
+    assert _reads_the_same("23", "remittance.tsv", "A1: Harlan | B1: 250.00")

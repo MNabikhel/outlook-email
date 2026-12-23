@@ -2061,6 +2061,14 @@ class Store:
         with self.connect() as conn:
             return [_action_from_row(row) for row in conn.execute("SELECT * FROM action_items WHERE source = ? ORDER BY id", (source,))]
 
+    def tasks_by_id(self, action_ids: list[str]) -> dict[str, ActionItem]:
+        with self.connect() as conn:
+            return {row["id"]: _action_from_row(row) for row in _in_chunks(conn, "SELECT * FROM action_items WHERE id IN ({})", action_ids)}
+
+    def set_task_day(self, action_id: str, due: str | None, detail: str) -> None:
+        with self.connect() as conn:
+            conn.execute("UPDATE action_items SET due_date = ?, detail = ? WHERE id = ?", (due, detail, action_id))
+
     def holds_marker(self) -> str:
         """Changes when anything does that says which bills are on hold, or which task is for one (on_hold.py)."""
         with self.connect() as conn:
@@ -2408,11 +2416,12 @@ class Store:
                     return True
         return False
 
-    def emails_speaking_of(self, words: Collection[str]) -> list[tuple[str, str]]:
-        """(id, subject and body) of the emails whose body has one of these words."""
-        like = " OR ".join("body_text LIKE ?" for _ in words)
+    def emails_speaking_of(self, words: Collection[str], *, subject: bool = False) -> list[tuple[str, str]]:
+        """(id, subject and body) of the emails whose body has one of these words; with ``subject``, or whose subject has."""
+        columns = ("body_text", "subject") if subject else ("body_text",)
+        like = " OR ".join(f"{column} LIKE ?" for column in columns for _ in words)
         with self.connect() as conn:
-            rows = conn.execute(f"SELECT id, subject, body_text FROM emails WHERE {like}", [f"%{word}%" for word in words]).fetchall()
+            rows = conn.execute(f"SELECT id, subject, body_text FROM emails WHERE {like}", [f"%{word}%" for _ in columns for word in words]).fetchall()
         return [(row[0], f"{row[1] or ''}\n{row[2] or ''}") for row in rows]
 
     def unpaid_invoice_ids(self) -> list[str]:
