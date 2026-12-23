@@ -1641,6 +1641,8 @@ _OPEN_INVITATION = when_used(
     r"\bif\s+(?:you(?:'re|\u2019re|\s+are)\s+)?interested\b(?=\s*(?:[.!]|$))", re.I)
 
 
+# What the money is for, by name or number: it still has to be put against it.
+_NAMES_WHAT = when_used(r"\b(?:invoices?|inv|remittance|bill|ref(?:erence)?)\b|#\s*\d|\b[a-z]{2,5}-\d{3,}", re.I)
 _NO_ACTION = when_used(r"\bno\s+(?:further\s+)?action\s+(?:is\s+)?(?:needed|required)(?:\s+(?:from|by)\s+you)?\s*(?:[.!]|$)", re.I)
 
 
@@ -1693,7 +1695,7 @@ def _who_acts(
     if category == DocumentType.REMITTANCE_ADVICE:
         told = mail_words.not_here_yet(subject, own) or who_owes.arrives_later(own, as_of=as_of) or (not has_files and (machine and not re.search(r"\binvoice\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE)))
         # "We have paid £5,000.00 to your account today. No action is needed.": money told of, with no invoice to put it to.
-        told = told or (not has_files and bool(_NO_ACTION.search(own)) and not re.search(r"\binvoices?\b|\bremittance\b", f"{subject}\n{own}", re.IGNORECASE))
+        told = told or (not has_files and bool(_NO_ACTION.search(own)) and not _NAMES_WHAT.search(f"{subject}\n{own}"))
     if category == DocumentType.TAX_DOCUMENT and mail_words.tax_return_due(subject, own):
         told = False  # a return to file by a day is work, however it is worded
     if has_files and category in {DocumentType.TAX_DOCUMENT, DocumentType.AUDIT_REQUEST, DocumentType.PAYROLL}:

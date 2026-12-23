@@ -37,3 +37,13 @@ def test_a_reminder_that_adds_something_is_looked_at(store, settings, more):
     _delta_bill(store, settings)
     body = f"Reminder: invoice DS-4471 for $8,412.37 is due 3/31/2027. {more}"
     assert _mail(store, settings, "reminder", "ar@deltasupply.com", "Payment reminder DS-4471", body).actions
+
+
+@pytest.mark.parametrize("body", [
+    "We have paid $5,000.00 to your account today for INV-1042 and INV-1043. No action is needed.",
+    "We have paid $5,000.00 to your account today against bill 1042. No action is needed.",
+    "We have paid $5,000.00 to your account today. #1042. No further action is required.",
+])
+def test_money_for_something_named_is_still_applied(store, settings, body):
+    paid = _mail(store, settings, "paid", "ap@riversidefdn.org", "Payment sent", body)
+    assert [task.source for task in paid.actions] == ["cash_app"], paid.flags
