@@ -68,7 +68,7 @@ _LEFT = when_used(
 )
 # Beside the words that take it back, something that is still to be done with it: "never mind, give it to Sam".
 _GOES_ON = when_used(
-    r"\b(?:send|give|upload|drop|e-?mail|forward|share|use|put|collect|needs|attached|attaching|replaces|stands|fine|ring|call|phone)\b", re.IGNORECASE
+    r"\b(?:send|give|upload|drop|e-?mail|forward|share|use|put|collect|needs|attached|attaching|replaces|stands|fine|ring|call|phone|check|review|chase|finish)\b", re.IGNORECASE
 )
 _PART = when_used(r"\b(?:first|half|part|some|one\s+of|draft|prelim\w*|old|message|note|e-?mail|request)\b", re.IGNORECASE)
 _WHOLE = when_used(r"\ball\s+set\b|\beverything\b|\bboth\b|\ball\s+of\b", re.IGNORECASE)
@@ -101,7 +101,8 @@ _IT_MOVED = when_used(
 )
 _TWO_THINGS = when_used(r"\band\b|,")
 # "Payroll is done, you can ignore that one": what is done with is named, and may be something else.
-_THIS_IS_DONE = when_used(r"([\w&$'-]+)\s+(?:is|are|was|were|has\s+been)\s+(?:all\s+)?(?:done|sorted|handled|covered|paid|fixed)\b", re.IGNORECASE)
+_THIS_IS_DONE = when_used(r"([\w&$'-]+)\s+(?:is|are|was|were|has\s+been)\s+(?:all\s+)?(?:done|sorted|handled|covered|paid|fixed)\b"
+                          r"|\b(?:done|sorted)\s+on\s+(?:the|that)\s+([\w&$'-]+)", re.IGNORECASE)
 _NO_THING = {"me", "us", "we", "by", "until", "noon"}
 _STILL = when_used(r"\bstill\b", re.IGNORECASE)
 _STILL_WANTED = when_used(r"\bstill\s+(?:need|want|waiting)\b", re.IGNORECASE)
@@ -221,7 +222,7 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         if len(asks) > 1:
             return
     if dropped:
-        done = _named(" ".join(said[1] for part in dropped for said in _THIS_IS_DONE.finditer(part))) - {"all", "everything"}
+        done = _named(" ".join(said[1] or said[2] for part in dropped for said in _THIS_IS_DONE.finditer(part))) - {"all", "everything"}
         asks = [one for one in asks if done <= _named(f"{one[1].title} {one[1].detail}")]
     if moved and not (dropped or answered):
         asks = [one for one in asks if not _half_of(one[1], " ".join(moved), names)]

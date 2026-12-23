@@ -133,6 +133,8 @@ REPLIES = [
     ("both", "Never mind the balance sheet."),
     ("both", "Got the figures from Lena, thank you! All set."),
     ("pl", "You can drop it off at the desk."),
+    ("pl", "Never mind, Lena can have a go and you check it."),
+    ("pl", "All sorted on the lease, you can ignore."),
 ]
 
 
