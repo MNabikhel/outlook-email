@@ -598,7 +598,11 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
     if not re.search(r"\bthe\s+(?:\d+\s+)?(?:largest|smallest)\s+first\W*$", question, _I):  # "and the most?", after "the least"
         order = "smallest" if _LEAST.search(question) else order or "largest"
     listed = _bills_listed(store, settings, window, None, [], today.isoformat(), order=(order, 0))
-    rows = [bill for bill in listed.bills or [] if bills.is_owed(bill)]
+    board = bills.board(store, settings, today)
+    # A reminder, with no amount, of one you said is not a bill: it adds nothing, and isn't counted as a bill either.
+    not_bills = {(bill["vendor_key"], invoice_key(bill["invoice"])) for bill in board["off"] if bill["mark"] == "not_bill" and bill["invoice"]}
+    reminders = [bill for bill in listed.bills or [] if bills.is_owed(bill) and bill["amount"] is None and bill["invoice"] and (bill["vendor_key"], invoice_key(bill["invoice"])) in not_bills]
+    rows = [bill for bill in listed.bills or [] if bills.is_owed(bill) and bill not in reminders]
     vendors = []
     unread = []
     for theirs in bills.by_vendor(rows):
@@ -619,9 +623,9 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
         return total is None, theirs[0]["currency"] or "", (total or 0) * (1 if order == "smallest" else -1), theirs[0]["vendor"].casefold()
 
     vendors.sort(key=place)
-    waiting = bills.board(store, settings, today)["held"]
+    waiting = board["held"]
     held = len(waiting)
-    return Owed(vendors[: few or None], len(vendors), unread, [bill for bill in listed.bills or [] if not bills.is_owed(bill)], order,
+    return Owed(vendors[: few or None], len(vendors), unread, [bill for bill in listed.bills or [] if not bills.is_owed(bill) or bill in reminders], order,
                 said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole and not few, known=known,
                 marked=all(bill.get("said_fraud") for bill in waiting),
                 when=today if when else None)
@@ -665,7 +669,7 @@ def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bo
         lines.append(f"Not compared with that amount: {owed.not_compared} vendor{'' if owed.not_compared == 1 else 's'} owed in another currency, or with no amount that could be read.")
     for said, rows in (("The vendor of these couldn't be read" + (":" if owed.whole else ", so they are in no vendor's sum:"), owed.unread), ("Not counted, as in Bills to pay:", owed.rest)):
         if rows:
-            lines += [said, *(_bill_line(bill, numbers, "due long ago, most likely paid already" if bill["group"] == "old" and bill["counted"] else "") for bill in rows[:MOST_APART])]
+            lines += [said, *(_bill_line(bill, numbers, "due long ago, most likely paid already" if bill["group"] == "old" and bill["counted"] else "a reminder of one you said is not a bill" if bill["counted"] and bill["amount"] is None and bills.is_owed(bill) and rows is owed.rest else "") for bill in rows[:MOST_APART])]
             if len(rows) > MOST_APART:
                 lines.append(f"- and {len(rows) - MOST_APART} more")
     if owed.held:

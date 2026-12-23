@@ -136,3 +136,21 @@ def test_long_text_is_read_quickly():
         started = time.perf_counter()
         _read(text)
         assert time.perf_counter() - started < 1.5, text[:12]
+
+
+@pytest.mark.parametrize("body", [
+    "The hold on Granite Rentals invoice GR-4007 is over.", "The hold on the Granite Rentals invoice 4007 is lifted, thanks.",
+    "Hold on Smith & Sons bill 4007 has been released.", "The hold on Vera's Concrete invoice GR-4007 is off.",
+])
+def test_a_hold_is_lifted_with_the_vendors_name_before_the_number(body):
+    assert {one.kind for one in _read(body)} == {"lift"}
+
+
+@pytest.mark.parametrize("body", [
+    "The hold on Granite Rentals invoice GR-4007 is not over.", "The hold on Granite Rentals invoice GR-4007 isn't lifted.",
+    "Wait until the hold on Granite Rentals invoice GR-4007 is over.", "Is the hold on Granite Rentals invoice GR-4007 over?",
+    "Once the hold on Granite Rentals invoice GR-4007 is lifted we can pay.", "The hold on Granite Rentals invoice GR-4007 is over two weeks old.",
+    "Keep the hold on Granite Rentals until invoice GR-4007 is cleared.", "Hold on paying anything unless Granite invoice 4007 is cleared.",
+])
+def test_no_lift_where_the_named_vendors_hold_is_not_over(body):
+    assert "lift" not in {one.kind for one in _read(body)}

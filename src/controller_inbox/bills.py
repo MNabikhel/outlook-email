@@ -69,6 +69,7 @@ WARNED = "A held email names this invoice: don't use bank details from it"
 # A vendor's "when is this paid?" about an invoice that isn't here: what they say is owed is not lost.
 ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice"
 DIFFERENT_AMOUNT = "Same invoice number as another bill, with a different amount"
+SAME_NUMBER = "Same number as another bill: check"
 ONE_COUNTED = "Another copy, counted once"
 COPY_OF_DONE = "Another copy of one you marked done: not added up"
 # In every note that says a bill may be paid already: nothing is to hurry it.
@@ -216,6 +217,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
+    _mark_behind_not_bills(store, bills, aside)
     _keep_earlier_day(store, [*bills, *dealt, *extra], [*dealt, *gone], every, today)
     _give_asked_day([*bills, *dealt, *extra], today)
     _leave_out_statements(bills)
@@ -642,6 +644,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "_retainage": _holds_back(invoice.text),
         "_from": source or _place(email.sender_email),
         "_sha256": invoice.file.sha256 if invoice.file is not None else "",
+        # The date the bill prints of itself (_printed_weeks_apart).
+        "_dated": None if locked else invoices.invoice_date(invoice.text, received, invoice.number),
         "_conversation": email.conversation_id,
         # For a bill with no number: the same words again, and whether it only asks again for an earlier one.
         "_said": hashlib.sha1(" ".join(invoice.text.split()).encode("utf-8", "replace")).hexdigest(),
@@ -1178,7 +1182,8 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             what = (bill["amount"], bill["currency"])
             others = [other for other in kept if other["id"] not in apart.get(bill["id"], ()) and not _other_part(bill, other)]  # not those you said are another bill
             theirs = [other for other in others if alike(bill, other["_from"], other["_sha256"]) or _same_name_on(bill, other)]
-            if first := next((other for other in theirs if (other["amount"], other["currency"]) == what), None):
+            matching = [other for other in theirs if (other["amount"], other["currency"]) == what]
+            if first := next((other for other in matching if not _printed_weeks_apart(bill, other)), None):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, ONE_COUNTED, (first["id"], first["key"])
                 continue
             # Their own mail that names the number again, with no file and no amount ("did you get it?"), is that bill:
@@ -1186,7 +1191,11 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             if bill["amount"] is None and not bill["_sha256"] and not bill["_corrects"] and (first := next((other for other in others if other["amount"] is not None and _same_source(bill, other)), None)):
                 bill["counted"], bill["note"], bill["_copy_of"] = False, "Only names this invoice again, counted once", (first["id"], first["key"])
                 continue
-            if theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
+            if matching and bill["amount"] is not None:
+                # A number that stays the same every month is an account number: each month's bill is owed.
+                for other in (bill, *matching):
+                    other["note"] = other["note"] or SAME_NUMBER
+            elif theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
                 bill["note"] = DIFFERENT_AMOUNT
@@ -1228,6 +1237,14 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     # "CP-5521-R" marked done: it is read too, to tell whether it took the place of the CP-5521 on the list.
     ended = {email_id for number, _address, _sha256, email_id in every_done if (plain := _WITH_ENDING.fullmatch(number)) and plain.group(1) in by_number}
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed | ended
+
+
+def _printed_weeks_apart(bill: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two bills with one number and amount each print their own date, weeks apart. The same file, or a reminder,
+    is still another copy."""
+    if bill["_reminds"] or other["_reminds"] or (bill["_sha256"] and bill["_sha256"] == other["_sha256"]):
+        return False
+    return bool(bill["_dated"] and other["_dated"]) and abs((bill["_dated"] - other["_dated"]).days) >= 20
 
 
 def _say_earlier_day(same: list[dict[str, Any]]) -> None:
@@ -1506,6 +1523,29 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
             if _pays_part(other, bill, apart):
                 _mark_part_paid(bill, other, ", which you marked done")
                 break
+
+
+def _mark_behind_not_bills(store: Store, bills: list[dict[str, Any]], aside: list[dict[str, Any]]) -> None:
+    """"Not a bill" on the email with what is left, or with the corrected figure, says that email isn't one to pay. It
+    doesn't bring the earlier figure back: what was paid stays paid. The earlier bill says so and isn't added up."""
+    said = ", which you said is not a bill"
+    for newer in aside:
+        if newer["pay_app"] or not (number := invoice_key(newer["invoice"])):
+            continue
+        plain = _WITH_ENDING.fullmatch(number)
+        for bill in bills:
+            if not bill["counted"] or bill["pay_app"] or bill["id"] == newer["id"]:
+                continue
+            key, apart = invoice_key(bill["invoice"]), store.different_bills(bill["id"])
+            if key == number and _pays_part(newer, bill, apart):
+                _mark_part_paid(bill, newer, said)
+            elif key == number and _takes_the_place(newer, bill, apart):
+                _mark_replaced(bill, newer, said)
+            elif plain and key == plain.group(1) and newer["_corrects"] and _replaces(newer, bill, apart):
+                _mark_replaced(bill, newer, said)
+            else:
+                continue
+            bill["note"] += ". If you still owe it, put that one back"
 
 
 def _mark_replaced_by_an_ending(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:

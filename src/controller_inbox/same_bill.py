@@ -70,7 +70,9 @@ def view(store: Store, settings, email: EmailRecord, today: date) -> dict | None
         "others": rows,
         "more": max(0, len(others) - MOST),
         # With another amount, "the same bill" doesn't say which of the two is to be paid: that is asked.
-        "which": _which_holds(store, settings, email, others, today),
+        "which": (which := _which_holds(store, settings, email, others, today)),
+        # One you marked done has another amount: closing this one says that amount holds, so it is asked too.
+        "paid_differs": not which and _paid_differs(store, settings, email, others, today),
         "closed": email.id in store.closed_copies(),
         # An email that brings other bills too isn't closed for one of them.
         "bills": count,
@@ -83,6 +85,20 @@ def _which_holds(store: Store, settings, email: EmailRecord, others: list[EmailR
     mine = _bill(store, settings, email, key, today)[0]
     theirs = [_bill(store, settings, other, key, today)[0] for other in others if not store.is_done(other.id)]
     return any((bill.get("amount"), bill.get("currency")) != (mine.get("amount"), mine.get("currency")) for bill in theirs)
+
+
+def _paid_differs(store: Store, settings, email: EmailRecord, others: list[EmailRecord], today: date) -> bool:
+    """Whether one you marked done has another amount than this one, where both amounts could be read."""
+    key = invoice_key(email.extracted.primary_invoice or "")
+    mine = _bill(store, settings, email, key, today)[0]
+    if mine.get("amount") is None:
+        return False
+    shut = store.closed_copies()  # closed as a copy, not dealt with: its amount holds nothing
+    theirs = [_bill(store, settings, other, key, today)[0] for other in others if store.is_done(other.id) and other.id not in shut]
+    return any(
+        bill.get("amount") is not None and bill.get("mark") != "not_bill" and (bill["amount"], bill["currency"]) != (mine["amount"], mine["currency"])
+        for bill in theirs
+    )
 
 
 def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str:
@@ -114,7 +130,7 @@ def answer(store: Store, settings, email_id: str, said: str, *, now=None) -> str
     if not others or "duplicate_invoice" not in email.flags and not (said == "different" and reopen):
         raise Invalid(notice="copy-none")
     today = received_day(None, settings.tz)
-    if said == "same" and _which_holds(store, settings, email, found, today):
+    if said == "same" and (_which_holds(store, settings, email, found, today) or _paid_differs(store, settings, email, found, today)):
         raise Invalid(notice="copy-which")
     if said == "this":
         left = [other for other in found if not store.is_done(other.id)]  # one marked done was dealt with: it is no copy
