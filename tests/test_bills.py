@@ -1108,7 +1108,7 @@ def test_a_bill_asked_for_today_with_no_day_of_its_own_is_overdue_on_every_page(
 @pytest.mark.parametrize("words, total", [
     ("Here is 4419 for the November visits. We received your $500.00 retainer, leaving $2,650.00 payable by 12/08/2026.", "$5,800.00"),
     ("Account 4419, November: $3,150.00 less $500.00 paid in advance. Balance due $2,650.00 by 12/08/2026.", "$5,800.00"),
-    ("We received your payment of $500.00 on invoice 4419.\nInvoice 4419\nBalance due: $2,650.00\nDue date: November 20, 2026", "$2,650.00"),
+    ("We received your payment of $500.00 on invoice 4419.\nInvoice 4419\nBalance due: $2,650.00\nDue date: January 5, 2027", "$2,650.00"),
 ])
 def test_another_months_bill_less_an_advance_is_no_rest_of_the_first(store, settings, words, total):
     from test_pay_word import _mail, _page
