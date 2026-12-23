@@ -1076,7 +1076,7 @@ def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
 
     ``job``: the start's reading of new mail. It does the same itself first, so this waits until that is done (or a
     model is reading, which can take hours), rather than doing it all twice beside an open page."""
-    from controller_inbox import calendar_events, links
+    from controller_inbox import calendar_events, fraud, links
 
     while job is not None and (now := job.snapshot())["state"] == "running" and now["stage"] not in _PAST_STORED_MAIL:
         time.sleep(LINK_LOOK)
@@ -1085,6 +1085,10 @@ def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
         finish_filing(store, settings)  # CloseDesk was closed just after storing an email
     except Exception:
         log.warning("Couldn't finish filing mail yet", exc_info=True)
+    try:
+        fraud.finish_rechecks(store, settings)  # CloseDesk was closed while a verdict's mail was being checked again
+    except Exception:
+        log.warning("Couldn't check mail for fraud again yet", exc_info=True)
     try:
         links.catch_up(store, settings)
     except Exception:  # the next run catches up instead

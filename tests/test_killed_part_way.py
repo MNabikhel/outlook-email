@@ -8,9 +8,9 @@ import time
 from email.message import EmailMessage
 
 import pytest
-from test_held_passed_on import CP_FILE, _cascade, _known, _put
+from test_held_passed_on import CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
 
-from controller_inbox import cost_codes, folder_mail
+from controller_inbox import cost_codes, folder_mail, fraud, services
 from controller_inbox.pipeline import finish_filing
 from controller_inbox.store import Store
 
@@ -99,3 +99,18 @@ def test_the_original_is_still_found_after_a_kill_around_its_move(store, setting
 def _ids(store):
     with store.connect() as conn:
         return conn.execute("SELECT id FROM emails").fetchall()
+
+
+def test_a_fraud_verdict_is_carried_out_after_a_kill(store, settings, monkeypatch):
+    _olsen(store, settings)
+    _jamies_forward(store, settings)
+    with monkeypatch.context() as patch:
+        patch.setattr(fraud, "reassess_email", _killed)  # the verdict is saved, and no more
+        with pytest.raises(Killed):
+            services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+    again = Store(settings.db_path)
+    assert fraud.attachments_locked(again.get_email("o1"))  # held from the click on, before anything else is done
+    fraud.finish_rechecks(again, settings, now=NOW)
+    assert fraud.attachments_locked(again.get_email("o1")) and not fraud.rechecks_waiting(again)
+    assert "invoice" not in {task.source for task in again.get_email("o1").actions}
+    _waits(again, settings, "j1")
