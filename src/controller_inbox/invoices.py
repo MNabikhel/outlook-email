@@ -322,7 +322,7 @@ _ON_RECEIPT = when_used(
     re.I,
 )
 _LABELLED_DATE = when_used(
-    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document)\s+date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
+    r"(?<![^\W_])(?:(?:invoice|inv\.?|bill(?:ing)?|issue|document)\s*date|date\s+of\s+(?:(?:the\s+)?invoice|issue)|date\s+issued|issued(?:\s+on)?|"
     r"invoiced\s+on|tax\s+point|dated)\s{0,20}[:|\-]?\s{0,20}(" + _ANY_DATE + ")",
     re.I,
 )
@@ -358,6 +358,26 @@ _ONLY_TERMS = when_used(r"^[ \t]*" + _DAYS + r"[ \t]+days[ \t]*\.?[ \t]*$", re.I
 
 _FROM_THIS_PAPER = when_used(r"\bdays?\s+(?:of|from|after)\s+the\s+date\s+of\s+this\s+(?:notice|letter)\b", re.I)
 _PAPERS_DAY = when_used(r"\b(?:date\s+of\s+(?:this\s+)?(?:notice|letter)|(?:notice|letter)\s+date)[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I)
+
+# What some papers call their own date: a metered bill its "Statement date", a premium or tax notice its "Notice date",
+# a tax bill the day it was "Mailed". Each counts only on that kind of paper.
+_OWN_DAY_NAMES = (
+    (
+        when_used(r"(?<!previous )(?<!prior )(?<!last )(?<!next )(?<!bank )(?<!card )\bstatement\s+date[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"\b(?:meter\w*|therms|kwh|ccf|current\s+charges)\b", re.I),
+        when_used(r"\b(?:invoices?|statement\s+of\s+account|account\s+statement)\b", re.I),
+    ),
+    (
+        when_used(r"\b(?:date\s+of\s+(?:this\s+)?notice|notice\s+date)[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"\b(?:premium\s+notice|(?:tax|assessment)\s+notice|notice\s+of\s+(?:assessment|premium|tax|amount\s+due))\b", re.I),
+        when_used(r"\b(?:invoices?|reminder|past\s+due)\b", re.I),
+    ),
+    (
+        when_used(r"(?<!check )(?<!payment )\bmailed[ \t]*[:|]?[ \t]*(" + _ANY_DATE + ")", re.I),
+        when_used(r"tax[ \t]*bill", re.I),
+        when_used(r"\binvoices?\b", re.I),
+    ),
+)
 
 
 def terms_due(text: str, received: date, number: str = "") -> tuple[date | None, str]:
@@ -490,7 +510,7 @@ _OTHER_DAY = when_used(
 _DATE_CELL = when_used(r"(?:^|[|:])[ \t]*(?:invoice[ \t]+)?date[ \t]*\|[^|:\n]{0,60}:[ \t]*(" + _ANY_DATE + r")[ \t]*(?=\||$)", re.I | re.M)
 # A scan's line, where the customer and the date stand side by side with one space: "Harbor LLC Date 11/17/2026".
 _DATE_AFTER_NAME = when_used(r"([^\n|:]{0,60}?)[ \t]+Date[ \t]+(" + _ANY_DATE + r")[ \t]*", re.I)
-_NOT_THE_PAPERS = when_used(r"\b(?:effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
+_NOT_THE_PAPERS = when_used(r"\b(?:statement|effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
 
 
 def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
@@ -569,6 +589,11 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
                 if not re.search(r"(?i)\bdue\b", above):
                     yield found.group(1)
 
+    def called_otherwise() -> Iterable[str]:
+        for label, this_kind, not_on in _OWN_DAY_NAMES:
+            if this_kind.search(text) and not not_on.search(text):
+                yield from (match.group(1) for match in islice(label.finditer(text), 20))
+
     for given in (
         labelled(),
         [found.group(1) for match in named.finditer(text) if (found := _DATE_BESIDE.match(text, match.end()))] if named else [],
@@ -583,7 +608,9 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         days = {day for raw in given if (day := read(raw))}
         if len(days) == 1:
             return days.pop()
-    return None
+    # Only where none of the usual places gives a day.
+    days = {day for raw in called_otherwise() if (day := read(raw))}
+    return days.pop() if len(days) == 1 else None
 
 
 # --- Several, in one sentence --------------------------------------------------------------------------------------
