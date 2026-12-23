@@ -159,6 +159,7 @@ CAUTION_FLAGS = {"payment_caution", "bank_change_caution", "call_first", "gift_c
 # spreadsheets and the chat.
 CHECK_FIRST = "Check before paying"
 HELD_NOTE = "Held as possible payment fraud: verify by phone"  # and beside a held one, in the spreadsheets
+MARKED_NOTE = "Held: you marked it as fraud"
 
 HIGH_AT = 50
 CAUTION_AT = 20
@@ -1181,6 +1182,9 @@ LOCKED_ORIGINAL = (
     "This email is flagged as possible payment fraud, so it doesn't open in your mail app or download: there its "
     "links and files would work. Verify it by phone, then press Not fraud in its fraud check."
 )
+# And for one you said is fraud: there is no call left to ask for.
+LOCKED_FILES_MARKED = "You marked this email as fraud, so its files don't open."
+LOCKED_ORIGINAL_MARKED = "You marked this email as fraud, so it doesn't open in your mail app or download: there its links and files would work."
 # The same for a held email's file, or the whole of it, that another email passes on (``held_files``).
 LOCKED_COPY = (
     "This file is from an email held as possible payment fraud, so it doesn't open here either. "
@@ -1520,10 +1524,16 @@ def hide_held_copies(store: "Store", rows: list[dict]) -> None:
             row.update(held=True, extracted_text=None)
 
 
+def _marked(email: "EmailRecord") -> bool:
+    from controller_inbox.actions import marked_fraud
+
+    return marked_fraud(email.flags)
+
+
 def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):
-        return LOCKED_FILES
+        return LOCKED_FILES_MARKED if _marked(email) else LOCKED_FILES
     held = _held_in(store, email)
     return (LOCKED_COPY_GONE if held.gone else LOCKED_COPY) if att.id in held.files else ""
 
@@ -1532,7 +1542,7 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
     """Why the email itself doesn't open in a mail app or download, or "" when it does: held, or with a held email's
     files in it, which would open from there."""
     if attachments_locked(email):
-        return LOCKED_ORIGINAL
+        return LOCKED_ORIGINAL_MARKED if _marked(email) else LOCKED_ORIGINAL
     held = _held_in(store, email)
     return (LOCKED_COPY_ORIGINAL_GONE if held.gone else LOCKED_COPY_ORIGINAL) if held.files else ""
 
@@ -1900,9 +1910,9 @@ def _check_and_file(
     return email, check
 
 
-# What a verdict on a sender or a domain leaves to do: each of their emails checked and filed again. Kept in the
+# What a verdict leaves to do: the email, or each email of the sender or domain, checked and filed again. Kept in the
 # database, written with the verdict itself, so CloseDesk closed halfway through finishes it at its next run.
-_RECHECKS_KEY = "fraud_rechecks"  # [{"id", "kind": "sender" or "domain", "value", "held": [ids], "also": [ids]}]
+_RECHECKS_KEY = "fraud_rechecks"  # [{"id", "kind": "email", "sender" or "domain", "value", "held": [ids], "also": [ids]}]
 _RECHECKED_KEY = "fraud_rechecked_to"  # {"id": the one being done, "after": the last email of it that is done}
 RECHECK_NOW = 50  # with no more emails than this to check again, the click does it before it answers
 _KEEP_EVERY = 25  # emails between two notes of how far it got
@@ -1913,10 +1923,10 @@ def _to_recheck(store: "Store", conn=None) -> list[dict]:
     return json.loads(store.get_state(_RECHECKS_KEY, conn=conn) or "[]")
 
 
-def _note_recheck(store: "Store", conn, kind: str, value: str, *, hold: bool, also: "Iterable[str]" = (), but: str = "") -> str:
+def _note_recheck(store: "Store", conn, kind: str, value: str, *, hold: bool, also: "Iterable[str]" = ()) -> str:
     """Keep that this sender's or domain's mail is to be checked again, in the transaction (``conn``) that saves the
     verdict. ``hold``: they were reported, so their mail is held at once, before it is checked. ``also``: other emails to
-    check with it. ``but``: the email the verdict was given on, which is checked straight away. Its id."""
+    check with it. Its id."""
     notes, held = [], set()
     for note in _to_recheck(store, conn):
         if (note["kind"], note["value"]) == (kind, value):  # this takes the place of one not finished yet
@@ -1925,8 +1935,8 @@ def _note_recheck(store: "Store", conn, kind: str, value: str, *, hold: bool, al
         else:
             notes.append(note)
     if hold:
-        ids = store.email_ids_from(**{kind: value}, conn=conn)
-        held |= set(store.hold_at_once([email_id for email_id in ids if email_id != but], conn=conn))
+        ids = [value] if kind == "email" else store.email_ids_from(**{kind: value}, conn=conn)
+        held |= set(store.hold_at_once(ids, conn=conn))
     note = {"id": uuid.uuid4().hex, "kind": kind, "value": value, "held": sorted(held), "also": sorted(set(also))}
     store.set_state(_RECHECKS_KEY, json.dumps([*notes, note]), conn=conn)
     return note["id"]
@@ -1960,6 +1970,8 @@ def _recheck_or_leave(store: "Store", settings: "Settings", note_id: str, *, wai
 
 
 def _emails_of(store: "Store", note: dict) -> list[str]:
+    if note["kind"] == "email":
+        return [note["value"]]
     return sorted({*store.email_ids_from(**{note["kind"]: note["value"]}), *note["also"]})
 
 
@@ -2048,7 +2060,6 @@ def record_fraud_verdict(
         # An account the user says is right is known from now on: later mail cautioned for giving it is checked again.
         also = [row["email_id"] for row in store.flagged(limit=-1)
                 if domain_of(row["sender_email"]) == domain and any(item.get("key") == "account_changed" for item in row["signals"] or [])]
-    left = ""
     # On the email as it is this moment: a run may have read or filed it again while the check above was made.
     with store.transaction() as conn:
         email = store.get_email(email_id, conn=conn)
@@ -2059,10 +2070,12 @@ def record_fraud_verdict(
         if keep not in email.flags:
             email.flags.append(keep)
         store.upsert_email(email, conn=conn)
+        value = {"email": email.id, "sender": sender, "domain": domain}[scope]
         if scope != "email":
-            value = sender if scope == "sender" else domain
             store.set_trust(scope, value, verdict, source="you", note=note[:300], at=at, conn=conn)
-            left = _note_recheck(store, conn, scope, value, hold=verdict == "fraud", also=also, but=email.id)
+        # Written with the verdict, and reported mail held at once: CloseDesk closed before the check below is done
+        # leaves nothing to pay, and checks it at its next start.
+        left = _note_recheck(store, conn, scope, value, hold=verdict == "fraud", also=also)
     store.log_fraud(
         {
             "at": at,
@@ -2078,7 +2091,8 @@ def record_fraud_verdict(
     )
 
     ctx = trust_context(store, settings)
-    targets = [email.id, *(also if not left else [])]
+    targets = [email.id, *(also if scope == "email" else [])]
+    at_once = next((email.id in other["held"] for other in _to_recheck(store) if other["id"] == left), False)
     changed = 0
     for target in dict.fromkeys(targets):
         record = store.get_email(target)
@@ -2086,10 +2100,16 @@ def record_fraud_verdict(
             continue
         if target != email.id:
             level_before = "high" if "fraud_risk" in record.flags else "caution" if "payment_caution" in record.flags else "none"
-        _, check = reassess_email(store, settings, record, ctx=ctx, now=now)
+        _, check = reassess_email(store, settings, record, ctx=ctx, now=now, at_once=at_once and target == email.id)
         changed += check.level != level_before
     recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
-    if left:
+    with store.transaction() as conn:  # the one clicked is done; a verdict on it alone leaves nothing more
+        notes = _to_recheck(store, conn)
+        for other in notes:
+            if other["id"] == left:
+                other["held"] = [one for one in other["held"] if one != email.id]
+        store.set_state(_RECHECKS_KEY, json.dumps([one for one in notes if not (one["id"] == left and scope == "email")]), conn=conn)
+    if scope != "email":
         changed += _recheck_or_leave(store, settings, left, wait=wait, now=now)
     email = store.get_email(email.id) or email
     return {"email": email, "check": store.fraud_check(email.id), "changed": changed, "scope": scope, "verdict": verdict}

@@ -21,9 +21,10 @@ from controller_inbox.vision import apply_saved_mode
 from controller_inbox import local_llm, long_scans, shared_folder, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
-from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, _cell, attachments_locked, doubted
+from controller_inbox.actions import marked_fraud
+from controller_inbox.fraud import CHECK_FIRST, HELD_NOTE, MARKED_NOTE, _cell, attachments_locked, doubted
 from controller_inbox.models import DOCUMENT_LABELS, IMPORTANCE_LABELS
-from controller_inbox.pipeline import ingest_demo, ingest_mailbox
+from controller_inbox.pipeline import finish_filing, ingest_demo, ingest_mailbox
 from controller_inbox.profile import is_finance
 from controller_inbox.services import board_day
 from controller_inbox.store import Store
@@ -902,8 +903,9 @@ def _graph_mailbox(settings: Settings, *, interactive: bool = False):
 
 def _tidy_memory_less_often() -> None:
     """A page of a big mailbox is made of hundreds of thousands of small records, and Python stopped to look for
-    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often."""
-    gc.set_threshold(50_000)
+    garbage every few hundred of them: a third to a half of the time of the longest lists. It still looks, less often,
+    and goes through the old records sooner than it would by itself, so they don't pile up while mail is read."""
+    gc.set_threshold(25_000, 10, 5)
 
 
 def _serve(settings: Settings, store: Store, host: str | None, port: int | None, *, startup=None) -> int:
@@ -1111,11 +1113,19 @@ def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
 
     ``job``: the start's reading of new mail. It does the same itself first, so this waits until that is done (or a
     model is reading, which can take hours), rather than doing it all twice beside an open page."""
-    from controller_inbox import calendar_events, links
+    from controller_inbox import calendar_events, fraud, links
 
     while job is not None and (now := job.snapshot())["state"] == "running" and now["stage"] not in _PAST_STORED_MAIL:
         time.sleep(LINK_LOOK)
 
+    try:
+        finish_filing(store, settings)  # CloseDesk was closed just after storing an email
+    except Exception:
+        log.warning("Couldn't finish filing mail yet", exc_info=True)
+    try:
+        fraud.finish_rechecks(store, settings)  # CloseDesk was closed while a verdict's mail was being checked again
+    except Exception:
+        log.warning("Couldn't check mail for fraud again yet", exc_info=True)
     try:
         links.catch_up(store, settings)
     except Exception:  # the next run catches up instead
@@ -1258,7 +1268,7 @@ def export_actions_csv(store: Store, today: str = "") -> str:
                 email.category.value,
                 action.source,
                 email.id,
-                HELD_NOTE if attachments_locked(email) else CHECK_FIRST if doubted(email) else "",
+                (MARKED_NOTE if marked_fraud(email.flags) else HELD_NOTE) if attachments_locked(email) else CHECK_FIRST if doubted(email) else "",
             ]
         )
     return buf.getvalue()

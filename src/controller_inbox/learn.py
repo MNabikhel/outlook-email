@@ -181,17 +181,39 @@ def corrected_by_you(email: EmailRecord) -> bool:
     return email.model_status == "corrected" and any(reason.startswith("You corrected this") for reason in email.importance_reasons)
 
 
+def _filed_by(store: Store, row: dict) -> list[str]:
+    """The other emails this correction files."""
+    from controller_inbox.fraud import domain_of
+
+    found = []
+    for email_id in store.filed_by_lessons(domain_of(row["sender_email"] or "")):
+        email = store.get_email(email_id)
+        lesson = lesson_of(store, email) if email is not None else None
+        if lesson is not None and lesson["id"] == row["id"]:
+            found.append(email_id)
+    return found
+
+
+def frees(store: Store, row: dict) -> bool:
+    """Whether mail this correction files is held: taking it back can let that go."""
+    from controller_inbox.fraud import attachments_locked
+
+    if row["corrected_category"] != DocumentType.PAYMENT_INSTRUCTION_CHANGE.value or row.get("forgotten_at"):
+        return False
+    return any(attachments_locked(email) for email in store.get_emails(_filed_by(store, row)).values())
+
+
 def lesson_view(store: Store, email: EmailRecord) -> dict | None:
     """What the email's page says of the correction that filed it, and which to take back: {id, said}."""
     row = lesson_of(store, email)
-    return {"id": row["id"], "said": f"{lesson_note(row)}: {row['reason']}" if row.get("reason") else lesson_note(row)} if row else None
+    return {"id": row["id"], "said": f"{lesson_note(row)}: {row['reason']}" if row.get("reason") else lesson_note(row), "frees": frees(store, row)} if row else None
 
 
 def lessons_view(store: Store, *, limit: int = 200) -> list[dict]:
     """What your corrections teach, for Settings: newest first."""
     return [
         {"id": row["id"], "subject": row["subject"] or "(no subject)", "sender": row["sender_email"] or "", "reason": row["reason"] or "",
-         "category_label": DOCUMENT_LABELS[DocumentType(row["corrected_category"])], "created_at": row["created_at"] or ""}
+         "category_label": DOCUMENT_LABELS[DocumentType(row["corrected_category"])], "created_at": row["created_at"] or "", "frees": frees(store, row)}
         for row in store.list_corrections()[:limit]
     ]
 
@@ -206,12 +228,7 @@ def forget(store: Store, settings: Settings, correction_id: str) -> int:
         raise KeyError(correction_id)
     if row.get("forgotten_at"):
         return 0
-    filed = []
-    for email_id in store.filed_by_lessons(fraud.domain_of(row["sender_email"] or "")):
-        email = store.get_email(email_id)
-        lesson = lesson_of(store, email) if email is not None else None
-        if lesson is not None and lesson["id"] == row["id"]:
-            filed.append(email_id)
+    filed = _filed_by(store, row)
     store.forget_correction(row["id"], at=datetime.now(timezone.utc).replace(microsecond=0).isoformat())
     export_training(store, settings)
     ctx = fraud.trust_context(store, settings) if filed else None

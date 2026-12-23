@@ -68,6 +68,9 @@ def ingest_folder(
     settings.ensure_data_dir()
     report = report if report is not None else {}
     report.update({"read": 0, "already_read": 0, "failed": [], "waiting": [], "left": ""})
+    from controller_inbox.pipeline import finish_filing
+
+    finish_filing(store, settings, now=now)
     records = []
     seen: set[str] = set()
     batches = collect_batches(settings, report["waiting"])
@@ -106,7 +109,9 @@ def ingest_folder(
             # back the tasks the user snoozed, and a copy without a subject or date would rename and redate it.
             if not raw.attachments and (raw.id in seen or existing is not None):
                 report["already_read"] += 1
-                _file_away(store, settings, path, owned, raw.id if existing is not None and not existing.source_path else "")
+                # A path that leads nowhere was noted just before CloseDesk was closed, ahead of the move.
+                unplaced = existing is not None and not (existing.source_path and os.path.exists(existing.source_path))
+                _file_away(store, settings, path, owned, raw.id if unplaced else "")
                 continue
             if raw.id in seen:
                 records = [item for item in records if item.id != raw.id]
@@ -831,7 +836,9 @@ def _decode_with(data: bytes, charset: str | None) -> str:
     if name in ("", "us-ascii", "ascii", "ansi_x3.4-1968"):
         return decode_text(data)
     try:
-        return data.decode(name, errors="replace")
+        text = data.decode(name, errors="replace")
+        # utf-7 can give half a character pair alone, which nothing can store.
+        return text.encode("utf-16", "surrogatepass").decode("utf-16", errors="replace")
     except LookupError:
         return decode_text(data)
 
@@ -1313,6 +1320,7 @@ _NEW_IN_22 = {
 _REREAD = {".pdf", ".pptx", ".xlsx", ".xlsm", ".xls", ".csv", ".tsv"} | _NEW_IN_22
 # What version 24 reads differently: words a Word file hides, and a workbook's days that were numbers (2015 to 2040).
 _HIDES_WORDS = {".docx", ".docm", ".dotx"}
+_HIDES_WORDS_TOO = {".rtf", ".doc", ".xml"}  # from version 25
 _A_DAY_AS_A_NUMBER = when_used(r"(?<![\d.,])(?:4[2-9]|5[01]),?\d{3}(?![.,]?\d)")
 _MAX_REREAD_BYTES = 40_000_000
 
@@ -1458,13 +1466,18 @@ def _reads_the_same(before: str | None, filename: str, text: str) -> bool:
     euro sign that was lost from some PDFs, whose figures then had no sign at all; version 22 only reads Word files, web
     pages saved as .xls and the kinds in ``_NEW_IN_22`` differently; version 23 only parts the cells of a .tsv elsewhere
     (and reads turned pages, which a file's old text can't tell); version 24 says which words a Word file hides, and writes
-    a day that a workbook has as a number ("46374") as a day. A later version that reads files differently must leave this
+    a day that a workbook has as a number ("46374") as a day; version 25 says which words the older kinds of Word file
+    hide, and keeps the later pages of a very long PDF that ask for money. A later version that reads files differently must leave this
     out."""
     from controller_inbox.documents import MAX_TEXT, READER_VERSION, STOPPED
 
-    if READER_VERSION != "24" or before not in ("19", "20", "21", "22", "23"):
+    if READER_VERSION != "25" or before not in ("19", "20", "21", "22", "23", "24"):
         return False
     suffix = Path(filename).suffix.lower()
+    if suffix in _HIDES_WORDS_TOO or (suffix == ".pdf" and STOPPED in text[-200:]):
+        return False
+    if before == "24":
+        return True
     if suffix in _HIDES_WORDS or (suffix in (".xlsx", ".xlsm", ".xls") and _A_DAY_AS_A_NUMBER.search(text)):
         return False
     if before == "23":
@@ -1600,7 +1613,8 @@ def _file_away(store: Store, settings: Settings, path: Path, owned: list[Path], 
     """Archive a read message's files, noting where it went on ``email_id`` (when given). Returns where it went.
     Its email is on the board by now, so a failure here is logged rather than reported as an unreadable file."""
     try:
-        archived = _archive(settings, owned)
+        note = (lambda target: store.set_source_path(email_id, str(target.resolve()))) if email_id else None
+        archived = _archive(settings, owned, note)
         if archived and archived[0]:
             if email_id:
                 store.set_source_path(email_id, str(archived[0]))
@@ -1610,23 +1624,29 @@ def _file_away(store: Store, settings: Settings, path: Path, owned: list[Path], 
     return None
 
 
-def _archive(settings: Settings, paths: list[Path]) -> list[Path | None]:
+def _archive(settings: Settings, paths: list[Path], note: Callable[[Path], None] | None = None) -> list[Path | None]:
+    """Move a read message and its files to the processed folder; where each landed, the message first. ``note``: told
+    where the message is about to go. The files beside it go first: CloseDesk closed on the way leaves the message in
+    the drop folder, to be read and moved again, and never a file there without it, to be read as a second bill."""
     day = datetime.now(settings.tz).strftime("%Y-%m-%d")
     dest_root = settings.inbox_processed / day
     dest_root.mkdir(parents=True, exist_ok=True)
-    message = _move_all(dest_root, paths[:1])
+    target = _target_in(dest_root, paths[0])
+    if note is not None:
+        note(target)
     # The files that came beside a message go in a folder with its name, as the drop folder takes them: dropped in again
     # (after a copy of the database was put back), the message brings them along.
     beside = dest_root
-    if len(paths) > 1 and message[0]:
-        named = dest_root / message[0].stem
+    if len(paths) > 1:
+        named = dest_root / target.stem
         if LONGEST_PATH is None or len(os.path.abspath(named)) < LONGEST_PATH - ROOM_FOR_A_NAME:
             try:
                 named.mkdir(exist_ok=True)
                 beside = named
             except OSError:  # a file has that name: they go beside the message
                 log.warning("Couldn't make the folder %s", named, exc_info=True)
-    return message + _move_all(beside, paths[1:])
+    beside_it = _move_all(beside, paths[1:])
+    return _move_all(dest_root, paths[:1]) + beside_it
 
 
 ROOM_FOR_A_NAME = 40
@@ -1641,6 +1661,18 @@ def _that_fits(folder: Path, stem: str, suffix: str) -> str:
     return stem if len(stem) <= room else stem[: max(8, room)].rstrip(" .")
 
 
+def _target_in(dest_root: Path, path: Path) -> Path:
+    """The name ``path`` gets when it is moved into ``dest_root``: its own, or with a mark when that one is taken."""
+    stem, suffix = _that_fits(dest_root, path.stem, path.suffix), path.suffix
+    target = dest_root / f"{stem}{suffix}"
+    if target.exists():
+        # Not a huge file (an Outlook archive) by its content: that would be read whole into memory.
+        huge = path.stat().st_size > _MAX_REREAD_BYTES
+        mark = str(path.stat().st_mtime_ns) if huge else sha256_bytes(path.read_bytes())[:8]
+        target = dest_root / f"{stem}-{mark}{suffix}"
+    return target
+
+
 def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
     """Move files into ``dest_root``; returns where each one landed, in order (None when it could not move)."""
     moved: list[Path | None] = []
@@ -1648,14 +1680,8 @@ def _move_all(dest_root: Path, paths: list[Path]) -> list[Path | None]:
         if not path.exists():
             moved.append(None)
             continue
-        stem, suffix = _that_fits(dest_root, path.stem, path.suffix), path.suffix
-        target = dest_root / f"{stem}{suffix}"
         try:
-            if target.exists():
-                # Not a huge file (an Outlook archive) by its content: that would be read whole into memory.
-                huge = path.stat().st_size > _MAX_REREAD_BYTES
-                mark = str(path.stat().st_mtime_ns) if huge else sha256_bytes(path.read_bytes())[:8]
-                target = dest_root / f"{stem}-{mark}{suffix}"
+            target = _target_in(dest_root, path)
             shutil.move(str(path), str(target))
         except OSError:
             log.warning("Couldn't move %s to %s", path, dest_root, exc_info=True)

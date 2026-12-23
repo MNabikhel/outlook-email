@@ -2,7 +2,7 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader } from "./dom.js";
+import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, hasWords, listSpec, loadList, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
@@ -583,8 +583,11 @@ function refreshHeader() {
   // The box being typed in and the quick filters stay as they are (renderItems counts those); the title, its links and
   // the line under it are drawn again, with the keys left where they were.
   const at = document.activeElement;
-  const link = at && $(".list-title", old).contains(at) ? at.getAttribute("href") : "";
+  const inTitle = Boolean(at) && $(".list-title", old).contains(at);
+  const link = inTitle ? at.getAttribute("href") : "";
+  const onHeading = inTitle && at.tagName === "H1";
   $(".list-title", old).replaceWith($(".list-title", fresh));
+  if (onHeading) takeKeys($(".list-title h1", old));
   if (link) $(`.list-title a[href="${CSS.escape(link)}"]`, old)?.focus({ preventScroll: true });
   const said = $(".list-sub", fresh);
   $(".list-sub", old)?.remove();
@@ -702,7 +705,11 @@ function renderItems() {
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
+    // The last row went with the keys on it (brought back from Later, say): they go to the list's heading.
+    const held = body.contains(document.activeElement);
     replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more, foot);
+    const heading = held && $("h1", listPane);
+    if (heading) takeKeys(heading);
     drawPosition();
     return;
   }
@@ -1982,7 +1989,7 @@ function setTask(actionId, status, item = null) {
       }
     },
     request: () => postJSON(`/api/tasks/${enc(actionId)}`, { status }),
-    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back }),
+    undo: () => postJSON(`/api/tasks/${enc(actionId)}`, { status: back, undo: true }),
     message: (result) => result.message || (status === "done" ? taskSaid(result, title) : "Task reopened."),
     short: status === "done" ? taskSaid({}, title) : title ? stop(`Task reopened: ${called(title)}`) : "Task reopened.",
     changed: () => {
@@ -2047,12 +2054,12 @@ const filedDone = (ids, button) =>
 
 /** Put back those marked done together, while the day lasts: the message with Undo goes after a few seconds. */
 async function undoFiled(button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     afterChange((await postJSON("/api/today/filed/done", { undo: true })).counts);
     toast("Put back: the filed emails you had marked done.");
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
   poll();
@@ -2073,7 +2080,7 @@ function showGroup(group) {
 
 /** Mark the long past due bills done, with Undo. */
 async function clearOldBills(button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     const done = await onItsWay(postJSON("/api/bills/old/done"));
     billsChanged(done.counts);
@@ -2087,7 +2094,7 @@ async function clearOldBills(button) {
       }
     }, 8000);
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error" });
   }
 }
@@ -2124,12 +2131,22 @@ function setBill(item, mark) {
 
 /** A bill to pay after all: Undo, and Put back in "Taken off this list". */
 async function putBillBack(bill, button) {
-  if (button) button.disabled = true;
+  // Busy, not switched off, which would drop the keys.
+  if (button && button.getAttribute("aria-disabled")) return;
+  if (button) button.setAttribute("aria-disabled", "true");
   try {
     billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+    // Pressed from the keys, its button goes with it: on to the restored row, where Enter only opens it. Never to the
+    // next Put back.
+    if (button && button.matches(":focus-visible") && S.list?.spec.kind === "bill") {
+      await ensureList(S.list.spec.key, { force: true, quiet: true });
+      S.sel = `${bill.id}#${bill.key || ""}`;
+      updateSelection();
+      focusList();
+    }
     return true;
   } catch (error) {
-    if (button) button.disabled = false;
+    if (button) button.removeAttribute("aria-disabled");
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
@@ -2159,7 +2176,7 @@ async function payMark(mark) {
 /** Ask until when to put an email away. */
 async function askLater(id) {
   try {
-    overlays.later(await getJSON(`/api/mail/${enc(id)}/later`), (until) => setLater(id, until));
+    overlays.later(await getJSON(`/api/mail/${enc(id)}/later`), (until, saved) => setLater(id, until, { saved }));
   } catch (error) {
     toast(error.message, { tone: "error" });
   }
@@ -2167,7 +2184,7 @@ async function askLater(id) {
 
 /** Put an email away until a day, or bring it back (""). The day can be refused, so the rows go once the server has
     said yes: every row of the email in the list shown, but on All mail and in search, where it stays and says so. */
-async function setLater(id, until, { undo = false, putBack = null } = {}) {
+async function setLater(id, until, { undo = false, putBack = null, saved = null } = {}) {
   let result;
   try {
     result = await onItsWay(postJSON(`/api/mail/${enc(id)}/later`, { until, undo }));
@@ -2175,6 +2192,7 @@ async function setLater(id, until, { undo = false, putBack = null } = {}) {
     toast(error.message, { tone: "error" });
     return notUndone(error);
   }
+  if (saved) saved(); // the dialog goes before anything on the page moves
   const spec = S.list && S.list.spec;
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
@@ -2277,6 +2295,19 @@ function shortcutNote(meta) {
   if (meta.shortcut_note) toast(meta.shortcut_note, { ms: 20000 });
 }
 
+/** CloseDesk's folder is synced, on a network drive or open on another computer (app.html): kept as it is now on a
+    page left open. A warning that is new opens the line again if it was closed. */
+function folderWarnings(said = []) {
+  const box = $("#folder-warning");
+  const lines = Array.from(box.querySelectorAll("p"));
+  const shown = lines.map((line) => line.textContent);
+  if (shown.length === said.length && said.every((text, i) => text === shown[i])) return;
+  if (said.some((text) => !shown.includes(text))) box.open = true;
+  lines.forEach((line) => line.remove());
+  box.append(...said.map((text) => h("p", { role: "alert" }, text)));
+  box.hidden = !said.length;
+}
+
 async function poll() {
   clearTimeout(S.poll);
   if (S.updating) return; // CloseDesk is stopping to update: updating() waits for it instead
@@ -2292,6 +2323,7 @@ async function poll() {
   try {
     const meta = await getJSON("/api/state");
     shortcutNote(meta);
+    folderWarnings(meta.folder_warnings);
     if (seq !== S.jobSeq) throw new Error("a job started while this was on its way: ask again");
     const before = S.meta;
     if (before && before.whose && !isMine(meta.whose || {}, before.whose)) {
@@ -2563,14 +2595,14 @@ async function loadSample(event) {
    the one answering and stops the suggestion. */
 async function modelTipAction(path, body, button, busyText) {
   const label = button.textContent;
-  button.disabled = true;
+  if (!claim(button)) return;
   button.textContent = busyText;
   try {
     const reply = await postJSON(path, body);
     toast(reply.message, { tone: "ok" });
   } catch (error) {
     toast(error.message, { tone: "error", ms: 12000 });
-    button.disabled = false;
+    release(button);
     button.textContent = label;
   }
   // The state's version changes with the suggestion: Today (and a phone's list) is drawn again without it.
@@ -2609,7 +2641,7 @@ function keepModel(tip, button) {
 
 /* Today's question after an update, whether to sort the mail again: begun, or put away. */
 async function sortAgain(answer, button) {
-  button.disabled = true;
+  if (!claim(button)) return;
   try {
     const reply = await postJSON("/api/sort-again", { answer });
     toast(reply.message, { ms: 7000 });
@@ -2619,7 +2651,7 @@ async function sortAgain(answer, button) {
       renderTop();
     }
   } catch (error) {
-    button.disabled = false;
+    release(button);
     toast(error.message, { tone: "error", ms: 9000 });
   }
   // Today is drawn again without the question.
@@ -2877,7 +2909,16 @@ document.addEventListener("keydown", (event) => {
     goPending = 0;
     if (GO[key]) {
       event.preventDefault();
+      const nowhere = document.activeElement === document.body;
       navigate(GO[key]);
+      // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
+      if (nowhere && !ws.classList.contains("doc") && listPane.offsetParent) {
+        if ($(".items", listPane)) focusList();
+        else {
+          S.toList = true;
+          listPane.focus({ preventScroll: true });
+        }
+      }
     }
     return;
   }

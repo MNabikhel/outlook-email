@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import threading
 import time
 from datetime import date, datetime, timezone
@@ -192,6 +193,30 @@ def test_what_is_still_open(filled, box, settings):
     services.mark_done(filled, "gr-2026-11-10", True)
     found = groups(page(filled, settings))
     assert "questions" not in found and "no_due" not in found
+
+
+def test_bills_that_only_wait_to_be_paid_are_said_to_be_in_bills_to_pay(filled, box, settings):
+    found = month_end.view(page(filled, settings))
+    still = section(found, "open")
+    assert not still["count"] and still["to_pay"] == "1 bill that came in November only waits to be paid, and is not listed here."
+    assert still["empty"] == "Nothing else from November is still open."
+    bill(box, "GR", "2026-11-09", "$300.00", number="GR-1")
+    bill(box, "GR", "2026-11-10", None, number="GR-2")  # listed: no amount
+    assert section(month_end.view(page(filled, settings)), "open")["to_pay"] == "2 bills that came in November only wait to be paid, and are not listed here."
+    web = client(filled, settings)
+    assert re.search(r'only wait to be paid, and are not listed here\. <a href="/bills">Bills to pay</a>', web.get("/month-end?month=2026-11").text)
+    assert web.get("/api/month-end?month=2026-11").json()["sections"][2]["to_pay"].startswith("2 bills")
+    for email_id in ("lt-2026-11-08", "gr-2026-11-09"):
+        services.mark_done(filled, email_id, True)
+    still = section(month_end.view(page(filled, settings)), "open")
+    assert not still["to_pay"] and "Bills to pay" not in web.get("/month-end?month=2026-11").text.split('id="month-open"')[1]
+
+
+def test_an_expense_report_to_approve_is_an_approval_asked_for(filled, box, settings):
+    box("exp", "2026-11-21", "Please approve the expense report", "Please review and approve my expense report of $318.40 by December 24, 2026.", ("Morgan Cole", "morgan.cole@horizongoods.example"))
+    assert groups(page(filled, settings))["approvals"] == ["Morgan Cole"]
+    services.mark_done(filled, "exp", True)
+    assert "approvals" not in groups(page(filled, settings))
 
 
 # Held mail -----------------------------------------------------------------------------------------------------------

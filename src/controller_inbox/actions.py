@@ -12,8 +12,8 @@ from controller_inbox import cancelled, for_whom, mail_asks, mail_words, payapp,
 from controller_inbox.classify import POSITIVE_PAY_RE, own_words
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.extract import asked_by, due_days_listed, on_show, within_days, written_on
-from controller_inbox.invoices import reads_as_credit_total
-from controller_inbox.the_day import the_day
+from controller_inbox.invoices import credit_due_note, reads_as_credit_total
+from controller_inbox.the_day import days_said, the_day
 from controller_inbox.models import (
     ASKED_FOR_BY,
     ActionItem,
@@ -113,6 +113,15 @@ def held_words(flags: list[str]) -> HeldWords:
 
 CALL_TITLE = "Call the sender on a number you already have before paying or sending anything"
 GIFT_CALL_TITLE = "Call them before buying gift cards or sending codes"
+def marked_fraud(flags: list[str]) -> bool:
+    """Whether you said this email is fraud: its check is answered, so no page asks you to verify it."""
+    return held_words(flags) is HELD_FOR["fraud_confirmed"]
+
+
+# What such a held email's row is called, in place of "Verify by phone".
+MARKED_LABEL = "Marked as fraud"
+
+
 # The one task of an email that passes on a held one, when there was something to enter, approve or pay.
 CARRIED_TITLE = "Check the held email by phone before paying anything from this one"
 CARRIED_DETAIL = (
@@ -400,12 +409,16 @@ def extract_actions(
                 title = f"Code and enter the bill from {_billed_by(who, body, readers)}: {mail_words.without_lead(subject) or subject}"
             else:
                 title = _named("Code and enter", "invoice", number, bill.file_name if bill and len(bills) > 1 else subject)
+            if bill and bill.unclear:
+                title = f"{title[:120]} - in parts, check"
             if figure:
                 title += f" ({figure})"
             said = f"Due {day_words(day)}{f' ({note})' if note else ''}." if day else f"{note}." if note else "No due date on it."
             what = "Pay application ready for AP" if app else f"It came with {bill.came_with}: its backup, or a bill of its own" if bill and bill.came_with else "Vendor invoice ready for AP"
             check = bill.reading_note if bill else fields.reading_note
-            add(title, f"{what}. {said}{f' {check}.' if check else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            if bill and not app and (unsure := credit_due_note(on_show(bill.text))):
+                said = f"{said} {unsure}."
+            add(title, f"{what}. {said}{f' {check}.' if check else ''}{f' {bill.unclear}.' if bill and bill.unclear else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
         for number, applies_to, figure in (one for bill in bills or [] for one in bill.credits):
             add(
                 _named("Enter", "credit memo", number or (f"for invoice {applies_to}" if applies_to else None), subject) + (f" ({figure})" if figure else ""),
@@ -697,6 +710,17 @@ def extract_actions(
     if "worth_a_look" in flags and not items and not held and not waits:
         add(f"Look at: {mail_words.without_lead(subject) or subject or f'the email from {who}'}", "It reads like mail that needs you, though it asks nothing plainly.",
             due, _due_priority(due, as_of, Importance.MEDIUM), "look")
+
+    if len(items) == 1 and items[0].source in ("reply", "body", "look") and not (held or waits or told) and mail_words.several_asks(own):
+        # One task for several asks says so, and is due by the first day read in the email.
+        one = items[0]
+        days = [day for part in _sentences(own) if (day := day_asked(part)) and day >= as_of.isoformat()]
+        days += [said.day for said in days_said(own, as_of=read_from) if said.weight > 1 and said.day >= as_of.isoformat()]
+        day = min([*days, *([one.due_date] if one.due_date else [])], default=None)
+        items[0] = replace(
+            one, title=f"{one.title[:150]} (asks for several things)", detail=f"{one.detail[:440]} Open the email: it asks for several things.",
+            due_date=day, priority=_due_priority(day, as_of, one.priority),
+        )
 
     if (lost := _BOUNCED.match(subject or "")) and _MAIL_SYSTEM.search((sender or "").split("<")[0]):
         # Nobody to answer: the mail system says your own email never arrived.

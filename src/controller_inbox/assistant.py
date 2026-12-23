@@ -1559,7 +1559,7 @@ _RIGHT_NOW = when_used(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of
 MAX_DUE = 12  # emails a "what's due next week?" answer lists
 
 
-_IN_A_CURRENCY = when_used(r"\bin\s+(?:euros?|eur|pounds?(?:\s+sterling)?|sterling|gbp|(?:us|canadian)\s+dollars?|dollars?|usd|cad)\b", re.I)
+_IN_A_CURRENCY = when_used(r"\bin\s+(?:euros?|eur|pounds?(?:\s+sterling)?|sterling|gbp|(?:(?:us|canadian|australian|new\s+zealand)\s+)?dollars?|(?:swiss\s+)?francs?|(?:mexican\s+)?pesos?|usd|cad|aud|nzd|chf|mxn)\b", re.I)
 
 
 def _names_mail(question: str) -> list[str]:
@@ -4545,6 +4545,8 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         except Exception as exc:  # any model failure falls back to the template
             why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
             note = f"This is a starter template. {why}"
+        if safe := _held_while_written(store, email):
+            return safe
         if text and ungrounded_amounts(text, email, also=instructions):
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
@@ -4553,6 +4555,14 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
         mode = "template"
         note = note or "Starter template. Start a local model for a written draft."
     return _reply(email, text, mode, f"{CALL_FIRST_NOTE} {note}".strip() if careful else note)
+
+
+def _held_while_written(store: Store | None, email: EmailRecord) -> dict[str, Any] | None:
+    """The safety advice in place of a draft whose email, or one it quotes, was held while the model wrote it."""
+    fresh = store.get_email(email.id) if store is not None else None
+    if fresh is None or not (is_fraud(fresh) or attachments_locked(fresh) or (not left_out_held(email) and held_among(store, [email.id]))):
+        return None
+    return {"mode": "safety", "text": FRAUD_REPLY, "mailto": "", "note": "This looks like a payment-change request."}
 
 
 def _write_draft(settings: Settings, store: Store | None, messages: list[dict[str, Any]], finished: dict) -> str:
@@ -4587,7 +4597,9 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
         text = _write_draft(settings, store, [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": ask}], finished)
     except Exception as exc:  # any model failure leaves the plain reply
         why = failure_note(exc, settings).replace("Ask again", "Press Write it again").replace("ask again", "press Write it again")
-        return _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+        return _held_while_written(store, email) or _reply(email, plain, "facts", f"{note} What you asked for isn't in it. {why}")
+    if safe := _held_while_written(store, email):
+        return safe
     if finished.get("reason") == "length":
         return _reply(email, plain, "facts", f"{note} What you asked for isn't in it: the model's reply was cut off.")
     if not text or not payment_questions.keeps_the_facts(text, plain, instructions):

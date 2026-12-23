@@ -81,3 +81,33 @@ def test_a_credit_has_a_task_to_check_it_and_no_day_to_pay_by(listed, store):
     (task,) = email.actions
     assert task.title.startswith("Check credit AC-108") and task.due_date is None
     assert email.due_day == ""
+
+
+@pytest.mark.parametrize("lines", [
+    ["Amount due: $900.00", "Total 50.00 CR"],
+    ["Amount due: $900.00", "Freight $50.00", "Total 50.00 CR"],
+])
+def test_a_column_of_credits_under_the_amount_due_doesnt_take_the_amount_away(listed, lines):
+    found, bill = listed("AC-120", *lines)
+    assert bill["counted"] and found["totals"] == ["$900.00"]
+
+
+@pytest.mark.parametrize("lines", [
+    ["Total $450.00", "Credit due $450.00"],
+    ["Total $450.00", "Credit due: $100.00"],
+])
+def test_a_bare_credit_due_stays_listed_with_a_note(listed, store, lines):
+    found, bill = listed("AC-121", *lines)
+    assert bill["counted"] and found["totals"] == ["$450.00"]
+    assert 'It also says "Credit due' in bill["note"]
+    (task,) = store.get_email("AC-121").actions
+    assert 'It also says "Credit due' in task.detail
+
+
+@pytest.mark.parametrize("lines", [
+    ["Total $450.00", "Credit due date: January 5, 2027"],
+    ["Total $450.00", "Credit due $0.00"],
+])
+def test_other_words_of_credit_and_due_add_no_note(listed, lines):
+    found, bill = listed("AC-122", *lines)
+    assert bill["counted"] and "Credit due" not in bill["note"]
