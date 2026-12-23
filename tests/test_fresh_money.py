@@ -58,3 +58,17 @@ def test_within_ten_days_of_today_on_the_task(store, settings):
 def test_the_sooner_day_said_just_after(store, settings, then, due):
     email = read(store, settings, "Invoice for January", f"Morning. I want this in before year end, can you send me an invoice for the January consulting? {then}\n\nIvo")
     assert due in [task.due_date for task in email.actions], [(task.title, task.due_date) for task in email.actions]
+
+
+@pytest.mark.parametrize("said, owed", [
+    ("Amount due: $4,000.00 by January 8. If paying after January 8, please remit $4,200.00.", 4000.0),
+    ("Amount due: $4,000.00. Please remit $4,200.00 if paying after January 8.", 4000.0),
+    ("Balance due $1,200.00 for December, due January 8. Please remit $35.00 for the returned check fee separately.", 1200.0),
+    ("Balance due $5,000.00. Please remit $1,000.00 now and the rest by January 30.", 5000.0),
+    ("$5,000.00 is due January 8, please remit $1,000.00 now, and the rest on the 30th.", 5000.0),
+    ("Balance due $5,000.00. Please remit $5,000.00 by January 8.", 5000.0),
+    # Two sums that could each be meant: neither is picked.
+    ("Balance due $1,200.00. Please remit $900.00.", None),
+])
+def test_a_sum_asked_beside_what_is_owed_is_not_it(said, owed):
+    assert plain_bills.amount_owed(said) == owed

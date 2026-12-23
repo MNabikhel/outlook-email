@@ -26,12 +26,14 @@ _SUM = when_used(r"[$\u20ac\u00a3]\s?(\d{1,3}(?:,\d{3})+|\d+)(\.\d\d)?(?![\dkm]|
 _PERCENT = when_used(r"(?<![\d.])(\d{1,2})\s?%", re.I)
 _TOTAL = when_used(r"\b(?:total\w*|order value|price|comes to|confirmed (?:at|for))\b[^\u00a3$\u20ac.\n]{0,20}" + _SUM.pattern, re.I)
 _CLAUSES = when_used(
-    r"(?<=[.!?:;])\s+|\n+|,?\s+(?:and|then|with)\s+(?=(?:(?:the|a)\s+)?(?:balance|remain|second|final|rest\b|\d{1,2}\s?%|[$\u20ac\u00a3]))",
+    r"(?<=[.!?:;])\s+|\n+|,?\s+(?:and|then|with)\s+(?=(?:(?:the|a)\s+)?(?:balance|remain|second|final|rest\b|\d{1,2}\s?%|[$\u20ac\u00a3]))|,\s+(?=(?:(?:the|a)\s+)?balance\b)",
     re.I,
 )
 _FIRST = when_used(r"\b(deposit|(?:first|1st)\s+(?:instal?lment|payment|half))\b", re.I)
 _LATER = when_used(r"\b(balance|remainder|remaining|the rest|(?:second|2nd|final)\s+(?:instal?lment|payment|half))\b", re.I)
 _NOW = when_used(r"\b(?:now|up\s?front|with (?:the )?order)\b", re.I)
+# A part to be paid at once, however late the other parts are.
+_DUE_NOW = when_used(r"\b(?:due|payable|pay)\b[^.\n]{0,30}?\bnow\b|\bnow\s+(?:due|payable)\b", re.I)
 _AFTERWARDS = when_used(r"\b(?:on|before|after|upon) (?:delivery|completion|installation|collection)\b", re.I)
 # A third part and on, or money kept back for later: more than the two named here, so which is owed when can't be told.
 _MORE = when_used(r"\b(?:third|3rd|fourth|4th|fifth|5th|sixth|6th)\s+(?:instal?lment|payment)\b|\b(?:another|further)\s+[$\u20ac\u00a3]|\bretention\b|\bretainage\b", re.I)
@@ -196,6 +198,9 @@ def whole(text: str, received: date) -> tuple[float | None, str, str] | None:
         return None  # it says itself what is due
     day_first = reads_day_first(said, received)
     days = [day for found in _DAY.finditer(said) if (day := parse_due_date(found[1], as_of=received, day_first=day_first))]
+    # "A payment is due now": the day it was asked for is the first, not the day of the part after it.
+    if any(_DUE_NOW.search(clause) and not _DAY.search(clause) for sentence in _CLAUSES.split(said) for clause in sentence.split(",")):
+        days.append(received.isoformat())
     if not totals and count > 1 and amount is not None and max(every) > amount:
         # "$2,700 in three payments, the first of $900 is due": what is owed now is left as it was read.
         return None, "", MORE_THAN_THIS

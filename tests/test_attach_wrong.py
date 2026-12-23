@@ -2,6 +2,8 @@
 
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
+
 from controller_inbox import bills, invoices
 from controller_inbox.extract import extract_fields
 from controller_inbox.models import RawAttachment, RawMessage
@@ -113,3 +115,14 @@ def test_a_vendor_named_under_a_group_heading_keeps_the_senders_name(settings, s
 def test_a_title_in_two_languages_beside_the_name_is_still_a_title():
     text = "Jan de Vries Houtwerken B.V. | FACTUUR / INVOICE\nHavenweg 4, 3089 JK Rotterdam\nTotaal te betalen 10,00"
     assert invoices.vendor_name(text, set()).startswith("Jan de Vries Houtwerken")
+
+
+@pytest.mark.parametrize("greeting", ["Hi", "Hi,", "Hello,", "Hi Tina,", "Good morning,", "Dear Accounts,", "Hi all,"])
+def test_a_greeting_is_never_read_as_the_vendor(greeting):
+    body = f"{greeting}\n\nTwo invoices are due.\nInvoice 4101: $500.00 due January 8.\nInvoice 4102: $600.00 due January 15.\n\nThanks"
+    assert invoices.vendor_name(body, set(), "ar@oakjoinery.example") == ""
+
+
+@pytest.mark.parametrize("name", ["Hi Tech Electric", "Morning Star Farms", "Hello Print Co", "Dear & Sons Ltd"])
+def test_a_company_that_sounds_like_a_greeting_is_still_a_name(name):
+    assert invoices._name(name) == name
