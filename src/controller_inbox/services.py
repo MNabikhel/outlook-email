@@ -690,6 +690,11 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
     ``codes`` and confirm that."""
     if not store.has_email(email_id):
         raise Missing(email_id)
+    current = store.cost_coding(email_id)
+    # "Confirm code" on a page left open since before the codes were confirmed: what was saved then stays.
+    if codes is None and shown and current and current["status"] == "confirmed":
+        if [cost_codes.code_key(code) for code in shown] != [cost_codes.code_key(item["code"]) for item in current["codes"]]:
+            raise Invalid(notice="coding-already")
     try:
         if codes is None:
             cost_codes.confirm(store, settings, email_id, shown)

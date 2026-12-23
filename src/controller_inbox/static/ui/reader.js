@@ -526,6 +526,7 @@ function coding(d, ctx) {
       ctx.reload(true);
     } catch (error) {
       toast(error.message, { tone: "error" });
+      if (error.status === 400) ctx.reload(true); // shown as it is now
     }
   };
   let picker = null;
