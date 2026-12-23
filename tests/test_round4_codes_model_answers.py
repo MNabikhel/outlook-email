@@ -98,3 +98,73 @@ def test_an_amount_after_the_word_bill_is_not_taken_for_an_invoice_number(store,
     email = _bill(store, settings, "Hello,\nInvoice INV-5501 for $1,480.00 is due October 5, 2026.\nThanks")
     tasks = _read(email, settings, actions=[{"title": "Pay the Oakfield bill 1480 USD", "due": "2026-10-05"}])
     assert [title for title, _due, _source in tasks] == ["Pay the Oakfield bill 1480 USD"]
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Pay Oakfield $480.00",
+        "Pay Oakfield 480 USD",
+        "Enter INV 5501 into the system",
+        "Enter invoice No: 5501",
+        "Pay invoice no 5501",
+        "Submit invoice for approval",
+        "Arrange payment to Oakfield",
+        "Pay the invoice without delay",
+        "Pay the invoice for the call-out",
+    ],
+)
+@pytest.mark.parametrize("body, due", [(UNDATED, None), (DATED, "2026-10-05")])
+def test_more_ways_of_saying_pay_the_bill_are_still_one_task(store, settings, title, body, due):
+    email = _bill(store, settings, body)
+    (script,) = email.actions
+    _read(email, settings, actions=[{"title": title, "due": due}])
+    (task,) = email.actions
+    assert (task.id, task.title, task.source) == (script.id, title, "invoice")
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Pay attention to the payment terms on the invoice",
+        "Schedule a call about the invoice",
+        "Book a meeting to discuss the invoice",
+        "Review the invoice dispute",
+        "Hold payment on invoice INV-5501",
+        "Stop payment of the invoice",
+        "Call Oakfield about invoice INV-5501",
+    ],
+)
+def test_a_task_about_the_bill_is_not_the_task_to_enter_it(store, settings, title):
+    email = _bill(store, settings, DATED)
+    (script,) = email.actions
+    _read(email, settings, actions=[{"title": title, "due": "2026-10-05"}])
+    assert (script.id, script.title) in [(item.id, item.title) for item in email.actions]
+
+
+def test_a_year_in_the_subject_is_not_the_bills_number(store, settings):
+    email = _bill(store, settings, "Hello,\nAttached is our invoice for $480.00 for cleaning.\nThanks", subject="October 2026 cleaning")
+    (script,) = [item for item in email.actions if item.source == "invoice"]
+    assert "2026" in script.title
+    _read(email, settings, actions=[{"title": "Update the 2026 vendor list", "due": None}])
+    assert script.title in [item.title for item in email.actions]
+
+
+@pytest.mark.parametrize(
+    "body, summary",
+    [
+        ("Please pay by October 5.", "Oakfield wants payment for 2026 cleaning."),
+        ("Please see PO 77-4410.", "Oakfield sent PO 774410."),
+        ("Invoice 4500 123 is attached.", "Invoice 4500123 is attached."),
+    ],
+)
+def test_an_honest_number_written_another_way_is_not_made_up(store, settings, body, summary):
+    email = _bill(store, settings, body, subject="Cleaning")
+    _read(email, settings, summary=summary.replace("payment for", "the bill for"))
+    assert email.summary == summary.replace("payment for", "the bill for")
+
+
+def test_a_detail_that_is_not_words_is_not_shown(store, settings):
+    email = _bill(store, settings, DATED)
+    _read(email, settings, actions=[{"title": "Ask Dana about the cleaning", "detail": {"text": "x"}}])
+    assert [item.detail for item in email.actions if item.title.startswith("Ask")] == [""]

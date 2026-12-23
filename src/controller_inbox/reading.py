@@ -625,7 +625,7 @@ _THE_NTH = when_used(r"\b(\d{1,2})(?:st|nd|rd|th)\b", re.I)
 
 
 # An invoice or order number as a task or a summary names it: "invoice INV-9913", "PO #4411".
-_NUMBER_NAMED = when_used(r"(?i)\b(?:invoice|inv|bill|PO)\b[.:]?\s*(?:(?:#|no\.|number)\s*)?((?:[A-Z]{1,6}[- ]?)?\d{3}[\w-]*)")
+_NUMBER_NAMED = when_used(r"(?i)\b(?:invoice|inv|bill|PO)\b[.:]?\s*(?:(?:#|no\.|number)\s*)?((?:[A-Z]{1,6}-?|(?-i:[A-Z]{1,6}) )?\d{3}[\w-]*)")
 
 
 class _Message:
@@ -684,7 +684,7 @@ class _Message:
             return []
         files = [att.filename for att in self.email.attachments]
         written = " ".join([*self.parts, *files, *self.email.extracted.invoice_numbers, *self.email.extracted.po_numbers])
-        written += " " + written.replace(",", "")  # "bill 1200" of a message that writes $1,200.00
+        written += " " + re.sub(r"(?<=\d)[ ,-](?=\d)", "", written)  # "1200" of $1,200.00, "774410" of PO 77-4410
         return [number for number in named if any(digits not in written for digits in re.findall(r"\d{3,}", number))]
 
     def lacks_amounts(self, text: str) -> list[str]:
@@ -750,18 +750,34 @@ def _same_purpose(model: ActionItem, script: ActionItem) -> bool:
 
 def _names_numbers(named: str, title: str) -> bool:
     """Whether ``named`` names the invoice of the task ``title`` ("Code and enter invoice INV-7001 ($100.00)")."""
-    number = next((word for word in re.sub(r"\([^()]*\)$", "", title).split() if any(ch.isdigit() for ch in word)), "")
+    head = re.sub(r"\([^()]*\)$", "", title)
+    if title.startswith(("Code and enter", "Pay back", "Pay what", "Check ")):
+        # Digits in a subject ("October 2026 cleaning") or in a sender's name are not the bill's number.
+        head = re.sub(r"\bfrom .*?(?= for account |$)", "", head.split(": ", 1)[0])
+    number = next((word for word in head.split() if any(ch.isdigit() for ch in word)), "")
     return bool(number) and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", named, re.I) is not None
 
 
-# A task that enters or pays a bill, however it is worded ("Pay the Oakfield invoice"), and one that says not to.
+# A task that enters or pays a bill, however it is worded ("Pay the Oakfield invoice"), and one that says not to
+# or is about something else to do with it (a call, a dispute).
 _DOES_THE_BILL = when_used(
-    r"(?i)^\W*(?:please\s+)?(?:(?:review|check|verify)\s+and\s+)?(?:pay|approve|enter|code|post|process|schedule|book|record|settle|review)\b"
-    r".*\b(?:invoice|bill|payment)\b"
+    r"(?i)^\W*(?:please\s+)?(?:(?:review|check|verify)\s+and\s+)?"
+    r"(?:pay|approve|enter|code|post|process|schedule|book|record|settle|review|submit|arrange|(?:make|send)(?=\s+(?:the\s+|a\s+)?payment))\b"
 )
+_BILL_WORD = when_used(r"(?i)\b(?:invoice|inv|bill|payment)\b")
 _NOT_TO = when_used(
-    r"(?i)\b(?:no(?!\.)|not|never|nothing|already|ignore|disregard|delete|remove|skip|cancel\w*|void|without|as\s+(?:paid|done))\b|n['’]t\b"
+    r"(?i)\b(?:no(?!\.|:|\s*[#\d])|not|never|nothing|already|ignore|disregard|delete|remove|skip|cancel\w*|void|without(?!\s+(?:delay|fail))"
+    r"|stop|hold|withhold|dispute\w*|attention|meeting|call(?![ -]?outs?\b)|scam|fraud\w*|paid|as\s+done)\b|n['’]t\b"
 )
+
+
+def _does_bill(title: str, script: str) -> bool:
+    """Whether ``title`` enters or pays the bill of the task ``script``: it says invoice, bill or payment, or its amount."""
+    if not _DOES_THE_BILL.search(title):
+        return False
+    figure = re.search(r"\(([^()]*)\)$", script)
+    amounts = {number.value for number in answer_check.numbers_in(figure.group(1))} if figure else set()
+    return bool(_BILL_WORD.search(title)) or any(number.value in amounts for number in answer_check.numbers_in(title))
 
 
 def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, keep_open: bool = False) -> list[ActionItem]:
@@ -807,7 +823,7 @@ def _with_user_tasks(previous: list[ActionItem], model: list[ActionItem], *, kee
         for n, item in enumerate(out):
             if item.id in claimed or item.due_date not in (None, old.due_date) or _NOT_TO.search(item.title):
                 continue
-            if _names_numbers(item.title, old.title) or (not several and _DOES_THE_BILL.search(item.title)):
+            if _names_numbers(item.title, old.title) or (not several and _does_bill(item.title, old.title)):
                 out[n] = stands_for(item, old)
                 break
     rest = [item for item in previous if item.id not in claimed]
@@ -863,7 +879,7 @@ def _actions_from_model(
         if not title or key in seen or _NO_TASK.fullmatch(title):
             continue
         seen.add(key)
-        detail = str(raw.get("detail") or "")[:500]
+        detail = _said(raw.get("detail"))[:500]
         if lacks is not None and (wrong := lacks(title)):
             if made_up is not None:
                 made_up.append(wrong)
