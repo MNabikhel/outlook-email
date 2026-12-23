@@ -875,6 +875,8 @@ _BY_DIRECT_DEBIT = when_used(
     r"\binstal+ments?\b(?:[^.;]|\.(?=\d)){0,60}?\bby\s+direct\s+debit\b",
     re.IGNORECASE,
 )
+# Said anywhere in such a notice, it is yours after all: it bounced, or something is wanted of you first.
+_DEBIT_TROUBLE = when_used(r"\b(?:failed|unpaid|unsuccessful|rejected|declined|bounced|(?:was|been)\s+returned|could\s+not|couldn't|unable\s+to)\b|\bplease\s+(?:check|confirm|update|sign|return|approve|complete|provide|send|pay)\b", re.IGNORECASE)
 _NOT_ENROLLED = when_used(r"\bnot\s+(?:\w+\s+)?enrolled\b|\bto\s+(?:be\s+)?enroll|\benroll\s+(?:in|now|today)\b|\bsign\s+up\b|\bset\s+up\b|\bsave\b|\bavoid\b|\bswitch\b|\b(?:cancel\w*|ends|ended|failed|declined|starts?|begins?)\b|\bnext\s+(?:bill|statement)\b", re.IGNORECASE)
 
 
@@ -893,9 +895,10 @@ def pays_itself(own: str) -> bool:
     """Whether a bill's notice says it is paid without anyone doing it: AutoPay is on, or the bank account is debited.
     Not an offer to sign up for it, nor a payment that failed."""
     text = _straight(own)
-    numbered = bool(re.search(r"(?i)\binvoice\b", text))
+    parts = sentences(text)
+    mine = bool(re.search(r"(?i)\binvoice\b", text)) or any(_DEBIT_TROUBLE.search(part) and not _A_CONDITION.search(part) for part in parts)
     return any(
-        (_PAYS_ITSELF.search(part) or (not numbered and _BY_DIRECT_DEBIT.search(part))) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in sentences(text)
+        (_PAYS_ITSELF.search(part) or (not mine and _BY_DIRECT_DEBIT.search(part))) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in parts
     )
 
 

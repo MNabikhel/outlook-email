@@ -55,3 +55,16 @@ def test_a_supplier_who_wants_a_po_number_and_their_money_stays_on_bills(drop, b
 )
 def test_the_day_before_a_bank_holiday_that_is_named(said, sent, day):
     assert the_day(said, as_of=date.fromisoformat(sent)) == day
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Your payment of £88.40 will be taken by Direct Debit again on 6 January. The first attempt was returned unpaid.",
+        "Your Direct Debit for £88.40 was returned unpaid. We will collect £88.40 by Direct Debit on 6 January, plus a £12 charge.",
+        "We will take £88.40 by Direct Debit on 6 April. Please check your bank details are up to date and confirm them by 30 March.",
+    ],
+)
+def test_a_direct_debit_that_bounced_or_wants_something_of_you_is_still_yours(drop, body):  # noqa: F811
+    email = drop("Direct Debit", body, sender="Severn Energy <billing@severnenergy.co.uk>")
+    assert tasks(email), (email.category, email.flags)
