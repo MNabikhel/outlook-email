@@ -731,6 +731,19 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         heard[which] = [event for n, event in enumerate(everything) if event["by"] == "you" or not any(event["email_id"] == before["email_id"] and event["at"] == before["at"] for before in everything[:n])]
         for root in {bill["_kin"] for bill in same}:
             kin.setdefault(root, []).append(which)
+    # The vendors behind each number: two can use one number, and what you set on one's bill says nothing of the other's.
+    vendors: dict[str, list[list[dict[str, Any]]]] = {}
+    for bill in pool:
+        if bill["_number"]:
+            theirs = vendors.setdefault(bill["_number"], [])
+            joined = [group for group in theirs if any(_one_vendor(bill, other) for other in group)]
+            vendors[bill["_number"]] = [group for group in theirs if group not in joined] + [[bill, *(one for group in joined for one in group)]]
+    of_vendor = {id(bill): n for theirs in vendors.values() for n, group in enumerate(theirs) for bill in group}
+
+    def another_vendors(here: list[dict[str, Any]], there: list[dict[str, Any]]) -> bool:
+        pairs = [(bill, other) for bill in here for other in there]
+        return bool(pairs) and all(bill["_number"] and bill["_number"] == other["_number"] and of_vendor[id(bill)] != of_vendor[id(other)] for bill, other in pairs)
+
     # A hold on one of them is on its revised one, and on the one it was revised from, for as long as it stands there;
     # lifted on one, it is over on all.
     def taken(which: tuple[str, str], kinds: str, events_of) -> list[dict[str, Any]]:
@@ -739,6 +752,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             {**event, "on": _which(copies[other][0], today)}
             for other in kin.get(copies[which][0]["_kin"], ()) if other != which
             for event in events_of(other) if event["kind"] == kinds and (event["by"] == "you" or (event["email_id"], event["at"]) not in said_here)
+            # What you set on a bill's own row stays with that vendor's.
+            and not ("mark" in event and another_vendors(copies[which], copies[other]))
             # Not to the other vendor's bill with the same number, when the note says whose it is about.
             and not any((bill["id"], bill["key"]) in event.get("spared", ()) for bill in copies[which])
         ]

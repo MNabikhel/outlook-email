@@ -457,9 +457,6 @@ def between(store: Store, settings: Settings, mails: list[Mail], truth: list[Bil
                 services.mark_bill(store, settings, row["id"], row["key"], "", TODAY)
                 bill.done, bill.not_bill = was
                 did[-1] += ", undone"
-        elif action == "hold" and sum(one.number == bill.number for one in truth) > 1:
-            did.pop()  # a hold on a number two vendors use is being put right elsewhere
-            continue
         elif action == "hold":
             services.mark_paying(store, settings, row["id"], row["key"], "hold", TODAY)
             bill.on_hold = True
@@ -594,6 +591,28 @@ def shared(tmp_path_factory):
 def test_every_page_agrees_with_how_the_mailbox_was_made(shared, seed):
     store, settings = shared
     assert one_box(store, settings, seed)[1] == []
+
+
+@pytest.mark.parametrize("held", [0, 1, 2])
+def test_your_hold_on_one_vendors_bill_leaves_the_others_with_that_number_to_pay(shared, held):
+    store, settings = shared
+    store.clear_mail()
+    due, issued = TODAY + timedelta(days=10), TODAY - timedelta(days=9)
+    theirs = [("Lakeside Telecom", "USD", Decimal("100.00")), ("Nordwind Logistik", "EUR", Decimal("201.00")), ("Alder Freight", "EUR", Decimal("302.00"))]
+    truth = [Bill("LT-4007", vendor, currency, amount, due, mails=[f"two-{n}"]) for n, (vendor, currency, amount) in enumerate(theirs)]
+    mails = [Mail(bill.mails[0], NOW - timedelta(days=9 - n), (bill.vendor, address(bill.vendor)), "Invoice LT-4007",
+                  f"Invoice number: LT-4007\nInvoice date: {day(issued)}\nAmount due: {money(bill.amount, bill.currency)}\nDue date: {day(due)}", f"c-two-{n}")
+             for n, bill in enumerate(truth)]
+    feed(store, settings, mails)
+    row = row_of(store, settings, truth[held])
+
+    services.mark_paying(store, settings, row["id"], row["key"], "hold", TODAY)
+    truth[held].on_hold = True
+    assert differences(store, settings, mails, truth) == []
+
+    services.mark_paying(store, settings, row["id"], row["key"], "lifted", TODAY)
+    truth[held].on_hold = False
+    assert differences(store, settings, mails, truth) == []
 
 
 def main(first: int, last: int) -> None:
