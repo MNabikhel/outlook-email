@@ -524,12 +524,21 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     );
   }
 
+  /* Answers link to a file by its place in the list, which changed. */
+  function renumber(list, id, now) {
+    for (const turn of list)
+      for (const source of turn.sources || [])
+        if (source.id === `chat-${id}`) for (const file of source.files || []) file.n = now.find((each) => each.name === file.name)?.n || 0;
+  }
+
   async function removeFile(file) {
     const id = chatId;
     try {
       const reply = await postJSON(`/chats/${encodeURIComponent(id)}/files/${Number(file.n)}/delete`);
       if (id !== chatId) return;
       files = reply.files || [];
+      renumber(turns, id, files);
+      renderLog();
       if (live && live.turns === turns) live.files = files;
       renderFiles();
       news(id);
@@ -569,7 +578,56 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   /* ---------- Conversations ---------- */
 
-  function remember(id) {
+  /* Words typed and not sent belong to the conversation they were typed in ("" is a new one). The box shows the
+     words of the conversation shown; the others wait here, in this tab only. */
+  let boxOf = chatId;
+
+  function drafts(change) {
+    try {
+      const kept = JSON.parse(sessionStorage.getItem(TYPED_KEY)) || {};
+      if (change) {
+        change(kept);
+        sessionStorage.setItem(TYPED_KEY, JSON.stringify(kept));
+      }
+      return kept;
+    } catch (error) {
+      return {}; // no storage: nothing is kept
+    }
+  }
+
+  const putAway = () =>
+    drafts((kept) => {
+      if (input.value.trim()) kept[boxOf || ""] = { text: input.value, about: put ? { lead: put } : null };
+      else delete kept[boxOf || ""];
+    });
+
+  function takeOut() {
+    const typed = drafts()[boxOf || ""];
+    drafts((kept) => delete kept[boxOf || ""]);
+    input.value = typed?.text || "";
+    put = typed?.about?.lead || "";
+    requestAnimationFrame(grow); // the box is as tall as the words in it
+  }
+
+  function boxFor(id) {
+    if ((id || "") === (boxOf || "")) return;
+    putAway();
+    boxOf = id;
+    takeOut();
+  }
+
+  /** A question that didn't get there goes back to its conversation's box, in front of what was typed since. */
+  function giveBack(id, question) {
+    const joined = (typed) => (typed?.trim() ? `${question}\n${typed}` : question);
+    if ((id || "") !== (boxOf || "")) return drafts((kept) => (kept[id || ""] = { text: joined(kept[id || ""]?.text), about: null }));
+    input.value = joined(input.value);
+    grow();
+  }
+
+  /** ``same``: the conversation shown has only now got its number. */
+  function remember(id, { same = false } = {}) {
+    if (same) boxOf = id;
+    else boxFor(id);
     chatId = id;
     store.set(CHAT_KEY, id || null);
   }
@@ -644,6 +702,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   function load(id) {
     const mine = ++loadRound;
     clearTimeout(lookTimer);
+    boxFor(id); // at once: what is typed while it loads is this conversation's
     loaded = false;
     const done = (async () => {
       let problem = "";
@@ -751,6 +810,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     questionNo = questionId();
     const watch = watchAnswer(answer, paint);
     let refused = "";
+    let taken = false; // CloseDesk has the question
+    let failed = false;
     let lost = false; // the page is being left, or CloseDesk stopped: the answer may still be on its way
     try {
       await postStream(
@@ -759,11 +820,12 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         (event) => {
           switch (event.type) {
             case "chat":
+              taken = true;
               talk.id = event.id;
               asked.set(event.id);
               if (event.title) talk.title = event.title;
               if (onScreen()) {
-                remember(event.id);
+                remember(event.id, { same: true });
                 title.textContent = talk.title;
               }
               news(event.id);
@@ -839,6 +901,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       );
     } catch (error) {
       lost = error.name !== "AbortError" && !(error.status > 0);
+      failed = true;
       if (error.name === "AbortError") answer.stopped = true;
       // Another answer is being written (409), or the database could not take the question (503): nothing was asked.
       else if (error.status === 409 || error.status === 503) refused = error.message;
@@ -862,6 +925,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       if (chatId) look(chatId);
       return;
     }
+    if (failed && !taken) giveBack(talk.id, question);
     if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
     news(talk.id);
     if (onScreen()) {
@@ -983,6 +1047,12 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     const other = Boolean(live && live.id !== id);
     if (live && !other) stop();
     const at = [...historyList.querySelectorAll(".chat-history-item")].findIndex((row) => row.dataset.id === id);
+    // Its words go with it.
+    drafts((kept) => delete kept[id]);
+    if (id === boxOf) {
+      input.value = "";
+      grow();
+    }
     if (id === chatId) newChat({ keepAnswer: other });
     await showHistory();
     focusRow(at);
@@ -1087,25 +1157,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     }
   });
 
-  try {
-    const typed = JSON.parse(sessionStorage.getItem(TYPED_KEY));
-    sessionStorage.removeItem(TYPED_KEY);
-    if (typed?.text) {
-      input.value = typed.text;
-      requestAnimationFrame(grow); // the box is as tall as the words in it
-      put = typed.about?.lead || "";
-    }
-  } catch (error) {
-    /* no storage: the box starts empty */
-  }
-  window.addEventListener("pagehide", () => {
-    try {
-      if (input.value.trim()) sessionStorage.setItem(TYPED_KEY, JSON.stringify({ text: input.value, about: put ? { lead: put } : null }));
-      else sessionStorage.removeItem(TYPED_KEY);
-    } catch (error) {
-      /* no storage */
-    }
-  });
+  takeOut();
+  window.addEventListener("pagehide", putAway);
 
   renderScope();
   renderStatus();
