@@ -838,13 +838,17 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
     return not day or len(bills) == 1 or a_part or all(items[n].due_date and items[n].due_date <= day for n in bills)
 
 
+# What ``follow_ups`` adds to the title of a task whose day a later email moved.
+MOVED_TITLE = when_used(r" \(now \w{3} \w{3} \d{1,2}\)$")
+
+
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
     """When an email is read again, a task it still asks for keeps its id and what the user did with it:
     a snoozed task stays snoozed instead of coming back as a new open one. A task
     the user snoozed or finished is kept even when the new reading doesn't ask for it. A task's title carries the
     invoice number and amount, so a file that arrives later can retitle it: as in ``teach._same_tasks``, the one
     task of a kind left over is the same task as the one new task of that kind."""
-    held = {item.title.strip().lower(): item for item in stored}
+    held = {MOVED_TITLE.sub("", item.title).strip().lower(): item for item in stored}
     pairs: dict[int, ActionItem] = {}
     for n, item in enumerate(fresh):
         old = held.pop(item.title.strip().lower(), None)
@@ -860,7 +864,7 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
             continue
         same = [old for old in held.values() if old.source == item.source]
         if len(same) == 1 and sum(1 for m, other in enumerate(fresh) if m not in pairs and other.source == item.source) == 1:
-            pairs[n] = held.pop(same[0].title.strip().lower())
+            pairs[n] = held.pop(MOVED_TITLE.sub("", same[0].title).strip().lower())
     kept = [
         replace(item, id=pairs[n].id, status=pairs[n].status, created_at=pairs[n].created_at) if n in pairs else item
         for n, item in enumerate(fresh)

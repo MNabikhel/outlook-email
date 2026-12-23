@@ -9,7 +9,7 @@ import re
 from datetime import date
 
 from controller_inbox import mail_words
-from controller_inbox.actions import received_day
+from controller_inbox.actions import MOVED_TITLE, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, doubted
@@ -101,7 +101,8 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
             return
         day = found.pop()
         task = asks[0][1]
-        store.settle_task(task.id, due=day, detail=f"{task.detail.partition(' Moved to ')[0]} Moved to {_said(date.fromisoformat(day))}: {name} wrote so on {_said(sent)}.")
+        said = _said(date.fromisoformat(day))  # in the title too, which may name the old day
+        store.settle_task(task.id, due=day, title=f"{MOVED_TITLE.sub('', task.title)} (now {said})", detail=f"{task.detail.partition(' Moved to ')[0]} Moved to {said}: {name} wrote so on {_said(sent)}.")
     else:
         return
     for source in {task.source for task in later.actions if task.source not in ("invoice", "meeting")}:

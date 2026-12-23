@@ -143,3 +143,11 @@ def test_month_end_lists_what_is_left_of_a_close_calendar(store, settings):
     page = month_end.view(month_end.board(store, settings, today, datetime(2027, 2, 1).date()))
     said = str(page)
     assert "Bank recs (from Lena Ortiz), due" in said and "Flux commentary (from Lena Ortiz), due" in said
+
+
+def test_a_moved_task_says_its_new_day_and_is_still_the_same_task(store, settings):
+    two(store, settings, "Actually I need it by Wednesday noon.")
+    [(title, _day)] = open_tasks(store)
+    assert title.endswith("(now Wed Feb 24)"), title
+    mail(store, settings, "a", "Dana, please send me the P&L and balance sheet by Thursday.", subject="Board deck numbers")
+    assert open_tasks(store) == [(title, "2027-02-24")]
