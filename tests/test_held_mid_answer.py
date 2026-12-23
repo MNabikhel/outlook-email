@@ -277,3 +277,15 @@ def test_an_account_kept_back_until_you_answer_is_warned_of(body):
 ])
 def test_other_things_to_come_are_not(body):
     assert not trick_shapes.another_account(body)
+
+
+@pytest.mark.parametrize("sender", ["billing@cascadepackaging.com", "ar@cascadepackaging.com"])
+def test_a_later_email_with_a_held_emails_file_is_cautioned_not_held(store, settings, sender):
+    _known(store, settings)
+    files = [("CP-1.txt", b"Cascade Packaging\nINVOICE CP-1\nTotal due: $90.00")]
+    _put_to(store, settings, "h1", subject="Invoice CP-1", sender="billing@cascadepackaging.com", body="Invoice attached.", files=files, minutes=90)
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    again = _put_to(store, settings, "a1", subject="Invoice CP-1 again", sender=sender, body="Invoice attached again.", files=files, minutes=10)
+    assert "payment_caution" in again.flags and "fraud_risk" not in again.flags
+    record_fraud_verdict(store, settings, "h1", verdict="safe")
+    assert "payment_caution" not in store.get_email("a1").flags
