@@ -226,13 +226,20 @@ def load(settings) -> Codebook:
         if stamp in _cache:
             return _cache[stamp]
     book = Codebook(files=[path.name for path in files])
-    seen: set[str] = set()
+    seen: dict[str, str] = {}
+    twice: dict[str, str] = {}
     for path in files:
         try:
-            _read_workbook(path, book, seen)
+            _read_workbook(path, book, seen, twice)
         except Exception as exc:  # a workbook open in Excel or damaged: say so, keep the rest
             book.unread = book.unread or isinstance(exc, OSError)
             book.warnings.append(f"{path.name} couldn't be read ({exc.__class__.__name__}). Close it in Excel and check again.")
+    if twice:
+        said = "; ".join(list(twice.values())[:3]) + ("; and more" if len(twice) > 3 else "")
+        book.warnings.append(
+            f"{len(twice)} code{'s are' if len(twice) != 1 else ' is'} listed more than once with different descriptions, "
+            f"and only the first of each is used: {said}."
+        )
     # One that Excel had open can be read once it is closed, with nothing in the file changed: never kept.
     if stamp is not None and not book.unread:
         with _cache_lock:
@@ -241,7 +248,7 @@ def load(settings) -> Codebook:
     return book
 
 
-def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
+def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict[str, str]) -> None:
     from openpyxl import load_workbook
 
     workbook = load_workbook(path, read_only=True, data_only=True)
@@ -270,12 +277,14 @@ def _read_workbook(path: Path, book: Codebook, seen: set[str]) -> None:
                 if not _segments(code) or code.startswith("#") or not any(ch.isdigit() for ch in code):
                     continue
                 key = code_key(code)
-                if key in seen:
-                    continue
-                seen.add(key)
-                numbers += loose
                 said = row[describe].value if describe < len(row) else None
                 description = str(said).strip() if said is not None else ""
+                if key in seen:
+                    if description and seen[key] and description.casefold() != seen[key].casefold():
+                        twice.setdefault(key, f'{code} ("{seen[key]}", not "{description}")')
+                    continue
+                seen[key] = description
+                numbers += loose
                 book.codes.append(CostCode(code, description, loose))
         if numbers:
             book.warnings.append(

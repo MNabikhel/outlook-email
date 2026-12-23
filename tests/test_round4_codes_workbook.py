@@ -37,3 +37,10 @@ def test_a_whole_number_has_dropped_no_zeros(tmp_path):
 def test_repeated_headings_and_cells_that_are_no_code_are_left_out(tmp_path):
     rows = [HEAD, ["Rent", "1100.6110"], ["Old", "#REF!"], ["New one", "TBD"], [None, "Total"], HEAD, ["Fuel", "1100.6120"]]
     assert [code.code for code in _load(tmp_path, rows).codes] == ["1100.6110", "1100.6120"]
+
+def test_a_code_listed_twice_for_different_things_is_said(tmp_path):
+    rows = [["Phase Code", "Cost Type", "Description"], ["03300", "M", "Concrete materials"], ["03300", "L", "Concrete labour"], ["03400", "M", "Steel"], ["03400", "M", "Steel"]]
+    book = _load(tmp_path, rows)
+    assert [code.code for code in book.codes] == ["03300", "03400"]
+    [warning] = book.warnings
+    assert "03300" in warning and "03400" not in warning and "Concrete materials" in warning
