@@ -881,9 +881,10 @@ def asks_if_paid(question: str) -> bool:
 _NOT_SENT = when_used(
     rf"\b(?:who|anyone|anybody|everyone|{_VENDORS})\b[^?.!\n]{{0,30}}\b(?:(?:has|have|had|did)(?:n['’]?t|\s+not)\s+(?:yet\s+)?(?:sen[dt]|billed|invoiced|bill|invoice|submit(?:ted)?)|still\s+(?:needs?|has|have)\s+to\s+(?:send|bill|invoice|submit))\b", _I)
 # "Which bills are missing?", "which bills haven't come?", "what bills are we still waiting for?", "what hasn't come that
-# usually does?". Not a bill that is missing something ("a due date").
+# usually does?". Not a bill that is missing something ("a due date"), nor "which invoices are missing?": that one asks how
+# the invoices stand.
 _NOT_HERE = when_used(
-    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:missing(?=\s*(?:\?|$|this\s+month|for\s+\w+))|not\s+(?:here|in)\b)|"
+    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:(?<!invoices are )(?<!invoices are still )(?<!invoice is )(?<!invoice is still )missing(?=\s*(?:\?|$|this\s+month|for\s+\w+))|not\s+(?:here|in)\b)|"
     r"(?:(?:has|have|did)(?:n['’]?t|\s+not))\s+(?:yet\s+)?(?:come|arrived?|shown?\s+up|been\s+received)|(?:am\s+I|are\s+we)\s+(?:still\s+)?(?:waiting\s+(?:for|on)|missing))\b|"
     r"\b(?:hasn['’]?t|has\s+not|haven['’]?t|have\s+not|didn['’]?t)\s+(?:come|arrived?|shown?\s+up)\b[^?.!\n]{0,20}\bthat\s+usually\b|^\s*(?:any\s+)?missing\s+(?:bills|invoices)\s*\??\s*$", _I)
 NOT_COME = ("CloseDesk can't tell what hasn't come for sure: it only sees the mail that did. **Month-end**, in the left menu, lists the vendors who bill every month "
