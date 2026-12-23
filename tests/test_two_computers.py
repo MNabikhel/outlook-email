@@ -7,7 +7,7 @@ import json
 import os
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -183,7 +183,7 @@ def test_a_laptop_that_wakes_and_finds_another_computer_there_says_so_until_it_i
     ],
 )
 def test_a_synced_folder_is_warned_about(folder, platform, extra, where):
-    said = sf.place_warning(Path(folder), platform=platform, env=extra, home=Path("/home/ann"), mounts="")
+    said = sf.place_warning(PurePosixPath(folder), platform=platform, env=extra, home=PurePosixPath("/home/ann"), mounts="")
     assert where in said and "move" in said
 
 
@@ -199,14 +199,15 @@ def test_a_synced_folder_is_warned_about(folder, platform, extra, where):
     ],
 )
 def test_a_folder_that_only_sounds_like_one_is_not(folder):
-    assert sf.place_warning(Path(folder), platform="linux", env={"OneDrive": ""}, home=Path("/home/ann"), mounts="") == ""
+    assert sf.place_warning(PurePosixPath(folder), platform="linux", env={"OneDrive": ""}, home=PurePosixPath("/home/ann"), mounts="") == ""
 
 
 def test_a_dropbox_kept_somewhere_else_is_known_by_its_own_note(tmp_path):
     home = tmp_path / "home"
     (home / ".dropbox").mkdir(parents=True)
     (home / ".dropbox" / "info.json").write_text(json.dumps({"business": {"path": str(tmp_path / "Team files")}}))
-    said = sf.place_warning(tmp_path / "Team files" / "CloseDesk", platform="linux", env={}, home=home, mounts="")
+    platform = "win32" if os.name == "nt" else "linux"
+    said = sf.place_warning(tmp_path / "Team files" / "CloseDesk", platform=platform, env={}, home=home, mounts="", drive_type=lambda root: 3)
     assert "Dropbox" in said
 
 
@@ -226,7 +227,7 @@ MAC_MOUNTS = "/dev/disk3s1 on / (apfs, local)\n//ann@srv/acc on /Volumes/Acc Tea
     ],
 )
 def test_a_network_drive_is_warned_about_on_mac_and_linux(folder, platform, mounts, network):
-    said = sf.place_warning(Path(folder), platform=platform, env={}, home=Path("/home/ann"), mounts=mounts)
+    said = sf.place_warning(PurePosixPath(folder), platform=platform, env={}, home=PurePosixPath("/home/ann"), mounts=mounts)
     assert ("network drive" in said) is network
 
 
