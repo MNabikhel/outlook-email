@@ -672,6 +672,25 @@ def test_a_hold_on_one_clients_workbook_bill_leaves_the_other_clients_to_pay(sha
     assert differences(store, settings, mails, truth) == []
 
 
+def test_another_vendors_same_number_doesnt_carry_a_hold_to_the_other_client(shared):
+    store, settings = shared
+    store.clear_mail()
+    due, issued = TODAY + timedelta(days=10), TODAY - timedelta(days=9)
+    truth = [Bill("BC-4049", "Granite Rentals", "EUR", Decimal("5897.74"), due, mails=["other"])]
+    truth += [Bill("BC-4049", "Brightline Cleaning", "USD", Decimal(amount), due, mails=[f"client-{n}"], client=client, form="xlsx")
+              for n, (client, amount) in enumerate(zip(CLIENTS, ("454.87", "8145.64")))]
+    mails = [Mail(bill.mails[0], NOW - timedelta(days=9 - n), (bill.vendor, address(bill.vendor)), "Invoice BC-4049", "The invoice is attached.", f"c-{n}",
+                  files=[attached([bill.vendor, "INVOICE", *([f"Bill to: {bill.client}"] if bill.client else []), "Invoice number: BC-4049", f"Invoice date: {day(issued)}",
+                                   f"Amount due: {money(bill.amount, bill.currency)}", f"Due date: {day(due)}"], "Invoice BC-4049", bill.form)])
+             for n, bill in enumerate(truth)]
+    feed(store, settings, mails)
+    row = row_of(store, settings, truth[2])
+
+    services.mark_paying(store, settings, row["id"], row["key"], "hold", TODAY)
+    truth[2].on_hold = True
+    assert differences(store, settings, mails, truth) == []
+
+
 def main(first: int, last: int) -> None:
     settings = settings_in(Path(tempfile.mkdtemp(prefix="random-mail-")))
     store = Store(settings.db_path)

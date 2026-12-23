@@ -31,7 +31,7 @@ from collections.abc import Collection, Iterable
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import company, fraud, links
+from controller_inbox import company, fraud, invoices, links
 from controller_inbox.clock import aware_utc
 from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
@@ -783,6 +783,9 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         pairs = [(bill, other) for bill in here for other in there]
         return bool(pairs) and all(bill["_number"] and bill["_number"] == other["_number"] and of_vendor[id(bill)] != of_vendor[id(other)] for bill, other in pairs)
 
+    def another_clients(here: list[dict[str, Any]], there: list[dict[str, Any]]) -> bool:
+        return all(invoices.other_customer(bill["_for"], other["_for"]) for bill in here for other in there)
+
     # A hold on one of them is on its revised one, and on the one it was revised from, for as long as it stands there;
     # lifted on one, it is over on all.
     def taken(which: tuple[str, str], kinds: str, events_of) -> list[dict[str, Any]]:
@@ -792,7 +795,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             for other in kin.get(copies[which][0]["_kin"], ()) if other != which
             for event in events_of(other) if event["kind"] == kinds and (event["by"] == "you" or (event["email_id"], event["at"]) not in said_here)
             # What you set on a bill's own row stays with that vendor's.
-            and not ("mark" in event and another_vendors(copies[which], copies[other]))
+            # Nor to another client's: a third bill with the number, which names no client, can make the two kin.
+            and not ("mark" in event and (another_vendors(copies[which], copies[other]) or another_clients(copies[which], copies[other])))
             # Not to the other vendor's bill with the same number, when the note says whose it is about.
             and not any((bill["id"], bill["key"]) in event.get("spared", ()) for bill in copies[which])
         ]
