@@ -19,3 +19,8 @@ def _tasks(store, settings, subject, body):
 def test_please_bank_it_today_is_due_today(store, settings):
     body = "Marta, Sunday's collection came to $2,314.00. The counters' sheet is on your desk. Please bank it today."
     assert [task.due_date for task in _tasks(store, settings, "Sunday collection", body)] == ["2027-03-09"]
+
+
+def test_mrs_does_not_end_the_sentence(store, settings):
+    titles = [task.title for task in _tasks(store, settings, "Flowers", "Marta, please reimburse Mrs. Kelly $45 for the altar flowers.")]
+    assert titles == ["Marta, please reimburse Mrs. Kelly $45 for the altar flowers."]

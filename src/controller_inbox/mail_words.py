@@ -14,9 +14,10 @@ from functools import lru_cache
 
 from controller_inbox.patterns import when_used
 
-# A sentence ends at ".", "!" or "?", but not at a month's short form: "by Oct. 15, 2026" is one date.
+# A sentence ends at ".", "!" or "?", but not at a month's short form ("by Oct. 15, 2026" is one date) or a title
+# before a name ("reimburse Mrs. Kelly").
 SENTENCE_SPLIT = when_used(
-    r"(?<=[.!?])(?<!\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)(?<!\bsept\.)\s+|\n+", re.IGNORECASE
+    r"(?<=[.!?])(?<!\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)\.)(?<!\bsept\.)(?<!\bmr\.)(?<!\bmrs\.)(?<!\bms\.)(?<!\bdr\.)(?<!\bfr\.)(?<!\brev\.)\s+|\n+", re.IGNORECASE
 )
 # Mail programs break long lines at about 72 characters: a long line that ends mid-sentence goes on in the next one,
 # unless that starts a list item or a line of its own ("Owen - bank recs by Friday").
