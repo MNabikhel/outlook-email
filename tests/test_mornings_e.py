@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ndjson_events
 
-from controller_inbox import later, mail_words
+from controller_inbox import assistant, later, mail_words
 from controller_inbox.digest import build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
@@ -147,3 +147,8 @@ def test_a_day_asked_for_is_kept_beside_money_already_spent(body, day):
 ])
 def test_a_number_before_a_word_that_only_starts_like_a_month_is_no_day(text):
     assert not mail_words._DUE_THEN.search(text) and mail_words._DUE_THEN.search("Fees are due on 2 Sept.")
+
+
+@pytest.mark.parametrize("question", ["What's on later?", "what is on later?"])
+def test_what_is_on_later_asks_of_the_day_not_of_later(question):
+    assert not assistant._WHAT_IS_AWAY.fullmatch(question)

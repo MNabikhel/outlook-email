@@ -1951,7 +1951,7 @@ class CameIn:
 # "What have I put away for later?", "what's in Later?": the mail itself, not mail with the word "later" in it.
 _WHAT_IS_AWAY = when_used(
     r"\W*(?:(?:and|so|ok|okay|please|show\s+me|list|tell\s+me)\W+)*(?:(?:what|which)(?:\s+(?:e-?mails?|mail))?\s+(?:(?:have|did)\s+(?:i|we)\s+(?:put\s+(?:away|off|in(?:to)?\s+later|aside)|snooze[d]?)(?:\s+(?:for|until)\s+later)?|"
-    r"(?:is|are)\s+(?:(?:in|on)\s+later|put\s+(?:away|off)(?:\s+(?:for|until)\s+later)?|snoozed))|what(?:'|\u2019)?s\s+(?:in|on)\s+later|(?:my\s+)?later\s+(?:list|folder|e-?mails?))\W*", re.IGNORECASE)
+    r"(?:is|are)\s+(?:in\s+later|put\s+(?:away|off)(?:\s+(?:for|until)\s+later)?|snoozed))|what(?:'|\u2019)?s\s+in\s+later|(?:my\s+)?later\s+(?:list|folder|e-?mails?))\W*", re.IGNORECASE)
 
 
 @dataclass
