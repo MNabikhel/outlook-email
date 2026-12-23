@@ -45,7 +45,11 @@ _NOT_THE_DAY = when_used(r"\b(?:discount|save|was|previous|prior|instal?ments?|i
 _NUMERIC = when_used(r"(\d{1,2})([/.])(\d{1,2})[/.](\d{2,4})")
 _BODY_SUM = when_used(r"(?:\binvoice\b[^.;\n$]{0,40}?\b(?:for|of|totall?ing|in\s+the\s+amount\s+of)|\b(?:amount|total|balance)\s+(?:due|owed|payable)(?:\s+(?:is|of))?)[ \t:]*" + _MARKS + "(" + _FIG + ")", re.I)
 # A sentence about another paper, or money already paid: its sum is no second total of this one.
-_ANOTHERS = when_used(r"\b(?:previous|prior|earlier|last|other|paid|credit|deposit|quote|estimate|statement)\b", re.I)
+_ANOTHERS = when_used(r"\b(?:previous|prior|earlier|last|other|paid|credit|deposit|quote|estimate|statement|(?:all|open)\s+invoices)\b", re.I)
+# An invoice named by its number: a sum said of another number is not this bill's.
+_BILL_NAMED = when_used(r"\binvoice[\s#:]*(?:(?:no\.?|number)[\s#:]*)?([A-Z0-9/-]*\d[A-Z0-9/-]*)", re.I)
+# Something else that has a day of its own: a return, a claim, the next bill, a payment that drafts itself.
+_OTHER_THING = when_used(r"(?i)\b(?:returns?|claims?|disputes?|next|auto-?pay|automatic(?:ally)?|rsvp|repl(?:y|ies)|renewals?|registration|forms?|reports?)\b")
 _AFTER_DAY = when_used(r"\b(?:after|if\s+paid\s+after|if\s+received\s+after)[ \t]+(" + _DAY + r")[^\n$\d]{0,30}?" + _MARKS + "(" + _FIG + ")", re.I)
 
 
@@ -105,7 +109,7 @@ def _item_rows(text: str) -> tuple[list[int], list[int]]:
     return rows, printed
 
 
-def total_notes(text: str, body: str, amount: float, today: date, received: date, amount_text: str) -> list[str]:
+def total_notes(text: str, body: str, amount: float, today: date, received: date, amount_text: str, number: str = "") -> list[str]:
     """What else the paper or the email says the total is."""
     mine = round(amount * 100)
     figures = [_cents(one) for one in _ANY_FIG.findall(text)]
@@ -146,12 +150,19 @@ def total_notes(text: str, body: str, amount: float, today: date, received: date
     for found in _BODY_SUM.finditer(body):
         said = _cents(found.group(1))
         sentence = re.split(r"[.!?;]\s|\n", body[: found.start()])[-1] + found.group(0) + re.split(r"[.!?;](?:\s|$)|\n", body[found.end() :])[0]
-        if _ANOTHERS.search(sentence):
+        if _ANOTHERS.search(sentence) or _names_another(sentence, number):
             continue
         if said != mine and said not in figures and said not in late:
             notes.append(f"The email says {_money(said)}, the file {amount_text}: check which to pay")
             break
     return notes
+
+
+def _names_another(sentence: str, number: str) -> bool:
+    """Whether the sentence names invoices by number, and none of them is this one."""
+    plain = lambda one: re.sub(r"[^a-z0-9]", "", one.lower())
+    mine, named = plain(number), [plain(one) for one in _BILL_NAMED.findall(sentence)]
+    return bool(mine and named) and not any(mine.endswith(one) or one.endswith(mine) for one in named)
 
 
 def _on(day: date) -> str:
@@ -162,7 +173,8 @@ def _days(text: str, received: date) -> list[date]:
     found: list[date] = []
     for line in text.splitlines():
         for one in _DUE_ROW.finditer(line):
-            if not _NOT_THE_DAY.search(line[: one.start()]):
+            before = line[: one.start()]
+            if not (_NOT_THE_DAY.search(before) or _OTHER_THING.search(re.split(r"[.;]\s|\|", before)[-1])):
                 read = parse_due_date(one.group(1), as_of=received, past=True)
                 if read:
                     found.append(date.fromisoformat(read))
