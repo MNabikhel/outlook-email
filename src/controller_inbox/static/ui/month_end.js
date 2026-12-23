@@ -93,7 +93,8 @@ export function monthEndView(data, { save, say, notes, open }) {
       const form = h("form", { class: "month-noting" }, area, h("div", { class: "row-actions" }, saveButton, h("button", { type: "button", class: "btn btn-sm", onclick: close }, "Cancel")));
       area.addEventListener("input", () => notes.set(d.item, { words: area.value, was }));
       form.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
+        // Esc with words of your own only leaves the field (main.js, as in a reply draft): Cancel throws them away.
+        if (event.key === "Escape" && area.value === d.note) {
           event.preventDefault();
           event.stopPropagation();
           close();

@@ -1136,6 +1136,8 @@ function newReply(id, name, left) {
     if (writing) return;
     const before = { text: text.value, note: note.textContent, mail, safety: box.classList.contains("safety") };
     writing = true;
+    // Write it again is switched off while it writes, which would drop the keys: they go into the box.
+    if (document.activeElement === redo) text.focus({ preventScroll: true });
     // What is there stays until the new draft has come, and can't be typed over by it meanwhile.
     text.readOnly = redo.disabled = true;
     text.placeholder = "Writing a draft…";
