@@ -145,3 +145,13 @@ def test_a_digest_saved_while_an_email_is_held_has_none_of_its_tasks(store, sett
     made = digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
     cards = [card for key, value in made.items() if key.endswith("_actions") or key in ("due_today", "due_week", "overdue") if isinstance(value, list) for card in value]
     assert held and not any(card.get("email_id") == email.id and "Verify" not in card.get("title", "") for card in cards), cards
+
+
+def test_a_saved_digest_shows_no_task_of_an_email_held_since(store, settings):
+    email = _put(store, settings)
+    digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert "Code and enter invoice CP-20931" in client.get("/digest").text
+    record_fraud_verdict(store, settings, email.id, verdict="fraud")
+    assert "Code and enter invoice CP-20931" not in client.get("/digest").text
+    assert "Code and enter invoice CP-20931" not in client.get("/api/digest").text

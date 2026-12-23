@@ -234,6 +234,17 @@ def _say_which_are_held(store: Store, payload: dict) -> None:
             item["locked"] = held
         else:
             item.setdefault("locked", False)
+    # And the tasks listed by their day: of one held since, only the call to make is left, not what it asked for.
+    for name in ("overdue_actions", "due_today", "due_this_week", "undated_actions"):
+        cards = payload.get(name)
+        if not isinstance(cards, list):
+            continue
+        theirs = store.get_emails([str(card.get("email_id") or "") for card in cards if isinstance(card, dict)])
+        payload[name] = [
+            card for card in cards
+            if not isinstance(card, dict) or (email := theirs.get(str(card.get("email_id") or ""))) is None
+            or not fraud.attachments_locked(email) or card.get("title") == held_words(email.flags).title
+        ]
     # One held since isn't there to enter or to post cash from: it is listed with those not to process.
     alerts = payload.get("critical_alerts")
     if isinstance(alerts, list):
