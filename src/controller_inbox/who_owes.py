@@ -199,7 +199,9 @@ _BILLED_BY_US = when_used(
 _WONT_PAY_YET = when_used(
     r"\b(?:can't|cannot|can\s+not|unable\s+to|won't|not\s+able\s+to|haven't)\s+(?:be\s+able\s+to\s+)?(?:release|pay|process|approve|issue|get\s+(?:it|this)\s+through|code|match)\b|\bbefore\s+(?:i|we)\s+(?:do|pay|can\s+pay|approve|release|process|send\s+payment)\b|"
     r"\b(?:happy|glad|(?<!invoice\sis\s)(?<!bill\sis\s)ready)\s+to\s+pay\b|\bdoes(?:n't|\s+not)\s+(?:match|agree|tie)\b|\b(?:more|higher|less|lower|different)\s+than\b|\bour\s+agreement\b|\bwe\s+(?:have\s+(?:it|this)|show|agreed|only\s+(?:got|received|ordered))\b|"
-    r"\b(?:send|get|need|issue|have)\s+(?:(?:me|us)\s+)?(?:a|the)\s+(?:revised|corrected|new|updated|amended)\s+(?:one|invoice|bill|copy)\b|\bdispute\b|\boverc?harged?\b|\bquestions?\s+(?:on|about)\b|\bwhat\s+(?:is|was)\s+(?:the|this)\b",
+    r"\b(?:send|get|need|issue|have)\s+(?:(?:me|us)\s+)?(?:a|the)\s+(?:revised|corrected|new|updated|amended)\s+(?:one|invoice|bill|copy)\b|\bdispute\b|\boverc?harged?\b|\bquestions?\s+(?:on|about)\b|\bwhat\s+(?:is|was)\s+(?:the|this)\b|"
+    # "Could you reissue it with PO 7781 so we can pay it": their number goes on your invoice.
+    r"\bso\s+(?:that\s+)?we\s+can\s+pay\s+(?:it|this|them)\b|(?:\b(?:can|could|would|will)\s+you|\bplease|\bkindly)\s+(?:please\s+)?re-?(?:issue|send)\b" + _REST + r"{0,60}?\bwith\s+(?:our|the|a|this)?\s*(?:po\b|p\.o\.|purchase\s+order)",
     re.IGNORECASE,
 )
 _WE_BILLED = when_used(r"\binvoice\s+(?:went|was\s+sent|has\s+gone)\s+out\b|\b(?:has|have|did|hasn't|haven't)\s+(?:[A-Z][\w&'-]*\s+){1,4}(?:paid|pay)\b|\bour\s+(?:customer|client)\b" + _REST + r"{0,60}\b(?:owes?|paid|pay)\b")

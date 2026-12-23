@@ -957,11 +957,12 @@ def test_a_series_updated_many_times_costs_the_calendar_no_more_to_show_or_open(
         return _ics(_event(f"UID:{uid}", f"SUMMARY:Standup v{version}", "DTSTART:20260901T140000Z", "DTEND:20260901T141500Z",
                            f"SEQUENCE:{version}", "ORGANIZER:mailto:lead@taz.com", "RRULE:FREQ=DAILY"))
 
-    for uid in ("S1", "S2"):
-        for version in range(15):
-            email_id = f"{uid}-v{version}"
-            store.save_invites(email_id, cal.from_ics(series(uid, version), email_id=email_id, now=NOW), sender="lead@taz.com",
-                               received=f"2026-09-{version + 1:02d}T09:00:00+00:00")
+    with store.transaction() as conn:  # saved together: one at a time took much of the test's time on Windows
+        for uid in ("S1", "S2"):
+            for version in range(15):
+                email_id = f"{uid}-v{version}"
+                store.save_invites(email_id, cal.from_ics(series(uid, version), email_id=email_id, now=NOW), sender="lead@taz.com",
+                                   received=f"2026-09-{version + 1:02d}T09:00:00+00:00", conn=conn)
     store.replace_meetings("outlook", [Meeting(uid="S1", start="2026-10-06T14:00:00+00:00", end="2026-10-06T14:15:00+00:00", subject="Standup",
                                                organizer="lead@taz.com", busy="busy", source="outlook")], start=WINDOW[0], end=WINDOW[1])
     store.set_state(outlook_sync.CONSENT_KEY, "2026-01-01T00:00:00")
@@ -969,8 +970,9 @@ def test_a_series_updated_many_times_costs_the_calendar_no_more_to_show_or_open(
     sys.path.insert(0, "tests")
     from test_links import _record
 
-    for email_id in {f"{uid}-v{version}" for uid in ("S1", "S2") for version in range(15)}:
-        store.upsert_email(_record(email_id, sender="lead@taz.com"))
+    with store.transaction() as conn:
+        for email_id in {f"{uid}-v{version}" for uid in ("S1", "S2") for version in range(15)}:
+            store.upsert_email(_record(email_id, sender="lead@taz.com"), conn=conn)
     loads = []
     real = store_module._loads
     monkeypatch.setattr(store_module, "_loads", lambda value, default: (loads.append(value), real(value, default))[1])

@@ -344,6 +344,9 @@ def _is_tiff(filename: str) -> bool:
 def _picture(filename: str, data: bytes, page: int) -> str:
     """What OCR reads on one page of a PDF or a TIFF."""
     from controller_inbox.documents import _ocr_page
+    from controller_inbox.file_kinds import true_name
+
+    filename = true_name(filename, data)
 
     if not _is_tiff(filename) and data[:1024].find(b"%PDF") >= 0:
         from pypdf import PdfReader

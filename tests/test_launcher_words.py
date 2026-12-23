@@ -230,3 +230,86 @@ def test_a_read_only_folder_is_not_answered_with_an_update_as_well(tmp_path):
     finally:
         folder.chmod(0o755)
     assert "CloseDesk stopped" in done.stdout and "CloseDesk-Update" not in done.stdout, done.stdout
+
+
+# A folder two people of one computer can both write in ----------------------------------------------------------
+
+
+def _someone_elses_set_up(tmp_path) -> tuple[Path, dict]:
+    """CloseDesk in a shared folder, set up by one person with a Python in their own folder, which the one starting it
+    now can't run; the folder's ``.venv`` is not theirs (their Python says another number for them)."""
+    folder, env = _without_python(tmp_path)
+    shutil.copy(ROOT / "CloseDesk.command", folder)
+    for name in ("launch.py", "check_deps.py"):
+        shutil.copy(ROOT / "scripts" / name, folder / "scripts")
+    (folder / ".venv" / "bin").mkdir(parents=True)
+    (folder / ".venv" / "bin" / "python").symlink_to(tmp_path / "their own folder" / "python3")
+    (folder / ".venv" / "theirs.txt").write_text("the first person's set-up", encoding="utf-8")
+    second = tmp_path / "second persons python"
+    second.write_text(
+        f'#!/bin/sh\n[ "$1" = -c ] && exec "{sys.executable}" "$@"\n'
+        f'exec "{sys.executable}" -c \'import os, runpy, sys; os.getuid = lambda: {os.getuid() + 1}; sys.argv = sys.argv[1:]; '
+        'sys.path.insert(0, os.path.dirname(sys.argv[0])); runpy.run_path(sys.argv[0], run_name="__main__")\' "$@"\n',
+        encoding="utf-8")
+    second.chmod(0o755)
+    return folder, {**env, "CLOSEDESK_PYTHON": str(second)}
+
+
+@posix
+@pytest.mark.parametrize("args", [[], ["--update"]])
+def test_a_second_person_leaves_the_first_ones_set_up_and_is_told_what_to_do(tmp_path, args):
+    folder, env = _someone_elses_set_up(tmp_path)
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command"), *args], env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=300)
+    assert (folder / ".venv" / "theirs.txt").exists(), done.stdout + done.stderr
+    assert (folder / ".venv" / "bin" / "python").is_symlink()
+    assert done.returncode == 1 and "set up for another person" in done.stdout, done.stdout + done.stderr
+    assert "Download ZIP" in done.stdout and "First run" not in done.stdout, done.stdout
+
+
+@posix
+def test_a_python_downloaded_by_a_second_person_doesnt_replace_the_first_ones_set_up(tmp_path):
+    folder, env = _someone_elses_set_up(tmp_path)
+    second = env["CLOSEDESK_PYTHON"]
+    # The stand-in uv makes an environment whose Python is the second person's.
+    (tmp_path / "tools" / "uv").write_text(
+        f'#!/bin/sh\nfor last; do :; done\nmkdir -p "$last/bin" && cp "{second}" "$last/bin/python"\n', encoding="utf-8")
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command"), "--get-python"], env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=300)
+    assert (folder / ".venv" / "theirs.txt").exists(), done.stdout + done.stderr
+    assert done.returncode == 1 and "set up for another person" in done.stdout, done.stdout + done.stderr
+
+
+@posix
+def test_with_no_python_of_their_own_a_second_person_removes_nothing(tmp_path):
+    folder, env = _someone_elses_set_up(tmp_path)
+    text = (folder / "CloseDesk.command").read_text(encoding="utf-8")
+    (folder / "CloseDesk.command").write_text(text.replace("\ntries=0\n", "\nfind_python() { return 1; }\ntries=0\n"), encoding="utf-8")
+    done = subprocess.run(["bash", str(folder / "CloseDesk.command")], env=env, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, timeout=120)
+    assert (folder / ".venv" / "theirs.txt").exists(), done.stdout + done.stderr
+
+
+def test_on_windows_a_set_up_whose_python_is_in_another_persons_folder_is_theirs(launch, monkeypatch, tmp_path):
+    users = tmp_path / "Users"
+    for name in ("alice", "bob"):
+        (users / name).mkdir(parents=True)
+    monkeypatch.setattr(launch, "WINDOWS", True)
+    monkeypatch.setenv("USERPROFILE", str(users / "bob"))
+
+    def made_with(home: Path) -> bool:
+        (launch.VENV / "pyvenv.cfg").write_text(f"home = {home}\nversion = 3.12.1\n", encoding="utf-8")
+        return launch.another_persons_environment()
+
+    assert made_with(users / "alice" / "AppData" / "Python312")
+    assert not made_with(users / "bob" / "AppData" / "Python312")  # their own
+    assert not made_with(users / "carol" / "Python312")  # nobody here: a folder brought from another computer
+    assert not made_with(tmp_path / "Program Files" / "Python312")
+
+
+def test_another_persons_set_up_is_never_asked_to_be_made_again(launch, monkeypatch):
+    monkeypatch.setattr(launch, "another_persons_environment", lambda: True, raising=False)
+    project = launch.ROOT / "pyproject.toml"
+    project.write_text(project.read_text(encoding="utf-8").replace("fastapi>=0.1", "surely-not-installed>=1"), encoding="utf-8")
+    launch.install_works = False
+    assert launch.ensure_packages() == 1

@@ -902,14 +902,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
         return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
 
-    def drawn(att) -> str:
+    def drawn(email, att) -> str:
         """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or
         another picture the browser can't show, "sheet" for a workbook, document, deck or zip; "" for none."""
         if why_unreadable(att):
             return ""
-        if vision.readable_file(att.filename) and Path(att.filename).suffix.lower() not in agent.VIEWABLE:
+        name = agent.seen_name(settings, email, att)
+        if vision.readable_file(name) and Path(name).suffix.lower() not in agent.VIEWABLE:
             return "pages" if vision.can_render() else ""
-        return "sheet" if sheet_preview.kind(att.filename) in ("sheet", "doc", "slides", "zip") else ""
+        return "sheet" if sheet_preview.kind(name) in ("sheet", "doc", "slides", "zip") else ""
 
     def file_cards(email) -> list[dict]:
         cards = []
@@ -926,7 +927,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "kind": agent.file_kind(att),
                     "sections": len(documents.split_parts(text)) if text.strip() else 0,
                     "chars": len(text),
-                    "drawn": drawn(att),
+                    "drawn": drawn(email, att),
                     "downloadable": suffix in DOWNLOADABLE and agent.has_original(settings, email, att),
                     "blocked_type": suffix not in DOWNLOADABLE,
                     "why_blocked": why_blocked(att.filename),
@@ -959,7 +960,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "file.html",
             # Finding in a file and an answer's source go by its text, so the page shows that instead then.
-            look=drawn(att) if not locked and kept and email.source != "chat" else "",
+            look=drawn(email, att) if not locked and kept and email.source != "chat" else "",
             page="inbox",
             email=email,
             att=att,
@@ -975,7 +976,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
             downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and kept,
-            viewable=Path(att.filename).suffix.lower() in agent.VIEWABLE and kept and not empty,
+            viewable=Path(agent.seen_name(settings, email, att)).suffix.lower() in agent.VIEWABLE and kept and not empty,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
             readings=[] if locked else vision.side_by_side(store.page_readings(att.id, att.sha256)),
             vision_offer=vision.offer(store, settings, email, att) if vision.readable_file(att.filename) and not locked and not empty else None,
@@ -997,12 +998,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         """The file as it arrived: where it is kept, or its bytes when it is kept inside a zip."""
         if why := fraud.why_file_locked(store, email, att):
             raise HTTPException(status_code=403, detail=why)
-        if Path(att.filename).suffix.lower() not in allowed:
-            raise HTTPException(status_code=403, detail="This kind of file only opens from Outlook.")
         found = agent.original_file(settings, email, att) or agent.original_data(settings, email, att)
+        name = agent.seen_name(settings, email, att)
+        if Path(name).suffix.lower() not in allowed:
+            raise HTTPException(status_code=403, detail="This kind of file only opens from Outlook.")
         if found is None:
             raise HTTPException(status_code=404, detail="The original file wasn't kept for this email.")
-        return found
+        return found, name
 
     def send_original(found: Path | bytes, name: str, *, media_type: str, how: str, headers: dict[str, str]) -> Response:
         if isinstance(found, Path):
@@ -1016,10 +1018,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def file_view(email_id: str, n: int):
         """The original PDF or picture shown in the browser; a citation adds #page=N to open at the page."""
         email, att = email_file(email_id, n)
+        found, name = original_or_refuse(email, att, agent.VIEWABLE)
         return send_original(
-            original_or_refuse(email, att, agent.VIEWABLE),
-            att.filename,
-            media_type=agent.VIEWABLE[Path(att.filename).suffix.lower()],
+            found,
+            name,
+            media_type=agent.VIEWABLE[Path(name).suffix.lower()],
             how="inline",
             # Shown inside CloseDesk's own Preview tab, and in no other site's page.
             headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "frame-ancestors 'self'", "X-Frame-Options": "SAMEORIGIN"},
@@ -1041,9 +1044,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/inbox/{email_id}/files/{n}/download")
     def file_download(email_id: str, n: int):
         email, att = email_file(email_id, n)
+        found, name = original_or_refuse(email, att, DOWNLOADABLE)
         return send_original(
-            original_or_refuse(email, att, DOWNLOADABLE),
-            att.filename,
+            found,
+            name,
             media_type="application/octet-stream",
             how="attachment",
             headers={"X-Content-Type-Options": "nosniff"},
@@ -1525,6 +1529,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "coding.html",
             page="coding",
             rows=rows,
+            copied=bills.copies_by_email(store, settings, board_date()),
             status=status,
             coding_q=q,
             codebook=cost_codes.load(settings),

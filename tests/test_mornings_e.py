@@ -6,10 +6,11 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import ndjson_events
 
-from controller_inbox import later
+from controller_inbox import assistant, later, mail_words
 from controller_inbox.digest import build_digest
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
+from controller_inbox.the_day import the_day
 from controller_inbox.web import create_app
 
 
@@ -106,3 +107,48 @@ def test_what_is_in_later_lists_it_with_the_day_each_comes_back(store, settings,
     reply = TestClient(create_app(settings)).post("/chat", headers={"X-CloseDesk": "1"}, json={"message": question})
     said = "".join(event.get("text", "") for event in ndjson_events(reply) if event["type"] == "delta")
     assert "1 email is put away until later" in said and "Monitoring report" in said and "back " in said.lower(), said
+
+
+@pytest.mark.parametrize("asked", [
+    "Balance outstanding £99.00 is now due.",
+    "Proof of delivery is required. Return the signed note.",
+    "The return form must be submitted by 30 March 2027.",
+    "Import VAT of £18 is pending.",
+])
+def test_a_dispatched_order_that_also_wants_something_is_still_work(store, settings, asked):
+    settings.ensure_data_dir()
+    body = f"Your order 4471 has been dispatched. {asked}"
+    raw = RawMessage(
+        id="also", subject="Your order has been dispatched", sender_name="Sam Cole", sender_email="sam@smallfirm.co.uk",
+        received_at=datetime(2027, 3, 2, 9, tzinfo=timezone.utc), body_text=body, body_preview=body, has_attachments=False,
+        source="folder", attachments=[],
+    )
+    email = process_message(raw, store, settings, now=datetime(2027, 3, 2, 10, tzinfo=timezone.utc))
+    assert email.folder == "important" and email.actions
+
+
+@pytest.mark.parametrize("body, day", [
+    ("I spent £42.06 on glue, please can I have it back by Friday?", "2027-03-12"),
+    ("I spent £42 on glue and need it back by Friday.", "2027-03-12"),
+    ("The fee you asked about is payable 5 March.", "2027-03-05"),
+    ("I paid the deposit, the rest is payable on 5 March.", "2027-03-05"),
+    ("I spent £42.06 on glue on 5 March.", None),
+    ("Please see the note I sent on Tuesday.", None),
+])
+def test_a_day_asked_for_is_kept_beside_money_already_spent(body, day):
+    """Written on Friday 5 March."""
+    assert the_day(body, as_of=date(2027, 3, 5)) == day
+
+
+@pytest.mark.parametrize("text", [
+    "Fees are due on 2 separate invoices.",
+    "The forms are due in 3 junior classes.",
+    "Membership renewals are due in 2 marquees at the fete.",
+])
+def test_a_number_before_a_word_that_only_starts_like_a_month_is_no_day(text):
+    assert not mail_words._DUE_THEN.search(text) and mail_words._DUE_THEN.search("Fees are due on 2 Sept.")
+
+
+@pytest.mark.parametrize("question", ["What's on later?", "what is on later?"])
+def test_what_is_on_later_asks_of_the_day_not_of_later(question):
+    assert not assistant._WHAT_IS_AWAY.fullmatch(question)

@@ -14,7 +14,7 @@ from test_long_scans import drop as drop_scan, read, scan  # noqa: F401
 from test_sort_again import NOW as SORT_NOW, RECEIPT, as_a_bill, drop  # noqa: F401
 from helpers import unwatched
 
-from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, long_scans, ocr, payapp, pipeline, services, sort_again, statements
+from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, long_scans, ocr, overnight, payapp, pipeline, services, sort_again, statements
 from controller_inbox import store as storage
 from controller_inbox.digest import write_digest_files
 from controller_inbox.pipeline import finish_filing
@@ -166,8 +166,8 @@ def test_a_digest_file_is_never_left_half_written(tmp_path, monkeypatch):
         patch.setattr(Path, "write_text", killed_half_way)
         with pytest.raises(Killed):
             write_digest_files({"markdown": "# Again\n" * 50, "html": "<p>Again</p>" * 50}, tmp_path, "2026-12-21")
-    assert (tmp_path / "2026-12-21.md").read_text() == payload["markdown"]
-    assert (tmp_path / "2026-12-21.html").read_text() == payload["html"]
+    assert (tmp_path / "2026-12-21.md").read_text(encoding="utf-8") == payload["markdown"]
+    assert (tmp_path / "2026-12-21.html").read_text(encoding="utf-8") == payload["html"]
 
 
 def test_a_file_another_program_has_open_is_still_written(tmp_path, monkeypatch):
@@ -264,7 +264,9 @@ def test_a_kill_while_a_copy_is_put_back_keeps_the_changes_with_their_database(s
         def step(*args, **kwargs):
             if swapping and len(done) == steps:
                 swapping.clear()
-                shutil.copytree(settings.data_dir, left)  # what a kill here leaves: nothing is tidied after one
+                # What a kill here leaves: nothing is tidied after one. Not the lock file: Windows lets nobody read
+                # one that is held, and the kill lets it go.
+                shutil.copytree(settings.data_dir, left, ignore=shutil.ignore_patterns(overnight.LOCK_NAME))
                 raise Killed
             if swapping:
                 done.append(call)

@@ -93,3 +93,21 @@ def test_a_running_closedesk_looks_for_garbage_less_often():
         if counted in gc.callbacks:
             gc.callbacks.remove(counted)
         gc.set_threshold(*was)
+
+
+def test_stamping_a_cost_code_again_keeps_the_bills_page(store, settings):
+    """Opening an email checks its code again. The same code with a new stamp threw the kept Bills page away."""
+    from controller_inbox import folder_mail
+
+    settings.inbox_incoming.mkdir(parents=True, exist_ok=True)
+    (settings.inbox_incoming / "rent.eml").write_bytes(b"From: sam@aldersupply.example\nSubject: Rent\nMessage-ID: <rent@x.example>\n\nRent is due Friday.\n")
+    folder_mail.ingest_folder(store, settings)
+    with store.connect() as conn:
+        (email_id,) = conn.execute("SELECT id FROM emails").fetchone()
+    rent = [{"code": "6100", "name": "Rent"}]
+    store.save_cost_coding(email_id, status="suggested", codes=rent, signature="before")
+    word = store.bills_word()
+    store.save_cost_coding(email_id, status="suggested", codes=rent, signature="after")
+    assert store.bills_word() == word
+    store.save_cost_coding(email_id, status="suggested", codes=[{"code": "6200", "name": "Power"}], signature="after")
+    assert store.bills_word()[0] != word[0] and store.bills_word()[1] == word[1]

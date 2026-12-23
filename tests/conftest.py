@@ -50,6 +50,7 @@ def _fresh_model_memory():
     caches = (
         version._running,  # the version an app made by a test started as
         local_llm._status_cache,
+        local_llm._server_seen,
         local_llm._reasoning_seen,
         local_llm._opens_think,
         local_llm._thinks_too_long,

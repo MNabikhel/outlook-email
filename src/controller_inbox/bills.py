@@ -27,13 +27,14 @@ import pickle
 import re
 import threading
 from collections import defaultdict
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import date, timedelta, tzinfo
 from decimal import Decimal
+from functools import cache
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, to_pay, trick_shapes, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, vendors, who_owes
 from controller_inbox.actions import marked_fraud
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
@@ -222,7 +223,10 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         if bill["hold"]:
             bill["group"] = "hold"
         bill["no_ok"] = said["any_ok"] and not bill["hold"] and not bill["ok"] and is_owed(bill)
-    _say_cancelled(store, settings, bills, today)
+    # What later mail says of a bill, asked for once and only if a bill wants it.
+    spoken = cache(lambda: store.emails_speaking_of((*cancelled.WORDS, "received", "thank you for your payment"), subject=True))
+    _say_cancelled(store, settings, bills, today, spoken)
+    _say_received(store, settings, bills, today, spoken)
     leaves = _leaving(store, bills)
     counted = {(bill["id"], bill["key"]): bill for bill in bills}
     for bill in bills:
@@ -543,6 +547,14 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(why)
     if invoice.unclear:
         notes.append(invoice.unclear)
+    # Another reading of the total or the day, on the same paper or in the email.
+    if not (app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
+        # The file's own words: the invoice's text has the email's after them.
+        said, printed_on_it = own_words(email.body_text or ""), on_show(invoice.file.extracted_text or "")
+        if invoice.amount is not None and not fields.taught.get("total") and invoice.other_total is None:
+            notes += second_reading.total_notes(printed_on_it, said, invoice.amount, today, received, invoice.amount_text)
+        if day and not fields.taught.get("due_date"):
+            notes += second_reading.day_notes(printed_on_it, said, day, received, invoice.number)
     if invoice.came_with:
         notes.append(f"Came with {invoice.came_with}: its backup, or a bill of its own? Not added up")
     return {
@@ -615,6 +627,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # What comes off for paying early (discounts.py), when it can still be had.
         "discount": None if locked or app or settled or credited or voided or scam or paying.maybe else _discount(invoice, email.body_text or "", received, today),
         "cancelled": "",  # that its sender wrote later it is cancelled
+        "paid_word": "",  # that its sender wrote later they received the money
         "replaced": "",  # by which corrected invoice
         "rest_on": "",  # part paid: the email whose bill asks for what is left
         "to_check": bool(scam),
@@ -733,7 +746,7 @@ def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]
         sender = bill["vendor_email"].lower()
         if bill["discount"] and (
             bill["hold"] or bill["locked"] or bill["warned"] or bill["caution"] or not bill["counted"] or bill["group"] == "old" or bill["mark"]
-            or bill["wrote"] or bill["credit"] or CHECK_PAID in bill["note"] or sender in addresses or (sender and fraud.domain_of(sender) in domains)
+            or bill["wrote"] or bill["credit"] or bill.get("paid_word") or CHECK_PAID in bill["note"] or sender in addresses or (sender and fraud.domain_of(sender) in domains)
         ):
             bill["discount"] = None
     wanted: dict[str, list[dict[str, Any]]] = defaultdict(list)  # every bill with the number: which is meant can't be told
@@ -751,14 +764,14 @@ def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]
                             bill["discount"] = None
 
 
-def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date) -> None:
+def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
     """A bill its own sender wrote later is cancelled says so. It stays on the list and in the total: you decide."""
     from controller_inbox.actions import received_day
 
     wanted = [bill for bill in bills if bill["counted"] and bill["_from"] and len(bill["invoice"]) >= 3]
     if not wanted:
         return
-    spoken = [(email_id, text.casefold()) for email_id, text in store.emails_speaking_of(cancelled.WORDS, subject=True)]
+    spoken = [(email_id, low) for email_id, text in spoken_of() if any(word in (low := text.casefold()) for word in cancelled.WORDS)]
     for bill in wanted:
         core = cancelled.core(bill["invoice"]).casefold()
         ids = [email_id for email_id, text in spoken if core in text and email_id != bill["id"]]
@@ -775,6 +788,72 @@ def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]]
             came = received_day(last.received_at, settings.tz, fallback=today)
             bill["cancelled"] = f"They wrote on {came:%b} {came.day} that it was cancelled"  # said on its task too (on_hold.py)
             bill["note"] = ". ".join(part for part in (bill["note"], f"{bill['cancelled']}: check before paying") if part)
+
+
+# The biller's own word that money came: "We received your payment of $337.09".
+_GOT_PAYMENT = when_used(
+    r"\b(?:received\s+(?:(?:your|a|the)\s+)?payment|payment\b[^.!?\n]{0,60}?\b(?:has\s+been|was)\s+received|thank\s+you\s+for\s+your\s+payment)\b", re.I)
+_ACCOUNT = when_used(r"\b(?:account|acct)\b[^0-9\n]{0,20}(\d[\d-]{3,}\d)", re.I)
+
+
+# A sum in such a sentence that is not the whole of the bill paid: part of it, or what is still left.
+_NOT_ALL = when_used(r"\b(?:part(?:ial(?:ly)?)?|balance|remain\w*|outstanding|towards?|deposit|still\s+(?:due|owed|owing))\b", re.I)
+
+
+_MONTH_NAMED = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?"
+_A_DATE = when_used(
+    r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}/\d{1,2}(?:/\d{2,4})?|" + _MONTH_NAMED + r"\s+\d{1,2}(?:st|nd|rd|th)?\b(?:,?\s+\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+"
+    + _MONTH_NAMED + r"(?:\s+\d{4})?)\b", re.I)
+
+
+def _says_got(sentence: str, figure: str, received: date, came: date) -> bool:
+    """Whether this sentence says the money for this bill came: the whole figure, and not a payment dated before the bill."""
+    plain = sentence.replace(",", "")
+    if not (_GOT_PAYMENT.search(sentence) and re.search(rf"(?<![\d.]){re.escape(figure)}(?!\d)", plain)):
+        return False
+    if _NOT_IN.search(sentence) or _NOT_ALL.search(sentence):
+        return False
+    days = (parse_due_date(raw, as_of=came, past=True) for raw in _A_DATE.findall(sentence))
+    return not any(day and day < received.isoformat() for day in days)
+
+
+def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
+    """A bill whose own sender wrote later that they received its sum, for its invoice or account, says so. It stays on
+    the list and in the total: a receipt closes nothing, you check it."""
+    from controller_inbox.actions import received_day
+
+    wanted = [bill for bill in bills if bill["counted"] and bill["_from"] and bill["amount"] and not bill["locked"]]
+    if not wanted:
+        return
+    spoken = [(email_id, text) for email_id, text in spoken_of() if _GOT_PAYMENT.search(text)]
+    for bill in wanted:
+        figure = f"{bill['amount']:.2f}"
+        ids = [email_id for email_id, text in spoken if figure in text.replace(",", "") and email_id != bill["id"]]
+        if not ids:
+            continue
+        own = store.get_email(bill["id"])
+        ours = "\n".join([own.subject or "", own.body_text or "", *(file.extracted_text or "" for file in own.attachments)]) if own else ""
+        for email in sorted(store.get_emails(ids).values(), key=lambda one: one.received_at or ""):
+            if (fraud.attachments_locked(email) or cancelled._DOUBTED & set(email.flags) or _place(email.sender_email) != bill["_from"]
+                    or (email.reply_to and _place(email.reply_to) != bill["_from"]) or (email.received_at or "") <= (bill["received_at"] or "")):
+                continue
+            typed = own_words(email.body_text or "")
+            came = received_day(email.received_at, settings.tz, fallback=today)
+            received = date.fromisoformat(bill["received_on"])
+            said = any(_says_got(one, figure, received, came) for one in re.split(r"(?<=[.!?])\s+|\n", typed))
+            named = len(bill["invoice"]) >= 3 and cancelled.pattern(bill["invoice"]).search(typed)
+            # By the account alone, with the same sum billed a while before: it may well be that one they were paid.
+            earlier = any(
+                one["counted"] and one["_from"] == bill["_from"] and one["amount"] == bill["amount"]
+                and (received - date.fromisoformat(one["received_on"])).days >= 20 for one in bills
+            )
+            about = named or (not earlier and any(
+                re.search(rf"(?<![\d-]){number}(?![\d-])", ours) for number in _ACCOUNT.findall(typed)))
+            if said and about:
+                money = fmt_money(bill["amount"], symbol=symbol_for(bill["currency"]))
+                bill["paid_word"] = f"They wrote on {came:%b} {came.day} that they received {money}"  # on its task too (on_hold.py)
+                bill["note"] = ". ".join(part for part in (bill["note"], f"{bill['paid_word']}: check before paying") if part)
+                break
 
 
 def _open_discounts(bills: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1213,6 +1292,11 @@ def _copy_bills(store: Store, settings: Settings, today: date) -> dict[tuple[str
         if word:
             _COPIES.put(key, found)
     return found
+
+
+def copies_by_email(store: Store, settings: Settings, today: date) -> dict[str, dict[str, str]]:
+    """``copies`` by email, for a list with a row each (AP coding)."""
+    return {email_id: copy for (email_id, _key), copy in _copy_bills(store, settings, today).items()}
 
 
 def copy_emails(store: Store, settings: Settings, today: date) -> set[str]:

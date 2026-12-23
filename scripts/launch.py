@@ -12,7 +12,10 @@ sets the folder up waits for that one (``only_one_sets_up``).
 Then it starts CloseDesk. Two exit codes ask the launcher to do what a running Python can't do to itself:
 ``REBUILD`` (remove ``.venv`` and run this again), and CloseDesk's own ``UPDATE`` (Settings' Update button: run this
 with ``--update``, then start CloseDesk again). CloseDesk is told a launcher started it (``CLOSEDESK_LAUNCHER``), so
-it offers that button only then. A third, ``UPDATE_UNDER_WAY``, says an update runs in the folder now, which was
+it offers that button only then. Before the launcher removes a ``.venv`` whose Python doesn't run here, it asks ``--whose-environment``: one that another
+person of this computer set up, in a folder both can write in, is left as it is (``OTHERS_ENVIRONMENT``).
+
+A third, ``UPDATE_UNDER_WAY``, says an update runs in the folder now, which was
 said, and nothing was started: the launcher's window stays open on it, with nothing more. (The launcher's update after
 Update now waits for that one instead, and CloseDesk opens again once it is done; when that one left CloseDesk as it
 was, the update asked for runs then.)
@@ -36,6 +39,7 @@ compiled parts load only as that kind (``run_as_set_up``).
     launch.py --shortcut      set up if needed, then add the CloseDesk shortcut again (Desktop and Start menu; Applications)
     launch.py --check         set up if needed, then say what is and isn't in order (no dashboard)
     launch.py --update        fetch the newest CloseDesk, keeping mail and settings, then check it
+    launch.py --whose-environment  say so, and end with OTHERS_ENVIRONMENT, when .venv is another person's
     launch.py --command NAME  set up if needed, then run that command (``overnight`` for the scheduler)
 """
 
@@ -80,6 +84,7 @@ LOG = VENV / "closedesk-setup.log"
 REBUILD = 76
 UPDATE = 75
 UPDATE_UNDER_WAY = 77
+OTHERS_ENVIRONMENT = 78
 CANT_WRITE_HERE = -1  # ``ensure_packages``'s own, never an exit code: CloseDesk's folder takes no new files, as said
 
 WINDOWS = os.name == "nt"
@@ -176,6 +181,11 @@ MACH_O = {0x01000007: "x86_64", 0x0100000C: "arm64"}
 
 REPO = "MNabikhel/outlook-email"
 BRANCH = "main"
+OTHERS_SET_UP = (
+    "CloseDesk in this folder is set up for another person who uses this computer, so it was left as it is. Get a "
+    f"CloseDesk of your own: on github.com/{REPO} click Code, then Download ZIP, unzip it into your own home folder, "
+    "and open CloseDesk from there."
+)
 # What an update never touches: the mail, the settings and the environment. (Anything else the new version
 # doesn't have, such as a folder you made, is left alone too.)
 KEPT = {"data", "inbox", ".env", ".venv", "AP cost codes", ".previous", ".git", "kept from updates"}
@@ -792,7 +802,7 @@ def ensure_packages() -> int:
             # all it needs there, a download that failed is no reason to remove it: without the internet, nothing could
             # take its place. Nor is a full disk.
             full = _installing_met_a_full_disk()
-            if wrong and not full and not os.environ.get("CLOSEDESK_REBUILT"):
+            if wrong and not full and not os.environ.get("CLOSEDESK_REBUILT") and not another_persons_environment():
                 return REBUILD
             say()
             say("CloseDesk couldn't install what it needs.")
@@ -953,6 +963,25 @@ def _made_just_now() -> bool:
         return False
 
 
+def another_persons_environment() -> bool:
+    """Whether ``.venv`` is another person's of this computer: making it again would take theirs from them. On a Mac and
+    Linux, its folder is someone else's. On Windows, the Python it was made with is in another person's folder."""
+    try:
+        if not VENV.is_dir():
+            return False
+        if not WINDOWS:
+            return VENV.stat().st_uid != os.getuid()
+        mine = Path(os.environ["USERPROFILE"])
+        lines = (VENV / "pyvenv.cfg").read_text(encoding="utf-8").splitlines()
+        home = next(value.strip() for key, _, value in (line.partition("=") for line in lines) if key.strip() == "home")
+        name = Path(home).relative_to(mine.parent).parts[0]
+        theirs = mine.parent / name
+        # "Public" and "Default" are nobody's. A short name (ALICE~1) can be this person's own folder.
+        return name.lower() not in ("public", "default") and theirs.is_dir() and not os.path.samefile(theirs, mine)
+    except (OSError, ValueError, KeyError, IndexError, StopIteration):
+        return False
+
+
 def create_environment(args: list[str]) -> int:
     """Running on a Python outside ``.venv`` (the computer's): make the environment with it, then carry on inside it."""
     version = sys.version_info[:2]
@@ -967,6 +996,9 @@ def create_environment(args: list[str]) -> int:
         return 1
     if _made_just_now():
         return _hand_over(here)
+    if another_persons_environment():
+        (tell if app_mode() else say)(OTHERS_SET_UP)
+        return 1
     if os.environ.get("CLOSEDESK_AGAIN"):
         say("Setting CloseDesk up again: the Python it was set up with is gone or was changed.")
     else:
@@ -1305,15 +1337,21 @@ def undo_stopped_update(argv: list[str]) -> int | None:
 
 # Where a file of the person's own goes before the .previous that holds it is deleted.
 OWN_FILES = "kept from updates"
+# What a Mac or Windows puts in folders by itself (besides a Mac's "._" files): nobody's own.
+LEFT_BY_THE_COMPUTER = {".ds_store", "thumbs.db", "desktop.ini"}
 
 
-def _keep_their_own(old: Path) -> None:
+def _keep_their_own(old: Path) -> bool:
     """A file a person saved in one of CloseDesk's folders went to ``old`` with an update. One CloseDesk has nothing by
-    that name for, and that isn't program code, is moved out to ``OWN_FILES`` before ``old`` is deleted."""
+    that name for, and that isn't program code, is moved out to ``OWN_FILES`` before ``old`` is deleted. False when one
+    couldn't be: ``old`` isn't deleted then."""
+    all_out = True
     for file in sorted(path for path in old.rglob("*") if path.is_file() and not path.is_symlink()):
         part = file.relative_to(old)
         code = part.parts[0] in ("src", "tests", ".github") or "__pycache__" in part.parts
         if code or file.suffix in (".py", ".pyc", ".part") or file.name == UNFINISHED or (ROOT / part).exists():
+            continue
+        if file.name.lower() in LEFT_BY_THE_COMPUTER or file.name.startswith("._"):
             continue
         place = ROOT / OWN_FILES / part
         for number in range(2, 100):
@@ -1323,16 +1361,16 @@ def _keep_their_own(old: Path) -> None:
         try:
             place.parent.mkdir(parents=True, exist_ok=True)
             _move(file, place)
-        except OSError:
-            pass  # open in another program: it stays where it is, and so does its folder
+        except OSError:  # open in another program, a path too long for Windows: it stays where it is
+            all_out = False
+    return all_out
 
 
 def _room_for_previous() -> Path:
     """An empty folder for the files an update replaces: ``.previous``, or one beside it when something in the one from
     before can't be deleted yet (a file that is open). What older ones left goes when it can."""
     for old in ROOT.glob(PREVIOUS + "*"):
-        if _real_folder(old):
-            _keep_their_own(old)
+        if _real_folder(old) and _keep_their_own(old):
             shutil.rmtree(old, ignore_errors=True)
     for number in range(1, 100):
         folder = ROOT / (PREVIOUS if number == 1 else f"{PREVIOUS}-{number}")
@@ -1688,6 +1726,12 @@ def _open_window(args: list[str]) -> int:
 
 def main(argv: list[str]) -> int:
     args = list(argv)
+    if args[:1] == ["--whose-environment"]:  # asked by a launcher, before it removes .venv: nothing else is done
+        if not another_persons_environment():
+            return 0
+        say()
+        say(OTHERS_SET_UP)
+        return OTHERS_ENVIRONMENT
     # Only this launch.py's own set-up says the environment is new, never what started it.
     os.environ.pop(NEW_ENVIRONMENT_ENV, None)
     global _new_environment
