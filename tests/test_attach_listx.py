@@ -8,7 +8,7 @@ import pytest
 
 from controller_inbox import bills, who_owes
 from controller_inbox.extract import extract_fields
-from test_bills import _listed, _note, _original
+from test_bills import _bill, _groups, _listed, _note, _original
 
 TODAY = date(2026, 12, 23)
 
@@ -51,3 +51,42 @@ def test_a_colleagues_word_that_it_is_paid_still_counts(store, settings, body):
     _note(store, settings, body)
     _original(store, settings)
     assert bills._says_paid(store, store.get_emails(["note"])["note"], ("ourco.example",))
+
+
+def _bills(store, settings):
+    return {bill["id"]: bill for group in _groups(store, settings)[0]["groups"] for bill in group["bills"]}
+
+
+@pytest.mark.parametrize("first, second, said", [("2027-01-20", "2027-01-05", True), ("2027-01-05", "2027-01-20", False), ("2027-01-05", "2027-01-05", False)])
+def test_an_earlier_day_on_a_later_copy_is_said(store, settings, first, second, said):
+    a = _bill(store, settings, "HB-77", f"Amount due: $450.00\nDue date: {first}", days=3)
+    _bill(store, settings, "HB-77", f"Amount due: $450.00\nDue date: {second}", days=1)
+    counted = [bill for bill in _bills(store, settings).values() if bill["counted"]]
+    assert len(counted) == 1 and counted[0]["due"] == first
+    assert ("earlier due day, Jan 5" in counted[0]["note"]) is said
+
+
+TWO_DAYS = "Invoice number: HB-78\nAmount due: $450.00\nDue date: January 20, 2027\nThank you\nDue date: January 5, 2027"
+
+
+def _only_note(store, settings, body):
+    _bill(store, settings, "HB-78", body, days=1)
+    (bill,) = _bills(store, settings).values()
+    return bill["note"]
+
+
+def test_two_due_dates_on_one_bill_are_said(store, settings):
+    assert "two due days, Jan 5 and Jan 20" in _only_note(store, settings, TWO_DAYS)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        TWO_DAYS + "\nPayable in two instalments.",
+        TWO_DAYS + "\n2% discount if paid early.",
+        TWO_DAYS.replace("January 5", "January 20"),
+        TWO_DAYS.replace("\nDue date: January 5", "\nOriginal due date: January 5"),
+    ],
+)
+def test_instalments_discounts_and_the_same_day_twice_get_no_note(store, settings, body):
+    assert "two due days" not in _only_note(store, settings, body)

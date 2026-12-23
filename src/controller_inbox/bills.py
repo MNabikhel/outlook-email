@@ -32,13 +32,13 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, mail_words, memo, pay_sentences, pay_word, payapp, plain_bills, trick_shapes, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, mail_words, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, trick_shapes, vendors, who_owes
 from controller_inbox.actions import marked_fraud
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time
 from controller_inbox.config import Settings
 from controller_inbox.documents import read_in_part
-from controller_inbox.extract import on_show, paid_off
+from controller_inbox.extract import on_show, paid_off, parse_due_date, reads_day_first
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
@@ -387,6 +387,26 @@ def _held_bill(email: EmailRecord, received: date, today: date, settings: Settin
     return bill
 
 
+# "Due date: 01/20/2027" on a line of its own. Not an "Original due date:".
+_DUE_LINE = when_used(r"(?im)^[ \t]*(?:payment[ \t]+)?due[ \t]+date[ \t]*:[ \t]*(?P<day>[^\n|]{6,30})")
+# More than one day is as it should be: parts, or a lower sum for paying early.
+_MORE_DAYS = when_used(r"(?i)\b(?:instal+ments?|deposit|stages?|in\s+(?:\w+\s+)?parts|discount|early|balance\s+due\s+(?:on|after|upon))\b|\d\s?%")
+
+
+def _two_days(invoice: invoices.Invoice, received: date) -> str:
+    """What to say of a bill that gives two different due dates."""
+    text = on_show(invoice.text)[:20_000]
+    found = _DUE_LINE.findall(text)
+    if len(found) < 2 or len(invoice.fields.invoice_numbers) > 1 or _MORE_DAYS.search(text) or part_payments.whole(text, received):
+        return ""
+    day_first = reads_day_first(text, received)
+    days = sorted({day for raw in found if (day := parse_due_date(raw.strip(), as_of=received, day_first=day_first))})
+    if len(days) < 2:
+        return ""
+    said = [f"{day:%b} {day.day}" for day in map(date.fromisoformat, days[:3])]
+    return f"It gives two due days, {said[0]} and {said[1]}: check which is right" if len(days) == 2 else "It gives several due days: check which is right"
+
+
 def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = (), sent: Collection[str] = ()) -> dict[str, Any]:
     try:
         day = date.fromisoformat(invoice.due)
@@ -427,6 +447,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append(IS_CANCELLED)
     if not (app or settled or credited or voided) and (unsure := invoices.credit_due_note(on_show(invoice.text))):
         notes.append(unsure)
+    if not (app or settled or credited or voided or scam) and (two := _two_days(invoice, received)):
+        notes.append(two)
     if "call_this_number" in email.flags:
         notes.append("Don't pay from this: check your card or bank statement, and don't call its number")
     elif scam:
@@ -978,10 +1000,11 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
         for bill in same:
             if bill["counted"] and bill["note"] == DIFFERENT_AMOUNT and not any(other is not bill and other["counted"] and other["note"] == DIFFERENT_AMOUNT for other in same):
                 bill["note"] = ""
+        _say_earlier_day(same)
         for bill in same:
             marked = [(one["_from"], one["_sha256"]) for one in dealt if invoice_key(one["invoice"]) == key and not _other_part(bill, one)]
             if bill["counted"] and any(alike(bill, place, sha256) for place, sha256 in [*done.get(key, []), *marked]):
-                bill["note"] = CAME_AFTER_DONE
+                bill["note"] = ". ".join(part for part in (CAME_AFTER_DONE, bill["_earlier"]) if part)
             plain = _WITH_ENDING.fullmatch(key) if bill["counted"] and bill["_corrects"] and not bill["note"] else None
             if plain and any(bill["_from"] and bill["_from"] == place for place, _sha256 in done.get(plain.group(1), [])):
                 bill["note"] = "You marked the invoice this one corrects done: check it isn't paid already"
@@ -997,6 +1020,21 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                     bill["note"], bill["_beside"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it", other
     closed = {one[3] for one in store.done_invoices(copies=True) if one[0] in by_number} if by_number else set()
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed
+
+
+def _say_earlier_day(same: list[dict[str, Any]]) -> None:
+    """A later copy of a bill that gives an earlier day than the one counted: the one counted says so. Its day isn't
+    moved, as which of the two is right can't be told."""
+    for first in same:
+        first["_earlier"] = ""
+        days = [
+            bill["due"] for bill in same
+            if bill["_copy_of"] == (first["id"], first["key"]) and bill["due"] and first["due"] and bill["due"] < first["due"] and _same_source(bill, first)
+        ]
+        if first["counted"] and days:
+            day = date.fromisoformat(min(days))
+            first["_earlier"] = f"Another copy gives an earlier due day, {day:%b} {day.day}: check which is right"
+            first["note"] = ". ".join(part for part in (first["note"], first["_earlier"]) if part)
 
 
 def _say_copies(bills: list[dict[str, Any]]) -> None:
