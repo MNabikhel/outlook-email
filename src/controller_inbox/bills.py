@@ -1015,9 +1015,20 @@ def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
         if copies:
             apart = store.different_bills(bill["id"])
             copies = [other for other in copies if other["id"] not in apart]
+        stays = [other for other in bills if other["counted"] and (other["id"], other["key"]) == bill["_copy_of"]] + [other for other in copies if other["counted"]]
+        if not bill["counted"] and any(_only_asked_again(bill, other) for other in stays):
+            continue  # a reminder marked done: the bill it asks about stays
         if all(_same_source(bill, other) for other in copies if other["counted"] or other["_copy_of"] == (bill["id"], bill["key"])):
             out[bill["id"]].add((key, *what) if key else bill["key"])
     return {email_id: len(found) for email_id, found in out.items()}
+
+
+def _only_asked_again(done: dict[str, Any], bill: dict[str, Any]) -> bool:
+    """Whether what was marked done only asked again for this bill: a reminder that came later, without the same invoice file.
+    Marking a reminder done says nothing of the bill it asks about, which stays until it is marked done itself. Not one
+    set apart as long past due: the later one stood for it in the total."""
+    same_file = bool(bill["_sha256"] and bill["_sha256"] == done["_sha256"])
+    return done["_reminds"] and not same_file and bill["group"] != "old" and pay_word._stamp(done["received_at"]) > pay_word._stamp(bill["received_at"])
 
 
 def _same_source(bill: dict[str, Any], other: dict[str, Any]) -> bool:
@@ -1077,7 +1088,7 @@ def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], d
                 one for one in done.get(key, ())
                 if one["id"] not in apart and not (bill["invoice"] and one["invoice"]) and not _other_part(bill, one) and _asks_again(*sorted((bill, one), key=lambda row: row["received_at"] or "", reverse=True))
             ]
-            if before := next((one for one in paid for at in [times.get(one["id"]) if one["_gone"] else one["marked_at"]] if at and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at)), None):
+            if before := next((one for one in paid if not _only_asked_again(one, bill) for at in [times.get(one["id"]) if one["_gone"] else one["marked_at"]] if at and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at)), None):
                 bill["counted"], bill["note"], bill["_done_copy"] = False, COPY_OF_DONE, (before["id"], COPY_OF_DONE)
                 continue
             if not bill["note"]:
@@ -1111,7 +1122,7 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
             same = _same_source(bill, other) and (bill["amount"], bill["currency"]) == (other["amount"], other["currency"]) and other["id"] not in apart
             # The same amount again, or their mail that only names it (no file, no amount).
             names = _same_source(bill, other) and other["id"] not in apart and bill["amount"] is None and not bill["_sha256"] and not bill["_corrects"]
-            if (same or names) and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at):
+            if (same or names) and pay_word._stamp(bill["received_at"]) <= pay_word._stamp(at) and not _only_asked_again(other, bill):
                 bill["counted"], bill["note"], bill["_done_copy"] = False, COPY_OF_DONE, (other["id"], COPY_OF_DONE)
                 if bill["amount"] is None:
                     bill["_copy_of"] = (other["id"], other["key"])  # what was written about paying it is about this
