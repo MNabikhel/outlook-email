@@ -169,6 +169,12 @@ def test_how_the_invoices_stand_is_no_word_to_look_for(talk, question):
     assert "haven" not in assistant.keywords(question)
 
 
+@pytest.mark.parametrize("question", ["which invoices are missing?", "which bills are missing?"])
+def test_what_is_missing_is_answered_from_month_end(talk, question):
+    said = talk(question)
+    assert "Month-end" in said and "labelled" not in said, said
+
+
 def test_a_word_no_email_has_is_said_to_be_in_none(talk):
     said = talk("invoices about the zeppelin")
     assert "No email has “zeppelin”. These are only of the kind you asked for:" in said and "8 emails are labelled" in said, said

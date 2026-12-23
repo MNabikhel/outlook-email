@@ -962,7 +962,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     # background, once.
     # Beside a start's reading, only once that is past what both of them do.
     job = app.state.job if startup is not None else None
-    threading.Thread(target=_link_stored_mail, args=(settings, store, job), name="link-mail", daemon=True).start()
+    threading.Thread(target=_link_stored_mail, args=(settings, store, job, FIRST_PAGE_FIRST), name="link-mail", daemon=True).start()
     # Today's copy of the database (Settings → Backups), beside the start.
     from controller_inbox import backups
 
@@ -1130,10 +1130,16 @@ _PAST_STORED_MAIL = ("model", "reading", "summarizing", "vision", "indexing", "l
 LINK_LOOK = 0.5
 
 
-def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
+# How long the first page is given to itself after a start: working out Month-end beside it doubled its time.
+FIRST_PAGE_FIRST = 10.0
+
+
+def _link_stored_mail(settings: Settings, store: Store, job=None, settle: float = 0.0) -> None:
     """File mail stored by an older version under its conversation keys, in the background. Without the run lock:
     it only writes link keys and conversation headers, a batch at a time, so Process new mail and the Outlook sync
     aren't kept waiting on the first start after an update.
+
+    ``settle``: seconds to leave the first page alone before working out what other pages will want.
 
     ``job``: the start's reading of new mail. It does the same itself first, so this waits until that is done (or a
     model is reading, which can take hours), rather than doing it all twice beside an open page."""
@@ -1159,9 +1165,11 @@ def _link_stored_mail(settings: Settings, store: Store, job=None) -> None:
         calendar_events.catch_up_invites(store, settings)
     except Exception:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
-    from controller_inbox import month_end, services
+    from controller_inbox import month_end, services, vendor_page
 
+    time.sleep(settle)
     month_end.ready(store, settings, services.board_day(store, settings))  # so the page opens at once the first time too
+    vendor_page.index(store, settings)  # and the first email opened has its links to hand
 
 
 # How Outlook can be connected (outlook_sync.routes), as the commands say it.

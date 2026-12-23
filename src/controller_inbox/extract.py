@@ -328,7 +328,7 @@ _MORE_FIGURES = when_used(r"[ \t|]*(?:" + _MARK + r"?[ \t]*\d|(?:lbs?|kgs?|hrs?|
 _WHOLE_BALANCE_RE = when_used(r"\b(?:new|statement|current|closing|ending|outstanding|total|account)\s+balance\b", re.IGNORECASE)
 # "Purchases over $10,000 need two signatures": a limit, no amount of anything.
 _LIMIT_RE = when_used(
-    r"\b(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of)\s+(?=" + _MARK + r"?\s*\d)",
+    r"\b(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of|discount\s+of)\s+(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
 # Insurance cover, a deductible or a credit limit ("Each occurrence | $1,000,000"): how far someone is covered or may
@@ -339,7 +339,9 @@ _COVER_RE = when_used(
     r"\b(?:\s*\([^)\n]{0,30}\))?(?:\s*(?:limit|amount|of|is|[:|=\u2013-]))*\s*(?=" + _MARK + r"?\s*\d)|(?<!tax )(?<!tax-)\bdeductible\s*[:|]\s*(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
-_COVER_AFTER_RE = when_used(r"(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
+# Not tried from inside a run of figures that no comma, point or space breaks within three: what matches there matches
+# from the run's start, and trying each place took minutes on a very long run.
+_COVER_AFTER_RE = when_used(r"(?!(?<=[0-9])[0-9](?![0-9]{0,2}[ \u00a0\u202f,.]))(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
 # A certificate of insurance shows a contractor's cover and asks for nothing.
 _CERTIFICATE_RE = when_used(r"^\W{0,9}(?:acord\W{1,4})?certificate\s+of\s+(?:(?:liability|property)\s+)?insurance\W*(?:\||$|date\b)", re.IGNORECASE | re.MULTILINE)
 _BILLS_RE = when_used(r"\b(?:invoice|premium\s+due|amount\s+due|balance\s+due|total\s+due)\b", re.IGNORECASE)

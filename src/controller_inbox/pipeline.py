@@ -380,6 +380,9 @@ UNFILED_KEY = "mail_being_filed"
 # The same for mail that was stored already and is filed again (sort_again.py), where only what follows a change is due.
 REFILED_KEY = "mail_being_refiled"
 
+# And for mail filed again from pages of a long scan read after it came (teach.pages_read).
+READ_KEY = "mail_read_from_pages"
+
 
 def _note_unfiled(store: Store, conn, *, add: str = "", drop: str = "", key: str = UNFILED_KEY) -> None:
     ids = json.loads(store.get_state(key, conn=conn) or "[]")
@@ -404,7 +407,7 @@ def settle_refiled(store: Store, settings: Settings, email: EmailRecord, *, now:
 def finish_filing(store: Store, settings: Settings, *, now: datetime | None = None) -> None:
     """Do what was still to do for mail stored just before CloseDesk was closed: asked before mail is read, and when
     CloseDesk starts."""
-    from controller_inbox import calendar_events, cost_codes
+    from controller_inbox import calendar_events, cost_codes, teach
     from controller_inbox.links import conversation_members
 
     now = now or datetime.now(timezone.utc)
@@ -434,6 +437,17 @@ def finish_filing(store: Store, settings: Settings, *, now: datetime | None = No
         if trouble.said(exc):
             raise
         log.warning("Couldn't finish a correction", exc_info=True)
+    for email_id in json.loads(store.get_state(READ_KEY) or "[]"):
+        try:
+            record = store.get_email(email_id)
+            if record is not None:
+                teach.settle_read(store, settings, record, now=now)
+        except Exception as exc:
+            if trouble.said(exc):
+                raise
+            log.warning("Couldn't finish filing %s", email_id, exc_info=True)
+        with store.transaction() as conn:
+            _note_unfiled(store, conn, drop=email_id, key=READ_KEY)
     for email_id in json.loads(store.get_state(REFILED_KEY) or "[]"):
         try:
             record = store.get_email(email_id)
