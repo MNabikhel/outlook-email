@@ -216,6 +216,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
+    _mark_behind_not_bills(store, bills, aside)
     _keep_earlier_day(store, [*bills, *dealt, *extra], [*dealt, *gone], every, today)
     _give_asked_day([*bills, *dealt, *extra], today)
     _leave_out_statements(bills)
@@ -1501,6 +1502,29 @@ def _mark_done_copies(store: Store, bills: list[dict[str, Any]], done: list[dict
             if _pays_part(other, bill, apart):
                 _mark_part_paid(bill, other, ", which you marked done")
                 break
+
+
+def _mark_behind_not_bills(store: Store, bills: list[dict[str, Any]], aside: list[dict[str, Any]]) -> None:
+    """"Not a bill" on the email with what is left, or with the corrected figure, says that email isn't one to pay. It
+    doesn't bring the earlier figure back: what was paid stays paid. The earlier bill says so and isn't added up."""
+    said = ", which you said is not a bill"
+    for newer in aside:
+        if newer["pay_app"] or not (number := invoice_key(newer["invoice"])):
+            continue
+        plain = _WITH_ENDING.fullmatch(number)
+        for bill in bills:
+            if not bill["counted"] or bill["pay_app"] or bill["id"] == newer["id"]:
+                continue
+            key, apart = invoice_key(bill["invoice"]), store.different_bills(bill["id"])
+            if key == number and _pays_part(newer, bill, apart):
+                _mark_part_paid(bill, newer, said)
+            elif key == number and _takes_the_place(newer, bill, apart):
+                _mark_replaced(bill, newer, said)
+            elif plain and key == plain.group(1) and newer["_corrects"] and _replaces(newer, bill, apart):
+                _mark_replaced(bill, newer, said)
+            else:
+                continue
+            bill["note"] += ". If you still owe it, put that one back"
 
 
 def _mark_replaced_by_an_ending(store: Store, bills: list[dict[str, Any]], done: list[dict[str, Any]]) -> None:

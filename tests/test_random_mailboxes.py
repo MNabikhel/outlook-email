@@ -615,6 +615,34 @@ def test_your_hold_on_one_vendors_bill_leaves_the_others_with_that_number_to_pay
     assert differences(store, settings, mails, truth) == []
 
 
+@pytest.mark.parametrize("subject, above, later_amount, number", [
+    ("Invoice BC-7001 - balance", "We received your payment of $400.00 on invoice BC-7001.\n", "600.00", "BC-7001"),
+    ("Corrected invoice BC-7001", "Corrected invoice - replaces the one sent before.\n", "700.00", "BC-7001"),
+    ("Invoice BC-7001-R", "This invoice replaces BC-7001.\n", "800.00", "BC-7001-R"),
+])
+def test_not_a_bill_on_the_later_email_does_not_bring_the_earlier_figure_back(shared, subject, above, later_amount, number):
+    store, settings = shared
+    store.clear_mail()
+    due, issued = TODAY + timedelta(days=10), TODAY - timedelta(days=9)
+
+    def mail(name: str, days: int, about: str, body: str, its: str, amount: str) -> Mail:
+        return Mail(name, NOW - timedelta(days=days), ("Brightline Cleaning", address("Brightline Cleaning")), about,
+                    f"{body}Invoice number: {its}\nInvoice date: {day(issued)}\nAmount due: ${amount}\nDue date: {day(due)}", f"c-{name}")
+
+    feed(store, settings, [mail("first", 9, "Invoice BC-7001", "", "BC-7001", "1,000.00"), mail("later", 2, subject, above, number, later_amount)])
+    page = bills.board(store, settings, TODAY)
+    assert page["totals"] == [f"${later_amount}"]
+    row = next(row for group in page["groups"] for row in group["bills"] if row["id"] == "later")
+
+    services.mark_bill(store, settings, "later", row["key"], "not_bill", TODAY)
+    page = bills.board(store, settings, TODAY)
+    first = next(row for group in page["groups"] for row in group["bills"] if row["id"] == "first")
+    assert page["totals"] == [] and "which you said is not a bill" in first["note"]
+
+    services.mark_bill(store, settings, "later", row["key"], "", TODAY)
+    assert bills.board(store, settings, TODAY)["totals"] == [f"${later_amount}"]
+
+
 def main(first: int, last: int) -> None:
     settings = settings_in(Path(tempfile.mkdtemp(prefix="random-mail-")))
     store = Store(settings.db_path)
