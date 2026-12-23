@@ -61,3 +61,22 @@ def test_a_question_half_typed_in_the_classic_pages_goes_to_the_next_page(settin
         page.click("nav a:has-text('Bills to pay')")
         page.wait_for_url("**/bills**")
         assert _open(page, "classic").input_value() == "Who has not replied"
+
+
+@pytest.mark.parametrize("where", list(WHERE))
+def test_a_cited_meeting_opens_on_its_own_day(settings, store, page, monkeypatch, where):
+    meetings = [{"id": "mtg-1", "subject": "Audit kickoff", "day": "2027-03-04"}]
+    card = {"n": 1, "id": "calendar", "subject": "Your calendar", "sender": "", "calendar": True, "meetings": meetings, "files": []}
+
+    def answer(_store, _settings, _question, **_kw):
+        yield {"type": "sources", "mode": "lookup", "sources": [card]}
+        yield {"type": "delta", "text": "Audit kickoff is on Thursday March 4 [1]."}
+        yield {"type": "done"}
+
+    monkeypatch.setattr(web, "answer_stream", answer)
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(base + WHERE[where])
+        _open(page, where).fill("When is the audit kickoff?")
+        page.press("#chat textarea", "Enter")
+        href = page.locator("#chat .msg-text a.cite").get_attribute("href")
+        assert href == "/app/calendar?view=day&date=2027-03-04&meeting=mtg-1"

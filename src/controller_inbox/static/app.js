@@ -1161,9 +1161,9 @@
     if (keys && document.activeElement === document.body) ($("#chat [data-action='stop-elsewhere']") || chatInput).focus({ preventScroll: true });
   }
 
-  const mailHref = (source) =>
+  const mailHref = (source, context = "", whole = "") =>
     source.calendar
-      ? "/app/calendar"
+      ? shared().calendarHref?.(source, context, whole) || "/app/calendar"
       : source.chat && (source.files || []).length
       ? `/inbox/${encodeURIComponent(source.id)}/files/1`
       : `/inbox/${encodeURIComponent(source.id)}`;
