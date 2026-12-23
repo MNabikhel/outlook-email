@@ -28,6 +28,9 @@ def test_the_year_follows_the_bill(text, today, day):
     "Service date: 08/16/2026\nAmount due: $2,400.00\nDue date: September 15",
     "Amount due: $2,400.00\nDue date: September 15\nAccounts past due are charged 1.5% a month.",
     "Amount due: $2,400.00\nDue date: September 15\nIf your payment is past due, service stops.",
+    "Amount due: $2,400.00\nDue date: September 15\nPlease confirm nothing is overdue.",
+    "Amount due: $2,400.00\nDue date: September 15\nNo invoice is overdue.",
+    "Amount due: $2,400.00\nDue date: September 15\nPlease check whether this is past due.",
 ])
 def test_other_words_leave_the_next_such_day(text):
     assert extract_fields(text, as_of=TODAY).due_dates == ["2027-09-15"]

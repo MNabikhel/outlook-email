@@ -376,7 +376,7 @@ def test_nothing_says_download_it_of_a_file_that_has_no_download(store, settings
 def test_files_here_from_before_are_read_again_when_they_read_differently(store, settings):
     email = filed(store, settings, "Invoice.doc", RTF)
     store.set_attachment_text(email.attachments[0].id, r"{\rtf1 cut")
-    for before, again in (("22", 0), ("21", 1)):
+    for before, again in (("25", 0), ("24", 1)):
         store.set_state(READER_KEY, before)
         assert reread_attachments(store, settings) == again
     assert "$10,250.00" in store.get_email(email.id).attachments[0].extracted_text
