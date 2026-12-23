@@ -90,12 +90,14 @@ def _read(match: re.Match[str], as_of: date) -> str | None:
 def days_said(own: str, *, as_of: date) -> list[Said]:
     """The days to come that the words name (today counts), each with its weight; those that belong to something else are
     left out."""
-    from controller_inbox.extract import meant_day
+    from controller_inbox.extract import bank_holiday_day, meant_day
 
     found: list[Said] = []
     for part in sentences(unwrap((own or "").replace("\u2019", "'")))[:80]:
         if len(part) > 500:
             continue
+        if day := bank_holiday_day(part, as_of):  # "chase it before the bank holiday"
+            found.append(Said(day, part, 3))
         matches = list(_DAY.finditer(part))[:12]
         choice = len(matches) > 1 and bool(_CHOICE.search(part))
         for match in matches:
