@@ -1638,6 +1638,30 @@ _ADD_UP = when_used(
 )
 
 
+# "What deadlines are coming?", "any meetings or deadlines coming up?": what is coming due, asked in other words.
+_DEADLINES_COMING = when_used(
+    r"^\W*(?:what|which|any|are\s+there\s+any)\s+(?P<meetings>meetings?\s+(?:or|and|&)\s+)?(?:upcoming\s+)?deadlines?"
+    r"(?:\s+(?:are|do\s+(?:i|we)\s+have))?(?:\s+(?:coming(?:\s+up)?|upcoming|ahead))?\W*$",
+    re.I,
+)
+# "What about tomorrow?": a day alone, after that.
+_A_DAY_ALONE = when_used(
+    rf"^\W*(?:(?:and|so|ok|okay)\W+)?(?:(?:what|how)\s+about\s+)?(?P<day>today|tomorrow|(?:this|next)\s+week|(?:(?:on|next)\s+)?(?:{_WEEKDAY}))\W*$",
+    re.I,
+)
+# "When?", "for what?": asks about the last answer, so "and Harbor?" after it still goes on from the question before.
+_ASKS_ON = when_used(r"^\W*(?:(?:and|so|ok|okay)\W+)?(?:when(?:\s+(?:is|are)\s+(?:it|that|they)\s+due)?|why|for\s+what|what\s+for|since\s+when|how\s+much)\W*$", re.I)
+
+
+def _deadlines(question: str, earlier: list[tuple[str, list[str]]]) -> list[str]:
+    """What is asked about coming deadlines, in the words that are read: two questions when meetings are asked too."""
+    if asked_now := _DEADLINES_COMING.match(question):
+        return ["what meetings are coming up?", "what is coming due?"] if asked_now["meetings"] else ["what is coming due?"]
+    if (day := _A_DAY_ALONE.match(question)) and earlier and (last := _DEADLINES_COMING.match(earlier[-1][0].strip())) and last["meetings"]:
+        return [f"what meetings do I have {day['day']}?", f"what is due {day['day']}?"]
+    return []
+
+
 def _read_on(question: str, earlier: list[tuple[str, list[str]]], also: Callable[[str, str], str] = lambda last, text: "", in_full: Callable[[str], str] = lambda text: text) -> tuple[str, list[str] | None]:
     """"And Friday?" after "which bills are due tomorrow?" as "which bills are due Friday?" (``asked.goes_on``), with the
     emails that earlier question went on about; the question as it is, and None, when it isn't one of those.
@@ -1647,6 +1671,8 @@ def _read_on(question: str, earlier: list[tuple[str, list[str]]], also: Callable
     whole, about = "", []
     for text, before in [*earlier[-8:], (question, [])]:
         text = _with_due(text.strip())
+        if _DEADLINES_COMING.match(text):
+            text = "what is coming due?"
         listing = bool(_BILLS_ASKED.search(whole) or _ADD_UP.match(whole)) or bills_asked.asks_who_is_owed(whole) or bills_asked.asks_what_is_owed(whole) or bills_asked.owes_one(whole) or asks_about_meetings(whole) or asked.names_came(whole)
         if bills_asked.asks_who_is_owed(whole):  # "and the least?"
             text = re.sub(r"\bthe\s+(most|least)\b", lambda match: "the largest" if match[1].lower() == "most" else "the smallest", text, flags=re.I) if len(text) < 60 else text
@@ -1654,6 +1680,8 @@ def _read_on(question: str, earlier: list[tuple[str, list[str]]], also: Callable
         day = whole if listing or asked.names_due(whole) or not _TODAY.search(whole) or _names_mail(whole) or on_screen_question(whole) else "what is due today"
         if read := asked.goes_on(day, text, listing=listing) or also(whole, text):
             whole, goes_on = in_full(read), True
+        elif (bills_asked.owes_one(whole) or bills_asked.asks_what_is_owed(whole)) and _ASKS_ON.match(text):
+            goes_on = False  # the question it asks about stays the one to go on from
         else:
             whole, about, goes_on = in_full(text), before, False
     return (whole, about) if goes_on else (question, None)
@@ -3144,6 +3172,12 @@ def answer_stream(
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
+    if plain_talk and (coming := _deadlines(question, earlier or [])):
+        if len(coming) == 2:
+            yield from talk_on.both([answer_stream(store, settings, one, focus=focus, today=today, past=past, more=more) for one in coming])
+            return
+        question, before, earlier = coming[0], None, None
+        yield {"type": "step", "text": f"Read as: {question}"}
     if plain_talk and (two := talk_on.two_asked(question)):
         rest = {"history": history, "today": today, "past": past, "more": more}
         yield from talk_on.both([answer_stream(store, settings, one, **rest) for one in two])
