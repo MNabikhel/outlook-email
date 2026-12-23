@@ -419,9 +419,10 @@ _WAS_DUE = when_used(r"\b(?:was|were)\b(?:\s+\w+){0,3}?\s+(?:over)?due\b", re.I)
 
 def _a_year_back(first: date, last: date, said: str) -> tuple[date, date, str]:
     """A month or a quarter still to come, as the one a year before; anything else as it is."""
-    if found := re.fullmatch(r"(?P<how>(?:due )?in (?:Q[1-4]|[A-Z][a-z]+))(?: \d{4})?", said):
+    if found := re.fullmatch(r"(?P<how>(?:due )?in (?:the (?:first|last) week of )?(?:Q[1-4]|[A-Z][a-z]+))(?: \d{4})?", said):
         first = first.replace(year=first.year - 1)
-        return first, month_end(date(last.year - 1, last.month, 1)), f"{found['how']} {first.year}"
+        end = month_end(date(last.year - 1, last.month, 1))  # February's, in a year of either length
+        return first, end if last == month_end(last) else last.replace(year=last.year - 1), f"{found['how']} {first.year}"
     if last == date.max and first.day == 1:  # "since September"
         first = first.replace(year=first.year - 1)
         return first, last, f"from {_day(first)} {first.year} on"

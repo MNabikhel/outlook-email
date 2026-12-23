@@ -102,3 +102,15 @@ def _discounts(question, day_it_ends="2027-01-05", today=SUNDAY):
 ])
 def test_a_discount_that_does_not_end_then_is_not_given_as_one_that_does(question, said):
     assert said in _discounts(question)
+
+
+@pytest.mark.parametrize("question, first, last", [
+    ("what was due in the last week of September?", date(2026, 9, 24), date(2026, 9, 30)),
+    ("what was due in the first week of June?", date(2026, 6, 1), date(2026, 6, 7)),
+])
+def test_a_week_of_a_month_gone_by(question, first, last):
+    assert asked.due(question, MONDAY).spans == ((first, last),)
+
+
+def test_february_gone_by_keeps_its_last_day():
+    assert asked.due("what was due in February?", date(2029, 1, 8)).spans == ((date(2028, 2, 1), date(2028, 2, 29)),)
