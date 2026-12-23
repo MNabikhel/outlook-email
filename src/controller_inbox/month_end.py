@@ -388,7 +388,9 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         own = fraud.as_model_reads(store, email, near=near)
         if own is not email and not any(one.id == task.id for one in own.actions):
             continue  # only the held email's words asked for it
-        where = "approvals" if task.source == "approval" or own.category == DocumentType.APPROVAL_REQUEST else "questions" if task.source == "reply" or own.category == DocumentType.REPLY_NEEDED else ""
+        # "Review and approve expense report" is an approval asked for; receipts to record are not.
+        approval = task.source == "approval" or (task.source == "expense" and "receipts" not in own.flags)
+        where = "approvals" if approval or own.category == DocumentType.APPROVAL_REQUEST else "questions" if task.source == "reply" or own.category == DocumentType.REPLY_NEEDED else ""
         if not where:
             continue
         title = next((one.title for one in own.actions if one.id == task.id), task.title)

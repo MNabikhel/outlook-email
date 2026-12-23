@@ -212,6 +212,13 @@ def test_bills_that_only_wait_to_be_paid_are_said_to_be_in_bills_to_pay(filled, 
     assert not still["to_pay"] and "Bills to pay" not in web.get("/month-end?month=2026-11").text.split('id="month-open"')[1]
 
 
+def test_an_expense_report_to_approve_is_an_approval_asked_for(filled, box, settings):
+    box("exp", "2026-11-21", "Please approve the expense report", "Please review and approve my expense report of $318.40 by December 24, 2026.", ("Morgan Cole", "morgan.cole@horizongoods.example"))
+    assert groups(page(filled, settings))["approvals"] == ["Morgan Cole"]
+    services.mark_done(filled, "exp", True)
+    assert "approvals" not in groups(page(filled, settings))
+
+
 # Held mail -----------------------------------------------------------------------------------------------------------
 
 
