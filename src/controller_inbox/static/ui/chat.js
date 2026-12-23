@@ -905,6 +905,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
 
   /* ---------- Past conversations ---------- */
 
+  // The list from before shows while the new one is on its way: keys already on one of its buttons stay on that
+  // button, or go to the search box when it isn't listed any more.
+  function drawHistory(...rows) {
+    const held = historyList.contains(document.activeElement) ? document.activeElement : null;
+    const id = held?.closest(".chat-history-item")?.dataset.id;
+    const at = held?.classList.contains("chat-history-open") ? 0 : 1;
+    replace(historyList, ...rows);
+    if (!held) return;
+    const row = id && [...historyList.querySelectorAll(".chat-history-item")].find((item) => item.dataset.id === id);
+    ((row && row.querySelectorAll("button")[at]) || historySearch).focus({ preventScroll: true });
+  }
+
   async function showHistory(limit = 100) {
     const query = historySearch.value.trim();
     let saved = [];
@@ -915,15 +927,14 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       total = got.total || 0;
     } catch (error) {
       const why = inSentence(error, (said) => `Past conversations couldn't be loaded (${said}).`);
-      replace(historyList, h("li", { class: "chat-history-empty", role: "status" }, why));
+      drawHistory(h("li", { class: "chat-history-empty", role: "status" }, why));
       return;
     }
     if (!saved.length) {
-      replace(historyList, h("li", { class: "chat-history-empty" }, query ? "No conversation mentions that." : "Your conversations will show up here."));
+      drawHistory(h("li", { class: "chat-history-empty" }, query ? "No conversation mentions that." : "Your conversations will show up here."));
       return;
     }
-    replace(
-      historyList,
+    drawHistory(
       saved.map((item) =>
         h(
           "li",

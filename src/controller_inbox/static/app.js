@@ -1907,21 +1907,32 @@
     return when.toLocaleDateString(undefined, { month: "long", year: "numeric", timeZone: displayZone });
   }
 
+  /* The list from before shows while the new one is on its way: keys already on one of its buttons stay on that
+     button, or go to the search box when it isn't listed any more. */
+  function drawHistory(html) {
+    const held = historyList.contains(document.activeElement) ? document.activeElement : null;
+    historyList.innerHTML = html;
+    if (!held) return;
+    const name = held.dataset.chatOpen ? "chatOpen" : "chatDelete";
+    const same = held.dataset[name] && $$("button", historyList).find((button) => button.dataset[name] === held.dataset[name]);
+    (same || historySearch).focus({ preventScroll: true });
+  }
+
   async function showHistory(limit = 100) {
     const query = historySearch.value.trim();
     const response = await fetch(`/chats?q=${encodeURIComponent(query)}&limit=${limit}`).catch(() => null);
     if (!response || !response.ok) {
       const why = response ? `Past conversations couldn't be loaded (CloseDesk had error ${response.status}).` : NOT_ANSWERING;
-      historyList.innerHTML = `<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`;
+      drawHistory(`<li class="chat-history-empty" role="status">${escapeHtml(why)}</li>`);
       return;
     }
     const { chats: saved, total } = await response.json();
     if (!saved.length) {
-      historyList.innerHTML = `<li class="chat-history-empty">${query ? "No conversation mentions that." : "Your conversations will show up here."}</li>`;
+      drawHistory(`<li class="chat-history-empty">${query ? "No conversation mentions that." : "Your conversations will show up here."}</li>`);
       return;
     }
     let group = "";
-    historyList.innerHTML = saved
+    const rows = saved
       .map((item) => {
         const label = dayLabel(item.updated_at);
         const heading = label !== group ? `<li class="chat-history-day">${escapeHtml((group = label))}</li>` : "";
@@ -1939,12 +1950,11 @@
         );
       })
       .join("");
-    if (total > saved.length) {
-      historyList.insertAdjacentHTML(
-        "beforeend",
-        `<li class="chat-history-empty">The newest ${saved.length} of ${total}. <button type="button" class="tiny ghost" data-chat-more="${limit}">Show more</button></li>`
-      );
-    }
+    const more =
+      total > saved.length
+        ? `<li class="chat-history-empty">The newest ${saved.length} of ${total}. <button type="button" class="tiny ghost" data-chat-more="${limit}">Show more</button></li>`
+        : "";
+    drawHistory(rows + more);
   }
 
   function toggleHistory() {
