@@ -47,3 +47,11 @@ def test_an_old_page_saves_no_code_on_mail_held_since(settings, store):
         refused = _post(client, body)
         assert refused.status_code == 400 and "possible payment fraud" in refused.json()["detail"]
     assert _saved(store) is None
+
+
+def test_an_old_page_saves_no_code_on_mail_that_is_no_invoice_any_more(settings, store):
+    client = _set_up(settings, store)
+    store.delete_cost_coding("j")  # as when it was filed otherwise
+    for body in ({"shown": ["1100.6420"]}, {"codes": ["1100.6420"]}):
+        assert _post(client, body).status_code == 400
+    assert _saved(store) is None

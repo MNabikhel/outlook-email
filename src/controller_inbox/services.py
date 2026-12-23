@@ -695,6 +695,8 @@ def code_invoice(store: Store, settings: Settings, email_id: str, codes: list[st
     if fraud.attachments_locked(email) or "carries_held_mail" in email.flags:
         raise Invalid(notice="coding-held")
     current = store.cost_coding(email_id)
+    if current is None:  # filed otherwise since the page was drawn
+        raise Invalid(notice="coding-gone")
     # "Confirm code" on a page left open since before the codes were confirmed: what was saved then stays.
     if codes is None and shown and current and current["status"] == "confirmed":
         if [cost_codes.code_key(code) for code in shown] != [cost_codes.code_key(item["code"]) for item in current["codes"]]:

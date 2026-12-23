@@ -134,6 +134,7 @@ NOTICES = {
     "coding-unlisted": "Nothing was saved: that code isn't in the cost code workbook any more. Choose another one on the invoice.",
     "coding-already": "Nothing was changed: this invoice's code was already confirmed, in another window perhaps. To change it, use Revise.",
     "coding-held": "Nothing was saved: this mail is held as possible payment fraud. Check it first.",
+    "coding-gone": "Nothing was saved: this email isn't waiting for a cost code any more.",
     "coding-nothing": "Nothing was confirmed: that invoice has no cost code yet. Choose one on it first.",
     "correct-why": "The category wasn't changed: say in a few words why it was wrong, so the next message can learn from it.",
     "fraud-held-now": "Nothing was changed: mail this would let go is held as possible payment fraud. It was held since this "
