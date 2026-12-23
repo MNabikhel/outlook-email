@@ -127,6 +127,7 @@ function alertBox(d) {
         null,
         h("b", null, "You marked this email as fraud. Don't pay or reply."),
         h("p", null, "If something was paid already, call your bank right away.", d.files ? " Its files stay locked." : ""),
+        kept(d.id, "reply") ? h("p", null, "The reply you were writing is put away. It comes back when you mark the email Not fraud.") : null,
         h("a", { href: "#rd-fraud", class: "rd-alert-link" }, "See the fraud check")
       )
     );

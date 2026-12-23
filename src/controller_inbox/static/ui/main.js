@@ -2138,7 +2138,7 @@ async function putBillBack(bill, button) {
     billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
     // Pressed from the keys, its button goes with it: on to the restored row, where Enter only opens it. Never to the
     // next Put back.
-    if (button && document.activeElement === button && S.list?.spec.kind === "bill") {
+    if (button && button.matches(":focus-visible") && S.list?.spec.kind === "bill") {
       await ensureList(S.list.spec.key, { force: true, quiet: true });
       S.sel = `${bill.id}#${bill.key || ""}`;
       updateSelection();
