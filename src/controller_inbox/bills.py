@@ -43,6 +43,7 @@ from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
+from controller_inbox.reading import names_not_read
 from controller_inbox.store import Store, invoice_key
 
 # Due longer ago than this (or, with no due date, received longer ago than twice this): most likely paid already.
@@ -433,6 +434,10 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         notes.append("Couldn't read all the lines: check the amount")
     elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
+    # The sum stands, but from the email or another file: the one that wasn't read may say otherwise.
+    unread = [] if locked or invoice.amount is None else [name for name in names_not_read(email) if name not in invoice.unread]
+    if unread and (invoice.file is None or invoice.file.filename in unread):
+        notes.append(f"Couldn't read {', '.join(unread)}: check the amount against it")
     if invoice.other_total is not None and not fields.taught.get("total"):
         low, high = sorted((invoice.amount, invoice.other_total))
         notes.append(f"Its files give different totals, {fields.amount_text(low)} and {fields.amount_text(high)}: open them to check")

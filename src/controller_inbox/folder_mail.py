@@ -442,6 +442,10 @@ def _parse_message(path: Path) -> RawMessage:
 
 EMPTY_FILE = "This file is empty: nothing was saved in it. Save it again and drop the new copy in."
 
+DAMAGED_MSG = "This Outlook message couldn't be opened: it is damaged or cut short, or isn't a message at all."
+NOT_AN_EMAIL = "This file is not an email: it may be another kind of file named .eml, or damaged."
+_MAIL_HEADERS = {"from", "to", "subject", "date", "message-id", "received", "content-type", "mime-version"}
+
 
 def parsed_mail(data: bytes, *, headers_only: bool = False):
     """A MIME message from its bytes. A file can hold more than the message as it was sent: a byte-order mark or blank
@@ -460,6 +464,9 @@ def _parse_eml(path: Path) -> RawMessage:
     if not data.strip():
         raise unread_files.NotForReading(EMPTY_FILE)
     parsed = parsed_mail(data)
+    # Read as it came, noise or a PDF would be listed as an email with no sender and nonsense for words.
+    if (b"\x00" in data or data.startswith((b"%PDF-", b"PK\x03\x04"))) and not _MAIL_HEADERS & {key.lower() for key in parsed.keys()}:
+        raise ValueError(NOT_AN_EMAIL)
     subject = _header(parsed, "subject")
     sender_name, sender_email = _split_address(_address_header(parsed, "from"))
     received = _email_date(parsed.get("date"))
@@ -704,8 +711,22 @@ def open_msg(source: str | bytes):
     return extract_msg.Message(source, errorBehavior=ErrorBehavior.SUPPRESS_ALL)
 
 
+def _open_dropped_msg(path: Path):
+    """``open_msg`` for a dropped file, with plain words for one that is empty or not a whole message."""
+    if not path.stat().st_size:
+        raise unread_files.NotForReading(EMPTY_FILE)
+    try:
+        return open_msg(str(path))
+    except (PermissionError, MemoryError, RuntimeError):
+        raise
+    except Exception as exc:
+        if getattr(exc, "errno", None):  # the disk or the folder, not what the file holds
+            raise
+        raise ValueError(DAMAGED_MSG) from exc
+
+
 def parse_msg(path: Path) -> RawMessage:
-    message = open_msg(str(path))
+    message = _open_dropped_msg(path)
     try:
         subject = message.subject or ""
         sender_name, sender_email = _split_address(message.sender or "")
