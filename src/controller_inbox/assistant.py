@@ -3096,7 +3096,7 @@ def answer_stream(
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
         brought = store.get_emails(sent[1])
         yield {"type": "sources", "sources": source_cards([brought[one] for one in sent[1]], settings), "mode": "lookup",
-               "applied": [brought[one].sender_name for one in sent[1]]}
+               "applied": None}  # read only when every word of it is accounted for: the month it names is the one looked at
         yield {"type": "delta", "text": sent[0]}
         yield {"type": "done"}
         return
@@ -3554,6 +3554,8 @@ def _applied(question: str, today: str, searched: dict[str, Any], came, stands, 
         applied += searched.get("terms", [])
     if about_today:
         applied.append("today")
+    if today and morning_asks.whole(question, date.fromisoformat(today)) != question:
+        applied.append(question)  # a morning question read whole, as the one the page answers
     if calendar and (days := asked.period(question, date.fromisoformat(today)) if today else None):
         applied.append(days[1])
     if follows and listed is None and came is None and stands is None:

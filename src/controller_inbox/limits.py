@@ -59,7 +59,7 @@ def _left_not(words: str, applied: str) -> bool:
     return bool(after) and bool(re.search(rf"\bnot (?:(?:{'|'.join(filler)}) )*{re.escape(after[0])}", applied))
 
 
-def unused(question: str, applied: Iterable[str], names: Iterable[str] = (), senders: list[str] = []) -> list[str]:
+def unused(question: str, applied: Iterable[str], names: Iterable[str] = (), senders: Iterable[str] = ()) -> list[str]:
     """The limiting words of ``question`` that ``applied`` doesn't hold, as typed. ``names``: the vendors there are; ``senders``: who sent what the answer
     numbers, so a name that all of them carry was narrowed to."""
     said = " · ".join(applied).lower()
@@ -90,7 +90,7 @@ def unused(question: str, applied: Iterable[str], names: Iterable[str] = (), sen
     words = {word for name in names for word in re.findall(r"[a-z][a-z'&-]{2,}", name.lower())} - _GENERIC
     for match in re.finditer(r"[A-Za-z][\w'&-]*", text):  # a name left out by "except" was read above
         word = re.sub(r"['’]s$", "", match[0].lower())
-        theirs = bool(senders) and all(word in sender.lower() for sender in senders)
+        theirs = bool(list(senders)) and all(word in sender.lower() for sender in senders)
         if word in words and not theirs and not re.search(rf"\b{re.escape(word)}", said):
             found.append((match.start(), match[0]))
             words.discard(word)
