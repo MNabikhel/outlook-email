@@ -787,7 +787,7 @@ _NOT_TO = when_used(
 )
 
 
-_COMPANY_END = when_used(r"(?i)\W+(?:ltd|limited|llc|inc|co|plc)\W*$")
+_COMPANY_END = when_used(r"(?i)(?<!\W)\W+(?:ltd|limited|llc|inc|co|plc)\W*$")
 
 
 def _says_not_to(title: str, sender: str) -> bool:

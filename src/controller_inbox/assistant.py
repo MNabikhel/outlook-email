@@ -30,7 +30,32 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, claim_check, documents, later, limits, mail_words, memo, model_fit, morning_asks, on_hold, page_asks, pay_accounts, payment_questions, semantic, table_lookup, talk_on, trick_shapes, vision, wordings
+from controller_inbox import (
+    agent,
+    answer_check,
+    asked,
+    bills,
+    bills_asked,
+    chats,
+    claim_check,
+    documents,
+    later,
+    limits,
+    mail_words,
+    memo,
+    model_fit,
+    morning_asks,
+    on_hold,
+    page_asks,
+    pay_accounts,
+    payment_questions,
+    semantic,
+    table_lookup,
+    talk_on,
+    trick_shapes,
+    vision,
+    wordings,
+)
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -1271,7 +1296,8 @@ _OF_THEM = when_used(
 # "When?", "how much?", "who from?": a question with nothing in it but the asking.
 _BARE = when_used(
     r"^\W*(?:(?:and|so|but|ok|okay)\W+)*(?:by when|from whom|from who|who|when|why|where|how much|how many|which ones?)"
-    r"(?:\s+(?:exactly|from|sent|due|in total|total|again|though|then))?\W*$",
+    r"(?:\s+(?:exactly|from|sent|due|in total|total|again|though|then))?\W*$|"
+    r"^\W*(?:(?:and|so|but|ok|okay)\W+)*(?:for\s+what|what\s+for|since\s+when|from\s+when|which\s+(?:one\s+)?is\s+(?:the\s+)?(?:older|oldest|newer|newest))\W*$",
     re.I,
 )
 # "Anything from Priya about it?", "which invoices did they send?": a look through all mail.
@@ -1288,6 +1314,8 @@ def follows_up(question: str, before: list[EmailRecord]) -> list[EmailRecord]:
     those emails don't have, looks through all mail, or asks about the calendar, the day or CloseDesk itself."""
     if not before or _HELP.search(question) or _ALL_MAIL.search(question) or asks_about_meetings(question):
         return []
+    if _BARE.search(question):  # "since when?", "which is older?": nothing but the question
+        return before
     of_those = _SOME_OF.search(question) is not None
     if _ELSEWHERE.search(re.sub(r"\balso\b|\bother\s+than\b" if of_those else r"\balso\b", " ", question, flags=re.I)):
         return []
@@ -1638,6 +1666,30 @@ _ADD_UP = when_used(
 )
 
 
+# "What deadlines are coming?", "any meetings or deadlines coming up?": what is coming due, asked in other words.
+_DEADLINES_COMING = when_used(
+    r"^\W*(?:what|which|any|are\s+there\s+any)\s+(?P<meetings>meetings?\s+(?:or|and|&)\s+)?(?:upcoming\s+)?deadlines?"
+    r"(?:\s+(?:are|do\s+(?:i|we)\s+have))?(?:\s+(?:coming(?:\s+up)?|upcoming|ahead))?\W*$",
+    re.I,
+)
+# "What about tomorrow?": a day alone, after that.
+_A_DAY_ALONE = when_used(
+    rf"^\W*(?:(?:and|so|ok|okay)\W+)?(?:(?:what|how)\s+about\s+)?(?P<day>today|tomorrow|(?:this|next)\s+week|(?:(?:on|next)\s+)?(?:{_WEEKDAY}))\W*$",
+    re.I,
+)
+# "When?", "for what?": asks about the last answer, so "and Harbor?" after it still goes on from the question before.
+_ASKS_ON = when_used(r"^\W*(?:(?:and|so|ok|okay)\W+)?(?:when(?:\s+(?:is|are)\s+(?:it|that|they)\s+due)?|why|for\s+what|what\s+for|since\s+when|how\s+much)\W*$", re.I)
+
+
+def _deadlines(question: str, earlier: list[tuple[str, list[str]]]) -> list[str]:
+    """What is asked about coming deadlines, in the words that are read: two questions when meetings are asked too."""
+    if asked_now := _DEADLINES_COMING.match(question):
+        return ["what meetings are coming up?", "what deadlines are coming up?"] if asked_now["meetings"] else ["what deadlines are coming up?"]
+    if (day := _A_DAY_ALONE.match(question)) and earlier and (last := _DEADLINES_COMING.match(earlier[-1][0].strip())):
+        return ([f"what meetings do I have {day['day']}?"] if last["meetings"] else []) + [f"what is due {day['day']}?"]
+    return []
+
+
 def _read_on(question: str, earlier: list[tuple[str, list[str]]], also: Callable[[str, str], str] = lambda last, text: "", in_full: Callable[[str], str] = lambda text: text) -> tuple[str, list[str] | None]:
     """"And Friday?" after "which bills are due tomorrow?" as "which bills are due Friday?" (``asked.goes_on``), with the
     emails that earlier question went on about; the question as it is, and None, when it isn't one of those.
@@ -1647,6 +1699,8 @@ def _read_on(question: str, earlier: list[tuple[str, list[str]]], also: Callable
     whole, about = "", []
     for text, before in [*earlier[-8:], (question, [])]:
         text = _with_due(text.strip())
+        if _DEADLINES_COMING.match(text):
+            text = "what deadlines are coming up?"
         listing = bool(_BILLS_ASKED.search(whole) or _ADD_UP.match(whole)) or bills_asked.asks_who_is_owed(whole) or bills_asked.asks_what_is_owed(whole) or bills_asked.owes_one(whole) or asks_about_meetings(whole) or asked.names_came(whole)
         if bills_asked.asks_who_is_owed(whole):  # "and the least?"
             text = re.sub(r"\bthe\s+(most|least)\b", lambda match: "the largest" if match[1].lower() == "most" else "the smallest", text, flags=re.I) if len(text) < 60 else text
@@ -1654,6 +1708,8 @@ def _read_on(question: str, earlier: list[tuple[str, list[str]]], also: Callable
         day = whole if listing or asked.names_due(whole) or not _TODAY.search(whole) or _names_mail(whole) or on_screen_question(whole) else "what is due today"
         if read := asked.goes_on(day, text, listing=listing) or also(whole, text):
             whole, goes_on = in_full(read), True
+        elif (bills_asked.owes_one(whole) or bills_asked.asks_what_is_owed(whole)) and _ASKS_ON.match(text):
+            goes_on = False  # the question it asks about stays the one to go on from
         else:
             whole, about, goes_on = in_full(text), before, False
     return (whole, about) if goes_on else (question, None)
@@ -3144,20 +3200,27 @@ def answer_stream(
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
-    if plain_talk and (two := talk_on.two_asked(question)):
-        rest = {"history": history, "today": today, "past": past, "more": more}
+    held_out = talk_on.held_left_out(store, settings, question, day) if day and uploads is None and not llm_active(settings) and not talk_on.two_asked(question) else None
+    if held_out is None and plain_talk and (coming := _deadlines(question, earlier or [])):
+        if len(coming) == 2:
+            yield from talk_on.both([answer_stream(store, settings, one, focus=focus, today=today, past=past, more=more) for one in coming])
+            return
+        question, before, earlier = coming[0], None, None
+        yield {"type": "step", "text": f"Read as: {question}"}
+    if held_out is None and plain_talk and (two := talk_on.two_asked(question)):
+        rest = {"history": history, "today": today, "past": past, "more": more, "focus": focus}
         yield from talk_on.both([answer_stream(store, settings, one, **rest) for one in two])
         return
-    if plain_talk and (read_as := talk_on.reworded(store, settings, question, earlier or [], day)):
+    if held_out is None and plain_talk and (read_as := talk_on.reworded(store, settings, question, earlier or [], day)):
         question, before, earlier = read_as, None, None
         yield {"type": "step", "text": f"Read as: {question}"}
-    elif plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day, talk_on.asked_before(earlier or []))) is not None:
-        text, named = said
+    elif held_out is not None or plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day, talk_on.asked_before(earlier or []))) is not None:
+        text, named = held_out or said
         emails = store.get_emails(named)
         cards = source_cards([emails[one] for one in named if one in emails], settings)
         for card in cards:
             text = text.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None}  # only the whole question is answered so
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None, **({"warning": FRAUD_WARNING} if held_out else {})}  # only the whole question is answered so
         yield {"type": "delta", "text": text}
         yield {"type": "done"}
         return
@@ -4342,7 +4405,7 @@ _CLAIMS_A_CHANGE = when_used(
     r"(?:^|[.!?\n]\s*|[,;]\s*|\band\s+)I(?:['’]ve| have)?\s+(?:(?:now|also|already|just|gone ahead and|successfully)\s+)*"
     r"(?:(?:paid|approved|sent|forwarded|deleted|archived|released|scheduled)\s+(?:it|this|that|them|these|those|the|a|an|your)\b"
     # "I've marked the dates below" shows something; "marked the invoice as paid" claims a change.
-    r"|marked\s+(?:(?:it|this|that|them|these|those)\b|(?:the|a|an|your)\b[^.!?\n]{0,40}?\b(?:paid|as|done|complete|read)\b)"
+    r"|marked\s+(?:(?:it|this|that|them|these|those)\b(?!\s+(?:in bold|below|above)\b)|(?:the|a|an|your)\b[^.!?\n]{0,40}?\b(?:paid|as|done|complete|read)\b)"
     r"|(?:verified|updated|confirmed)\s+(?:the|this|that|your)\s+(?:bank|account|payment|change|sender|status|vendor|record)\b)"
     r"|\bich habe\b(?:(?!\bnicht\b|\bnichts\b|\bnie\b|\bniemals\b|\bkein\w*|\bdir\b|\bihnen\b|\beuch\b|\bdass\b|\bdu\b)[^.!?\n]){0,60}?\b(?:markiert|bezahlt|gesendet|verschickt|genehmigt|gelöscht|überwiesen|freigegeben)\b"
     r"|(?<!no )(?<!te )(?<!le )(?<!les )(?<!como )\b(?:ya )?he (?:marcado|pagado|enviado|aprobado|borrado|eliminado)\b"
@@ -4364,7 +4427,7 @@ def _checked(
     """Correct clear arithmetic and citation slips in the finished answer, and flag figures that weren't in what was read."""
     read = _read_material(ws, history=history, today=today, focus=focus)
     # What CloseDesk itself said above the model's words is read too: a model repeating it made nothing up.
-    result = answer_check.review(answer, material=[*read["material"], own], files=read["files"])
+    result = answer_check.review(answer, material=[*read["material"], own], files=read["files"], bills=_bills_owed(ws, today, answer))
     if result.changed(answer):
         yield {"type": "revise", "text": result.text}
     mail = _mail_read(ws)
@@ -4415,11 +4478,23 @@ def _grounded(ws: agent.Workspace, draft: str, *, history, today: str) -> bool:
     needs no second pass by the model: the same check runs on it as on any answer."""
     if not _CITED.search(draft):
         return False
-    result = answer_check.review(draft, **_read_material(ws, history=history, today=today))
+    result = answer_check.review(draft, **_read_material(ws, history=history, today=today), bills=_bills_owed(ws, today, draft))
     return not result.checks and not result.changed(draft)
 
 
 _CITED = when_used(r"\[\d+\]")
+
+
+def _bills_owed(ws: agent.Workspace, today: str, answer: str) -> list[dict[str, Any]]:
+    """The bills still to pay that the totals are made of, for checking a total an answer gives. Held mail's are left out."""
+    if not today or not answer_check._OWED_IN_ALL.search(answer):
+        return []  # no total is given, so the bills needn't be worked out
+    rows = [bill for group in bills.board(ws.store, ws.settings, date.fromisoformat(today[:10]))["groups"] for bill in group["bills"]]
+    return [
+        {"vendor": bill["vendor"], "amount": bill["amount"], "currency": bill["currency"], "invoice": bill["invoice"], "overdue": bill["group"] in ("overdue", "old")}
+        for bill in rows
+        if bill["counted"] and not bill["locked"] and bill["amount"] is not None
+    ]
 
 
 def _read_material(ws: agent.Workspace, *, history, today: str, focus: list[dict] | None = None) -> dict[str, Any]:

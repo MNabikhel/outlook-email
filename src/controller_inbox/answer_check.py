@@ -35,10 +35,18 @@ _DOTTED = r"\d{1,3}(?:\.\d{3})+"
 _EURO_WHOLE = (
     r"(?:(?<=€)|(?<=€ ))" + _DOTTED + r"(?![\d,]|\.\d)|" + _DOTTED + r"(?=\s?(?:€|EUR\b|euros?\b))|\d{1,3}(?:\.\d{3}){2,}(?![\d,]|\.\d)"
 )
+# French spaces the thousands: "1 250,00 €", "12 480 €". A no-break space (plain or narrow) shows it anywhere before the
+# cents; an ordinary space only beside a euro sign, as it may as well part two figures.
+_SPACED = (
+    r"\d{1,3}(?:[\u00a0\u202f]\d{3})+,\d{2}(?!\d)"
+    r"|(?:(?<=€)|(?<=€ )|(?<=€\u00a0)|(?<=€\u202f))\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d{2})?(?![\d,]|\.\d)"
+    r"|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d{2})?(?=[ \u00a0\u202f]?(?:€|EUR\b|euros?\b))"
+)
+_SPACED_RE = when_used(r"\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d{2})?")
 # Chinese, Japanese and Korean are written without spaces, so their characters end a figure as a space does.
 _CJK = r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
 NUMBER_RE = when_used(
-    rf"(?:(?<![^\W{_CJK}])|(?<=\bUSD)|(?<=\bEUR)|(?<=\bGBP))(?<![.,\[])(?P<cur>[$€£])?(?P<num>" + _EUROPEAN + "|" + _EURO_CENTS + "|" + _EURO_WHOLE
+    rf"(?:(?<![^\W{_CJK}])|(?<=\bUSD)|(?<=\bEUR)|(?<=\bGBP))(?<![.,\[])(?P<cur>[$€£])?(?P<num>" + _SPACED + "|" + _EUROPEAN + "|" + _EURO_CENTS + "|" + _EURO_WHOLE
     + r"|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
     r"(?P<suf>%| ?percent\b| ?(?:k|K|m|M|bn)\b| (?:thousand|million|billion)\b| ?[万萬亿億])?" + rf"(?![^\W{_CJK}])(?!\])"
 )
@@ -107,6 +115,7 @@ class Number:
     end: int
     percent: bool = False
     money: bool = False
+    rough: bool = False  # said to be a round figure ("about $12,600")
 
 
 @dataclass
@@ -159,10 +168,15 @@ def numbers_in(text: str) -> list[Number]:
         scale = _SCALE.get(suffix, 1.0)
         value = float(digits) * scale
         slack = 0.5 * 10 ** (-decimals) * scale
-        if (match["cur"] or suffix) and suffix not in {"%", "percent"} and _ROUGHLY.search(text, max(0, match.start() - 24), match.start()):
-            # Half of the last place it is written to ("$12,600": 50), and never more than 3 in 100 of it.
-            whole = digits.replace(".", "")
-            place = 10 ** (len(whole) - len(whole.rstrip("0"))) * 10 ** (-decimals) * scale
+        rough = bool(
+            (match["cur"] or suffix or text.endswith("USD ", 0, match.start()))
+            and suffix not in {"%", "percent"}
+            and _ROUGHLY.search(text, max(0, match.start() - 24), match.start())
+        )
+        if rough and not decimals:
+            # Half of the last place it is written to ("$12,600": 50), and never more than 3 in 100 of it. A figure
+            # written with decimals ("$12,600.00") is already as close as it says, rough word or not.
+            place = 10 ** (len(digits) - len(digits.rstrip("0"))) * scale
             slack = max(slack, min(0.5 * place, 0.03 * value))
         found.append(
             Number(
@@ -173,13 +187,16 @@ def numbers_in(text: str) -> list[Number]:
                 end=match.end(),
                 percent=suffix in {"%", "percent"},
                 money=bool(match["cur"]),
+                rough=rough,
             )
         )
     return found
 
 
 def _plain_digits(num: str) -> str:
-    """The figure as Python reads it: "1,234.56" and "1.234,56" are both 1234.56."""
+    """The figure as Python reads it: "1,234.56", "1.234,56" and "1 234,56" are all 1234.56."""
+    if _SPACED_RE.fullmatch(num):
+        return re.sub(r"\s", "", num).replace(",", ".")
     if _EUROPEAN_RE.fullmatch(num) or re.fullmatch(r"\d{1,3},\d{2}", num):
         return num.replace(".", "").replace(",", ".")
     return num.replace(",", "")
@@ -270,15 +287,18 @@ def _is_claim(text: str, number: Number) -> bool:
 
 def _format_like(value: float, like: Number) -> str:
     shown = like.shown
-    european = bool(_EUROPEAN_RE.search(shown))
-    digits = _plain_digits(re.sub(r"[^\d.,]", "", shown))
+    spaced = _SPACED_RE.search(shown)
+    european = bool(spaced or _EUROPEAN_RE.search(shown))
+    digits = _plain_digits(spaced[0] if spaced else re.sub(r"[^\d.,]", "", shown))
     decimals = len(digits.split(".")[1]) if "." in digits else 0
     suffix = re.search(r"(%| ?percent| ?(?:k|K|m|M|bn)| (?:thousand|million|billion)| ?[万萬亿億])$", shown)
     scale = _SCALE.get(suffix.group(1).strip().lower(), 1.0) if suffix else 1.0
     if like.percent and round(value, decimals) != round(value, max(decimals, 1)):
         decimals = max(decimals, 1)
     body = f"{value / scale:,.{decimals}f}" if "," in shown or value / scale >= 10_000 else f"{value / scale:.{decimals}f}"
-    if european:
+    if spaced:
+        body = f"{value / scale:,.{decimals}f}".translate(str.maketrans(",.", re.search(r"\s", spaced[0])[0] + ","))
+    elif european:
         body = body.translate(str.maketrans(",.", ".,"))
     return (shown[0] if shown[0] in "$€£" else "") + body + (suffix.group(1) if suffix else "")
 
@@ -463,7 +483,79 @@ def check_days(answer: str, texts: list[str]) -> list[str]:
     ))
 
 
-def check_numbers(answer: str, grounding: Grounding) -> Review:
+# A sentence that gives what is owed in all: only such a figure is held against the bills.
+_OWED_IN_ALL = when_used(
+    r"\b(?:total\w*|sum|altogether|combined|together|in all|add(?:s|ed)? up|comes? to|came to|owe[ds]?|owing|outstanding|to pay|"
+    r"insgesamt|gesamt\w*|en total)\b",
+    re.I,
+)
+_COMPANY_ENDING = when_used(r"[\s,]+(?:llc|llp|inc|ltd|limited|co|corp|company|gmbh|sarl|sas|plc)\.?$", re.I)
+# First words of a company's name that are also everyday words, so they don't name it on their own.
+_EVERYDAY_FIRST = {"the", "all", "a", "first", "new", "total", "city", "national", "american", "united", "general", "office"}
+_CURRENCY_SIGNS = {"$": "USD", "€": "EUR", "£": "GBP"}
+
+
+def _says_word(text: str, word: str) -> bool:
+    return bool(word) and re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text, re.I) is not None
+
+
+def _names_vendor(text: str, vendor: str) -> bool:
+    """Whether the words name this company: its name as written, or the first word of it with its capital
+    ("Summit" for Summit Electrical Supply)."""
+    name = _COMPANY_ENDING.sub("", vendor)
+    if _says_word(text, name):
+        return True
+    first = name.split()[0].strip(",.") if name.split() else ""
+    return (
+        len(first) > 2
+        and first[0].isupper()
+        and first.lower() not in _EVERYDAY_FIRST
+        and re.search(rf"(?<!\w){re.escape(first)}(?!\w)", text) is not None
+    )
+
+
+def _bills_total(one: _Said, answer: str, bills: list[dict], grounding: Grounding) -> bool:
+    """Whether a figure is the total of a set of open bills that the words around it name, every one of them read:
+    the bills of the vendors it names; with no vendor named, all of them or all the overdue ones; or the bills whose
+    numbers the answer gives. Never some other choice of bills, which could make almost any figure."""
+    number = one.number
+    if not bills or number.percent or not _amount_like(number) or not _OWED_IN_ALL.search(one.chunk):
+        return False
+    currency = _CURRENCY_SIGNS.get(number.shown[:1]) or ("EUR" if re.match(r"\s?(?:€|EUR\b|euros?\b)", answer[one.at + len(number.shown):]) else "")
+
+    def vendors_in(text: str) -> set[str]:
+        return {bill["vendor"] for bill in bills if _names_vendor(text, bill["vendor"])}
+
+    named = vendors_in(one.chunk)
+    sets = []
+    if named:
+        sets.append([bill for bill in bills if bill["vendor"] in named])
+    else:
+        sets.append(bills)
+        if earlier := vendors_in(answer):
+            sets.append([bill for bill in bills if bill["vendor"] in earlier])
+    sets += [[bill for bill in chosen if bill["overdue"]] for chosen in sets if re.search(r"overdue|past due", one.chunk, re.I)]
+    sets.append([bill for bill in bills if _says_word(answer, bill["invoice"])])
+    for chosen in sets:
+        for code in {currency} if currency else {bill["currency"] for bill in chosen}:
+            parts = [bill["amount"] for bill in chosen if bill["currency"] in (code, "")]  # "": no currency was printed
+            if (
+                len(parts) > 1
+                and _is(number, sum(parts))
+                and all(grounding.has(Number("", part, 0.005, 0, 0, money=True)) for part in parts)
+            ):
+                return True
+    return False
+
+
+def _under_list(one: _Said, answer: str) -> bool:
+    """Whether the figure is on a "Total" line under a list: that list is what it has to add up."""
+    start, _end = _line_of(answer, one.at)
+    above = answer[:start].rstrip().rsplit("\n", 1)[-1]
+    return bool(_TOTAL_LINE.match(answer[start: one.at]) and _ITEM_LINE.match(above))
+
+
+def check_numbers(answer: str, grounding: Grounding, bills: list[dict] | None = None) -> Review:
     said: list[_Said] = []
     for line, (start, chunk) in enumerate(_sentences(answer)):
         for number in numbers_in(chunk):
@@ -489,6 +581,10 @@ def check_numbers(answer: str, grounding: Grounding) -> Review:
         open_ = [one for one in open_ if not (one.known or one.fix or one.warning)]
         if not open_ or len(open_) == before:
             break
+    for one in said:
+        # A true total of bills, whose parts the answer doesn't write out: not flagged, nor "corrected".
+        if not one.known and not _under_list(one, answer) and _bills_total(one, answer, bills or [], grounding):
+            one.known, one.fix, one.warning = True, None, ""
     text, checks = answer, []
     for one in said:
         if one.fix:
@@ -507,6 +603,9 @@ def check_numbers(answer: str, grounding: Grounding) -> Review:
 
 
 def _same(one: Number, other: Number) -> bool:
+    """Whether ``one`` is ``other`` said again. A rough figure that was let pass doesn't vouch for an exact one."""
+    if other.rough and not one.rough:
+        return False
     return one.percent == other.percent and abs(one.value - other.value) <= max(one.tolerance, other.tolerance) + 1e-9
 
 
@@ -1029,10 +1128,10 @@ def _fix_cell(chunk: str, books: list[tuple[str, dict[tuple[str, str], str]]], o
     return new, f"Corrected the cell for {figure.shown} in {name}: it is in {where}, not {ref['cell']}."
 
 
-def review(answer: str, *, material: list[str], files: list[tuple[str, str]]) -> Review:
+def review(answer: str, *, material: list[str], files: list[tuple[str, str]], bills: list[dict] | None = None) -> Review:
     """The answer with clear corrections made, and notes on figures that couldn't be found."""
     texts = material + [body for _name, body in files]
-    numbers = check_numbers(answer, Grounding(texts))
+    numbers = check_numbers(answer, Grounding(texts), bills)
     cited = check_citations(numbers.text, files)
     return Review(text=cited.text, checks=numbers.checks + check_days(cited.text, texts) + cited.checks + _seen_once(cited.text, files))
 

@@ -86,7 +86,7 @@ def unused(question: str, applied: Iterable[str], names: Iterable[str] = (), sen
     each(_PAID, lambda m: bool(re.search(r"\bunpaid\b" if m[0].lower() != "paid" else r"(?<!un)\bpaid\b", said)))
     each(_DONE, lambda m: ("put off" if m["what"].lower() in ("put off", "snoozed", "postponed", "deferred") else "done") in said)
     each(_WHEN, lambda m: _used(m["way"], m["day"], said))
-    each(_BOUND, lambda m: bool(re.search(rf"\b{m['way'].lower()}\b", said)))
+    each(_BOUND, lambda m: m[0].lower().endswith(" when") or bool(re.search(rf"\b{m['way'].lower()}\b", said)))
     each(_EXCEPT, lambda _m: bool(re.search(r"\b(?:not|except|without|apart)\b", said)))
     each(_NOT, lambda m: _left_not(m[0].lower(), said))
     words = {word for name in names for word in re.findall(r"[a-z][a-z'&-]{2,}", name.lower())} - _GENERIC

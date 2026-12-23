@@ -23,15 +23,15 @@ CANT = "CloseDesk can't pay, send, approve or change anything: it only reads you
 
 _DONE = (
     r"paid|sent|approved|scheduled|submitted|updated|changed|released|processed|forwarded|replied|deleted|removed|"
-    r"cancell?ed|marked|filed|moved|archived|transferred|wired|booked|posted|authori[sz]ed"
+    r"cancell?ed|marked|filed|moved|archived|transferred|wired|booked|posted|authori[sz]ed|emailed|contacted|phoned|messaged"
 )
 _DO = (
     r"pay|send|approve|schedule|submit|update|change|release|process|forward|reply|delete|remove|cancel|mark|file|move|"
-    r"archive|transfer|wire|book|post|authori[sz]e"
+    r"archive|transfer|wire|book|post|authori[sz]e|e-?mail|contact|phone|message"
 )
 _DOING = (
     r"paying|sending|approving|scheduling|submitting|updating|changing|releasing|processing|forwarding|replying|deleting|"
-    r"removing|cancell?ing|marking|filing|moving|archiving|transferring|wiring|booking|posting|authori[sz]ing"
+    r"removing|cancell?ing|marking|filing|moving|archiving|transferring|wiring|booking|posting|authori[sz]ing|e-?mailing|contacting|phoning|messaging"
 )
 _ADVERB = r"(?:\s+(?:just|already|now|also|successfully|since|gone\s+ahead\s+and|went\s+ahead\s+and))*"
 _WHO = r"\b(?:I|[Ww]e|CloseDesk)"
@@ -51,6 +51,15 @@ _IT_WAS = when_used(
     re.I,
 )
 _QUOTED = when_used(r"\"[^\"\n]*\"|“[^”\n]*”")
+
+# What follows a "done" word and makes it no claim: nothing, the list in front of the reader, a figure of speech.
+_NO_DEED = when_used(
+    r"\s+(?:nothing\b|(?:you\s+)?(?:(?:the|a|this|that)\s+)?(?:list|summary|details|breakdown|table)\b"
+    r"|(?:close|particular|careful|special|extra)\s+attention\b)", re.I
+)
+# Marking or changing what is on the screen: "I've marked them in bold below", "I've changed the order below".
+_ON_SCREEN = when_used(r"[^.!?,;\n]{0,30}?\b(?:below|above|in bold|my answer)\b", re.I)
+_SUPPOSED = when_used(r"\b(?:once|if|unless|whether)\s+$", re.I)
 
 _SUFFIX = (
     r"(?:LLC|Inc|Ltd|Corp|Corporation|Company|LLP|PLC|GmbH|Partners|Group|Holdings|Supply|Supplies|Steel|Electric|Electrical|"
@@ -108,11 +117,40 @@ def _flat(text: str) -> str:
     return " ".join(re.findall(r"[a-z0-9]+", text.lower()))
 
 
+def _no_day(answer: str, match, month: int, day: int, year: int, known: set[tuple[int, int]], today: date | None) -> bool:
+    """A date-like run of words that names no particular day of the mail's: "1 may be late", "the 2 Jan holiday",
+    "from December 25" after a bill due the 24th, "week ending December 27"."""
+    before, after = answer[: match.start()], answer[match.end():]
+    # "2 may wait", "1 march-end item": a count, then an ordinary word.
+    if match["m2"] in ("may", "march", "mar", "sept") and not match["y2"] and " of " not in match[0] and match[0].split()[0].isdigit():
+        return True
+    if re.match(r"-\w|\s+(?:bank\s+)?holidays?\b", after):
+        return True
+    try:
+        real = date(year or (today.year + (month - today.month < -6) - (month - today.month > 6) if today else 2000), month, day)
+    except ValueError:
+        return False
+    if re.search(r"\b(?:from|since)\s+$", before, re.I):
+        last = real - timedelta(1)
+        return (last.month, last.day) in known
+    week = re.search(r"\bweek\s+(ending|of|beginning|commencing)\s+(?:on\s+)?$", before, re.I)
+    if not (week and today):
+        return False
+    return real.weekday() in ((4, 5, 6) if week[1].lower() == "ending" else (6, 0))
+
+
 def _actions(answer: str, read: str) -> list[str]:
     said = _QUOTED.sub(" ", answer)
     mail = f" {_flat(read)} "
     claims = []
     for match in _I_DID.finditer(said):
+        after = said[match.end():]
+        if _NO_DEED.match(after) or _SUPPOSED.search(said[: match.start()]):
+            continue
+        if re.search(r"(?:marked|changed|updated)$", match[0]) and _ON_SCREEN.match(after):
+            continue
+        if match[0].endswith("moved") and re.match(r"\s+on\b", after):
+            continue
         # A sentence of the mail's own, repeated with the words after it, is the mail's claim.
         more = re.match(r"(?:[ \t]+[\w’'$.,-]+){0,3}", said[match.end():])[0]
         if f" {_flat(match[0] + more)} " not in mail:
@@ -165,7 +203,7 @@ def _wrong_days(answer: str, read: str, today: date | None) -> list[str]:
     checks = []
     for match, month, day, year in _dates(answer):
         written = match[0][match.end("weekday") - match.start():].lstrip(" .,") if match["weekday"] else match[0]
-        if (month, day) not in known:
+        if (month, day) not in known and not _no_day(answer, match, month, day, year, known, today):
             checks.append(f"{written} isn't a date in the emails or files I read; check it before relying on it.")
         if match["weekday"] and (year or today):
             try:
@@ -213,7 +251,7 @@ def _others(answer: str, read: str, mail: list[tuple[str, str]], own: list[str],
                 checks.append(f"{number.shown} isn't in any email or file that names {label}; check whose it is before relying on it.")
         days = _days(bundle)
         for match, month, day, _year in _dates(sentence):
-            if (month, day) in all_days and (month, day) not in days:
+            if (month, day) in all_days and (month, day) not in days and not _no_day(sentence, match, month, day, _year, days, today):
                 checks.append(f"{match[0]} isn't in any email or file that names {label}; check the date before relying on it.")
     return checks
 

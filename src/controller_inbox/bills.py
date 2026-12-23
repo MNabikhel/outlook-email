@@ -559,8 +559,10 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     if not (app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
         # The file's own words: the invoice's text has the email's after them.
         said, printed_on_it = own_words(email.body_text or ""), on_show(invoice.file.extracted_text or "")
+        if said and len(invoices.of_email(email, today)) > 1:
+            said = ""  # the email speaks of several bills: its sums and days aren't this one's alone
         if invoice.amount is not None and not fields.taught.get("total") and invoice.other_total is None:
-            notes += second_reading.total_notes(printed_on_it, said, invoice.amount, today, received, invoice.amount_text)
+            notes += second_reading.total_notes(printed_on_it, said, invoice.amount, today, received, invoice.amount_text, invoice.number)
         if day and not fields.taught.get("due_date"):
             notes += second_reading.day_notes(printed_on_it, said, day, received, invoice.number)
     if invoice.came_with:

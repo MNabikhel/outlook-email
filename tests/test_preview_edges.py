@@ -289,6 +289,7 @@ def test_the_thumbnail_of_a_5_mb_ledger_export_doesnt_load_the_whole_workbook_tw
     The email's thumbnail asks for 8 rows: the workbook is streamed (read-only), never loaded in full, which took
     about 25 seconds and 1 GB of memory twice over (values and formulas)."""
     import io
+    import zipfile
 
     import openpyxl
     from openpyxl import Workbook
@@ -296,12 +297,22 @@ def test_the_thumbnail_of_a_5_mb_ledger_export_doesnt_load_the_whole_workbook_tw
     from controller_inbox import sheet_preview
 
     book = Workbook(write_only=True)
-    ws = book.create_sheet("GL")
-    ws.append(["Date", "Account", "Description", "Debit", "Credit"])
-    for i in range(200_000):
-        ws.append(["2026-09-30", 4000 + i % 50, f"Journal line {i}", i * 1.01, 0])
+    book.create_sheet("GL").append(["Date"])
+    empty = io.BytesIO()
+    book.save(empty)
+    # The 200,000 rows are written straight into the sheet: openpyxl took most of this test's time writing them.
+    def cell(value) -> str:
+        return f'<c t="inlineStr"><is><t>{value}</t></is></c>' if isinstance(value, str) else f"<c><v>{value}</v></c>"
+
+    rows = [["Date", "Account", "Description", "Debit", "Credit"]]
+    rows += (["2026-09-30", 4000 + i % 50, f"Journal line {i}", i * 1.01, 0] for i in range(200_000))
+    sheet = '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+    sheet += "".join(f'<row r="{n}">{"".join(map(cell, row))}</row>' for n, row in enumerate(rows, 1))
+    sheet += "</sheetData></worksheet>"
     out = io.BytesIO()
-    book.save(out)
+    with zipfile.ZipFile(empty) as base, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as packed:
+        for name in base.namelist():
+            packed.writestr(name, sheet if name == "xl/worksheets/sheet1.xml" else base.read(name))
     data = out.getvalue()
     assert len(data) < sheet_preview.MAX_BYTES and sheet_preview._unzipped_size(data) < sheet_preview.MAX_UNZIPPED
     opened = []

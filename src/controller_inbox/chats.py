@@ -185,7 +185,7 @@ def chat_mail(store: Store, chat_id: str) -> EmailRecord | None:
         subject="Files you added to this chat",
         sender_name="You",
         sender_email="",
-        received_at=rows[-1]["added_at"] or "",
+        received_at=max(row["added_at"] or "" for row in rows),
         body_text="",
         body_preview="",
         has_attachments=True,
@@ -204,6 +204,13 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
     """The conversation's turns for the chat pages. Each answer's checks are marked as a warning or not, as a new
     answer's are: one saved before checks were marked has them as plain words (``answer_check.check_items``)."""
     turns = store.chat_turns(chat_id)
+    # A file's number is its place in the list now: one removed since moves those after it up. 0: it is gone.
+    now = {row["filename"]: n for n, row in enumerate(_files(store, chat_id), start=1)}
+    for turn in turns:
+        for card in turn.get("sources") or []:
+            if card.get("id") == f"{PREFIX}{chat_id}":
+                for file in card.get("files") or []:
+                    file["n"] = now.get(file.get("name"), 0)
     for place, turn in enumerate(turns):
         if turn["role"] == "assistant" and _held_since(store, turn):
             turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": []}

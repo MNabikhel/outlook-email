@@ -9,6 +9,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 import pytest
+import test_bills
 from test_held_passed_on import CASCADE, CP_FILE, NOW, _cascade, _jamies_forward, _known, _olsen, _put, _waits
 from test_long_scans import drop as drop_scan, read, scan  # noqa: F401
 from test_sort_again import NOW as SORT_NOW, RECEIPT, as_a_bill, drop  # noqa: F401
@@ -17,6 +18,7 @@ from helpers import unwatched
 from controller_inbox import backups, calendar_events, chats, cost_codes, folder_mail, fraud, learn, long_scans, ocr, overnight, payapp, pipeline, services, sort_again, statements
 from controller_inbox import store as storage
 from controller_inbox.digest import write_digest_files
+from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import finish_filing
 from controller_inbox.store import Store
 
@@ -385,3 +387,94 @@ def _bills_to_sort_again(store, settings, drop):  # noqa: F811
     with store.connect() as conn:
         conn.execute("UPDATE emails SET read_version = 0")
     return emails
+
+
+def _said_in_a_conversation(settings, name, body, *, reply_to="", day=21, hour=9, subject="Q4 accruals"):
+    settings.ensure_data_dir()
+    message = EmailMessage()
+    message["Subject"], message["From"], message["To"] = subject, "Dana <dana@taz.com>", "pat@taz.com"
+    message["Date"], message["Message-ID"] = f"{day} Dec 2026 {hour:02d}:00:00 -0500", f"<{name}@x>"
+    if reply_to:
+        message["In-Reply-To"] = message["References"] = f"<{reply_to}@x>"
+    message.set_content(body)
+    path = settings.inbox_incoming / f"{name}.eml"
+    path.write_bytes(bytes(message))
+    old = time.time() - 3600
+    os.utime(path, (old, old))
+
+
+def _tasks(store):
+    with store.connect() as conn:
+        return sorted(tuple(row) for row in conn.execute("SELECT title, status, COALESCE(due_date, '') FROM action_items"))
+
+
+@pytest.mark.parametrize("after", [True, False], ids=["after the task is closed", "before the reply is noted"])
+def test_a_reply_that_takes_back_one_ask_closes_no_other_after_a_kill(store, settings, monkeypatch, after):
+    _said_in_a_conversation(settings, "a1", "Please send me the Q4 accrual schedule by Thursday.")
+    _said_in_a_conversation(settings, "a2", "Please send me the fixed asset rollforward by Thursday.", reply_to="a1", hour=10, subject="Re: Q4 accruals")
+    folder_mail.ingest_folder(store, settings, now=NOW)
+    _said_in_a_conversation(settings, "a3", "Never mind the fixed asset rollforward request, you can skip it.", reply_to="a2", day=22,
+                            subject="Re: Q4 accruals")
+    with monkeypatch.context() as patch:
+        if after:
+            _dies_at(patch, store, store, "settle_task", after=True)
+        else:
+            _dies_at_mark(patch, store)
+        with pytest.raises(Killed):
+            folder_mail.ingest_folder(store, settings, now=NOW)
+    again = Store(settings.db_path)
+    folder_mail.ingest_folder(again, settings, now=NOW)
+    assert [(title.split()[4], status) for title, status, _due in _tasks(again)] == [("Q4", "open"), ("fixed", "done")]
+
+
+def _dies_at_mark(monkeypatch, store):
+    """Killed as the reply is noted as having had its say."""
+    real, connect, dead = store.set_state, store.connect, []
+
+    def set_state(key, value, **kwargs):
+        if key.startswith("followed:"):
+            dead.append(True)
+            raise Killed
+        return real(key, value, **kwargs)
+
+    def no_more(*args, **kwargs):
+        if dead:
+            raise Killed
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(store, "set_state", set_state)
+    monkeypatch.setattr(store, "connect", no_more)
+
+
+def test_a_paid_reply_read_before_its_invoice_loses_its_task_after_a_kill(store, settings, monkeypatch):
+    settings.mailbox = ""
+    test_bills._note(store, settings, "HP-100 has been paid.", to="")  # nothing tells whose company it is yet
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, pipeline, "_settle_paid_word")  # the invoice is saved, and no more
+        with pytest.raises(Killed):
+            test_bills._original(store, settings)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=test_bills.NOW)
+    assert not [task for task in again.get_email("note").actions if task.source == "invoice" and task.status.value == "open"]
+
+
+@pytest.mark.parametrize("read_before", [False, True], ids=["new", "read again"])
+def test_a_reply_with_another_amount_brings_a_put_away_bill_back_after_a_kill(store, settings, monkeypatch, read_before):
+    test_bills._original(store, settings)
+    bill = "b-HP-100-3-0"
+    reply = RawMessage(
+        id="r", subject="Re: Invoice HP-100", sender_name="Ann Lee", sender_email="ann@harbor.example", received_at=test_bills.NOW,
+        body_text="The amount due is now $500.00.", body_preview="", has_attachments=False, internet_message_id="<r@x>",
+        threading={"to": ["dana@ourco.example"], "in_reply_to": "<o@x>"},
+    )
+    if read_before:
+        pipeline.process_message(reply, store, settings, now=test_bills.NOW)
+    store.set_later(bill, "2027-01-05")
+    with monkeypatch.context() as patch:
+        _dies_at(patch, store, cost_codes, "refresh")  # the reply is saved, and no more
+        with pytest.raises(Killed):
+            pipeline.process_message(reply, store, settings, now=test_bills.NOW)
+    again = Store(settings.db_path)
+    finish_filing(again, settings, now=test_bills.NOW)
+    # Read again, it has had its say: the bill the user put away since stays away.
+    assert (bill in again.later_days()) is read_before

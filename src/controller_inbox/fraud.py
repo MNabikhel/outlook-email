@@ -1446,7 +1446,10 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
     sent = email.received_at or ""
     # A vendor who copies their boss counts as one here too: a held email's file found once too often is only asked about.
     colleague = company.may_be_colleague(email)
-    passed = {text.id for text in carried(body, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
+    # One from outside that you said is not fraud, with nothing quoted in it, says its own words: another vendor's mail
+    # that is still held may well say the same ("our bank details have changed").
+    its_own = "fraud_cleared" in email.flags and not colleague and not quote
+    passed = set() if its_own else {text.id for text in carried(body, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
     starts = [at for text in held if text.id in passed and (at := begins(body, text)) is not None]
     quoted = set(passed)
     if quote:

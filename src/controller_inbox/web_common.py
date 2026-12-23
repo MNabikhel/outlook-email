@@ -26,9 +26,9 @@ NOTICES = {
     "busy-vision": "The vision model is reading pages of a scan. Stop it from the bar at the top, or try again when it's done.",
     "stopping": "Stopping after the page being read now.",
     # Stop while a file's summary or a related-mail question was being written: the model is hung up on at once.
-    "stopping-mail": "Stopping after the page or email being read now. The mail that is left stays in the drop folder and is read the next time new mail is processed.",
-    "stopping-scans": "Stopping after the page being read now. The pages that are left are read the next time new mail is processed.",
-    "stopping-files": "Stopping after this file. The rest of the run carries on, and the next one reads the files that are left.",
+    "stopping-mail": "Stopping after the page or email being read now. The mail that is left stays in the drop folder and is read the next time new mail is processed. The local model reads nothing more in this run.",
+    "stopping-scans": "Stopping after the page being read now. The pages that are left are read the next time new mail is processed. The local model reads nothing more in this run.",
+    "stopping-files": "Stopping after this file. The rest of the run carries on without the local model, and the next one reads the files that are left.",
     "stopping-model": "Stopped the local model. The rest of the run carries on; what it didn't get to is done next run.",
     "profile": "Saved. The digest and Today page now use this profile; new mail is sorted with it.",
     "timezone": "Saved. Times and “today” now use this time zone.",

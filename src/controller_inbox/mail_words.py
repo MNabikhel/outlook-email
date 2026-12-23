@@ -245,14 +245,14 @@ _WORK = (
 _BY_SELF = r"(?<!\bi )(?<!\bwe )(?<!\bhe )(?<!\bshe )(?<!\bthey )(?<!\bi'll )(?<!\bwe'll )(?<!\bhe'll )(?<!\bshe'll )(?<!\bthey'll )(?<!\bwill )(?<!\bto )(?<!\bcould )(?<!\bshould )(?<!\blet me )"
 _TELLS = when_used(
     _BY_SELF + r"\bgo\s+ahead\s+and\s+[a-z]{2,}|"
-    r"^\W*(?:[a-z]+,\s*)?go\s+ahead\s+with\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:don't|do\s+not|dont|hold\s+off\s+on)\s+(?:pay(?:ing)?|releas(?:e|ing)|process(?:ing)?|post(?:ing)?|approv(?:e|ing)|cut(?:ting)?|mail(?:ing)?)\b|"
+    r"^[^\w\n]*(?:[a-z]+,\s*)?go\s+ahead\s+with\b|"
+    r"^[^\w\n]*(?:[a-z]+\s*[,-]\s*)?(?:don't|do\s+not|dont|hold\s+off\s+on)\s+(?:pay(?:ing)?|releas(?:e|ing)|process(?:ing)?|post(?:ing)?|approv(?:e|ing)|cut(?:ting)?|mail(?:ing)?)\b|"
     r"\b(?:don't|do\s+not|dont)\s+forget\s+(?:to\s+[a-z]{2,}|the\b|your\b|about\s+the\b)|"
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)remember\s+to\s+[a-z]{2,}|"
     r"(?:^|[.,;:]\s*|\b(?:please|and|but|also)\s+)(?:make|be)\s+sure\s+(?!you\s+have\b)[a-z]+\s+[a-z]{2,}|"
     r"\b(?:i|we)\s+(?:(?:'ll|will|do|still|also|really|just)\s+)*need\s+(?:you|someone|somebody)\s+to\s+[a-z]{2,}|"
     r"(?<!if )(?<!do )\byou(?:'ll|\s+will)?\s+(?:(?:still|also|just)\s+)?need\s+to\s+" + _WORK + r"\b|"
-    r"^\W*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
+    r"^[^\w\n]*(?:[a-z]+\s*[,-]\s*)?(?:please\s+)?(?:send|forward|e-?mail|get)\s+(?:me|us)\s+(?!to\b|a\s+(?:break|moment|minute)\b)[a-z]|"
     # "Post it on the 31st and send me the number", "Book it to 6400": said to the reader with no "please".
     r"^[^\w\n]{0,20}(?:(?:ok(?:ay)?|yes|yep|sure|then|just|so|[a-z]+,)[\s,-]+){0,2}(?!book\s+it\s*!)(?:post|book|accrue|reclass(?:ify)?|record|void|reverse|pay|enter|code|reconcile|write|submit|correct|charge|expense)\s+(?:it|them|those|these|this|that|both)\b"
     r"(?!\s+(?:forward|online|was|were|is|are|note|has|had|sold|said|came|no\s+(?:mind|attention|heed)))|"
@@ -503,7 +503,7 @@ def wants_a_call(sentence: str) -> bool:
 _ITEM = when_used(r"^[ \t]*(?:[-*\u2022\u2013\u00b7\u25cf\u25aa]|\[ ?\]|\(?(?:\d{1,2}|[a-h])[.)])[ \t]+(?P<item>\S.*)$")
 # The line above the list asks for what is on it: "From you I need:", "please send me the following:", "we need you to:".
 _LEADS_IN = when_used(
-    r"\b(?:i|we)(?:'ll|\s+will)?\s+(?:(?:still|also|just|only)\s+)*need\b|\bneed\s+(?:you|the\s+following)\b|\b(?:can|could|would|will)\s+you\b|"
+    r"\b(?:i|we)(?:'ll|\s+will)?\s+(?:(?:still|also|just|only)\s+)*need\b|\bneeds?\s+(?:you|these|the\s+following)\b|\b(?:can|could|would|will)\s+you\b|"
     r"\b(?:please|pls|kindly)\s+(?:(?:also|just)\s+)?(?:send|provide|e-?mail|forward|upload|submit|return|get|give|complete|prepare|confirm|pull|supply|share|bring|do|take\s+care|help)\b|"
     r"\b(?:waiting|missing|outstanding)\b[^.?!\n]{0,40}\bfrom\s+you\b|^\W*(?:still\s+)?(?:from|left\s+(?:for|on|with)|open\s+(?:for|on|with))\s+you(?:r\s+(?:side|end|part))?\b(?=\s*(?:[:,(-]|$|(?:by|before|for|this|next|today|still|please)\b))",
     re.IGNORECASE,
@@ -511,6 +511,10 @@ _LEADS_IN = when_used(
 # "What's left", above what is still to come from the reader.
 _STILL_OPEN = when_used(r"^\W*what(?:'s|\s+is)\s+(?:still\s+)?(?:left|missing|outstanding)(?:\s+(?:from|for)\s+you)?\W*$", re.IGNORECASE)
 _A_PAPER = when_used(r"\b(?:statements?|forms?|letters?|certificates?|cop(?:y|ies)|reports?|returns?|signed|signatures?|policy|licen[cs]es?|w-?9|documents?)\b", re.IGNORECASE)  # not the punch list, nor the sandwiches
+# Papers of the accounts that go by a word or two: "AR aging", "Bank rec", "P&L".
+_ACCOUNTS_PAPER = when_used(
+    r"\b(?:aging|recs?|reconciliations?|p\s?&\s?l|balance\s+sheets?|cash\s+flows?|trial\s+balance|tb|schedules?|roll-?forwards?|registers?|ledgers?|gl|journals?|accruals?|statements?|"
+    r"reports?|budgets?|forecasts?|invoices?|receipts?|contracts?|leases?|agreements?|returns?|certificates?|coi|timesheets?|w-?[29]s?|1099s?|941s?)\b", re.IGNORECASE)
 _SOMEBODYS = when_used(r"[A-Z][a-z]+(?:\s*/\s*[A-Z][a-z]+)?(?::|\s+[-\u2013])\s")  # "Owen - price the steel": not all of it is the reader's
 # A list inside a sentence: "Can you (a) set up the deduction and (b) tell me who signs?", "I need by Friday: the contract; the date of
 # first work".
@@ -590,7 +594,7 @@ def asked_list(own: str) -> AskedList:
     asking = [any(_is_asked(part) or asks_for_something(part) for part in sentences(item)) or bool(_STARTS_WITH_WORK.match(item) or _OPENS_A_QUESTION.match(item)) for item in items]
     each_asks = _SOME_THINGS.search(lead) and all(asking)
     wanted = (_STILL_OPEN.search(lead) and not any(_SOMEBODYS.match(item) for item in items) and (all(asking) or any(_A_PAPER.search(item) for item in items) or not re.search(r"\bleft\W*$", lead))) or lead.endswith(":") and (_LEADS_IN.search(lead) or (_THINGS_OPEN.search(lead) and about_all))
-    if not (each_asks or wanted) or (not each_asks and sum(len(item.split()) > 2 for item in items) * 2 < len(items)):
+    if not (each_asks or wanted) or (not each_asks and sum(len(item.split()) > 2 or bool(_ACCOUNTS_PAPER.search(item)) for item in items) * 2 < len(items)):
         return AskedList()
     return AskedList(lead, tuple(re.sub(r"[;,]?(?:\s+(?:and|or))?\s*$", "", item) for item in items), about_all)
 
@@ -1487,7 +1491,7 @@ _DO_IT = when_used(
     re.IGNORECASE,
 )
 _IS_LOST = when_used(
-    r"\bto\s+(?:avoid|prevent)\b|\botherwise\b|\bfailure\s+to\b|\blate\s+(?:fees?|charges?|penalt\w+)\b|\bread[\s-]only\b|\b(?:will|may)\s+(?:be\s+)?(?:paused?|suspend\w*|cancel\w*|closed?|locked?|disconnect\w*|interrupt\w*|"
+    r"\bto\s+(?:avoid|prevent)\b|\botherwise\b|\bfailure\s+to\b|\blate\s+(?:fees?|charges?|penalt\w+)\b|\bread[\s-]only\b|\b(?:will|may)\s+(?:be\s+)?(?:paused?|(?:shut|cut|turned)\s+off|suspend\w*|cancel\w*|closed?|locked?|disconnect\w*|interrupt\w*|"
     r"shut\s+off|turned\s+off|deleted?|delay\w*|returned|rejected|declined|stop\w*|lapse|expire|deactivat\w*|remove\w*|lose|not\s+be\s+(?:able|paid|processed|released|filed))\b|\b(?:won't|can't|cannot|has\s+(?:stopped|expired|not)|have\s+(?:stopped|expired|not)|"
     r"is\s+(?:missing|rejected|disconnected|incomplete)|was\s+(?:rejected|declined|returned))\b|\brejected\b|\bnot\s+enrolled\s+in\s+auto",
     re.IGNORECASE,
