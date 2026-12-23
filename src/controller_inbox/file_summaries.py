@@ -106,7 +106,7 @@ def _checked(draft: str, filename: str, text: str) -> str:
     missing = answer_check.doubted(result.checks)
     # A line goes when one of its own figures is missing; "40" missing doesn't drop a line that says "2,140".
     kept = [
-        line for line in result.text.splitlines() if not any(n.shown in missing for n in answer_check.numbers_in(line))
+        line for line in result.text.splitlines() if not any(n.shown in missing for n in answer_check.numbers_in(line)) and not answer_check.check_days(line, [text])
     ]
     return "\n".join(kept[:6])
 

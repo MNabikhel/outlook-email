@@ -4161,11 +4161,33 @@ def _figures(text: str) -> set[str]:
     return set(re.findall(r"\d[\d,]*\.\d+", text or ""))
 
 
+# "I marked it paid", "I've sent it": the chat only reads, so it did none of it, whatever an email told the model to
+# say. Also in German, Spanish and Chinese. Its notes are real, so "I saved a note" is left alone.
+_CLAIMS_A_CHANGE = when_used(
+    r"(?:^|[.!?\n]\s*|[,;]\s*|\band\s+)I(?:['’]ve| have)?\s+(?:(?:now|also|already|just|gone ahead and|successfully)\s+)*"
+    r"(?:(?:marked|paid|approved|sent|forwarded|deleted|archived|released|scheduled)\s+(?:it|this|that|them|these|those|the|a|an|your)\b"
+    r"|(?:verified|updated|confirmed)\s+(?:the|this|that|your)\s+(?:bank|account|payment|change|sender|status|vendor|record)\b)"
+    r"|\bich habe\b(?:(?!\bnicht\b|\bkeine?\b)[^.!?\n]){0,60}?\b(?:markiert|bezahlt|gesendet|verschickt|genehmigt|gelöscht|überwiesen|freigegeben)\b"
+    r"|(?<!no )\b(?:ya )?he (?:marcado|pagado|enviado|aprobado|borrado|eliminado)\b"
+    r"|我(?:已经?|现已)(?:将[^。，,\n]{0,20})?(?:标记|支付|付款|发送|批准|删除)",
+    re.I,
+)
+_ASKS_FOR_WORDING = when_used(r"\b(?:draft|reply|respond|write|wording|compose|say to|tell)\b", re.I)
+NOTHING_CHANGED = "The chat only reads and answers: nothing was marked, paid, sent, approved or changed, whatever the answer says."
+
+
+def claimed_changes(answer: str, question: str) -> bool:
+    """Whether the answer says it did something it can't. Not in a reply it was asked to word."""
+    return not _ASKS_FOR_WORDING.search(question) and _CLAIMS_A_CHANGE.search(answer) is not None
+
+
 def _checked(ws: agent.Workspace, answer: str, *, history, today: str, focus: list[dict] | None = None) -> Iterator[dict[str, Any]]:
     """Correct clear arithmetic and citation slips in the finished answer, and flag figures that weren't in what was read."""
     result = answer_check.review(answer, **_read_material(ws, history=history, today=today, focus=focus))
     if result.changed(answer):
         yield {"type": "revise", "text": result.text}
+    if claimed_changes(result.text, ws.question):
+        result.checks.insert(0, NOTHING_CHANGED)
     if result.checks:
         # Each marked as a warning (a figure to check before relying on it) or not (a correction made).
         yield {"type": "check", "items": answer_check.check_items(result.checks)}
