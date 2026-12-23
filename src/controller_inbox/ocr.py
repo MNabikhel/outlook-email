@@ -844,7 +844,8 @@ def _thousands(line: str) -> str:
 
 def _polish(line: str) -> str:
     """Break a run of words the scan glued together, and keep an ellipsis that lost its last dot."""
-    line = line.translate(str.maketrans("（）【】［］｛｝", "()[][]{}"))
+    line = line.translate(str.maketrans("（）【】［］｛｝：；．", "()[][]{}:;."))
+    line = line.replace("，", ", ").replace(",  ", ", ")
     line = re.sub(r"(?<=['\d])O(?=\d)", "0", line)
     line = _thousands(line)
     line = re.sub(r"[A-Za-z]{5,}", lambda match: _unglue(match.group(0)), line)

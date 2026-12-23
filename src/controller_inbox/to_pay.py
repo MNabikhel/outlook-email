@@ -17,6 +17,9 @@ from controller_inbox.patterns import when_used
 # The quick look for "amount due 0.00", before the rest is read (who_owes.says_nothing_due).
 NOTHING_DUE = when_used(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
 
+# An order confirmation or the like: it asks for no money itself, and the invoice comes later.
+NOT_TO_BE_PAID = when_used(r"\bdo\s+not\s+pay\s+from\s+this\s+(?:document|confirmation|acknowledge?ment|order\b|quot(?:e|ation)|notice)", re.I)
+
 
 def nothing_due(text: str) -> bool:
     """Whether an invoice says nothing is due. Few have a figure of just 0.00 ("1,500.00" isn't one), and searching pages
@@ -67,7 +70,7 @@ def nothing_owed_by(head: str, said: str, figures: str) -> bool:
 
 def nothing_owed_on_paper(name: str, text: str, subject: str, own: str) -> bool:
     """The same of a file and the email that brings it: either may say it."""
-    return bool(mail_words.pays_itself(f"{own}\n{text}") or mail_words.paid_already(name, text) or mail_words.paid_already(subject, own) or who_owes.ends_at_zero(text))
+    return bool(mail_words.pays_itself(f"{own}\n{text}") or mail_words.paid_already(name, text) or mail_words.paid_already(subject, own) or who_owes.ends_at_zero(text) or NOT_TO_BE_PAID.search(text))
 
 
 def answer(text: str, amount: float | None, today: date, *, pay_app: bool = False, in_words: bool = False) -> Answer:
@@ -82,6 +85,6 @@ def answer(text: str, amount: float | None, today: date, *, pay_app: bool = Fals
     overpaid = invoices.overpaid(shown)
     zero = nothing_due(text)
     credit = not (overpaid or zero) and is_credit(text, amount, in_words=in_words)
-    settled = zero or mail_words.stamped_paid(text) or paid_off(text, today) or overpaid or (not credit and invoices.nothing_left(shown))
+    settled = zero or bool(NOT_TO_BE_PAID.search(text)) or mail_words.stamped_paid(text) or paid_off(text, today) or overpaid or (not credit and invoices.nothing_left(shown))
     maybe = "" if settled or credit else mail_words.may_be_paid(text)
     return Answer(settled, credit, f'It may be paid already: "{maybe}" is printed under the total. Check before paying. Not added up' if maybe else "")
