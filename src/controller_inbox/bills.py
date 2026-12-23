@@ -467,7 +467,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     # The name you showed on the file stands for it. What it was read as still tells its copies.
     read_as = "" if vendor.startswith("Vendor not read") else vendor
     taught = fields.taught.get("vendor") or {}
-    if not locked and taught.get("by") == "you" and (shown := " ".join(str(taught.get("value") or "").split())):
+    shown = " ".join(str(taught.get("value") or "").split()) if not locked and taught.get("by") == "you" else ""
+    if shown:
         vendor = shown
         who = via or (f"from {sender}" if email.sender_email and not invoices.same_name(shown, sender) else "")
         if not vendor_key or vendor_key.startswith(f"{vendors.PAPER}~"):
@@ -512,6 +513,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "file": invoice.file_name,
         "vendor": vendor,
         "_read_as": (read_as or vendor).casefold(),
+        "_named": bool(shown),
         "vendor_email": "" if via else email.sender_email,
         # Whose bill it is, whatever name stands on it (vendors.py); "" when that can't be told. And the company it prints.
         "vendor_key": vendor_key,
@@ -945,8 +947,9 @@ def _other_part(bill: dict[str, Any], other: dict[str, Any]) -> bool:
 
 
 def _same_name_on(bill: dict[str, Any], other: dict[str, Any]) -> bool:
-    """Whether two bills are under one vendor's name, as shown now or as first read."""
-    return bill["vendor"].casefold() == other["vendor"].casefold() or bill["_read_as"] == other["_read_as"]
+    """Whether two bills are under one vendor's name, as shown now or as first read. When you showed a name on each,
+    those names say it: two you named apart are not one vendor's, however their senders are called."""
+    return bill["vendor"].casefold() == other["vendor"].casefold() or bill["_read_as"] == other["_read_as"] and not (bill["_named"] and other["_named"])
 
 
 def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]]) -> set[str]:
