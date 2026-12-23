@@ -28,11 +28,13 @@ from controller_inbox.local_llm import (
     complete_text,
     context_length,
     hung_up,
+    model_now,
     ran_out_of_memory,
     reply_budget,
     request_refused,
     said_briefly,
     sending_while_free,
+    server_called,
 )
 from controller_inbox.models import AttachmentRecord
 from controller_inbox.store import Store
@@ -157,6 +159,10 @@ def summarize_files(
             continue
         if on_progress:
             on_progress(index, len(queue), att.filename)
+        if model and (now := model_now(settings, model)) != model:
+            # Swapped since the run began: its waits, and what is remembered, are the new one's.
+            model, status = now, check_model(settings)
+            aside = model_fit.set_aside(store, model)
         waits: list[model_fit.Wait] = []
 
         def said(wait: model_fit.Wait, index=index, name=att.filename) -> None:
@@ -178,7 +184,7 @@ def summarize_files(
             if request_refused(exc.response):  # it said no to this one, and answers: the others may go
                 refused.append(exc)
                 continue
-            _left(notes, exc, len(queue) - index + 1 + len(refused))
+            _left(notes, exc, len(queue) - index + 1 + len(refused), settings)
             return written
         except (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
             # Not saved: the file is tried again after the others, once the model can wait longer for it.
@@ -194,14 +200,14 @@ def summarize_files(
             # An error sent inside a successful reply, or a connection the model dropped: it may be this file.
             if not isinstance(exc, httpx.ConnectError) and not hung_up():
                 _failed(store, model, att, counts=written > 0)
-            _left(notes, exc, len(queue) - index + 1)
+            _left(notes, exc, len(queue) - index + 1, settings)
             break
         store.save_file_summary(att.id, summary_key(att), summary, model=model, at=datetime.now(timezone.utc).isoformat())
         if att.id in aside:
             model_fit.done_with(store, model, att.id)
         written += bool(summary)
     if refused:
-        _left(notes, refused[-1], len(refused))
+        _left(notes, refused[-1], len(refused), settings)
     return written
 
 
@@ -213,7 +219,7 @@ def _failed(store: Store, model: str, att: AttachmentRecord, *, counts: bool) ->
         model_fit.done_with(store, model, att.id)
 
 
-def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int) -> None:
+def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int, settings: Settings) -> None:
     """Adds to ``notes`` that ``files`` files are left without a summary, and why. Not when the user pressed Stop."""
     if notes is None or hung_up():
         return
@@ -222,7 +228,8 @@ def _left(notes: list[str] | None, exc: httpx.HTTPError, files: int) -> None:
     elif said := said_briefly(exc).rstrip("."):
         why = f"The local model didn't answer ({said})"
     else:
-        why = "LM Studio stopped answering"
+        name = server_called(settings)
+        why = f"{name[0].upper()}{name[1:]} stopped answering" if name != "llama.cpp's server" else f"{name} stopped answering"
     left = "1 file wasn't summarized; the next run does it" if files == 1 else f"{files} files weren't summarized; the next run does them"
     notes.append(f"{why}, so {left}.")
 

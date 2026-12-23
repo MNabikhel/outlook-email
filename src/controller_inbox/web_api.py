@@ -1006,7 +1006,8 @@ def register_workspace(
             except (TypeError, KeyError, ValueError) as exc:
                 detail = str(exc) if isinstance(exc, ValueError) and " " in str(exc) else "Drag a box round the value."
                 raise HTTPException(status_code=400, detail=detail) from None
-            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att)
+            had = (att.extracted_fields.taught.get(field) or {}).get("label") or ""  # the label that read this file until now
+            fix = teach.overruling(teach.learnable(fix, att.extracted_text or "", as_of=anchor_day), att, as_of=anchor_day)
             overruled = fix["anchor"].get("overrules") or ""
             fix_id = store.add_page_fix({**fix, "attachment_id": att.id, "sha256": att.sha256, "page": p, "sender": email.sender_email})
             label = fix["anchor"]["label"]
@@ -1028,6 +1029,8 @@ def register_workspace(
                 message += " No label was printed beside it, so it's set for this file only."
             if overruled and overruled != label:
                 message += f" “{overruled}” had led to another value here, so it isn't used for them any more."
+            if not label and not overruled and had and any(t["field"] == field and t["label"] == had for t in teach.templates(store, email)):
+                message += f" Their other files are still read after “{had}”."
             if others:
                 message += f" Also read again on {others} other email{'s' if others != 1 else ''} from them."
             return {"ok": True, "id": fix_id, "message": message, "field": field, "value": fix["was"]}
@@ -1180,6 +1183,7 @@ def register_workspace(
         today = board_date()
         book = cost_codes.load(settings)
         counts = services.coding_counts(store, settings)
+        copied = bills.copies_by_email(store, settings, today)
         # Each invoice's importance, and whether it is held as possible payment fraud (a coding confirmed before it was
         # held stays listed): its edge, and its word when Settings → Appearance asks, as in the mail lists.
         emails = store.get_emails([row["email_id"] for row in rows])
@@ -1199,6 +1203,7 @@ def register_workspace(
                     "amount_label": row["extracted"].primary_amount_text,
                     "codes": [{"code": item.get("code", ""), "description": item.get("description", "")} for item in row["codes"]],
                     "status": "waiting" if counts["waiting"] and row["status"] == "unmatched" else row["status"],
+                    "copy": copied.get(row["email_id"]),
                     **_importance(emails.get(row["email_id"])),
                 }
                 for row in rows

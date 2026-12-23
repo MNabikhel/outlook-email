@@ -373,6 +373,7 @@ function codingRow(d) {
     ),
     h("div", { class: "item-subj" }, d.subject),
     h("div", { class: "item-snip" }, d.sender, d.invoice ? ` · ${d.invoice}` : ""),
+    d.copy ? copyLine(d.copy) : null,
     h(
       "div",
       { class: "item-meta" },

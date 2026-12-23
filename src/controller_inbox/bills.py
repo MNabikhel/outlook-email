@@ -1294,6 +1294,11 @@ def _copy_bills(store: Store, settings: Settings, today: date) -> dict[tuple[str
     return found
 
 
+def copies_by_email(store: Store, settings: Settings, today: date) -> dict[str, dict[str, str]]:
+    """``copies`` by email, for a list with a row each (AP coding)."""
+    return {email_id: copy for (email_id, _key), copy in _copy_bills(store, settings, today).items()}
+
+
 def copy_emails(store: Store, settings: Settings, today: date) -> set[str]:
     """The emails that bring a bill that is another copy: the only ones whose tasks ``copies`` says anything of."""
     return {email_id for email_id, _key in _copy_bills(store, settings, today)}

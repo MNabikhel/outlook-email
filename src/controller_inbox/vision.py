@@ -45,6 +45,7 @@ from controller_inbox.local_llm import (
     check_model,
     forget_reader_failures,
     hung_up,
+    stoppable,
     load_for_reading,
     reader_load_problem,
     stream_text,
@@ -1808,6 +1809,7 @@ class Result:
     stopped: bool = False
     left: int = 0  # pages not asked for: past what one read takes, or after the model's server stopped answering
     down: bool = False  # the model's server stopped answering
+    hung_up: bool = False  # Stop closed the connection on a page being read
     held: bool = False  # what was read has the email held as possible payment fraud
 
 
@@ -1840,7 +1842,8 @@ def read_pages(
     with _reading_lock:
         _reading += 1
     try:
-        result = _read_pages(store, settings, email, att, data, pages, on_progress=on_progress, should_stop=should_stop)
+        with stoppable():  # the page's Stop hangs up on the page being read
+            result = _read_pages(store, settings, email, att, data, pages, on_progress=on_progress, should_stop=should_stop)
         if result.pages:
             from controller_inbox import teach
 
@@ -1915,7 +1918,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
             raw_reading = ""  # a blank page (the back of a sheet): nothing on it to read
         except Exception as exc:  # one page failing doesn't lose the others
             if stopping():  # CloseDesk hung up on the model as asked: the page didn't fail, and can be read later
-                result.stopped = True
+                result.stopped, result.hung_up = True, hung_up()
                 break
             log.warning("Vision reading of %s page %s failed: %s", att.filename, page, exc)
             slow = slow + 1 if isinstance(exc, httpx.ReadTimeout) else 0
@@ -2153,7 +2156,7 @@ def read_waiting(
             total.shown_model += one.shown_model
             total.failed += one.failed
             if one.stopped:
-                total.stopped = True
+                total.stopped, total.hung_up = True, one.hung_up
                 return total
             if one.down:
                 total.down = True

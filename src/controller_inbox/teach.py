@@ -416,12 +416,23 @@ def learnable(fix: dict, text: str, *, as_of: date) -> dict:
     return {**fix, "anchor": {**anchor, "label": "", "position": "", "unread": anchor["label"]}}
 
 
-def overruling(fix: dict, att: AttachmentRecord) -> dict:
+def overruling(fix: dict, att: AttachmentRecord, *, as_of: date | None = None) -> dict:
     """The taught field, noting the label that had read this file differently (``overrules``): you have put it right,
-    so what was taught before with that label isn't used any more, even when your box has no label of its own."""
+    so what was taught before with that label isn't used any more.
+
+    A box with no label of its own (a total written in by hand, say) may only be this file's exception, so the earlier
+    label is kept, unless the file itself shows it read wrongly: the file says another value under its proper name, and
+    the label isn't one that names the field."""
+    from controller_inbox.documents import without_deletions
+    from controller_inbox.extract import extract_fields
+
     had = att.extracted_fields.taught.get(fix["now"]) or {}
     if not had.get("label") or _same_value(fix["now"], str(had["value"]), fix["anchor"]["value"]):
         return fix
+    if not fix["anchor"].get("label"):
+        day, text = as_of or date.today(), without_deletions(att.extracted_text or "")
+        if _names(fix["now"], had["label"]) or not _says_another(fix["now"], extract_fields(text, as_of=day), text, str(had["value"]), as_of=day):
+            return fix
     return {**fix, "anchor": {**fix["anchor"], "overrules": had["label"], "on": letterhead(att.extracted_text or "")}}
 
 
@@ -918,10 +929,12 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
 def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
     from controller_inbox import invoices
     from controller_inbox.actions import extract_actions, keep_task_status, local_today
-    from controller_inbox import company
+    from controller_inbox import company, fraud
     from controller_inbox.pipeline import _readers, sent_date
     from controller_inbox.reading import script_summary
 
+    if email.id in fraud.quote_cut(store):
+        return email  # reading its own text again would bring back what it quotes
     today = local_today(settings.tz)
     anchor = sent_date(email.received_at, settings, fallback=today)
     before = email.extracted.to_dict()

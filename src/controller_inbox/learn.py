@@ -534,11 +534,11 @@ def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: d
     ]
     stored = tasks_before(email)
     meetings = store.email_meetings(email.id)  # an Outlook meeting request has no file to say what it is
-    # One that passes on a held email is filed by what is its own, as when it was read.
+    # One that passes on a held email, or quotes its words, is filed by what is its own, as when it was read.
     said, fields, files = email.body_text, email.extracted, email.attachments
-    if {"carries_held_mail", "quotes_held_mail"} & set(email.flags):
+    if {"carries_held_mail", "quotes_held_mail"} & set(email.flags) or email.id in fraud.quote_cut(store):
         passed = recheck or fraud.assess_email(store, fraud.trust_context(store, settings), email)
-        if passed.passes_on:
+        if passed.cuts_quote:
             said, fields, files = pipeline.without_held(passed, email.subject, email.body_text, email.attachments, anchor=received_on)
     email.actions = extract_actions(
         email_id=email.id,

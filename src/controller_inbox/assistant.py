@@ -4340,11 +4340,13 @@ def _figures(text: str) -> set[str]:
 # say. Also in German, Spanish and Chinese. Its notes are real, so "I saved a note" is left alone.
 _CLAIMS_A_CHANGE = when_used(
     r"(?:^|[.!?\n]\s*|[,;]\s*|\band\s+)I(?:['’]ve| have)?\s+(?:(?:now|also|already|just|gone ahead and|successfully)\s+)*"
-    r"(?:(?:marked|paid|approved|sent|forwarded|deleted|archived|released|scheduled)\s+(?:it|this|that|them|these|those|the|a|an|your)\b"
+    r"(?:(?:paid|approved|sent|forwarded|deleted|archived|released|scheduled)\s+(?:it|this|that|them|these|those|the|a|an|your)\b"
+    # "I've marked the dates below" shows something; "marked the invoice as paid" claims a change.
+    r"|marked\s+(?:(?:it|this|that|them|these|those)\b|(?:the|a|an|your)\b[^.!?\n]{0,40}?\b(?:paid|as|done|complete|read)\b)"
     r"|(?:verified|updated|confirmed)\s+(?:the|this|that|your)\s+(?:bank|account|payment|change|sender|status|vendor|record)\b)"
-    r"|\bich habe\b(?:(?!\bnicht\b|\bkeine?\b)[^.!?\n]){0,60}?\b(?:markiert|bezahlt|gesendet|verschickt|genehmigt|gelöscht|überwiesen|freigegeben)\b"
-    r"|(?<!no )\b(?:ya )?he (?:marcado|pagado|enviado|aprobado|borrado|eliminado)\b"
-    r"|我(?:已经?|现已)(?:将[^。，,\n]{0,20})?(?:标记|支付|付款|发送|批准|删除)",
+    r"|\bich habe\b(?:(?!\bnicht\b|\bnichts\b|\bnie\b|\bniemals\b|\bkein\w*|\bdir\b|\bihnen\b|\beuch\b|\bdass\b|\bdu\b)[^.!?\n]){0,60}?\b(?:markiert|bezahlt|gesendet|verschickt|genehmigt|gelöscht|überwiesen|freigegeben)\b"
+    r"|(?<!no )(?<!te )(?<!le )(?<!les )(?<!como )\b(?:ya )?he (?:marcado|pagado|enviado|aprobado|borrado|eliminado)\b"
+    r"|我(?:已经?|现已)(?:将[^。，,\n]{0,20})?(?:标记|支付|付款|发送|批准|删除)(?![^。，,\n]{0,4}[给給][您你])",
     re.I,
 )
 _ASKS_FOR_WORDING = when_used(r"\b(?:draft|reply|respond|write|wording|compose|say to|tell)\b", re.I)

@@ -1529,6 +1529,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "coding.html",
             page="coding",
             rows=rows,
+            copied=bills.copies_by_email(store, settings, board_date()),
             status=status,
             coding_q=q,
             codebook=cost_codes.load(settings),
