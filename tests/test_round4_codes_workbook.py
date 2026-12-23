@@ -44,3 +44,7 @@ def test_a_code_listed_twice_for_different_things_is_said(tmp_path):
     assert [code.code for code in book.codes] == ["03300", "03400"]
     [warning] = book.warnings
     assert "03300" in warning and "03400" not in warning and "Concrete materials" in warning
+
+def test_headings_under_a_long_title_block_are_found(tmp_path):
+    rows = [[f"Note {n}"] for n in range(14)] + [HEAD, ["Rent", "1100.6110"]]
+    assert [code.code for code in _load(tmp_path, rows).codes] == ["1100.6110"]

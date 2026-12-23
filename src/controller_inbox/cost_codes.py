@@ -257,7 +257,7 @@ def _read_workbook(path: Path, book: Codebook, seen: dict[str, str], twice: dict
         for sheet in workbook.worksheets:
             rows = sheet.iter_rows()
             columns = None
-            for _ in range(10):
+            for _ in range(30):  # under a title, a logo and notes
                 row = next(rows, None)
                 if row is None:
                     break
