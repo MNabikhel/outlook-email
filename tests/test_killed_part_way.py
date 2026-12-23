@@ -244,3 +244,32 @@ def test_bills_get_their_figures_after_a_kill_while_files_are_read_again(store, 
     folder_mail.reread_attachments(again, settings)
     assert "400.00" in again.get_email(email_id).attachments[0].extracted_text
     assert again.get_state("figures_read") == ""  # so the bills are read again from the better text
+
+
+@pytest.mark.parametrize("renamed", [1, 2])
+def test_a_database_set_aside_keeps_its_changes_after_a_kill_between_the_renames(store, settings, monkeypatch, renamed):
+    _drop(settings)
+    folder_mail.ingest_folder(store, settings)
+    copy = backups.daily(store, settings)
+    database = settings.db_path
+    for suffix in ("-wal", "-shm"):
+        database.with_name(database.name + suffix).write_bytes(b"changes not yet in the file " + suffix.encode())
+    rename, done = Path.rename, []
+
+    def killed_between(path, target):
+        if len(done) == renamed:
+            raise Killed
+        done.append(rename(path, target))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", killed_between)
+        with pytest.raises(Killed):
+            backups.put_back(settings, copy)
+    with pytest.raises(backups.Gone):
+        backups.opens(settings)  # the next start asks
+    (aside,) = settings.data_dir.glob("closedesk-damaged-*.db")
+    assert aside.with_name(aside.name + "-wal").read_bytes().endswith(b"-wal")
+    assert not database.with_name(database.name + "-wal").exists()
+    backups.put_back(settings, copy)
+    backups.opens(settings)
+    assert Store(database).real_mail_count() == 1

@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Callable
 
 from controller_inbox.clock import format_when
-from controller_inbox.config import Settings
+from controller_inbox.config import Settings, write_whole
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
@@ -53,6 +53,8 @@ _DAILY = when_used(r"closedesk-(\d{4}-\d{2}-\d{2})\.db")
 _ZIP = when_used(r"closedesk-backup-\d{4}-\d{2}-\d{2}-\d{6}\.zip")
 _PART = when_used(r"closedesk-[0-9-]+\.db\.[0-9a-f]{8}\.part|closedesk-backup-[0-9-]+\.zip\.[0-9a-f]{8}\.part")
 
+# Holds the name a database is being set aside under, while its files are renamed one after another.
+_ASIDE_NOTE = "setting-aside.txt"
 # Left in the folder when a copy finds the database damaged while CloseDesk still runs: the next start looks at the
 # whole database (which takes too long to do at every start) and asks.
 _NOTE = "database-damaged.txt"
@@ -131,6 +133,7 @@ def opens(settings: Settings) -> None:
     """A quick look, for a start: raises when the database can't be opened at all, and ``Gone`` when it isn't there or
     nothing is in it although CloseDesk has been used here. Asked before ``Store`` opens it, which would begin a new
     one."""
+    finish_setting_aside(settings)
     path = settings.db_path
     begun = False
     if not _empty(path):  # SQLite removes the -wal beside an empty file as it opens it, so it isn't opened
@@ -550,7 +553,7 @@ def put_back(settings: Settings, copy: Path) -> Path:
             shutil.copyfile(copy, ready)  # the copy itself stays with the others
             _check_copy(ready)
             _to_disk(ready)
-            _set_aside(database, aside, moved)
+            _set_aside(settings, aside, moved)
             ready.rename(database)
         except BaseException:
             _move_back(moved)
@@ -600,7 +603,7 @@ def start_over(settings: Settings) -> Path:
         if not locked:
             raise OSError("CloseDesk is reading mail in another window")
         try:
-            _set_aside(database, aside, moved)
+            _set_aside(settings, aside, moved)
             Store(database)
         except BaseException:
             if moved:
@@ -621,11 +624,32 @@ def _aside_name(settings: Settings) -> Path:
     return aside
 
 
-def _set_aside(database: Path, aside: Path, moved: list[tuple[Path, Path]]) -> None:
+def _set_aside(settings: Settings, aside: Path, moved: list[tuple[Path, Path]]) -> None:
+    database = settings.db_path
+    finish_setting_aside(settings)
+    note = folder(settings) / _ASIDE_NOTE
+    note.parent.mkdir(parents=True, exist_ok=True)
+    write_whole(note, aside.name)
     for suffix in ("", "-wal", "-shm"):
         if _side(database, suffix).exists():
             _side(database, suffix).rename(_side(aside, suffix))
             moved.append((_side(database, suffix), _side(aside, suffix)))
+    note.unlink(missing_ok=True)
+
+
+def finish_setting_aside(settings: Settings) -> None:
+    """CloseDesk was closed between the renames of a database and of the changes SQLite keeps beside it: those are moved
+    after it, so the database that was set aside keeps them and no other takes them."""
+    note = folder(settings) / _ASIDE_NOTE
+    try:
+        aside = settings.db_path.with_name(note.read_text(encoding="utf-8").strip())
+    except OSError:
+        return
+    if not settings.db_path.exists() and aside.is_file():
+        for suffix in ("-wal", "-shm"):
+            if _side(settings.db_path, suffix).exists() and not _side(aside, suffix).exists():
+                _side(settings.db_path, suffix).rename(_side(aside, suffix))
+    note.unlink(missing_ok=True)
 
 
 def _move_back(moved: list[tuple[Path, Path]]) -> None:
