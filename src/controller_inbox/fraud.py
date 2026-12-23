@@ -1434,6 +1434,10 @@ def _held_files_alone(store: "Store", email: "EmailRecord", held: list[HeldText]
             if row["held"] and row["sha256"] not in clean and row["id"] in came and came[row["id"]].before(email.received_at or "")]
 
 
+# Kept per email: the model's reading of it was made with the quoted thread left out (``as_model_reads``).
+READ_CUT = "read_cut:"
+
+
 def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable[str]", *, ctx: TrustContext | None = None,
                       now: datetime | None = None) -> None:
     """The mail that passes these emails on, checked and filed again now that they are held or no longer held: its
@@ -1471,7 +1475,8 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
         email = store.get_email(email_id)
         if email is not None and not attachments_locked(email):
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
-            if held and _carried(store, email, HeldNear({email.id}, held)).quotes:
+            earlier = [text for text in held if text.before(email.received_at or "")]  # no later one can be quoted
+            if earlier and not store.get_state(READ_CUT + email.id) and _carried(store, email, HeldNear({email.id}, earlier)).quotes:
                 # What a model said of it before may be the held email's words: it is read again without them.
                 store.forget_ai_links(email.id)
                 if email.model_status == "bionic":

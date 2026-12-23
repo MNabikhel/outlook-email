@@ -22,7 +22,7 @@ from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
 from controller_inbox.extract import extraction_failed, on_show, reads_as_credit
 from controller_inbox.file_kinds import not_read
-from controller_inbox.fraud import attachments_locked
+from controller_inbox.fraud import READ_CUT, attachments_locked
 from controller_inbox.models import (
     ASKED_FOR_BY,
     CHECK_SAID,
@@ -542,6 +542,7 @@ def apply_bionic_reading(store, email_id: str, parsed: dict, tz: tzinfo | None =
 
     if (email := store.change_email(email_id, read)) is None:
         raise KeyError(email_id)
+    store.set_state(READ_CUT + email_id, "")  # what this reading was given isn't known
     return email
 
 

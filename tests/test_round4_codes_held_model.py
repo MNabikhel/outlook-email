@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from controller_inbox import agent, link_judge, links, services
+from controller_inbox import agent, link_judge, links, model_choice, overnight, services
 from controller_inbox.fraud import attachments_locked
-from controller_inbox.local_llm import _arguments
+from controller_inbox.local_llm import ReaderStats, _arguments
 from controller_inbox.reading import apply_bionic_reading
 from test_fraud import NOW
 from test_held_passed_on import _olsen, _put
@@ -70,3 +70,31 @@ def test_a_reason_for_linking_with_a_made_up_figure_is_not_shown(store, settings
     _put(store, settings, "y1", subject="Freight loads", sender="sam@taz.com", body="About the November loads.", minutes=10)
     monkeypatch.setattr(link_judge, "complete_text", lambda *_a, **_k: '{"same_matter": true, "why": "%s"}' % why)
     assert link_judge._ask(settings, store.get_email("o1"), store.get_email("y1")) == {"same": True, "why": kept}
+
+
+def test_a_reading_of_mail_from_before_the_held_email_stays(store, settings):
+    """It quotes a thread, but nothing in it can be from an email that came after it."""
+    _olsen(store, settings)
+    _put(store, settings, "e1", subject="RE: Invoice OF-7731", sender="pam@taz.com", minutes=100, answers="o1",
+         body="Please send the signed delivery note.\n\nOn Mon, Sep 1, 2026 Pat wrote:\n> Thanks for the loads.")
+    apply_bionic_reading(store, "e1", {"summary": "Wants the delivery note."}, settings.tz)
+    services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+    assert (store.get_email("e1").model_status, store.get_email("e1").summary) == ("bionic", "Wants the delivery note.")
+
+
+def test_a_reading_made_without_the_held_words_stays_at_the_next_verdict(store, settings, monkeypatch):
+    _olsen(store, settings)
+    _reply_from_another_address(store, settings)
+    services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+
+    class Reader:
+        model, stopped, stats = "fake", False, ReaderStats()
+
+        def read(self, packet):
+            return {"summary": "Wants a confirmation."} if packet["email_id"] == "r1" else None
+
+    monkeypatch.setattr(model_choice, "ready_to_read", lambda *_a, **_k: {})  # nothing to load first
+    overnight.read_queue(store, settings, reader=Reader(), limit=50)
+    assert store.get_email("r1").summary == "Wants a confirmation."
+    services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+    assert (store.get_email("r1").model_status, store.get_email("r1").summary) == ("bionic", "Wants a confirmation.")
