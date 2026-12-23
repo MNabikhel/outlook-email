@@ -1381,6 +1381,10 @@ def invoice_digits(text: str) -> str:
 _OUR_AGING = when_used(r"(?<![\w/])(?:a/?p|accounts[ \t]+payable)[ \t]+ag(?:e)?ing\b", re.IGNORECASE)
 
 
+_BILLED_APART = when_used(r"\bwill\s+be\s+(?:billed|invoiced)\s+(?:on\s+a\s+separate\s+invoice|separately)\b|\b(?:invoice|bill)\s+will\s+follow\b", re.IGNORECASE)
+_ANY_MONEY = when_used(r"[$\u20ac\u00a3]\s?\d|\b(?:total|amount|balance)\b[^\n]{0,30}\d\.\d\d\b|\d\.\d\d[ \t]*(?:USD|EUR|GBP|CAD)\b", re.IGNORECASE)
+
+
 def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
     """Why a file with an invoice's words is none: it is a quote, or a receipt for what is paid already. The file's own
     words decide; the email's only when the file says nothing against it."""
@@ -1396,6 +1400,9 @@ def _not_an_invoice(subject: str, body: str, filename: str, text: str) -> str:
         return A_QUOTE
     if text.strip() and (mail_words.paid_already(f"{name}\n{text[:200]}", text) or who_owes.ends_at_zero(text)):
         return A_RECEIPT
+    # An hour sheet or a delivery list with no money on it: "Hours will be billed on a separate invoice".
+    if _BILLED_APART.search(text) and not _ANY_MONEY.search(text):
+        return "What it lists is billed later, on an invoice of its own"
     if mail_words.pays_itself(own):
         return "It pays itself"  # "The card ending 4406 will be charged $89.00 on September 25", over its invoice
     # The email says it is paid. A scan nobody could read, or a file with another number than the one it says was paid, may
