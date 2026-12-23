@@ -995,7 +995,7 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
 
 def beside(store: Store, settings: Settings, emails: list[EmailRecord], today: date) -> dict[str, list[dict[str, Any]]]:
     """How the bills of the emails an answer uses stand, by email: those on hold, with an OK, with figures that don't
-    match, or named by a held email."""
+    match, or named by a held email, payable in parts, with a credit, or not added up (replaced, another copy)."""
     from controller_inbox.fraud import attachments_locked
 
     ids = store.bringing_invoices([email.id for email in emails if email.source not in ("chat", "calendar") and not attachments_locked(email)])
@@ -1015,7 +1015,7 @@ def beside(store: Store, settings: Settings, emails: list[EmailRecord], today: d
         if theirs and row is theirs[0]:
             each = ", ".join(f"{one['amount_label']} due {day_words(one['due'], date.fromisoformat(one['due']))}" for one in sorted(theirs, key=lambda one: one["due"]))
             row = {**row, "in_parts": each}
-        if row["hold"] or row["ok"] or row["check"] or row["warned"] or row.get("in_parts"):
+        if row["hold"] or row["ok"] or row["check"] or row["warned"] or row.get("in_parts") or row["credit"] or not row["counted"] and row["note"]:
             out.setdefault(row["id"], []).append(row)
     return out
 
@@ -1043,7 +1043,8 @@ def said_of(rows: list[dict[str, Any]]) -> str:
     """How the bills of one email stand, in the page's words: "SE-2201: On hold: you, Dec 21: short shipped"."""
     out = []
     for row in rows:
-        said = [f"payable in parts: {row['in_parts']}" if row.get("in_parts") else "", row["check"], bills.WARNED if row["warned"] else "", *(one["line"].rstrip(".") for one in (row["hold"], row["ok"]) if one)]
+        said = [f"payable in parts: {row['in_parts']}" if row.get("in_parts") else "", row["check"], "" if row["counted"] else row["note"], bills.WARNED if row["warned"] else "",
+                *(one["line"].rstrip(".") for one in (row["hold"], row["ok"], row["credit"]) if one)]
         name = row["invoice"] or row["pay_app"]
         out.append((f"{name}: " if name else "") + "; ".join(part for part in said if part))
     return " · ".join(out)

@@ -22,6 +22,10 @@ MAIL = [
     ("H1", "Harbor Steel", "ar@harborsteel.example", 9, "Invoice HS-7731", _bill("HS-7731", "$12,640.00", "December 28, 2026")),
     ("HOLD", "Mike Reyes", "mike.reyes@ridgelinebuild.example", 1.2, "Harbor Steel HS-7731",
      "Dana,\n\nPlease hold payment on Harbor Steel invoice HS-7731 until they replace the damaged beams.\n\nMike"),
+    ("R1", "Acme Freight", "ap@acmefreight.example", 1, "Invoice AF-101 revised",
+     "This is a corrected invoice and replaces the earlier one.\n" + _bill("AF-101", "$1,500.00", "December 15, 2026")),
+    ("CM", "Acme Freight", "ap@acmefreight.example", 2, "Credit memo CM-9",
+     "Credit memo number: CM-9\nThis credit applies to invoice AF-118.\nCredit amount: $400.00\n"),
 ]
 
 
@@ -60,7 +64,7 @@ def test_how_many_bills_are_open_is_the_pages_count(talk, filled, question):
 @pytest.mark.parametrize("question", ["how many Acme bills are open?", "how many bills do we owe Acme?", "how many open bills from Acme?"])
 def test_how_many_of_one_vendors_bills_are_open(talk, filled, question):
     said = talk(question)
-    assert f"on {_owed(filled, 'Acme')} bills" in said and "$4,600.00" in said and "Delta" not in said, said
+    assert f"on {_owed(filled, 'Acme')} bills" in said and "$4,900.00" in said and "Delta" not in said, said
 
 
 @pytest.mark.parametrize("question", [
@@ -80,3 +84,23 @@ def test_a_bill_payable_in_parts_says_every_part(talk, question):
 def test_a_bill_in_one_part_says_nothing_of_parts(talk):
     assert "in parts" not in talk("how much is AF-118?")
     assert "in parts" not in talk("how much is LT-5512?")
+
+
+def _line(said: str, subject: str) -> str:
+    return next(line for line in said.splitlines() if line.startswith(f"- **{subject}**"))
+
+
+def test_a_bill_the_page_no_longer_adds_up_is_not_given_as_it_was(talk):
+    said = talk("how much is AF-101?")
+    assert "Replaced by the corrected one" in _line(said, "Invoice AF-101"), said
+    assert "Replaced" not in _line(said, "Invoice AF-101 revised"), said
+
+
+def test_another_copy_is_said_to_be_one(talk):
+    said = talk("how much is LT-5512?")
+    assert "Another copy, counted once" in _line(said, "FW: Invoice LT-5512"), said
+    assert "Another copy" not in _line(said, "Invoice LT-5512"), said
+
+
+def test_a_credit_on_a_bill_is_said_on_its_line(talk):
+    assert "$3,000.00 would be left" in _line(talk("when is AF-118 due?"), "Invoice AF-118")
