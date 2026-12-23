@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Callable, Collection
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Protocol
 
@@ -31,6 +31,7 @@ from controller_inbox.fraud import (
     FREEMAIL,
     assess_email,
     attachments_locked,
+    domain_matches,
     domain_of,
     passes_for,
     reassess_email,
@@ -340,6 +341,9 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
             reassess_email(store, settings, store.get_email(record.id) or record, now=now)
         cost_codes.refresh(store, settings, email_ids=[record.id])
         _settle_conversation(store, settings, store.get_email(record.id) or record, conversation, now=now)
+        if existing is None:  # once, when it first comes: put away again after that, it stays away
+            _wake_revised(store, store.get_email(record.id) or record, conversation, said if check.passes_on else body_text, ctx.ours,
+                          anchor=anchor, today=now.astimezone(settings.tz).date())
         _settle_questions(store, settings, store.get_email(record.id) or record, now=now)
         _settle_paid_word(store, settings, record)
         payapp.settle(store, settings, record, now=now)
@@ -1237,6 +1241,29 @@ def _settle_conversation(store: Store, settings: Settings, record: EmailRecord, 
         elif not flagged and (_doubtful(head) or (_replying(head) and _has_invoice_file(head))):
             again.append(head.id)
     _refile_others(store, settings, again, now=now)
+
+
+def _wake_revised(store: Store, record: EmailRecord, conversation: set[str], said: str, ours: Collection[str], *, anchor: date, today: date) -> None:
+    """Bring back a bill put away until later (later.py) when a reply from its side, which brings no invoice file and so
+    gets no task of its own, gives another amount for it or an earlier day. A plain resend leaves it where it is, and so
+    does anything held or cautioned, or a colleague's word."""
+    if not _talk(record) or _doubtful(record) or domain_matches(domain_of(record.sender_email or ""), list(ours)):
+        return
+    away = [one for one in store.later_days() if one in conversation and one != record.id]
+    if not away:
+        return
+    now_says = extract_fields(own_words(said or ""), as_of=anchor)
+    amount, day = now_says.primary_amount, min(now_says.due_dates, default="")
+    about = invoice_key(record.extracted.primary_invoice)
+    for bill in store.get_emails(away).values():
+        if _talk(bill) or _doubtful(bill) or bill.category != DocumentType.AP_INVOICE or not _sent_to(bill, record):
+            continue
+        if (about and invoice_key(bill.extracted.primary_invoice) != about) or (bill.received_at or "") > (record.received_at or ""):
+            continue
+        was = bill.extracted.primary_amount
+        changed = amount is not None and was is not None and abs(amount - was) >= 0.005
+        if changed or (day and bill.due_day and day < bill.due_day):
+            store.set_later(bill.id, "", back=today.isoformat())
 
 
 def _paid_word(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:

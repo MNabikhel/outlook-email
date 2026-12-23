@@ -34,11 +34,11 @@ from controller_inbox import agent, answer_check, asked, bills_asked, chats, doc
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
-from controller_inbox.classify import DATA_FILE_EXTENSIONS, own_words
+from controller_inbox.classify import _INVITATION_REASONS, DATA_FILE_EXTENSIONS, own_words
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.extract import extraction_failed
-from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, doubted, held_among, held_subject, left_out_held, rows_as_model_reads
+from controller_inbox.fraud import as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_held, rows_as_model_reads
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -74,6 +74,7 @@ from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, AttachmentRec
 from controller_inbox.money import fmt_money
 from controller_inbox.patterns import when_used
 from controller_inbox.reading import ungrounded_amounts
+from controller_inbox.senders import billing_service
 from controller_inbox.store import Store, invoice_key
 
 log = logging.getLogger(__name__)
@@ -4542,8 +4543,18 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
             text, mode = "", "template"
             note = "The model's draft quoted an amount that isn't in the email, so this is a starter template."
     if not text:
-        text = template_reply(email, careful=careful)
+        typed = instructions.strip()
+        other = bool(typed) and not _JUST_YES.fullmatch(typed)  # something else than yes is in the box
+        text = template_reply(email, careful=careful, other=other)
         mode = "template"
+        if other:
+            missing = "what you asked for isn't in it: add it yourself."
+            if note:
+                note = f"{note} {missing[0].upper()}{missing[1:]}"
+            elif llm_active(settings):
+                note = f"This is a starter template, so {missing}"
+            else:
+                note = f"With no model running, {missing}"
         note = note or "Starter template. Start a local model for a written draft."
     return _reply(email, text, mode, f"{CALL_FIRST_NOTE} {note}".strip() if careful else note)
 
@@ -4588,16 +4599,60 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     return _reply(email, text, "facts", f"Written by your local model. {note}")
 
 
+def _service_reply_to(email: EmailRecord) -> str:
+    """The address a billing service's email (Xero, QuickBooks, Bill.com) asks answers to go to, when it has no
+    caution and isn't held: a reply to the service itself reaches nobody. "" for any other email, as a Reply-To that
+    differs is also how fraudsters get the answer."""
+    to = (email.reply_to or "").strip()
+    flags = set(email.flags)
+    if not re.fullmatch(r"[^\s,;<>@]+@[^\s,;<>@]+", to) or to.lower() == (email.sender_email or "").strip().lower():
+        return ""
+    if attachments_locked(email) or flags & {"payment_caution", "bank_change_caution", "reported_sender", "carries_held_mail", "follows_held_mail"}:
+        return ""
+    return to if billing_service(domain_of(email.sender_email)) else ""
+
+
 def _reply(email: EmailRecord, text: str, mode: str, note: str) -> dict[str, Any]:
-    if _automated(email):
-        note = "This came from an automated sender; replies usually go nowhere. " + note
+    address = _service_reply_to(email)
+    if address:
+        note = f"This goes to {address}, where this email asks replies to go, not to {email.sender_email}, the billing service that sent it. {note}"
+    else:
+        address = email.sender_email or ""
+        if _automated(email):
+            note = "This came from an automated sender; replies usually go nowhere. " + note
     subject = email.subject if email.subject.lower().startswith("re:") else f"Re: {email.subject}"
-    mailto = f"mailto:{quote(email.sender_email or '')}?subject={quote(subject)}&body={quote(text[:1500])}"
+    mailto = f"mailto:{quote(address)}?subject={quote(subject)}&body={quote(text[:1500])}"
     return {"mode": mode, "text": text, "mailto": mailto, "note": note}
 
 
-def template_reply(email: EmailRecord, *, careful: bool = False) -> str:
-    """A plain reply for this kind of email; ``careful``: one that confirms nothing."""
+# "Yes", "approve it": what was typed agrees with the starter reply.
+_JUST_YES = when_used(r"(?:yes|yep|ok(?:ay)?|approved?|agreed?)(?:[ ,]+(?:please|approved?|approve (?:it|this)|go ahead|thanks))*[.!]?", re.I)
+# Outlook's own subjects for an answer to an invitation, or for a meeting that is off.
+_ANSWER_OR_OFF = when_used(r"^\s*(?:(?:re|fw|fwd):\s*)*(?:accepted|declined|tentative(?:ly\s+accepted)?|cancell?ed(?:\s+event(?:\s+with\s+note)?)?)\s*:", re.I)
+_A_MEETING = r"(?:meeting|call|sync|interview|catch[- ]?up|session|review|1:1|one-on-one|invite|invitation)"
+# "Our 2pm call tomorrow is cancelled", "I have to cancel our meeting". Not "if the call is cancelled".
+_CALLED_OFF = when_used(
+    rf"\b{_A_MEETING}\b(?:\s+[\w:'’-]+){{0,4}}?(?:\s+(?:is|has\s+been|was|got)|['’]s(?:\s+been)?)\s+(?:now\s+)?(?:cancell?ed|called\s+off)\b"
+    rf"|\b(?:cancell?ing|(?:have|need|going)\s+to\s+cancel|(?:i|we)(?:\s+have|['’]ve)?\s+cancell?ed)\s+(?:the|our|today['’]s|tomorrow['’]s|this|my)\s+"
+    rf"(?:[\w:'’-]+\s+){{0,3}}?{_A_MEETING}\b",
+    re.I,
+)
+
+
+def _asks_no_answer(email: EmailRecord) -> bool:
+    """Whether a meeting email is no invitation to accept: someone's answer to one, or word that it is off."""
+    if _ANSWER_OR_OFF.match(email.subject or "") or set(email.importance_reasons) & set(_INVITATION_REASONS.values()):
+        return True
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", own_words(email.body_text or "")):
+        off = _CALLED_OFF.search(sentence)
+        if off and not re.search(r"\b(?:if|unless|whether|in case)\b", sentence[: off.start()], re.I):
+            return True
+    return False
+
+
+def template_reply(email: EmailRecord, *, careful: bool = False, other: bool = False) -> str:
+    """A plain reply for this kind of email; ``careful``: one that confirms nothing. ``other``: the person typed
+    something that isn't a plain yes, so the reply neither approves nor accepts."""
     first = _first_name(email.sender_name, email.sender_email)
     invoice = email.extracted.primary_invoice
     middle = {
@@ -4610,6 +4665,10 @@ def template_reply(email: EmailRecord, *, careful: bool = False) -> str:
         DocumentType.AUDIT_REQUEST: "Thanks — we're pulling these together and will share them by [date].",
         DocumentType.EXPENSE_REPORT: "Thanks — I'll review the report and get back to you by [day].",
     }.get(email.category, "Thanks for your email. [Your reply here]")
+    if email.category == DocumentType.MEETING and _asks_no_answer(email):
+        middle = "Thanks for letting me know."
+    elif other and email.category in {DocumentType.APPROVAL_REQUEST, DocumentType.MEETING}:
+        middle = "Thanks for sending this over. [Your answer here]"
     if careful:
         middle = "Thanks. We have your email and will come back to you."
     return f"Hi {first},\n\n{middle}\n\nBest,\n[Your name]"
