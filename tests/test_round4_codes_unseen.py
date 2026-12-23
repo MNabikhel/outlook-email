@@ -128,3 +128,46 @@ def test_an_account_code_is_still_a_code(settings, store, body):
 def test_an_amount_or_a_column_heading_after_the_words_is_no_code(settings, store, body):
     _book(settings, [["Description", "Cost Code"], ["Rent", "6100"], ["Power", "UTIL"]])
     assert _coded(store, settings, body)["unlisted"] == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Job code: 2402",
+        "Job code 2401",
+        "Please code to 2402.",
+        "GL renewal. GL 2026-2027 policy",
+        "GL 2026 premium",
+        "GL 1000000 each occurrence",
+        "Use the door code to 45210 for deliveries",
+        "Entry code: 45210",
+        "HS code: 847130",
+        "NAICS code: 238220",
+        "Alarm code: 55120",
+        "Coupon code: 26OFF",
+        "Item\nCode\nAB-1234 Widget",
+    ],
+)
+def test_an_honest_bills_other_codes_and_numbers_keep_the_last_code(settings, store, body):
+    _book(settings, BUILDER)
+    coding = _coded(store, settings, body, confirmed="OH-130")
+    assert _codes_of(coding["codes"]) == ["OH-130"] and coding["unlisted"] == []
+
+
+@pytest.mark.parametrize("body", ["Cost code: TBD", "Cost code: NONE", "GL: TBA", "Cost code: SEE ABOVE", "Currency code: USD", "Entry code: GATE-A"])
+def test_a_placeholder_or_another_kind_of_code_is_not_a_missing_letter_code(settings, store, body):
+    _book(settings, LETTERS)
+    coding = _coded(store, settings, body, confirmed="IT-HW")
+    assert _codes_of(coding["codes"]) == ["IT-HW"] and coding["unlisted"] == []
+
+
+@pytest.mark.parametrize("body", ["Porch slab, code: 2403-06-M", "Expense code: 2403-06-M", "Porch slab\nCode 2403-06-M"])
+def test_an_unlisted_code_is_still_said_after_other_wordings(settings, store, body):
+    _book(settings, BUILDER)
+    assert _coded(store, settings, body, confirmed="OH-130")["unlisted"] == ["2403-06-M"]
+
+
+@pytest.mark.parametrize("label", ["Charge to account", "G/L account", "Expense account", "Cost account:", "Ledger account"])
+def test_an_expense_account_number_is_still_a_code(settings, store, label):
+    _book(settings, [["Description", "Cost Code"], ["Elevator upkeep", "30063000"], ["Plumbing", "30061100"]])
+    assert _codes_of(_coded(store, settings, f"Monthly visit. {label} 30061100")["codes"]) == ["30061100"]

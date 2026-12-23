@@ -673,9 +673,9 @@ def _snippet(text: str, start: int, end: int) -> str:
 
 
 # What a number is when these words stand just before it: a purchase order, an account or a phone, not a code.
-# "GL account" and "Account code" are codes.
+# "GL account", "expense account" and "Account code" are codes.
 _OTHER_NUMBER = when_used(
-    r"(?<!gl )(?<![\w/])(?:p\.?o\.?|purchase order|account|acct|a/c|customer|phone|tel)\.?(?:\s*(?:number|no\.?|#))?\s*[:#]?\s*$", re.I
+    r"(?<!gl )(?<!g/l )(?<!cost )(?<!ledger )(?<!expense )(?<!charge to )(?<!code to )(?<![\w/])(?:p\.?o\.?|purchase order|account|acct|a/c|customer|phone|tel)\.?(?:\s*(?:number|no\.?|#))?\s*[:#]?\s*$", re.I
 )
 
 
@@ -718,14 +718,17 @@ def codes_on(email: EmailRecord, book: Codebook) -> list[dict]:
 # Words that say the next thing is a cost code: "Cost code:", "GL", "charge to", or "code" before a colon or
 # starting a line. Not an account, PO, phone, zip or promo number.
 _NAMING = when_used(
-    r"(?:\b(?:(?:cost|job|gl|g/l|account|charge|ledger|your)\s+cod(?:e|ing)|coding|(?:gl|g/l)(?:\s+(?:code|account|no\.?))?"
-    r"|(?:code|charge|book)(?:\s+(?:this|it))?\s+to|please\s+charge)(?!\w)(?:\s*[#:=])?"
-    r"|(?:^|(?<=[.(]))[ \t]*code\b\s*:?|(?<![\w-])(?<!zip )(?<!promo )(?<!area )(?<!sort )(?<!bank )(?<!swift )(?<!tax )(?<!item )"
-    r"(?<!product )(?<!discount )(?<!customer )(?<!vendor )(?<!tracking )(?<!access )(?<!door )(?<!gate )(?<!security )code\s*:)[ \t]*",
+    r"(?:\b(?:(?:cost|job|gl|g/l|account|charge|ledger|expense|budget|phase|your)\s+cod(?:e|ing)|coding|(?:gl|g/l)(?:\s+(?:code|account|no\.?))?"
+    r"|(?:charge|book)(?:\s+(?:this|it))?\s+to|please\s+charge)(?!\w)(?:\s*[#:=])?"
+    # "Code" by itself starts a line or follows punctuation: a door, entry or HS code is something else.
+    r"|(?:(?:\bplease|\bkindly|\band)\s+|(?:^|(?<=[.,;:(]))[ \t]*)code(?:\s+(?:this|it))?\s+to(?!\w)"
+    r"|(?:^|(?<=[.(]))[ \t]*code\b(?:[ \t]*:)?|(?<=[,;|\-\u2013\u2014])[ \t]*code[ \t]*:)[ \t]*",
     re.I | re.M,
 )
 _TOKEN = when_used(r"[A-Za-z0-9]+(?:[-./][A-Za-z0-9]+)*")
 _DATE_OR_AMOUNT = when_used(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$|\d+\.(?:\d{2}|00+)$")
+# A year, a policy term ("2026-2027") or an insurance limit ("1000000") after "GL" is not a code.
+_YEAR_OR_LIMIT = when_used(r"20[2-3]\d(?:[-/](?:20)?[2-3]\d)?$|[1-9]0{5,}$")
 
 
 def _plain(code: str) -> str:
@@ -739,6 +742,7 @@ def named_codes(email: EmailRecord, book: Codebook) -> tuple[list[dict], list[st
     letters = any(not any(ch.isdigit() for ch in code.code) for code in book.codes)
     listed: dict[str, dict] = {}
     unlisted: list[str] = []
+    starts = {code.code[: at.start()].upper() for code in book.codes for at in re.finditer(r"[\s./-]", code.code)}
     for where, text in _sources(email) if book.codes else ():
         for said in _NAMING.finditer(text):
             rest = text[said.end() : said.end() + 60]
@@ -765,6 +769,9 @@ def named_codes(email: EmailRecord, book: Codebook) -> tuple[list[dict], list[st
             if not token or len(_plain(token[0])) < 3 or _DATE_OR_AMOUNT.match(token[0]):
                 continue
             word = token[0]
+            # "TBD" or "see above" names nothing; "2401" beside 2401-06-M is the job's number, not a code of its own.
+            if word.casefold() in _NO_CODE or word.casefold() in {"see", "please"} or _YEAR_OR_LIMIT.match(word) or word.upper() in starts:
+                continue
             digits = any(ch.isdigit() for ch in word) and any(abs(len(_plain(word)) - size) <= 2 for size in digit_lengths)
             capitals = letters and word[0].isalpha() and word == word.upper() and ("-" in word or ":" in said[0])
             if (digits or capitals) and word not in unlisted:
