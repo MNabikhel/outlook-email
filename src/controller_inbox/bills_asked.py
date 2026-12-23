@@ -869,12 +869,20 @@ def asks_if_paid(question: str) -> bool:
 
 _NOT_SENT = when_used(
     rf"\b(?:who|anyone|anybody|everyone|{_VENDORS})\b[^?.!\n]{{0,30}}\b(?:(?:has|have|had|did)(?:n['’]?t|\s+not)\s+(?:yet\s+)?(?:sen[dt]|billed|invoiced|bill|invoice|submit(?:ted)?)|still\s+(?:needs?|has|have)\s+to\s+(?:send|bill|invoice|submit))\b", _I)
+# "Which bills are missing?", "which bills haven't come?", "what bills are we still waiting for?", "what hasn't come that
+# usually does?". Not a bill that is missing something ("a due date").
+_NOT_HERE = when_used(
+    r"\b(?:which|what)\s+(?:monthly\s+)?(?:bills?|invoices?|statements?)\s+(?:(?:is|are)\s+(?:still\s+)?(?:missing(?=\s*(?:\?|$|this\s+month|for\s+\w+))|not\s+(?:here|in)\b)|"
+    r"(?:(?:has|have|did)(?:n['’]?t|\s+not))\s+(?:yet\s+)?(?:come|arrived?|shown?\s+up|been\s+received)|(?:am\s+I|are\s+we)\s+(?:still\s+)?(?:waiting\s+(?:for|on)|missing))\b|"
+    r"\b(?:hasn['’]?t|has\s+not|haven['’]?t|have\s+not|didn['’]?t)\s+(?:come|arrived?|shown?\s+up)\b[^?.!\n]{0,20}\bthat\s+usually\b|^\s*(?:any\s+)?missing\s+(?:bills|invoices)\s*\??\s*$", _I)
 NOT_COME = ("CloseDesk can't tell what hasn't come for sure: it only sees the mail that did. **Month-end**, in the left menu, lists the vendors who bill every month "
             "and whose bill isn't in your mail yet. Pick the month at the top of that page.")
 
 
 def asks_what_did_not_come(question: str) -> bool:
     """"Who hasn't sent a bill this month?". Not a W-9 or a lien waiver: what mail there is of those is shown (``said_beside``)."""
+    if _NOT_HERE.search(question) and not _A_MESSAGE.search(question):
+        return True
     return bool(_NOT_SENT.search(question)) and not _A_MESSAGE.search(question) and bool(re.search(rf"\b(?:{_BILLS}|bill|invoice|billed|invoiced|statements?)\b", question, _I))
 
 
@@ -1160,6 +1168,9 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         for one in again:
             out.append(f"Another copy of it came {day_words(one.day.isoformat(), today)} [{len(shown) + 1}].")
             shown = [*shown, one]
+        for row in month_end.board(store, settings, today, month)["expected"]:
+            if set(row["names"]) & vendor.names and ", account ending " in row["vendor"]:
+                out.append(f"Month-end lists {row['vendor']} as missing: {row['usual']}.")
     else:
         shown = theirs[-1:]
         out.append(f"No. No invoice from **{vendor.shown}** for {month:%B} is in your mail. The last one, {said_of(shown[0])} [1].")

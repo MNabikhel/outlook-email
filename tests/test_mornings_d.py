@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import date
 
-from controller_inbox.monthly_bills import by_account, expected, Mail, by_vendor
+import pytest
+
+from controller_inbox import bills_asked
+from controller_inbox.monthly_bills import Mail, by_account, by_vendor, expected
 
 from test_monthly_bills import NOV, b
 
@@ -50,3 +53,16 @@ def test_their_mail_about_another_account_casts_no_doubt_on_this_one():
              "body": f"Account number: RW-{one.id[-6:]}. $412.00 is due on November 24."} for one in came]
     (found,) = look([*HISTORY, *came], "2026-11-20", sent)
     assert (found.state, found.why) == ("missing", "")
+
+
+@pytest.mark.parametrize("question", [
+    "Which bills are missing?", "Which bills have not arrived this month?", "What bills are we still waiting for?",
+    "What hasn't come yet that usually does?", "Which invoices haven't come?", "Missing bills?",
+])
+def test_the_chat_takes_a_question_about_what_has_not_come_to_month_end(question):
+    assert bills_asked.asks_what_did_not_come(question)
+
+
+@pytest.mark.parametrize("question", ["Which bills are missing a due date?", "Which bills have come this month?", "What bills are due?", "What am I waiting on?"])
+def test_other_questions_are_not_taken_for_it(question):
+    assert not bills_asked.asks_what_did_not_come(question)
