@@ -38,7 +38,7 @@
   </p>
   {% endif %}
   {% if coding.unlisted %}
-  <p class="note">The invoice gives {% for code in coding.unlisted %}<code>{{ code }}</code>{{ ', ' if not loop.last else '' }}{% endfor %}, which isn't in the workbook. If it is a real code, add it to the workbook.</p>
+  <p class="note">The invoice gives {% for code in coding.unlisted %}<code>{{ code }}</code>{{ ', ' if not loop.last else '' }}{% endfor %}, {% if coding.unlisted | length > 1 %}which aren't in the workbook. If they are real codes, add them to the workbook.{% else %}which isn't in the workbook. If it is a real code, add it to the workbook.{% endif %}</p>
   {% endif %}
   {% if codebook.codes or coding.codes %}
   <div class="coding-actions">
