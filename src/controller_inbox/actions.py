@@ -853,6 +853,13 @@ def _sooner(items: list[ActionItem], day: str | None, as_of: date, importance: I
 MOVED_TITLE = when_used(r" \(now \w{3} \w{3} \d{1,2}\)$")
 
 
+def _as_left(item: ActionItem, old: ActionItem) -> ActionItem:
+    """``item`` as the new reading of ``old``. A day a later email moved it to stays, with what says so."""
+    moved = MOVED_TITLE.search(old.title)
+    same = replace(item, id=old.id, status=old.status, created_at=old.created_at)
+    return replace(same, title=f"{MOVED_TITLE.sub('', item.title)}{moved[0]}", due_date=old.due_date, detail=old.detail) if moved else same
+
+
 def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[ActionItem]:
     """When an email is read again, a task it still asks for keeps its id and what the user did with it:
     a snoozed task stays snoozed instead of coming back as a new open one. A task
@@ -877,7 +884,7 @@ def keep_task_status(fresh: list[ActionItem], stored: list[ActionItem]) -> list[
         if len(same) == 1 and sum(1 for m, other in enumerate(fresh) if m not in pairs and other.source == item.source) == 1:
             pairs[n] = held.pop(MOVED_TITLE.sub("", same[0].title).strip().lower())
     kept = [
-        replace(item, id=pairs[n].id, status=pairs[n].status, created_at=pairs[n].created_at) if n in pairs else item
+        _as_left(item, pairs[n]) if n in pairs else item
         for n, item in enumerate(fresh)
     ]
     return kept + [item for item in held.values() if item.status != ActionStatus.OPEN]

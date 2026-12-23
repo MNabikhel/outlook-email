@@ -1,0 +1,92 @@
+"""A later email changes an earlier task only when it can be read one way; and only once."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+from test_mornings_c import ASKED, RAJ, mail, open_tasks, two
+
+
+@pytest.mark.parametrize("then", [
+    "Please don't disregard my request.",
+    "Please do not ignore my email from Monday.",
+    "Did you disregard my request?",
+    "Never mind the typo in my note.",
+    "Never mind, send it to Lena instead.",
+    "You can ignore the appendix.",
+    "You can drop the balance sheet, the P&L is enough.",
+    "No need to send the hard copy.",
+    "No need to do the balance sheet, just the P&L.",
+    "No need to reply today.",
+    "Nothing else is needed from Lena, just your part.",
+    "You can ignore it if the auditors already have it.",
+    "If you received this in error, disregard the email.",
+    "Sounds good.\n\n-- \nRaj Patel\nPlease disregard the email if received in error.",
+    "Out of office: no need to reply.",
+    "It's not that you can skip it.",
+    "Got the P&L, thank you.",
+    "Got the P&L, thank you. Balance sheet is missing.",
+    "Got the P&L, thank you. Waiting on the balance sheet.",
+    "Thanks for your reply, but that is not what I was after.",
+    "We haven't received the file, thank you for checking.",
+    "Got your message, thank you. Will look at the timing.",
+    "Has the PO been cancelled?",
+    "Use the March figures instead. Talk Monday.",
+    "We moved the standup to Friday.",
+    "The meeting is pushed to Friday, numbers are still due Thursday.",
+    "I'm out Friday, Sam will cover instead.",
+    "Let's do it together on Monday.",
+    "Change of plan for the offsite: we meet Friday.",
+    "Not Thursday's report, the Friday one.",
+    "Cancel the meeting but still send the accrual.",
+])
+def test_what_can_be_read_two_ways_leaves_the_task_as_it_was(store, settings, then):
+    assert "2027-02-25" in two(store, settings, then)
+
+
+LENA = ("Lena Ortiz", "lena@northbeam.example")
+
+
+def test_a_colleague_taking_back_their_own_leaves_the_others_ask(store, settings):
+    mail(store, settings, "a", "Dana, please send me the P&L by Thursday.", subject="P&L")
+    mail(store, settings, "b", "Never mind my question, I found it.", subject="RE: P&L", reply="a", when=ASKED + timedelta(days=1), sender=LENA)
+    assert open_tasks(store)
+
+
+@pytest.mark.parametrize("who,reply,left", [(RAJ, "a", 0), (LENA, "a", 0), (LENA, "other", 1)])
+def test_who_may_say_drop_it(store, settings, who, reply, left):
+    mail(store, settings, "a", "Dana, please send me the P&L by Thursday.", subject="P&L")
+    mail(store, settings, "b", "Dana, you can ignore it.", subject="RE: P&L", reply=reply, when=ASKED + timedelta(days=1), sender=who)
+    assert len(open_tasks(store)) == left
+
+
+@pytest.mark.parametrize("then", ["Never mind, I found it. No need to reply.", "Take until Friday on this."])
+def test_a_task_opened_again_stays_open(store, settings, then):
+    two(store, settings, then)
+    [task] = [task for task, email in store.list_actions(status=None) if email.id == "a"]
+    store.reopen_task(task.id)
+    store.set_task_day(task.id, "2027-03-05", task.detail)
+    mail(store, settings, "b", then, subject="RE: Board deck numbers", when=ASKED + timedelta(days=1), reply="a")
+    mail(store, settings, "c", "Thanks all.", subject="RE: Board deck numbers", when=ASKED + timedelta(days=2), reply="a")
+    assert [day for _title, day in open_tasks(store)] == ["2027-03-05"]
+
+
+def test_a_moved_day_outlasts_reading_the_first_email_again(store, settings):
+    two(store, settings, "Actually I need it by Wednesday noon.")
+    for _ in range(2):
+        mail(store, settings, "a", "Dana, please send me the P&L and balance sheet by Thursday.", subject="Board deck numbers")
+    [(title, day)] = open_tasks(store)
+    assert day == "2027-02-24" and title.count("(now ") == 1
+
+
+@pytest.mark.parametrize("then", ["Never mind, I found it. No need to reply.", "Take until Friday on this."])
+def test_sorting_the_mail_again_changes_nothing_more(store, settings, then):
+    from controller_inbox import sort_again
+
+    two(store, settings, then)
+    before = [(task.title, task.due_date, task.status, task.source) for task, _email in store.list_actions(status=None)]
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET read_version = 0")
+    sort_again.run(store, settings, now=ASKED + timedelta(days=3))
+    assert [(task.title, task.due_date, task.status, task.source) for task, _email in store.list_actions(status=None)] == before
