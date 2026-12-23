@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from controller_inbox import mail_asks, mail_words, who_owes
+from controller_inbox import mail_asks, mail_words, to_pay, who_owes
 from controller_inbox.mail_words import _straight, sentences, unwrap
 from controller_inbox.models import ExtractedFields
 from controller_inbox.patterns import when_used
@@ -392,7 +392,7 @@ _PART_PAID = when_used(r"\b(?:deposit|leaves|leaving|short|remaining|remainder|b
 
 
 def _settled(subject: str, own: str) -> bool:
-    return who_owes.settled(subject, own) and not (_PART_PAID.search(own) and _found(_OWED, _straight(own)[:MOST]))
+    return to_pay.said_to_be_paid(subject, own) and not (_PART_PAID.search(own) and _found(_OWED, _straight(own)[:MOST]))
 
 
 def lists_several(text: str) -> bool:
@@ -473,11 +473,11 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
         said = _OF_AN_ORDER.sub(" ", said)
     if _NOT_OWED.search(said) or no_bill_yet(own) or _NOT_OWED.search(" ".join(said.split())) or lists_several(f"{subject}\n{text}"):
         return None
-    if (mail_words.sells(own) and not (_SUM_LINE.search(text) and _PAY_ME.search(text))) or mail_words.pitches(own) or mail_words.pays_itself(own) or mail_words.pays_you(subject, own) or mail_words.invoice_to_come(own):
+    if (mail_words.sells(own) and not (_SUM_LINE.search(text) and _PAY_ME.search(text))) or mail_words.pitches(own) or mail_words.pays_you(subject, own) or mail_words.invoice_to_come(own):
         return None
-    if who_owes.owed_to_you(subject, own) or _settled(subject, own) or who_owes.ends_at_zero(own) or who_owes.wants_your_invoice(subject, own) or who_owes.sends_you_money(subject, own):
+    if who_owes.owed_to_you(subject, own) or _settled(subject, own) or who_owes.wants_your_invoice(subject, own) or who_owes.sends_you_money(subject, own):
         return None
-    if mail_words.paid_already(subject, own) or mail_words.money_moved(own) or _not_the_readers(f"{_straight(subject)}\n{text}"):
+    if to_pay.nothing_owed_by(subject, own, own) or mail_words.money_moved(own) or _not_the_readers(f"{_straight(subject)}\n{text}"):
         return None
     if in_parts:
         return PlainBill(parts[0], reminds(subject, own), parts[1] or None)
@@ -513,7 +513,7 @@ def of_paper(subject: str, own: str, name: str, text: str) -> PlainBill | None:
     paper, letter = _FINE.sub(" ", text), _FINE.sub(" ", f"{_straight(subject)}\n{_straight(own)}")
     if _NO_BILL_PAPER.search(_FINE.sub(" ", head)) or _NOT_OWED.search(paper) or _NOT_OWED.search(letter) or _not_the_readers(text) or _not_the_readers(f"{_straight(subject)}\n{_straight(own)[:MOST]}") or lists_several(f"{name}\n{text}"):
         return None
-    if mail_words.pays_itself(f"{own}\n{text}") or mail_words.paid_already(name, text) or mail_words.paid_already(subject, own) or who_owes.ends_at_zero(text) or _settled(subject, own):
+    if to_pay.nothing_owed_on_paper(name, text, subject, own) or _settled(subject, own):
         return None
     if not (_wants_paying(text) or _wants_paying(own)) and not _BRINGS_BILL.search(f"{letter}"):
         return None

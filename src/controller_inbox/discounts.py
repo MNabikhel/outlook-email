@@ -130,11 +130,32 @@ def _percent(raw: str) -> Decimal:
     return Decimal(raw.replace(",", "."))
 
 
+# A PDF and a mail program break a long sentence over two lines: the first stops at a word or a mark that can't end one, at
+# a month with its day still to come, or the second goes on in small letters.
+_GOES_ON = when_used(r"(?:\b(?:by|before|until|through|if|paid|of|within|than|the|and|not)|,)\s*$", re.I)
+_MONTH_LAST = when_used(r"\b" + _MONTHS + r"\s*$", re.I)
+
+
+def _lines(text: str) -> list[str]:
+    """The text's lines, with a sentence broken over several put back on one. A table's rows stay as they are."""
+    found: list[str] = []
+    for line in text.split("\n"):
+        line = line.strip()
+        before = found[-1] if found else ""
+        if line and before and "|" not in before + line and len(before) < 1000 and before[-1] not in ".!?:;" and (
+            line[0].islower() or _GOES_ON.search(before) or (line[0].isdigit() and _MONTH_LAST.search(before))
+        ):
+            found[-1] = f"{before} {line}"
+        else:
+            found.append(line)
+    return found
+
+
 def _clauses(text: str) -> list[str]:
     """The text a sentence or a line at a time, with its spaces made single. A full stop inside "Dec." or "1.5" doesn't
     end one."""
     found = []
-    for line in text.split("\n"):
+    for line in _lines(text):
         for part in re.split(r"(?<=[^.\s][a-z0-9%)])[.!?](?=\s+[A-Z(])|;(?!\s*(?:net\b|n\s?/))", line):
             if part := " ".join(part.split()).rstrip("."):
                 found.append(part)

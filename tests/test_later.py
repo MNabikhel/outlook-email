@@ -63,7 +63,7 @@ def test_an_email_put_away_leaves_today_its_folder_and_the_open_tasks_and_comes_
     # The day before: still away. On the day: back, on Today, though it is older than the digest's window by then.
     assert _digest(loaded, date(2026, 9, 27)) and loaded.counts()["later"] == 1
     row = next(row for row in _digest(loaded, date(2026, 9, 28))["focus"] if row["email_id"] == email.id)
-    assert row["label"] == "Back today" and row["rank"] == 2, "right after the payment-change warning, however much is overdue"
+    assert row["label"].startswith("Back today") and row["rank"] == 2, "right after the payment-change warning, however much is overdue"
     assert loaded.counts() == {**before, "later": 0}
 
 
@@ -89,11 +89,11 @@ def test_one_that_came_back_isnt_back_today_once_the_computer_clock_went_back_a_
     email = _find(loaded, "Lakeside Tooling")
     later.put_away(loaded, email.id, "2026-09-28", TODAY)
     label = lambda day: next(row["label"] for row in _digest(loaded, day)["focus"] if row["email_id"] == email.id)  # noqa: E731
-    assert label(date(2026, 9, 28)) == "Back today"
+    assert label(date(2026, 9, 28)).startswith("Back today")
     # The clock is put right, a day earlier: it stays on Today (it comes back once), and doesn't say it is today's.
-    assert label(date(2026, 9, 27)) == "Back from Later"
+    assert label(date(2026, 9, 27)).startswith("Back from Later")
     assert loaded.counts()["later"] == 0
-    assert label(date(2026, 9, 28)) == "Back today", "on the day itself it says so again"
+    assert label(date(2026, 9, 28)).startswith("Back today"), "on the day itself it says so again"
 
 
 def test_a_held_email_cant_be_put_away_and_one_held_since_is_back_at_once(loaded, settings):

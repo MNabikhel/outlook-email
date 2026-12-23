@@ -38,6 +38,8 @@ import httpx
 from controller_inbox import file_kinds, long_scans, memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
 from controller_inbox.local_llm import (
+    HeldSince,
+    sending_while_free,
     CutShort,
     EmptyReply,
     check_model,
@@ -1903,7 +1905,12 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
         sure: dict = {}
         try:
             png = render(data, name, page, reader=reader)
-            raw_reading = transcribe(settings, png, model=model, confidence=sure)
+            # Asked before every send, a page read a second time included: it may be held while the first is read.
+            with sending_while_free(lambda: (now := _as_now(store, email)) is None or fraud.attachments_locked(now)):
+                raw_reading = transcribe(settings, png, model=model, confidence=sure)
+        except HeldSince:
+            result.held = True
+            break
         except Blank:
             raw_reading = ""  # a blank page (the back of a sheet): nothing on it to read
         except Exception as exc:  # one page failing doesn't lose the others

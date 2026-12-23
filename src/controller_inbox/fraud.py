@@ -308,7 +308,9 @@ DISAVOW_RE = when_used(
 # "eGift cards" and "e-gift cards" are gift cards too.
 GIFT_RE = when_used(
     r"(?:\b(?:(?:itunes|apple|google\s+play|steam|amazon|visa|target|walmart|ebay|best\s*buy)\s+)?(?:e-?)?gift\s*-?\s*cards?\b|"
-    r"\b(?:itunes|google\s+play|steam)\s+cards?\b)",
+    r"\b(?:itunes|google\s+play|steam)\s+cards?\b|"
+    # "Vouchers" only where the numbers on their backs are wanted: an accountant's vouchers are something else.
+    r"\bvouchers?\b(?=[^\n]{0,160}?\b(?:numbers?|codes?|photos?)\b[^.\n]{0,30}?\bbacks?\b))",
     re.I,
 )
 # "Our gift card program", "the gift card policy", "your gift card balance": not an ask by themselves.
@@ -397,7 +399,7 @@ SECRECY_RE = when_used(
 _HOW_TO_RE = when_used(r"\bhow\s+(?:do|can|would|should|does)\s+(?:i|we|one|someone)\s+(?:\w+\s+)?$", re.I)
 _BILLS_RE = when_used(r"\b(?:invoices?|payments?|pay|ach|bank(?:ing)?|remit\w*|wire|checks?|deposit)\b", re.I)
 REPLY_PREFIX_RE = when_used(r"^\s*(?:(?:re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
-EMBEDDED_ADDRESS_RE = when_used(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+EMBEDDED_ADDRESS_RE = when_used(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _HOMOGLYPHS = (("rn", "m"), ("vv", "w"), ("cl", "d"), ("0", "o"), ("1", "l"), ("5", "s"))
 
 
@@ -947,7 +949,8 @@ def assess(
         # email from a real amazon.co.uk asks for nothing.
         money = bool(keys & (CORE | SOFT_BANK | {"payment_request", "account_numbers"}))
         look = _lookalike(domain, ctx, established=domain_history > 0, money=money)
-        if not look and domain_history == 0 and _BILLS_RE.search(own):
+        # A few polite emails first don't make it a domain you know.
+        if not look and (domain_history == 0 and _BILLS_RE.search(own) or domain_history <= 3 and "account_numbers" in keys):
             look = _with_a_word(domain, ctx)
         if look:
             add("lookalike_domain", f"{domain} looks like {look}")
@@ -1099,9 +1102,15 @@ def check_read(store: "Store", settings: "Settings", email: "EmailRecord", read:
     also = [piece for name, text in read for piece in _in_pieces(name, _cut(text))]
     if assess_email(store, ctx, email, also=also).level != "high":
         return False
+    from controller_inbox import pipeline
+
+    with store.transaction() as conn:  # closed on the way, what follows the hold is done at the next start
+        pipeline._note_unfiled(store, conn, add=email.id, key=pipeline.REFILED_KEY)
     email, _check = _check_and_file(store, settings, email, ctx=ctx, now=now, also=also)
     if held := attachments_locked(email):
         recheck_passed_on(store, settings, [email.id], ctx=ctx, now=now)
+    with store.transaction() as conn:
+        pipeline._note_unfiled(store, conn, drop=email.id, key=pipeline.REFILED_KEY)
     return held
 
 
@@ -1470,6 +1479,8 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     if not changed:
         return
     targets = set(store.passing_on_held())
+    # One of these that only passes another on is checked again too: it may have been read while that was still held.
+    again = targets & changed
     # A copy of one of their files is cautioned while they are held, and no longer once they aren't (_file_of_held).
     theirs = [att.sha256 for email in store.get_emails(changed).values() for att in email.attachments]
     targets |= {row["id"] for row in store.mail_with_files(theirs) if not row["held"]}
@@ -1494,7 +1505,7 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                 hashes += [att.sha256 for att in email.attachments]
         targets |= {row["id"] for row in store.mail_with_files(hashes) if not row["held"]}
     ctx = ctx or trust_context(store, settings)
-    for email_id in sorted(targets - changed):
+    for email_id in sorted(targets - changed | again):
         email = store.get_email(email_id)
         if email is not None and not attachments_locked(email):
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)

@@ -15,7 +15,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from controller_inbox import mail_words, plain_bills, who_owes
+from controller_inbox import mail_words, plain_bills, to_pay, who_owes
 from controller_inbox.extract import _ANY_DATE, _MONTH, parse_due_date
 from controller_inbox.mail_words import _straight
 from controller_inbox.patterns import when_used
@@ -162,7 +162,7 @@ def _nothing_to_pay(head: str, text: str) -> bool:
         return True
     # "Less estimated payments received", "False alarm, 3rd": a line of figures tells how the sum came about.
     told = "\n".join(line for line in text.split("\n") if not plain_bills._LAST_ON_LINE.search(line))
-    return bool(mail_words.pays_itself(said) or mail_words.paid_already(head, said) or who_owes.ends_at_zero(text) or who_owes.settled(head, told))
+    return to_pay.nothing_owed_by(head, said, text) or to_pay.said_to_be_paid(head, told)
 
 
 # --- 1. Fields laid out by a machine ---------------------------------------------------------------------------------------------
@@ -406,4 +406,4 @@ def leaves_it_to_you(own: str, *, paper: bool = False) -> bool:
     """Whether what a colleague writes over it leaves it to the reader: it doesn't say that it is paid, held, wrong or only to
     know, and (of an email under theirs) asks nothing about it."""
     said = re.sub(r"(?i)\b(?:un|til\w*\s+(?:it'?s|its|they're)\s+|(?:to|gets?|be|just)\s+(?:be\s+|get\s+)?)paid\b", " ", _straight(own))
-    return not (_DEALT_WITH.search(said) or who_owes.settled("", own) or mail_words.says_nothing_is_wanted("", said) or ("?" in said and not paper))
+    return not (_DEALT_WITH.search(said) or to_pay.said_to_be_paid("", own) or mail_words.says_nothing_is_wanted("", said) or ("?" in said and not paper))
