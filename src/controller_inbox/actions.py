@@ -658,6 +658,8 @@ def extract_actions(
         if asked_day:
             # On a bill with no number the day has to be one to pay by, not that of the work ("swapped it on Friday").
             pay_day = asked_day if invoice or category != DocumentType.AP_INVOICE or plain_bills.of_mail(subject, own) is None else plain_bills.day_to_pay(own, as_of=read_from)
+            if pay_day == asked_day and not _day_for_money(own, asked_day, read_from, day_asked):
+                pay_day = None  # "Gallery link coming tomorrow, invoice attached": the day of something else
             items = [replace(item, due_date=pay_day if item.source == "invoice" else asked_day) if item.due_date is None and not (dated and item.source == "invoice") and item.source in ("invoice", "w9", "tax", "audit", "expense", "renewal") else item for item in items]
     body_tasks = any(item.source in ("body", "w9") for item in items)
     if "asks_you" in flags and not body_tasks and not held and not waits and [item.source for item in items] in (["tax"], ["audit"], ["payroll"]) and mail_words.open_question(own):
@@ -898,6 +900,40 @@ def _named(verb: str, noun: str, number: str | None, subject: str) -> str:
 
 def _sentences(text: str) -> list[str]:
     return [part for part in mail_words.sentences(text) if 8 <= len(part) <= 400][:40]
+
+
+# Money or the bill to be dealt with: what a day has to be said with to be the day to pay by.
+_DEAL_WITH_IT = when_used(
+    r"\b(?:pay(?:s|ing|ment|ments|able)?|paid|remit\w*|settl\w+|(?:the\s+)?money|cheques?|checks?|cash|transfer|wire|zelle|venmo|funds?|deposit|process\w*|approv\w+|enter(?:ed)?|code|book|fund|"
+    r"(?:payment\s+|pay\s+|your\s+|the\s+next\s+|\w+day'?s\s+)run|need(?:ed)?\s+(?:it|this|that|them)|clear\s+(?:the|this|our)\s+balance|(?:sort|get|put|have|take\s+care\s+of)\s+(?:\w+\s+){0,2}?(?:it|this|that|them|one)\b|(?:it|this)\s+(?:goes|to\s+go)\s+out|due(?!\s+(?:for|to)\b))\b",
+    re.IGNORECASE,
+)
+# Something else that comes, happens, ships, closes or was: its day is its own.
+_ANOTHER_THING = when_used(
+    r"\b(?:coming|comes|arriv\w+|follow\w*|ship\w*|deliver\w*|clos\w+|open\w*|start\w*|begin\w*|happen\w*|leav\w+|collect\w*|send(?:ing)?\s+(?:you|the\b)|emailed|will|was|were|finish\w*|meet\w*|party|holiday|"
+    r"away|see\s+you|year[- ]end|month[- ]end|apply|applies)\b",
+    re.IGNORECASE,
+)
+_HERE_IT_IS = when_used(r"\b(?:please\s+(?:find|see)\b[^,;.]{0,40}|(?:invoice|bill)\s+(?:is\s+)?(?:attached|enclosed))", re.IGNORECASE)
+
+
+def _day_for_money(own: str, day: str | None, read_from: date, day_asked) -> bool:
+    """Whether a day is said of paying or dealing with the bill: by the part of the sentence that names it, or, where
+    that part is only the day ("by Friday please"), by the rest of the sentence."""
+    if day is None:
+        return False
+    said_any = False
+    for sentence in _sentences(own):
+        for piece in re.split(r"[;,]|\s[-\u2013\u2014]\s|\b(?:and|but)\s+(?=(?:the|our|we|i|your)\b)", sentence):
+            if day not in (day_asked(piece), the_day(piece, as_of=read_from)):
+                continue
+            said_any = True
+            if _DEAL_WITH_IT.search(piece):
+                return True
+            rest = _HERE_IT_IS.sub(" ", sentence)
+            if not _ANOTHER_THING.search(piece) and (_DEAL_WITH_IT.search(rest) or re.search(r"\bplease\b|\bkindly\b", rest, re.IGNORECASE)):
+                return True
+    return not said_any and bool(_DEAL_WITH_IT.search(own)) and not _ANOTHER_THING.search(own)
 
 
 _NEEDED_BY = when_used(r"\s*(?:(?:I|we)\s+)?need\s+(?:it|this|that|them|those)\s+(?:back\s+)?(by\s[^.?!\n]{2,30})", re.IGNORECASE)
