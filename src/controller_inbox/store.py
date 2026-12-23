@@ -765,7 +765,8 @@ class Store:
             conn.execute("DELETE FROM requests_gone")
             conn.execute("DELETE FROM month_marks")
             keep = ", ".join("?" for _ in SETTING_KEYS)
-            conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep})", sorted(SETTING_KEYS))
+            # Codes confirmed on mail deleted in Outlook stay, and so does which message each of those was.
+            conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep}) AND key NOT LIKE 'was:%'", sorted(SETTING_KEYS))
         return removed
 
     def change_email(self, email_id: str, change: Callable[[EmailRecord], object]) -> EmailRecord | None:
@@ -2907,8 +2908,29 @@ class Store:
                 _keep_held(conn, email_id)
             conn.execute(f"DELETE FROM cost_codings WHERE email_id IN ({marks}) AND status != 'confirmed'", ids)
             conn.execute(f"INSERT OR IGNORE INTO requests_gone (email_id) SELECT DISTINCT email_id FROM meetings WHERE source = 'invite' AND email_id IN ({marks})", ids)
+            self._remember_which(ids, conn=conn)
             _delete_email_rows(conn, marks, ids, keep=HISTORY_TABLES | {"cost_codings"})
             return conn.execute(f"DELETE FROM emails WHERE id IN ({marks})", ids).rowcount
+
+    def _remember_which(self, email_ids: list[str], *, conn: sqlite3.Connection) -> None:
+        """Which message a deleted email was, where something you did is kept under its id: another message with the
+        same Message-ID mustn't get it (``mail_identity.find_existing``). Of its subject only a fingerprint is kept."""
+        from controller_inbox.mail_identity import subject_key
+
+        for email_id in email_ids:
+            row = conn.execute("SELECT subject, sender_email, received_at FROM emails WHERE id = ?", (email_id,)).fetchone()
+            kept = (
+                self.get_state(f"dealt:{email_id}", conn=conn)
+                or conn.execute("SELECT 1 FROM cost_codings WHERE email_id = ?", (email_id,)).fetchone()
+                or conn.execute("SELECT 1 FROM corrections WHERE email_id = ?", (email_id,)).fetchone()
+            )
+            if row and kept:
+                was = {"subject": subject_key(row["subject"]), "sender": row["sender_email"] or "", "sent": row["received_at"]}
+                self.set_state(f"was:{email_id}", json.dumps(was), conn=conn)
+
+    def which_was(self, email_id: str) -> dict | None:
+        """Which message the deleted email with this id was (``_remember_which``); None when nothing says."""
+        return _loads(self.get_state(f"was:{email_id}"), None)
 
     def remember_dealt(self, email_id: str, *, conn: sqlite3.Connection) -> None:
         """Before an email deleted in Outlook is removed: what you did with it, for when it is put back
