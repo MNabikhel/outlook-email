@@ -50,3 +50,17 @@ def test_had_it_with_a_new_ask_loses_neither(store, settings, then):
 def test_the_new_ask_beside_had_it_is_not_dropped(store, settings):
     assert after(store, settings, "Got the draft, thanks - please send the final when you have it.")
     assert len(open_tasks(store)) == 2
+
+
+@pytest.mark.parametrize("then", [
+    "My vacation has moved up to March 8, just so you have it.",
+    "IT training moved up to Friday, so plan for it.",
+    "IT moved up to Friday.",
+])
+def test_news_of_something_else_moving_leaves_the_day(store, settings, then):
+    assert after(store, settings, then)
+
+
+@pytest.mark.parametrize("then", ["It has moved up to Wednesday.", "This can wait until Friday.", "I need it Wednesday instead."])
+def test_the_thing_moved_still_moves(store, settings, then):
+    assert not after(store, settings, then)

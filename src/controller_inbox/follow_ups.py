@@ -39,11 +39,6 @@ _THING = when_used(r"\b(?:got|received)\s+(?:the|your)\s+(.*?)(?=\s*(?:[,;:(.!?\
 _A_REPLY = {"answer", "reply", "response", "explanation"}
 _WHEN_IT_CAME = {"and", "both", "just", "now", "this", "morn", "morning", "afternoon"}
 _ANY_OF_IT = {"figure", "number", "file", "document"}  # with "all set" beside it: whatever was sent for
-# The thing that came, as the reply names it: "got the balance sheet, thanks".
-_THING = when_used(r"\b(?:got|received)\s+(?:the|your)\s+(.*?)(?=\s*(?:[,;:(.!?\u2013\u2014]|\s-\s|\bthank|$))", re.IGNORECASE)
-_A_REPLY = {"answer", "reply", "response", "explanation"}
-_WHEN_IT_CAME = {"and", "both", "just", "now", "this", "morn", "morning", "afternoon"}
-_ANY_OF_IT = {"figure", "number", "file", "document"}  # with "all set" beside it: whatever was sent for
 # The same sentence asks for something: "got it, thanks - please send the rest too".
 _ASKS_TOO = when_used(r"\b(?:please|pls|send|too|also|as\s+well|(?:can|could|would|will)\s+you|(?:i|we)\s+(?:still\s+)?need)\b", re.IGNORECASE)
 # Another day for the same thing.
@@ -96,7 +91,12 @@ _LONG_WORD = when_used(r"[a-z]{4,}")
 _BEFORE_NOT_NEEDED = when_used(r"(?:^|[,:;])\s*(?:(?:it|this|that)(?:\s+is|'s)?\s+)?$", re.IGNORECASE)  # "it is no longer needed"
 _CAN_YOU = when_used(r"\b(?:can|could)\s+you\b", re.IGNORECASE)
 _MY = when_used(r"\bmy\b", re.IGNORECASE)
-_IT = when_used(r"\b(?:it|this|that)\b", re.IGNORECASE)
+# "it" is what moves: "it has moved up", "move it to", "take until Friday on this". Not "so plan for it", nor the IT department.
+_IT_MOVED = when_used(
+    r"\b(?:move|push|take|do|need|want|send)\s+(?:it|this|that)\b|\bget\s+(?:it|this|that)\s+to\s+(?:me|us)\b|\bon\s+(?:this|that)\b(?=\s*(?:[,.;!?]|$))|"
+    r"\b(?!(?-i:IT)\b)(?:it|this|that)(?:'s|\s+one)?\s+(?:(?:is|has|can|was)\s+)?(?:(?:now|been)\s+)?(?:moved|pushed|can\s+wait|fine\s+now)\b",
+    re.IGNORECASE,
+)
 _TWO_THINGS = when_used(r"\band\b|,")
 _STILL = when_used(r"\bstill\b", re.IGNORECASE)
 _STILL_WANTED = when_used(r"\bstill\s+(?:need|want|waiting)\b", re.IGNORECASE)
@@ -121,25 +121,6 @@ def _takes_back(part: str) -> bool:
 
 def _had_it(part: str) -> bool:
     return bool(_ANSWERED.search(part)) and not (_NOT_SO.search(part) or _PART.search(part) or _ASKS_TOO.search(part))
-
-
-def _came(part: str, own: str, email: EmailRecord, task) -> bool:
-    """Whether what the reply says came is what this task asked for. "Thanks for your reply" is only about a question."""
-    asked = _asked_in(email)
-    question = task.source == "reply" and bool(asked) and not mail_words.requests(own_words(email.body_text or ""))
-    thing = _THING.search(part)
-    if not thing:
-        if re.search(r"\bsigned\s+copy\b", part, re.IGNORECASE):
-            return "sign" in _named(f"{task.title} {task.detail} {asked}")
-        return question or not re.search(r"\b(?:answers?|reply|explanations?)\b", part, re.IGNORECASE)
-    words = _named(thing[1]) - _WHEN_IT_CAME
-    if words & _A_REPLY:
-        return question and words <= _A_REPLY
-    if _WHOLE.search(own):
-        words -= _ANY_OF_IT
-    elif not words:
-        return False
-    return "question" not in words and words <= _named(f"{task.title} {task.detail} {asked}")
 
 
 def _came(part: str, own: str, email: EmailRecord, task) -> bool:
@@ -220,15 +201,13 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
             asks += [(email, task) for task in email.actions if task.status == ActionStatus.OPEN and task.source not in ("invoice", "meeting")]
     if moved and not (dropped or answered):
         said_words = _words(" ".join(moved))
-        asks = [one for one in asks if said_words & _words(f"{one[1].title} {one[1].detail}") or any(_IT.search(part) for part in moved)]
+        asks = [one for one in asks if said_words & _words(f"{one[1].title} {one[1].detail}") or any(_IT_MOVED.search(part) for part in moved)]
         if len(asks) > 1:
             asks = _the_one_named(moved, asks)
     elif dropped and len(asks) > 1 and not _WHOLE.search(own):
         asks = _the_one_named(dropped, asks)
         if len(asks) > 1:
             return
-    if answered and not dropped:
-        asks = [one for one in asks if all(_came(part, own, *one) for part in answered)]
     if answered and not dropped:
         asks = [one for one in asks if all(_came(part, own, *one) for part in answered)]
     if answered and not dropped and not _WHOLE.search(own):
