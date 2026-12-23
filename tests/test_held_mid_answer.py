@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, chats
+from controller_inbox import agent, assistant, chats
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from controller_inbox.local_llm import ToolReply
 from controller_inbox.web import create_app
@@ -106,3 +106,13 @@ def test_the_refusal_of_a_file_says_how_to_ask_about_a_genuine_copy(store, setti
     store.create_chat("c3")
     with pytest.raises(ValueError, match="open the email it came on and use “Ask about this file”"):
         chats.add_file(store, settings, "c3", "CP-20931.txt", "text/plain", PAPER)
+
+
+def test_one_a_search_only_listed_and_a_note_on_one_just_held(store, settings):
+    email = _put(store, settings)
+    ws = agent.Workspace(store, settings, [], question="Anything from Cascade?")
+    agent.run_tool(ws, "search_mail", {"query": "CP-20931"}, limit=2000)
+    assert not ws.turned_held()
+    record_fraud_verdict(store, settings, email.id, verdict="fraud")
+    assert ws.turned_held(), "its subject and file name are in what the next call would send"
+    assert agent.run_tool(ws, "note", {"text": "QUOKKAFILE", "email": 1}, limit=600) != "Noted." and ws.notes == []
