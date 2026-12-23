@@ -28,6 +28,15 @@ _PAID = when_used(
     r"(?:are|is)\s+(?:any|some)\s+(?:still\s+)?(?:paid|unpaid)|(?:are|will)\s+we\s+(?:be\s+)?pay(?:ing)?\s+(?:it|that|them))\W*$", re.I)
 _SECOND = when_used(_LEAD + r"the\s+(?:second|third|fourth|fifth|2nd|3rd|4th|5th)(?:\s+one)?\W*$", re.I)
 
+# "Why?", "why is it on hold?", "why is Harbor not in the total?": what Bills to pay has against a bill.
+_WHY = when_used(
+    _LEAD + r"why(?:\s+(?P<verb>is|are|was|were|isn['’]?t|aren['’]?t)(?:\s+(?P<who>[^?.!]{1,40}?))??\s+"
+    r"(?P<what>overdue|late|past\s+due|on\s+hold|held(?:\s+up)?|(?:not\s+)?(?:in\s+the\s+total|counted|included)))?\W*$", re.I)
+_POINTS = when_used(r"(?:it|that|they|those|these|this)(?:\s+(?:one|ones|bill|bills|invoice|invoices))?|the\s+(?:bill|invoice)s?", re.I)
+_ABOUT_BILLS = when_used(r"\b(?:overdue|late|due|owe|owed|total|hold|held|bills?|invoices?)\b", re.I)
+_BEFORE_IT = when_used(_LEAD + r"(?:(?:what\s+about|show\s+me)\s+)?the\s+(?:one|bill|invoice)\s+before(?:\s+(?:that|it|this|then))?\W*$", re.I)
+MOST_WHY = 10
+
 # Two questions in one: parted at "?" or at "and" before another question, when each half is about one thing and they are
 # different things. A half that says "it" or "them" leans on the other, so it isn't parted.
 _PART = when_used(r"\?\s*(?:and\s+)?(?=\w)|,?\s+and\s+(?=(?:any|how\s+much|how\s+many|what|whats|what['’]s|who|is|are|did|do)\b)", re.I)
@@ -82,12 +91,19 @@ def both(answers: list[Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
     yield {"type": "done"}
 
 
+def asked_before(earlier: list[tuple[str, list[str]]]) -> str:
+    """The last question asked that wasn't itself a "why"."""
+    return next((text for text, _ in reversed(earlier) if not _WHY.match(text)), "")
+
+
 def reworded(store: Store, settings: Settings, question: str, earlier: list[tuple[str, list[str]]], today: date) -> str:
     """The question as one the chat already answers, when it goes on from the last: "" when it doesn't."""
     if _HOW_MANY.match(question):
         return "how much do we owe?"
     if not earlier:
         return ""
+    from controller_inbox.assistant import _ADD_UP
+
     if _DAY_ON.match(question):
         day, steps = None, 0
         for text in [question, *(text for text, _ in reversed(earlier[-4:]))]:
@@ -98,7 +114,8 @@ def reworded(store: Store, settings: Settings, question: str, earlier: list[tupl
             if window and len(window.spans) == 1 and window.spans[0][0] == window.spans[0][1]:
                 day = window.spans[0][0]
                 break
-            if window:
+            # An older day is not the one counted from once something else has been asked ("how much are they" hasn't).
+            if window or not any(said.match(text) for said in (_ADD_UP, _WHY, _PAID, _LATE, _AVERAGE, _BILLS_IN, _FIRST, _BY_WHEN)):
                 break
         if day is None:
             return ""
@@ -111,11 +128,99 @@ def reworded(store: Store, settings: Settings, question: str, earlier: list[tupl
     return ""
 
 
-def about_last(store: Store, settings: Settings, question: str, before: list[str], today: date) -> tuple[str, list[str]] | None:
+def _why(store: Store, settings: Settings, asked_it: re.Match[str], before: list[str], today: date, last: str) -> tuple[str, list[str]] | None:
+    """Why a bill of the last answer (or one named) is overdue, on hold or left out of the total. None when there is no
+    such bill to speak of: mail held as possible payment fraud has its own answer."""
+    from controller_inbox.assistant import _bill_line
+
+    what = " ".join((asked_it["what"] or "").lower().split())
+    who = " ".join((asked_it["who"] or "").split())
+    every = [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]]
+    if who and not _POINTS.fullmatch(who):
+        name = re.compile(rf"(?<!\w){re.escape(who.removeprefix('the '))}(?!\w)", re.I)
+        rows = [bill for bill in every if name.search(f"{bill['vendor']} {bill['invoice']}")]
+        if any(name.search(f"{mail['sender_name']} {mail['sender_email']} {mail['subject']}") for mail in store.held_mail()) and what.startswith("held"):
+            return None
+    else:
+        if not what and not _ABOUT_BILLS.search(last):
+            return None
+        rows = [bill for bill in every if bill["id"] in set(before)]
+    if not rows:
+        return None
+    left_out = what.startswith("not ") or (asked_it["verb"] or "").lower().endswith(("n't", "n’t", "nt")) and what in {"in the total", "counted", "included"}
+    if what in {"in the total", "counted", "included"} and not left_out:
+        return None
+    named = list(dict.fromkeys(bill["id"] for bill in rows))
+    numbers = {one: f"{{{one}}}" for one in named}
+
+    def gone(bill: dict[str, Any]) -> int:
+        return (today - date.fromisoformat(bill["due"])).days if bill["due"] else 0
+
+    def line(bill: dict[str, Any], late: bool = False) -> str:
+        old = f"{'due' if bill['due'] else 'came'} more than {bills.OLD_DAYS} days ago, most likely paid already" if bill["group"] == "old" and bill["counted"] else ""
+        said = _bill_line(bill, numbers, old)
+        if late and (days := gone(bill)) > 0:
+            said += f" — the due date was {days} day{'' if days == 1 else 's'} ago and it isn't marked done"
+        return said
+
+    def listed(head: str, found: list[dict[str, Any]], late: bool = False) -> tuple[str, list[str]]:
+        out = [head, *(line(bill, late) for bill in found[:MOST_WHY])]
+        if len(found) > MOST_WHY:
+            out.append(f"- and {len(found) - MOST_WHY} more")
+        return "\n".join(out), list(dict.fromkeys(bill["id"] for bill in found[:MOST_WHY]))
+
+    one = len(rows) == 1
+    unpaid = "CloseDesk can't see from the mail whether it was paid."
+    if what in {"overdue", "late", "past due"}:
+        if late := [bill for bill in rows if gone(bill) > 0]:
+            return listed(f"A bill is overdue once its due date has passed and it isn't marked done. {unpaid}", late, True)
+        return listed("It isn't overdue:" if one else "None of them is overdue:", rows)
+    if what.startswith(("on hold", "held")):
+        if held := [bill for bill in rows if bill["hold"]]:
+            return listed("On hold because of what was written about paying:", held)
+        if set(before) & store.held_ids():
+            return None
+        return listed(f"Bills to pay has no hold on {'it' if one else 'any of them'}:", rows)
+    if left_out:
+        if out := [bill for bill in rows if not bills.is_owed(bill)]:
+            return listed("Not counted in the total, as in Bills to pay:", out)
+        return listed("It is counted in the total:" if one else "They are all counted in the total:", rows)
+    if marked := [bill for bill in rows if gone(bill) > 0 or bill["hold"] or not bills.is_owed(bill)]:
+        return listed(f"What Bills to pay has against {'it' if len(marked) == 1 else 'them'}. {unpaid}", marked, True)
+    return listed(f"Nothing is marked against {'it' if one else 'them'} in Bills to pay:", rows)
+
+
+def _the_one_before(store: Store, settings: Settings, before: list[str], today: date) -> tuple[str, list[str]] | None:
+    """"The one before": that vendor's bill that came before the last answer's."""
+    from controller_inbox.assistant import _bill_line
+
+    if not before:
+        return None
+    every = [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]]
+    rows = [bill for bill in every if bill["id"] in set(before)]
+    if len({bill["vendor"] for bill in rows}) != 1:
+        return "Which one do you mean? Name the vendor or the invoice number, and I'll look for the one before it.", []
+    first = min(rows, key=lambda bill: bill["received_at"] or "")
+    had = {bill["invoice"] for bill in rows}
+    earlier = [bill for bill in every if bill["vendor"] == first["vendor"] and bill["invoice"] not in had and (bill["received_at"] or "") < (first["received_at"] or "")]
+    if not earlier:
+        said = f"Bills to pay has no earlier bill from {first['vendor']} than {first['invoice'] or 'that one'} [{{{first['id']}}}] that isn't marked done."
+        return said, [first["id"]]
+    found = max(earlier, key=lambda bill: bill["received_at"] or "")
+    note = "" if bills.is_owed(found) else "not counted as owed, as in Bills to pay"
+    head = f"The one from {found['vendor']} before {first['invoice'] or 'that'}:"
+    return f"{head}\n{_bill_line(found, {found['id']: '{' + found['id'] + '}'}, note)}", [found["id"]]
+
+
+def about_last(store: Store, settings: Settings, question: str, before: list[str], today: date, last: str = "") -> tuple[str, list[str]] | None:
     """What is said of the last answer's emails (``before``), or of the bill due next: the words, with ``{id}`` where an
     email's number goes, and those ids. None when the question asks neither."""
     from controller_inbox.assistant import _ADD_UP, _bill_line
 
+    if why := _WHY.match(question):
+        return _why(store, settings, why, before, today, last)
+    if _BEFORE_IT.match(question):
+        return _the_one_before(store, settings, before, today)
     if _SECOND.match(question) and len(before) == 1:
         return "The last answer had only one email, so there is no other to show.", []
     next_due, first = _NEXT.match(question), _FIRST.match(question)

@@ -3106,7 +3106,7 @@ def answer_stream(
     if plain_talk and (read_as := talk_on.reworded(store, settings, question, earlier or [], day)):
         question, before, earlier = read_as, None, None
         yield {"type": "step", "text": f"Read as: {question}"}
-    elif plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day)) is not None:
+    elif plain_talk and (said := talk_on.about_last(store, settings, question, before or [], day, talk_on.asked_before(earlier or []))) is not None:
         text, named = said
         emails = store.get_emails(named)
         cards = source_cards([emails[one] for one in named if one in emails], settings)
@@ -3142,7 +3142,7 @@ def answer_stream(
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
     focus = _unworded_rows(store, focus or [])
-    if day and uploads is None and (told := page_asks.answer(store, settings, typed, day)) is not None:
+    if day and uploads is None and (told := page_asks.answer(store, settings, typed, day, open_email=bool(email_id))) is not None:
         # "What did I put off?", "how is month end looking?": as that page has it.
         yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup", "applied": None}  # only the whole question is answered so
         yield {"type": "delta", "text": told.text}
