@@ -9,6 +9,7 @@ import pytest
 from controller_inbox import bills_asked
 from controller_inbox.monthly_bills import Mail, by_account, by_vendor, expected
 
+from test_mail_kinds import drop  # noqa: F401
 from test_monthly_bills import NOV, b
 
 ADDRESS = {"rivertown water", "@rivertownexample"}
@@ -66,3 +67,13 @@ def test_the_chat_takes_a_question_about_what_has_not_come_to_month_end(question
 @pytest.mark.parametrize("question", ["Which bills are missing a due date?", "Which bills have come this month?", "What bills are due?", "What am I waiting on?"])
 def test_other_questions_are_not_taken_for_it(question):
     assert not bills_asked.asks_what_did_not_come(question)
+
+
+@pytest.mark.parametrize("body, asked", [
+    ("Join us for the monthly business mixer. RSVP on our site if interested.", False),
+    ("We are holding a spring landlord breakfast. Sign up online if you are interested.", False),
+    ("Tell me if you are interested in the corner unit for your sister. I am holding it for you until Friday.", True),
+])
+def test_an_open_invitation_is_not_somebody_waiting_on_an_answer(drop, body, asked):  # noqa: F811
+    email = drop("Monthly mixer invitation", body, sender="Riverside Chamber <events@riversidechamber.org>")
+    assert bool(email.actions) is asked
