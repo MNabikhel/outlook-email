@@ -1060,7 +1060,7 @@ def _only_asked_again(done: dict[str, Any], bill: dict[str, Any]) -> bool:
     Marking a reminder done says nothing of the bill it asks about, which stays until it is marked done itself. Not one
     set apart as long past due: the later one stood for it in the total."""
     same_file = bool(bill["_sha256"] and bill["_sha256"] == done["_sha256"])
-    return done["_reminds"] and not same_file and bill["group"] != "old" and pay_word._stamp(done["received_at"]) > pay_word._stamp(bill["received_at"])
+    return bool(done.get("_reminds")) and not same_file and bill["group"] != "old" and pay_word._stamp(done["received_at"]) > pay_word._stamp(bill["received_at"])
 
 
 def _same_source(bill: dict[str, Any], other: dict[str, Any]) -> bool:
