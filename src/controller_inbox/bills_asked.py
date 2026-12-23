@@ -542,6 +542,7 @@ class Owed:
     held: int = 0
     known: list[list[dict[str, Any]]] = field(default_factory=list)  # every vendor there is, listed or not
     marked: bool = False  # you have said of every held one that it is fraud
+    when: date | None = None  # today, when each vendor's due days are asked too
 
     @property
     def ids(self) -> list[str]:
@@ -565,9 +566,26 @@ def _sum(rows: list[dict[str, Any]]) -> Decimal | None:
     return sum(read, Decimal(0)) if read else None
 
 
+# "Who do I owe most and when?": each vendor's days are said too.
+_AND_WHEN = when_used(r"\band\s+(?:by\s+)?when\b(?:\s+(?:is|are)\s+(?:it|they|that)\s+due)?\W*$", _I)
+
+
+def _days_due(rows: list[dict[str, Any]], today: date) -> str:
+    days = sorted({bill["due"] for bill in rows if bill["due"]})
+    said = [f"{day:%a} {day:%b} {day.day}{' (overdue)' if day < today else ''}" for day in map(date.fromisoformat, days[:4])]
+    if len(days) > 4:
+        said.append(f"{len(days) - 4} later")
+    none = sum(1 for bill in rows if not bill["due"])
+    if not days:
+        return "no due date"
+    return f"due {', '.join(said)}" + (f", {none} with no due date" if none else "")
+
+
 def who_is_owed(store: Store, settings: Settings, question: str, today: date) -> Owed | None:
     """The vendors by what they are owed, as Bills to pay counts it, for "who do we owe the most?"; None when a question
     asks something else."""
+    if when := _AND_WHEN.search(question):
+        question = f"{question[:when.start()].rstrip(' ,?')}?"
     whole = asks_what_is_owed(question)
     if not whole and not asks_who_is_owed(question):
         return None
@@ -605,7 +623,8 @@ def who_is_owed(store: Store, settings: Settings, question: str, today: date) ->
     held = len(waiting)
     return Owed(vendors[: few or None], len(vendors), unread, [bill for bill in listed.bills or [] if not bills.is_owed(bill)], order,
                 said=listed.late or listed.said, limit=limit, not_compared=not_compared, held=held, whole=whole and not few, known=known,
-                marked=all(bill.get("said_fraud") for bill in waiting))
+                marked=all(bill.get("said_fraud") for bill in waiting),
+                when=today if when else None)
 
 
 def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bool = False) -> str:
@@ -632,7 +651,8 @@ def owed_answer(note: str, owed: Owed, numbers: dict[str, int], *, for_model: bo
         some = f", the amount of {missing} couldn't be read" if missing and missing < len(theirs) else ""
         warned = f" ({bills.WARNED})" if any(bill["warned"] for bill in theirs) else ""
         refs = "".join(f" [{number}]" for number in dict.fromkeys(numbers[bill["id"]] for bill in theirs if bill["id"] in numbers))
-        lines.append(f"- **{bills.vendor_said(theirs, owed.known)}** · {what} · {len(theirs)} bill{'' if len(theirs) == 1 else 's'}{some}{warned}{refs}")
+        due = f" · {_days_due(theirs, owed.when)}" if owed.when else ""
+        lines.append(f"- **{bills.vendor_said(theirs, owed.known)}** · {what} · {len(theirs)} bill{'' if len(theirs) == 1 else 's'}{due}{some}{warned}{refs}")
     if len(owed.vendors) > MOST:
         lines.append(f"The first {MOST} of {len(owed.vendors)} are listed: Bills to pay, in the left menu, has every bill.")
     if len({theirs[0]["currency"] for theirs in owed.vendors if _sum(theirs) is not None}) > 1:

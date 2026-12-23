@@ -658,7 +658,7 @@ def test_a_critical_email_on_classic_today_has_the_red_edge_whatever_its_reason(
 # The digest's lists of emails (not its tasks, which have their own priority): what needs a phone call, the focus
 # list, and what came in, in each folder.
 DIGEST_EMAILS = {
-    "workspace": ".page .card-danger .plain-list li, .page ol.ranked li, .page .cards3 .plain-list li",
+    "workspace": ".page .card-danger .plain-list li, .page ol.ranked li, .page .cards3 .plain-list li:not(.unshown)",
     "classic": ".panel.alert ul.stack li, .focus-item, .split.three ul.stack li",
 }
 

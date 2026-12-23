@@ -1141,3 +1141,37 @@ def test_an_ok_that_names_vendor_and_sum_but_no_number_is_shown_on_the_bill(stor
     _mail(store, settings, "word", "Falcon retainage approved", "Falcon retainage release of $23,780.00 is approved. OK to pay.", days=2)
     rows = _page(store, settings)[1]
     assert rows["FR-RET-01"]["wrote"] and not rows["FR-RET-01"]["ok"]
+
+
+@pytest.mark.parametrize("words", [
+    "The hold on Harbor Rental is lifted.", "Harbor Rental is off hold.", "OK to pay Harbor Rental.",
+])
+def test_the_hold_on_all_of_a_vendors_payments_can_be_ended_by_the_vendors_name(store, settings, words):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _bill(store, settings, "55164", "250.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor Rental payments.", days=2)
+    _mail(store, settings, "go", "Harbor", words, days=1)
+    rows = _page(store, settings)[1]
+    assert not rows["55163"]["hold"] and not rows["55164"]["hold"]
+
+
+@pytest.mark.parametrize("words,sender", [
+    ("Is Harbor Rental off hold?", None), ("Harbor Rental is not yet off hold.", None), ("Harbor Rental is off hold once we have the certificate.", None),
+    ("The Harbor Rental account is off hold.", None), ("OK to pay Harbor Rental.", "other"),
+])
+def test_what_does_not_end_the_hold_on_a_vendors_payments(store, settings, words, sender):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Hold all Harbor", "Please hold all Harbor Rental payments.", days=2)
+    _mail(store, settings, "go", "Harbor", words, days=1, **({"sender": MARCUS} if sender else {}))
+    assert _page(store, settings)[1]["55163"]["hold"]
+
+
+@pytest.mark.parametrize("words", ["The hold on Harbor Rental is lifted.", "Harbor Rental is off hold.", "OK to pay Harbor Rental."])
+@pytest.mark.parametrize("both", [False, True])
+def test_the_vendors_name_alone_does_not_free_a_bill_held_by_its_number(store, settings, words, both):
+    _bill(store, settings, "55163", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    if both:
+        _bill(store, settings, "55164", "250.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Hold", "Please hold invoice 55163, it is disputed.", days=2)
+    _mail(store, settings, "go", "Harbor", words, days=1)
+    assert _page(store, settings)[1]["55163"]["hold"]

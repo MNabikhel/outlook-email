@@ -66,6 +66,8 @@ NOTICES = {
     "later-away": "Put away until the day you picked. Until then it is under Later; on that day it is back on Today.",
     "later-past-due": "Put away until the day you picked, which is after it is due. It is under Later until then.",
     "later-back": "It is back: on Today, and in its folder.",
+    "done-changed": "This email isn't marked done any more (it was changed since), so there was nothing to undo. Its tasks stay as they are.",
+    "later-done": "It has been marked done, so it stays done.",
     "later-again": "Not done after all, so it is put away again until the day you had picked. It is under Later until then.",
     "later-day": "Pick a day after today, within a year.",
     "bill-marked": "You marked this one's email as fraud, so there is nothing to pay or mark on it.",

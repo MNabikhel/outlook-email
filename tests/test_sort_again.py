@@ -894,3 +894,19 @@ def test_stopped_in_a_browser_today_offers_to_go_on_without_a_reload(store, sett
         offer.get_by_role("button", name="Sort again").click()
         expect(offer).to_have_count(0)
         expect(page.locator("body")).to_contain_text("2 emails sorted again.", timeout=20000)
+
+
+def test_a_due_day_that_moved_is_said(store, settings, drop):
+    email = drop("Contract", "Hi Dana,\n\nPlease send the W-9 for the new cleaner by December 23.\n\nThanks, Kim")
+    (ask,) = email.actions
+    assert ask.due_date == "2026-12-23"
+    ask.due_date = "2026-12-22"  # the day the older version, or the zone it ran in, gave it
+    store.upsert_email(email)
+    aged(store)
+    result = sort(store, settings)
+    assert store.get_email(email.id).actions[0].due_date == "2026-12-23"
+    assert result["days"] == 1 and result["message"] == "1 email sorted again. 1 due day changed."
+
+
+def test_two_due_days_that_moved_are_counted():
+    assert sort_again.said({"sorted": 2, "days": 2}) == "2 emails sorted again. 2 due days changed."

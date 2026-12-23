@@ -27,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
+
 from controller_inbox.clock import aware_utc
 
 # Outlook's numbers for what is read here.
@@ -49,6 +50,10 @@ _IMPORTANCE = {0: "low", 1: "normal", 2: "high"}
 # RPC_E_CALL_REJECTED and RPC_E_SERVERCALL_RETRYLATER: Outlook has a window or prompt open and won't answer until it
 # is closed (its own "A program is trying to access" prompt among them).
 _BUSY_CODES = (-2147418111, -2147417846)
+# The RPC server is unavailable, the object is disconnected, the call failed: Outlook was closed or crashed while it was
+# being read, and every later call would fail the same way.
+_GONE_CODES = (-2147023174, -2147417848, -2147023170)
+GONE = "Outlook closed or stopped answering. Open it and click Sync now."
 BUSY = "Outlook is busy: close any window or prompt open in Outlook (choose Allow if it asks about access), then click Sync now."
 
 
@@ -322,7 +327,7 @@ class OutlookSession:
             items.IncludeRecurrences = True
             listed = items.Restrict(f"[End] >= '{_jet_date(start - timedelta(days=1))}' AND [Start] <= '{_jet_date(end + timedelta(days=1))}'")
         except Exception as exc:
-            raise OutlookError(f"Outlook's calendar couldn't be read just now ({_said(exc)}).") from None
+            raise OutlookError(trouble("Outlook's calendar couldn't be read just now", exc)) from None
         low, high = aware_utc(start), aware_utc(end)
         found: list[dict] = []
         cut_short = False
@@ -493,11 +498,18 @@ def _not_found(exc: Exception) -> bool:
     return any(code in _NOT_FOUND for code in _codes(exc) if code is not None)
 
 
+def gone(exc: Exception) -> bool:
+    """Whether Outlook has gone, by the error itself or by what ``trouble`` said of it."""
+    return str(exc) == GONE or any(code in _GONE_CODES for code in _codes(exc) if code is not None)
+
+
 def trouble(what: str, exc: Exception) -> str:
     """Why ``what`` didn't happen, in a sentence for the user: "``what`` (Outlook's own words)." Outlook busy with a
     window or prompt open is said as that, with what to do."""
     if any(code in _BUSY_CODES for code in _codes(exc) if code is not None):
         return BUSY
+    if gone(exc):
+        return GONE
     return f"{what} ({_said(exc)})."
 
 

@@ -744,7 +744,6 @@ a.fchip:hover { text-decoration: none; }
 /* A vendor's statement beside the invoices in the mail: a line for each. */
 .stmt { list-style: none; margin: 0; padding: 0; }
 .stmt li { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--border); }
-.stmt li[hidden] { display: none; }
 .stmt li:first-child { border-top: 0; }
 .stmt-line {
   flex: 1; min-width: 0;
@@ -1946,6 +1945,9 @@ dialog.update-ask progress { width: 100%; }
   .item-subj, .item-snip, .item-from { white-space: normal; overflow: visible; display: block; -webkit-line-clamp: none; }
   .enter, .item.leaving { animation: none; }
 }
+
+/* The rows past the first few of a card, until asked for: on screen only, paper has every line. */
+@media screen { .unshown { display: none !important; } }
 
 /* The invoice, amount and due day under the sender; the first lines of a long message; a file's other actions. */
 .rd-short { margin: 0; font-size: calc(14px * var(--size)); font-weight: 600; font-variant-numeric: tabular-nums; }
