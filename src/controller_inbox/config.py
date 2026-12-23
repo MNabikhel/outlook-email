@@ -31,14 +31,17 @@ def _on_this_network(host: str) -> bool:
     return address.is_private or address.is_loopback or address.is_link_local or address.is_unspecified
 
 
-def write_whole(path: Path, text: str) -> None:
-    """Write a text file so that it is there whole or as it was before, also when CloseDesk is closed part way."""
+def write_whole(path: Path, text: str | bytes) -> None:
+    """Write a file so that it is there whole or as it was before, also when CloseDesk is closed part way."""
     part = path.with_name(f"{path.name}.part")
-    part.write_text(text, encoding="utf-8")
+    def write(to: Path) -> None:
+        to.write_bytes(text) if isinstance(text, bytes) else to.write_text(text, encoding="utf-8")
+
+    write(part)
     try:
         os.replace(part, path)
     except PermissionError:  # Windows, while another program has the file open: written into, which it often allows
-        path.write_text(text, encoding="utf-8")
+        write(path)
         part.unlink(missing_ok=True)
 
 

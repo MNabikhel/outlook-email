@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from controller_inbox import company, invoices, payapp, senders, worth_a_look
 from controller_inbox.actions import extract_actions, keep_task_status, local_today, received_day, tasks_before
 from controller_inbox.calendar_events import all_over, invitation_method
-from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES
+from controller_inbox.classify import _INVOICE_TYPES as INVOICE_TYPES, read_part
 from controller_inbox.classify import Classification, score_importance
 from controller_inbox.config import Settings
 from controller_inbox.models import DOCUMENT_LABELS, ActionStatus, Changed, DocumentType, EmailRecord, Importance
@@ -302,6 +302,42 @@ def apply_learned(classification: Classification, correction: dict, *, own: bool
     return classification
 
 
+# Corrections being carried out, {email id: what was said}: CloseDesk closed on the way does the rest at the next start.
+PENDING_KEY = "corrections_being_made"
+
+
+def _pending(store: Store) -> dict[str, dict]:
+    try:
+        return json.loads(store.get_state(PENDING_KEY) or "{}")
+    except ValueError:
+        return {}
+
+
+def _note_pending(store: Store, email_id: str, said: dict | None) -> None:
+    with store.transaction() as conn:
+        waiting = json.loads(store.get_state(PENDING_KEY, conn=conn) or "{}")
+        if said is None:
+            if waiting.pop(email_id, None) is None:
+                return
+        else:
+            waiting[email_id] = said
+        store.set_state(PENDING_KEY, json.dumps(waiting) if waiting else "", conn=conn)
+
+
+def finish_corrections(store: Store, settings: Settings) -> None:
+    """Carry out the corrections CloseDesk was closed on, and check again the mail that passes those emails on. One that
+    would let a held email go is left as it is: a hold is only let go while you watch."""
+    from controller_inbox import fraud
+
+    for email_id, said in _pending(store).items():
+        email = store.get_email(email_id)
+        if email is not None and (not fraud.attachments_locked(email) or said["category"] == DocumentType.PAYMENT_INSTRUCTION_CHANGE.value):
+            record_correction(store, settings, email_id=email_id, corrected_category=said["category"], reason=said["reason"],
+                              now=datetime.fromisoformat(said["at"]))
+            fraud.recheck_passed_on(store, settings, [email_id])
+        _note_pending(store, email_id, None)
+
+
 def record_correction(
     store: Store,
     settings: Settings,
@@ -321,6 +357,19 @@ def record_correction(
     reason = reason.strip()
     if len(reason) < 3:
         raise ValueError("Say why this category was wrong so the next message can learn from it.")
+    _note_pending(store, email.id, {"category": corrected.value, "reason": reason, "at": now.isoformat()})
+    try:
+        row = _carry_out(store, settings, email, corrected, reason, now=now)
+    except Exception:  # the person is told it didn't work: it isn't done behind their back later
+        _note_pending(store, email.id, None)
+        raise
+    _note_pending(store, email.id, None)
+    return row
+
+
+def _carry_out(store: Store, settings: Settings, email: EmailRecord, corrected: DocumentType, reason: str, *, now: datetime) -> dict:
+    """``record_correction``, once what was said is noted."""
+    email_id = email.id
     # What CloseDesk read it as, not what an earlier correction made of it.
     earlier = store.email_correction(email.id) or lesson_of(store, email)
     row = {
@@ -460,7 +509,7 @@ def _file_corrected(store: Store, settings: Settings, email: EmailRecord, row: d
         category=email.category,
         importance=email.importance,
         fields=fields,
-        bills=invoices.of([(att, att.document_type) for att in files], fields, said or "", received_on),
+        bills=invoices.of([(att, att.document_type) for att in files], fields, read_part(said or ""), received_on),
         flags=email.flags,
         as_of=today,
         sender=email.sender_name or email.sender_email,

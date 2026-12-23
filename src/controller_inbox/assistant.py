@@ -30,7 +30,7 @@ from urllib.parse import quote
 
 import httpx
 
-from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
+from controller_inbox import agent, answer_check, asked, bills_asked, chats, documents, later, memo, model_fit, morning_asks, on_hold, pay_accounts, payment_questions, semantic, table_lookup, trick_shapes, vision, wordings
 from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
@@ -3045,6 +3045,8 @@ def answer_stream(
     opened = store.get_email(email_id) if email_id else None
 
     def whole(text: str) -> str:
+        if day is not None and uploads is None and opened is None:
+            text = morning_asks.whole(text, day)  # "today's payments?": the bills due today
         if opened is not None and uploads is None and bills_asked.of_open_aging(opened, text):
             return f"{text.rstrip(' ?.!')} on this aging?"
         # "summit balance", "pay run for Friday": not what the open email, or a file added to the chat, answers itself.
@@ -3060,6 +3062,11 @@ def answer_stream(
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
     focus = _unworded_rows(store, focus or [])
+    if uploads is None and opened is None and (where := morning_asks.pointer(question)):
+        yield {"type": "sources", "sources": [], "mode": "lookup"}
+        yield {"type": "delta", "text": where}
+        yield {"type": "done"}
+        return
     if day and uploads is None and (sent := bills_asked.did_they_send(store, settings, question, day)) is not None:
         # "Did Cobalt send their invoice?": their invoices alone, whatever was asked before.
         brought = store.get_emails(sent[1])

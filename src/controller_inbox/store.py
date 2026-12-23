@@ -2024,6 +2024,12 @@ class Store:
                 "SELECT substr(received_at, 1, 10) AS day, MIN(received_at) FROM emails WHERE COALESCE(received_at, '') != '' GROUP BY day ORDER BY day DESC"
             )]
 
+    def mail_span(self) -> tuple[str, str]:
+        """When the first mail came and the latest one, as stored (UTC): "" and "" with none."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT MIN(received_at), MAX(received_at) FROM emails WHERE COALESCE(received_at, '') != ''").fetchone()
+        return row[0] or "", row[1] or ""
+
     def answer_copy(self, email_id: str, others: list[str], answer: str) -> None:
         """Remember whether this email's invoice is the ``others``' ("same") or a bill of its own ("different")."""
         at = datetime.now(timezone.utc).isoformat(timespec="seconds")
