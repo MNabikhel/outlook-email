@@ -52,3 +52,9 @@ def test_within_ten_days_of_today():
 def test_within_ten_days_of_today_on_the_task(store, settings):
     email = read(store, settings, "Invoice SP-207", "Dana,\n\nSP-207, $1,340, work done 8 December. We'd appreciate payment within ten days of today.\n\nIvo")
     assert [task.due_date for task in email.actions] == ["2026-12-24"]
+
+
+@pytest.mark.parametrize("then, due", [("Need it by the 29th.", "2026-12-29"), ("", "2026-12-31"), ("Bea needs it by the 29th.", "2026-12-31")])
+def test_the_sooner_day_said_just_after(store, settings, then, due):
+    email = read(store, settings, "Invoice for January", f"Morning. I want this in before year end, can you send me an invoice for the January consulting? {then}\n\nIvo")
+    assert due in [task.due_date for task in email.actions], [(task.title, task.due_date) for task in email.actions]

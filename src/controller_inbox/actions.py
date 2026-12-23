@@ -234,7 +234,12 @@ def extract_actions(
     written = written_on(body, as_of=read_from)
 
     def day_asked(sentence: str) -> str | None:
-        return within_days(sentence, as_of=read_from, written=written) or mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
+        day = within_days(sentence, as_of=read_from, written=written) or mail_asks.last_of_two_days(sentence, as_of=read_from) or asked_by(sentence, as_of=read_from)
+        # "Can you send it before year end? Need it by the 29th.": the sooner day said of it just after.
+        after = body.partition(sentence)[2][:160] if day else ""
+        if (again := _NEEDED_BY.match(after)) and (sooner := asked_by(again.group(1), as_of=read_from)):
+            return min(day, sooner)
+        return day
 
     def add(title: str, detail: str, due: str | None, priority: Importance, source: str, bill: str = "") -> None:
         key = title.strip().lower()
@@ -884,6 +889,9 @@ def _named(verb: str, noun: str, number: str | None, subject: str) -> str:
 
 def _sentences(text: str) -> list[str]:
     return [part for part in mail_words.sentences(text) if 8 <= len(part) <= 400][:40]
+
+
+_NEEDED_BY = re.compile(r"\s*(?:(?:I|we)\s+)?need\s+(?:it|this|that|them|those)\s+(?:back\s+)?(by\s[^.?!\n]{2,30})", re.IGNORECASE)
 
 
 def _title_from_sentence(sentence: str) -> str:
