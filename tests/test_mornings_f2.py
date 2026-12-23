@@ -7,7 +7,7 @@ import pytest
 
 from controller_inbox.actions import extract_actions
 from controller_inbox.models import DocumentType, ExtractedFields, Importance
-from test_mornings_c import ASKED, ME
+from test_mornings_c import ASKED, ME, mail, open_tasks
 
 BODY = "Hi Dana,\n\nAttached is our request list for the audit. Please upload each item by the date shown.\n\nHelen"
 
@@ -53,3 +53,18 @@ def test_a_list_with_every_owed_row_dated_still_replaces_the_general_task():
     found = tasks(BODY, [sheet(FIRST, ("Lease agreements", "", "Received"), ("Board minutes", "2027-03-02", ""))])
     assert not general(found)
     assert len(found) == 2
+
+
+CALENDAR = "Close calendar:\n- Bank recs: Wed 3/3 (Dana)\n- Flux commentary: Fri 3/5 (Dana)\n\n"
+
+
+@pytest.mark.parametrize("ask,word", [
+    ("Dana, also post the accrual JE by Tuesday, ahead of the close calendar.", "accrual"),
+    ("Dana, please confirm the close calendar below by Friday.", "confirm"),
+])
+def test_another_ask_beside_the_calendar_keeps_its_task(store, settings, ask, word):
+    mail(store, settings, "cal", f"{ask}\n\n{CALENDAR}", subject="March close")
+    titles = [title for title, _due in open_tasks(store)]
+    assert any("Bank recs" in title for title in titles)
+    kept = [task for task, _email in store.list_actions(status="open") if word in f"{task.title} {task.detail}"]
+    assert kept, titles
