@@ -1088,3 +1088,18 @@ def test_a_part_payment_written_the_european_way_is_counted_once(store, settings
     _bill(store, settings, "E-100", f"Amount due: {whole}\nDue date: September 25, 2026", days=5)
     _bill(store, settings, "E-100", f"We received your payment of {paid}.\nAmount due: {left}\nDue date: September 25, 2026", days=1)
     assert bills.board(store, settings, TODAY)["totals"] == [total]
+
+
+def test_a_bill_asked_for_today_with_no_day_of_its_own_is_overdue_on_every_page(store, settings):
+    paper = b"INVOICE\nHarbor Packaging\nInvoice number: P-9\nAmount due: $500.00"
+    raw = RawMessage(
+        id="late", subject="Past due invoice", sender_name="Harbor Packaging", sender_email="ap@harbor.example", received_at=NOW - timedelta(days=3),
+        body_text="The attached invoice is past due. Please pay today.", body_preview="", has_attachments=True,
+        attachments=[RawAttachment(id="f", filename="invoice.txt", content_type="text/plain", size_bytes=len(paper), content=paper)], internet_message_id="<late@x>",
+    )
+    email = process_message(raw, store, settings, now=NOW)
+    (task,) = [action for action in email.actions if action.source == "invoice"]
+    found, groups = _groups(store, settings)
+    assert groups["overdue"] == ["P-9"] and found["totals"] == ["$500.00"]
+    (row,) = [bill for group in found["groups"] for bill in group["bills"]]
+    assert row["due"] == task.due_date == (NOW - timedelta(days=3)).date().isoformat() and row["due_note"] == "They ask for it by then"

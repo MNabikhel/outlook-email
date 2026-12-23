@@ -204,6 +204,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
     _mark_done_copies(store, bills, [*dealt, *gone])
     _keep_earlier_day(store, [*bills, *dealt, *extra], [*dealt, *gone], every, today)
+    _give_asked_day([*bills, *dealt, *extra], today)
     _leave_out_statements(bills)
     _say_copies(bills)
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
@@ -401,6 +402,8 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     if credited or voided or scam:
         day = None  # nothing is to be paid by it
     settled = paying.settled
+    # A statement's sum is due on no one day, which its note says already.
+    asked = None if day or credited or voided or scam or invoice.due_note or fraud.attachments_locked(email) else _asked_day(email, invoice.key, received)
     locked = fraud.attachments_locked(email)
     sender = email.sender_name or email.sender_email or "(unknown sender)"
     vendor, via, source, vendor_key = (sender, "", "", "") if locked else _vendor(email, invoice, ours, sent)
@@ -470,6 +473,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         "due_label": day_label(day, today) if day else "",
         "due_in": _due_in(day, today),
         "due_note": "" if credited or voided or scam else invoice.due_note,
+        "_asked": asked,  # the day the email asks for one that has no day of its own (_give_asked_day)
         # "21 days past due" is said of one still to pay, however long ago that was.
         "group": "overdue" if day and invoice.due_note.startswith("They say") and day < today and (today - received).days <= OLD_DAYS else _group(day, received, today),
         "received_at": email.received_at,
@@ -525,6 +529,33 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         # What it says was paid already: with what it asks, it may make up an earlier bill's amount (``_pays_part``).
         "_paid": () if locked or app else _paid_figures(email, invoice),
     }
+
+
+def _give_asked_day(bills: list[dict[str, Any]], today: date) -> None:
+    """The day asked for, on a bill that still has none: neither its own nor one carried from the one it replaces."""
+    for bill in bills:
+        day = bill["_asked"]
+        if bill["due"] or day is None:
+            continue
+        received = date.fromisoformat(bill["received_on"])
+        group = _group(day, received, today)
+        if group == "old" and (today - received).days <= 2 * OLD_DAYS:
+            group = "overdue"  # undated it was still counted: it stays in the total
+        bill.update(due=day.isoformat(), due_label=day_label(day, today), due_in=_due_in(day, today), due_note="They ask for it by then", group=group)
+
+
+def _asked_day(email: EmailRecord, key: str, received: date) -> date | None:
+    """For an invoice that prints no day: the day its task to enter it was given (actions.py), which the email asks for
+    ("please pay today"), so that every page says the same. Never a day before the email came: that is no day to pay by."""
+    for task in email.actions:
+        if task.source == "invoice" and task.bill == key and task.due_date:
+            try:
+                day = date.fromisoformat(task.due_date[:10])
+            except ValueError:
+                continue
+            if day >= received:
+                return day
+    return None
 
 
 # A discount whose last day can't be told is kept no longer than this after the bill came in.
