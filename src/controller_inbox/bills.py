@@ -91,7 +91,8 @@ _WITH_ENDING = when_used(r"(.*\d)-?[a-z]{1,3}")
 # that only asks for it or supposes it.
 _CAME_IN = when_used(r"\b(?:received|paid|less\s+(?:payment|deposit))\b", re.I)
 _NOT_IN = when_used(r"\b(?:if|not|once|when|until|unless|will|should|please|to\s+be)\b|n't\b|\?", re.I)
-_CENTS = when_used(r"(?<![\d.,])\d[\d,]*\.\d\d(?!\d)")
+# A figure with cents, written either way: "1,400.00", "1.400,00", "1 400,00", "400,00".
+_CENTS = when_used(r"(?<![\d.,])(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+,\d\d|\d{1,3}(?:\.\d{3})+,\d\d|\d[\d,]*\.\d\d|\d+,\d\d)(?![.,]?\d)")
 # "CORRECTED INVOICE", "Revised invoice TC-20431", "Invoice TC-20431 (corrected)": the invoice that takes another's place.
 _CORRECTED = when_used(
     r"\b(?:corrected|revised|amended)\s+(?:copy\s+of\s+(?:the\s+|our\s+)?)?(?:invoice|bill)\b(?!\s+(?:is|was|will|to\s+follow|follows|on\s+request))"
@@ -664,7 +665,7 @@ def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decima
     for text in (on_show(invoice.text), own_words(email.body_text or "")):
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text[:4000]):
             if _CAME_IN.search(sentence) and not _NOT_IN.search(sentence):
-                found += [Decimal(figure.replace(",", "")) for figure in _CENTS.findall(sentence)]
+                found += [Decimal(re.sub(r"\D", "", figure)).scaleb(-2) for figure in _CENTS.findall(sentence)]
     return tuple(found)
 
 

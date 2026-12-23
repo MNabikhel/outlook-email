@@ -1074,3 +1074,17 @@ def test_marking_a_reminder_done_leaves_the_original_bill_in_the_total(store, se
     # Marking the bill itself done takes it off.
     services.mark_done(store, "first", True)
     assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+@pytest.mark.parametrize(
+    "whole, paid, left, total",
+    [
+        ("€1.000,00", "€400,00", "€600,00", "€600.00"),
+        ("€3.400,00", "€1.400,00", "€2.000,00", "€2,000.00"),
+        ("€3 400,00", "€1 400,00", "€2 000,00", "€2,000.00"),
+    ],
+)
+def test_a_part_payment_written_the_european_way_is_counted_once(store, settings, whole, paid, left, total):
+    _bill(store, settings, "E-100", f"Amount due: {whole}\nDue date: September 25, 2026", days=5)
+    _bill(store, settings, "E-100", f"We received your payment of {paid}.\nAmount due: {left}\nDue date: September 25, 2026", days=1)
+    assert bills.board(store, settings, TODAY)["totals"] == [total]
