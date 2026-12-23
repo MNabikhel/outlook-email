@@ -88,3 +88,21 @@ def test_what_did_i_miss_after_days_closed_covers_all_of_them(store, settings):
     reply = TestClient(create_app(settings)).post("/chat", headers={"X-CloseDesk": "1"}, json={"message": "what did I miss while I was away?"})
     said = "".join(event.get("text", "") for event in ndjson_events(reply) if event["type"] == "delta")
     assert "2 emails arrived" in said and "News 2" in said and "News 3" in said and "News 1" not in said, said
+
+
+@pytest.mark.parametrize("question", ["what have I put away for later?", "what's in Later?", "Which emails are snoozed?"])
+def test_what_is_in_later_lists_it_with_the_day_each_comes_back(store, settings, question):
+    """The chat searched for the words and answered that it couldn't find emails about that."""
+    settings.ensure_data_dir()
+    now = datetime.now(timezone.utc)
+    body = "Dear Priya, your monitoring report must be submitted soon."
+    raw = RawMessage(
+        id="grant", subject="Monitoring report", sender_name="Lottery Fund", sender_email="grants@fund.org.uk", received_at=now,
+        body_text=body, body_preview=body, has_attachments=False, source="folder", attachments=[],
+    )
+    process_message(raw, store, settings, now=now)
+    today = date.today()
+    later.put_away(store, "grant", (today + timedelta(days=9)).isoformat(), today)
+    reply = TestClient(create_app(settings)).post("/chat", headers={"X-CloseDesk": "1"}, json={"message": question})
+    said = "".join(event.get("text", "") for event in ndjson_events(reply) if event["type"] == "delta")
+    assert "1 email is put away until later" in said and "Monitoring report" in said and "Back " in said, said

@@ -1899,6 +1899,38 @@ class CameIn:
         return "\n".join(lines)
 
 
+# "What have I put away for later?", "what's in Later?": the mail itself, not mail with the word "later" in it.
+_WHAT_IS_AWAY = when_used(
+    r"\W*(?:(?:and|so|ok|okay|please|show\s+me|list|tell\s+me)\W+)*(?:(?:what|which)(?:\s+(?:e-?mails?|mail))?\s+(?:(?:have|did)\s+(?:i|we)\s+(?:put\s+(?:away|off|in(?:to)?\s+later|aside)|snooze[d]?)(?:\s+(?:for|until)\s+later)?|"
+    r"(?:is|are)\s+(?:(?:in|on)\s+later|put\s+(?:away|off)(?:\s+(?:for|until)\s+later)?|snoozed))|what(?:'|\u2019)?s\s+(?:in|on)\s+later|(?:my\s+)?later\s+(?:list|folder|e-?mails?))\W*", re.IGNORECASE)
+
+
+@dataclass
+class PutAway(CameIn):
+    """The mail put away until later, the soonest back first; ``days``: the day each comes back, in words."""
+
+    days: dict[str, str] = field(default_factory=dict)
+
+    def lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
+        if not self.emails:
+            return f"{note} Nothing is put away until later."
+        lines = [f"{note} {self.total} email{' is' if self.total == 1 else 's are'} put away until later, the soonest back first:"]
+        lines += [f"- Back {self.days[email.id]} · **{email.subject}** · {_who(email)} [{numbers[email.id]}]" for email in self.emails]
+        if self.total > len(self.emails):
+            lines.append(f"The first {len(self.emails)} are listed; Later in the menu has them all.")
+        return "\n".join(lines)
+
+
+def _put_away(store: Store, question: str, today: str) -> PutAway | None:
+    if not today or not _WHAT_IS_AWAY.fullmatch(" ".join((question or "")[:200].split())):
+        return None
+    days, now_day = store.later_days(), date.fromisoformat(today)
+    by_id = store.get_emails(list(days)[:MAX_DUE])
+    rows = [by_id[one] for one in days if one in by_id]
+    said = {email.id: later.day_label(date.fromisoformat(days[email.id]), now_day) for email in rows}
+    return PutAway(asked.Came(((now_day, now_day),), "", ""), rows, len(days), days=said)
+
+
 def _came_in(store: Store, settings: Settings, question: str, today: str, among: list[EmailRecord] | None = None, opened: EmailRecord | None = None) -> CameIn | None:
     """The mail that came in on the days a question asks about ("what bills came in last week?"), of the kind and with
     the names it has, newest first; None when it asks for no such mail. ``among``: of these emails alone. ``opened``:
@@ -3092,7 +3124,7 @@ def answer_stream(
             since = new_since(store, now_day, settings.tz, settings.digest_lookback_days)
             if since < now_day - timedelta(days=1):
                 as_read = question.replace("yesterday", f"since {since:%B} {since.day}")
-        came = _came_in(store, settings, as_read, today, follows or None, store.get_email(email_id) if email_id else None)
+        came = _put_away(store, question, today) or _came_in(store, settings, as_read, today, follows or None, store.get_email(email_id) if email_id else None)
         if came is not None and day_not_said:
             came.day_not_said = True
     owed = bills_asked.who_is_owed(store, settings, question, date.fromisoformat(today)) if today and meeting is None and stands is None and came is None and not follows else None
