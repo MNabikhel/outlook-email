@@ -115,15 +115,105 @@ def saved_page(data: bytes) -> str:
 
 # XML ------------------------------------------------------------------------------------------
 
-_WORD_XML = when_used(r"<w:t(?:\s[^<>]*)?>([^<]*)</w:t>|(</w:p>|<w:br\b[^<>]*>|<w:cr\b[^<>]*>)|(</w:tc>)|(<w:(?:tab|noBreakHyphen)\s*/>)")
+_WORD_XML = when_used(
+    r"<w:t(?:\s[^<>]*)?>([^<]*)</w:t>|(</w:p>|<w:br\b[^<>]*>|<w:cr\b[^<>]*>)|(</w:tc>)|(<w:(?:tab|noBreakHyphen)\s*/>)"
+    r"|<(/?)w:(r|p|pPr|rPrChange)(?=[\s/>])([^<>]*)>|<w:(vanish|rStyle|pStyle)(?=[\s/>])([^<>]*)>"
+)
+_XML_STYLE = when_used(r"(?s)<w:style(?=\s)([^<>]*)>(.*?)</w:style>")
+_XML_VALUE = when_used(r"""\bw:val\s*=\s*["']([^"']*)["']""")
 
 
-def word_xml_text(text: str) -> str:
-    """The text of a Word document saved as one XML file (Word 2003's own, or Word's "flat" one)."""
+def _xml_value(attributes: str) -> str | None:
+    found = _XML_VALUE.search(attributes)
+    return found[1] if found else None
+
+
+def _hiding_styles(text: str) -> tuple[dict[str, bool], str]:
+    """Which styles of a Word XML document say their words are hidden or shown, its own or by the style each is based
+    on, and the name of the style a paragraph has when it names none."""
+    said: dict[str, bool] = {}
+    based: dict[str, str] = {}
+    normal = ""
+    for attributes, inside in _XML_STYLE.findall(text):
+        if not (name := re.search(r"""\bw:styleId\s*=\s*["']([^"']*)["']""", attributes)):
+            continue
+        if re.search(r"""\bw:default\s*=\s*["'](?:1|on|true)["']""", attributes) and "paragraph" in attributes:
+            normal = name[1]
+        inside = re.sub(r"(?s)<w:pPr\b.*?</w:pPr>", "", inside)
+        if vanish := re.search(r"<w:vanish(?=[\s/>])([^<>]*)>", inside):
+            said[name[1]] = _xml_value(vanish[1]) not in ("0", "false", "off")
+        if parent := re.search(r"<w:basedOn(?=[\s/>])([^<>]*)>", inside):
+            based[name[1]] = _xml_value(parent[1]) or ""
+    for name in based:
+        at, seen = name, set()
+        while at in based and at not in said and at not in seen:
+            seen.add(at)
+            at = based[at]
+        if at in said:
+            said[name] = said[at]
+    return said, normal
+
+
+def word_xml_text(text: str, *, hidden_words: str = "marked") -> str:
+    """The text of a Word document saved as one XML file (Word 2003's own, or Word's "flat" one). Words Word doesn't
+    show are "marked" as "[hidden text: …]", as in a .docx, or "left out"."""
+    from controller_inbox.documents import _said_hidden
+
+    styles, normal = _hiding_styles(text) if "vanish" in text else ({}, "")
     out = []
-    for said, line, cell, mark in _WORD_XML.findall(text):
-        out.append("\n" if line else " | " if cell else "-" if "Hyphen" in mark else "\t" if mark else unescape(said))
-    return re.sub(r"\n(?= \| )|(?: \| )+(?=\n|$)", "", "".join(out)).strip()
+    runs: list[list] = []  # each open run: what it says of hiding itself, and its character style
+    paragraphs: list[str] = []  # each open paragraph's style
+    within = {"pPr": 0, "rPrChange": 0}  # the paragraph mark's own settings and old formatting hide no words
+
+    def unseen() -> bool:
+        for said, style in runs:  # a text box in a hidden run is hidden with it
+            if said is None:
+                by = [styles.get(style), styles.get(paragraphs[-1] if paragraphs else normal)]
+                said = sum(one is True for one in by) % 2 == 1
+            if said:
+                return True
+        return False
+
+    for match in _WORD_XML.finditer(text):
+        said, line, cell, mark, closes, tag, attributes, setting, value = match.groups()
+        if line:
+            out.append("\n")
+            if line == "</w:p>" and paragraphs:
+                paragraphs.pop()
+        elif cell:
+            out.append(" | ")
+        elif mark:
+            out.append("-" if "Hyphen" in mark else "\t")
+        elif tag:
+            if attributes.endswith("/"):
+                continue
+            if tag in within:
+                within[tag] = max(0, within[tag] + (-1 if closes else 1))
+            elif tag == "r":
+                if not closes:
+                    runs.append([None, ""])
+                elif runs:
+                    runs.pop()
+            elif not closes:
+                paragraphs.append(normal)
+        elif setting:
+            if within["rPrChange"]:
+                continue
+            if setting == "pStyle":
+                if paragraphs:
+                    paragraphs[-1] = _xml_value(value) or ""
+            elif runs and not within["pPr"]:
+                if setting == "rStyle":
+                    runs[-1][1] = _xml_value(value) or ""
+                else:
+                    runs[-1][0] = _xml_value(value) not in ("0", "false", "off")
+        else:
+            said = unescape(said)
+            if said.strip() and unseen():
+                said = f"\ue000{said}\ue001" if hidden_words == "marked" else ""
+            out.append(said)
+    joined = _said_hidden("".join(out))
+    return re.sub(r"\n(?= \| )|(?: \| )+(?=\n|$)", "", joined).strip()
 
 
 _XML_TAG = when_used(r"<([^<>]*)>|([^<]+)")

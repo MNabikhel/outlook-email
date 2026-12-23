@@ -2188,13 +2188,20 @@ class Store:
                 return False
             self.set_action_status(action_id, "open", conn=conn)
             self.set_state(f"reopened:{action_id}", "", conn=conn)
-            if not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
+            # One closed with its bill (Bills to pay): that bill is to pay again, or it is open and its bill nowhere.
+            marks = [dict(mark) for mark in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (row["email_id"],))
+                     if action_id in _ids(mark["tasks"])]
+            for mark in marks:
+                conn.execute("DELETE FROM bill_marks WHERE email_id = ? AND bill = ?", (row["email_id"], mark["bill"]))
+            if marks:  # for Undo
+                self.set_state(f"reopened:{action_id}", json.dumps({"marks": marks}), conn=conn)
+            if not marks and not row["goes"] and action_id not in self._closed_with(conn, row["email_id"]):
                 return True
             was = conn.execute(
                 "SELECT done_at, done_tasks, done_later, later_back FROM emails WHERE id = ? AND COALESCE(done_at, '') != ''", (row["email_id"],)
             ).fetchone()
             if was:  # for Undo (``undo_reopen``)
-                self.set_state(f"reopened:{action_id}", json.dumps(dict(was)), conn=conn)
+                self.set_state(f"reopened:{action_id}", json.dumps({**dict(was), "marks": marks}), conn=conn)
             # One that had come back from Later says so again, and is on Today however old it is.
             back = self._put_by(conn, row["email_id"])["done_later"][1]
             conn.execute(
@@ -2214,8 +2221,12 @@ class Store:
             if not was or row is None:
                 return None
             conn.execute("UPDATE action_items SET status = 'done' WHERE id = ?", (action_id,))
-            conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_back = ? WHERE id = ?",
-                         (was["done_at"], was["done_tasks"], was["done_later"], was["later_back"], row["id"]))
+            if "done_at" in was:
+                conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ?, later_back = ? WHERE id = ?",
+                             (was["done_at"], was["done_tasks"], was["done_later"], was["later_back"], row["id"]))
+            for mark in was.get("marks") or []:
+                conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
+                             (mark["email_id"], mark["bill"], mark["mark"], mark["tasks"], mark["at"]))
             self.set_state(f"reopened:{action_id}", "", conn=conn)
             return row["id"]
 
@@ -2228,6 +2239,19 @@ class Store:
                 for row in conn.execute(f"SELECT email_id, bill, mark, at FROM bill_marks WHERE email_id IN ({marks})", chunk):
                     out.setdefault(row["email_id"], {})[row["bill"]] = {"mark": row["mark"], "at": row["at"] or ""}
         return out
+
+    def marked_bill_of(self, action_id: str) -> tuple[str, str] | None:
+        """The email and the bill a task was closed with in Bills to pay."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT b.email_id, b.bill, b.tasks FROM bill_marks b JOIN action_items a ON a.email_id = b.email_id WHERE a.id = ?",
+                                (action_id,)).fetchall()
+        return next(((row["email_id"], row["bill"]) for row in rows if action_id in _ids(row["tasks"])), None)
+
+    def mark_done_with_email(self, email_id: str, bill: str, tasks: list[str]) -> None:
+        """A bill that was done when its email was keeps that, with its time, and its tasks, once the email isn't done."""
+        with self.connect() as conn:
+            conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) SELECT id, ?, 'done', ?, done_at FROM emails"
+                         " WHERE id = ? AND COALESCE(done_at, '') != ''", (bill, json.dumps(tasks), email_id))
 
     def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str]) -> int:
         """Remember one bill of an email as done or not a bill, and close its own ``tasks``. How many were open."""

@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, chats
+from controller_inbox import agent, assistant, chats, digest
 from controller_inbox.fraud import attachments_locked, record_fraud_verdict
 from controller_inbox.local_llm import ToolReply
 from controller_inbox.web import create_app
@@ -98,3 +98,60 @@ def test_searching_the_chats_does_not_find_a_hidden_answer_by_its_words(store, s
     record_fraud_verdict(store, settings, "h1", verdict="fraud")
     assert client.get("/chats?q=quokkabody").json()["chats"] == []
     assert [row["id"] for row in client.get("/chats?q=what does it say").json()["chats"]] == [chat]
+
+
+def test_the_refusal_of_a_file_says_how_to_ask_about_a_genuine_copy(store, settings):
+    _put(store, settings)
+    record_fraud_verdict(store, settings, "h1", verdict="fraud")
+    store.create_chat("c3")
+    with pytest.raises(ValueError, match="open the email it came on and use “Ask about this file”"):
+        chats.add_file(store, settings, "c3", "CP-20931.txt", "text/plain", PAPER)
+
+
+def test_one_a_search_only_listed_and_a_note_on_one_just_held(store, settings):
+    email = _put(store, settings)
+    ws = agent.Workspace(store, settings, [], question="Anything from Cascade?")
+    agent.run_tool(ws, "search_mail", {"query": "CP-20931"}, limit=2000)
+    assert not ws.turned_held()
+    record_fraud_verdict(store, settings, email.id, verdict="fraud")
+    assert ws.turned_held(), "its subject and file name are in what the next call would send"
+    assert agent.run_tool(ws, "note", {"text": "QUOKKAFILE", "email": 1}, limit=600) != "Noted." and ws.notes == []
+
+
+def test_a_reply_draft_whose_email_is_held_while_it_is_written_is_not_given(store, settings, monkeypatch):
+    email = _put(store, settings)
+
+    def write(*_a, **_k):
+        record_fraud_verdict(store, settings, email.id, verdict="fraud")
+        return "We have your invoice and it is queued."
+
+    monkeypatch.setattr(assistant, "llm_active", lambda _s: True)
+    monkeypatch.setattr(assistant, "_write_draft", write)
+    draft = assistant.draft_reply(settings, email, store=store)
+    assert draft["mode"] == "safety" and draft["mailto"] == "" and "queued" not in draft["text"]
+
+
+def test_a_digest_saved_while_an_email_is_held_has_none_of_its_tasks(store, settings, monkeypatch):
+    email = _put(store, settings)
+    render, held = digest.render_markdown, []
+
+    def meanwhile(payload):
+        if not held:
+            held.append(True)
+            record_fraud_verdict(store, settings, email.id, verdict="fraud")
+        return render(payload)
+
+    monkeypatch.setattr(digest, "render_markdown", meanwhile)
+    made = digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    cards = [card for key, value in made.items() if key.endswith("_actions") or key in ("due_today", "due_week", "overdue") if isinstance(value, list) for card in value]
+    assert held and not any(card.get("email_id") == email.id and "Verify" not in card.get("title", "") for card in cards), cards
+
+
+def test_a_saved_digest_shows_no_task_of_an_email_held_since(store, settings):
+    email = _put(store, settings)
+    digest.build_digest(store, as_of=NOW.date(), generated_at=NOW)
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert "Code and enter invoice CP-20931" in client.get("/digest").text
+    record_fraud_verdict(store, settings, email.id, verdict="fraud")
+    assert "Code and enter invoice CP-20931" not in client.get("/digest").text
+    assert "Code and enter invoice CP-20931" not in client.get("/api/digest").text

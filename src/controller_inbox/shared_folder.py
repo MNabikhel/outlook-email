@@ -28,6 +28,8 @@ import time
 import uuid
 from pathlib import Path
 
+from controller_inbox.patterns import when_used
+
 MARK_NAME = "closedesk-open.json"
 BEAT = 5.0  # seconds between writes of the mark
 WATCH = 16.0  # how long another computer's mark is watched: three writes of it
@@ -221,10 +223,10 @@ class Mark:
 # --- where the folder is ---------------------------------------------------------------------------------------------
 
 _SERVICES = (
-    ("OneDrive", re.compile(r"onedrive(personal)?( - .+)?", re.I)),
-    ("Dropbox", re.compile(r"dropbox( \(.+\))?", re.I)),
-    ("Google Drive", re.compile(r"google ?drive", re.I)),
-    ("iCloud Drive", re.compile(r"iclouddrive|icloud drive", re.I)),
+    ("OneDrive", when_used(r"onedrive(personal)?( - .+)?", re.I)),
+    ("Dropbox", when_used(r"dropbox( \(.+\))?", re.I)),
+    ("Google Drive", when_used(r"google ?drive", re.I)),
+    ("iCloud Drive", when_used(r"iclouddrive|icloud drive", re.I)),
 )
 _NETWORK_TYPES = {"cifs", "smb3", "smbfs", "nfs", "nfs4", "afpfs", "webdav", "davfs", "fuse.sshfs"}
 
