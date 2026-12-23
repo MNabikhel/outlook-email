@@ -41,11 +41,15 @@ _WORD_VALUES = {
 _NUMBER_WORDS = r"(?:(?:" + "|".join(sorted(_WORD_VALUES, key=len, reverse=True)) + r"|hundred|thousand|million|and)(?![a-z])[\s,-]*)+"
 # A sum written out as a bill's own: "Amount in words: ... dollars", "... dollars only", "... and 00/100".
 _IN_WORDS = when_used(
-    r"(?:\b(?:in\s+words|the\s+sum\s+of)\b[\s:|-]*(?P<a>" + _NUMBER_WORDS + r")(?:(?:dollars|pounds|euros)\b)?(?:[\s,]*(?:and\s+)?(?P<c1>\d\d)/100)?)"
+    r"(?:\b(?:in\s+words|the\s+sum\s+of)\b[\s:|-]*(?P<a>" + _NUMBER_WORDS + r")(?:(?:dollars|pounds|euros)\b)?(?:[\s,]*(?:and\s+)?(?:(?P<c1>\d\d)/100|(?P<w>" + _NUMBER_WORDS + r")(?:cents|pence)\b))?)"
     r"|(?:\b(?P<b>" + _NUMBER_WORDS + r")(?:(?:and\s+)?(?P<c2>\d\d)/100(?:\s*(?:dollars|pounds|euros))?|(?:dollars|pounds|euros)\s+only\b))",
     re.I,
 )
 
+# "Returned cheques are charged at twenty five dollars only": a charge's sum, not the bill's.
+_A_CHARGE = when_used(r"(?i)\b(?:fees?|charged?|charges|returned|penalty|late|interest)\b")
+# "Pay by 12/28/2026 and take a 2% discount": the day the discount ends, not a second day it is due.
+_FOR_LESS = when_used(r"(?i)^[^.;|]{0,50}?\b(?:discount|save)\b")
 _DAY = r"(?:\d{1,2}[/.]\d{1,2}[/.]\d{2,4}|\d{4}-\d{2}-\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?[ \t]+\d{1,2}(?:st|nd|rd|th)?,?[ \t]+\d{4}|\d{1,2}[ \t-](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*[ \t-]\d{4})"
 _DUE_ROW = when_used(r"\b(?:(?:payment\s+)?due(?:\s+date)?(?:\s+(?:by|on))?|pay(?:able)?\s+by)[ \t]*[:|]?[ \t]*(" + _DAY + ")", re.I)
 _NOT_THE_DAY = when_used(r"\b(?:discount|save|was|previous|prior|instal?ments?|if)\b|%", re.I)
@@ -57,7 +61,7 @@ _ANOTHERS = when_used(r"\b(?:previous|prior|earlier|last|other|paid|credit|depos
 _BILL_NAMED = when_used(r"\binvoice[\s#:]*(?:(?:no\.?|number)[\s#:]*)?([A-Z0-9/-]*\d[A-Z0-9/-]*)", re.I)
 # Something else that has a day of its own: a return, a claim, the next bill, a payment that drafts itself.
 _OTHER_THING = when_used(r"(?i)\b(?:returns?|claims?|disputes?|next|auto-?pay|automatic(?:ally)?|rsvp|repl(?:y|ies)|renewals?|registration|forms?|reports?)\b")
-_AFTER_DAY = when_used(r"\b(?:after|if\s+paid\s+after|if\s+received\s+after)[ \t]+(" + _DAY + r")[^\n$\d]{0,30}?" + _MARKS + "(" + _FIG + ")", re.I)
+_AFTER_DAY = when_used(r"\b(?:after|if\s+paid\s+after|if\s+received\s+after)[ \t]+(" + _DAY + r")([^\n$\d]{0,30}?)" + _MARKS + "(" + _FIG + ")", re.I)
 
 
 def _cents(raw: str) -> int:
@@ -89,6 +93,21 @@ def _explained(gap: int, base: int, others: list[int], text: str) -> bool:
     return any(abs(sum(sign * one for sign, one in zip(signs, chosen))) == abs(gap)
                for size in (1, 2, 3) for chosen in combinations(others, size)
                for signs in ([1] * size, [1] * (size - 1) + [-1], [1] + [-1] * (size - 1)))
+
+
+def _under_subtotal(text: str) -> int:
+    """What the rows between the subtotal and the total add to it, or take off: freight, a fee, two taxes, a discount."""
+    added, under = 0, False
+    for line in text.splitlines():
+        if _SUBTOTAL_ROW.search(line):
+            added, under = 0, True
+        elif under:
+            if _OWED_ROW.search(line):
+                break
+            if found := _ANY_FIG.findall(line):
+                less = re.search(r"(?i)-\s?(?:[$€£]\s?)?\d|\(\s?[$€£]?\s?\d|\b(?:discount|credit|less)\b", line)
+                added += -_cents(found[-1]) if less else _cents(found[-1])
+    return added
 
 
 def _without(figures: list[int], *taken: int) -> list[int]:
@@ -172,8 +191,9 @@ def total_notes(text: str, body: str, amount: float, today: date, received: date
     notes: list[str] = []
     late: set[int] = set()
     for found in _AFTER_DAY.finditer(text):
-        day, figure = parse_due_date(found.group(1), as_of=received, past=True), _cents(found.group(2))
-        if figure != mine:
+        day, figure = parse_due_date(found.group(1), as_of=received, past=True), _cents(found.group(3))
+        # "incur a late fee of $25.00": what is added, not what the bill then comes to.
+        if figure != mine and not (figure < mine and _A_CHARGE.search(found.group(2))):
             late.add(figure)
             if day and date.fromisoformat(day) < today:
                 notes.append(f"It asks {_money(figure)} after {_on(date.fromisoformat(day))}: check which to pay")
@@ -191,7 +211,10 @@ def total_notes(text: str, body: str, amount: float, today: date, received: date
                 notes.append(f"It gives two totals, {_money(min(mine, other))} and {_money(max(mine, other))}: check which to pay")
                 break
     for words in _IN_WORDS.finditer(text):
-        said = _in_digits(words["a"] or words["b"]) * 100 + int(words["c1"] or words["c2"] or 0)
+        if _A_CHARGE.search(text[text.rfind("\n", 0, words.start()) + 1 : words.start()]):
+            continue
+        cents = _in_digits(words["w"]) if words["w"] else int(words["c1"] or words["c2"] or 0)
+        said = _in_digits(words["a"] or words["b"]) * 100 + cents
         if said and said != mine and said not in figures:
             notes.append(f"Its sum in words is {_money(said)}, not {amount_text}: check which to pay")
             break
@@ -201,7 +224,7 @@ def total_notes(text: str, body: str, amount: float, today: date, received: date
         rows, in_rows = _item_rows(text)
         lines = lines if lines is not None else sum(rows) if len(rows) > 1 else None
         # A line's own figures say nothing about what is added under the lines.
-        if lines is not None and lines != mine and not _explained(mine - lines, lines, _without(figures, mine, lines, *in_rows), text):
+        if lines is not None and lines != mine and lines + _under_subtotal(text) != mine and not _explained(mine - lines, lines, _without(figures, mine, lines, *in_rows), text):
             notes.append(f"{what} {_money(lines)} and nothing printed makes up the difference to {amount_text}: check it")
     for found in _BODY_SUM.finditer(body):
         said = _cents(found.group(1))
@@ -230,6 +253,8 @@ def _days(text: str, received: date) -> list[date]:
     for line in text.splitlines():
         for one in _DUE_ROW.finditer(line):
             before = line[: one.start()]
+            if "due date" not in one.group(0).lower() and _FOR_LESS.search(line[one.end() :]):
+                continue
             if not (_NOT_THE_DAY.search(before) or _OTHER_THING.search(re.split(r"[.;]\s|\|", before)[-1])):
                 read = parse_due_date(one.group(1), as_of=received, past=True)
                 if read:
