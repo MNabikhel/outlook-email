@@ -56,6 +56,8 @@ def test_a_vendors_thank_you_is_noted_on_the_bill(store, settings, words):
     ("Vendors must send a W-9 before we can set them up.", True), ("We need a W-9 for vendor setup.", True), ("We require a W-9 from each supplier.", True), ("Our vendor team needs a W-9.", True),
     ("As a new vendor, please complete a W-9.", True), ("To add you to our vendor list, please send a W-9.", True), ("Please send a W-9 for Ridgeline Partners.", True), ("Please complete the W-9 for our vendor file.", True),
     ("We need the W-9 from Ridgeline by Friday.", True), ("Please forward the W-9 for TIN verification.", True),
+    ("Here is the list of items we need: W-9, COI, lien waiver.", True), ("All vendors without a W-9 on file must send one by December 31 or payments will be held.", True),
+    ("Any vendor missing a W-9 will not be paid until we receive it.", True), ("The vendor portal shows you missing a W-9.", True), ("We are updating the names of payees and need a W-9.", True),
 ])
 def test_somebody_elses_w9_is_not_yours_to_send(words, yours):
     assert mail_words.wants_a_w9("Hello", words) is yours

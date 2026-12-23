@@ -1310,16 +1310,15 @@ _ASKS_IF_YOU_GOT = when_used(
 )
 
 
-# "The list of vendors needing a W-9", "flag anyone with no W-9", "the W-9s you collected": other people's, not yours.
-# Not "vendors must send a W-9", "our vendor team needs a W-9" or "a W-9 for Ridgeline": that may well be you.
+# "Send me the list of vendors needing a W-9", "flag anyone with no W-9", "which vendors still owe us a W-9?", "the W-9s
+# you collected": other people's, not yours. Only what is said for certain: "all vendors without a W-9 must send one" and
+# "the list of items we need: W-9, COI" are asked of you.
 _OTHERS_W9 = when_used(
-    r"\b(?:list|names)\s+of\b[^.?!\n]{0,60}\bw-?9s?\b|"
-    r"\b(?:which|what|any|all|flag|those|the|our)\s+(?:of\s+)?(?:our\s+|the\s+)?(?:\w+\s+)?(?:vendors?|subs|subcontractors?|contractors?|suppliers?|anyone|everyone)\b[^.?!\n]{0,40}?"
-    r"\b(?:needing|missing|lacking|without|with\s+no|(?:still\s+)?(?:don't|doesn't|do\s+not|does\s+not|hasn't|haven't)\s+(?:have|has|sent|got|given))\b[^.?!\n]{0,20}\bw-?9s?\b|"
-    r"\b(?:which|who)\s+(?:(?:vendors?|subs|subcontractors?|contractors?|suppliers?)\s+)?(?:still\s+)?(?:needs?|owes?|has|have)\b[^.?!\n]{0,30}\bw-?9s?\b[^.!\n]*\?|"
-    r"\banyone\s+(?:without|with\s+no|missing)\s+(?:a\s+)?w-?9|"
-    r"\bw-?9s\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:collected|got|received|have|on\s+file)\b|"
-    r"\bw-?9s\s+(?:for|from|of)\s+(?:(?:the|our|all|your)\s+)+(?:\w+\s+)?(?:vendors|subs|subcontractors|contractors|suppliers)\b",
+    r"\b(?:send|give|get|pull|make|prepare|run|e-?mail|share|need|want|update)\s+(?:me\s+|us\s+)?(?:(?:a|the|your|our)\s+)?(?:\w+\s+)?list\s+of\s+(?:(?:all|the|our|any)\s+)*(?:\w+\s+)?"
+    r"(?:vendors?|subs|subcontractors?|contractors?|suppliers?)\b[^.?!:\n]{0,40}\bw-?9s?\b|"
+    r"\bflag\s+(?:any(?:one|body)?|all|the|every)\b[^.?!:\n]{0,40}\bw-?9s?\b|"
+    r"\b(?:which|what)\s+(?:of\s+)?(?:(?:the|our)\s+)?(?:vendors?|subs|subcontractors?|contractors?|suppliers?)\b[^.?!:\n]{0,40}\bw-?9s?\b[^.!\n]{0,40}\?|"
+    r"\bw-?9s\s+(?:that\s+)?(?:you|we)(?:'ve|\s+have)?\s+(?:collected|got|received|have|on\s+file)\b",
     re.IGNORECASE,
 )
 _YOUR_W9 = when_used(r"\byour\s+(?:[\w-]+\s+){0,3}?w-?9|\bfrom\s+you\b", re.IGNORECASE)

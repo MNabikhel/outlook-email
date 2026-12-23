@@ -1298,7 +1298,26 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed | ended
 
 
-_BALANCE = when_used(r"\bbalance\b", re.I)
+# A new charge under the same number, whose words may speak of a balance too: "Phase 2 of 6051 ... contract balance after this".
+_A_NEW_CHARGE = when_used(
+    r"\b(?:instal?lments?|draws?|phases?|shipments?|deliver\w+|additional|extra|freight|retainage|retention|progress|monthly|(?:this|next|new)\s+(?:month|period|charges?)|second|third|next|"
+    + _MONTH_NAMED + r"\s+(?:charges?|services?|rent|bill|invoice))\b", re.I)
+_NOT_ITS_BALANCE = r"(?<!contract )(?<!order )(?<!account )(?<!previous )(?<!prior )(?<!opening )(?<!last )"
+_A_CLIENT = when_used(r"\b((?:[A-Z][\w&'.-]*\s+){1,4}(?:LLC|Inc|Ltd|Corp|LP|LLP|Co)\b)|\bbill(?:ed)?\s+to\s*:?\s*([^\n,]{3,60})")
+
+
+def _states_as_the_balance(bill: dict[str, Any]) -> bool:
+    """Whether the words give this very sum as what is left: "the balance is $8,000.00", "$400.00 is still outstanding". Not
+    a footer's "pay your balance online", nor "balance forward: $0.00" beside a new charge."""
+    words = bill["_words"]
+    if _A_NEW_CHARGE.search(words):
+        return False
+    whole, cents = f"{bill['amount']:,.2f}".split(".")
+    figure = r"(?:US)?[$€£]?\s?" + whole.replace(",", ",?") + (r"(?:\.00)?" if cents == "00" else rf"\.{cents}") + r"(?![\d,.]*\d)"
+    return bool(
+        re.search(_NOT_ITS_BALANCE + r"\bbalance\b(?!\s+(?:forward|carried|of\s+(?:your|the)\s+order))[^.!?\n$€£]{0,45}?" + figure, words, re.I)
+        or re.search(r"(?<![\d,.])" + figure + r"\s+(?:is\s+|are\s+)?(?:still\s+)?(?:outstanding|remaining|remains|unpaid|left|still\s+(?:due|owed|open))\b", words, re.I)
+    )
 
 
 def _gives_a_lower_balance(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
@@ -1306,10 +1325,12 @@ def _gives_a_lower_balance(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
     same number: it isn't a second bill, and which sum holds is for you to check. Not a corrected invoice, and not the
     rest after a part payment that adds up (_pays_part)."""
     return bool(
-        filed["_sha256"] and not bill["_sha256"] and not bill["_corrects"] and (bill["_reminds"] or _BALANCE.search(bill["_words"]))
+        filed["_sha256"] and not bill["_sha256"] and not bill["_corrects"] and bill["amount"] and _states_as_the_balance(bill)
         and bill["_from"] and bill["_from"] == filed["_from"] and bill["received_at"] > filed["received_at"] and bill["currency"] == filed["currency"]
         and None not in (bill["amount"], filed["amount"]) and 0 < bill["amount"] < filed["amount"]
         and not invoices.other_customer(bill["_for"], filed["_for"]) and not _pays_part(bill, filed, ())
+        # "Reminder for Maple Court LLC": a client named in the words only.
+        and not any(invoices.other_customer(one or two, filed["_for"]) for one, two in _A_CLIENT.findall(bill["_words"]))
     )
 
 

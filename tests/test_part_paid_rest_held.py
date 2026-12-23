@@ -109,6 +109,13 @@ def test_a_hold_and_an_ok_reach_a_bill_corrected_twice(desk):
     assert ("TCC-20418-R-R", 1200.0) in desk.counted()
 
 
+@pytest.mark.parametrize("words", ["Hold 4471-A-the amount is off.", "4471-A-please hold", "Do not pay 4471-A-it is wrong", "Please hold #4471-A--disputed"])
+def test_a_word_typed_on_to_the_number_does_not_lose_the_hold(desk, words):
+    desk.bill("Tri County Concrete", "4471-A", 4250, 12)
+    desk.says(words, 5)
+    assert ("4471-A", 4250.0) not in desk.counted()
+
+
 def test_a_month_end_tick_changes_what_open_pages_watch(store):
     before = store.marker()
     store.set_month_mark("2026-09", "invoice", "m1", "1", ticked_at="2026-10-01T09:00:00+00:00", note="", said={})

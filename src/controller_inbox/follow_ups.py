@@ -130,6 +130,11 @@ _SAYS_LITTLE = {
 _SETTLED = when_used(r"\b(?:found|got|have|has|sorted|handled|covered|done|sent|answered|resolved|solved|fixed|located|took\s+care|taken\s+care|figured)\b", re.IGNORECASE)
 _ALL_SET = when_used(r"\byou(?:'re|\s+are)\s+all\s+set\b(?!\s+(?:on|with|for)\b)", re.IGNORECASE)
 _CALLED_OFF = when_used(r"\s*(?:we|i)(?:'re|'m|\s+are|\s+am|'ve|\s+have)?\s+cancel\w*\b", re.IGNORECASE)
+# Said after a "never mind": it is wanted after all, or the "never mind" itself is taken back.
+_AFTER_ALL = when_used(
+    r"\bafter\s+all\b|\btoo\s+soon\b|\b(?:i|we)\s+(?:(?:do|did|still|actually|really|will)\s+)*(?:need|want)\b|\b(?:please\s+)?send\s+(?:it|them|that)\b|"
+    r"\b(?:scratch|ignore|disregard)\s+(?:that|(?:my|the)\s+(?:last|previous)\s+(?:e-?mail|message|note))\b|\bmy\s+(?:mistake|bad)\b", re.IGNORECASE)
+_NOT_AFTER_ALL = when_used(r"n't\b|\b(?:not|no\s+longer|no\s+need|never\s*mind|don\s?t)\b", re.IGNORECASE)
 _TELLS = {"was", "is", "are"}
 
 
@@ -222,6 +227,8 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if _BY_ITSELF.search(f"{later.subject}\n{own}"):
         return
     parts = mail_words.sentences(own)
+    if _wanted_again(store, later, earlier, own):
+        return
     if _chased(store, settings, later, earlier, own):
         return
     moved = [part for part in parts if _new_day(part)]
@@ -272,7 +279,8 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         theirs = [email for email in earlier if (email.sender_email or "").lower() == who]
         asks = [one for one in asks if theirs and one[0].id == theirs[-1].id]
     if dropped:
-        asks = [one for one in asks if _only_that(own, one[1], names)]
+        # "Never mind, I found the P&L" of "the P&L and the balance sheet" takes back half of it.
+        asks = [one for one in asks if _only_that(own, one[1], names) and not _half_of(one[1], own, names)]
         done = _named(" ".join(said[1] or said[2] for part in dropped for said in _THIS_IS_DONE.finditer(part))) - {"all", "everything"}
         asks = [one for one in asks if done <= _named(f"{one[1].title} {one[1].detail}")]
     if moved and not (dropped or answered):
@@ -320,6 +328,23 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
             store.settle_task(task_id, conn=conn, **change)
         store.set_state(f"followed:{later.id}", sent.isoformat(), conn=conn)
         _drop_its_own(store, later, conn=conn)
+
+
+def _wanted_again(store: Store, later: EmailRecord, earlier: list[EmailRecord], own: str) -> bool:
+    """"Sorry, we do need it after all" from whoever wrote "never mind": the task that closed is open again."""
+    who = (later.sender_email or "").lower()
+    if not _AFTER_ALL.search(own) or _NOT_AFTER_ALL.search(own) or store.get_state(f"followed:{later.id}"):
+        return False
+    before = [email for email in earlier if (email.sender_email or "").lower() == who]
+    note = f" No longer needed: {(later.sender_name or later.sender_email).strip()} wrote so on "
+    closed = [task for email in earlier for task in email.actions if task.status == ActionStatus.DONE and note in task.detail]
+    if not closed or not before or not store.get_state(f"followed:{before[-1].id}"):
+        return False  # only straight after the reply that took it back
+    with store.transaction() as conn:
+        for task in closed:
+            store.settle_task(task.id, status=ActionStatus.OPEN.value, detail=task.detail.partition(note)[0], conn=conn)
+        store.set_state(f"followed:{later.id}", "again", conn=conn)
+    return True
 
 
 def _half_of(task, said: str, names: set[str]) -> bool:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import is_dataclass, replace
+
 import pytest
 from fastapi.testclient import TestClient
 from test_pay_word import _bill, _file, _mail, _page
@@ -11,6 +13,11 @@ from controller_inbox.web import create_app
 VENDOR = ("Lakeside Supply", "ar@lakesidesupply.example")
 SAYS = "They give $8,000.00 as the balance: check which holds"
 BALANCE = "Friendly reminder, LS-4471 is due Monday. Net of credit CM-118 the balance is $8,000.00."
+
+
+def _billed_to(client):
+    paper = _file("LS-4471", "8420.50")
+    return replace(paper, content=paper.content + f"Bill to: {client}\n".encode()) if is_dataclass(paper) else paper.model_copy(update={"content": paper.content + f"Bill to: {client}\n".encode()})
 
 
 def _original(store, settings, body_extra=""):
@@ -75,3 +82,15 @@ def test_marking_the_invoice_done_leaves_no_balance_to_pay(store, settings):
     assert client.post("/api/mail/first/done", json={"done": True}).status_code == 200
     assert _rows(store, settings)[0]["totals"] == []
     assert not [row for row in _entry_tasks(store, settings) if row["status"] == "open" and not row.get("copy")]
+
+
+@pytest.mark.parametrize("words", [
+    "Invoice LS-4471 for this month is $600.00, due December 30.\n--\nPay your balance online at pay.lakeside.example", "December charges for invoice LS-4471: $600.00, due December 30. Balance forward: $0.00.",
+    "Phase 2 of invoice LS-4471 is complete. Amount due now $600.00. Contract balance after this: $5,000.00.", "Reminder that the second installment of invoice LS-4471, $600.00, is due December 30.",
+    "An additional freight charge of $600.00 is due on invoice LS-4471, on top of the balance already billed.", "Please pay $600.00 for invoice LS-4471 by December 30. Questions about your account balance? Call us.",
+    "Reminder for Maple Court LLC: balance on invoice LS-4471 is $600.00.",
+])
+def test_a_new_charge_that_speaks_of_a_balance_is_owed_too(store, settings, words):
+    _mail(store, settings, "first", "Invoice LS-4471", "See attached.", sender=VENDOR, days=6, files=[_billed_to("Harbor Rental LLC")])
+    _reminder(store, settings, body=words)
+    assert _rows(store, settings)[0]["totals"] == ["$9,020.50"]

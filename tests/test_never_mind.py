@@ -13,9 +13,9 @@ NOW = datetime(2027, 2, 22, 15, 0, tzinfo=timezone.utc)
 ASK = "Dana, please send me the P&L by Thursday."
 
 
-def after(store, settings, reply, ask=ASK):
+def after(store, settings, *replies, ask=ASK):
     settings = settings.model_copy(update={"mailbox": "dana@alderquay.example"})
-    for n, body in enumerate((ask, reply)):
+    for n, body in enumerate((ask, *replies)):
         raw = RawMessage(
             id=f"m{n}", subject="RE: Numbers" if n else "Numbers", sender_name="Raj Patel", sender_email="raj@alderquay.example", received_at=NOW + timedelta(days=n),
             body_text=body, body_preview="", has_attachments=False, attachments=[], internet_message_id=f"<m{n}@x>", conversation_id="c1",
@@ -60,3 +60,21 @@ def test_a_deadline_said_first_is_still_the_day(store, settings, line):
                      body_preview="", has_attachments=False, attachments=[], internet_message_id="<b@x>", threading={})
     due = [task.due_date for task in process_message(raw, store, settings, now=NOW).actions if task.source == "invoice"]
     assert due == (["2027-03-05"] if "closes" not in line else [None])  # what closes isn't said
+
+
+@pytest.mark.parametrize("reply", ["Never mind, I found the P&L.", "I have the P&L now, never mind.", "Never mind, Lee sent the P&L.", "Never mind, got the P&L from Lee.", "Never mind, I found the balance sheet."])
+def test_half_of_an_ask_taken_back_leaves_it_open(store, settings, reply):
+    assert after(store, settings, reply, ask="Dana, please send me the P&L and the balance sheet by Thursday.") == [("open", "2027-02-25")]
+
+
+@pytest.mark.parametrize("reply", ["Sorry, we do need it after all.", "Scratch that, send it.", "Disregard that, my mistake.", "Please disregard my previous email.", "Spoke too soon - we need it."])
+def test_asked_for_again_after_a_never_mind_is_open_again(store, settings, reply):
+    assert after(store, settings, "Never mind.", reply) == [("open", "2027-02-25")]
+    task = store.get_email("m0").actions[0]
+    assert "No longer needed" not in task.detail
+    assert not [one for one in store.get_email("m2").actions if one.status.value == "open"]
+
+
+@pytest.mark.parametrize("reply", ["Thanks!", "We don't need it after all.", "Never mind, really."])
+def test_other_words_after_a_never_mind_leave_it_closed(store, settings, reply):
+    assert after(store, settings, "Never mind.", reply) == [("done", "2027-02-25")]
