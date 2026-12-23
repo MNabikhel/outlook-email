@@ -1296,11 +1296,18 @@ def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _only_asked_again(done: dict[str, Any], bill: dict[str, Any]) -> bool:
-    """Whether what was marked done only asked again for this bill: a reminder that came later, without the same invoice file.
-    Marking a reminder done says nothing of the bill it asks about, which stays until it is marked done itself. Not one
-    set apart as long past due: the later one stood for it in the total."""
+    """Whether what was marked done, a later mail about this bill, says nothing of it being dealt with, so that the bill
+    stays until it is marked done itself: a reminder without the same invoice file, and, under the same invoice number,
+    a mail that brings no file where the bill has one, or one that gives another due day (it may be another charge).
+    Not a bill set apart as long past due: the later one stood for it in the total."""
     same_file = bool(bill["_sha256"] and bill["_sha256"] == done["_sha256"])
-    return bool(done.get("_reminds")) and not same_file and bill["group"] != "old" and pay_word._stamp(done["received_at"]) > pay_word._stamp(bill["received_at"])
+    if same_file or bill["group"] == "old" or pay_word._stamp(done["received_at"]) <= pay_word._stamp(bill["received_at"]):
+        return False
+    if done.get("_reminds"):
+        return True
+    if not (done["invoice"] and bill["invoice"]):
+        return False
+    return bool(bill["_sha256"] and not done["_sha256"]) or bool(done["due"] and bill["due"] and done["due"] != bill["due"])
 
 
 def _same_source(bill: dict[str, Any], other: dict[str, Any]) -> bool:
