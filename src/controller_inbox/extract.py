@@ -289,7 +289,7 @@ _LABEL_END = (
 OWED_RE = when_used(
     r"(?<![\w-])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
     r"(?P<label>(?:(?:total|net|current|invoice|outstanding|remaining|new|account)\s+){0,3}"
-    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|(?:amount|total)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable)(?:\s+this\s+(?:request|application|draw))?|(?:retainage|retention)\s+now\s+(?:due|payable))"
+    r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)(?:[ \t]+by[ \t]+you)?|(?:amount|total|balance)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable)(?:\s+this\s+(?:request|application|draw))?|(?:retainage|retention)\s+now\s+(?:due|payable)|now\s+(?:payable|to\s+pay))"
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -394,7 +394,7 @@ _ONE_HEADING = when_used(r"(?<![\w#])(?:" + "|".join(label for label, _under in 
 _HEADING_WORDS = when_used(r"(?:[\s|]+[A-Z][A-Za-z.&/#()'-]{0,20}(?!\w)){0,3}[\s|]+")
 # A total's label alone in a cell, its figure in a later one: "(empty) | (empty) | Invoice Total | 4,862.13".
 _TOTAL_CELL = when_used(
-    r"(?:(?:invoice|bill|credit|final|grand|order)\s+)?total(?:\s+(?:amount|invoice|payable|due))*|final\s+amount|(?:invoice|total|net)\s+amount|(?:amount|balance|net)\s+(?:due|payable|owing)|"
+    r"(?:(?:invoice|bill|credit|final|grand|order)\s+)?total(?:\s+(?:amount|invoice|payable|due))*|final\s+amount|(?:invoice|total|net)\s+amount|(?:amount|balance|net)\s+(?:due|payable|owing)(?:\s+by\s+you)?|now\s+(?:payable|to\s+pay)|"
     r"total\s+(?:for\s+)?this\s+invoice|(?:please\s+)?pay\s+this\s+amount|please\s+(?:pay|remit)", re.IGNORECASE)
 _MONEY_CELL = when_used(r"(?:" + _MARK + r"\s*)?-?(?:" + _FIGURE + r")(?:(?<=,\d\d)\s?\$)?", re.IGNORECASE)
 # What may follow such a label in its cell: "Balance due by 12/28/2026", "Total in USD".
@@ -407,7 +407,7 @@ _PAIR_LABEL = when_used(
     r"(?:invoice|inv\.?|bill|(?:(?:customer|cust\.?|client|your)\s+)?p\.?o\.?|purchase\s+order|credit\s+(?:memo|note))\s*(?:#|no\.?|num\.?|number)?|"
     r"(?:(?:invoice|inv\.?|bill(?:ing)?|issue)\s+)?date|(?:payment\s+)?due(?:\s+(?:date|by|on))?|date\s+due|"
     r"(?:pay(?:ment)?|remit|respond)\s+by|(?:sub-?\s?|grand\s+|invoice\s+)?total(?:\s+(?:amount\s+)?(?:due|payable))?|"
-    r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)|pay\s+this\s+amount|"
+    r"(?:(?:total|net|current|outstanding)\s+)?(?:amount|balance)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)(?:\s+by\s+you)?|balance\s+to\s+pay|now\s+(?:payable|to\s+pay)|pay\s+this\s+amount|"
     r"final\s+amount|(?:credit|final)\s+total|(?:invoice|total)\s+amount|net\s+(?:due|payable)|total\s+(?:for\s+)?this\s+invoice|"
     r"credit\s+limit|previous\s+balance|(?:total\s+)?policy\s+balance|minimum\s+(?:amount|payment)\s+due|payments?\s+received|deposits?\s+received|year[\s-]to[\s-]date",
     re.IGNORECASE,
@@ -2005,6 +2005,25 @@ def _this_invoice(text: str) -> float | None:
     return amounts.pop() if len(amounts) == 1 else None
 
 
+# A total's row under columns of net, tax and gross: what is owed is the gross, where the three add up.
+_GROSS_ROW = when_used(
+    r"^(?:[^|:\n]{0,30}:[ \t]*)?(?:(?:grand|invoice)[ \t]+)?total(?:[ \t]+(?:amount[ \t]+)?(?:due|payable))?[ \t]*"
+    r"\|[ \t]*net[^|:\n]{0,8}:[ \t]*[$€£]?([\d,]+\.\d\d)[ \t]*\|[ \t]*(?:vat|tax|gst)[^|:\n]{0,8}:[ \t]*[$€£]?([\d,]+\.\d\d)[ \t]*"
+    r"\|[ \t]*(?:gross|total)[^|:\n]{0,8}:[ \t]*[$€£]?([\d,]+\.\d\d)[ \t|]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _gross_total(text: str) -> tuple[float | None, set[float]]:
+    """The gross of the last total row laid out as net, tax and gross, and the row's other two figures."""
+    gross, parts = None, set()
+    for row in _GROSS_ROW.finditer(text):
+        net, tax, whole = (parse_amount(figure) or 0.0 for figure in row.groups())
+        if tax and abs(net + tax - whole) < 0.005:
+            gross, parts = whole, {net, tax}
+    return gross, parts
+
+
 def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[float | None, list[float]]:
     """What the text says is to be paid, and the figures it names as something else. ``figures`` is every amount read,
     with where it starts.
@@ -2044,6 +2063,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
         found = least
     if ends_in_credit(text):
         return None, not_owed  # what is owed is owed to you
+    gross, parts = _gross_total(text)
+    found = [(label, amount) for label, amount in found if amount not in parts]
     if not found:
         found = _left_in_table(text)
     if found:
@@ -2058,6 +2079,8 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
             return left[-1], not_owed
     if (part := _next_part(text, {amount for _at, amount in figures}, as_of)) is not None:
         return part[1], not_owed
+    if gross is not None:
+        return gross, not_owed
     under = [m.end() for m in _SUBTOTAL_RE.finditer(text)]
     if under:
         totals = [_figure(m) for m in _TOTAL_RE.finditer(text, under[-1])]
