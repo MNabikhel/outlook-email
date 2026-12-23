@@ -298,3 +298,14 @@ def test_a_clock_set_back_does_not_put_a_digest_of_a_day_to_come_first(office):
     assert services.digest_view(office.store, date(2026, 9, 28))["current"] == "2026-09-25"
     assert services.digest_view(office.store, WEDNESDAY, "2026-09-25")["current"] == "2026-09-25"  # asked for by name
     assert services.digest_view(office.store, date(2026, 9, 21))["current"] == "2026-09-25"  # none as old: the newest
+
+
+def test_a_week_across_new_year_says_both_years(desk, page):
+    """"December 28 – January 3, 2027" reads as a December still to come."""
+    page.goto(f"{desk.url}/app/calendar?view=week&date=2027-01-01")
+    title = page.locator(".cal-title")
+    title.filter(has_text="January 3").wait_for()
+    assert "December 28, 2026 – January 3, 2027" in title.text_content()
+    for day, said in (("2026-09-30", "September 28 – October 4, 2026"), ("2026-12-22", "December 21 – 27, 2026")):
+        page.goto(f"{desk.url}/app/calendar?view=week&date={day}")
+        title.filter(has_text=said).wait_for()
