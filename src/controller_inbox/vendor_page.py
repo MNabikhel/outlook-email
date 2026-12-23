@@ -424,7 +424,8 @@ def _owed(rows: list[dict[str, Any]], groups: list[dict[str, Any]]) -> dict[str,
 
 
 def _named(bill: dict[str, Any]) -> str:
-    return " · ".join(part for part in (bill["pay_app"], bill["invoice"]) if part) or "No number"
+    named = " · ".join(part for part in (bill["pay_app"], bill["invoice"]) if part) or "No number"
+    return f"{named}, billed to {bill['billed_to']}" if bill.get("billed_to", "") else named
 
 
 def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str) -> dict[str, Any]:
@@ -461,7 +462,7 @@ def _odd(bill: dict[str, Any], every: list[dict[str, Any]]) -> str:
     before: dict[Any, float] = {}
     for other in sorted(every, key=lambda other: other["received_at"] or "", reverse=True):
         if ((other["received_at"] or "") < (bill["received_at"] or "") and other["amount"] and other["amount"] > 0 and other["currency"] == bill["currency"]
-                and vendors.plain(other["prints"]) == vendors.plain(bill["prints"]) and not (other["pay_app"] or other["via"] or other["caution"] or other["replaced"])
+                and vendors.plain(other["prints"]) == vendors.plain(bill["prints"]) and not invoices.other_customer(other.get("billed_to", ""), bill.get("billed_to", "")) and not (other["pay_app"] or other["via"] or other["caution"] or other["replaced"])
                 and other["mark"] != "not_bill" and other["copy_of"] is None and invoice_key(other["invoice"]) != (invoice_key(bill["invoice"]) or "-")):
             before.setdefault((invoice_key(other["invoice"]) or other["id"], other["amount"]), other["amount"])
     amounts = list(before.values())[:EARLIER]
@@ -499,7 +500,8 @@ def _twice(rows: list[dict[str, Any]], days: _Days) -> list[dict[str, Any]]:
     by: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
     for bill in rows:
         if bill["invoice"] and bill["mark"] != "not_bill":
-            by[invoice_key(bill["invoice"])].setdefault(bill["id"], bill)
+            # Two customers may have the same number: that is no bill come twice.
+            by[invoice_key(bill["invoice"]), bill.get("billed_to", "").casefold()].setdefault(bill["id"], bill)
     out = []
     for same in by.values():
         if len(same) > 1:

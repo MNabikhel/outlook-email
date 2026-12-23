@@ -6,7 +6,7 @@ from datetime import date, datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, on_hold, services, web
+from controller_inbox import bills, on_hold, services, vendor_page, web
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -95,3 +95,11 @@ def test_a_customer_with_and_in_its_name_is_still_a_customer(store, settings, mo
     monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
     said = Talk(TestClient(web.create_app(settings, store)))("what do we owe for Cedar and Finch Studio?")
     assert "Billed to" in said and "$90.00 to pay" in said
+
+
+def test_the_vendors_page_does_not_say_two_customers_bills_came_twice(store, settings):
+    _waste(store, settings, BAKERY, days=2)
+    _waste(store, settings, DENTAL)
+    page = vendor_page.page(store, settings, "greenpointwaste.com", TODAY)
+    assert page["twice"] == []
+    assert sorted(row["number"] for row in page["bills"]) == [f"2001, billed to {name}" for name in (BAKERY, DENTAL)]
