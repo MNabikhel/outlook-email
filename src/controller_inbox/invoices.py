@@ -453,6 +453,13 @@ _OTHER_DAY = when_used(
     r"\b(?:due|through|thru|period|deliver\w*|ship\w*|service|order\w*|start\w*|end\w*|until|valid|expir\w*|paid|pay\w*|dates?|from|to|by|on|week|work\w*|rent\w*|pick\w*|return\w*|received|complet\w*|install\w*|visit|as\s+of|po|contract|ticket|permit)\b|\d", re.I)
 
 
+# A header table as a PDF's columns are read ("Bill To | Date | INVOICE: 11/12/2026"): the cell says "Date" and no more.
+_DATE_CELL = when_used(r"(?:^|[|:])[ \t]*(?:invoice[ \t]+)?date[ \t]*\|[^|:\n]{0,60}:[ \t]*(" + _ANY_DATE + r")[ \t]*(?=\||$)", re.I | re.M)
+# A scan's line, where the customer and the date stand side by side with one space: "Harbor LLC Date 11/17/2026".
+_DATE_AFTER_NAME = when_used(r"([^\n|:]{0,60}?)[ \t]+Date[ \t]+(" + _ANY_DATE + r")[ \t]*", re.I)
+_NOT_THE_PAPERS = when_used(r"\b(?:effective|expir\w*|issue|birth|hire|ship\w*|due|see|the|a)\b", re.I)
+
+
 def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
     """Whether "dated" or "sent on" at ``at`` is said of the invoice, not of the contract or the letter named last before it."""
     before = re.split(r"\n[ \t]*\n", text[max(0, at - 200) : at])[-1]
@@ -477,6 +484,8 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
             if match.group(0).lower().startswith("dated") and not _its_own_date(text, match.start()):
                 continue
             yield match.group(1)
+        for match in islice(_DATE_CELL.finditer(text[:4000]), 20):
+            yield match.group(1)
 
     def plain() -> Iterable[str]:
         for match in _PLAIN_DATE.finditer(text):
@@ -497,6 +506,9 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         # "Ridgeline Build                         9/21/26": beside who it is billed to, with nothing to say it is another day.
         for line in [line for line in text[:4000].split("\n") if line.strip()][:12]:
             if len(line) < 200 and (match := _DATE_AT_END.fullmatch(line)) and not _OTHER_DAY.search(match.group(1)):
+                yield match.group(2)
+        for line in [line for line in text[:4000].split("\n") if line.strip()][:12]:
+            if (match := _DATE_AFTER_NAME.fullmatch(line)) and not _OTHER_DAY.search(match.group(1)) and not _NOT_THE_PAPERS.search(match.group(1)):
                 yield match.group(2)
 
     def said() -> Iterable[str]:
@@ -912,7 +924,7 @@ def of_file(att: AttachmentRecord, received: date) -> ExtractedFields:
     if plain_bills.REASON in att.classification_reasons and not fields.taught:
         from controller_inbox import asked_sums
 
-        asks = asked_sums.on_paper(att.filename, att.extracted_text or "", as_of=received, need_day=False)
+        asks = asked_sums.on_paper(att.filename, on_show(att.extracted_text or ""), as_of=received, need_day=False)
         if asks is not None:
             fields = replace(fields, payable=asks.amount, due_dates=[asks.due] if asks.due else fields.due_dates, invoice_numbers=fields.invoice_numbers or ([asks.number] if asks.number else []))
     parts = _parts(replace(att, extracted_fields=fields), received)

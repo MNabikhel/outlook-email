@@ -20,7 +20,7 @@ from controller_inbox import answer_check, documents, table_lookup, trick_shapes
 from controller_inbox.actions import BANK_CHANGE_HELD, CARRIED_SUMMARY, FOLLOWS_SUMMARY, HANDING_ON_RE, HELD_FOR, VERIFY_TITLE, held_words, received_day, tasks_before
 from controller_inbox.classify import QUOTE_START_RE
 from controller_inbox.clock import day_words
-from controller_inbox.extract import extraction_failed
+from controller_inbox.extract import extraction_failed, on_show, reads_as_credit
 from controller_inbox.file_kinds import not_read
 from controller_inbox.fraud import attachments_locked
 from controller_inbox.models import (
@@ -94,7 +94,7 @@ def script_folder(category: DocumentType, importance: Importance, flags: list[st
         return "important"  # what it asks isn't known: only Outlook opens it
     if {"bank_change_caution", "gift_card_request", "call_first", "follows_held_mail"} & set(flags):
         return "important"  # there is a call to make before any money goes
-    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you"} & set(flags):
+    if category != DocumentType.NEWSLETTER and {"asks_you", "act_by", "answers_you", "pay_list"} & set(flags):
         return "important"  # whatever it is about, someone waits for the reader
     if "worth_a_look" in flags:
         return "important"  # the rules saw nothing to do, and its words read otherwise (worth_a_look.py)
@@ -126,10 +126,14 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
         or trick_shapes.words_for(email.flags)
     ):
         return line
-    unread = [
-        att.filename for att in email.attachments
-        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _locked_zip(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip())
-    ]
+    if why := _why_no_amount(email):
+        line = f"{line}{'' if line.endswith(('.', '!', '?', '…')) else '.'} {why}".lstrip(". ")
+    unread = []
+    for att in email.attachments:
+        inside = _damaged_inside(att.extracted_text)
+        unread += inside
+        if extraction_failed(att.extracted_text) or not_read(att.extracted_text) or _locked_zip(att.extracted_text) or (not att.size_bytes and not (att.extracted_text or "").strip()):
+            unread.append(att.filename)
     if not unread:
         return line
     what, them = (unread[0], "it") if len(unread) == 1 else (f"{len(unread)} of its files", "them")
@@ -140,6 +144,45 @@ def script_summary(email: EmailRecord, said: str | None = None) -> str:
 def _locked_zip(text: str) -> bool:
     """A zip's own text, naming a file in it that wasn't opened for its password (``extract.zip_text``)."""
     return (text or "").startswith("[Zip file with ") and "(password-protected)" in text
+
+
+_DAMAGED_ENTRY = when_used(r"(?m)^- (.+) \(damaged\)$")
+
+
+def _damaged_inside(text: str) -> list[str]:
+    """The files a zip's own text says are damaged, so weren't unpacked (``extract.zip_text``)."""
+    text = text or ""
+    return _DAMAGED_ENTRY.findall(text) if text.startswith("[Zip file with ") else []
+
+
+_A_TOTAL = r"(?:grand total|invoice total|total ttc|total(?: amount)?(?: due)?|amount due|balance due)"
+_CELL_NAME = r"[A-Z]{1,3}\d{1,7}"
+# A total a sheet shows only as its formula: after its label (blank cells between them), or under it as a heading.
+_NAMED_CELL = _CELL_NAME + r"(?: \([^)\n]*\))?:[ \t]*"
+_TOTAL_UNWORKED = when_used(
+    r"(?im)(?:(?:^|\|)[ \t]*" + _NAMED_CELL + _A_TOTAL + r"[ \t]*:?[ \t]*(?:\|[ \t]*" + _NAMED_CELL + r"not listed[ \t]*)*\|[ \t]*" + _NAMED_CELL
+    + r"|(?:^|\|)[ \t]*" + _CELL_NAME + r" \(" + _A_TOTAL + r"\):[ \t]*)=[^|\n]*(?=\||$)"
+)
+# A credit's total in brackets: "Total Credit (405.94)".
+_CREDIT_IN_BRACKETS = when_used(
+    r"(?i)(?<![\w-])(?<!sub )(?:credit total|total(?: credit)?(?: amount)?|amount of credit)[ \t]*:?[ \t]*"
+    r"(?:\|[ \t]*(?:" + _CELL_NAME + r"(?: \([^)\n]*\))?:[ \t]*)?)?\([ \t]*([$€£]?[ \t]?\d[\d,]*\.\d\d)[ \t]*\)"
+)
+
+
+def _why_no_amount(email: EmailRecord) -> str:
+    """Why a bill or credit memo shows no amount, where its files say why."""
+    bills = {DocumentType.AP_INVOICE, DocumentType.AR_INVOICE, DocumentType.CREDIT_MEMO}
+    if email.category not in bills or email.extracted.primary_amount is not None:
+        return ""
+    texts = [(att.filename, on_show(att.extracted_text or "")) for att in email.attachments]
+    for name, text in texts:
+        if _TOTAL_UNWORKED.search(text):
+            return f"No amount: the total in {name} is a formula with no saved value. Open it, save it and ask for that copy."
+    for _name, text in texts:
+        if reads_as_credit(text) and len(found := set(_CREDIT_IN_BRACKETS.findall(text))) == 1:
+            return f"No amount to pay: it is a credit of ({found.pop()})."
+    return ""
 
 
 def _line(email: EmailRecord, said: str | None) -> str:
@@ -154,6 +197,8 @@ def _line(email: EmailRecord, said: str | None) -> str:
         return f"{lead} (Passes on an email held as possible payment fraud.)".strip()
     if "follows_held_mail" in email.flags:
         return FOLLOWS_SUMMARY
+    if "paid_another_way" in email.flags:
+        return "Asks for payment to go another way than before. Confirm by phone with a number you already have before any money or bank details are sent."
     if "bank_change_caution" in email.flags:
         return "Bank details may have changed. Confirm by phone with a number you already have before any payment."
     if "not_read" in email.flags:

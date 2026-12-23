@@ -10,8 +10,8 @@ from types import SimpleNamespace
 from typing import Protocol
 
 from controller_inbox import cancelled, company, invoices, long_scans, mail_asks, mail_words, payapp, plain_bills, trouble, who_owes, worth_a_look
-from controller_inbox.actions import extract_actions, held_words, keep_task_status, received_day, tasks_before
-from controller_inbox.classify import QUOTE_START_RE, Classification, classify_document, classify_email, is_data_file, normalize_text, own_words
+from controller_inbox.actions import asks_to_pay_a_list, extract_actions, held_words, keep_task_status, received_day, tasks_before
+from controller_inbox.classify import QUOTE_START_RE, Classification, asks_no_sum, classify_document, classify_email, is_data_file, normalize_text, own_words
 from controller_inbox.clock import aware_utc, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.documents import MAX_TEXT, cap
@@ -231,6 +231,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         ),
     )
     _say_what_for(classified_email, check, verdicts)
+    _flag_list_to_pay(classified_email, raw, [att for att, _kind in own_filed], said, ctx.ours, check)
     if classified_email.document_type == DocumentType.AP_INVOICE and not _brings_a_bill(att_classifications):
         fields = merged_fields = invoices.of_words(fields, clean.subject, said, anchor)
 
@@ -385,6 +386,15 @@ def _brings_a_bill(kinds: list[Classification]) -> bool:
     return any(kind.document_type == DocumentType.AP_INVOICE for kind in kinds)
 
 
+def _flag_list_to_pay(classified, email, files: list[AttachmentRecord], said: str, ours: Collection[str], check) -> None:
+    """Flag a colleague's email that asks for what is on its workbook or CSV to be paid, without saying "please pay"."""
+    if (
+        check.level != "high" and company.likely(email, ours) and any(is_data_file(att.filename, att.content_type) for att in files)
+        and asks_to_pay_a_list(own_words(said or ""))
+    ):
+        classified.flags.append("pay_list")
+
+
 def _said_owed(email, subject: str, said: str, fields: ExtractedFields, check, kinds: list[Classification], ours: Collection[str], sent) -> plain_bills.PlainBill | None:
     """The bill an email is in plain words (plain_bills.py), when no file of it is one. None for mail the fraud check holds or
     doubts, or that passes such mail on: that is handled as it is."""
@@ -508,6 +518,9 @@ def _email_fields(att: AttachmentRecord, document_type: DocumentType) -> Extract
         fields = replace(fields, due_dates=[])  # those of the invoices on it: the statement itself has none
     if document_type in _NOTHING_OWED and is_data_file(att.filename, att.content_type) and "total" not in fields.taught:
         # A report, a schedule or a list: its totals are sales, hours or balances, and no amount that is owed.
+        return replace(fields, amounts=[], payable=None, not_owed=[], currencies={})
+    if document_type not in ASKS_TO_BE_PAID and "total" not in fields.taught and asks_no_sum(att.extracted_text or ""):
+        # A credit application's bank balance or a budget's total is no amount that is owed.
         return replace(fields, amounts=[], payable=None, not_owed=[], currencies={})
     if fields.payable is None:
         return fields
@@ -1355,6 +1368,7 @@ def score_again(
     )
     kept = [flag for flag in email.flags if flag in VERDICT_FLAGS | {"model_said_bank_change"}]
     _say_what_for(classified, check, kept)
+    _flag_list_to_pay(classified, email, files, said, ours, check)
     if classified.document_type == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
         email.extracted = invoices.of_words(email.extracted, email.subject, said or "", anchor)  # its files' figures stay with its own
         fields = fields if check.passes_on else email.extracted

@@ -479,7 +479,8 @@ def test_mail_held_while_the_mail_is_indexed_isnt_given_to_the_model(store, sett
     order = sorted(store.list_emails(limit=50), key=lambda email: email.id == budget.id)  # that one last
     semantic.index_mail(store, settings, emails=order)
     assert len(given) > 3 and not any("SECRETWORD" in text for batch in given for text in batch)
-    assert any(budget.subject in text for batch in given for text in batch), "by its subject and sender only"
+    said = [text for batch in given for text in batch]
+    assert any(fraud.HELD_SUBJECT in text for text in said) and not any(budget.subject in text for text in said), "a subject with a figure in it isn't said"
 
 
 def test_a_vector_made_of_mail_held_meanwhile_isnt_kept(store, settings, mail, server, monkeypatch):

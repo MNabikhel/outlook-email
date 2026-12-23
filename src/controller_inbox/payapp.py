@@ -25,6 +25,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from controller_inbox import company
+from controller_inbox.documents import HIDDEN_TEXT_RE
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields, Importance
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
@@ -427,7 +428,7 @@ def read(text: str) -> dict[str, Any] | None:
     """The pay application in a file's text, or None when it holds none (a lien waiver, a blank form, an invoice that
     names one). ``read`` says how well its lines were read: "all" (they fit the form's sums), "wrong" (each was read for
     certain and they don't), "scan" (a scan whose figures don't fit as read) or "some"."""
-    found = _read(text or "")
+    found = _read(HIDDEN_TEXT_RE.sub("", text or ""))  # words hidden in a Word document are no figures of it
     return copy.deepcopy(found) if found else None
 
 
