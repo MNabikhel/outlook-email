@@ -6,6 +6,7 @@ from datetime import date
 
 import pytest
 
+from controller_inbox import asked
 from controller_inbox.extract import asked_by
 from controller_inbox.models import DocumentType
 from test_mail_kinds import VENDOR, bills, drop, tasks  # noqa: F401
@@ -50,3 +51,40 @@ def test_before_the_bank_holiday_is_the_last_working_day_before_it(said, sent, d
 def test_the_task_for_it_has_the_day(drop):  # noqa: F811
     email = drop("Retention", "Can you chase Kestrel Homes for the retention on the Meadow job before the bank holiday?", sender="Laura Grant <laura@harborpointgroup.com>", day=21)
     assert [item.due_date for item in email.actions] == ["2026-12-24"]
+
+
+@pytest.mark.parametrize(
+    ("subject", "body", "sender"),
+    [
+        ("Direct Debit reminder", "Reminder: £642.18 will be collected by Direct Debit tomorrow.", "Severn Energy <billing@severnenergy.co.uk>"),
+        ("Your electricity bill", "Your bill for February is £642.18 including VAT. We will collect it by Direct Debit on 1 April. There is nothing you need to do.", "Severn Energy <billing@severnenergy.co.uk>"),
+        ("Direct Debit advance notice", "We will take £88.40 from your account by Direct Debit on or after 6 April.", "Wessex Water <ebill@wessexwater.co.uk>"),
+        ("Business rates 2027/28", "Your business rates bill for 2027/28 is £9,600.00, payable in 10 monthly instalments of £960.00 by Direct Debit starting 1 April.", "Poole Council <rates@poole.example.gov.uk>"),
+    ],
+)
+def test_a_direct_debit_notice_asks_nothing_of_you(drop, bills, subject, body, sender):  # noqa: F811
+    email = drop(subject, body, sender=sender)
+    assert email.id not in bills() and tasks(email) == [], (email.category, email.flags, tasks(email))
+
+
+def test_a_direct_debit_that_failed_is_still_yours(drop):  # noqa: F811
+    email = drop("Direct Debit failed", "We could not collect £88.40 by Direct Debit. Please pay by 30 December.", sender="Wessex Water <ebill@wessexwater.co.uk>")
+    assert tasks(email)
+
+
+def test_no_action_for_you_is_no_task(drop):  # noqa: F811
+    email = drop("Drawings", "Hi Dana, the revised drawings are on their way to Tom. No action for you. Happy Christmas!", sender="Nadia Brown <nadia@meadowarchitects.co.uk>")
+    assert tasks(email) == []
+
+
+@pytest.mark.parametrize(
+    ("zone", "typed", "read"),
+    [
+        ("Europe/London", "What's due by 03/04/2027?", "What's due by 3 April 2027?"),
+        ("Europe/London", "bills due before 1/4", "bills due before 1 April"),
+        ("America/Toronto", "What's due by 03/04/2027?", "What's due by 03/04/2027?"),
+        ("Europe/London", "What is invoice 3/4 about?", "What is invoice 3/4 about?"),
+    ],
+)
+def test_a_date_typed_to_the_chat_is_read_day_first_in_the_uk(zone, typed, read):
+    assert asked.day_first_dates(typed, zone) == read

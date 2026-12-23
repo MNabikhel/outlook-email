@@ -839,6 +839,14 @@ _PAYS_ITSELF = when_used(
     r"\b(?:card|visa|mastercard|amex)\s+(?:on\s+file|(?:ending\s+)?(?:in\s+|with\s+)?[*x.]*\d{4})\s+will\s+be\s+(?:charged|billed)\b(?!\s+(?:only|if|unless)\b)",
     re.IGNORECASE,
 )
+# A UK Direct Debit notice: "will be collected by Direct Debit", "we will take £88.40 from your account by Direct Debit",
+# "payable in 10 monthly instalments of £960.00 by Direct Debit". Not of a numbered invoice, which is still to be entered.
+_BY_DIRECT_DEBIT = when_used(
+    r"\bwill\s+be\s+(?:collected|taken|debited|paid)\b(?:[^.;]|\.(?=\d)){0,60}?\b(?:by|via)\s+direct\s+debit\b|"
+    r"\b(?:we\s+will|we'll)\s+(?:collect|take|debit)\b(?:[^.;]|\.(?=\d)){0,80}?\b(?:by|via)\s+direct\s+debit\b|"
+    r"\binstal+ments?\b(?:[^.;]|\.(?=\d)){0,60}?\bby\s+direct\s+debit\b",
+    re.IGNORECASE,
+)
 _NOT_ENROLLED = when_used(r"\bnot\s+(?:\w+\s+)?enrolled\b|\bto\s+(?:be\s+)?enroll|\benroll\s+(?:in|now|today)\b|\bsign\s+up\b|\bset\s+up\b|\bsave\b|\bavoid\b|\bswitch\b|\b(?:cancel\w*|ends|ended|failed|declined|starts?|begins?)\b|\bnext\s+(?:bill|statement)\b", re.IGNORECASE)
 
 
@@ -856,8 +864,10 @@ def charge_failed(subject: str, own: str) -> bool:
 def pays_itself(own: str) -> bool:
     """Whether a bill's notice says it is paid without anyone doing it: AutoPay is on, or the bank account is debited.
     Not an offer to sign up for it, nor a payment that failed."""
+    text = _straight(own)
+    numbered = bool(re.search(r"(?i)\binvoice\b", text))
     return any(
-        _PAYS_ITSELF.search(part) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in sentences(_straight(own))
+        (_PAYS_ITSELF.search(part) or (not numbered and _BY_DIRECT_DEBIT.search(part))) and not _A_CONDITION.search(part) and not _NOT_ENROLLED.search(part) for part in sentences(text)
     )
 
 
@@ -1312,6 +1322,7 @@ def from_a_machine(sender: str) -> bool:
 
 _NOTHING_WANTED = when_used(
     r"\bno\s+(?:further\s+|other\s+)?(?:action|reply|response|decision|approval|payment)\s+(?:is\s+|are\s+)?(?:needed|required|necessary)\b|\b(?:don't|do\s+not)\s+(?:need|have)\s+to\s+do\s+(?:anything|a\s+thing)\b|"
+    r"\bno\s+action\s+(?:for\s+you\b|on\s+your\s+(?:part|side|end)\b)|"
     r"\bnothing\s+(?:else\s+|more\s+|further\s+)*(?:for\s+you\s+to\s+do|(?:is\s+)?(?:needed|required)|(?:that\s+)?you\s+(?:need|have)\s+to\s+do|(?:i|we)\s+need)\b|"
     r"\bnothing\s+(?:(?:else|more|further|left)\s+)+to\s+do\b|\bno\s+need\s+to\s+(?:reply|respond|do\s+anything)\b|\bfor\s+your\s+(?:own\s+)?(?:records?|files?|information|reference)\b|\b(?:just|only)\s+for\s+your\s+(?:\w+\s+)?(?:files?|folder|records?|binder)\b|^\W*for\s+your\s+(?:\w+\s+)?(?:folder|binder)\b|\bkeep\s+(?:this|it|a\s+copy)\b" + _REST + r"{0,40}\brecords\b|"
     r"\byou're\s+all\s+set\b|\b(?:we're|you're)\s+(?:all\s+)?(?:caught\s+up|square)\b|\bthis\s+is\s+(?:just\s+)?(?:an?\s+)?(?:fyi|courtesy\s+copy)\b|\b(?:just|only)\s+(?:so\s+(?:that\s+)?you\s+(?:know|have\s+it)|an?\s+fyi|fyi)\b",
