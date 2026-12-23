@@ -1212,6 +1212,9 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 # A number that stays the same every month is an account number: each month's bill is owed.
                 for other in (bill, *matching):
                     other["note"] = other["note"] or SAME_NUMBER
+            elif filed := next((other for other in theirs if _gives_a_lower_balance(bill, other)), None):
+                _say_the_balance(bill, filed)
+                continue
             elif theirs and None in (bill["amount"], *(other["amount"] for other in theirs)):
                 bill["note"] = "Same invoice number as another bill: check it isn't the same one"
             elif theirs:
@@ -1241,6 +1244,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             if made and any(bill["_from"] and bill["_from"] == place for number, found in done.items() if _made_from(key, number) for place, _sha256, _names in found):
                 bill["note"] = "You marked the invoice this one corrects done: check it isn't paid already"
     # "GC-1180R" beside "GC-1180": the retainage on it, or GC-1180 again, corrected. The invoice says which, or nobody does.
+    _mark_balances_that_only_mention(store, bills)
     families: dict[str, list[str]] = defaultdict(list)
     for key in by_number:
         families[_first_number(key)].append(key)
@@ -1259,6 +1263,40 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     # "CP-5521-R" marked done: it is read too, to tell whether it took the place of the CP-5521 on the list.
     ended = {email_id for number, _address, _sha256, email_id in every_done if any(_made_from(number, older) for older in families.get(_first_number(number), ()))}
     return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed | ended
+
+
+_BALANCE = when_used(r"\bbalance\b", re.I)
+
+
+def _gives_a_lower_balance(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
+    """Whether a later mail with no file, that reminds or names a balance, gives less than the invoice on file under the
+    same number: it isn't a second bill, and which sum holds is for you to check. Not a corrected invoice, and not the
+    rest after a part payment that adds up (_pays_part)."""
+    return bool(
+        filed["_sha256"] and not bill["_sha256"] and not bill["_corrects"] and (bill["_reminds"] or _BALANCE.search(bill["_words"]))
+        and bill["_from"] and bill["_from"] == filed["_from"] and bill["received_at"] > filed["received_at"] and bill["currency"] == filed["currency"]
+        and None not in (bill["amount"], filed["amount"]) and 0 < bill["amount"] < filed["amount"]
+        and not invoices.other_customer(bill["_for"], filed["_for"]) and not _pays_part(bill, filed, ())
+    )
+
+
+def _say_the_balance(bill: dict[str, Any], filed: dict[str, Any]) -> None:
+    said = f"They give {fmt_money(bill['amount'], symbol=symbol_for(bill['currency']))} as the balance: check which holds"
+    bill["counted"], bill["note"], bill["_copy_of"] = False, said, (filed["id"], filed["key"])
+    filed["note"] = ". ".join(part for part in (filed["note"], said) if part)
+
+
+def _mark_balances_that_only_mention(store: Store, bills: list[dict[str, Any]]) -> None:
+    """The same of a reminder whose words name the invoice ("LS-4471 is due Monday") with no number read from them."""
+    for bill in bills:
+        if not bill["counted"] or bill["invoice"]:
+            continue
+        named = [
+            filed for filed in bills
+            if filed["counted"] and len(filed["invoice"]) >= 4 and re.search(rf"(?<![\w-]){re.escape(filed['invoice'])}(?![\w-])", bill["_words"], re.I)
+        ]
+        if len(named) == 1 and named[0]["id"] not in store.different_bills(bill["id"]) and _gives_a_lower_balance(bill, named[0]):
+            _say_the_balance(bill, named[0])
 
 
 def _printed_weeks_apart(bill: dict[str, Any], other: dict[str, Any]) -> bool:
