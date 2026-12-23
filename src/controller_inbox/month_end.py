@@ -408,7 +408,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
             continue  # only the held email's words asked for it
         if task.source == "list":  # each line is its own thing to do, with its own day
             groups["lists"].append(
-                _row("open", email.id, task.title, email.sender_name or email.sender_email, day=came.isoformat(), came=_short(came), why=f"{task.title}, due {day_words(task.due_date, today)}" if task.due_date else task.title))
+                _row("open", email.id, f"list-{task.id}", email.sender_name or email.sender_email, day=came.isoformat(), came=_short(came), why=f"{task.title}, due {day_words(task.due_date, today)}" if task.due_date else task.title))
             shown.add(task.email_id)
             continue
         # "Review and approve expense report" is an approval asked for; receipts to record are not.

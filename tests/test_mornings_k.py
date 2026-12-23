@@ -90,3 +90,16 @@ def test_sorting_the_mail_again_changes_nothing_more(store, settings, then):
         conn.execute("UPDATE emails SET read_version = 0")
     sort_again.run(store, settings, now=ASKED + timedelta(days=3))
     assert [(task.title, task.due_date, task.status, task.source) for task, _email in store.list_actions(status=None)] == before
+
+
+def test_a_tick_on_one_line_of_a_close_calendar_is_that_lines_alone(store, settings):
+    from controller_inbox import month_end
+
+    mail(store, settings, "cal", "Close calendar:\n- Bank recs: Wed 3/3 (Dana)\n- Flux commentary: Fri 3/5 (Dana)\n", subject="Close calendar", sender=LENA)
+    today = (ASKED + timedelta(days=8)).date()
+    february = ASKED.date().replace(day=1)
+    page = month_end.board(store, settings, today, february)
+    rows = [row for _section, row in month_end.rows_of(page)]
+    month_end.mark(store, settings, today, page["month"], rows[0]["item"], ticked=True)
+    after = [row for _section, row in month_end.rows_of(month_end.board(store, settings, today, february))]
+    assert [row["ticked"] for row in after] == [True, False]
