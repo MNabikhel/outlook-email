@@ -419,7 +419,8 @@ _AND_IS_IT_LATE = when_used(
 # "What bills do I have to pay?", "what do we need to pay?", "list my bills": every bill to pay, as the page has them. Only
 # the whole question: a vendor, a day or an amount said with it has its own answer.
 _WHAT_TO_PAY = when_used(
-    rf"\W*(?:(?:what|which)\s+(?:{_BILLS}\s+)?(?:do|must)\s+(?:i|we)\s+(?:(?:have|need|got)\s+to\s+)?pay|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my|our)\s+{_BILLS})"
+    rf"\W*(?:(?:what|which)\s+(?:{_BILLS}\s+)?(?:do|must)\s+(?:i|we)\s+(?:(?:have|need|got)\s+to\s+)?pay|(?:list|show)(?:\s+me)?\s+(?:all\s+)?(?:of\s+)?(?:my|our)\s+{_BILLS}"
+    r"|(?:is\s+there\s+)?anything\s+(?:i|we)\s+(?:have|need|got)\s+to\s+pay|what(?:['’]?s|\s+is)\s+waiting\s+(?:for\s+payment|to\s+be\s+paid))"
     r"(?:\s+(?:right\s+)?now)?\W*", _I)
 
 
