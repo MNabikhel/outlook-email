@@ -31,7 +31,14 @@
         el.addEventListener("click", () => (go(), act()));
         return el;
       };
-      box.append(button("Undo", "", undo), button("×", "Dismiss", () => {}));
+      // z presses it too (below), and it says so.
+      const taken = button("Undo ", "", undo);
+      const key = document.createElement("kbd");
+      key.textContent = "z";
+      key.setAttribute("aria-hidden", "true");
+      taken.setAttribute("aria-keyshortcuts", "z");
+      taken.append(key);
+      box.append(taken, button("×", "Dismiss", () => {}));
     }
     box.onpointerenter = box.onfocusin = undo && (() => clearTimeout(toast.timer));
     box.onpointerleave = box.onfocusout = undo && (() => wait(3000));
@@ -2298,6 +2305,15 @@
         return;
       }
       if (closeHistory() || (inChat && closeChat()) || closePreview() || (!chatWindow && closeChat())) event.preventDefault();
+      return;
+    }
+    // z is the Undo of the message while it is up, as in the workspace. Never while typing, or in the chat.
+    if (event.key.toLowerCase() === "z" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !isTyping(event.target) && !chat?.contains(event.target)) {
+      const undo = $("#toast:not([hidden]) button[aria-keyshortcuts='z']");
+      if (undo) {
+        event.preventDefault();
+        if (!event.repeat) undo.click();
+      }
       return;
     }
     // With a preview open the search box is behind it: its draft or correction isn't lost to a "/".

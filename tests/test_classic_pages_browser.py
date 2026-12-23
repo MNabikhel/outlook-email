@@ -1229,6 +1229,28 @@ def test_done_from_the_keyboard_goes_on_to_the_next_rows_button(desk, page, path
     assert page.url == was and (at["tag"], at["words"]) == ("BUTTON", "Done") and at["row"] != after
 
 
+def test_z_undoes_while_the_message_is_up(desk, page):
+    page.goto(desk.url + "/folder/important")
+    row = page.locator(".mail tbody tr[id]").filter(has=page.locator("form button")).first
+    id = row.get_attribute("data-email")
+    press_and_wait(page, row.locator("form button"))
+    undo = page.locator("#toast").get_by_role("button", name="Undo", exact=True)
+    assert undo.locator("kbd").inner_text() == "z" and undo.get_attribute("aria-keyshortcuts") == "z"
+    # Not while typing: a z in the search box is a letter.
+    page.locator(".top-search input").focus()
+    page.keyboard.press("z")
+    page.wait_for_timeout(300)
+    assert page.locator(".top-search input").input_value() == "z" and desk.store.is_done(id)
+    page.locator("main#main").focus()
+    page.keyboard.press("Control+z")
+    page.wait_for_timeout(300)
+    assert desk.store.is_done(id)
+    with page.expect_navigation():
+        page.keyboard.press("z")
+    page.wait_for_selector("#toast:not([hidden])")
+    assert _toast(page).startswith("Put back: ") and not desk.store.is_done(id)
+
+
 @pytest.mark.parametrize("path, button, words", [
     ("/", ".focus-list > .focus-item form[action*='/done'] button, .focus-list > .focus-item form[action*='/complete'] button", "Done"),
     ("/bills", ".mail.bills button[value=not_bill]", "Not a bill"),
