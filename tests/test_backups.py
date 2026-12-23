@@ -539,3 +539,22 @@ def test_the_window_opens_a_database_damaged_only_in_part_when_there_is_no_copy(
     damage_in_part(desk.db_path)
     backups._leave_note(desk)
     assert window.open() is not None and window.told == []
+
+
+def test_a_side_file_sqlite_tidies_away_meanwhile_doesnt_stop_the_copy(settings, store, tmp_path, monkeypatch):
+    """SQLite deletes the "-wal" file beside the database when the last page using it closes: between seeing it and
+    measuring it, it can be gone. The copy was then not made, and "Sort again" stopped for want of it."""
+    wal = backups._side(settings.db_path, "-wal")
+    wal.touch()
+    measured = Path.stat
+
+    def stat(path, **kwargs):
+        if path == wal and measured(path, **kwargs):
+            wal.unlink()  # there when it is looked for, gone right after
+            return os.stat_result([0o100644, *[0] * 9])
+        return measured(path, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(Path, "exists", lambda path, **kwargs: os.path.exists(path) and (path != wal or bool(path.stat())))
+    made = backups._copy(settings, tmp_path / "copy.db")
+    assert made.is_file()
