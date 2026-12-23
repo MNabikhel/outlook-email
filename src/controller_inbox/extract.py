@@ -198,6 +198,12 @@ _SHEET_OWED_RE = when_used(
     r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9])?|[0-9]{1,9}(?:\.[0-9])?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
+# A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
+_SHEET_ONE_DECIMAL = when_used(
+    r"(\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*(?:(?:grand|invoice)[ \t]+)?(?:total|(?:amount|balance)[ \t]+due)[ \t]*:?[ \t]*"
+    r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*[0-9][0-9,]{0,11}\.[0-9])(?=[ \t]*(?:\||\(=|$))",
+    re.IGNORECASE | re.MULTILINE,
+)
 # "October 15" with no year: read against the date the mail was sent (see parse_due_date).
 _MONTH_DAY = _MONTH + r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?!\d)"
 # The year after "Oct 15,": four digits, or two not followed by a time or a word, so "Oct 15, 12pm",
@@ -2064,7 +2070,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     text = money.with_commas(without_deletions(in_english(text)))  # a figure struck out under Track Changes isn't the invoice's
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
-    text = _one_row_tables(text)
+    text = _SHEET_ONE_DECIMAL.sub(r"\g<1>0", _one_row_tables(text))
     invoices = _invoice_numbers(text, as_of=as_of)
     invoices += [v for v in _unique(_normalize_id(m.group(1)) for m in INVOICE_BARE_RE.finditer(text)) if v not in invoices]
     invoices = invoices or _unique(_normalize_id(m.group(1)) for m in _PRO_RE.finditer(text))

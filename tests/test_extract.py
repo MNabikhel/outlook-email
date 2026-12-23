@@ -14,6 +14,7 @@ from openpyxl import Workbook
 from controller_inbox import teach, web
 from controller_inbox.config import Settings
 from controller_inbox.demo import _pdf
+from controller_inbox.documents import xlsx_text
 from controller_inbox.extract import extract_fields, extract_text_from_bytes, parse_due_date, redact_financial_secrets
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import RawAttachment, RawMessage
@@ -638,3 +639,14 @@ def test_an_invoice_table_keeps_qty_and_price_apart_and_checks_its_amount_due(st
     [parts] = [table for table in data["tables"] if "Part" in table["labels"]]
     assert parts["labels"] == ["Part", "Description", "Qty", "Price", "Ext"]
     assert parts["check"]["matched"] == 1 and not parts["check"]["mismatched"]
+
+
+@pytest.mark.parametrize("last", [["Total", 372.5], ["Total", None, None, 372.5], ["Total", 372.5, "USD"], ["Amount due", None, 372.5]])
+def test_a_workbooks_total_with_one_decimal_is_read(last):
+    book = Workbook()
+    for row in (["INVOICE"], ["Invoice number", "X-1"], ["Item", "Amount"], ["Labor", 250.25], ["Parts", 122.25], last):
+        book.active.append(row)
+    data = io.BytesIO()
+    book.save(data)
+    fields = extract_fields(xlsx_text(data.getvalue()), as_of=date(2026, 9, 22))
+    assert fields.primary_amount == 372.5
