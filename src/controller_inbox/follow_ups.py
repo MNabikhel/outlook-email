@@ -42,7 +42,7 @@ _MOVED = when_used(
 )
 # The day it is no longer: "by Wednesday, not Thursday", "no need for Monday", "Friday is fine to skip".
 _OLD_DAY = when_used(
-    r",?\s*\bnot\s+(?:on\s+)?" + _WEEKDAY + r"\b|\bno\s+need\s+for\s+" + _WEEKDAY + r"\b|\b" + _WEEKDAY + r"\s+is\s+fine\s+to\s+skip\b",
+    r",?\s*\b(?:not|instead\s+of)\s+(?:on\s+)?" + _WEEKDAY + r"\b|\bno\s+need\s+for\s+" + _WEEKDAY + r"\b|\b" + _WEEKDAY + r"\s+is\s+fine\s+to\s+skip\b",
     re.IGNORECASE,
 )
 _IS_THAT_OK = when_used(r"\b(?:does|will|would|is)\s+(?:that|this|it)\s+(?:work|ok|okay|suit|alright|all\s+right)\b[^.?!]{0,30}\?", re.IGNORECASE)
@@ -53,10 +53,10 @@ _ENDS = when_used(r"\s*(?:(?:it|this|that|anything)(?:\s+one)?\b)?\s*(?:[.!,;:)\
 _NOT_SO = when_used(r"\bnot\b|\bnever\b(?!\s*mind)|\bcannot\b|n't\b|\bif\b|\bunless\b|\bdid\b|\bwhether\b|\bonce\b|\?\s*$", re.IGNORECASE)
 # Something is left to do, or only a part is meant.
 _LEFT = when_used(
-    r"\b(?:still|but|except|instead|just|only|however|though|missing|outstanding|waiting|wrong|blank|resend|again|today|tonight|for\s+now)\b", re.IGNORECASE
+    r"\b(?:still|but|except|instead|just|only|however|though|missing|outstanding|waiting|wrong|blank|resend|again|today|tonight|for\s+now|next(?!\s+(?:week|month|year|time|mon|tue|wed|thu|fri)))\b", re.IGNORECASE
 )
 _PART = when_used(r"\b(?:first|half|part|some|one\s+of|message|note|e-?mail|request)\b", re.IGNORECASE)
-_WHOLE = when_used(r"\ball\s+set\b|\beverything\b|\bboth\b|\ball\s+of\b", re.IGNORECASE)
+_WHOLE = when_used(r"\ball\s+set\b(?!\s+(?:on|with|for)\s+(?:that|the|this)\b)|\beverything\b|\bboth\b|\ball\s+of\b", re.IGNORECASE)
 _BY_ITSELF = when_used(r"\bout\s+of\s+(?:the\s+)?office\b|\bauto(?:matic)?[- ]?repl", re.IGNORECASE)
 # A day for something else: a meeting, a call, somebody being away.
 _AN_EVENT = when_used(
@@ -65,6 +65,9 @@ _AN_EVENT = when_used(
 _WORD = when_used(r"[a-z&]{3,}")
 _LONG_WORD = when_used(r"[a-z]{4,}")
 _BEFORE_NOT_NEEDED = when_used(r"(?:^|[,:;])\s*(?:(?:it|this|that)(?:\s+is|'s)?\s+)?$", re.IGNORECASE)  # "it is no longer needed"
+_NO_REPLY = when_used(r"\bneed\s+(?:for\s+you\s+)?to\s+(?:reply|respond|answer)\b", re.IGNORECASE)
+_THEM = when_used(r"\b(?:it|them|these|those|both)\b", re.IGNORECASE)
+_OTHER_DAY = when_used(r"\b(?:instead\s+of|not)\s+(?:on\s+)?" + _WEEKDAY + r"\b", re.IGNORECASE)
 _CAN_YOU = when_used(r"\b(?:can|could)\s+you\b", re.IGNORECASE)
 _MY = when_used(r"\bmy\b", re.IGNORECASE)
 _IT = when_used(r"\b(?:it|this|that)\b", re.IGNORECASE)
@@ -129,6 +132,8 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
         return
     if (dropped or answered) and _LEFT.search(own):
         return
+    if answered and any(_WHOLE.search(part) and _NOT_SO.search(part) for part in parts):
+        return  # "All set if it arrives by Thursday": not yet
     if answered and not dropped and any(len(part.split()) > 3 and not _WHOLE.search(part) for part in parts if part not in answered):
         return
     # Anything else it asks for keeps the reply's own tasks, and leaves the earlier ones as they are.
@@ -149,7 +154,9 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
             asks += [(email, task) for task in email.actions if task.status == ActionStatus.OPEN and task.source not in ("invoice", "meeting")]
     if moved and not (dropped or answered):
         said_words = _words(" ".join(moved))
-        asks = [one for one in asks if said_words & _words(f"{one[1].title} {one[1].detail}") or any(_IT.search(part) for part in moved)]
+        # "Change of plan: Wednesday instead of Thursday" of the only thing asked needs no name for it.
+        only = len(asks) == 1 and any(_OTHER_DAY.search(part) for part in moved)
+        asks = [one for one in asks if only or said_words & _words(f"{one[1].title} {one[1].detail}") or any(_IT.search(part) for part in moved)]
         if len(asks) > 1:
             asks = _the_one_named(moved, asks)
     elif dropped and len(asks) > 1 and not _WHOLE.search(own):
@@ -159,6 +166,14 @@ def _apply(store: Store, settings: Settings, later: EmailRecord, earlier: list[E
     if answered and not dropped and not _WHOLE.search(own):
         # "Got the P&L, thank you" of "the P&L and balance sheet" is half of it.
         asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)]
+    if dropped and all(_NO_REPLY.search(part) for part in dropped):
+        # "No need to reply" lets an answer go, not a thing asked to be sent.
+        asks = [one for one in asks if one[1].title.startswith(("Reply", "Answer"))]
+    if moved and not (dropped or answered) and not _WHOLE.search(own):
+        # "The P&L can wait until Friday" of "the P&L and the balance sheet" moves half of it: the task keeps its day.
+        said = " ".join(moved)
+        asks = [one for one in asks if not _TWO_THINGS.search(one[1].detail.partition(" Moved to ")[0].partition(", please ")[2] or one[1].detail)
+                or _TWO_THINGS.search(said) or _THEM.search(said)]
     if not asks or (len(asks) == 1 and not moved and _STILL.search(own)):
         return
     if _STILL_WANTED.search(own):
