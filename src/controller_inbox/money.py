@@ -55,7 +55,7 @@ def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | N
     ``decimal`` is the decimal mark when the caller knows it ("." for figures read as US style): the other mark
     then only groups the figures, wherever it stands ("1,23,456" is 123456), and "1.234" is one and a bit."""
     text = _SPACED.sub(lambda spaced: re.sub(r"\s", "", spaced.group(0)), with_commas(text or ""))
-    shape = _SHAPE.match(text)
+    shape = _SHAPE.match(text.strip())  # its \s* would try each way of sharing out a long run of spaces
     if not shape:
         return None
     lead, figure, tail = shape.group("lead"), shape.group("figure"), shape.group("tail")

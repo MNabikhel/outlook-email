@@ -742,18 +742,32 @@ def clear_findings(store: Store, email_id: str) -> str:
     return "findings-cleared"
 
 
+# How long after new mail is read the month-end page is worked out: the pages that reload just then go first.
+MONTH_END_AFTER = 10.0
+
+
+def _month_end_later(store: Store, settings: Settings) -> None:
+    from controller_inbox import month_end
+
+    timer = threading.Timer(MONTH_END_AFTER, lambda: month_end.ready(store, settings, board_day(store, settings)))
+    timer.daemon = True
+    timer.start()
+
+
 def start_processing(store: Store, settings: Settings, job) -> str:
     """Process new mail in the background: "processing", or "busy" ("busy-vision" while a scan is being read)
     when something is running already."""
     from controller_inbox.overnight import run_overnight
 
-    started = job.start(
-        lambda progress: run_overnight(
+    def run(progress):
+        result = run_overnight(
             store, settings, on_progress=progress, vision_minutes=vision.process_minutes(settings),
-            should_stop=lambda: job.stopping,
+            should_stop=lambda: job.stopping, page_ahead=False,
         )
-    )
-    if started:
+        _month_end_later(store, settings)  # the mail is in: nobody waits on the job for a page they haven't asked for
+        return result
+
+    if job.start(run):
         return "processing"
     return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
 

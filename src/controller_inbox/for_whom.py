@@ -40,7 +40,8 @@ def reader_names(readers: Iterable[str]) -> set[str]:
     return {word for address in readers for word in re.findall(r"[a-z]{3,}", (address or "").lower().partition("@")[0])} - shared
 
 
-_OWNER = when_used(r"(?im)^\W*(?:owner|assigned\s+to|assignee|responsible)\s*:\s*(?P<who>[a-z][^\n]{1,60})$")
+# The marks before it are on its own line: taking in the empty lines above as well was slow where there are thousands.
+_OWNER = when_used(r"(?im)^[^\w\n]*(?:owner|assigned\s+to|assignee|responsible)\s*:\s*(?P<who>[a-z][^\n]{1,60})$")
 
 
 def is_anothers(own: str, readers: Iterable[str]) -> bool:
