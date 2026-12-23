@@ -408,12 +408,18 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
     # The company as the invoice prints it stands first when it goes with who sent it; else the sender does, and the
     # invoice's name is only quoted: anyone can print a vendor's name.
     printed = "" if locked or via or not email.sender_email else _printed_name(email, invoice, settings)
-    who = via
-    if printed and invoices.goes_with(printed, fraud.domain_of(email.sender_email)):
+    who, pictured = via, ""
+    if printed and (invoices.goes_with(printed, fraud.domain_of(email.sender_email)) or invoices.same_name(printed, vendor)):
         vendor, who = printed, f"from {sender}"
+    elif printed and _a_persons_picture(email, invoice, printed):
+        vendor, who, pictured = printed, f"from {sender}", f"A picture sent from a personal address: check that the bill is from {printed}"
     elif printed:
         who = f"the invoice says {printed}"
     notes = ["It says nothing is due"] if settled else []
+    if pictured:
+        notes.append(pictured)
+    if not (settled or credited or voided) and _BY_DEBIT.search(invoice.text):
+        notes.append("It says it is collected by Direct Debit: don't pay it by hand")
     if credited:
         notes.append(IS_CREDIT)
     if voided:
@@ -781,7 +787,7 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     dropped = not email.sender_email
     colleague = company.colleague(email, ours)
     if not dropped and colleague is False:
-        if vendor := _passed_on_by_the_customer(email, invoice, ours):
+        if vendor := _passed_on_by_the_customer(email, invoice, ours) or _made_out_to_the_sender(email, invoice, ours):
             return vendor, f"from {email.sender_name or email.sender_email}", "", vendors.of_paper(email, ours, ("", ""), vendor)
         return _as_printed(email, invoice, ours) or email.sender_name or email.sender_email, "", "", vendors.of_sender(email, sent)
     if dropped and email.sender_name not in ("", DROPPED, "Unknown sender"):
@@ -799,8 +805,23 @@ def _vendor(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]
     return f"Vendor not read ({who})", "", _place(address), key
 
 
+# "The amount will be collected by Direct Debit": paying it by hand would pay it twice.
+_BY_DEBIT = when_used(r"(?i)\b(?:(?:will|to)[ \t]+be|is)[ \t]+(?:collected|debited|taken)\b[^.\n]{0,40}?\bby[ \t]+direct[ \t]+debit\b|\bdirect[ \t]+debit[ \t]+date\b")
+_PICTURE = when_used(r"(?i)\.(?:jpe?g|png|heic|gif|bmp|tiff?|webp)$")
+
+
+def _a_persons_picture(email: EmailRecord, invoice: invoices.Invoice, printed: str) -> bool:
+    """Whether the bill is a photo sent from a free mail address whose name has no word of the company it shows."""
+    if fraud.domain_of(email.sender_email) not in fraud.FREEMAIL or invoice.file is None or not _PICTURE.search(invoice.file_name or invoice.file.filename or ""):
+        return False
+    theirs = f"{email.sender_name or ''} {email.sender_email.rpartition('@')[0]}".lower()
+    return not any(word in theirs for word in re.findall(r"[a-z0-9]+", printed.lower()) if len(word) > 3)
+
+
+# A scan can run it into the word before: "FixturesLLC".
+_ADDRESSEE_ENDING = when_used(r"(?:Inc|LLC|Ltd|Limited|GmbH|LLP|PLC|Corp|B\.V)\.?$")
 # A sender's name that is a desk or a machine, not who the bill is from.
-_DESK = when_used(r"(?i)\b(?:accounts?|accounting|billing|ar|invoic\w+|scan(?:ner)?|copier|printer|mfp)\b")
+_DESK = when_used(r"(?i)\b(?:accounts?|accounting|billing|ar|invoic\w+|factur\w+|rechnung\w*|buchhaltung|boekhouding|comptabilit\w+|contabil\w+|scan(?:ner)?|copier|printer|mfp)\b")
 _MACHINE = when_used(r"(?i)\b(?:scan(?:ner)?|copier|printer|mfp)\b")
 
 
@@ -820,8 +841,34 @@ def _as_printed(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[
     words = [word for word in re.findall(r"[a-z0-9]+", name.lower()) if len(word) > 2]
     theirs = set(re.findall(r"[a-z0-9]+", sender.lower()))
     # The address starts with the name's first word, and the sender's name is a desk's or shares no word with it.
-    own_address = len(words) > 1 and len(words[0]) >= 5 and domain.startswith(words[0])
+    own_address = len(words) > 1 and len(words[0]) >= 5 and domain.startswith(words[0]) or _initials_address(name, domain)
     return name if own_address and (_DESK.search(sender) or not theirs & set(words)) else ""
+
+
+def _initials_address(name: str, domain: str) -> bool:
+    """Whether an address is the initials of a name's first words and then its last words in full: "jdv-houtwerken" for
+    "Jan de Vries Houtwerken"."""
+    words = [word for word in re.findall(r"[a-z0-9]+", name.lower()) if word not in ("b", "v", "bv", "gmbh", "inc", "llc", "ltd", "co", "sa", "srl")]
+    stem = re.sub(r"[^a-z0-9]", "", domain.split(".")[0])
+    return any(len(words[at]) >= 6 and stem == "".join(word[0] for word in words[:at]) + "".join(words[at:]) for at in range(2, len(words)))
+
+
+def _addressed_to(paper: str, domain: str) -> bool:
+    """Whether a company that goes with ``domain`` is named under the top of a paper whose "Bill To" a scan didn't read: a
+    line of its own with the company's ending, on a paper that nowhere gives that domain as its own."""
+    lines = [line.strip() for line in paper[:1500].split("\n") if line.strip() and not line.startswith("[")][:8]
+    return domain not in paper.lower() and any(_ADDRESSEE_ENDING.search(line) and len(line) <= 60 and invoices.goes_with(line, domain) for line in lines[1:])
+
+
+def _made_out_to_the_sender(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:
+    """The vendor's name on an invoice that is made out to the sender's own company: whoever sends it is passing on a bill
+    they were given, such as a photo of one left on site. "" for any other."""
+    domain = fraud.domain_of(email.sender_email)
+    paper = invoice.text if "#" in invoice.key else on_show(invoice.file.extracted_text or "") if invoice.file is not None else ""
+    if not paper or domain in fraud.FREEMAIL or not (invoices.billed_to(paper, domain) or _addressed_to(paper, domain)):
+        return ""
+    name = invoices.vendor_name(paper[:MOST_FOR_NAME], company.own_names(email, ours) - {domain}, hint=email.sender_email)
+    return "" if not name or invoices.goes_with(name, domain) else name
 
 
 def _passed_on_by_the_customer(email: EmailRecord, invoice: invoices.Invoice, ours: Collection[str]) -> str:
