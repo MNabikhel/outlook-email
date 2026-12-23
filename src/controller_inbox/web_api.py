@@ -761,9 +761,9 @@ def register_workspace(
         if broken:
             text = ""
         found = table_lookup.tables_in(text) if text.strip() else []
-        suffix = Path(att.filename).suffix.lower()
         kept = agent.has_original(settings, email, att)
         seen = agent.seen_name(settings, email, att)
+        suffix = Path(seen).suffix.lower()
         show = show_as(email, att) if kept and not broken else ""
         return {
             "email": {"id": email.id, "subject": email.titled, "sender": email.sender_name or email.sender_email},

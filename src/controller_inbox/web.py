@@ -919,7 +919,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         dated = len(store.email_meetings(email.id)) if any(agent.is_invitation(att) for att in email.attachments) else 0
         for index, att in enumerate(email.attachments, start=1):
             text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
-            suffix = Path(att.filename).suffix.lower()
+            # A held file is never looked inside, so it goes by its own name.
+            name = att.filename if att.id in locked else agent.seen_name(settings, email, att)
+            suffix = Path(name).suffix.lower()
             cards.append(
                 {
                     "n": index,
@@ -927,7 +929,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "kind": agent.file_kind(att),
                     "sections": len(documents.split_parts(text)) if text.strip() else 0,
                     "chars": len(text),
-                    "drawn": drawn(email, att),
+                    "drawn": "" if att.id in locked else drawn(email, att),
                     "downloadable": suffix in DOWNLOADABLE and agent.has_original(settings, email, att),
                     "blocked_type": suffix not in DOWNLOADABLE,
                     "why_blocked": why_blocked(att.filename),
@@ -955,6 +957,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         query = q.strip()[:120]
         target, marked = documents.locate(parts, at) or (None, "")
         kept = agent.has_original(settings, email, att)
+        seen = att.filename if locked else agent.seen_name(settings, email, att)  # a held file isn't looked inside
         empty = why_unreadable(att) == EMPTY  # nothing to open, nor for a model to look at
         return render(
             request,
@@ -975,8 +978,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             marked=marked,
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
-            downloadable=Path(att.filename).suffix.lower() in DOWNLOADABLE and kept,
-            viewable=Path(agent.seen_name(settings, email, att)).suffix.lower() in agent.VIEWABLE and kept and not empty,
+            downloadable=Path(seen).suffix.lower() in DOWNLOADABLE and kept,
+            viewable=not locked and Path(seen).suffix.lower() in agent.VIEWABLE and kept and not empty,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
             readings=[] if locked else vision.side_by_side(store.page_readings(att.id, att.sha256)),
             vision_offer=vision.offer(store, settings, email, att) if vision.readable_file(att.filename) and not locked and not empty else None,
