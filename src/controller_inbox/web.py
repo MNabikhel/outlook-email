@@ -66,7 +66,7 @@ from controller_inbox.clock import (
     zone_option,
 )
 from controller_inbox.config import PROFILES, Settings
-from controller_inbox.digest import FOCUS_LIMIT, more_said, page_to_show
+from controller_inbox.digest import alerts_title, FOCUS_LIMIT, more_said, page_to_show
 from controller_inbox.local_llm import check_model, set_min_context, use_chat_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionStatus, DocumentType, Importance
 from controller_inbox.overnight import GRAPH_NOTE_KEY
@@ -151,6 +151,7 @@ templates.env.globals["appearance_attrs"] = _appearance_attrs
 # The classic chat formats answers with the workspace's own module (static/ui/classic.js loads it).
 templates.env.globals["ui_import_map"] = ui_import_map()
 templates.env.globals["coding_choices"] = cost_codes.choices
+templates.env.globals["alerts_title"] = alerts_title
 templates.env.filters["with_said"] = pay_word.with_said
 templates.env.filters["money"] = lambda value: "" if value is None else f"${value:,.2f}"
 templates.env.filters["files_read"] = files_read_said
@@ -816,6 +817,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             original_downloads=original_downloads(original_path(email)),
             original_locked=fraud.why_original_locked(store, email),
             check=fraud_view(email),
+            others_held=services.held_with(store, email),
             files=file_cards(email),
             locked=fraud.attachments_locked(email),
             findings=services.findings(store, email),
@@ -996,10 +998,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#notes", status_code=303)
 
     @app.post("/inbox/{email_id}/fraud")
-    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form("")):
+    def fraud_verdict(email_id: str, choice: str = Form(...), note: str = Form(""), release: str | None = Form(None)):
         try:
             with service_errors():
-                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job)
+                notice = services.fraud_verdict(store, settings, email_id, choice, note, now=board_now(), job=job, asked=None if release is None else release == "1")
         except Invalid as refused:
             notice = refused.notice
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#fraud", status_code=303)
@@ -1014,6 +1016,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             request,
             "fraud.html",
             page="fraud",
+            frees={(row["kind"], row["value"]) for row in entries if row["verdict"] == "fraud" and services.held_from(store, row["kind"], row["value"])},
             # Trusting one of these can let held mail go, so the page asks first.
             held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000)})),
             configured=settings.trusted_domain_list,
@@ -1033,25 +1036,32 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         )
 
     @app.post("/fraud/domain")
-    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form("")):
+    def fraud_domain(domain: str = Form(...), verdict: str = Form("safe"), note: str = Form(""), release: str | None = Form(None)):
         try:
-            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job)
+            going = services.trust_domain(store, settings, domain, "fraud" if verdict == "fraud" else "safe", note=note, now=board_now(), job=job, asked=None if release is None else release == "1")
+        except Invalid as refused:
+            return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError as exc:
             notice = "fraud-freemail" if "free email" in str(exc) else "domain-invalid"
             return RedirectResponse(f"/fraud?notice={notice}", status_code=303)
         return RedirectResponse(f"/fraud?notice={'trust-reported' if verdict == 'fraud' else 'trust-added'}{going}", status_code=303)
 
     @app.post("/fraud/domain/remove")
-    def fraud_domain_remove(domain: str = Form(...)):
+    def fraud_domain_remove(domain: str = Form(...), release: str | None = Form(None)):
         try:
-            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job)
+            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job, asked=None if release is None else release == "1")
+        except Invalid as refused:
+            return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError:
             return RedirectResponse("/fraud?notice=domain-invalid", status_code=303)
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.post("/fraud/sender/remove")
-    def fraud_sender_remove(sender: str = Form(...)):
-        going = services.forget_sender(store, settings, sender, now=board_now(), job=job)
+    def fraud_sender_remove(sender: str = Form(...), release: str | None = Form(None)):
+        try:
+            going = services.forget_sender(store, settings, sender, now=board_now(), job=job, asked=None if release is None else release == "1")
+        except Invalid as refused:
+            return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
 
     @app.get("/fraud/log.csv")

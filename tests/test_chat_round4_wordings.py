@@ -24,7 +24,7 @@ PEOPLE = ["Maya Chen", "Mike Dorsey"]
     ("acme past due??", "which Acme Freight bills are overdue?"),
     ("whos bill aint in yet this mo", "who hasn't sent a bill this month?"),
     ("acme inv in yet?", "did Acme Freight send their invoice?"),
-    ("month end payables??", "what is due at month end?"),
+    ("month end payables??", "which bills are due at month end?"),
     ("acme invoice come thru?", "did Acme Freight send their invoice?"),
     ("wich disc r expiring", "which discounts end soon?"),
     ("list holds pls w reasons", "what is on hold and why?"),
@@ -54,3 +54,16 @@ def test_a_month_that_is_named_is_not_dropped(typed):
     """Asked in January, "the December invoice" was read as this month's."""
     read = wordings.plain(typed, VENDORS, PEOPLE)
     assert re.search(r"\bdec", read, re.I), read
+
+
+@pytest.mark.parametrize("typed", [
+    # Owed to us, or ours going out.
+    "whats owed to us in total", "whats overdue to us", "whats due to us today", "discounts we give ending soon", "discounts from us ending soon",
+    "who is waiting on a bill from us", "did we bill acme", "have we billed acme this month", "did we invoice metro waste yet",
+    "who did we not bill this month", "who havent we invoiced this month",
+    # Another time than the one named.
+    "whats due before next week", "due before this week", "whats due before today", "whats due next month end", "whats due month end next month",
+    "due end of next wk", "due at the end of this week",
+])
+def test_close_to_one_but_not_it_is_left_as_typed(typed):
+    assert wordings.plain(typed, VENDORS, PEOPLE) == typed

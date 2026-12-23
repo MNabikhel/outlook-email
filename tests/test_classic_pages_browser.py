@@ -747,14 +747,14 @@ def test_a_correction_that_releases_a_held_email_says_so_and_asks(desk, page, wh
     form.locator("select").select_option("vendor_statement")
     assert button.inner_text() == "Not fraud: save and learn"
     form.locator("textarea").fill("It is their statement.")
-    asked = []
-    page.once("dialog", lambda d: (asked.append(d.message), d.dismiss()))
     button.click()
+    asked = page.inner_text("dialog.sure")
+    page.locator("dialog.sure button", has_text="Cancel").click()
     page.wait_for_timeout(500)
-    assert "Not fraud?" in asked[0] and "by phone" in asked[0] and _held(desk)
-    page.once("dialog", lambda d: d.accept())
+    assert "Not fraud?" in asked and "by phone" in asked and _held(desk)
+    button.click()
     with page.expect_navigation():
-        button.click()
+        page.locator("dialog.sure button", has_text="OK").click()
     assert not _held(desk)
 
 
