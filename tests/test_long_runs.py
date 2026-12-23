@@ -9,7 +9,8 @@ import time
 
 import pytest
 
-from controller_inbox import calendar_events, extract, fixes, folder_mail, for_whom, learn, mail_words
+from controller_inbox import body_pictures, calendar_events, extract, fixes, folder_mail, for_whom, fraud, learn, mail_words
+from controller_inbox import money, sheet_preview
 
 SIZE = 200_000
 
@@ -27,6 +28,11 @@ CASES = {
     "a subject with no spaces": (learn._like, "a@"),
     "a From line with no address": (folder_mail._reply_address, "-"),
     "a name with no spaces": (calendar_events._name_words, "1."),
+    "a cell of spaces": (sheet_preview._looks_numeric, " "),
+    "a cell of figures": (sheet_preview._looks_numeric, "1"),
+    "an amount of spaces": (money.parse_amount, " "),
+    "a sender's name with no address": (fraud.EMBEDDED_ADDRESS_RE.search, "1."),
+    "a signature line of dashes": (body_pictures._CONTACT.search, "-"),
 }
 
 
@@ -46,3 +52,5 @@ def test_what_is_found_beside_a_long_run_is_what_it_was():
         "Please void the check", "send me the August WIP"]
     assert [m["who"] for m in for_whom._OWNER.finditer("\n\n  ---\n\n Owner: Lena Ray\n")] == ["Lena Ray"]
     assert folder_mail._reply_address("a@evil.example, b@taz.example") == "a@evil.example"
+    assert money.parse_amount("  (1,200.50)  ") == -1200.50
+    assert [sheet_preview._looks_numeric(cell) for cell in (" $1,200.50 ", "12%", ".5", "12.", "   ")] == [True, True, True, False, False]

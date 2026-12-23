@@ -397,7 +397,7 @@ SECRECY_RE = when_used(
 _HOW_TO_RE = when_used(r"\bhow\s+(?:do|can|would|should|does)\s+(?:i|we|one|someone)\s+(?:\w+\s+)?$", re.I)
 _BILLS_RE = when_used(r"\b(?:invoices?|payments?|pay|ach|bank(?:ing)?|remit\w*|wire|checks?|deposit)\b", re.I)
 REPLY_PREFIX_RE = when_used(r"^\s*(?:(?:re|fw|fwd|aw|wg|tr)\s*:\s*)+", re.I)
-EMBEDDED_ADDRESS_RE = when_used(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+EMBEDDED_ADDRESS_RE = when_used(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 _HOMOGLYPHS = (("rn", "m"), ("vv", "w"), ("cl", "d"), ("0", "o"), ("1", "l"), ("5", "s"))
 
 

@@ -49,7 +49,7 @@ _SIGN_OFF = when_used(
 _CONTACT = when_used(
     r"(?i)(?:^|[\s|•·,])(?:t|tel|telephone|p|ph|phone|m|mob|mobile|c|cell|d|direct|o|office|f|fax|e|e-?mail|w|web)\s?[.:]?\s?(?=[+(]?\d[\d\s().-]{6,}\d)"
     r"|(?:^|[\s|•·,])(?:e|e-?mail|w|web)\s?:\s?\S+\.\S+"
-    r"|^\W*[+(]?\d[\d\s().-]{7,}\d\W*$|^\W*(?:www\.|https?://)\S+\W*$|^\W*[\w.+-]+@[\w-]+\.[\w.-]+\W*$"
+    r"|^\W*[+(]?\d[\d\s().-]{7,}\d\W*$|^\W*(?:www\.|https?://)\S+\W*$|^(?=[^@]*@)\W*[\w.+-]+@[\w-]+\.[\w.-]+\W*$"
 )
 _FROM_LINE = when_used(r"(?im)^\W*(?:from|von|de|da|van|fra|fr[åa]n)\s?:\W*([^<\n\[(]{2,80})")
 _HEADER_LINE = when_used(r"^\W*[^\W\d_]{2,12}\s?:")

@@ -621,11 +621,11 @@ def _csv(data: bytes, filename: str, max_rows: int, max_cols: int) -> dict:
     return _plain(Path(filename).stem or "Sheet1", rows, shown, more, max(0, widest - shown))
 
 
-_NUMERIC = when_used(r"^\s*[-+(]?\s*[$€£¥]?\s*[\d,]*\.?\d+\s*%?\)?\s*$")
+_NUMERIC = when_used(r"^\s*[-+(]?\s*[$€£¥]?\s*(?:[\d,]*\.\d+|[\d,]*\d)\s*%?\)?\s*$")
 
 
 def _looks_numeric(value: str) -> bool:
-    return bool(_NUMERIC.match(value))
+    return bool(_NUMERIC.match(value.strip()))  # unstripped, a cell of thousands of spaces never finished
 
 
 # How Excel shows a value ------------------------------------------------------------------------------
