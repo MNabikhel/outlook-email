@@ -1,0 +1,63 @@
+"""An AP clerk's week at a builder: what the pages said, checked against what came."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from io import BytesIO
+
+import openpyxl
+import pytest
+
+from controller_inbox import bills_asked
+from controller_inbox.demo import make_pdf
+from controller_inbox.models import DocumentType, RawAttachment, RawMessage
+from controller_inbox.pipeline import process_message
+from controller_inbox.store import Store
+
+
+def _workbook(name: str, rows: list) -> RawAttachment:
+    book = openpyxl.Workbook()
+    for row in rows:
+        book.active.append(row)
+    data = BytesIO()
+    book.save(data)
+    return RawAttachment(name, name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", len(data.getvalue()), data.getvalue())
+
+
+def test_a_statement_that_lists_invoice_numbers_is_a_vendors_not_the_banks(store: Store, settings):
+    sheet = _workbook("Cobalt-statement-Feb.xlsx", [
+        ["Cobalt Lumber Statement"], ["Account: Ridge Builders"], ["Statement Date: 02/28/2027"],
+        ["Invoice No", "Date", "Job", "Amount"],
+        ["CL-88050", "01/15/2027", "Maple Court", 2100.00], ["CL-88121", "02/26/2027", "Maple Court", 12480.00],
+        ["Total Due", "", "", 14580.00],
+    ])
+    message = RawMessage(
+        id="m1", subject="Cobalt Lumber statement - February", sender_name="Cobalt Lumber", sender_email="billing@cobaltlumber.com",
+        received_at=datetime(2027, 3, 1, 8, tzinfo=timezone.utc), body_text="Attached is your February statement. Please review.",
+        body_preview="", has_attachments=True, attachments=[sheet],
+    )
+    email = process_message(message, store, settings)
+    assert email.category == DocumentType.VENDOR_STATEMENT
+
+
+def _mail(store, settings, mail_id: str, subject: str, body: str, sender: str, name: str, *files: RawAttachment):
+    message = RawMessage(
+        id=mail_id, subject=subject, sender_name=name, sender_email=sender, received_at=datetime(2027, 3, 1, 8, tzinfo=timezone.utc),
+        body_text=body, body_preview="", has_attachments=bool(files), attachments=list(files),
+    )
+    return process_message(message, store, settings, now=datetime(2027, 3, 3, 9, tzinfo=timezone.utc))
+
+
+@pytest.mark.parametrize("question", ["what is on hold?", "who said OK to pay?"])
+def test_a_bill_that_came_twice_is_one_bill_when_the_chat_counts_what_is_held_or_has_an_ok(store: Store, settings, question):
+    settings.mailbox = "ap@ours.example"
+    pdf = make_pdf([["Cobalt Lumber", "INVOICE", "Invoice No: CL-88122", "Total Due: $3,215.60", "Due Date: 03/05/2027"]])
+    for mail_id, subject in (("b1", "Invoice CL-88122"), ("b2", "Reminder: CL-88122")):
+        file = RawAttachment(mail_id, "CL-88122.pdf", "application/pdf", len(pdf), pdf)
+        _mail(store, settings, mail_id, subject, "Attached is invoice CL-88122.", "billing@cobaltlumber.com", "Cobalt Lumber", file)
+    word = "Please hold Cobalt CL-88122." if "hold" in question else "OK to pay Cobalt CL-88122."
+    _mail(store, settings, "w", "Lumber", word, "luis@ours.example", "Luis Romero")
+    stands = bills_asked.look(store, settings, question, date(2027, 3, 3))
+    said = bills_asked.answer("", stands, {row["id"]: n for n, row in enumerate(stands.rows, 1)})
+    assert len(stands.rows) == 1, said
+    assert "This bill" in said

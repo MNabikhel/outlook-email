@@ -266,6 +266,9 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
     written = [row for row in rows if row.get("wrote")] if kind == "ok" and not wanted else []
     if (asks_which or kind == "copy") and (wanted or not named or kind == "copy"):
         rows, named = wanted, False
+    if kind != "copy":  # a bill that came twice is one bill: its copy isn't a second one on hold, or with an OK
+        listed = {row["id"] for row in rows if row["counted"]}
+        rows = [row for row in rows if row["counted"] or (row.get("copy") or {}).get("id") not in listed]
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
     out.said = " and ".join(part.said for part in (limit, window) if part is not None)
     out.but = but
