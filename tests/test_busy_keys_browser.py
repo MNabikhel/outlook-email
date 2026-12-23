@@ -9,7 +9,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from controller_inbox import local_llm, model_choice, services, sort_again, web  # noqa: E402
+from controller_inbox import model_choice, services, sort_again, web  # noqa: E402
 from liveserver import serving  # noqa: E402
 from test_chat_elsewhere_browser import READING, _open, scripted  # noqa: E402,F401
 from test_chat_elsewhere_browser import _ask as _asks  # noqa: E402
@@ -182,7 +182,7 @@ def test_keeping_the_model_as_it_is_leaves_the_keys_in_the_chat(settings, store,
 
 
 @pytest.mark.parametrize("chat", ["workspace", "classic"])
-def test_stopping_an_answer_asked_elsewhere_keeps_the_keys(settings, store, page, scripted, chat):
+def test_stopping_an_answer_asked_elsewhere_keeps_the_keys(settings, store, page, scripted, chat):  # noqa: F811
     scripted([READING, threading.Event()])
     with serving(web.create_app(settings, store)) as base:
         _open(page, base, chat)
