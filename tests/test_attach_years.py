@@ -16,6 +16,9 @@ TODAY = date(2026, 12, 23)
     ("Invoice INV-4411 for $2,400.00 is past due. Due date: September 15.", TODAY, "2026-09-15"),
     ("Invoice date: December 20, 2026\nAmount due: $50.00\nDue date: January 5", TODAY, "2027-01-05"),
     ("Invoice date: September 15, 2026\nAmount due: $50.00\nDue date: September 15", TODAY, "2026-09-15"),
+    # An earlier bill is the late one: this one's day is two weeks off, not a year gone.
+    ("Amount due: $2,400.00\nDue date: January 5\nYour earlier invoice 881 is overdue.", TODAY, "2027-01-05"),
+    ("PAST DUE\nAmount due: $90.00\nDue date: March 3", TODAY, "2026-03-03"),
 ])
 def test_the_year_follows_the_bill(text, today, day):
     assert extract_fields(text, as_of=today).due_dates == [day]
@@ -28,6 +31,9 @@ def test_the_year_follows_the_bill(text, today, day):
     "Service date: 08/16/2026\nAmount due: $2,400.00\nDue date: September 15",
     "Amount due: $2,400.00\nDue date: September 15\nAccounts past due are charged 1.5% a month.",
     "Amount due: $2,400.00\nDue date: September 15\nIf your payment is past due, service stops.",
+    "Amount due: $2,400.00\nDue date: September 15\nPlease confirm nothing is overdue.",
+    "Amount due: $2,400.00\nDue date: September 15\nNo invoice is overdue.",
+    "Amount due: $2,400.00\nDue date: September 15\nPlease check whether this is past due.",
 ])
 def test_other_words_leave_the_next_such_day(text):
     assert extract_fields(text, as_of=TODAY).due_dates == ["2027-09-15"]
