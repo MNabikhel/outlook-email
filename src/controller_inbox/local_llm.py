@@ -657,7 +657,7 @@ def _pick_model(
         return "" if requested in {"", "local-model"} else requested
     others = [item for item in ids if not document_reader(item)]
     usable = [item for item in others if "embed" not in item.lower()]
-    return (usable or others or [""])[0]
+    return (usable or [""])[0]  # one that only searches can't answer
 
 
 # The chat model last seen loaded in LM Studio, kept in the data folder: asked for (and so loaded) when nothing is.
