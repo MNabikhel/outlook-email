@@ -33,9 +33,12 @@ _ID_TAIL = r"(?:(?!_(?:19|20)\d{2}(?:-\d{2}-\d{2}|[01]\d[0-3]\d)(?!\d))[-_](?=[A
 # word is read whole, also after a separator, and the separators are no letters, so a number's own N or O stays
 # ("NW-88001", "ON-7731", "NO-7788"). "No" is the label only before a space, a dot, a colon, a "#" or a digit.
 _NUMBER_WORD = r"(?:[\s#:._-]*(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|ref(?:erence)?(?![^\W_]))\.?)?"
-# Numbers with a slash: "2026/1187", "INV/2026/00412". Only after a year or a word of letters: "10482/10483" is two
-# invoices, and "2026/12/18" a date.
-_SLASHED = r"(?:19|20)\d{2}/\d{2,8}(?![\d/])|[A-Z]{2,6}(?:/\d{2,8}){1,3}(?![\d/])"
+# Numbers with a slash: "2026/1187", "INV/2026/00412", "RE-2026/045", "12345/A". Only after a year or a word of
+# letters, or before a single letter: "10482/10483" is two invoices, and "2026/12/18" a date.
+_SLASHED = (
+    r"(?:19|20)\d{2}/\d{2,8}(?![\d/])|[A-Z]{2,6}(?:/\d{2,8}){1,3}(?![\d/])"
+    r"|[A-Z]{1,6}-(?:19|20)\d{2}(?:/\d{2,8}){1,2}(?![\d/])|(?!(?:19|20)\d{2}/)\d{3,30}/(?-i:[A-Z])(?![\w/-])"
+)
 # Figures and letters mixed, as Stripe numbers its invoices: "8F2C41-0007".
 _MIXED = r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{6,12}-\d{4}(?![\w-])"
 # Short groups, as FedEx and a staffing firm number theirs: "8-441-20987", "55-20987". Not "12-2026", a month, nor
@@ -123,7 +126,7 @@ def _is_date(value: str) -> bool:
         return False
     return True
 INVOICE_BARE_RE = when_used(
-    r"\b(INV(?:/\d{2,8}){1,3}|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
+    r"\b(INV(?:/\d{2,8}){1,3}|INV[-_]?(?:19|20)\d{2}(?:/\d{2,8}){1,2}(?![\d/])|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
 )
 # A PO number runs on through its groups: contractors number theirs by the job ("24118-44", "24-1187", "24-118-031",
 # "SC-24118-03"). Cut short, every PO on a job would be one PO.
@@ -1205,6 +1208,15 @@ def _month_day(year: int, month: int, day: int) -> date | None:
     return date(year, month, day) if 1 <= day <= calendar.monthrange(year, month)[1] else None
 
 
+def _year_of_month(month: int, as_of: date, *, past: bool) -> int:
+    """The year meant by a month named without one: "January" written in December is next January, "the end of
+    December" written in January is last month's, and so is one that is said to have been."""
+    away = (date(as_of.year, month, 1) - as_of).days
+    if away > (31 if past else 270):
+        return as_of.year - 1
+    return as_of.year + (1 if not past and away < -120 else 0)
+
+
 def _named_day(low: str, *, as_of: date, past: bool = False) -> date | None:
     """A day named by its place in the week or the month: "next wednesday" (the one of the week after), "this friday",
     "the 5th" (the next there is; with ``past``, the last), "the 1st of next month", "the end of january" ."""
@@ -1222,16 +1234,14 @@ def _named_day(low: str, *, as_of: date, past: bool = False) -> date | None:
         return _month_day(as_of.year, as_of.month + after + 1, 1) - timedelta(days=1)
     if found := re.fullmatch(r"(?:the )?end of (\w+)", low):
         first = date_parser.parse(f"{found.group(1)} 1", default=datetime(as_of.year, 1, 1)).date()
-        first = first.replace(year=first.year + (1 if (as_of - first).days > 120 else 0))
+        first = first.replace(year=_year_of_month(first.month, as_of, past=past))
         return _month_day(first.year, first.month + 1, 1) - timedelta(days=1)
     found = re.fullmatch(r"(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)|(first)|(last day))(?: day)?(?: of (?:(the|this|next|each|every) month|(\w+?)(?:,? (\d{4}))?))?", low)
     if found is None:
         return None
     if found.group(5):
         month = date_parser.parse(f"{found.group(5)} 1", default=datetime(as_of.year, 1, 1)).month
-        year = int(found.group(6) or as_of.year)
-        if not found.group(6) and (as_of - date(year, month, 1)).days > 120:
-            year += 1
+        year = int(found.group(6) or _year_of_month(month, as_of, past=past))
         months = [(year, month)]
     else:
         ahead = (1,) if found.group(4) == "next" else (0,) if found.group(4) == "this" else (0, -1) if past else (0, 1, 2)
@@ -1502,8 +1512,13 @@ _ASK_VERB = when_used(
     r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have|"
     r"(?<=please )(?:bank|deposit)(?!\s+on\b)|(?<=you )(?:bank|deposit)(?!\s+on\b))\b"
 )
+# A day written after "EOD" or "COB": "EOD on the 31st", "COB Thursday", "EOD Dec 31". It is that day's end.
+_DAY_AFTER_HOUR = (
+    r"(?:(?:this\s+|next\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|the\s+\d{1,2}(?:st|nd|rd|th)\b|"
+    + _MONTH + r"\.?\s+\d{1,2}\b|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b|\d{1,2}/\d{1,2}\b)"
+)
 _DAY_ALONE = when_used(
-    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>(?<!days of )today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
+    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>(?<!days of )today|tonight|this\s+(?:morning|afternoon|evening)|(?P<hour>eod|cob))|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?(hour)(?:\s*,?\s*(?:(?:on|of)\s+)?(?P<then>" + _DAY_AFTER_HOUR + r"))?)(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
 )
 # "The invoice I sent today", "the payment received today", "the call today": the day of something else.
 _ANOTHERS_DAY = when_used(
@@ -1526,6 +1541,8 @@ def _today_or_tomorrow(sentence: str, as_of: date) -> str | None:
         found = match
     if found is None:
         return None
+    if then := found.group("then"):
+        return parse_due_date(then.replace(".", ""), as_of=as_of)
     if found.group("week"):  # "could you cut that check this week?": by its Friday
         return parse_due_date("end of the week", as_of=as_of)
     day = (as_of + timedelta(days=1 if found.group("tomorrow") else 0)).isoformat()
@@ -1801,8 +1818,23 @@ _OWED_HEADING = when_used(r"(?:(?:total|net)\s+)?(?:amount|balance)\s+due|total\
 _WHOLE_SUM = when_used(r"(?:[$€£]\s?)?(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{0,6})")
 
 
-def _total_read(row: list[tuple[str, str]]) -> list[str]:
-    """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13"."""
+# A column of tax in a table: its total row has net, tax and gross side by side.
+_TAX_HEADING = when_used(r"(?:sales\s+)?(?:tax|vat|gst|hst)(?:\s+amount)?(?:\s*[(@]?\s*[\d.]+\s*%\)?)?", re.IGNORECASE)
+
+
+def _gross(figures: list[str]) -> str | None:
+    """The one of a total row's net, tax and gross that is the other two added up."""
+    values = [parse_amount(figure) for figure in figures]
+    if len(values) != 3 or None in values:
+        return None
+    big = max(range(3), key=values.__getitem__)
+    rest = sum(value for n, value in enumerate(values) if n != big)
+    return figures[big] if min(values) > 0 and abs(values[big] - rest) < 0.005 else None
+
+
+def _total_read(row: list[tuple[str, str]], *, taxed: bool = False) -> list[str]:
+    """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13". In a
+    table with a tax column, the gross of net, tax and gross."""
     for n, (_name, label) in enumerate(row):
         label = label.rstrip(" :")
         if len(label) > 80:  # no label, and slow to search
@@ -1812,9 +1844,14 @@ def _total_read(row: list[tuple[str, str]]) -> list[str]:
         label = label[: code.start()] if code else label
         if len(label) > 40 or not _TOTAL_CELL.fullmatch(label):
             continue
-        figures = {value for _name, value in row[n + 1 :] if _MONEY_CELL.fullmatch(value)}
-        if len(figures) == 1:
-            figure = figures.pop()
+        cells = [value for _name, value in row[n + 1 :] if _MONEY_CELL.fullmatch(value)]
+        figures = set(cells)
+        # A workbook writes 300 and not 300.00, so under a tax heading a whole figure counts too.
+        gross = _gross([value for _name, value in row[n + 1 :] if _MONEY_CELL.fullmatch(value) or _WHOLE_SUM.fullmatch(value)]) if taxed else None
+        if gross and not _MONEY_CELL.fullmatch(gross):
+            gross += ".00"
+        if len(figures) == 1 or gross:
+            figure = gross or figures.pop()
             if code and re.search(r",\d\d$", figure):
                 return [f"{label}: {figure} {code.group(1).upper()}"]  # "2 622,00 CAD"
             return [f"{label}: {code.group(1).upper() + ' ' if code else ''}{figure}"]
@@ -1829,18 +1866,21 @@ def _table_rows(text: str) -> str:
     lines = text.split("\n")
     rows = [_cells(line) if ("|" in line or "\t" in line.strip()) and len(line) < 4000 else [] for line in lines]
     out = []
+    taxed = False  # a column of tax has been headed in this table
     above = 0  # the row over this one, with nothing between them but the mark of a table that starts
     for n, line in enumerate(lines):
         out.append(line)
         if rows[n]:
             out += _boxes_read(rows[above], rows[n], rows[n + 1] if n + 1 < len(rows) else []) if n and rows[above] else []
-            out += _total_read(rows[n])
+            taxed = taxed or any(_TAX_HEADING.fullmatch(cell.rstrip(" :")) for pair in rows[n] for cell in pair)
+            out += _total_read(rows[n], taxed=taxed)
             beside = _labels_beside([value for _name, value in rows[n]])
             if not (n and rows[n - 1] and [name for name, _value in rows[n - 1]] == [name for name, _value in rows[n]]):
                 beside += _labels_beside([name for name, _value in rows[n]])  # its first row, taken for headings
             out += beside
         if line.strip() not in ("", "[table]"):
             above = n
+            taxed = taxed and bool(rows[n])
     return "\n".join(out)
 
 

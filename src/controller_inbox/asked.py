@@ -568,10 +568,14 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
     if ended := re.fullmatch(rf"(?:the )?(?:very )?end of (?:(?:the|this|(next)) )?({_UNIT}|{_A_MONTH}(?: 20\d\d)?)", text):
         named = f"{ended.group(1) or 'this'} {ended.group(2)}" if re.fullmatch(_UNIT, ended.group(2)) else ended.group(2)
         whole = _days(named, today, past=False)
-        return one(whole[1]) if whole else None
+        if not whole:
+            return None
+        return one(_end_gone_by(ended.group(2), whole[1], today) if past and not ended.group(1) else whole[1])
     short = {"eow": "week", "eom": "month", "eoq": "quarter", "eoy": "year"}.get(text)
     if short or (named := re.fullmatch(r"(week|month|quarter|year)[ -]+end", text)):
-        return one(_days(f"this {short or named.group(1)}", today, past=False)[1])
+        unit = short or named.group(1)
+        last = _days(f"this {unit}", today, past=False)[1]
+        return one(_end_gone_by(unit, last, today) if past else last)
     counted = re.fullmatch(rf"(?:(?:the )?(?:next|coming|following) )?({_COUNT}) (?:(business|working) )?(days?|weeks?|months?)(?: from (?:now|today))?", text)
     if counted or (rolling := re.fullmatch(r"the next (?:(week)|(month)|(quarter)|(year))", text)):
         if counted:
@@ -619,8 +623,13 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
         return first if step or past else max(first, today), last, f"{which} {unit.group(2)}", False
     if quartered := re.fullmatch(r"q([1-4])(?: (20\d\d))?", text):
         first, last = quarter(date(int(quartered.group(2) or today.year), int(quartered.group(1)) * 3, 1))
-        if last < today and not quartered.group(2) and not past:
-            first, last = quarter(first.replace(year=first.year + 1))
+        if not quartered.group(2) and not past:
+            # A quarter only just closed is still the one meant: "what's due in Q4?" asked in January.
+            before = quarter(first.replace(year=first.year - 1))
+            if (today - before[1]).days <= 92:
+                first, last = before
+            elif (today - last).days > 92:
+                first, last = quarter(first.replace(year=first.year + 1))
         return first, last, f"in Q{quartered.group(1)} {first.year}", False
     if month := re.fullmatch(rf"(?:(next|this) )?{MONTH}(?: (20\d\d))?", text):
         which, number = month.group(1), MONTH_NAMES.index(month.group(2)[:3]) + 1
@@ -645,6 +654,12 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
             return one(today - timedelta(days=(today.weekday() - number) % 7 or 7))
         return one(today + timedelta(days=(number - today.weekday()) % 7 or (7 if named.group(1) == "next" else 0)))
     return None
+
+
+def _end_gone_by(unit: str, end: date, today: date) -> date:
+    """The end of a month, quarter or year that has been, for "what was due at year end?" asked in January."""
+    months = {"month": 1, "quarter": 3, "year": 12}.get(unit)
+    return month_end(_months_on(end.replace(day=1), -months)) if months and end > today else end
 
 
 def _months_on(day: date, count: int) -> date:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import assistant, bills, services, tools
@@ -17,6 +18,12 @@ TODAY = date(2026, 12, 23)
 NOW = datetime(2026, 12, 23, 13, 0, tzinfo=timezone.utc)
 OLD = "3 invoices · $600.00 · first due Jan 4"
 NEW = "2 of 3 invoices to pay · $500.00 · first due Jan 9"
+
+
+@pytest.fixture(autouse=True)
+def _on_that_day(monkeypatch):
+    """The pages take today from the computer's clock: here it is the day the mail below was written for."""
+    monkeypatch.setattr(services, "local_today", lambda tz, now=None: TODAY)
 
 
 def _file(number, amount, due):

@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from controller_inbox import bills, discounts, fraud, invoices, services, today
+from controller_inbox import store as store_module
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -425,7 +426,14 @@ def test_an_offer_stays_while_no_payment_came(store, settings, body):
     assert _by_email(store, settings)["b-HP-100-7"]["discount"]
 
 
-def test_no_hurry_to_pay_one_that_may_be_paid_already(store, settings):
+def test_no_hurry_to_pay_one_that_may_be_paid_already(store, settings, monkeypatch):
+    # Marked done on the test's own day, before the reminder below comes, whatever day the test runs.
+    class Then(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(store_module, "datetime", Then)
     first = _bill(store, settings, "HP-100", days=7)
     services.mark_done(store, first.id, True)
     _bill(store, settings, "HP-100", days=-2, subject="Reminder: invoice HP-100")  # came after it was marked done
