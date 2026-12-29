@@ -539,6 +539,10 @@ def _range(text: str, today: date, *, past: bool = False) -> tuple[date, date] |
     if start is None or end is None:
         return None
     first, last = start[0], end[1]
+    # "What came in from Dec 28 to Jan 3?", asked on January 1: the Jan 3 to come, not the one a year ago.
+    if past and last < first and (first - last).days >= 7 and (ahead := _days(match.group(2), today, past=False)):
+        if first <= ahead[1] <= first + timedelta(days=92):
+            last = ahead[1]
     if past and last < first and (first - last).days < 7:  # "Monday to Wednesday" of the week gone by
         first -= timedelta(days=7)
     if last < first and (first - last).days < 7:  # "Monday to Friday" asked on a Tuesday: next week's Friday
@@ -624,7 +628,9 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
         return first if step or past else max(first, today), last, f"{which} {unit.group(2)}", False
     if quartered := re.fullmatch(r"q([1-4])(?: (20\d\d))?", text):
         first, last = quarter(date(int(quartered.group(2) or today.year), int(quartered.group(1)) * 3, 1))
-        if not quartered.group(2) and not past:
+        if not quartered.group(2) and past and first > today:  # "what came in Q4?", asked in January
+            first, last = quarter(first.replace(year=first.year - 1))
+        elif not quartered.group(2) and not past:
             # A quarter only just closed is still the one meant: "what's due in Q4?" asked in January.
             before = quarter(first.replace(year=first.year - 1))
             if (today - before[1]).days <= 92:

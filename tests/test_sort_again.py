@@ -136,13 +136,16 @@ def test_no_file_is_opened_and_no_model_asked(store, settings, drop, monkeypatch
     assert sort(store, settings)["moved"] == 1
 
 
-def test_bills_to_pay_says_it_holds_older_readings(store, settings, drop):
+def test_bills_to_pay_says_it_holds_older_readings(store, settings, drop, monkeypatch):
     """Until the mail is sorted again a receipt filed as a bill is still counted: nothing is taken out by a guess, and
     both pages say why it may be there and what to press. A real bill is counted before and after."""
     from fastapi.testclient import TestClient
 
+    from controller_inbox import services
     from controller_inbox.web import create_app
 
+    # The pages' today, whatever day this is run: a bill long past due is no longer counted.
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: NOW.date())
     bill = drop("Invoice 7710", INVOICE)
     as_a_bill(store, drop("Payment received", RECEIPT))
     client = TestClient(create_app(settings, store))
