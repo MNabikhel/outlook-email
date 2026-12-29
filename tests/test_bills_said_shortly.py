@@ -85,3 +85,25 @@ def test_a_customer_saying_they_paid_you_brings_no_bill(store, settings, body):
 def test_a_vendor_asking_to_be_paid_is_still_a_bill(store, settings, body):
     drop(store, settings, eml("Invoice 2001", body, sender="Lou Varga <lou@vargatrades.example>"))
     assert [bill["amount"] for bill in rows(store, settings)] == [5000]
+
+
+@pytest.mark.parametrize("body, amount", [
+    ("Your total comes to $5,310.00. Half was paid as deposit, so $2,655.00 is left. Please pay within 10 days.", 2655),
+    ("Total $800, less $300 deposit, leaves $500. Please send it when you can.", 500),
+    ("November rent is $2,000.00. Due the 1st.", 2000),
+    ("Your share of the shortfall is $2,314.77, payable with December rent on December 1.", 2314.77),
+    ("Your share of the true-up is $412.50. Please include it with your November 1 payment.", 412.50),
+    ("The delivery is COD. Please have a check for $610.00 ready Thursday.", 610),
+])
+def test_more_ways_of_asking_for_the_money(body, amount):
+    assert owed(body) == amount
+
+
+@pytest.mark.parametrize("body", [
+    "The $800 job was paid as agreed. Please send it when you can: the signed form.",
+    "We will have your check for $610.00 ready Thursday.",
+    "We will include it with your November payment: $412.50 back to you.",
+    "Due the first week of May: our baby. Registry items from $25.",
+])
+def test_more_ways_of_saying_it_that_ask_for_nothing(body):
+    assert owed(body) is None

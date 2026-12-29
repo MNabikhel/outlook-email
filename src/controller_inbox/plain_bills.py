@@ -122,6 +122,9 @@ def _found(pattern: re.Pattern[str], text: str) -> list[float]:
         # "You paid a deposit, so the balance due is X": what paid says nothing about the balance after "the".
         if pattern is _OWED and match.group(0).lower().startswith(("balance", "remaining")) and re.search(r"[,;]\s{0,3}(?:(?:and|so)\s+)?the\s+$", lead, re.IGNORECASE):
             lead = ""
+        # "Half was paid as deposit, so $2,655 is left": the sum after "so" is what remains.
+        if pattern is _OWED_AFTER and re.search(r"(?:left|due|owed|owing)$", match.group(0), re.IGNORECASE) and re.search(r"[,;]\s{0,3}(?:and\s+)?so\s+$", lead, re.IGNORECASE):
+            lead = ""
         # "The first payment of $900 is due": said to be owed, though a payment's sum mostly is one that was made.
         part = pattern is _OWED_AFTER and re.search(r"\bpayments?\s+(?:of|for)\s+$", lead, re.IGNORECASE)
         if value and (part or not _RATE_BEFORE.search(lead)) and not _RATE_AFTER.match(text[end : end + 40]):
@@ -299,6 +302,8 @@ _PAY_ME = when_used(
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + _JUST_THAT + r"|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
+    r"(?:^|[.!]\s+)due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)(?=[ \t]*(?:[.!\n]|$))|\b(?:rent|payment|balance|fee|dues|premium)\s+(?:is\s+)?due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)\b|\bpayable\s+with\s+(?:the|your)?\s*(?:[\w']+\s+){0,2}?(?:rent|payment|check)\b|\bplease\s+(?:include|add|put)\s+(?:it|this|that)\s+(?:with|in|on|to)\s+(?:the|your)\s+(?:[\w']+\s+){0,3}?(?:rent|payment|check)\b|"
+    r"\bplease\s+have\s+(?:a|the|your)\s+(?:check|cheque|payment)\b(?:[^.?!\n]|\.(?=\d)){0,40}?\bready\b|\bplease\s+send\s+(?:it|that)\s+(?:when|whenever)\s+(?:you\s+(?:can|get\s+a\s+chance)|convenient)\b|"
     r"\bunless\s+(?:we\s+(?:receive|get|are\s+paid)\s+(?:(?:(?:your|the|a|full)\s+)?(?:payment|check)\b|(?:the\s+)?(?=\$\s?\d))|(?:(?:your|the|a|full)\s+)?payment\b(?:[^.\n]|\.(?=\d)){0,60}?\breceived\b)|\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"
     r"\b(?:within|in|terms?:?)\s+(?:\d\d|ten|fifteen|twenty|thirty|forty-?five|sixty)\s+days\b|^[^\w\n]*(?:\d\d|thirty|fifteen|ten)\s+days\W*$|[,;]\s*(?:thirty|fifteen|ten|30|15|10)\s+days\b",
@@ -377,6 +382,7 @@ _FINE = when_used(
     r"\b(?:attaching|attached|enclosed|enclosing|sending)\s+(?:is\s+)?(?:our|my)\s+(?:\w+\s+){0,3}?waiver\b[^.\n]{0,60}|"
     # What it says of another job, or of the next one.
     r"\bif\s+you(?:'d|\s+would)?\s+(?:like|want)\s+(?:(?:the\s+)?same|us\s+back|to\s+(?:come|join|attend|see|talk|discuss)|a\s+copy|copies)\b[^.\n]{0,60}|\bplease\s+(?:quote|include)\b[^.\n]{0,40}|\b(?:quote|estimate|proposal|price)\b[^.\n]{0,40}\b(?:separate\w*|seperate\w*|next\s+week|to\s+follow|will\s+(?:come|follow))\b|"
+    r"\b(?:half|part|a\s+third|\d\d\s?%)\s+(?:of\s+it\s+)?(?:was|has\s+been|is)\s+paid\s+(?:as|for)\s+(?:a\s+|the\s+|your\s+)?deposit\b|"
     r"\bdeposit\s+(?:you\s+)?(?:already\s+)?(?:was\s+|has\s+been\s+)?paid\b|\bafter\s+(?:the\s+|your\s+)?deposit\b|"
     r"\b(?:last|previous|prior|earlier|august|july|june|may|september)\s+(?:month's\s+)?(?:one|bill|invoice|payment|balance|rent)\s+(?:was|is|has\s+been)\s+paid\b[^.\n]{0,40}|"
     r"\b(?:as|per|same\s+as|matches|under|on|to|from|than|within)\s+(?:the\s+|our\s+|my\s+|your\s+)?(?:\w+\s+){0,2}?(?:quote|estimate|proposal|bid)\b[^.\n]{0,20}|\bof\s+(?:the|our)\s+\$[\d,.]{1,14}\s+(?:quote|estimate|proposal|bid)\b|\b(?:as|we|i|had|originally)\s+(?:quoted|estimated|bid)\b|\bthan\s+(?:(?:we|i|was|were|had|first|originally|been)\s+){0,3}(?:estimated|quoted|budgeted)\b|\b(?:quoted|estimated)\s+(?:you|price|at|earlier)\b|\b(?:real\s+estate\s+)?tax\s+estimate\b|\bcam\s+estimate\b|\bestimated\s+(?:annual\s+)?premium\b|"
