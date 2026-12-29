@@ -1005,8 +1005,13 @@ def create_environment(args: list[str]) -> int:
         say(f"First run: setting up CloseDesk with Python {version[0]}.{version[1]}.")
     if store_python():
         say(STORE_PYTHON)
+    # An environment without its pyvenv.cfg still starts its Python (a link to the computer's), and the launcher used
+    # it: the one it links to makes the environment again, as the link goes with the folder.
+    python = sys.executable
+    if Path(python).parent.resolve().is_relative_to(VENV.resolve()):
+        python = os.path.realpath(python)
     shutil.rmtree(VENV, ignore_errors=True)
-    made = subprocess.run([sys.executable, "-m", "venv", str(VENV)], cwd=ROOT, capture_output=True, text=True, **_quiet())
+    made = subprocess.run([python, "-m", "venv", str(VENV)], cwd=ROOT, capture_output=True, text=True, **_quiet())
     if made.returncode != 0 or not venv_python().exists():
         shutil.rmtree(VENV, ignore_errors=True)
         say((made.stdout + made.stderr).strip()[-800:])
