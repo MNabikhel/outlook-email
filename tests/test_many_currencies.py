@@ -43,20 +43,21 @@ def test_five_hundred_bills_add_up_to_the_cent(store, settings, monkeypatch):
     of_vendor: dict[int, dict[str, Decimal]] = defaultdict(lambda: defaultdict(Decimal))
     overdue: dict[str, Decimal] = defaultdict(Decimal)
     names = ("Elm", "Fir", "Ash", "Yew", "Oak", "Bay", "Gum", "Teak", "Pear", "Plum")
-    for i in range(500):
-        n, code = i % 10, ("USD", "USD", "USD", "EUR", "GBP")[(i // 10) % 5]
-        amount = Decimal(random.choice([random.randint(1, 99), random.randint(1, 100_000_000), random.choice([5, 15, 105, 1005, 2675, 110])])) / 100
-        due = random.choice(["December 18, 2026", "December 30, 2026", "January 20, 2027"])
-        at = NOW - timedelta(days=3 + i % 5)
-        process_message(RawMessage(
-            id=f"N{i}", subject=f"Invoice NV-{1000 + i}", sender_name=f"{names[n]} Supply", sender_email=f"ar@{names[n].lower()}supply.example",
-            received_at=at, body_text=f"Invoice number: NV-{1000 + i}\nAmount due: {SIGNS[code]}{amount:,.2f}\nDue date: {due}\n", body_preview="",
-            has_attachments=False, internet_message_id=f"<N{i}@cents.example>",
-        ), store, settings, now=at)
-        total[code] += amount
-        of_vendor[n][code] += amount
-        if due.startswith("December 18"):
-            overdue[code] += amount
+    with store.kept_open():  # as a reading run keeps it: opening the database for every step was half the test's time
+        for i in range(500):
+            n, code = i % 10, ("USD", "USD", "USD", "EUR", "GBP")[(i // 10) % 5]
+            amount = Decimal(random.choice([random.randint(1, 99), random.randint(1, 100_000_000), random.choice([5, 15, 105, 1005, 2675, 110])])) / 100
+            due = random.choice(["December 18, 2026", "December 30, 2026", "January 20, 2027"])
+            at = NOW - timedelta(days=3 + i % 5)
+            process_message(RawMessage(
+                id=f"N{i}", subject=f"Invoice NV-{1000 + i}", sender_name=f"{names[n]} Supply", sender_email=f"ar@{names[n].lower()}supply.example",
+                received_at=at, body_text=f"Invoice number: NV-{1000 + i}\nAmount due: {SIGNS[code]}{amount:,.2f}\nDue date: {due}\n", body_preview="",
+                has_attachments=False, internet_message_id=f"<N{i}@cents.example>",
+            ), store, settings, now=at)
+            total[code] += amount
+            of_vendor[n][code] += amount
+            if due.startswith("December 18"):
+                overdue[code] += amount
     found = bills.board(store, settings, TODAY)
     assert found["totals"] == _said(total) and found["count"] == 500 and found["uncounted"] == 0
     rows: dict[str, Decimal] = defaultdict(Decimal)
