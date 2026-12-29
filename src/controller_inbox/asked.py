@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from controller_inbox.money import MORE_CODES, SIGNS_OF
+from controller_inbox.money import MORE_CODES, SIGNS_OF, VAGUE
 from controller_inbox.patterns import when_used
 
 # A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
@@ -862,7 +862,10 @@ class Amount:
 
     def compares(self, currency: str) -> bool:
         """Whether a figure in ``currency`` can be held against it: €900 is not over or under $1,000."""
-        return self.currency is None or self.currency == currency
+        if self.currency is None or self.currency == currency:
+            return True
+        # "¥" on a bill may be the yen asked about, and "kr" the Danish ones.
+        return currency in VAGUE.get(self.currency, ()) or self.currency in VAGUE.get(currency, ())
 
 
 _SIGNS = {"$": "", "us$": "", "usd": "", "ca$": "CAD", "cad": "CAD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP",

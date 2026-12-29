@@ -128,7 +128,7 @@ def _is_date(value: str) -> bool:
         return False
     return True
 INVOICE_BARE_RE = when_used(
-    r"\b(INV(?:/\d{2,8}){1,3}|INV[-_]?(?:19|20)\d{2}(?:/\d{2,8}){1,2}(?![\d/])|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
+    r"\b(INV(?:/\d{2,8}){1,3}|INV[-_]?\d{3,8}/\d{1,2}(?![\w/.-])|INV[-_]?(?:19|20)\d{2}(?:/\d{2,8}){1,2}(?![\d/])|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
 )
 # A PO number runs on through its groups: contractors number theirs by the job ("24118-44", "24-1187", "24-118-031",
 # "SC-24118-03"). Cut short, every PO on a job would be one PO.
@@ -1244,7 +1244,9 @@ def _year_of_month(month: int, as_of: date, *, past: bool) -> int:
     """The year meant by a month named without one: "January" written in December is next January, "the end of
     December" written in January is last month's, and so is one that is said to have been."""
     away = (date(as_of.year, month, 1) - as_of).days
-    if away > (31 if past else 270):
+    ended = _month_day(as_of.year - 1, month + 1, 1)
+    # Only one that has just been, unless it is said to have been: "by the end of December", said in February, is the next.
+    if away > 31 if past else (as_of - ended).days <= 31 and away > 120:
         return as_of.year - 1
     return as_of.year + (1 if not past and away < -120 else 0)
 
@@ -2771,7 +2773,7 @@ def currencies_in(text: str) -> dict[str, str]:
     """The amounts of a text that aren't in dollars, each with its currency, as ``extract_fields`` reads them. Cheap
     for the text that names no other currency, which is nearly all of it."""
     if not re.search(
-        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:\bkr\b|zł|Kč|\bRs\b)|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|\b(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)\b|(?-i:\b(?:" + money.MORE_CODES + r")\b)"
+        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:(?<![A-Za-z])(?:kr|Rs)(?![A-Za-z])|zł|Kč)|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?<![A-Za-z])(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)(?![A-Za-z])|(?-i:(?<![A-Za-z])(?:" + money.MORE_CODES + r")(?![A-Za-z]))"
         r"|(?:canadian|australian|zealand|kong|singapore)\s+dollars|\beuros?\b|pesos|francs|pounds\s+sterling|kron|\byen\b", text, re.I):
         return {}
     return extract_fields(text, as_of=date.today()).currencies

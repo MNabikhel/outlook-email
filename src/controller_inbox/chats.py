@@ -146,7 +146,7 @@ def restore_file(store: Store, settings: Settings, chat_id: str, token: str) -> 
         raise ValueError("That file can't be put back any more. Add it again.")
     _, filename, data, gone = kept
     names = [row["filename"] for row in store.chat_files(chat_id)]
-    if filename in names:
+    if filename.casefold() in {name.casefold() for name in names}:  # one file on Windows and the Mac
         raise ValueError(f"A file named {filename} has been added since, so the one you removed stays out.")
     if len(names) >= MAX_FILES:
         raise ValueError(f"A conversation holds up to {MAX_FILES} files. Remove one first.")

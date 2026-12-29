@@ -128,6 +128,7 @@ def test_due_at_the_end_of_a_month_has_that_day(when, day):
     ("Invoice No: R#2026/045", "R#2026/045"),
     ("Invoice R#2026/045", "R#2026/045"),
     ("Invoice GC-118/2", "GC-118/2"),
+    ("Invoice INV-1042/2", "INV-1042/2"),
     ("Invoice: GC-118/2 attached", "GC-118/2"),
     ("Please pay invoice GC-118/2 for $5.00", "GC-118/2"),
 ])
@@ -197,3 +198,19 @@ def test_a_bill_sent_with_a_meeting_is_kept(store, settings, body, paper):
 def test_a_bill_under_a_subject_that_says_statement_keeps_its_sum(store, settings, subject):
     body = "Invoice 4411 $2,000.00 due Jan 15. Your monthly statement follows.\nOutstanding balance 0.00"
     assert any("$2,000.00" in title for title in bills(read(store, settings, body, subject=subject)))
+
+
+@pytest.mark.parametrize(("today", "said", "day"), [
+    (date(2027, 2, 10), "by the end of December", "2027-12-31"),
+    (date(2027, 1, 20), "by the end of November", "2027-11-30"),
+    (date(2027, 1, 20), "by the end of December", "2026-12-31"),
+])
+def test_the_end_of_a_month_is_last_years_only_when_it_has_just_been(today, said, day):
+    assert extract_fields(f"Invoice 7712 for $900.00 is due {said}.", as_of=today).due_dates == [day]
+
+
+def test_an_accrual_beside_a_sum_with_no_dollar_sign_brings_no_word_that_the_bill_is_to_come():
+    from controller_inbox.mail_words import invoice_to_come
+
+    assert not invoice_to_come("November comes to 2,000.00. Please accrue 900.00 for December; the invoice will arrive in January.")
+    assert invoice_to_come("Please accrue 900.00 for December; the invoice will arrive in January.")

@@ -113,3 +113,27 @@ def test_a_word_after_a_dollar_sum_is_no_currency(words):
 
 def test_a_label_run_into_a_dollar_sign_is_no_singapore_dollar():
     assert extract_fields("Invoice 44\nTotals$1,234.56", as_of=TODAY).currencies == {}
+
+
+@pytest.mark.parametrize("written", ["U.S.$4,500.00", "U.S. $4,500.00", "US$4,500.00"])
+def test_us_dollars_with_points_are_no_singapore_dollars(written):
+    from controller_inbox import table_lookup
+
+    assert extract_fields(f"Total due: {written}", as_of=TODAY).currencies == {}
+    assert table_lookup._signs_in([written, "$5.00"]) == {"$"}
+
+
+@pytest.mark.parametrize("written, currency", [("HKD1,200.00", "HKD"), ("Rs1,200.00", "Rs"), ("1.200,00kr", "kr"), ("CAD1,200.00", "CAD")])
+def test_a_code_that_touches_its_figure_is_seen_in_a_statement_too(written, currency):
+    from controller_inbox.extract import currencies_in
+
+    assert currencies_in(f"Invoice 1001 {written}") == {"1200.00": currency}
+
+
+def test_yen_and_the_sign_it_shares_are_held_against_each_other():
+    from controller_inbox import asked
+
+    limit = asked.amount("bills over 100,000 yen")
+    assert limit.compares("¥") and limit.compares("JPY") and not limit.compares("CNY") and not limit.compares("")
+    sign = asked.amount("bills over ¥100,000")
+    assert sign.compares("JPY") and sign.compares("CNY") and not sign.compares("DKK")

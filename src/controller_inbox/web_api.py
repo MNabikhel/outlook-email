@@ -1100,7 +1100,9 @@ def register_workspace(
             raise HTTPException(status_code=409, detail="That box has been fixed again since, so the earlier fix stays out.")
         store.undone(token)
         if fix["kind"] == "field":
-            field, anchor = fix["now"], fix["anchor"] or {}
+            # What the newest fix of the field says: a later one than this may still be there.
+            field = fix["now"]
+            anchor = [each for each in store.page_fixes(att.id) if each["kind"] == "field" and each["now"] == field][-1]["anchor"] or {}
             taught = teach.teach_file(store, settings, email, n, field, anchor.get("value") or "", label=anchor.get("label") or "")
             teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date(), forget=field if anchor.get("overrules") else "")
         return {"ok": True, "message": "Put back." + (read_fixed(email.id, n) if fix["kind"] == "text" else "")}

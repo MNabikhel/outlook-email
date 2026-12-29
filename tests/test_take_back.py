@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -82,3 +84,28 @@ def test_notes_are_not_put_back_on_another_email_and_stay_unread_while_held(stor
     assert loaded.findings(plain) == []
     assert app.post(f"/api/mail/{held}/findings/restore", json={"undo": undo}).status_code == 200
     assert app.get(f"/api/mail/{held}").json()["findings"] == [], "held: the notes are kept, not shown"
+
+
+def test_an_older_fix_put_back_leaves_the_newer_one_in_force(client, store, mail):  # noqa: F811
+    email = mail["Your Keystone invoice"]
+    _teach(client, email, "total", "$2,118.40")
+    old = _fixes(store, email.id)[0]
+    with store.transaction() as conn:  # a later fix of the same field, drawn round another box
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(page_fixes)") if row[1] != "id"]
+        row = conn.execute(f"SELECT {', '.join(columns)} FROM page_fixes WHERE id = ?", (old["id"],)).fetchone()
+        values = {**dict(row), "x": 0.5, "y": 0.5, "created_at": "2099-01-01T00:00:00+00:00", "anchor": json.dumps({**json.loads(row["anchor"]), "value": "1200.00"})}
+        conn.execute(f"INSERT INTO page_fixes({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})", list(values.values()))
+    base = f"/api/mail/{email.id}/files/1/pages/1/fixes"
+    undo = client.post(f"{base}/{old['id']}/undo", headers=PAGE).json()["undo"]
+    assert store.get_email(email.id).extracted.primary_amount == 1200.0
+    assert client.post(f"{base}/restore", headers=PAGE, json={"undo": undo}).status_code == 200
+    assert store.get_email(email.id).extracted.primary_amount == 1200.0
+
+
+def test_a_removed_file_is_not_put_back_over_one_named_the_same_in_other_capitals(store, settings):
+    store.create_chat("c2")
+    chats.add_file(store, settings, "c2", "Budget.txt", "text/plain", b"old words")
+    undo = chats.remove_file(store, settings, "c2", "Budget.txt")
+    chats.add_file(store, settings, "c2", "budget.txt", "text/plain", b"new words")
+    with pytest.raises(ValueError, match="added since"):
+        chats.restore_file(store, settings, "c2", undo)
