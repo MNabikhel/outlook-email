@@ -485,7 +485,7 @@ _ASKS_TO_BE_PAID = when_used(
     re.IGNORECASE,
 )
 # A balance to be confirmed: without it, the words above are said of some paper sent with a bill.
-_TO_CONFIRM = when_used(r"\bconfirmation\b|\b(?:confirm|verify)\b[\s\S]{0,120}?\b(?:balance|owed|owing|due|account)\b|\bbalance\b[\s\S]{0,120}?\b(?:confirm|verify)\b", re.IGNORECASE)
+_TO_CONFIRM = when_used(r"\b(?:this|balance|audit)\s+confirmation\b|\b(?:confirm|verify)\b[^.!?;]{0,100}?\b(?:balances?|owed|owing|owe)\b", re.IGNORECASE)
 _OWED_AT_ALL = when_used(r"\b(?:invoices?|amount\s+due|balance\s+due|you\s+owe|past\s+due|overdue|total\s+due)\b", re.IGNORECASE)
 
 

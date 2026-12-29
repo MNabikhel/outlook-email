@@ -74,7 +74,8 @@ ICS = (
 INVITE = ("invite.ics", "text/calendar", ICS)
 
 
-@pytest.mark.parametrize("files", [(), (INVITE,), (INVITE, ("agenda.txt", "text/plain", b"Agenda\n1. Open invoices\n2. Accruals\n")), (INVITE, ("logo.png", "image/png", b"\x89PNG\r\n"))])
+@pytest.mark.parametrize("files", [(), (INVITE,), (INVITE, ("agenda.txt", "text/plain", b"Agenda\n1. Open invoices\n2. Accruals\n")), (INVITE, ("logo.png", "image/png", b"\x89PNG\r\n")),
+    (INVITE, ("agenda.txt", "text/plain", b"Agenda\n1. Total: 3 open invoices\n2. Remit to address changes\n"))])
 def test_a_meeting_about_invoices_adds_no_empty_bill(store, settings, files):
     email = read(store, settings, TEAMS, subject="Invoice review", files=files)
     assert bills(email) == []
@@ -163,6 +164,12 @@ def test_a_bill_asked_for_beside_a_side_note_is_kept(store, settings, body, said
     "Amount due for November is $2,000.00. Please accrue $900 for December; the invoice will follow.",
     "Please remit $2,000.00 for November by January 10. Please also accrue $900 for December; the invoice will follow.",
     "Invoice 4411 for services, $2,000.00 due January 15, 2027. See our statement of work.\nAccount balance: $0.00 (before this invoice)",
+    "Invoice 4411. Total $2,000.00. Please confirm receipt; amount due as shown.\nThis is sent for audit purposes only.",
+    "Invoice 4411. Total $2,000.00. Please verify the GL account before coding.\nThe backup is attached; it is for audit purposes only.",
+    "Our November total is $2,000.00, due January 10. Please accrue $900 for December; the invoice will follow.",
+    "The November fee of $2,000.00 is payable on receipt. Accrue $900 for December, the invoice should follow.",
+    "Statement and invoice. Invoice 4411 $2,000.00 due Jan 15.\nAccount balance: $0.00",
+    "Billing statement\nAmount: $2,000.00\nDue January 15, 2027\nCurrent balance: $0.00\nThis invoice: $2,000.00",
     "Invoice 4411 for services, $2,000.00 due January 15, 2027. Your monthly statement follows.\nOutstanding balance 0.00",
 ])
 def test_a_real_bill_keeps_its_task_and_its_sum(store, settings, body):
@@ -175,7 +182,18 @@ REVIEW = "Let's review the invoice before our meeting.\n\nMicrosoft Teams meetin
 @pytest.mark.parametrize(("body", "paper"), [
     (REVIEW, ("Brightwell_4411.txt", "text/plain", b"TAX INVOICE\nBill To: Acme\nTotal 2000\n")),
     (REVIEW, ("scan0001.txt", "text/plain", b"Services rendered for December\nAmount: 2000\nPlease remit to Brightwell\n")),
+    (REVIEW, ("scan.txt", "text/plain", b"Invoice\nConsulting 2000\n")),
+    (REVIEW, ("scan.txt", "text/plain", b"Net 30\nConsulting 2000\n")),
+    (REVIEW, ("scan.txt", "text/plain", b"Fee for December: 2000 dollars\n")),
+    (REVIEW, ("scan.txt", "text/plain", b"Statement\nPrevious 2000\nDue now 2000\n")),
+    ("See our December invoice. Can we meet Thursday?\n\nMicrosoft Teams meeting\nMeeting ID: 222 333 444", ("scan.png", "image/png", b"\x89PNG\r\n")),
     ("I've sent the invoice. Can we meet Thursday to go through it?\n\nMicrosoft Teams meeting\nMeeting ID: 222 333 444", ("scan.png", "image/png", b"\x89PNG\r\n")),
 ])
 def test_a_bill_sent_with_a_meeting_is_kept(store, settings, body, paper):
     assert bills(read(store, settings, body, subject="Invoice review", files=(INVITE, paper)))
+
+
+@pytest.mark.parametrize("subject", ["Statement and invoice 4411", "Your December statement and invoice"])
+def test_a_bill_under_a_subject_that_says_statement_keeps_its_sum(store, settings, subject):
+    body = "Invoice 4411 $2,000.00 due Jan 15. Your monthly statement follows.\nOutstanding balance 0.00"
+    assert any("$2,000.00" in title for title in bills(read(store, settings, body, subject=subject)))
