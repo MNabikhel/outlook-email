@@ -4,6 +4,7 @@ the rest of the mail."""
 from __future__ import annotations
 
 import json
+import socket
 
 import httpx
 import pytest
@@ -68,6 +69,17 @@ def test_three_emails_the_model_cant_read_dont_hold_up_the_others(loaded, on, na
     loaded.upsert_email(email)
     assert read_queue(loaded, on, limit=50, reader=_reader(on, answer))["read_ids"] == [email.id]
     assert tried[0] is None and all(tried[1:]), tried
+
+
+def test_reading_the_queue_waits_for_no_server_that_isnt_there(loaded, on, monkeypatch):
+    """The status check before each email goes to the tests' address nobody listens on. Windows takes about two seconds
+    to refuse it, so these tests spent a minute and a half each waiting; it is refused without dialling."""
+    dialled = []
+    real = socket.socket.connect
+    monkeypatch.setattr(socket.socket, "connect", lambda sock, address: (dialled.append(address), real(sock, address))[1])
+    assert read_queue(loaded, on, limit=3, reader=_reader(on, lambda _r: _reply(json.dumps(GOOD))))["read_ids"]
+    assert local_llm.check_model(on, use_cache=False).error == "nothing answered there"
+    assert dialled == []
 
 
 def test_a_run_that_stopped_on_the_first_emails_goes_on_with_the_others(loaded, on):

@@ -33,9 +33,14 @@ _ID_TAIL = r"(?:(?!_(?:19|20)\d{2}(?:-\d{2}-\d{2}|[01]\d[0-3]\d)(?!\d))[-_](?=[A
 # word is read whole, also after a separator, and the separators are no letters, so a number's own N or O stays
 # ("NW-88001", "ON-7731", "NO-7788"). "No" is the label only before a space, a dot, a colon, a "#" or a digit.
 _NUMBER_WORD = r"(?:[\s#:._-]*(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|ref(?:erence)?(?![^\W_]))\.?)?"
-# Numbers with a slash: "2026/1187", "INV/2026/00412". Only after a year or a word of letters: "10482/10483" is two
-# invoices, and "2026/12/18" a date.
-_SLASHED = r"(?:19|20)\d{2}/\d{2,8}(?![\d/])|[A-Z]{2,6}(?:/\d{2,8}){1,3}(?![\d/])"
+# Numbers with a slash: "2026/1187", "INV/2026/00412", "RE-2026/045", "12345/A". Only after a year or a word of
+# letters, or before a single letter: "10482/10483" is two invoices, and "2026/12/18" a date.
+_SLASHED = (
+    r"(?:19|20)\d{2}/\d{2,8}(?![\d/])|[A-Z]{2,6}(?:/\d{2,8}){1,3}(?![\d/])"
+    r"|[A-Z]{1,6}-(?:19|20)\d{2}(?:/\d{2,8}){1,2}(?![\d/])|(?!(?:19|20)\d{2}/)\d{3,30}/(?-i:[A-Z])(?![\w/-])"
+    # A short part after the slash ("GC-118/2"), and a "#" after letters ("R#2026/045").
+    r"|[A-Z]{1,6}-\d{2,8}/\d{1,2}(?![\w/.-])|[A-Z]{1,4}#(?:19|20)\d{2}[/-]\d{2,8}(?![\w/-])"
+)
 # Figures and letters mixed, as Stripe numbers its invoices: "8F2C41-0007".
 _MIXED = r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{6,12}-\d{4}(?![\w-])"
 # Short groups, as FedEx and a staffing firm number theirs: "8-441-20987", "55-20987". Not "12-2026", a month, nor
@@ -56,7 +61,7 @@ _INVOICE_WORD = r"(?<![^\W_])(?:invoice|inv(?!oice|[-_/]?\d)\.?|bill)"
 INVOICE_RE = when_used(_INVOICE_WORD + _NUMBER_WORD + r"[\s#:._-]*(" + _INVOICE_ID + r")", re.IGNORECASE)
 # "Invoices 55120, 55163 and 55170", "invoices #55120 ($2,310.00) & 55163": each number after the plural is one.
 _INVOICES_RE = when_used(r"(?<![^\W_])(?:invoices|invs\.?)(?![^\W_])", re.IGNORECASE)
-_LISTED_ID = when_used(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:" + _A_SUFFIX + r")?(?![\w%]|[.,]\d)", re.IGNORECASE)
+_LISTED_ID = when_used(r"[A-Z]{1,6}-\d{2,8}/\d{1,2}(?![\w/.-])|(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:" + _A_SUFFIX + r")?(?![\w%]|[.,]\d)", re.IGNORECASE)
 _BETWEEN_LISTED = when_used(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?)\b\.?|for(?=\s{1,3}(?:[$€£]|\d[\d,]*\.\d\d(?!\d))))", re.IGNORECASE)
 
 
@@ -83,7 +88,7 @@ def _listed_invoices(text: str) -> list[tuple[int, str]]:
 
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
-_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,40}\d)[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
+_LABELLED_ID = r"(?=[A-Z0-9#/.-]{0,40}\d)(?:[A-Z]{1,4}#)?[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
 _LABELLED_RE = when_used(
     _INVOICE_WORD + r"[\s#:._-]*(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*(" + _LABELLED_ID + ")",
     re.IGNORECASE,
@@ -123,7 +128,7 @@ def _is_date(value: str) -> bool:
         return False
     return True
 INVOICE_BARE_RE = when_used(
-    r"\b(INV(?:/\d{2,8}){1,3}|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
+    r"\b(INV(?:/\d{2,8}){1,3}|INV[-_]?\d{3,8}/\d{1,2}(?![\w/.-])|INV[-_]?(?:19|20)\d{2}(?:/\d{2,8}){1,2}(?![\d/])|(?:INV[-_]?\d{3,8}(?:[-_]\d{1,30})*|IN[-_]?\d{4,8}(?:[-_]\d{1,30})*)" + _ID_ENDING + r")\b", re.IGNORECASE
 )
 # A PO number runs on through its groups: contractors number theirs by the job ("24118-44", "24-1187", "24-118-031",
 # "SC-24118-03"). Cut short, every PO on a job would be one PO.
@@ -159,14 +164,24 @@ _EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
 # Canadian dollars: "CA$1,200", "C$1,200", "CAD $1,200", "CDN$1,200". With no "$" the figure needs its thousands mark or
 # cents, as "CAD 2024" is a drawing program.
 # Mexican, Australian and New Zealand dollars and Swiss francs are written the same ways.
+# Hong Kong, Singapore, Brazil and the rest too (money.SIGNS_OF, money.VAGUE).
+_SIGN = r"(?<![A-Za-z])(?:HK|SG?|NT|R)\$|(?:JP|CN)?[¥￥]|[₹₩₪₺₱₫฿₦₽]|(?<![A-Za-z])(?-i:kr|zł|Kč|Rs\.?)"
 _OTHER_MARK = (
-    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD)\s?)\$|"
-    r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))"
+    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|"
+    r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
+    # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
+    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:[0-9]{1,3}(?:[.,'][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2})(?![\w]|[.,]\d))"
 )
-_CODE = r"(?:USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
+_KNOWN_CODE = r"USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF"
+_CODE = r"(?:" + _KNOWN_CODE + r"|(?-i:" + money.MORE_CODES + r"))"
+# After a figure, codes that are also words or names are none before more capitals: "TRY OUR NEW PORTAL", "PHP Contracting".
+_MORE_AFTER = r"(?-i:(?!(?:TRY|PHP|COP|AED|GHS|RON)\b[^\S\n]*[A-Z0-9])(?:" + money.MORE_CODES + r"))"
+_CODE_AFTER = r"(?:" + _KNOWN_CODE + r"|" + _MORE_AFTER + r")"
+# On the next line, a code belongs to the figure above only when it stands alone there: "HKD Trading Ltd" is a name.
+_ALONE_BELOW = r"\s*(?=(?-i:" + money.MORE_CODES + r")[^\S\n]*(?:\n|\Z))"
 # "3 480,00": thousands apart by a space, read only with its cents.
 _SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2}"
-_MARK = r"(?:USD\s?\$|USD|US\$|\$|EUR|€|GBP|£|" + _OTHER_MARK + ")"
+_MARK = r"(?:USD\s?\$|USD|US\$|" + _OTHER_MARK + r"|\$|EUR|€|GBP|£)"
 # After a currency mark, cents are optional ("$48,000"). Not followed by a further digit group,
 # so "$1,2345" is not read as $1.
 AMOUNT_RE = when_used(
@@ -178,7 +193,7 @@ AMOUNT_RE = when_used(
 # thousands separators or cents.
 _BARE_FIGURE = _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
-AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£]|" + _CODE + r"\b)|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
+AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
 AMOUNT_WORDS_RE = when_used(
     r"\b(?:amount(?:\s+(?:due|payable|owed|owing))?|total(?:\s+(?:amount|invoice))?(?:\s+(?:due|payable|amount))?|balance(?:\s+(?:due|owed|owing))?|grand\s+total|"
     r"net\s+(?:due|payable)|please\s+pay)\s*(?:\(" + _CODE + r"\)\s*)?[:\-]?\s*" + _MARK + r"?\s*"
@@ -231,13 +246,13 @@ _NTH_DAY = (
 )
 _NAMED_DAY = (
     r"(?:this[ \t]+coming|this|next|coming)[ \t]+(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|"
-    r"(?:the[ \t]+)?end[ \t]+of[ \t]+(?:the[ \t]+|this[ \t]+|next[ \t]+)?(?:(?:week|month|year)|" + _MONTH + r")" + _THEN + r"|(?:month|year)[ \t-]?end" + _THEN + r"|(?:EOW|EOM|EOY)\b"
+    r"(?:the[ \t]+)?end[ \t]+of[ \t]+(?:the[ \t]+|this[ \t]+|next[ \t]+|last[ \t]+(?=week|month|year))?(?:(?:week|month|year)|" + _MONTH + r")" + _THEN + r"|(?:month|year)[ \t-]?end" + _THEN + r"|(?:EOW|EOM|EOY)\b"
 )
 # "Due on October 12", "due on or before", "due date of", "due no later than" are all read as "due October 12".
 _NO_LATER = r"(?:on\s+or\s+before|not?\s+later\s+than)"
 _OWED_BY = (
-    r"(?:payment\s+due|due)(?:\s+date|\s+in\s+full|\s+for\s+payment|\s+and\s+payable)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before))?|"
-    r"(?:payable|to\s+be\s+paid)(?:\s+in\s+full)?\s+(?:" + _NO_LATER + r"|on|by|before)"
+    r"(?:payment\s+due|due)(?:\s+date|\s+in\s+full|\s+for\s+payment|\s+and\s+payable)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before|at(?=\s+(?:the\s+)?(?:end\s+of|(?:month|year)[ \t-]?end))))?|"
+    r"(?:payable|to\s+be\s+paid)(?:\s+in\s+full)?\s+(?:" + _NO_LATER + r"|on|by|before|at(?=\s+(?:the\s+)?(?:end\s+of|(?:month|year)[ \t-]?end)))"
 )
 _ASKED_BY = (
     r"remit\s+by|pay\s+by|respond\s+by|needed\s+by|please\s+(?:complete|provide|respond|approve)\s+by|"
@@ -1121,26 +1136,37 @@ def _basename(filename: str) -> str:
     return filename.replace("\\", "/").split("/")[-1]
 
 
-_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD)\s?)\$|\$|" + _CODE + r"|[€£])\s*$")
-_MARK_AFTER = when_used(r"(?i)\s*(" + _CODE + r"\b|[€£])")
+_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|\$|" + _CODE + r"|[€£])\s*$")
+# "$1,200.00 (NZD)" are New Zealand dollars. "$1,200.00 (HKD 9,360.00)" are not Hong Kong's: the code goes with the figure after it.
+_MARK_AFTER = when_used(
+    r"(?i)(?:[^\S\n]*|\s*\((?=" + _CODE + r"\s*\))|\s*(?=(?:" + _KNOWN_CODE + r")\b(?!\s*[$€£]?\s?\d)|[€£])|" + _ALONE_BELOW + r")"
+    r"(?:(?-i:kr)\s*(?=[A-Z]{3}\b))?(" + _CODE_AFTER + r"\b|[€£円]|(?-i:kr|zł|Kč)(?!\w))")
 # The currency each mark says. A "$" alone is some dollar: the code after it, or what the document says of all its
 # amounts, tells which.
 _CURRENCY_OF = {
     "€": "EUR", "EUR": "EUR", "EURO": "EUR", "EUROS": "EUR", "£": "GBP", "GBP": "GBP", "$": "$", "USD": "USD", "US": "USD", "CAD": "CAD", "CDN": "CAD", "CA": "CAD", "C": "CAD",
     "MXN": "MXN", "MX": "MXN", "AUD": "AUD", "AU": "AUD", "A": "AUD", "NZD": "NZD", "NZ": "NZD", "CHF": "CHF",
+    **{code: code for code in money.MORE_CODES.split("|")}, "RMB": "CNY",
+    **{sign.upper(): code for sign, code in money.SIGNS_OF.items()}, "￥": "¥", "¥": "¥", "KR": "kr", "RS": "Rs", "RS.": "Rs",
 }
 # Those written with a "$": said of a whole document, a "$" alone in it is one of these.
-_DOLLARS = {"CAD", "MXN", "AUD", "NZD"}
+_DOLLARS = {"CAD", "MXN", "AUD", "NZD", "HKD", "SGD", "TWD", "ARS", "CLP", "COP", "UYU", "JMD", "TTD", "BSD", "FJD"}
+# What stands after a code that is one: the line's end, a mark, or how a sentence goes on. "$1,200.00 HKD Trading Ltd" is a name.
+_CODE_ENDS = when_used(r"(?i)[^\S\n]*(?:\n|\Z|[^\w\s]|(?:due|by|on|is|are|was|for|and|or|to|from|in|as|at|per|plus|net|total|payable|before|within|with|incl\w*|excl\w*)\b)")
+_MORE = set(money.MORE_CODES.split("|"))
+# Those that write thousands with a point, "$" or not: "$120.000 CLP" is a hundred and twenty thousand.
+_COMMA_DOLLARS = {"ARS", "CLP", "COP", "UYU"}
 # "All amounts are in Canadian dollars", "Currency: EUR", "Amount (GBP)".
 _STATED_CURRENCY = when_used(
-    r"\b(?:amounts?|prices?|figures|values|totals?|invoiced|payable)\b[^.;\n]{0,30}?\bin\s+(" + _CODE + r"|(?:canadian|australian|new\s+zealand|us)\s+dollars|mexican\s+pesos|swiss\s+francs|euros?|pounds\s+sterling)\b"
+    r"\b(?:amounts?|prices?|figures|values|totals?|invoiced|payable)\b[^.;\n]{0,30}?\bin\s+(" + _CODE + r"|(?:canadian|australian|new\s+zealand|us|hong\s+kong|singapore)\s+dollars|(?:danish|norwegian)\s+(?:kroner?|krone)|swedish\s+kron(?:or|a)|japanese\s+yen|mexican\s+pesos|swiss\s+francs|euros?|pounds\s+sterling)\b"
     r"|\bcurrency\s*[:\-]?\s*(" + _CODE + r")\b"
     r"|\b(?:amount|total|price|balance)(?:\s+due)?\s*\((" + _CODE + r")\)",
     re.IGNORECASE,
 )
 _CURRENCY_WORDS = {
     "CANADIAN DOLLARS": "CAD", "AUSTRALIAN DOLLARS": "AUD", "NEW ZEALAND DOLLARS": "NZD", "US DOLLARS": "USD", "MEXICAN PESOS": "MXN",
-    "SWISS FRANCS": "CHF", "EURO": "EUR", "EUROS": "EUR", "POUNDS STERLING": "GBP", "CDN": "CAD",
+    "SWISS FRANCS": "CHF", "HONG KONG DOLLARS": "HKD", "SINGAPORE DOLLARS": "SGD", "DANISH KRONER": "DKK", "DANISH KRONE": "DKK", "NORWEGIAN KRONER": "NOK",
+    "NORWEGIAN KRONE": "NOK", "SWEDISH KRONOR": "SEK", "SWEDISH KRONA": "SEK", "JAPANESE YEN": "JPY", "RMB": "CNY", "EURO": "EUR", "EUROS": "EUR", "POUNDS STERLING": "GBP", "CDN": "CAD",
 }
 
 
@@ -1150,9 +1176,12 @@ def _currency(match: re.Match, group: int) -> str:
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     after = _MARK_AFTER.match(match.string, match.end(group))
     mark = re.sub(r"\s", "", before.group(1)).upper() if before else ""
-    found = _CURRENCY_OF.get(mark.removesuffix("$") or mark, "")
-    if found in ("", "$") and after:
-        return _CURRENCY_OF[after.group(1).upper()]
+    found = _CURRENCY_OF.get(mark) or _CURRENCY_OF.get(mark.removesuffix("$") or mark, "")
+    if after:
+        named = _CURRENCY_OF[after.group(1).upper()]
+        # After a "$", only a code of dollars or one long known: "$1,200.00 PHP development", "$450.00 CRC Brakleen".
+        if not found or (found == "$" and (named not in _MORE or (named in _DOLLARS and _CODE_ENDS.match(match.string, after.end())))) or named in money.VAGUE.get(found, ()):
+            return named
     return found
 
 
@@ -1166,7 +1195,10 @@ def _currencies(marked: list[tuple[float, str]], text: str) -> dict[str, str]:
     unmarked = said or (marks.pop() if len(marks) == 1 else "")
     out: dict[str, str] = {}
     for amount, mark in marked:
-        currency = (said if said in _DOLLARS else "") if mark == "$" else (mark or unmarked)
+        if mark == "$":
+            currency = said if said in _DOLLARS else ""
+        else:
+            currency = said if said in money.VAGUE.get(mark, ()) else mark or unmarked
         if currency in money.SYMBOLS:
             out.setdefault(f"{amount:.2f}", currency)
     return out
@@ -1178,7 +1210,10 @@ def _marked(match: re.Match, group: int) -> str:
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     after = _MARK_AFTER.match(match.string, match.end(group))
     mark = before.group(1) if before else ""
-    if _CURRENCY_OF.get(re.sub(r"\s", "", mark).upper().removesuffix("$")) in _DOLLARS | {"CHF"}:
+    mark_is = re.sub(r"\s", "", mark).upper()
+    if mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and after.group(1).upper() in _COMMA_DOLLARS):
+        mark = ""
+    elif (_CURRENCY_OF.get(mark_is) or _CURRENCY_OF.get(mark_is.removesuffix("$"))) in (_DOLLARS - _COMMA_DOLLARS) | {"CHF", "CNY", "INR", "JPY", "¥"}:
         mark = "CAD "  # printed with a point, as dollars are, whichever they are and however they are written
     return mark + match.group(group) + (" " + after.group(1) if after and not before else "")
 
@@ -1205,6 +1240,17 @@ def _month_day(year: int, month: int, day: int) -> date | None:
     return date(year, month, day) if 1 <= day <= calendar.monthrange(year, month)[1] else None
 
 
+def _year_of_month(month: int, as_of: date, *, past: bool) -> int:
+    """The year meant by a month named without one: "January" written in December is next January, "the end of
+    December" written in January is last month's, and so is one that is said to have been."""
+    away = (date(as_of.year, month, 1) - as_of).days
+    ended = _month_day(as_of.year - 1, month + 1, 1)
+    # Only one that has just been, unless it is said to have been: "by the end of December", said in February, is the next.
+    if away > 31 if past else (as_of - ended).days <= 31 and away > 120:
+        return as_of.year - 1
+    return as_of.year + (1 if not past and away < -120 else 0)
+
+
 def _named_day(low: str, *, as_of: date, past: bool = False) -> date | None:
     """A day named by its place in the week or the month: "next wednesday" (the one of the week after), "this friday",
     "the 5th" (the next there is; with ``past``, the last), "the 1st of next month", "the end of january" ."""
@@ -1212,26 +1258,27 @@ def _named_day(low: str, *, as_of: date, past: bool = False) -> date | None:
     if found := re.fullmatch(r"(this coming|this|next|coming) (\w+)day", low):
         day = ("mon", "tues", "wednes", "thurs", "fri", "satur", "sun").index(found.group(2))
         return monday + timedelta(days=7 + day) if found.group(1) == "next" else as_of + timedelta(days=(day - as_of.weekday()) % 7)
-    if found := re.fullmatch(r"(?:the )?end of (the |this |next )?(week|month|year)|(month|year)[ -]?end|eo([wmy])", low):
-        after = 1 if found.group(1) == "next " else 0
+    if found := re.fullmatch(r"(?:the )?end of (the |this |next |last )?(week|month|year)|(month|year)[ -]?end|eo([wmy])", low):
+        after = {"next ": 1, "last ": -1}.get(found.group(1), 0)
         what = found.group(2) or found.group(3) or {"w": "week", "m": "month", "y": "year"}[found.group(4)]
         if what == "week":  # a working week ends on Friday; said at the weekend, it is the one to come
             return monday + timedelta(days=4 + 7 * after + (7 if as_of.weekday() > 4 and not after else 0))
         if what == "year":
-            return date(as_of.year + after, 12, 31)
-        return _month_day(as_of.year, as_of.month + after + 1, 1) - timedelta(days=1)
+            end = date(as_of.year + after, 12, 31)
+            return date(end.year - 1, 12, 31) if past and not after and end > as_of else end
+        end = _month_day(as_of.year, as_of.month + after + 1, 1) - timedelta(days=1)
+        # "Was due at month end", said on the 4th: the month just gone.
+        return as_of.replace(day=1) - timedelta(days=1) if past and not after and end > as_of else end
     if found := re.fullmatch(r"(?:the )?end of (\w+)", low):
         first = date_parser.parse(f"{found.group(1)} 1", default=datetime(as_of.year, 1, 1)).date()
-        first = first.replace(year=first.year + (1 if (as_of - first).days > 120 else 0))
+        first = first.replace(year=_year_of_month(first.month, as_of, past=past))
         return _month_day(first.year, first.month + 1, 1) - timedelta(days=1)
     found = re.fullmatch(r"(?:the )?(?:(\d{1,2})(?:st|nd|rd|th)|(first)|(last day))(?: day)?(?: of (?:(the|this|next|each|every) month|(\w+?)(?:,? (\d{4}))?))?", low)
     if found is None:
         return None
     if found.group(5):
         month = date_parser.parse(f"{found.group(5)} 1", default=datetime(as_of.year, 1, 1)).month
-        year = int(found.group(6) or as_of.year)
-        if not found.group(6) and (as_of - date(year, month, 1)).days > 120:
-            year += 1
+        year = int(found.group(6) or _year_of_month(month, as_of, past=past))
         months = [(year, month)]
     else:
         ahead = (1,) if found.group(4) == "next" else (0,) if found.group(4) == "this" else (0, -1) if past else (0, 1, 2)
@@ -1502,8 +1549,13 @@ _ASK_VERB = when_used(
     r"finish|complete|submit|upload|book|order|ship|deliver|void|cancel|reconcile|run|print|file|bring|let\s+(?:me|us)\s+know|needs?|get|do|have|"
     r"(?<=please )(?:bank|deposit)(?!\s+on\b)|(?<=you )(?:bank|deposit)(?!\s+on\b))\b"
 )
+# A day written after "EOD" or "COB": "EOD on the 31st", "COB Thursday", "EOD Dec 31". It is that day's end.
+_DAY_AFTER_HOUR = (
+    r"(?:(?:this\s+|next\s+)?(?:mon|tues|wednes|thurs|fri|satur|sun)day\b|the\s+\d{1,2}(?:st|nd|rd|th)\b|"
+    + _MONTH + r"\.?\s+\d{1,2}\b|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?" + _MONTH + r"\b|\d{1,2}/\d{1,2}\b)"
+)
 _DAY_ALONE = when_used(
-    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>(?<!days of )today|tonight|this\s+(?:morning|afternoon|evening)|eod|cob)|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
+    r"(?i)\b(?:(?:(?:by|before)\s+)?(?P<today>(?<!days of )today|tonight|this\s+(?:morning|afternoon|evening)|(?P<hour>eod|cob))|(?P<tomorrow>tomorrow)|(?P<week>this\s+week))\b(?(hour)(?:\s*,?\s*(?:(?:on|of)\s+)?(?P<then>" + _DAY_AFTER_HOUR + r"))?)(?!['\u2019]s|\s+(?:is|was|are|were|will)\b)"
 )
 # "The invoice I sent today", "the payment received today", "the call today": the day of something else.
 _ANOTHERS_DAY = when_used(
@@ -1526,6 +1578,8 @@ def _today_or_tomorrow(sentence: str, as_of: date) -> str | None:
         found = match
     if found is None:
         return None
+    if then := found.group("then"):
+        return parse_due_date(then.replace(".", ""), as_of=as_of)
     if found.group("week"):  # "could you cut that check this week?": by its Friday
         return parse_due_date("end of the week", as_of=as_of)
     day = (as_of + timedelta(days=1 if found.group("tomorrow") else 0)).isoformat()
@@ -1801,8 +1855,23 @@ _OWED_HEADING = when_used(r"(?:(?:total|net)\s+)?(?:amount|balance)\s+due|total\
 _WHOLE_SUM = when_used(r"(?:[$€£]\s?)?(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{0,6})")
 
 
-def _total_read(row: list[tuple[str, str]]) -> list[str]:
-    """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13"."""
+# A column of tax in a table: its total row has net, tax and gross side by side.
+_TAX_HEADING = when_used(r"(?:sales\s+)?(?:tax|vat|gst|hst)(?:\s+amount)?(?:\s*[(@]?\s*[\d.]+\s*%\)?)?", re.IGNORECASE)
+
+
+def _gross(figures: list[str]) -> str | None:
+    """The one of a total row's net, tax and gross that is the other two added up."""
+    values = [parse_amount(figure) for figure in figures]
+    if len(values) != 3 or None in values:
+        return None
+    big = max(range(3), key=values.__getitem__)
+    rest = sum(value for n, value in enumerate(values) if n != big)
+    return figures[big] if min(values) > 0 and abs(values[big] - rest) < 0.005 else None
+
+
+def _total_read(row: list[tuple[str, str]], *, taxed: bool = False) -> list[str]:
+    """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13". In a
+    table with a tax column, the gross of net, tax and gross."""
     for n, (_name, label) in enumerate(row):
         label = label.rstrip(" :")
         if len(label) > 80:  # no label, and slow to search
@@ -1812,9 +1881,14 @@ def _total_read(row: list[tuple[str, str]]) -> list[str]:
         label = label[: code.start()] if code else label
         if len(label) > 40 or not _TOTAL_CELL.fullmatch(label):
             continue
-        figures = {value for _name, value in row[n + 1 :] if _MONEY_CELL.fullmatch(value)}
-        if len(figures) == 1:
-            figure = figures.pop()
+        cells = [value for _name, value in row[n + 1 :] if _MONEY_CELL.fullmatch(value)]
+        figures = set(cells)
+        # A workbook writes 300 and not 300.00, so under a tax heading a whole figure counts too.
+        gross = _gross([value for _name, value in row[n + 1 :] if _MONEY_CELL.fullmatch(value) or _WHOLE_SUM.fullmatch(value)]) if taxed else None
+        if gross and not _MONEY_CELL.fullmatch(gross):
+            gross += ".00"
+        if len(figures) == 1 or gross:
+            figure = gross or figures.pop()
             if code and re.search(r",\d\d$", figure):
                 return [f"{label}: {figure} {code.group(1).upper()}"]  # "2 622,00 CAD"
             return [f"{label}: {code.group(1).upper() + ' ' if code else ''}{figure}"]
@@ -1829,18 +1903,21 @@ def _table_rows(text: str) -> str:
     lines = text.split("\n")
     rows = [_cells(line) if ("|" in line or "\t" in line.strip()) and len(line) < 4000 else [] for line in lines]
     out = []
+    taxed = False  # a column of tax has been headed in this table
     above = 0  # the row over this one, with nothing between them but the mark of a table that starts
     for n, line in enumerate(lines):
         out.append(line)
         if rows[n]:
             out += _boxes_read(rows[above], rows[n], rows[n + 1] if n + 1 < len(rows) else []) if n and rows[above] else []
-            out += _total_read(rows[n])
+            taxed = taxed or any(_TAX_HEADING.fullmatch(cell.rstrip(" :")) for pair in rows[n] for cell in pair)
+            out += _total_read(rows[n], taxed=taxed)
             beside = _labels_beside([value for _name, value in rows[n]])
             if not (n and rows[n - 1] and [name for name, _value in rows[n - 1]] == [name for name, _value in rows[n]]):
                 beside += _labels_beside([name for name, _value in rows[n]])  # its first row, taken for headings
             out += beside
         if line.strip() not in ("", "[table]"):
             above = n
+            taxed = taxed and bool(rows[n])
     return "\n".join(out)
 
 
@@ -1968,6 +2045,8 @@ def _figure(match: re.Match[str]) -> float | None:
     """The figure after a label, read by the mark before it or the code after it: "Total: 12.500 USD" is 12.50."""
     after = _MARK_AFTER.match(match.string, match.end("figure"))
     raw = match.group("figure")
+    if after and after.group(1).upper() in _COMMA_DOLLARS:
+        raw = raw.lstrip("$ ")  # "$120.000 CLP": thousands, whatever the "$"
     return parse_amount(f"{raw} {after.group(1)}" if after and raw[0].isdigit() else raw)
 
 
@@ -2268,6 +2347,26 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
     plain = [_figure(m) for m in _TOTAL_RE.finditer(text) if not _MORE_FIGURES.match(text, m.end())]
     plain = [amount for amount in plain if amount]
     return (plain[-1] if plain and plain[-1] == max(plain) else None), not_owed
+
+
+# What a statement comes to, by the lines that say so. At nothing, the sums listed above it are not owed.
+_STATEMENT_HEAD = when_used(r"(?i)\bstatement\b(?!\s+of\s+work)")
+_BALANCE_SAID = when_used(
+    r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*[:=|]?\s*" + _MARK + r"?\s*(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
+)
+
+_PAID_IN = when_used(r"(?i)\b(?:payments?|paid|credits?)\b[^\n\d]{0,40}\d")
+_DUE_ON_A_DAY = when_used(r"(?i)\bdue\b[^\n$]{0,12}?(?:\d{1,2}[/-]\d|\d{4}-\d|\b(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)")
+
+
+def _settled_statement(text: str) -> bool:
+    """A statement whose last balance is 0.00. It says what it is before its first sum: a bill that mentions a statement
+    further down is none, nor is one with a day to pay by. And it lists what was paid, or nothing shows why none is left."""
+    first = AMOUNT_RE.search(text)
+    if not _STATEMENT_HEAD.search(text[: min(400, first.start() if first else 400)]) or _DUE_ON_A_DAY.search(text) or not _PAID_IN.search(text):
+        return False
+    said = [match.group("figure") for match in _BALANCE_SAID.finditer(text)]
+    return bool(said) and parse_amount(said[-1]) == 0
 
 
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
@@ -2628,6 +2727,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         amounts = _without_periods(text, amounts, placed)
     if payable is None and _CERTIFICATE_RE.search(text) and not _BILLS_RE.search(text):
         amounts = []
+    if payable is None and _settled_statement(text):
+        amounts = []
     due_dates = _due_dates(text, as_of=as_of, billed=bool(invoices or amounts))
     part = _next_part(text, {amount for _at, amount in placed}, as_of)
     if part and part[1] == payable:
@@ -2672,7 +2773,9 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
 def currencies_in(text: str) -> dict[str, str]:
     """The amounts of a text that aren't in dollars, each with its currency, as ``extract_fields`` reads them. Cheap
     for the text that names no other currency, which is nearly all of it."""
-    if not re.search(r"[€£]|\b(?:C(?:A|DN)?|MX|AU?|NZ)\$|\b(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)\b|(?:canadian|australian|zealand)\s+dollars|\beuros?\b|pesos|francs|pounds\s+sterling", text, re.I):
+    if not re.search(
+        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:(?<![A-Za-z])(?:kr|Rs)(?![A-Za-z])|zł|Kč)|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?<![A-Za-z])(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)(?![A-Za-z])|(?-i:(?<![A-Za-z])(?:" + money.MORE_CODES + r")(?![A-Za-z]))"
+        r"|(?:canadian|australian|zealand|kong|singapore)\s+dollars|\beuros?\b|pesos|francs|pounds\s+sterling|kron|\byen\b", text, re.I):
         return {}
     return extract_fields(text, as_of=date.today()).currencies
 

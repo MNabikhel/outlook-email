@@ -4,6 +4,7 @@ import functools
 import io
 import os
 import shutil
+import socket
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -125,6 +126,23 @@ def _no_table_finder_download(monkeypatch):
 
     monkeypatch.setattr(table_finder, "_download", refuse)
     monkeypatch.setattr(table_finder, "_session", None)
+
+
+_connect = socket.create_connection
+
+
+def _refused_at_once(address, *args, **kwargs):
+    if address == ("127.0.0.1", 9):
+        raise ConnectionRefusedError("nothing listens on the tests' model server")
+    return _connect(address, *args, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _no_wait_for_the_model_server_that_isnt_there(monkeypatch):
+    """The test settings' model server (port 9) has nobody listening. Windows takes about two seconds to refuse such a
+    port, and a reading run asks before every email, so it is refused here without dialling: CloseDesk sees the same
+    refusal it would."""
+    monkeypatch.setattr(socket, "create_connection", _refused_at_once)
 
 
 AS_OF_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)

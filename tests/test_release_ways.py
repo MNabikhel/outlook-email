@@ -27,6 +27,7 @@ CAN_RELEASE = {
     "/fraud/domain",
     "/fraud/domain/remove",
     "/fraud/sender/remove",
+    "/fraud/trust/restore",
 }
 
 # Routes that change something and can't: none of them gives a verdict, changes whom you trust or takes a lesson back.
@@ -50,7 +51,9 @@ CANNOT_RELEASE = {
     "/api/outlook/sync", "/demo/reload", "/api/settings/sample", "/digest/rebuild", "/api/digest/rebuild",
     # chat
     "/chat", "/chat/stop", "/chat/wait", "/chat/step-back", "/chats", "/chats/{chat_id}/step-back-closed",
-    "/chats/{chat_id}/delete", "/chats/{chat_id}/files", "/chats/{chat_id}/files/{n}/delete",
+    "/chats/{chat_id}/delete", "/chats/{chat_id}/files", "/chats/{chat_id}/files/{n}/delete", "/chats/{chat_id}/files/restore",
+    # Undo of a removal that changes nothing about who is trusted
+    "/inbox/{email_id}/findings/restore", "/api/mail/{email_id}/findings/restore", "/api/mail/{email_id}/files/{n}/pages/{p}/fixes/restore",
     # files, settings, set-up
     "/files-not-read/ok", "/api/files-not-read/ok", "/files-not-read/open", "/drop-folder/open", "/coding/check",
     "/api/coding/check", "/coding/open", "/api/backup", "/api/update", "/api/update/question",
@@ -159,6 +162,20 @@ def _list(setup, address, data):
     return build
 
 
+def _removed(kind, value):
+    """Trusted, its held mail not checked again since, then taken off the list: what Undo would put back."""
+
+    def build(store, settings, client):
+        held = _held_mildly(store, settings, client)
+        store.set_trust(kind, value, "safe", source="you")
+        gone = client.post(f"/fraud/{kind}/remove", data={kind: value}, follow_redirects=False).headers["location"]
+        fraud.finish_rechecks(store, settings)
+        assert fraud.attachments_locked(store.get_email(held)) and not store.trust_entries()
+        return held, FORM, "/fraud/trust/restore", {"token": gone.rsplit("take=", 1)[1]}
+
+    return build
+
+
 # name: (route, build -> (the held email, how it is sent, address, what is sent without the yes))
 WAYS = {
     **{f"{'classic' if kind == FORM else 'workspace'}: Not fraud, {scope}": (
@@ -175,6 +192,8 @@ WAYS = {
     "fraud page: remove a reported domain": ("/fraud/domain/remove", _list(_held_by_a_report("domain"), "/fraud/domain/remove", {"domain": DOMAIN})),
     "fraud page: trust a reported domain": ("/fraud/domain", _list(_held_by_a_report("domain"), "/fraud/domain", {"domain": DOMAIN})),
     "fraud page: remove a reported sender": ("/fraud/sender/remove", _list(_held_by_a_report("sender"), "/fraud/sender/remove", {"sender": SENDER})),
+    "fraud page: put a trusted domain back": ("/fraud/trust/restore", _removed("domain", DOMAIN)),
+    "fraud page: put a trusted sender back": ("/fraud/trust/restore", _removed("sender", SENDER)),
 }
 
 
@@ -250,7 +269,7 @@ def test_every_route_that_changes_something_says_whether_it_can_release(store, s
 PRESSED = [
     "/inbox/{}/done", "/inbox/{}/done?undo=1", "/api/mail/{}/done", "/inbox/{}/later", "/api/mail/{}/later",
     "/inbox/{}/copy", "/api/mail/{}/copy", "/inbox/{}/needs-me", "/api/mail/{}/needs-me", "/inbox/{}/index",
-    "/inbox/{}/findings/clear", "/api/mail/{}/findings/clear", "/inbox/{}/coding/confirm", "/inbox/{}/coding/revise",
+    "/inbox/{}/findings/clear", "/api/mail/{}/findings/clear", "/inbox/{}/findings/restore", "/api/mail/{}/findings/restore", "/inbox/{}/coding/confirm", "/inbox/{}/coding/revise",
     "/api/mail/{}/coding", "/inbox/{}/statement", "/api/mail/{}/statement", "/bills/{}/mark", "/api/mail/{}/related/look",
     "/sort-again", "/api/sort-again", "/digest/rebuild",
 ]

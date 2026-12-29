@@ -145,6 +145,11 @@ def test_classic_a_note_whose_row_went_is_still_shown(page, url, box):  # noqa: 
     page.get_by_role("button", name="Save note").first.click()
     page.wait_for_selector("#month-lost:has-text('chase them on Monday')")
     page.reload()
+    page.locator("#month-lost button").press("Enter")
+    assert not page.locator("#month-lost").count()
+    page.keyboard.press("z")  # thrown away by mistake
+    page.wait_for_selector("#month-lost:has-text('chase them on Monday')")
+    page.reload()
     page.locator("#month-lost button").click()
     page.reload()
     assert not page.locator("#month-lost").count()

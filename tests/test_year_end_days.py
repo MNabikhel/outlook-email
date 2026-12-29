@@ -7,6 +7,7 @@ from datetime import date
 
 import pytest
 
+from controller_inbox import asked
 from controller_inbox.extract import asked_by, extract_fields
 from controller_inbox.the_day import the_day
 from test_mail_kinds import COLLEAGUE, drop  # noqa: F401
@@ -70,3 +71,26 @@ def test_a_bill_due_on_the_first_friday_of_january_is_not_due_this_friday():
 def test_the_task_in_the_app(drop):  # noqa: F811
     email = drop("Accruals", "Can you send me the accrual schedule by the first Friday in January?", sender=COLLEAGUE)
     assert email.actions and [item.due_date for item in email.actions] == [None] * len(email.actions)
+
+
+@pytest.mark.parametrize("asked_on", [date(2027, 1, 4), date(2027, 3, 10)])
+@pytest.mark.parametrize("question", ["What came in Q4?", "What did I get in Q4?", "Which invoices came in during Q4?"])
+def test_mail_of_a_quarter_asked_about_after_new_year_is_the_one_gone_by(question, asked_on):
+    came = asked.came(question, asked_on)
+    assert came and came.spans == ((date(2026, 10, 1), date(2026, 12, 31)),) and came.said == "in Q4 2026"
+
+
+@pytest.mark.parametrize("question, asked_on, last", [
+    ("What came in from Dec 28 to Jan 3?", date(2027, 1, 1), date(2027, 1, 1)),
+    ("What came in between Dec 28 and Jan 3?", date(2027, 1, 2), date(2027, 1, 2)),
+    ("What came in from Dec 28 to Jan 3?", date(2026, 12, 31), date(2026, 12, 31)),
+])
+def test_mail_of_days_that_run_past_today_is_from_the_first_of_them_to_today(question, asked_on, last):
+    came = asked.came(question, asked_on)
+    assert came and came.spans == ((date(2026, 12, 28), last),)
+
+
+@pytest.mark.parametrize("question", ["What came in this Q4?", "What came in next Q4?"])
+def test_a_quarter_said_to_be_this_or_the_next_is_not_last_years(question):
+    found = asked.came(question, date(2027, 5, 3))
+    assert found is None or found.first.year == 2027

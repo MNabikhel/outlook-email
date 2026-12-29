@@ -13,7 +13,22 @@ from decimal import Decimal, InvalidOperation
 
 from controller_inbox.patterns import when_used
 
-_CURRENCY = r"(?:(?:US|CA?|MX|AU?|NZ)\$|[$€£]|USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
+# The other currencies an amount can name by its code. Codes that are also words on an invoice (PEN, ALL, TOP) are left out.
+MORE_CODES = (
+    "HKD|SGD|JPY|CNY|RMB|INR|DKK|SEK|NOK|ISK|PLN|CZK|HUF|RON|BGN|UAH|RUB|TRY|ZAR|NGN|KES|GHS|EGP|BRL|ARS|CLP|COP|UYU|DOP|GTQ|CRC|JMD|TTD|BSD|"
+    "KRW|TWD|THB|PHP|VND|IDR|MYR|PKR|LKR|BDT|ILS|AED|SAR|QAR|KWD|BHD|OMR|JOD|FJD|XAF|XOF"
+)
+# Signs that say their currency, written before the figure, and the two after it.
+SIGNS_OF = {
+    "HK$": "HKD", "SG$": "SGD", "S$": "SGD", "NT$": "TWD", "R$": "BRL", "JP¥": "JPY", "CN¥": "CNY", "₹": "INR", "₩": "KRW", "₪": "ILS",
+    "₺": "TRY", "₱": "PHP", "₫": "VND", "฿": "THB", "₦": "NGN", "₽": "RUB", "zł": "PLN", "Kč": "CZK", "円": "JPY",
+}
+# Marks that several currencies share: an amount keeps the mark as its currency unless the mail says which it is.
+VAGUE = {"¥": {"JPY", "CNY"}, "kr": {"DKK", "SEK", "NOK", "ISK"}, "Rs": {"INR", "PKR", "LKR"}}
+_CURRENCY = (
+    r"(?:(?:US|CA?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?:JP|CN)?¥|[$€£￥₹₩₪₺₱₫฿₦₽円]|(?-i:kr|zł|Kč|Rs\.?)|USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF|"
+    r"(?:" + MORE_CODES + r"))"
+)
 # A minus: the hyphen, or the minus sign a spreadsheet or a PDF prints (U+2212).
 _MINUS = "-\N{MINUS SIGN}"
 _SIGNS = r"\-\u2212"
@@ -29,7 +44,7 @@ _SHAPE = when_used(
 _GROUPED = when_used(r"\d{1,3}(?:([.,])\d{3})+(?:(?!\1)[.,](\d+))?")
 _PLAIN = when_used(r"\d*(?:[.,](\d+))?")
 # Currencies printed with a decimal point: there "3.459" is three and a bit, not three thousand.
-_POINT_CURRENCY = when_used(r"(?i)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP")
+_POINT_CURRENCY = when_used(r"(?i)(?<!R)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP|HKD|SGD|CNY|JPY|INR|¥")
 # Thousands apart by a space, as in France and the Nordics: "3 480,00". Only with its cents, so "2 500 pcs" isn't one.
 _SPACED = when_used(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?=,\d{2}(?!\d))")
 # Thousands apart by an apostrophe, as in Switzerland: "12'480.00", "CHF 12'480", "12'480.-". Only with its cents or its
@@ -89,12 +104,15 @@ def _decimals_only(figure: str, grouped: re.Match, marks: str) -> bool:
 
 
 # How an amount in a currency other than US dollars is written: "€1,200.00", "CA$1,200.00".
-SYMBOLS = {"EUR": "€", "GBP": "£", "CAD": "CA$", "MXN": "MX$", "AUD": "A$", "NZD": "NZ$", "CHF": "CHF "}
+SYMBOLS = {
+    "EUR": "€", "GBP": "£", "CAD": "CA$", "MXN": "MX$", "AUD": "A$", "NZD": "NZ$", "CHF": "CHF ", "HKD": "HK$", "SGD": "S$", "BRL": "R$",
+    "¥": "¥", "kr": "kr ", "Rs": "Rs ", **{code: f"{code} " for code in MORE_CODES.split("|") if code not in ("HKD", "SGD", "BRL", "RMB")},
+}
 
 
 def symbol_for(currency: str) -> str:
     """The mark of a currency by its code; "$" for dollars, and where the mail didn't say."""
-    return SYMBOLS.get(currency, "$")
+    return "$" if currency in ("", "USD") else SYMBOLS.get(currency, f"{currency} ")
 
 
 def fmt_money(value: float | Decimal | int | None, *, symbol: str = "$") -> str:

@@ -1,0 +1,139 @@
+"""Amounts in currencies besides dollars, euros and pounds keep their own name and never join a dollar total."""
+
+from __future__ import annotations
+
+import csv
+import io
+from datetime import date, datetime, timedelta, timezone
+
+import pytest
+from fastapi.testclient import TestClient
+
+from controller_inbox import bills, services, web
+from controller_inbox.extract import extract_fields
+from controller_inbox.models import RawMessage
+from controller_inbox.pipeline import process_message
+from controller_inbox.table_lookup import lookup
+from helpers import PAGE
+from test_chat_everyday import Talk
+
+TODAY = date(2026, 12, 22)
+NOW = datetime(2026, 12, 22, 14, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("written, amount, currency", [
+    ("HK$ 1,200.00", 1200, "HKD"), ("HKD 1,200.00", 1200, "HKD"), ("1,200.00 HKD", 1200, "HKD"), ("$1,200.00 HKD", 1200, "HKD"), ("$1,200.00 (NZD)", 1200, "NZD"),
+    ("S$1,200.00", 1200, "SGD"), ("R$ 1.200,00", 1200, "BRL"), ("JPY 120,000", 120000, "JPY"), ("120,000 JPY", 120000, "JPY"), ("JP¥120,000", 120000, "JPY"),
+    ("120,000円", 120000, "JPY"), ("¥120,000", 120000, "¥"), ("kr 4.500,00 DKK", 4500, "DKK"), ("DKK 4.500,00", 4500, "DKK"), ("4 500,00 SEK", 4500, "SEK"),
+    ("NOK 4,500.00", 4500, "NOK"), ("kr 4.500,00", 4500, "kr"), ("4 500,00 kr", 4500, "kr"), ("INR 1,200.00", 1200, "INR"), ("₹1,200.00", 1200, "INR"),
+    ("Rs. 1,200.00", 1200, "Rs"), ("CN¥1,200.00", 1200, "CNY"), ("RMB 1,200.00", 1200, "CNY"), ("ZAR 1,200.00", 1200, "ZAR"), ("PLN 1 200,00", 1200, "PLN"),
+    ("1.200,00 zł", 1200, "PLN"), ("$ 1.200,00 ARS", 1200, "ARS"), ("$120.000 CLP", 120000, "CLP"), ("1,200.00 BHD", 1200, "BHD"),
+])
+def test_an_amount_keeps_its_currency(written, amount, currency):
+    found = extract_fields(f"Invoice number: A-1\nAmount due: {written}\nDue date: January 20, 2027\n", as_of=TODAY)
+    assert amount in found.amounts and found.currency_of(amount) == currency
+
+
+@pytest.mark.parametrize("said, currency", [
+    ("All amounts are in Hong Kong dollars.", "HKD"), ("All amounts are in Japanese yen.", "JPY"), ("Currency: DKK", "DKK"), ("Amounts in SEK", "SEK"),
+])
+def test_what_the_mail_says_of_its_amounts_names_a_shared_mark(said, currency):
+    mark = {"HKD": "$", "JPY": "¥", "DKK": "kr ", "SEK": "kr "}[currency]
+    found = extract_fields(f"{said}\nTotal due: {mark}1,200.00\n", as_of=TODAY)
+    assert found.currency_of(1200) == currency
+
+
+def test_ordinary_words_are_no_currency():
+    found = extract_fields("Please try 1,000 times. 500 ft of cable. Total due: $45.00 Try our app", as_of=TODAY)
+    assert found.amounts == [45] and found.currencies == {}
+    assert extract_fields("Parts list: HUF 120 000 rows", as_of=TODAY).amounts == []  # not 120
+
+
+def _mailbox(store, settings, cases):
+    for i, (name, written) in enumerate(cases):
+        at = NOW - timedelta(hours=3 + i)
+        process_message(RawMessage(
+            id=f"C{i}", subject=f"Invoice NV-{1000 + i}", sender_name=f"{name} Supply", sender_email=f"ar@{name.lower()}supply.example", received_at=at,
+            body_text=f"Invoice number: NV-{1000 + i}\nAmount due: {written}\nDue date: December 30, 2026\n", body_preview="", has_attachments=False,
+            internet_message_id=f"<C{i}@money.example>",
+        ), store, settings, now=at)
+
+
+def test_a_mixed_mailbox_never_adds_one_currency_to_another(store, settings, monkeypatch):
+    _mailbox(store, settings, [("Elm", "HK$1,100.00"), ("Fir", "JPY 120,000"), ("Ash", "kr 4.500,00 DKK"), ("Yew", "$1,000.00"), ("Oak", "$50,000.00 HKD")])
+    found = bills.board(store, settings, TODAY)
+    assert found["totals"] == ["$1,000.00", "DKK 4,500.00", "HK$51,100.00", "JPY 120,000.00"]
+    assert {row["currency"] for row in csv.DictReader(io.StringIO(bills.as_csv(found)))} == {"USD", "DKK", "HKD", "JPY"}
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    client = TestClient(web.create_app(settings, store), headers=PAGE)
+    for question in ("what do I owe in euros?", "what do I owe in Hong Kong dollars?"):
+        assert "You owe $1,000.00 and DKK 4,500.00 and HK$51,100.00 and JPY 120,000.00" in Talk(client)(question)
+    over = Talk(client)("bills over 1,000 DKK")
+    assert "over DKK 1,000" in over and "DKK 4,500.00" in over.split("Not compared")[0] and "JPY" not in over.split("Not compared")[0]
+
+
+def test_mail_stored_as_dollars_is_read_again(store, settings):
+    _mailbox(store, settings, [("Elm", "HKD 1,100.00")])
+    with store.transaction() as conn:
+        conn.execute("UPDATE emails SET extracted = json_set(extracted, '$.currencies', json('{}'))")
+        conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('currencies_rowid', '999999')")  # as an earlier version left it
+    store.read_currencies()
+    assert store.get_email("C0").extracted.currency_of(1100) == "HKD"
+
+
+def test_a_sheet_keeps_hong_kong_and_us_dollars_apart():
+    sheet = '[sheet "a.csv" A1:B3]\nA1: Vendor | B1: Amount\nA2 (Vendor): V0 | B2 (Amount): $1,000.00\nA3 (Vendor): V1 | B3 (Amount): DKK 2,000.00'
+    assert "more than one currency ($, DKK)" in lookup(sheet, "what is the total amount?")
+    from controller_inbox import table_lookup
+
+    assert table_lookup._signs_in(["$1,000.00", "HK$1,000.00", "R$ 5,00"]) == {"$", "HKD", "BRL"}
+
+
+@pytest.mark.parametrize("written", [
+    "$1,200.00 (HKD 9,360.00) by January 15, 2027.", "$1,200.00 (CAD 1,650.00)", "$1,200.00\n(SGD 1,600.00 for reference)", "$1,200.00\nHKD 9,360.00 for reference",
+    "$1,200.00 (INR 100,000.00)", "$1,200.00\nTRY OUR NEW PORTAL", "$1,200.00 TRY OUR NEW PORTAL", "$1,200.00\nPHP Contracting LLC", "$1,200.00\nCOP 2 Ventures",
+    "$1,200.00\nGHS Athletics Boosters", "$1,200.00\nAED Superstore", "$1,200.00\nHKD Trading Ltd", "1,200.00\nTRY OUR NEW PORTAL",
+])
+def test_a_dollar_sum_stays_in_dollars_beside_another_figure_or_name(written):
+    found = extract_fields(f"Invoice 44 amount due: {written}", as_of=TODAY)
+    assert 1200 in found.amounts and found.currency_of(1200) in ("", "USD")
+
+
+@pytest.mark.parametrize("written, currency", [("$1,200.00\nHKD\n", "HKD"), ("1,200.00\nSEK", "SEK"), ("1,200.00\nEUR", "EUR"), ("$1,200.00 HKD Due now", "HKD"), ("$1,200.00 HKD, due now", "HKD"), ("$1,200.00 SGD by Friday", "SGD"), ("$1,200.00 (HKD) Due now", "HKD")])
+def test_a_code_alone_after_a_sum_is_its_currency(written, currency):
+    assert extract_fields(f"Invoice 44 amount due: {written}", as_of=TODAY).currency_of(1200) == currency
+
+
+@pytest.mark.parametrize("words", [
+    "PHP development, due January 15", "SAR training", "KES consulting", "DOP Services", "SEK Supplies Inc", "OMR scanning", "THB Construction", "RUB DOWN COMPOUND", "COP training, due January 15", "BSD license", "HKD Trading Ltd", "TTD Partners", "\n\nRON\n", "CRC Brakleen",
+])
+def test_a_word_after_a_dollar_sum_is_no_currency(words):
+    assert extract_fields(f"Amount due: $1,200.00 {words}", as_of=TODAY).currencies == {}
+
+
+def test_a_label_run_into_a_dollar_sign_is_no_singapore_dollar():
+    assert extract_fields("Invoice 44\nTotals$1,234.56", as_of=TODAY).currencies == {}
+
+
+@pytest.mark.parametrize("written", ["U.S.$4,500.00", "U.S. $4,500.00", "US$4,500.00"])
+def test_us_dollars_with_points_are_no_singapore_dollars(written):
+    from controller_inbox import table_lookup
+
+    assert extract_fields(f"Total due: {written}", as_of=TODAY).currencies == {}
+    assert table_lookup._signs_in([written, "$5.00"]) == {"$"}
+
+
+@pytest.mark.parametrize("written, currency", [("HKD1,200.00", "HKD"), ("Rs1,200.00", "Rs"), ("1.200,00kr", "kr"), ("CAD1,200.00", "CAD")])
+def test_a_code_that_touches_its_figure_is_seen_in_a_statement_too(written, currency):
+    from controller_inbox.extract import currencies_in
+
+    assert currencies_in(f"Invoice 1001 {written}") == {"1200.00": currency}
+
+
+def test_yen_and_the_sign_it_shares_are_held_against_each_other():
+    from controller_inbox import asked
+
+    limit = asked.amount("bills over 100,000 yen")
+    assert limit.compares("¥") and limit.compares("JPY") and not limit.compares("CNY") and not limit.compares("")
+    sign = asked.amount("bills over ¥100,000")
+    assert sign.compares("JPY") and sign.compares("CNY") and not sign.compares("DKK")

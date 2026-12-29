@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from controller_inbox.money import MORE_CODES, SIGNS_OF, VAGUE
 from controller_inbox.patterns import when_used
 
 # A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
@@ -538,6 +539,10 @@ def _range(text: str, today: date, *, past: bool = False) -> tuple[date, date] |
     if start is None or end is None:
         return None
     first, last = start[0], end[1]
+    # "What came in from Dec 28 to Jan 3?", asked on January 1: the Jan 3 to come, not the one a year ago.
+    if past and last < first and (first - last).days >= 7 and (ahead := _days(match.group(2), today, past=False)):
+        if first <= ahead[1] <= first + timedelta(days=92):
+            last = ahead[1]
     if past and last < first and (first - last).days < 7:  # "Monday to Wednesday" of the week gone by
         first -= timedelta(days=7)
     if last < first and (first - last).days < 7:  # "Monday to Friday" asked on a Tuesday: next week's Friday
@@ -568,10 +573,14 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
     if ended := re.fullmatch(rf"(?:the )?(?:very )?end of (?:(?:the|this|(next)) )?({_UNIT}|{_A_MONTH}(?: 20\d\d)?)", text):
         named = f"{ended.group(1) or 'this'} {ended.group(2)}" if re.fullmatch(_UNIT, ended.group(2)) else ended.group(2)
         whole = _days(named, today, past=False)
-        return one(whole[1]) if whole else None
+        if not whole:
+            return None
+        return one(_end_gone_by(ended.group(2), whole[1], today) if past and not ended.group(1) else whole[1])
     short = {"eow": "week", "eom": "month", "eoq": "quarter", "eoy": "year"}.get(text)
     if short or (named := re.fullmatch(r"(week|month|quarter|year)[ -]+end", text)):
-        return one(_days(f"this {short or named.group(1)}", today, past=False)[1])
+        unit = short or named.group(1)
+        last = _days(f"this {unit}", today, past=False)[1]
+        return one(_end_gone_by(unit, last, today) if past else last)
     counted = re.fullmatch(rf"(?:(?:the )?(?:next|coming|following) )?({_COUNT}) (?:(business|working) )?(days?|weeks?|months?)(?: from (?:now|today))?", text)
     if counted or (rolling := re.fullmatch(r"the next (?:(week)|(month)|(quarter)|(year))", text)):
         if counted:
@@ -619,8 +628,15 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
         return first if step or past else max(first, today), last, f"{which} {unit.group(2)}", False
     if quartered := re.fullmatch(r"q([1-4])(?: (20\d\d))?", text):
         first, last = quarter(date(int(quartered.group(2) or today.year), int(quartered.group(1)) * 3, 1))
-        if last < today and not quartered.group(2) and not past:
-            first, last = quarter(first.replace(year=first.year + 1))
+        if not quartered.group(2) and past and first > today:  # "what came in Q4?", asked in January
+            first, last = quarter(first.replace(year=first.year - 1))
+        elif not quartered.group(2) and not past:
+            # A quarter only just closed is still the one meant: "what's due in Q4?" asked in January.
+            before = quarter(first.replace(year=first.year - 1))
+            if (today - before[1]).days <= 92:
+                first, last = before
+            elif (today - last).days > 92:
+                first, last = quarter(first.replace(year=first.year + 1))
         return first, last, f"in Q{quartered.group(1)} {first.year}", False
     if month := re.fullmatch(rf"(?:(next|this) )?{MONTH}(?: (20\d\d))?", text):
         which, number = month.group(1), MONTH_NAMES.index(month.group(2)[:3]) + 1
@@ -645,6 +661,12 @@ def _days(text: str, today: date, *, past: bool, to_come: bool = False) -> tuple
             return one(today - timedelta(days=(today.weekday() - number) % 7 or 7))
         return one(today + timedelta(days=(number - today.weekday()) % 7 or (7 if named.group(1) == "next" else 0)))
     return None
+
+
+def _end_gone_by(unit: str, end: date, today: date) -> date:
+    """The end of a month, quarter or year that has been, for "what was due at year end?" asked in January."""
+    months = {"month": 1, "quarter": 3, "year": 12}.get(unit)
+    return month_end(_months_on(end.replace(day=1), -months)) if months and end > today else end
 
 
 def _months_on(day: date, count: int) -> date:
@@ -840,15 +862,23 @@ class Amount:
 
     def compares(self, currency: str) -> bool:
         """Whether a figure in ``currency`` can be held against it: €900 is not over or under $1,000."""
-        return self.currency is None or self.currency == currency
+        if self.currency is None or self.currency == currency:
+            return True
+        # "¥" on a bill may be the yen asked about, and "kr" the Danish ones.
+        return currency in VAGUE.get(self.currency, ()) or self.currency in VAGUE.get(currency, ())
 
 
-_SIGNS = {"$": "", "us$": "", "usd": "", "ca$": "CAD", "cad": "CAD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP"}
+_SIGNS = {"$": "", "us$": "", "usd": "", "ca$": "CAD", "cad": "CAD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP",
+          "a$": "AUD", "nz$": "NZD", "mx$": "MXN", "aud": "AUD", "nzd": "NZD", "mxn": "MXN", "chf": "CHF", "yen": "JPY", "yuan": "CNY", "rand": "ZAR", "¥": "¥",
+          **{code.lower(): "CNY" if code == "RMB" else code for code in MORE_CODES.split("|")}, **{sign.lower(): code for sign, code in SIGNS_OF.items()}}
+# The signs and codes a question's figure can be written with, the longest first ("HK$" before "$").
+_SIGNED = "|".join(sorted((re.escape(sign) for sign in _SIGNS if not sign.isalpha() or not sign.isascii()), key=len, reverse=True))
+_CODED = "USD|CAD|EUR|GBP|AUD|NZD|MXN|CHF|" + MORE_CODES
 _NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?(?![\d,]*\d)"
 _TIMES = r"\s?(?:k|m|mm|thousand|million|grand)\b"
 _FIGURE = (
-    rf"(?:(?:US\$|CA\$|[$€£]|(?:USD|CAD|EUR|GBP)\b)\s*{_NUMBER}(?:{_TIMES})?(?![a-z]|\s*%)|"
-    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|USD|CAD|EUR|GBP)\b|{_NUMBER}{_TIMES}|"
+    rf"(?:(?:{_SIGNED}|(?:{_CODED})\b)\s*{_NUMBER}(?:{_TIMES})?(?![a-z]|\s*%)|"
+    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|yen|yuan|rand|{_CODED})\b|{_NUMBER}{_TIMES}|"
     # Not "over 30 days", "more than 100 emails", "under 10%", "above 2/3" or a code that starts with figures.
     rf"{_NUMBER}"
     r"(?![a-z]|/\d|-\d+-|\s*(?:%|percent\b|(?:business\s+|working\s+)?(?:days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|seconds?|e-?mails?|messages?|pages?|"
@@ -1118,6 +1148,8 @@ def came(question: str, today: date) -> Came | None:
                 return None
             spans.append(part[:2])
             said.append(part[2])
+    if spans[0][0].year < today.year and re.search(r"\b(?:this|next|coming)$", before, re.I) and re.match(r"q[1-4]\b(?!\s+20)", text[found[0]:], re.I):
+        return None  # "What came in this Q4?", asked in May: not last year's
     rest = f"{text[: found[0]]} {text[found[1]:]}"
     rest = THEY_SENT.sub(lambda match: re.sub(r"\b(?:send|sent|e-?mail(?:ed)?|write|forward|me|us)\b", " ", match.group(0), flags=re.I), rest)
     rest = re.sub(_WHILE_OUT, " ", rest, flags=re.I)

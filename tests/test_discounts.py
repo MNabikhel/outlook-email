@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from controller_inbox import bills, discounts, fraud, invoices, services, today
+from controller_inbox import store as store_module
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 
@@ -213,13 +214,15 @@ def test_today_names_the_discounts_that_end_this_week(store, settings):
     assert today_page.discounts_soon(store, settings, date(2026, 12, 25)) == {"rows": [], "more": 0}
 
 
-def test_the_pages_say_it(store, settings):
+def test_the_pages_say_it(store, settings, monkeypatch):
     from fastapi.testclient import TestClient
 
+    from controller_inbox import services
     from controller_inbox.web import create_app
     from helpers import PAGE
 
-    email = _bill(store, settings, "HP-100", "Terms: 2% 10, net 30\nInvoice date: " + f"{date.today() - timedelta(days=5):%B %d, %Y}" + "\nTotal due: $2,000.00", days=0)
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: TODAY)  # the pages' today, whatever day it is run
+    email = _bill(store, settings, "HP-100", "Terms: 2% 10, net 30\nInvoice date: " + f"{TODAY - timedelta(days=5):%B %d, %Y}" + "\nTotal due: $2,000.00", days=0)
     with TestClient(create_app(settings)) as client:
         for url in ("/", "/bills", f"/inbox/{email.id}"):
             assert "Up to $40.00 off (2%)" in client.get(url).text, url
@@ -425,7 +428,14 @@ def test_an_offer_stays_while_no_payment_came(store, settings, body):
     assert _by_email(store, settings)["b-HP-100-7"]["discount"]
 
 
-def test_no_hurry_to_pay_one_that_may_be_paid_already(store, settings):
+def test_no_hurry_to_pay_one_that_may_be_paid_already(store, settings, monkeypatch):
+    # Marked done on the test's own day, before the reminder below comes, whatever day the test runs.
+    class Then(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW.astimezone(tz)
+
+    monkeypatch.setattr(store_module, "datetime", Then)
     first = _bill(store, settings, "HP-100", days=7)
     services.mark_done(store, first.id, True)
     _bill(store, settings, "HP-100", days=-2, subject="Reminder: invoice HP-100")  # came after it was marked done

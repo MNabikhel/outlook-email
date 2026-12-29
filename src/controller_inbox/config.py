@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     # ``auto`` follows this computer. A saved Setup choice or CONTROLLER_INBOX_TIMEZONE overrides it.
     timezone: str = AUTO
     host: str = "127.0.0.1"
-    port: int = 8765
+    port: int = Field(8765, ge=1, le=65535)
     # Extra names or addresses the dashboard answers on when HOST is beyond this computer (comma-separated).
     # This computer's own names and addresses are always allowed; "*" is not accepted.
     allowed_hosts: str = ""

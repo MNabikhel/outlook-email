@@ -74,7 +74,7 @@
   <div class="preview-part">
     <p>{{ lesson.said }}</p>
     <form method="post" action="/lessons/{{ lesson.id }}/forget"><input type="hidden" name="next" value="{{ back }}"/>
-      <input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny"{% if lesson.frees %} data-asks="Stop filing mail this way?" data-lets="Held mail filed this way may be let go, and its files will open."{% endif %}>Stop filing mail this way</button></form>
+      <input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny"{% if lesson.frees %} data-asks="Stop filing mail this way?" data-lets="Held mail filed this way may be let go, and its files will open."{% else %} data-confirm="Stop filing mail this way? Mail it filed is filed again as it reads."{% endif %}>Stop filing mail this way</button></form>
   </div>
   {% endif %}
   <details class="preview-part correct">

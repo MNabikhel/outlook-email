@@ -312,7 +312,8 @@ def test_the_workspace_names_the_files_of_a_conversation(settings, store, page, 
         page.wait_for_selector("#chat .chat-files a:has-text('memo.txt')")
         assert page.locator("#chat .chat-files li").all_inner_texts() == ["memo.txt", "notes.txt"]
         page.click("#chat [aria-label='Remove memo.txt']")
-        assert _until(page, lambda: page.locator("#chat .chat-files li").all_inner_texts() == ["notes.txt"])
+        assert _until(page, lambda: page.locator("#chat .chat-files li:not(.removed)").all_inner_texts() == ["notes.txt"])
+        assert page.locator("#chat .chat-files li.removed").inner_text().startswith("Removed memo.txt")
         assert [row["filename"] for row in store.chat_files(chat_id)] == ["notes.txt"]
         page.click("#chat [aria-label='New conversation']")
         assert page.locator("#chat .chat-files").is_hidden()

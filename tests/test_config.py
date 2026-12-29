@@ -32,6 +32,16 @@ def test_a_line_left_empty_in_dotenv_means_the_default_and_amounts_may_have_comm
     assert not hasattr(settings, "writeback"), "an old write-back setting in .env is ignored: Outlook is only read"
 
 
+@pytest.mark.parametrize("port", ["99999", "0", "-1"])
+def test_a_port_no_computer_has_is_refused_as_a_line_in_dotenv_not_a_crash_on_start(tmp_path, monkeypatch, port):
+    """The self-check said all was in order, then every start ended with "Something went wrong"."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("CONTROLLER_INBOX_PORT", raising=False)
+    (tmp_path / ".env").write_text(f"CONTROLLER_INBOX_PORT={port}\n")
+    with pytest.raises(ValueError, match="(?i)port"):
+        Settings()
+
+
 def test_a_windows_path_in_double_quotes_is_refused_with_a_clear_message():
     with pytest.raises(ValueError, match="single quotes"):
         Settings(data_dir="C:\\Users\nancy\\CloseDesk data", _env_file=None)

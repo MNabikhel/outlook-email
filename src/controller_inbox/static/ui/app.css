@@ -1513,6 +1513,8 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 .chat-files li { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; padding: 2px 4px 2px 7px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-2); font-size: calc(12.5px * var(--size)); }
 .chat-files a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-files .no-text a { color: var(--muted); }
+.chat-files .removed { color: var(--muted); }
+.chat-files button.file-back { width: auto; padding: 0 5px; color: var(--text); text-decoration: underline; }
 .chat-files button { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; }
 .chat-files button:hover { background: var(--border); color: var(--text); }
 .chat-form { display: flex; align-items: flex-end; gap: 6px; padding: 6px 6px 6px 10px; border: 1px solid var(--field-edge); border-radius: 10px; background: var(--surface); }

@@ -1,7 +1,7 @@
 /* The Month-end page (/app/month-end?month=2026-11): which monthly bills aren't here yet, what came later for the month,
    and what is still open, each with a tick and a note of your own. The classic page is templates/month_end.html. */
 
-import { h, icon, plural, replace, claim, release } from "./dom.js";
+import { h, icon, plural, replace, claim, release, toast } from "./dom.js";
 
 const enc = encodeURIComponent;
 const mail = (id, text, title) => h("a", { href: `/app/mail/${enc(id)}`, dataset: { nav: "" }, title: title || null }, text);
@@ -152,13 +152,28 @@ export function monthEndView(data, { save, say, notes, open }) {
 
   // A note that wasn't saved, of a row that has since gone from the page: its words stay here to copy.
   const there = new Set(data.sections.flatMap((one) => [one, ...one.folds]).flatMap((one) => one.rows.map((d) => d.item)));
-  const lost = [...notes].filter(([item, note]) => !there.has(item) && unsaved(note)).map(([item, { words }]) => {
+  const lost = [...notes].filter(([item, note]) => !there.has(item) && unsaved(note)).map(([item, note]) => {
+    const away = () => {
+      // Where it stood, for Undo: the page may have been drawn again by then, and draws it from ``notes``.
+      const after = el.nextSibling;
+      const in_ = el.parentNode;
+      notes.delete(item);
+      el.remove();
+      toast("Note thrown away.", { action: "Undo", ms: 10000, onAction: () => {
+        if (!notes.has(item)) notes.set(item, note);
+        if (in_?.isConnected) {
+          in_.insertBefore(el, after?.parentNode === in_ ? after : null);
+          button.focus({ preventScroll: true });
+        }
+      } });
+    };
+    const button = h("button", { type: "button", class: "btn btn-sm", onclick: away }, "Throw it away");
     const el = h(
       "div",
       { class: "month-held month-lost" },
       h("p", null, icon("info", 14), " This note wasn't saved: its row isn't on the page any more."),
-      h("p", { class: "month-note" }, words),
-      h("button", { type: "button", class: "btn btn-sm", onclick: () => { notes.delete(item); el.remove(); } }, "Throw it away")
+      h("p", { class: "month-note" }, note.words),
+      button
     );
     return el;
   });

@@ -542,10 +542,6 @@ def _to_parties(record) -> set[str]:
     return out
 
 
-def _to_domains(record: EmailRecord) -> set[str]:
-    return {address.rpartition("@")[2].lower() for address in (record.threading or {}).get("to") or [] if "@" in address}
-
-
 def _label(group: dict, email: EmailRecord, records: list[EmailRecord]) -> str:
     kind, value = group["kind"], group["value"]
     if kind in {"invoice", "po"}:
