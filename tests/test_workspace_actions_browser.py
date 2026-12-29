@@ -79,3 +79,10 @@ def test_a_change_that_has_to_wait_for_the_database_says_it_is_still_at_it(site,
         holding.close()
     page.locator("#toasts .toast", has_text="Task done").wait_for()
     waiting.wait_for(state="detached")
+
+
+@pytest.mark.parametrize("button, said", [("Mark done", "The bill from Harbor Packaging."), ("Not a bill", "The bill from Harbor Packaging is taken off: not a bill.")])
+def test_a_bill_with_no_number_is_said_by_its_vendor(site, page, button, said):
+    page.goto(f"{site}/app/bills")
+    page.get_by_role("button", name=f"{button}, Invoice attached — Harbor Packaging").click()
+    page.locator("#toasts .toast", has_text=said).wait_for()
