@@ -77,3 +77,13 @@ def test_numbers_of_something_else_are_left_alone(store, settings, body):
     _history(store, settings)
     email = _mail(store, settings, "other", body)
     assert "payment_caution" not in email.flags
+
+
+@pytest.mark.parametrize("body", [
+    "Our account number is now 4410029981 with a new sort code 20-11-22.",
+    "Our account number is now 4410029981, routing 021000021.",
+])
+def test_a_sort_code_still_counts_once_it_is_hidden(store, settings, body):
+    _history(store, settings)
+    email = _mail(store, settings, "coded", body)
+    assert "do_not_process" in email.flags

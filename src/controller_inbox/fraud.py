@@ -296,7 +296,7 @@ NAMED_CHANGE_RE = when_used(
     r"account|instructions|letter|form)|(?:new|updated?|revised|changed?|amended)\s+payment\s+(?:details|info(?:rmation)?|instructions)|"
     r"(?:bank|remittance)\s+(?:account\s+|details\s+)?change|banking\s+(?:account|details)\s+change|change\s+of\s+bank(?:ing)?)"
     r"(?:\s+(?:account|details|info(?:rmation)?|form|letter|notice|notification|instructions|signed|final|copy|scan(?:ned)?|v?\d{1,8})){0,4}"
-    r"(?:\s+(?:from|for)(?:\s+\w{1,30}){1,5})?\s*$",
+    r"(?:\s+from(?:\s+\w{1,30}){1,5})?\s*$",
     re.I,
 )
 # Words that make a sentence a warning about fraud, so reported claims in it are not the sender's own.

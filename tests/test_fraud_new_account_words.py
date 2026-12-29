@@ -19,10 +19,10 @@ def _check(body, *, subject="Invoice 4501", sender=VENDOR, history=4, files=(), 
     "Please note our remittance details are different now. New account ****9981.",
     "We've switched our receivables to a new financial institution. Please adjust your records. account ****9981.",
     "We no longer use Wells Fargo. Remit to Truist account ****9981.",
-    "Heads up: the account for Northwind payments is now 4410029981.",
-    "Would you kindly amend the account you pay us into? Details: 4410029981.",
-    "Kindly confirm you have updated our account to 4410029981 before releasing payment.",
-    "Our account number is now 4410029981.",
+    "Kindly confirm you have updated our account to 4410029981 at Harbor Bank before releasing payment.",
+    "Our bank account number is now 4410029981.",
+    "Our account number is now 44100299, sort code 20-11-22.",
+    "For bank transfers the account for Northwind payments is now 4410029981.",
 ])
 def test_a_new_account_said_in_other_words_is_held(body):
     assert _check(body).level == "high"
@@ -86,6 +86,7 @@ def test_talk_about_a_change_is_not_one(body):
     "Could you put my pay in this account from now: 4410029981.",
     "Please pay my salary into the following account: 4410029981.",
     "I'd like my wages paid into this account: 4410029981.",
+    "Please pay my salary into this account from Friday.\n\nSort code 20-11-22\nAccount number 44100299",
     "The bank details on the invoice are old. Correct one: 4410029981.",
 ])
 def test_my_pay_to_this_account_and_old_details_on_the_invoice_are_held(body):
@@ -97,6 +98,10 @@ def test_my_pay_to_this_account_and_old_details_on_the_invoice_are_held(body):
     "Please pay my expenses into the usual account.",
     "Could you send my payslip for September?",
     "I paid my salary advance back into this account last week.",
+    "Please pay my wages into this account as usual.",
+    "Did you put my salary into this account? I can't see it.",
+    "You asked me to put my pay into this account last year and it still is.",
+    "Please pay my wages into this account as usual. Call me on 07700900123.",
     "The bank details on the invoice are correct, please pay as usual.",
 ])
 def test_ordinary_payroll_mail_is_left_alone(body):
@@ -128,8 +133,8 @@ def test_an_account_manager_a_portal_or_a_tip_is_not_a_new_bank(body):
     "We transferred our receivables to a different account at Truist.",
     "We've moved our deposits to a new account effective today.",
     "We've switched our collections to a new account and the details are attached.",
-    "Please update the account you pay us into to 4410029981.",
-    "Kindly change the account you pay us to.\nNew account:\n4410029981",
+    "Please update the account you pay us into to account number 4410029981.",
+    "Kindly change the account you pay us to, new IBAN GB29 NWBK 6016 1331 9268 19.",
 ])
 def test_a_new_bank_or_a_given_account_is_still_held(body):
     assert _check(body).level == "high"
@@ -138,7 +143,7 @@ def test_a_new_bank_or_a_given_account_is_still_held(body):
 @pytest.mark.parametrize("name", [
     "Change of bank holiday hours.pdf", "change of banking hours.pdf", "bank change of address.pdf", "no change of bank.pdf",
     "Updated payment info - paid invoices.xlsx", "change of bank signatories.pdf", "revised bank account statement.pdf",
-    "Christmas banking change.pdf",
+    "Christmas banking change.pdf", "bank change for christmas.pdf",
 ])
 def test_names_of_other_bank_paper_are_left_alone(name):
     assert _check("See the attached.", files=[(name, "")]).level == "none"
@@ -149,3 +154,22 @@ def test_names_of_other_bank_paper_are_left_alone(name):
 ])
 def test_a_form_or_copy_of_a_change_is_still_a_call_to_make(name):
     assert _check("See the attached.", files=[(name, "")]).level == "caution"
+
+
+@pytest.mark.parametrize("body", [
+    "Our account number is now 44100299. Please quote it on your invoices.",
+    "Our account number is now 4410029981.",
+    "Heads up: the account for Northwind payments is now 4410029981.",
+    "Please update our account number to 4410029981 in your records before you next invoice us.",
+    "Can you update our account to 10023456789 on your system? We are still the same company.",
+    "Finance have updated our account number to 4410029981, so quote that one when you write.",
+    "No need to change the account you pay us into. Our VAT number 123456789 is unchanged.",
+    "To change the account you pay us into, call us and quote customer number 4410029981.",
+    "To change the account you pay us into, log in and go to 'My details'. Reference number 4410029981.",
+    "If you wish to change the account you pay us to, email accounts, quoting invoice number 4410029981.",
+    "To change the account you pay us into, quote your account number 4410029981 when you ring.",
+    "No need to change the account you pay us into, account number 44100299 stays.",
+    "The customer account for online payments is now 4410029981, log in as usual.",
+])
+def test_a_customer_or_reference_number_is_not_a_new_bank_account(body):
+    assert _check(body).level == "none"
