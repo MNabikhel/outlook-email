@@ -1128,12 +1128,27 @@ def _billed_by(match: re.Match) -> str:
     return f"what bills did {who} send"
 
 
+# "Year to date", "YTD", "so far this quarter": since the first day of it. "What came in for year to date" too.
+_TO_DATE = when_used(
+    r"(?:\b(?:for|in|over|during)\s+(?:the\s+)?)?\b(?:(?P<unit>year|quarter|month)[\s-]+to[\s-]+date|(?P<short>[yqm])td|"
+    r"so\s+far\s+this\s+(?P<far>year|quarter|month)|this\s+(?P<this>year|quarter|month)\s+so\s+far)\b",
+    re.I,
+)
+
+
+def _since_it_began(match: re.Match, today: date) -> str:
+    unit = next(filter(None, match.group("unit", "short", "far", "this")))[0].lower()
+    month = {"y": 1, "q": (today.month - 1) // 3 * 3 + 1, "m": today.month}[unit]
+    return f"since {MONTHS_ALL[month - 1].capitalize()} 1"
+
+
 def came(question: str, today: date) -> Came | None:
     """The days a question asks what mail came in on: "emails from last week", "what bills came in yesterday?",
     "anything new since Friday?", "what did Lakeside send this week?". Always days gone by, or today. None when it asks
     for something else, or for days to come."""
     text = " ".join((question or "")[:600].split())
     text = _BILLED_US.sub(_billed_by, _WE_WERE_BILLED.sub(_billed, text))
+    text = _TO_DATE.sub(lambda match: _since_it_began(match, today), text)
     if on_a_document(text) or names_due(text) or _MISSED_THINGS.search(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
         return None
     text = _OF_THE_DAY.sub(lambda match: f"{text_of(match)} ", text) if (of_day := _OF_THE_DAY.search(text)) else text

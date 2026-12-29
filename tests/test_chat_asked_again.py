@@ -67,3 +67,22 @@ def test_other_questions_about_billing_are_not_what_came(question):
     assert asked.came(question, TODAY) is None
 
 
+@pytest.mark.parametrize("question", [
+    "what came in year to date?",
+    "how much have we been billed year to date?",
+    "invoices received YTD",
+    "what bills came in so far this year",
+    "what did we get this year so far",
+])
+def test_year_to_date_is_everything_that_came_since_january_1(talk, question):
+    said = talk(question)
+    assert "since Thursday January 1" in said and "didn't narrow" not in said, said
+    assert set(talk.ids) == {"TC", "CW", "HS", "BW", "TP"}, said
+
+
+def test_quarter_and_month_to_date(talk):
+    assert asked.came("what came in quarter to date", TODAY).spans == ((date(2026, 10, 1), TODAY),)
+    assert asked.came("bills received MTD", TODAY).spans == ((date(2026, 12, 1), TODAY),)
+    assert asked.came("what came in year-to-date", date(2027, 1, 3)).spans == ((date(2027, 1, 1), date(2027, 1, 3)),)
+
+
