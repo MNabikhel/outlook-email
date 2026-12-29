@@ -1,0 +1,69 @@
+"""Everyday questions to Ask CloseDesk with no model that were answered wrongly or not at all: what we were billed in a
+month, "year to date", what is owed in one currency. Today is Tuesday December 22, 2026."""
+
+from __future__ import annotations
+
+from datetime import date
+
+import pytest
+from fastapi.testclient import TestClient
+
+from conftest import _test_settings
+from controller_inbox import asked, services, web
+from controller_inbox.store import Store
+from test_chat_everyday import Talk
+from test_chat_owed import TODAY, _bill, _take
+
+MAIL = [
+    ("TC", "Tri-County Concrete", "billing@tricounty.example", 33, "Invoice TC-20418", _bill("TC-20418", "$18,400.00", "December 18, 2026")),
+    ("CW", "City Water", "billing@citywater.example", 40, "Invoice CW-1122", _bill("CW-1122", "$233.10", "November 30, 2026")),
+    ("HS", "Harbor Steel", "ar@harborsteel.example", 9, "Invoice HS-7731", _bill("HS-7731", "$12,640.00", "December 28, 2026")),
+    ("BW", "Berlin Werkzeug GmbH", "rechnung@berlinwerk.example", 7, "Invoice BW-2041", _bill("BW-2041", "EUR 3,400.00", "December 30, 2026")),
+    ("TP", "Thames Print Ltd", "accounts@thamesprint.example", 8, "Invoice TP-310", _bill("TP-310", "£980.00", "December 29, 2026")),
+]
+
+
+@pytest.fixture(scope="module")
+def filled(tmp_path_factory):
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("CONTROLLER_INBOX_LLM", "false")
+        settings = _test_settings(tmp_path_factory.mktemp("again"))
+        store = Store(settings.db_path)
+        for mail in sorted(MAIL, key=lambda mail: -mail[3]):
+            _take(store, settings, *mail)
+    return settings, store
+
+
+@pytest.fixture
+def talk(filled, monkeypatch):
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    return Talk(TestClient(web.create_app(*filled)))
+
+
+@pytest.mark.parametrize("question", [
+    "how much were we billed in November",
+    "what did we get billed in November",
+    "how much did we get billed in November?",
+    "what did vendors bill us in November",
+    "how much did we receive in invoices in November",
+])
+def test_what_we_were_billed_in_a_month_is_every_bill_that_came_then(talk, question):
+    said = talk(question)
+    assert "$18,400.00" in said and "$233.10" in said, said
+    assert set(talk.ids) == {"TC", "CW"}, said
+
+
+def test_what_one_vendor_billed_us_is_theirs_alone(talk):
+    said = talk("what did Harbor Steel bill us this month?")
+    assert talk.ids == ["HS"], said
+
+
+@pytest.mark.parametrize("question", [
+    "how much did we bill in November",  # what we billed others is not what came in
+    "how much will we be billed next month",
+    "were we billed twice for Harbor Steel?",
+])
+def test_other_questions_about_billing_are_not_what_came(question):
+    assert asked.came(question, TODAY) is None
+
+

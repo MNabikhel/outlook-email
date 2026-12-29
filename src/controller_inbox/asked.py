@@ -1107,11 +1107,33 @@ def missed(question: str) -> str:
     return f"{text.rstrip('?.! ')} yesterday?" if _WHAT_I_MISSED.fullmatch(text) else question
 
 
+# "How much were we billed in November?" asks for the bills that came in then, whatever day they fall due. Not "did we
+# bill": that is what we billed others.
+_WE_WERE_BILLED = when_used(
+    r"\b(?:(?:how\s+much|what)\s+)?(?:(?:were|was|are)\s+(?:i|we)|(?:(?:have|has)\s+(?:i|we)\s+been)|(?:did|have)\s+(?:i|we)\s+(?:get|got|gotten))\s+billed(?!\s+(?:twice|double))(?P<by>\s+by)?\b|"
+    r"\b(?:how\s+much|what)\s+did\s+(?:i|we)\s+(?:get|receive)\s+in\s+(?:invoices|bills)\b",
+    re.I,
+)
+_BILLED_US = when_used(r"\b(?:how\s+much|what)\s+(?:did|has|have)\s+(?P<who>[^?.!]{1,60}?)\s+bill(?:ed)?\s+(?:us|me)\b", re.I)
+
+
+def _billed(match: re.Match) -> str:
+    return f"what bills came in{' from' if match.group('by') else ''}"
+
+
+def _billed_by(match: re.Match) -> str:
+    who = match.group("who")
+    if re.fullmatch(r"(?:(?:all|our|the)\s+)?(?:vendors|suppliers|they|everyone|everybody|people|anyone|anybody)", who, re.I):
+        return "what bills came in"
+    return f"what bills did {who} send"
+
+
 def came(question: str, today: date) -> Came | None:
     """The days a question asks what mail came in on: "emails from last week", "what bills came in yesterday?",
     "anything new since Friday?", "what did Lakeside send this week?". Always days gone by, or today. None when it asks
     for something else, or for days to come."""
     text = " ".join((question or "")[:600].split())
+    text = _BILLED_US.sub(_billed_by, _WE_WERE_BILLED.sub(_billed, text))
     if on_a_document(text) or names_due(text) or _MISSED_THINGS.search(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
         return None
     text = _OF_THE_DAY.sub(lambda match: f"{text_of(match)} ", text) if (of_day := _OF_THE_DAY.search(text)) else text
