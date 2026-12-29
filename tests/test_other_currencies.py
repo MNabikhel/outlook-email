@@ -87,3 +87,18 @@ def test_a_sheet_keeps_hong_kong_and_us_dollars_apart():
     from controller_inbox import table_lookup
 
     assert table_lookup._signs_in(["$1,000.00", "HK$1,000.00", "R$ 5,00"]) == {"$", "HKD", "BRL"}
+
+
+@pytest.mark.parametrize("written", [
+    "$1,200.00 (HKD 9,360.00) by January 15, 2027.", "$1,200.00 (CAD 1,650.00)", "$1,200.00\n(SGD 1,600.00 for reference)", "$1,200.00\nHKD 9,360.00 for reference",
+    "$1,200.00 (INR 100,000.00)", "$1,200.00\nTRY OUR NEW PORTAL", "$1,200.00 TRY OUR NEW PORTAL", "$1,200.00\nPHP Contracting LLC", "$1,200.00\nCOP 2 Ventures",
+    "$1,200.00\nGHS Athletics Boosters", "$1,200.00\nAED Superstore", "$1,200.00\nHKD Trading Ltd", "1,200.00\nTRY OUR NEW PORTAL",
+])
+def test_a_dollar_sum_stays_in_dollars_beside_another_figure_or_name(written):
+    found = extract_fields(f"Invoice 44 amount due: {written}", as_of=TODAY)
+    assert 1200 in found.amounts and found.currency_of(1200) in ("", "USD")
+
+
+@pytest.mark.parametrize("written, currency", [("$1,200.00\nHKD\n", "HKD"), ("1,200.00\nSEK", "SEK"), ("1,200.00\nEUR", "EUR"), ("$1,200.00 HKD Due now", "HKD"), ("$1,200.00 (HKD) Due now", "HKD")])
+def test_a_code_alone_after_a_sum_is_its_currency(written, currency):
+    assert extract_fields(f"Invoice 44 amount due: {written}", as_of=TODAY).currency_of(1200) == currency

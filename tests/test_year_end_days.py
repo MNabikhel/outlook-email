@@ -88,3 +88,9 @@ def test_mail_of_a_quarter_asked_about_after_new_year_is_the_one_gone_by(questio
 def test_mail_of_days_that_run_past_today_is_from_the_first_of_them_to_today(question, asked_on, last):
     came = asked.came(question, asked_on)
     assert came and came.spans == ((date(2026, 12, 28), last),)
+
+
+@pytest.mark.parametrize("question", ["What came in this Q4?", "What came in next Q4?"])
+def test_a_quarter_said_to_be_this_or_the_next_is_not_last_years(question):
+    found = asked.came(question, date(2027, 5, 3))
+    assert found is None or found.first.year == 2027

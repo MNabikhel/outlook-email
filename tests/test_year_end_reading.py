@@ -141,3 +141,14 @@ def test_two_listed_numbers_with_a_slash_are_two():
 @pytest.mark.parametrize(("line", "numbers"), [("Invoices 10482/10483 are attached.", ["10482", "10483"]), ("Invoice INV-1001/1002", ["INV-1001"])])
 def test_two_numbers_with_a_slash_between_stay_as_before(line, numbers):
     assert extract_fields(line, as_of=JAN).invoice_numbers == numbers
+
+
+@pytest.mark.parametrize("body, said", [
+    ("Invoice 991 for $700.00 is due Jan 10. This is not a demand. Please do not send payment to our auditors, pay the usual account.", "991"),
+    ("Please pay invoice 992, $700.00, by Jan 10.\nThis letter is not a request for payment of any other amounts.", "992"),
+    ("Invoice 12: $350.00 due Jan 5. Note: the enclosed statement; this is sent for audit purposes only.", "$350.00"),
+    ("Invoice 994 for $700.00, payable within 30 days. The enclosed statement is separate: it is for audit purposes only.", "994"),
+    ("Invoice 993 attached for $700.00, please pay. Also accrue $100.00 for travel; that invoice will follow.", "993"),
+])
+def test_a_bill_asked_for_beside_a_side_note_is_kept(store, settings, body, said):
+    assert any(said in title for title in bills(read(store, settings, body, subject="Payment")))

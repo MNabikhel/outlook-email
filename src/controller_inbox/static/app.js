@@ -706,7 +706,8 @@
       sure(plain || `${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
         if (!yes) return;
         form.dataset.sure = "1";
-        if (asked) asked.value = "1";
+        // Only the question about held mail says that it was checked by phone.
+        if (asked && !plain) asked.value = "1";
         form.requestSubmit(by);
       });
     },

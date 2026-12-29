@@ -172,7 +172,13 @@ _OTHER_MARK = (
     # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
     r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:[0-9]{1,3}(?:[.,'][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2})(?![\w]|[.,]\d))"
 )
-_CODE = r"(?:USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF|(?-i:" + money.MORE_CODES + r"))"
+_KNOWN_CODE = r"USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF"
+_CODE = r"(?:" + _KNOWN_CODE + r"|(?-i:" + money.MORE_CODES + r"))"
+# After a figure, codes that are also words or names are none before more capitals: "TRY OUR NEW PORTAL", "PHP Contracting".
+_MORE_AFTER = r"(?-i:(?!(?:TRY|PHP|COP|AED|GHS|RON)\b[^\S\n]*[A-Z0-9])(?:" + money.MORE_CODES + r"))"
+_CODE_AFTER = r"(?:" + _KNOWN_CODE + r"|" + _MORE_AFTER + r")"
+# On the next line, a code belongs to the figure above only when it stands alone there: "HKD Trading Ltd" is a name.
+_ALONE_BELOW = r"\s*(?=(?-i:" + money.MORE_CODES + r")[^\S\n]*(?:\n|\Z))"
 # "3 480,00": thousands apart by a space, read only with its cents.
 _SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2}"
 _MARK = r"(?:USD\s?\$|USD|US\$|" + _OTHER_MARK + r"|\$|EUR|€|GBP|£)"
@@ -187,7 +193,7 @@ AMOUNT_RE = when_used(
 # thousands separators or cents.
 _BARE_FIGURE = _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
-AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|" + _CODE + r"\b)|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
+AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
 AMOUNT_WORDS_RE = when_used(
     r"\b(?:amount(?:\s+(?:due|payable|owed|owing))?|total(?:\s+(?:amount|invoice))?(?:\s+(?:due|payable|amount))?|balance(?:\s+(?:due|owed|owing))?|grand\s+total|"
     r"net\s+(?:due|payable)|please\s+pay)\s*(?:\(" + _CODE + r"\)\s*)?[:\-]?\s*" + _MARK + r"?\s*"
@@ -1131,7 +1137,10 @@ def _basename(filename: str) -> str:
 
 
 _MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|\$|" + _CODE + r"|[€£])\s*$")
-_MARK_AFTER = when_used(r"(?i)\s*\(?(?:(?-i:kr)\s*(?=[A-Z]{3}\b))?(" + _CODE + r"\b|[€£円]|(?-i:kr|zł|Kč)(?!\w))")
+# "$1,200.00 (NZD)" are New Zealand dollars. "$1,200.00 (HKD 9,360.00)" are not Hong Kong's: the code goes with the figure after it.
+_MARK_AFTER = when_used(
+    r"(?i)(?:[^\S\n]*|\s*\((?=" + _CODE + r"\s*\))|\s*(?=(?:" + _KNOWN_CODE + r")\b(?!\s*[$€£]?\s?\d)|[€£])|" + _ALONE_BELOW + r")"
+    r"(?:(?-i:kr)\s*(?=[A-Z]{3}\b))?(" + _CODE_AFTER + r"\b|[€£円]|(?-i:kr|zł|Kč)(?!\w))")
 # The currency each mark says. A "$" alone is some dollar: the code after it, or what the document says of all its
 # amounts, tells which.
 _CURRENCY_OF = {

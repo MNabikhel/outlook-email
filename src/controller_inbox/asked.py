@@ -1145,6 +1145,8 @@ def came(question: str, today: date) -> Came | None:
                 return None
             spans.append(part[:2])
             said.append(part[2])
+    if spans[0][0].year < today.year and re.search(r"\b(?:this|next|coming)$", before, re.I) and re.match(r"q[1-4]\b(?!\s+20)", text[found[0]:], re.I):
+        return None  # "What came in this Q4?", asked in May: not last year's
     rest = f"{text[: found[0]]} {text[found[1]:]}"
     rest = THEY_SENT.sub(lambda match: re.sub(r"\b(?:send|sent|e-?mail(?:ed)?|write|forward|me|us)\b", " ", match.group(0), flags=re.I), rest)
     rest = re.sub(_WHILE_OUT, " ", rest, flags=re.I)

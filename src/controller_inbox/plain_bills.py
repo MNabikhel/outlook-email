@@ -478,6 +478,12 @@ _NO_REQUEST = when_used(
     r"do\s+not\s+send\s+(?:any\s+)?(?:payments?|remittances?)\s+to\s+(?:the|our)\s+auditors)\b(?![^.!?\n]{0,40}\b(?:if|unless|where)\b)",
     re.IGNORECASE,
 )
+# What a real bill says as well: it asks to be paid, or names its day. The words above are then about something else.
+_ASKS_TO_BE_PAID = when_used(
+    r"\b(?:please|kindly)\s+(?:pay|remit|settle)\b|\bnet\s+\d|\bdue\s+date\b|"
+    r"\b(?:due|payable)\s+(?:(?:is|on|by|before|in|within|upon)\s+)*(?:receipt|\d|(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)",
+    re.IGNORECASE,
+)
 _OWED_AT_ALL = when_used(r"\b(?:invoices?|amount\s+due|balance\s+due|you\s+owe|past\s+due|overdue|total\s+due)\b", re.IGNORECASE)
 
 
@@ -495,7 +501,7 @@ def nobody_owes(subject: str, own: str) -> bool:
 def no_bill_yet(own: str) -> bool:
     """Whether a notice says itself that it is no bill: "This is not an assessment yet", "Nothing to pay with this notice"."""
     text = _straight(own)[:MOST]
-    return bool(_NOT_YET_ONE.search(text) or _NO_REQUEST.search(text))
+    return bool(_NOT_YET_ONE.search(text) or (_NO_REQUEST.search(text) and not _ASKS_TO_BE_PAID.search(text)))
 
 
 # "Balance: $145.00" on a line of its own: a bill's, also over "leave us a review".

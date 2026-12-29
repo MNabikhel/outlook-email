@@ -50,6 +50,16 @@ def test_the_classic_pages_take_a_correction_back(site, page, store, settings, m
     assert "user_trained" not in store.get_email(filed).flags
 
 
+def test_a_plain_question_never_says_held_mail_was_checked_by_phone(site, page, store, settings, mail):
+    """OK on "Stop filing mail this way?" told the server the person had rung about held mail, which nobody had asked."""
+    _taught(store, settings)
+    page.goto(f"{site}/settings#teaching")
+    page.click("#teaching li:has-text('New in QuickBooks: 5 tips') button")
+    with page.expect_request("**/lessons/*/forget") as sent:
+        page.get_by_role("alertdialog").get_by_role("button", name="OK").click()
+    assert "release=0" in sent.value.post_data
+
+
 def test_a_table_hidden_for_a_fix_on_another_file_can_be_shown(page, store, settings):
     """Nothing said that a table was left out of a page because of an outline removed on last month's bill."""
     settings.ensure_data_dir()
