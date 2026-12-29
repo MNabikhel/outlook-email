@@ -161,6 +161,8 @@ def _po_numbers(text: str) -> list[str]:
 # An amount written European style ("4.210,50", "€48.000", "12,50"): thousands dots or decimal cents, so it
 # reads the same with a currency mark or without.
 _EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
+# India groups by lakhs: "1,20,000.00" is a hundred and twenty thousand, "12,34,567" twelve lakh and a bit.
+_LAKHS = r"[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}(?:\.[0-9]{2})?"
 # Canadian dollars: "CA$1,200", "C$1,200", "CAD $1,200", "CDN$1,200". With no "$" the figure needs its thousands mark or
 # cents, as "CAD 2024" is a drawing program.
 # Mexican, Australian and New Zealand dollars and Swiss francs are written the same ways.
@@ -170,7 +172,7 @@ _OTHER_MARK = (
     r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|"
     r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
     # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
-    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:[0-9]{1,3}(?:[.,'][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2})(?![\w]|[.,]\d))"
+    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:" + _LAKHS + r"|[0-9]{1,3}(?:[.,'][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2})(?![\w]|[.,]\d))"
 )
 _KNOWN_CODE = r"USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF"
 _CODE = r"(?:" + _KNOWN_CODE + r"|(?-i:" + money.MORE_CODES + r"))"
@@ -185,13 +187,13 @@ _MARK = r"(?:USD\s?\$|USD|US\$|" + _OTHER_MARK + r"|\$|EUR|€|GBP|£)"
 # After a currency mark, cents are optional ("$48,000"). Not followed by a further digit group,
 # so "$1,2345" is not read as $1.
 AMOUNT_RE = when_used(
-    r"(?<!\w)" + _MARK + r"\s*(" + _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
+    r"(?<!\w)" + _MARK + r"\s*(" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
     + _EU_FIGURE
     + r")(?![\w]|[.,]\d)"
 )
 # Without a currency mark a bare whole number ("total 3 items") is not an amount: it needs
 # thousands separators or cents.
-_BARE_FIGURE = _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
+_BARE_FIGURE = _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
 AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
 AMOUNT_WORDS_RE = when_used(
@@ -212,7 +214,7 @@ AMOUNT_CELL_RE = when_used(
 _SHEET_OWED_RE = when_used(
     r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|net[ \t]+due[ \t]+this[ \t]+(?:request|application|draw)|invoice[ \t]+total|grand[ \t]+total|total[ \t]*\(?(?:£|€|\$|gbp\b)\)?)[ \t]*:?[ \t]*"
     r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
-    r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
+    r"([0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}(?:\.[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
@@ -298,7 +300,7 @@ _NOT_FOR_THE_BILL = when_used(r"(?i)\b(?:disput\w*|return\w*|claims?|report\w*|n
 _DISCOUNT = when_used(r"(?i)\bdiscount\b|\d\s*%\s*off\b|\bto\s+save\b")
 
 # What a figure on an invoice is called when it is what is to be paid. "Previous balance due" isn't.
-_FIGURE = _MARK + r"\s*(?:" + _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _BARE_FIGURE
+_FIGURE = _MARK + r"\s*(?:" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _BARE_FIGURE
 _LABEL_END = (
     r"[ \t]*(?:\([^()\n]{1,14}\)[ \t]*)?(?:(?:is|of|now|today)\b[ \t]*){0,2}"
     r"(?:(?:by|on|before)\b[^:$€£|\n]{4,28}?)?[:=\-\u2013]?\s*"
@@ -2560,7 +2562,7 @@ def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
     return [value for value in _unique([*sure, *less]) if not printed or value in printed or value not in in_name]
 
 
-_CELL_FIGURE = when_used(r"-?" + _MARK + r"?\s?-?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?: \(.*\))?")
+_CELL_FIGURE = when_used(r"-?" + _MARK + r"?\s?-?(\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?: \(.*\))?")
 
 
 _QUARTER = when_used(r"(?i)(?:q[1-4]|[1-4]q|(?:1st|2nd|3rd|4th)\s+q(?:uarter|tr))(?:\W{0,2}(?:fy)?\s?(?:20)?\d\d)?")
