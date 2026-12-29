@@ -1812,6 +1812,8 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
+    if DocumentType.AP_INVOICE in scores and _meeting_about_bills(subject, body) and not _FILE_OF_A_BILL.search(filename) and not _has_a_figure(extracted_text):
+        scores.pop(DocumentType.AP_INVOICE)  # the agenda of a meeting about invoices, or the invitation itself
     if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body))) or (extracted_text.strip() and not _BILL_WORD.search(subject) and _names_no_bill(subject, own_words(normalize_text(body))))):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
         if DocumentType.AP_INVOICE not in score_rules(subject="", body="", filename=filename, extracted_text=extracted_text, payment_rule=False):
@@ -1978,6 +1980,13 @@ def classify_email(
     if not (colleague or attachments or fields.primary_invoice) and mail_words.pitches(own) and not mail_words.states_a_bill(own) and not mail_words.owes_by_a_day(own):
         for kind in (DocumentType.REPLY_NEEDED, DocumentType.AP_INVOICE):  # "our payment terms", "share your drawings": a stranger's offer
             email_scores.pop(kind, None)
+    # A meeting about invoices, with no number, sum or file of one: nothing to enter.
+    # One the fraud check doubts keeps the kind that shows it is about money.
+    if DocumentType.AP_INVOICE in email_scores and fraud not in {"high", "caution"} and (invitation or DocumentType.MEETING in email_scores) and not (
+        fields.amounts or fields.invoice_numbers or DocumentType.AP_INVOICE in attachment_types or _says_one_is_here(own)
+    ):
+        email_scores.pop(DocumentType.AP_INVOICE)
+        email_scores.setdefault(DocumentType.MEETING, (50, ["Meeting invitation"], []))
     theirs = who_is_asked.somebody_else(normalize_text(subject), own, normalize_text(body), me, went_to)
     to_another = theirs or mail_asks.speaks_to_another(own, readers) or (for_whom.only_copied(own, body, readers) and not _asks_in(ours))
     if to_another:  # the file it asks somebody else to approve
@@ -2140,6 +2149,31 @@ def classify_email(
         importance_reasons=imp_reasons,
         scoring=scoring,
     )
+
+
+_FILE_OF_A_BILL = when_used(r"(?i)(?<![a-z])(?:inv|invoice|bill)(?![a-z])")
+
+
+def _has_a_figure(text: str) -> bool:
+    """Whether a text names an invoice number or a sum."""
+    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, AMOUNT_WORDS_RE, INVOICE_BARE_RE, INVOICE_RE
+
+    return any(found.search(text) for found in (INVOICE_RE, INVOICE_BARE_RE, AMOUNT_RE, AMOUNT_AFTER_RE, AMOUNT_WORDS_RE))
+
+
+def _says_one_is_here(own: str) -> bool:
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE
+
+    return bool(_SENDS_INVOICE_RE.search(own) or ATTACHMENT_MENTION_RE.search(own) or mail_words.sends_a_bill(own))
+
+
+def _meeting_about_bills(subject: str, body: str) -> bool:
+    """An email that asks the reader to a call or a meeting and names no invoice number or sum: its files are an agenda,
+    a signature's logo, the invitation itself. A file that is an invoice says so itself."""
+    own = own_words(normalize_text(body))
+    if DocumentType.MEETING not in score_rules(subject=subject, body=body, payment_rule=False):
+        return False
+    return not (_has_a_figure(f"{normalize_text(subject)}\n{own}") or _says_one_is_here(own))
 
 
 _INVOICE_TYPES = {

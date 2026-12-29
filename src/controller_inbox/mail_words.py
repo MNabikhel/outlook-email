@@ -170,9 +170,14 @@ _ASKER_GOES_ON = when_used(r"^\W*(?:i|i'm|i've|i'd|we|we're|my|our|thanks?|pleas
 _INVOICE_TO_COME = when_used(r"\b(?:when|once|until|before|after|till)\s+(?:the|their|its|his|her|that|an?)\s+(?:\w+\s+)?(?:invoice|bill)\s+(?:comes?|arrives?|gets?\s+here|shows?\s+up|is\s+(?:in|here))\b", re.IGNORECASE)
 
 
+# "Please accrue $4,200.00 for the legal fees; the invoice will arrive in January."
+_ACCRUE_FOR_IT = when_used(r"\baccrue\b[\s\S]{0,200}?\binvoice\s+(?:will|should)\s+(?:arrive|follow|come)\b", re.IGNORECASE)
+
+
 def invoice_to_come(own: str) -> bool:
     """ "Tickets for Tuesday's pour, for when their invoice comes.": the invoice isn't here yet. """
-    return bool(_INVOICE_TO_COME.search(_straight(own)))
+    text = _straight(own)
+    return bool(_INVOICE_TO_COME.search(text) or _ACCRUE_FOR_IT.search(text))
 
 
 def pitches(own: str) -> bool:
