@@ -341,3 +341,21 @@ def test_a_classic_page_left_open_works_on_after_the_computers_clock_is_set_back
     with page.expect_navigation(timeout=8000):
         page.evaluate("window.dispatchEvent(new Event('focus'))")
     assert "September 21" in page.inner_text(".page-date")
+
+
+@pytest.mark.parametrize(("board", "browser_time", "meeting"), [
+    # Edmonton on New Year's Eve at 8pm: UTC says January already.
+    (date(2026, 12, 31), datetime(2027, 1, 1, 3, tzinfo=timezone.utc), "2026-12-08"),
+    # Auckland on New Year's morning: UTC still says December.
+    (date(2027, 1, 1), datetime(2026, 12, 31, 20, tzinfo=timezone.utc), "2027-01-20"),
+])
+def test_the_month_opened_without_a_date_has_every_meeting_of_it(desk, page, board, browser_time, meeting):
+    """The meetings of one month were asked for and those of the next or last one drawn: most of them were missing."""
+    day = meeting.replace("-", "")
+    ics = INVITE.format(uid="Budget walk through", start=f"{day}T170000Z", end=f"{day}T180000Z")
+    desk.store.save_invites("m9", from_ics(ics, email_id="m9", now=datetime(2026, 12, 20, tzinfo=timezone.utc)), sender="maya@taz.com", received=MONDAY.isoformat())
+    desk.day = board
+    page.clock.set_fixed_time(browser_time)
+    page.goto(f"{desk.url}/app/calendar?view=month")
+    page.locator(".cal-title").filter(has_text=f"{board:%B} {board.year}").wait_for()
+    page.locator(".cal-chip:has-text('Budget walk through')").wait_for(timeout=5000)

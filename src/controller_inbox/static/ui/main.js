@@ -1542,8 +1542,9 @@ function showCalendar(route) {
   getJSON(`/api/calendar?${new URLSearchParams(span)}`)
     .then((data) => {
       if (!wanted()) return;
-      if (!route.date && (data.today < span.start || data.today > span.end)) {
-        // The board's day (its time zone, or the sample's date) isn't in this browser's week: show the board's.
+      if (!route.date && rangeOf(route.calView, data.today).map((day) => day.toISOString().slice(0, 10)).join() !== `${span.start},${span.end}`) {
+        // The days asked for, by this browser's UTC day, aren't those of the board's day (its time zone, or the sample's
+        // date): the board's are asked for. A month's six weeks hold the day either side, so they are compared whole.
         return navigate(`/app/calendar?${new URLSearchParams({ view: route.calView, date: data.today })}`, { replace: true });
       }
       calendarPage = calendarView(data, route, {
