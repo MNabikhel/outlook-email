@@ -69,7 +69,9 @@ _EVERY_SUM = when_used(r"(?<![\w.,/-])" + _SUM, re.IGNORECASE)
 _LAST_ON_LINE = when_used(r"(?:^|[ \t.:=|])(?:" + _MARK + r")?(?P<sum>" + _NUMBER + r")(?:[ \t]*\([^()\n]{1,60}\))?[ \t|]*$")
 # A price for one of something, a rate, a sum off or paid, a fee for being late: none is what is owed.
 _RATE_BEFORE = when_used(
-    r"(?:@|\bat|\bx|\bless|\bminus|\bper\s+\w+|\b(?:instead\s+of|rather\s+than)(?:\s+the)?)\s*$|\bcontract(?:\s+(?:price|sum|amount))?\b[^.,$\n]{0,24}$|-\s*$|\b(?:deposit|payments?|paid|received|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
+    r"(?:@|\bat|\bx|\bless|\bminus|\bper\s+\w+|\b(?:instead\s+of|rather\s+than)(?:\s+the)?)\s*$|\bcontract(?:\s+(?:price|sum|amount))?\b[^.,$\n]{0,24}$|"
+    # A dash on the sum, or after figures, takes it off. Between words it only sets the sum apart: "Gutters cleaned - $225".
+    r"-$|(?<![A-Za-z)!]\s)-\s+$|\b(?:deposit|payments?|paid|received|adjust\w*|applied|allowance|rebate|write[- ]?off|returns?|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
     r"balance\s+forward|deductible|reserve|budget|minimum(?:\s+(?:payment|amount))?(?:\s+due)?|over|under|up\s+to|more\s+than|less\s+than|save|refund\w*|was\s+for)\b"
     # "You paid the deposit, the balance of X": X is what is left, not what was paid.
     r"(?:(?![,;]\s{0,3}(?:(?:and|so)\s+)?the\s+(?:balance|rest|remainder|remaining)\b)[^.$\n]){0,24}$",
@@ -292,7 +294,7 @@ _PAY_ME = when_used(
     r"\b(?:is|are|was|falls|comes|now)\s+due\b|\bdue\s*(?::|date|on|by|upon|in\s+\d|within|\d|" + _DAY + r")|(?:^|[|.]\s*)(?:net|terms:?)\s+\d\d\b|\bnet\s+\d\d\b|\bdue\s+in\s+(?:two|three|four)\s+weeks\b|"
     r"\b(?:past\s+due|overdue|days\s+late|unpaid)\b|\bnever\s+did\s+get\s+(?:the\s+)?(?:money|payment)\b|\b(?:haven't|have\s+not|hasn't|not|never)\s+(?:yet\s+)?(?:been\s+)?(?:received|seen|gotten|got|paid)\b|\byou\s+(?:still\s+)?owe\b|(?:^|\n)[^\S\n]*owed\b|"
     r"\b(?:have|had|need|want|like|get|see|expect|appreciate)\s+(?:it|this|that|payment|the\s+(?:check|money|balance|rest)|checks?|a\s+check)\b" + r"[^.?!\n]{0,40}?\b(?:by|before|this|next|when|on(?!\s+(?:my|our|your|it|this|file)\b))\b|"
-    r"\b(?:half|\d\d\s?%)\s+now\b(?=[^.?!\n]{0,20}\b(?:half|rest|balance|remainder|remaining|other|\d\d\s?%))|\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
+    r"\b(?:half|\d\d\s?%)\s+now\b(?=[^.?!\n]{0,20}\b(?:half|rest|balance|remainder|remaining|other|\d\d\s?%))|\bappreciate\s+(?:prompt\s+|your\s+)?payment\b|\b(?:check|cash|card|venmo|zelle)(?:\s*,\s*\w+)?\s*,?\s+or\s+(?:check|cash|card|venmo|zelle)\b|\bmail\s+(?:a\s+)?check\b|\b(?:venmo|zelle)\b(?:\s+(?:to|me\s+at))?[ :]{0,3}(?=@\w|\(?\d{3}\)?[-. ]\d{3}[-. ]?\d|\d{3}-\d{4}\b)|\badd\s+it\s+to\s+your\s+next\s+(?:payment|check)\b|"
     r"\b(?:include|put)\s+(?:it|this|that)\s+(?:with|in|on)\s+(?:the|your)\s+next\s+(?:check|payment|pay)\b|\b(?:billed|charged|put\s+it|put)\s+(?:it\s+)?(?:to|on)\s+(?:the|your|an?)\s+(?:\w+\s+){0,2}account\b|"
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + _JUST_THAT + r"|\blast\s+day\s+to\s+pay\b|"
@@ -303,7 +305,7 @@ _PAY_ME = when_used(
     re.IGNORECASE | re.MULTILINE,
 )
 _OWED_NOW = when_used(r"\b(?:owed|owing|you\s+(?:still\s+)?owe|payable|(?:now|still)\s+(?:due|open|unpaid|outstanding)|(?:open|outstanding|remaining|unpaid|past[- ]due|overdue)\s+balance|balance\s+(?:due|remaining|outstanding))\b", re.IGNORECASE)
-_HOW_TO_PAY = when_used(r"(?:check|cash|card|venmo|zelle)\b.*\bor\b|payments?\s+terms|(?:checks?\s+)?payable\s+to|(?:checks?|cheques?|them|it)\s+(?:out\s+)?(?:payable\s+)?to", re.IGNORECASE)
+_HOW_TO_PAY = when_used(r"(?:check|cash|card|venmo|zelle)\b.*\bor\b|(?:venmo|zelle)\b|payments?\s+terms|(?:checks?\s+)?payable\s+to|(?:checks?|cheques?|them|it)\s+(?:out\s+)?(?:payable\s+)?to", re.IGNORECASE)
 _OTHER_THINGS_DUE = when_used(r"\b(?:notices?|returns?|forms?|bonds?|bids?|reports?|submittals?|responses?|applications?|certificates?|waivers?|documents?|drawings?|plans|comments|answers?|renewals?)\s+(?:is|are|was|were)\s+(?:now\s+|still\s+)?(?:past\s+)?(?:due|overdue)\b[^.\n]{0,40}", re.IGNORECASE)
 _MEANS = when_used(r"\b(?:checks?|cheques?|cash|zelle|venmo|paypal|by\s+card|a\s+card|pay|paying)\b", re.IGNORECASE)
 _WORK_DONE = when_used(r"(?:^|[.!]\s|\n)\W{0,4}(?:\w+\W{1,3})?(?!need|attach|enclos)[a-z]{2,}ed\b|\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:did|put|ran|cut|[a-z]{2,}ed)\b|\b(?:is|are|was|were|all)\s+(?:\w+\s+)?(?:done|finished|complete|installed|fixed|in\b|up\b|look\w*)", re.IGNORECASE)
