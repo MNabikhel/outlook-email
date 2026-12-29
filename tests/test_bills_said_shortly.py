@@ -107,3 +107,27 @@ def test_more_ways_of_asking_for_the_money(body, amount):
 ])
 def test_more_ways_of_saying_it_that_ask_for_nothing(body):
     assert owed(body) is None
+
+
+def passed_on(note):
+    body = f"{note}\n\n---------- Forwarded message ---------\nFrom: Hill Fencing <office@hillfencing.example>\nSubject: Invoice 5510\n\nInvoice 5510: $900.00 due October 24."
+    return eml("FW: Invoice 5510", body, sender="Tom Reed <tom@quarrybend.example>")
+
+
+@pytest.mark.parametrize("note", [
+    "Already paid this yesterday, just FYI.", "Already paid.", "Paid this one yesterday.", "Paid - for your records.",
+    "Sent the check for this yesterday.", "I took care of this one already, paid by card.\nTom",
+])
+def test_a_colleague_passing_on_what_they_paid_brings_no_bill(store, settings, note):
+    drop(store, settings, passed_on(note))
+    assert rows(store, settings) == []
+
+
+@pytest.mark.parametrize("note", [
+    "Please pay this.", "Has this been paid?", "Already paid the deposit, please pay the rest.", "Already paid half.",
+    "Already paid the last one. This is September's.", "Paid this one yesterday?", "Sent the check for this yesterday, it bounced.",
+    "Already paid this one. Can you pay the other?",
+])
+def test_a_colleague_saying_anything_more_keeps_the_bill(store, settings, note):
+    drop(store, settings, passed_on(note))
+    assert [bill["amount"] for bill in rows(store, settings)] == [900]

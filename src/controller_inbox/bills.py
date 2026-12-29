@@ -336,7 +336,7 @@ def _says_paid(store: Store, email: EmailRecord, ours: Collection[str]) -> bool:
     if not re.match(r"(?i)\s*(?:re|fw|fwd):", subject) or _ONLY_PART.search(own) or who_owes.asks_for_money(own):
         return False
     said = any(not who_owes.still_to_come(own, one) for one in _REPLY_SAYS_PAID.finditer(own))
-    if not (who_owes.settled(subject, own) or said and not _REPLY_NOT_PAID.search(own)):
+    if not (who_owes.settled(subject, own) or who_owes.note_says_paid(subject, own) or said and not _REPLY_NOT_PAID.search(own)):
         return False
     theirs = company.colleague(email, ours)
     if ours or theirs:

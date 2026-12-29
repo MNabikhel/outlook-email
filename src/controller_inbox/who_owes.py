@@ -245,6 +245,29 @@ def pays_your_invoice(subject: str, own: str) -> bool:
     return any(_PAID_YOURS.search(part) and not _NOT_SENT.search(part) for part in parts)
 
 
+# A note over a forwarded bill that says only that it is paid: "Already paid this yesterday, just FYI."
+_NOTE_PAID = when_used(
+    r"^\W*(?:fyi\b[\s,:-]*)?(?:(?:i|we)(?:'ve|\s+have)?\s+)?(?:(?:already\s+)?paid(?:\s+(?:this|it|that)(?:\s+one)?)?"
+    r"(?:\s+(?:already|yesterday|today|this\s+morning|last\s+week|(?:on\s+)?(?:mon|tues|wednes|thurs|fri)day|(?:by|with)\s+(?:(?:the|my|our)\s+)?(?:company\s+)?(?:card|check|cheque|ach)))*"
+    r"|(?:sent|mailed)\s+(?:the|a|their)\s+(?:check|payment)\s+for\s+(?:this|it|that)(?:\s+one)?(?:\s+(?:yesterday|today|this\s+morning))?"
+    r"|took\s+care\s+of\s+(?:this|it|that)(?:\s+one)?\s+already,?\s+paid\s+(?:by|with)\s+(?:card|check|cheque|ach))"
+    r"(?:[\s,-]+(?:(?:just\s+)?fyi|for\s+your\s+records|(?:please\s+)?file(?:\s+it)?))?[\s.!]*$",
+    re.IGNORECASE,
+)
+# What may stand beside it: a thank-you, or the writer's name.
+_NOTE_BESIDE = when_used(
+    r"^\W*(?:(?:(?i:just\s+)?(?i:fyi|for\s+your\s+records|please\s+file(?:\s+(?:it|this))?|thanks?|thank\s+you|no\s+action\s+needed|best|regards|cheers))|[A-Z][a-z]+)[\s.!,]*$"
+)
+
+
+def note_says_paid(subject: str, own: str) -> bool:
+    """Whether what is written over a forwarded email says that it is paid, and nothing else."""
+    if not re.match(r"\s*(?:fw|fwd)\s*:", subject or "", re.IGNORECASE):
+        return False
+    parts = [part.strip() for part in sentences(_straight(own))[:6]]
+    return any(_NOTE_PAID.search(part) for part in parts) and all(_NOTE_PAID.search(part) or _NOTE_BESIDE.search(part) for part in parts)
+
+
 def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     """Whether the money is owed to the reader's company: a customer who holds back a payment, questions what they were billed
     or wants the invoice corrected, or a colleague after a customer's payment."""
