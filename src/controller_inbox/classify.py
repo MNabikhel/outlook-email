@@ -2372,27 +2372,3 @@ def month_end(as_of: date) -> date:
 def score_importance(**kwargs) -> tuple[Importance, int, list[str]]:
     """How important an email of a given category is, scored the way ``classify_email`` scores it."""
     return _importance(**kwargs)
-
-
-def outlook_categories(classification: Classification) -> list[str]:
-    labels = ["CloseDesk", DOCUMENT_OUTLOOK.get(classification.document_type, classification.document_type.value)]
-    if classification.importance in {Importance.CRITICAL, Importance.HIGH}:
-        labels.append("CloseDesk-Important")
-    if "fraud_risk" in classification.flags:
-        labels.append("CloseDesk-FraudReview")
-    return labels
-
-
-DOCUMENT_OUTLOOK = {
-    DocumentType.AP_INVOICE: "AP-Invoice",
-    DocumentType.PAYMENT_INSTRUCTION_CHANGE: "Fraud-Review",
-    DocumentType.BANK_STATEMENT: "Bank-Statement",
-    DocumentType.VENDOR_STATEMENT: "Vendor-Statement",
-    DocumentType.PAYROLL: "Payroll",
-    DocumentType.TAX_DOCUMENT: "Tax",
-    DocumentType.AUDIT_REQUEST: "Audit",
-    DocumentType.REMITTANCE_ADVICE: "Cash-App",
-    DocumentType.EXPENSE_REPORT: "T&E",
-    DocumentType.WIRE_ACH_REQUEST: "Payment-Approval",
-    DocumentType.WORKPAPER: "Close",
-}

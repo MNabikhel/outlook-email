@@ -40,12 +40,6 @@ def installed() -> tuple[str, str]:
     return found.get("commit", ""), utc_day(found.get("date", ""))
 
 
-def installed_at() -> str:
-    """When this copy's commit was made, whole ("2026-11-25T14:50:00+00:00", its time and offset as GitHub wrote
-    them), or "" when that isn't known: two versions of one day are told apart by it (``later``)."""
-    return _archival().get("date", "") if installed()[0] else ""
-
-
 # What this CloseDesk started as, for its folder (``remember_running``).
 _running: dict[str, object] = {}
 
@@ -70,7 +64,8 @@ def running() -> tuple[str, str]:
 
 
 def running_at() -> str:
-    """``installed_at`` for the CloseDesk running here."""
+    """When the commit of the CloseDesk running here was made, whole ("2026-11-25T14:50:00+00:00", its time and offset
+    as GitHub wrote them), or "" when that isn't known: two versions of one day are told apart by it (``later``)."""
     found = _started_as()
     return found.get("date", "") if found.get("commit") else ""
 

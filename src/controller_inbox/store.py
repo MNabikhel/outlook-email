@@ -995,12 +995,6 @@ class Store:
             if cursor is not None:
                 conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES (?, ?)", cursor)
 
-    def save_threading(self, email: EmailRecord) -> None:
-        """Keep what ``email.threading`` says now, and file it under its keys again."""
-        with self.connect() as conn:
-            conn.execute("UPDATE emails SET threading = ? WHERE id = ?", (_dumps(email.threading) if email.threading else "", email.id))
-            self._file_keys(conn, email)
-
     def ai_link(self, one: str, other: str) -> dict | None:
         a, b = sorted([one, other])
         with self.connect() as conn:

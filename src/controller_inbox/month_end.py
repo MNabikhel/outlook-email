@@ -92,10 +92,6 @@ def _short(day: date) -> str:
     return f"{day:%b} {day.day}"
 
 
-def _th(day: int) -> str:
-    return f"{day}{'th' if 10 < day % 100 < 14 else {1: 'st', 2: 'nd', 3: 'rd'}.get(day % 10, 'th')}"
-
-
 # The page --------------------------------------------------------------------------------------------------------
 
 
