@@ -7,6 +7,7 @@ from datetime import date
 import pytest
 
 from controller_inbox import plain_bills
+from test_plain_bills import drop, eml, rows
 
 SENT = date(2026, 10, 12)
 
@@ -61,3 +62,26 @@ def test_unless_something_else_arrives_is_no_bill(body):
 ])
 def test_the_day_it_stops_is_the_day_to_pay(body, day):
     assert plain_bills.day_to_pay(body, as_of=SENT) == day
+
+
+@pytest.mark.parametrize("body", [
+    "We've sent payment of $5,000.00 for your invoice 2001 by ACH.",
+    "We sent $1,200.00 to your account for invoice 3300 today.",
+    "Payment for your invoice 2005 in the amount of $640.00 has been sent.",
+    "I have just released a check for $780.00 on your invoice 118.",
+])
+def test_a_customer_saying_they_paid_you_brings_no_bill(store, settings, body):
+    mail = eml("Payment for your invoice", body, sender="Acme AP <ap@acmecorp.example>")
+    drop(store, settings, mail)
+    assert rows(store, settings) == []
+
+
+@pytest.mark.parametrize("body", [
+    "We have not received payment for your invoice 2001 ($5,000.00). Please send it today.",
+    "Invoice 2001 for $5,000.00 is attached. We sent it last week; please pay by Friday.",
+    "We sent you invoice 2001 for $5,000.00. Payment is due October 30.",
+    "We sent a statement for your invoice 2001, $5,000.00, past due. Please remit.",
+])
+def test_a_vendor_asking_to_be_paid_is_still_a_bill(store, settings, body):
+    drop(store, settings, eml("Invoice 2001", body, sender="Lou Varga <lou@vargatrades.example>"))
+    assert [bill["amount"] for bill in rows(store, settings)] == [5000]

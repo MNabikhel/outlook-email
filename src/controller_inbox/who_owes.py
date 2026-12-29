@@ -227,6 +227,24 @@ def due_to_us(own: str) -> bool:
     return bool(_DUE_TO_US.search(_straight(own)))
 
 
+# A customer: "we've sent payment of $5,000 for your invoice 2001", "we wired $1,200 to your account".
+_PAID_YOURS = when_used(
+    r"\b(?:we|i)(?:'ve|\s+have)?\s+(?:(?:just|now|already)\s+)?(?:sent|wired|released|issued|initiated|mailed|made|processed|scheduled|remitted)\s+"
+    r"(?:(?:(?:a|the|your)\s+)?(?:payment|check|cheque|ach|wire|transfer|remittance)(?:\s+(?:of|for)\s+\$[\d,.]+)?\s+(?:for|on|of|against|toward)\s+your\s+(?:invoice|inv)\b"
+    r"|\$[\d,.]+\s+(?:to|into)\s+your\s+(?:bank|account)\b)|"
+    r"\b(?:payment|check|cheque|ach|wire|transfer)\s+(?:for|on|of)\s+your\s+(?:invoice|inv)\b(?:[^.!?\n]|\.(?=\d)){0,60}?\b(?:has\s+been|was)\s+(?:sent|issued|released|made|mailed|scheduled|initiated|processed)\b",
+    re.IGNORECASE,
+)
+
+
+def pays_your_invoice(subject: str, own: str) -> bool:
+    """Whether the writer says they have paid, or are paying, an invoice of the reader's company."""
+    parts = _parts(subject, own)
+    if any(_DEMANDS.search(part) or _LATE.search(part) for part in parts):
+        return False
+    return any(_PAID_YOURS.search(part) and not _NOT_SENT.search(part) for part in parts)
+
+
 def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     """Whether the money is owed to the reader's company: a customer who holds back a payment, questions what they were billed
     or wants the invoice corrected, or a colleague after a customer's payment."""
@@ -235,7 +253,7 @@ def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     text = "\n".join(part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}") if not _OFFER.search(part[:500]))
     if _WE_BILLED.search(text) and not _THEIR_BILL.search(text):
         return True
-    if (_DUE_TO_US if colleague else _PAYS_OURS).search(text):
+    if (_DUE_TO_US if colleague else _PAYS_OURS).search(text) or not colleague and pays_your_invoice(subject, own):
         return True
     return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)
 
