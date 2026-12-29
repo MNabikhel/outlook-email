@@ -119,8 +119,14 @@ def symbol_for(currency: str) -> str:
     return "$" if currency in ("", "USD") else SYMBOLS.get(currency, f"{currency} ")
 
 
+# Money with no smaller part in use: yen, won, dong, Chilean pesos, Icelandic kronur. "¥" may be yuan, so a figure with
+# cents keeps them.
+_NO_CENTS = {"¥", "JPY ", "KRW ", "VND ", "CLP ", "ISK "}
+
+
 def fmt_money(value: float | Decimal | int | None, *, symbol: str = "$") -> str:
     """An amount as the page and messages show it: "$4,210.00", a credit "-$450.00"; nothing for no amount."""
     if value is None:
         return ""
-    return f"-{symbol}{-value:,.2f}" if value < 0 else f"{symbol}{value:,.2f}"
+    places = 0 if symbol in _NO_CENTS and value == int(value) else 2
+    return f"-{symbol}{-value:,.{places}f}" if value < 0 else f"{symbol}{value:,.{places}f}"

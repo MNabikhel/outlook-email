@@ -62,7 +62,7 @@ def _mailbox(store, settings, cases):
 def test_a_mixed_mailbox_never_adds_one_currency_to_another(store, settings, monkeypatch):
     _mailbox(store, settings, [("Elm", "HK$1,100.00"), ("Fir", "JPY 120,000"), ("Ash", "kr 4.500,00 DKK"), ("Yew", "$1,000.00"), ("Oak", "$50,000.00 HKD")])
     found = bills.board(store, settings, TODAY)
-    assert found["totals"] == ["$1,000.00", "DKK 4,500.00", "HK$51,100.00", "JPY 120,000.00"]
+    assert found["totals"] == ["$1,000.00", "DKK 4,500.00", "HK$51,100.00", "JPY 120,000"]
     assert {row["currency"] for row in csv.DictReader(io.StringIO(bills.as_csv(found)))} == {"USD", "DKK", "HKD", "JPY"}
     monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
     client = TestClient(web.create_app(settings, store), headers=PAGE)

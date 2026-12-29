@@ -6,7 +6,7 @@ import pytest
 
 from controller_inbox import table_lookup
 from controller_inbox.extract import extract_fields, extract_text_from_bytes
-from controller_inbox.money import parse_amount
+from controller_inbox.money import fmt_money, parse_amount, symbol_for
 
 DAY = date(2026, 1, 5)
 
@@ -68,3 +68,10 @@ def test_a_total_due_in_rand_or_ringgit_is_read(written, amount, currency):
 @pytest.mark.parametrize("words", ["Drawing R1.10 and R2.00", "Meet in RM 101", "Model R 2026", "R 1 200.00", "Ref TR 45.00", "Part R-100"])
 def test_revisions_and_rooms_are_no_sum(words):
     assert extract_fields(words, as_of=DAY).amounts == []
+
+
+def test_yen_has_no_cents():
+    assert fmt_money(120000, symbol=symbol_for("JPY")) == "JPY 120,000"
+    assert fmt_money(-1200.0, symbol=symbol_for("¥")) == "-¥1,200"
+    assert fmt_money(1200.5, symbol="¥") == "¥1,200.50"  # yuan, or a sum worked out: nothing is rounded away
+    assert fmt_money(1200, symbol="$") == "$1,200.00"
