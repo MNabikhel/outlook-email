@@ -2582,13 +2582,13 @@ class Store:
         return found
 
     def read_currencies(self, *, batch: int = 500) -> int:
-        """Mail stored before an amount's currency was kept (``ExtractedFields.currencies``) gets it from the text it
+        """Mail stored before an amount's currency was kept or known (``ExtractedFields.currencies``) gets it from the text it
         was read from, ``batch`` at a time, oldest first; resumes where the last call stopped. Returns how many were
         looked at. Mail held as possible fraud too: its amounts are shown, and nothing else of it is touched."""
         from controller_inbox.extract import currencies_in
 
         with self.transaction() as conn:
-            after = int((conn.execute("SELECT value FROM sync_state WHERE key = 'currencies_rowid'").fetchone() or ["0"])[0] or 0)
+            after = int((conn.execute("SELECT value FROM sync_state WHERE key = 'currencies_rowid_2'").fetchone() or ["0"])[0] or 0)
             rows = conn.execute("SELECT rowid, id FROM emails WHERE rowid > ? ORDER BY rowid LIMIT ?", (after, batch)).fetchall()
             if not rows:
                 return 0
@@ -2597,14 +2597,14 @@ class Store:
                 for att in record.attachments:
                     if att.extracted_fields.amounts and (marks := currencies_in(f"{att.filename}\n{att.extracted_text}")):
                         found = {**marks, **found}
-                        att.extracted_fields.currencies = marks
+                        att.extracted_fields.currencies = {**att.extracted_fields.currencies, **marks}
                         conn.execute("UPDATE attachments SET extracted_fields = ? WHERE id = ?", (_dumps(att.extracted_fields.to_dict()), att.id))
                 if record.extracted.amounts:
                     found = {**found, **currencies_in(f"{record.subject}\n{record.body_text}")}
                     if found:
-                        record.extracted.currencies = found
+                        record.extracted.currencies = {**record.extracted.currencies, **found}
                         conn.execute("UPDATE emails SET extracted = ? WHERE id = ?", (_dumps(record.extracted.to_dict()), record.id))
-            conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('currencies_rowid', ?)", (str(rows[-1][0]),))
+            conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('currencies_rowid_2', ?)", (str(rows[-1][0]),))
         return len(rows)
 
     def cost_coding(self, email_id: str) -> dict[str, Any] | None:
