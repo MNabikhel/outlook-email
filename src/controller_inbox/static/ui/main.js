@@ -2141,7 +2141,8 @@ function billsChanged(counts) {
   poll();
 }
 
-const billName = (bill) => bill.invoice || bill.file || "The bill";
+// What a bill is called in a message: its number or file, else whose it is, so that one can be told from the next.
+const billName = (bill) => bill.invoice || bill.file || (bill.vendor && !bill.vendor.startsWith("Vendor not read") ? `The bill from ${bill.vendor}` : "The bill");
 
 /** One bill marked "done" or "not_bill", and only that one: another in the same email stays to pay, and says so.
     The email is marked done with its last. */
