@@ -193,7 +193,7 @@
       <li>{{ row.text }}{% if row.question or row.at %}<small>{% if row.question %}While answering “{{ row.question }}”{% endif %}{% if row.at %} · {{ row.at | shortdt }}{% endif %}</small>{% endif %}</li>
       {% endfor %}
     </ul>
-    <form method="post" action="/inbox/{{ email.id }}/findings/clear">
+    <form method="post" action="/inbox/{{ email.id }}/findings/clear" data-keys=".take-back button">
       <button type="submit" class="ghost tiny">Clear notes</button>
     </form>
   </section>

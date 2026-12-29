@@ -2326,6 +2326,24 @@ def remove_sender_trust(store: "Store", settings: "Settings", sender: str, *, no
     _recheck_or_leave(store, settings, left, wait=wait, now=now)
 
 
+def restore_trust(store: "Store", settings: "Settings", row: dict, *, now: datetime | None = None, wait: bool = True) -> None:
+    """Put a name taken off the lists back as it was (its note and the day it was added), and check its mail again.
+    Not held to what can be typed in: whatever was on the list can go back on it."""
+    kind, value, verdict = row["kind"], row["value"], row["verdict"]
+    with store.transaction() as conn:
+        store.set_trust(kind, value, verdict, source=row["source"], note=row["note"] or "", at=row["created_at"] or "", conn=conn)
+        left = _note_recheck(store, conn, kind, value, hold=verdict == "fraud")
+    store.log_fraud(
+        {
+            "at": _stamp(now),
+            "event": "trusted" if verdict == "safe" else "reported",
+            "sender_email": "@" + value if kind == "domain" else value,
+            "note": "Removed, then put back",
+        }
+    )
+    _recheck_or_leave(store, settings, left, wait=wait, now=now)
+
+
 def suggested_domains(store: "Store", settings: "Settings", *, limit: int = 8) -> list[tuple[str, int]]:
     """Frequent sender domains nobody has trusted or reported yet (free-mail and flagged senders left out)."""
     ctx = trust_context(store, settings)

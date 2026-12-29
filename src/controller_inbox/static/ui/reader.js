@@ -158,6 +158,33 @@ function alertBox(d) {
   return null;
 }
 
+/** Forget the notes, with Undo in the message. The button goes with them: the keys go to the subject, then back. */
+async function clearNotes(d, ctx) {
+  const keys = (where) => {
+    const to = document.querySelector(`.rd[data-email="${CSS.escape(d.id)}"] ${where}`);
+    // Only keys that have nowhere of their own: nowhere, in the message, or where Clear notes left them.
+    if (!to || (document.activeElement && document.activeElement !== document.body && !document.activeElement.matches(".toast *, .rd-subject"))) return;
+    if (!to.matches("button")) to.tabIndex = -1;
+    to.focus({ preventScroll: true });
+  };
+  try {
+    const result = await postJSON(`/api/mail/${enc(d.id)}/findings/clear`);
+    toast(result.message, { action: "Undo", ms: 10000, onAction: async () => {
+      try {
+        toast((await postJSON(`/api/mail/${enc(d.id)}/findings/restore`, { undo: result.undo })).message, { tone: "ok" });
+        await ctx.reload();
+        keys(".rd-clear-notes");
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+      }
+    } });
+    await ctx.reload();
+    keys(".rd-subject");
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+  }
+}
+
 /** The other email with this one's invoice number, what differs, and the two answers (same_bill.py). */
 function copyBox(d, ctx) {
   const c = d.copy;
@@ -956,14 +983,7 @@ function findings(d, ctx) {
   if (!d.findings.length) return null;
   return section(
     "Notes from Ask CloseDesk",
-    { aside: h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: async () => {
-      try {
-        toast((await postJSON(`/api/mail/${enc(d.id)}/findings/clear`)).message);
-        ctx.reload();
-      } catch (error) {
-        toast(error.message, { tone: "error" });
-      }
-    } }, "Clear notes") },
+    { aside: h("button", { type: "button", class: "btn btn-sm btn-quiet rd-clear-notes", onclick: () => clearNotes(d, ctx) }, "Clear notes") },
     h("ul", { class: "rd-notes" }, d.findings.map((row) => h("li", null, row.text, row.question || row.when ? h("small", null, `${row.question ? `While answering “${row.question}”` : ""}${row.when ? ` · ${row.when}` : ""}`) : null)))
   );
 }
@@ -1751,19 +1771,32 @@ function pageView(data, ctx) {
       const reply = await postJSON(`${api}/${at}/fixes`, body);
       ctx.fileChanged(email.id, file.n, body.kind === "field" || body.kind === "text");
       hideTip(true);
-      toast(reply.message, { action: "Undo", onAction: () => undo(reply.id, at), ms: 8000 });
+      toast(reply.message, { action: "Undo", onAction: () => undo(reply.id, at, false), ms: 8000 });
       if (at === page) await show(at);
     } catch (error) {
       toast(error.message, { tone: "error" });
     }
   }
 
-  async function undo(id, at = page) {
+  // ``again``: a fix from before is taken away (not the one just made), so this can be undone too.
+  async function undo(id, at = page, again = true) {
     try {
       const reply = await postJSON(`${api}/${at}/fixes/${enc(id)}/undo`);
       ctx.fileChanged(email.id, file.n, true);
       hideTip(true);
-      toast(reply.message);
+      toast(reply.message, again && reply.undo ? { action: "Undo", ms: 10000, onAction: () => restore(reply.undo, at) } : {});
+      if (at === page) await show(at);
+    } catch (error) {
+      toast(error.message, { tone: "error" });
+    }
+  }
+
+  async function restore(token, at) {
+    try {
+      const reply = await postJSON(`${api}/${at}/fixes/restore`, { undo: token });
+      ctx.fileChanged(email.id, file.n, true);
+      hideTip(true);
+      toast(reply.message, { tone: "ok" });
       if (at === page) await show(at);
     } catch (error) {
       toast(error.message, { tone: "error" });

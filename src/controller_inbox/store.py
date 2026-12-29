@@ -649,8 +649,28 @@ class Store:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._begun = False
+        self._kept_for_undo: dict[str, tuple[str, Any]] = {}  # see keep_for_undo
         self._init()
         self._begun = True
+
+    # What a button just took away, for its Undo ------------------------------------------
+
+    def keep_for_undo(self, kind: str, what: Any) -> str:
+        """Keep what was just removed so that Undo can put it back: here in memory only, so nothing of it stays on the
+        disk, and only the last ten of each kind. Returns the word to ask for it with."""
+        token = uuid.uuid4().hex
+        self._kept_for_undo[token] = (kind, what)
+        for old in [key for key, (of, _) in list(self._kept_for_undo.items()) if of == kind][:-10]:
+            self._kept_for_undo.pop(old, None)
+        return token
+
+    def kept_for_undo(self, kind: str, token: str) -> Any:
+        """What was removed, or None once it has been put back or CloseDesk has been closed since."""
+        of, what = self._kept_for_undo.get(token, ("", None))
+        return what if of == kind else None
+
+    def undone(self, token: str) -> None:
+        self._kept_for_undo.pop(token, None)
 
     def _init(self) -> None:
         with self.connect() as conn:
@@ -3158,6 +3178,19 @@ class Store:
         with self.connect() as conn:
             return conn.execute("DELETE FROM page_fixes WHERE id = ? AND attachment_id = ?", (fix_id, attachment_id)).rowcount > 0
 
+    def restore_page_fix(self, fix: dict[str, Any]) -> bool:
+        """A fix taken back, put back as it was. False when the same box has been fixed again since."""
+        with self.transaction() as conn:
+            for new in conn.execute(
+                "SELECT x, y, w, h, now FROM page_fixes WHERE attachment_id = ? AND page = ? AND kind = ?", (fix["attachment_id"], fix["page"], fix["kind"])
+            ).fetchall():
+                if fix["kind"] == "field" and new["now"] != fix["now"]:
+                    continue
+                if all(abs(new[key] - fix[key]) < 1e-4 for key in ("x", "y", "w", "h")):
+                    return False
+            _insert_back(conn, "page_fixes", {**fix, "anchor": json.dumps(fix["anchor"] or {})})
+        return True
+
     def page_fixes(self, attachment_id: str, sha256: str = "", page: int | None = None) -> list[dict[str, Any]]:
         """The fixes made on this file (the file with this SHA-256, when given), oldest first."""
         with self.connect() as conn:
@@ -3522,9 +3555,19 @@ class Store:
             ).fetchall()
         return [{**dict(row), "drew_on": _loads(row["drew_on"], [])} for row in rows]
 
-    def clear_findings(self, email_id: str) -> int:
-        with self.connect() as conn:
-            return conn.execute("DELETE FROM findings WHERE email_id = ?", (email_id,)).rowcount
+    def clear_findings(self, email_id: str) -> list[dict[str, Any]]:
+        """Forget the notes on an email. The rows as they were, for Undo (``restore_findings``)."""
+        with self.transaction() as conn:
+            rows = [dict(row) for row in conn.execute("SELECT * FROM findings WHERE email_id = ?", (email_id,)).fetchall()]
+            conn.execute("DELETE FROM findings WHERE email_id = ?", (email_id,))
+        return rows
+
+    def restore_findings(self, rows: list[dict[str, Any]]) -> None:
+        """Notes put back as they were; one written again meanwhile isn't kept twice."""
+        with self.transaction() as conn:
+            for row in rows:
+                if not conn.execute("SELECT 1 FROM findings WHERE email_id = ? AND text = ?", (row["email_id"], row["text"])).fetchone():
+                    _insert_back(conn, "findings", row)
 
     # Ask CloseDesk conversations ---------------------------------------------------------------
 
@@ -3649,13 +3692,27 @@ class Store:
             rows = conn.execute("SELECT * FROM chat_files WHERE chat_id = ? ORDER BY id", (chat_id,)).fetchall()
         return [dict(row) for row in rows]
 
-    def remove_chat_file(self, chat_id: str, filename: str) -> None:
-        with self.connect() as conn:
-            conn.execute("DELETE FROM chat_files WHERE chat_id = ? AND filename = ?", (chat_id, filename))
-            conn.execute("DELETE FROM page_readings WHERE attachment_id = ?", (f"chat-{chat_id}:{filename}",))
-            conn.execute("DELETE FROM page_failures WHERE attachment_id = ?", (f"chat-{chat_id}:{filename}",))
+    def remove_chat_file(self, chat_id: str, filename: str) -> dict[str, list[dict[str, Any]]]:
+        """Take a file out of a conversation. The rows that went, by table, for Undo (``restore_chat_file``)."""
+        gone: dict[str, list[dict[str, Any]]] = {}
+        with self.transaction() as conn:
+            for table, where, values in (
+                ("chat_files", "chat_id = ? AND filename = ?", (chat_id, filename)),
+                ("page_readings", "attachment_id = ?", (f"chat-{chat_id}:{filename}",)),
+                ("page_failures", "attachment_id = ?", (f"chat-{chat_id}:{filename}",)),
+            ):
+                gone[table] = [dict(row) for row in conn.execute(f"SELECT * FROM {table} WHERE {where}", values).fetchall()]
+                conn.execute(f"DELETE FROM {table} WHERE {where}", values)
             # The conversation's notes may quote the file that is gone.
-            _drop_file_notes(conn, chat_id, filename)
+            gone["findings"] = _drop_file_notes(conn, chat_id, filename)
+        return gone
+
+    def restore_chat_file(self, gone: dict[str, list[dict[str, Any]]]) -> None:
+        """A file's rows put back as they were: in its old place, with what was read on its pages and noted on it."""
+        with self.transaction() as conn:
+            for table, rows in gone.items():
+                for row in rows:
+                    _insert_back(conn, table, row)
 
     # File summaries written by the overnight run ------------------------------------------------
 
@@ -5139,7 +5196,12 @@ def _differs(columns: list[str]) -> str:
     return " OR ".join(f'OLD."{one}" IS NOT NEW."{one}"' for one in columns)
 
 
-def _drop_file_notes(conn, chat_id: str, filename: str) -> None:
+def _insert_back(conn, table: str, row: dict[str, Any]) -> None:
+    """A row read before it was deleted, written back with the same values."""
+    conn.execute(f"INSERT OR IGNORE INTO {table} ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values()))
+
+
+def _drop_file_notes(conn, chat_id: str, filename: str) -> list[dict[str, Any]]:
     """Delete a conversation's notes written from ``filename``: those that name it, and those that name none of
     its other files (a note says where it came from, but not always by the file's name). Notes on the other
     files stay."""
@@ -5147,7 +5209,10 @@ def _drop_file_notes(conn, chat_id: str, filename: str) -> None:
         row["filename"].lower()
         for row in conn.execute("SELECT filename FROM chat_files WHERE chat_id = ? AND filename != ?", (chat_id, filename)).fetchall()
     ]
-    for row in conn.execute("SELECT id, text FROM findings WHERE email_id = ?", (f"chat-{chat_id}",)).fetchall():
+    gone = []
+    for row in conn.execute("SELECT * FROM findings WHERE email_id = ?", (f"chat-{chat_id}",)).fetchall():
         text = (row["text"] or "").lower()
         if filename.lower() in text or not any(name in text for name in others):
             conn.execute("DELETE FROM findings WHERE id = ?", (row["id"],))
+            gone.append(dict(row))
+    return gone
