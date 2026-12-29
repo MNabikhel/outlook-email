@@ -871,7 +871,7 @@ _CURRENCIES = {"euro": "EUR", "euros": "EUR", "eur": "EUR", "pound": "GBP", "pou
 _CURRENCY_NAMES = {"": "US dollars", "EUR": "euros", "GBP": "pounds", "CAD": "Canadian dollars", "AUD": "Australian dollars", "NZD": "New Zealand dollars",
                    "JPY": "yen", "CHF": "Swiss francs", "MXN": "pesos"}
 _CURRENCY = "|".join(sorted(_CURRENCIES, key=len, reverse=True))
-_IN_ONE = when_used(rf"\s*\bin\s+(?P<currency>{_CURRENCY})\b", _I)
+_IN_ONE = when_used(rf"\s{{0,4}}\bin\s+(?P<currency>{_CURRENCY})\b", _I)
 _LISTED_IN = when_used(
     rf"\W*(?:(?:and|so|ok|okay)\W+)?(?:(?:(?:which|what|any)(?:\s+of\s+(?:our|the))?|(?:show|list|give)(?:\s+me)?(?:\s+(?:the|our|all))*|do\s+we\s+have(?:\s+any)?|are\s+there(?:\s+any)?|how\s+many)\s+)?"
     rf"(?:(?:open|unpaid|outstanding)\s+)?(?:(?P<first>{_CURRENCY})[\s-]+(?:bills?|invoices?)|(?:bills?|invoices?)\s+(?:(?:are|do\s+we\s+have|we\s+have)\s+)?in\s+(?P<then>{_CURRENCY}))"

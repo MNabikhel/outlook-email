@@ -3,13 +3,14 @@ month, "year to date", what is owed in one currency. Today is Tuesday December 2
 
 from __future__ import annotations
 
+import time
 from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import _test_settings
-from controller_inbox import asked, services, web
+from controller_inbox import asked, bills_asked, services, web
 from controller_inbox.store import Store
 from test_chat_everyday import Talk
 from test_chat_owed import TODAY, _bill, _take
@@ -82,13 +83,66 @@ def test_only_a_name_is_read_in_what_did_they_bill_us(question):
 
 @pytest.mark.parametrize("question", [
     "how much did Harbor Steel bill us and did we pay it in November?",
-    "how much were we billed in November and did we pay it?",
-    "what were we billed in November and have we paid it?",
-    "have we been billed by Thames Print this month and have we paid?",
+    "what bills came in in November and did we pay them?",
 ])
 def test_asking_about_payment_too_still_says_what_cannot_be_seen(talk, question):
     said = talk(question)
     assert "can't see from the mail what has been paid" in said, said
+
+
+@pytest.mark.parametrize("question", [
+    "were we billed the late fee in November?",
+    "were we billed a late fee last month?",
+    "why were we billed a late fee last month?",
+    "have we been billed for the late fee this year",
+    "were we billed for MTD software this year?",
+    "were we billed overall more than $5,000 in November?",
+    "were we billed by mistake last month?",
+    "have we been billed by Thames Print for the flyers this month?",
+    "how much were we billed in November and did we pay it?",
+])
+def test_what_is_said_after_billed_is_left_as_typed(question):
+    found = asked.came(question, TODAY)
+    assert found is None or "billed" in found.rest, found
+
+
+@pytest.mark.parametrize("question", [
+    "have we been billed by Thames Print this month?",
+    "were we billed by our suppliers in November?",
+    "how much have we been billed so far this year?",
+    "were we billed in the last two weeks?",
+])
+def test_billed_with_only_days_or_a_name_is_what_bills_came(question):
+    found = asked.came(question, TODAY)
+    assert found is not None and "billed" not in found.rest and "bills" in found.rest, found
+
+
+def test_a_late_fee_that_is_no_bill_is_still_found(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_INBOX_LLM", "false")
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    settings = _test_settings(tmp_path)
+    store = Store(settings.db_path)
+    _take(store, settings, "LF", "Lakeside Supply", "office@lakeside.example", 35, "Late fee on your account", "We billed you a late fee of $25.")
+    said = Talk(TestClient(web.create_app(settings, store)))("were we billed a late fee last month?")
+    assert "Late fee on your account" in said, said
+
+
+@pytest.mark.parametrize("question", [
+    "so far this month what has come in",
+    "this month so far what came in",
+    "this year so far what came in",
+])
+def test_so_far_with_the_period_first_does_not_list_other_months(talk, question):
+    said = talk(question)
+    assert "These emails match" not in said and " arrived this " in said, said
+
+
+def test_long_runs_of_spaces_are_quick():
+    spaces = " " * 40_000
+    start = time.perf_counter()
+    asked._BILLED_FILLER.sub("", spaces)
+    bills_asked._IN_ONE.search(spaces)
+    assert time.perf_counter() - start < 2
 
 
 @pytest.mark.parametrize("question", [

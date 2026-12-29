@@ -1107,15 +1107,6 @@ def missed(question: str) -> str:
     return f"{text.rstrip('?.! ')} yesterday?" if _WHAT_I_MISSED.fullmatch(text) else question
 
 
-# "How much were we billed in November?" asks for the bills that came in then, whatever day they fall due. Not "did we
-# bill": that is what we billed others.
-_WE_WERE_BILLED = when_used(
-    r"\b(?:(?:how\s+much|what)\s+)?(?:(?:were|was|are)\s+(?:i|we)|(?:(?:have|has)\s+(?:i|we)\s+been)|(?:did|have)\s+(?:i|we)\s+(?:get|got|gotten))\s+billed(?!\s+(?:twice|double))(?P<by>\s+by)?\b|"
-    r"\b(?:how\s+much|what)\s+did\s+(?:i|we)\s+(?:get|receive)\s+in\s+(?:invoices|bills)\b",
-    re.I,
-)
-# "What did Harbor Steel bill us in November?": a name of a few words, then nothing but days. A longer question ("what did
-# they say when we asked how they bill us", "... and did we pay it?") asks something else.
 _NAME_WORD = (
     r"(?!(?:when|how|why|where|what|who|which|we|i|you|say|says|said|ask|asks|asked|tell|told|and|or|if|about|to|that|did|does|do|"
     r"is|are|was|were|bill|billed|us|me)\b)[\w&.'\u2019-]+"
@@ -1125,18 +1116,34 @@ _A_DAY_WORD = (
     rf"days?|weeks|months|date|ytd|today|yesterday|morning|afternoon|couple|few|of|one|two|three|four|five|six|{WEEKDAY}|{_A_MONTH}|q[1-4]|"
     r"\d{1,4}(?:st|nd|rd|th)?)\b"
 )
+# Nothing but days from here to the end.
+_ONLY_DAYS = rf"(?=(?:\W+{_A_DAY_WORD}){{0,8}}\W*$)"
 _EVERY_VENDOR = r"(?:(?:all|our|the)\s+)?(?:vendors|suppliers|they|everyone|everybody|people|anyone|anybody)"
+# "How much were we billed in November?" asks for the bills that came in then, whatever day they fall due. Only days, or
+# "by" and a name written with a capital, may follow "billed": "were we billed a late fee?" looks for the words, and
+# "did we bill" is what we billed others.
+_BY_WORD = rf"(?!(?:{_A_DAY_WORD}|(?:for|with|about|at|as|after|before|but|than|not|by|per|vs|mistake|accident|error|e-?mail|post)\b)){_NAME_WORD}"
+_WE_WERE_BILLED = when_used(
+    r"\b(?:(?:how\s+much|what)\s+)?(?:(?:were|was|are)\s+(?:i|we)|(?:(?:have|has)\s+(?:i|we)\s+been)|(?:did|have)\s+(?:i|we)\s+(?:get|got|gotten))\s+billed\b"
+    rf"(?:\s+by\s+(?P<by>{_EVERY_VENDOR}\b|(?!(?:the|a|an|our|my|that|this|each)\b)(?-i:(?=[A-Z0-9])){_BY_WORD}(?:\s+{_BY_WORD}){{0,4}}))?"
+    rf"{_ONLY_DAYS}|"
+    r"\b(?:how\s+much|what)\s+did\s+(?:i|we)\s+(?:get|receive)\s+in\s+(?:invoices|bills)\b",
+    re.I,
+)
+# "What did Harbor Steel bill us in November?": a name of a few words, then nothing but days. A longer question ("what did
+# they say when we asked how they bill us", "... and did we pay it?") asks something else.
 _BILLED_US = when_used(
     rf"\b(?:how\s+much|what)\s+(?:did|has|have)\s+(?P<who>{_EVERY_VENDOR}|(?!(?:the|a|an|our|my|that|this|each)\b){_NAME_WORD}(?:\s+{_NAME_WORD}){{0,4}})\s+bill(?:ed)?\s+(?:us|me)\b"
-    rf"(?=(?:\W+{_A_DAY_WORD}){{0,8}}\W*$)",
+    rf"{_ONLY_DAYS}",
     re.I,
 )
 # "How much were we billed altogether?": not a word to look for in the mail.
-_BILLED_FILLER = when_used(r"\s*\b(?:altogether|all\s+together|in\s+total|in\s+all(?!\s+of\b)|overall)\b", re.I)
+_BILLED_FILLER = when_used(r"\s{0,4}\b(?:altogether|all\s+together|in\s+total|in\s+all(?!\s+of\b)|overall)\b", re.I)
 
 
 def _billed(match: re.Match) -> str:
-    return f"what bills came in{' from' if match.group('by') else ''}"
+    who = match.group("by")
+    return "what bills came in" if who is None or re.fullmatch(_EVERY_VENDOR, who, re.I) else f"what bills came in from {who}"
 
 
 def _billed_by(match: re.Match) -> str:
@@ -1146,7 +1153,8 @@ def _billed_by(match: re.Match) -> str:
     return f"what bills did {who} send"
 
 
-# "Year to date", "YTD", "so far this quarter": since the first day of it. "What came in for year to date" too. Not a bare
+# "Year to date", "YTD", "so far this quarter": since the first day of it. "What came in for year to date" too. Read only
+# where the question then names the days mail came; anywhere else the words stay as typed. Not a bare
 # "MTD" or "QTD": MTD is Making Tax Digital. "Year to date" and "YTD" end the question or go on to say whose ("from
 # Acme"): before another word they name a paper ("the YTD report").
 _TO_DATE = when_used(
@@ -1174,7 +1182,14 @@ def came(question: str, today: date) -> Came | None:
     plain = _BILLED_FILLER.sub("", text)
     if (billed := _BILLED_US.sub(_billed_by, _WE_WERE_BILLED.sub(_billed, plain))) != plain:
         text = billed
-    text = _TO_DATE.sub(lambda match: _since_it_began(match, today), text)
+    since = _TO_DATE.sub(lambda match: _since_it_began(match, today), text)
+    if since != text and (found := _came_as_read(since, today)) is not None:
+        return found
+    return _came_as_read(text, today)
+
+
+def _came_as_read(text: str, today: date) -> Came | None:
+    """``came`` of a question in the words it is read by."""
     if on_a_document(text) or names_due(text) or _MISSED_THINGS.search(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
         return None
     text = _OF_THE_DAY.sub(lambda match: f"{text_of(match)} ", text) if (of_day := _OF_THE_DAY.search(text)) else text
