@@ -195,7 +195,7 @@ _CURRENCY_AFTER = when_used(r"[$€£¥₹₩₪₺₱₫฿₦₽]|zł|Kč|" + 
 # thousands, as "R1" is a revision and "RM 101" a room.
 _TYPED_SIGN = (
     r"(?:(?:US|CA?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?:JP|CN)?¥|[$€£￥₹₩₪₺₱₫฿₦₽]|zł|Kč|Rs\.?"
-    r"|(?:RM|R(?![0-9][.,]))(?=[ \u00a0]?(?:\d{1,3}(?:[., \u00a0\u202f]\d{3})+(?:[.,]\d\d)?|\d+[.,]\d\d)(?![\d.])))"
+    r"|(?:RM|R(?![0-9]\\.[0-9]{1,2}(?![0-9])))(?=[ \u00a0]?(?:\d{1,3}(?:[., \u00a0\u202f]\d{3})+(?:[.,]\d\d)?|\d+[.,]\d\d)(?![\d.])))"
 )
 _LEADING_FIGURE = when_used(
     r"\s*(?:\+\s*)?([(\-−–])?\s*(?:(?:" + _CURRENCY_CODE + "|" + MORE_CODES + r")\s*)?(" + _TYPED_SIGN + r")?\s*([(\-−–])?\s*"
