@@ -471,6 +471,13 @@ _NOBODY_OWES = when_used(
 )
 _NOT_YET_ONE = when_used(r"\b(?:this|it)\s+is\s+not\s+(?:yet\s+)?(?:an?|the)\s+(?:final\s+)?(?:assessment|bill|invoice|demand\s+for\s+payment)\b"
     r"|\b(?:nothing|no\s+(?:payment|action))\s+(?:is\s+)?(?:to\s+pay|due|needed|required)\s+(?:with|on|for)\s+this\s+(?:notice|letter|e-?mail|message)\b", re.IGNORECASE)
+# A balance confirmation for the auditors. Not "If you have already paid, this is not a request for payment".
+_NO_REQUEST = when_used(
+    r"(?:^|(?<=[.!?\n]))(?:(?!\b(?:if|unless|where)\b)[^.!?\n]){0,80}?\b(?:(?:this|it|confirmation|letter)\s+is\s+not\s+(?:an?\s+)?(?:request|demand)\s+for\s+payment|"
+    r"(?:this|it)\s+is\s+(?:sent\s+)?for\s+audit(?:ing)?\s+(?:confirmation\s+)?purposes\s+only|"
+    r"do\s+not\s+send\s+(?:any\s+)?(?:payments?|remittances?)\s+to\s+(?:the|our)\s+auditors)\b(?![^.!?\n]{0,40}\b(?:if|unless|where)\b)",
+    re.IGNORECASE,
+)
 _OWED_AT_ALL = when_used(r"\b(?:invoices?|amount\s+due|balance\s+due|you\s+owe|past\s+due|overdue|total\s+due)\b", re.IGNORECASE)
 
 
@@ -487,7 +494,8 @@ def nobody_owes(subject: str, own: str) -> bool:
 
 def no_bill_yet(own: str) -> bool:
     """Whether a notice says itself that it is no bill: "This is not an assessment yet", "Nothing to pay with this notice"."""
-    return bool(_NOT_YET_ONE.search(_straight(own)[:MOST]))
+    text = _straight(own)[:MOST]
+    return bool(_NOT_YET_ONE.search(text) or _NO_REQUEST.search(text))
 
 
 # "Balance: $145.00" on a line of its own: a bill's, also over "leave us a review".
