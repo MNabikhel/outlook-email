@@ -1092,7 +1092,9 @@ def test_an_invitation_dropped_as_a_file_is_titled_by_its_meeting(store, setting
     from controller_inbox.folder_mail import ingest_folder
 
     settings.ensure_data_dir()
-    (settings.inbox_incoming / "a_series.ics").write_text(WEEKLY, encoding="utf-8", newline="")
+    # A dropped file is read by the computer's own clock, so the series starts today: one long over is off the calendar.
+    series = WEEKLY.replace("20261005T", f"{datetime.now(timezone.utc):%Y%m%d}T")
+    (settings.inbox_incoming / "a_series.ics").write_text(series, encoding="utf-8", newline="")
     [record] = ingest_folder(store, settings, now=NOW)
     assert record.subject == "AP standup"
     assert [a.title for a in record.actions if a.source == "meeting"] == ["Accept or decline: AP standup"]

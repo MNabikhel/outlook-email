@@ -214,13 +214,15 @@ def test_today_names_the_discounts_that_end_this_week(store, settings):
     assert today_page.discounts_soon(store, settings, date(2026, 12, 25)) == {"rows": [], "more": 0}
 
 
-def test_the_pages_say_it(store, settings):
+def test_the_pages_say_it(store, settings, monkeypatch):
     from fastapi.testclient import TestClient
 
+    from controller_inbox import services
     from controller_inbox.web import create_app
     from helpers import PAGE
 
-    email = _bill(store, settings, "HP-100", "Terms: 2% 10, net 30\nInvoice date: " + f"{date.today() - timedelta(days=5):%B %d, %Y}" + "\nTotal due: $2,000.00", days=0)
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_kw: TODAY)  # the pages' today, whatever day it is run
+    email = _bill(store, settings, "HP-100", "Terms: 2% 10, net 30\nInvoice date: " + f"{TODAY - timedelta(days=5):%B %d, %Y}" + "\nTotal due: $2,000.00", days=0)
     with TestClient(create_app(settings)) as client:
         for url in ("/", "/bills", f"/inbox/{email.id}"):
             assert "Up to $40.00 off (2%)" in client.get(url).text, url
