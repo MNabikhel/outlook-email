@@ -43,7 +43,9 @@ _SHAPE = when_used(
 # A figure with one mark and three figures after it ("1,234", "1.234") is in thousands.
 _GROUPED = when_used(r"\d{1,3}(?:([.,])\d{3})+(?:(?!\1)[.,](\d+))?")
 # India groups by lakhs: the last three figures, then twos ("1,20,000.00").
-_LAKHS = when_used(r"\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?")
+_LAKHS = when_used(r"\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d+)?")
+# Never a lakh figure beside these: "$10,12,100" is a list.
+_NO_LAKHS = when_used(r"[$€£]|USD|EUR|GBP")
 _PLAIN = when_used(r"\d*(?:[.,](\d+))?")
 # Currencies printed with a decimal point: there "3.459" is three and a bit, not three thousand.
 _POINT_CURRENCY = when_used(r"(?i)(?<!R)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP|HKD|SGD|CNY|JPY|INR|¥")
@@ -82,7 +84,7 @@ def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | N
         if figure.count(decimal) > 1:
             return None
         figure = figure.replace(decimal, ".")
-    elif _LAKHS.fullmatch(figure):
+    elif _LAKHS.fullmatch(figure) and not _NO_LAKHS.search(lead + tail):
         figure = figure.replace(",", "")
     elif (grouped := _GROUPED.fullmatch(figure)) and not _decimals_only(figure, grouped, lead + tail):
         figure = figure.replace(grouped.group(1), "").replace(",", ".")

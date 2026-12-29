@@ -195,11 +195,17 @@ _CURRENCY_AFTER = when_used(r"[$€£¥₹₩₪₺₱₫฿₦₽]|zł|Kč|" + 
 # thousands, as "R1" is a revision and "RM 101" a room.
 _TYPED_SIGN = (
     r"(?:(?:US|CA?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?:JP|CN)?¥|[$€£￥₹₩₪₺₱₫฿₦₽]|zł|Kč|Rs\.?"
-    r"|(?:RM|R(?![0-9]\.[0-9]{1,2}(?![0-9])))(?=[ \u00a0]?(?:\d{1,3}(?:[., \u00a0\u202f]\d{3})+(?:[.,]\d\d)?|\d+[.,]\d\d)(?![\d.])))"
+    r"|(?:RM|R(?![0-9]\.[0-9]{1,2}(?![0-9])))(?=[ \u00a0]?(?:\d{1,3}(?:[., \u00a0\u202f]\d{3}){1,8}(?:[.,]\d\d)?|\d+[.,]\d\d)(?![\d.])))"
+)
+# Lakhs ("1,20,000.00"): only with a rupee mark, INR or cents, and never after "$", as "$10,12,100" is a list.
+_LAKH_GROUPS = r"\d{1,2}(?:,\d{2}){1,6},\d{3}"
+_LAKHS = (
+    r"(?:(?<=₹)|(?<=₹\s)|(?<=Rs)|(?<=Rs[.\s])|(?<=Rs\.\s)|(?<=INR)|(?<=INR\s))" + _LAKH_GROUPS + r"(?:\.\d+)?|"
+    + r"(?<![$€£])(?<![$€£][\s(\-])(?<!USD)(?<!USD\s)(?<!EUR)(?<!EUR\s)(?<!GBP)(?<!GBP\s)" + _LAKH_GROUPS + r"(?:\.\d+|(?=\s?INR\b))"
 )
 _LEADING_FIGURE = when_used(
     r"\s*(?:\+\s*)?([(\-−–])?\s*(?:(?:" + _CURRENCY_CODE + "|" + MORE_CODES + r")\s*)?(" + _TYPED_SIGN + r")?\s*([(\-−–])?\s*"
-    r"(\d{1,2}(?:,\d{2})+,\d{3}(?:\.\d+)?|\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:,\d+)?(?![\d.])"
+    r"(" + _LAKHS + r"|\d{1,3}(?:\.\d{3}){1,8},\d+|\d{1,3}(?:,\d{3}){1,8}(?:\.\d+)?|\d{1,3}(?:[ \u00a0\u202f]\d{3}){1,8}(?:,\d+)?(?![\d.])"
     r"|\d+,\d{1,2}(?![\d,])|\d+(?:\.\d+)?|\.\d+)"
 )
 # The line a sheet too long to read whole ends with ("[501 more rows not shown; ask for a range ...]").
@@ -2017,9 +2023,15 @@ _CURRENCY_HEADING = when_used(r"(?:\w+\s+)?(?:currency|curr|cur|ccy)\.?(?:\s+cod
 _ONE_CURRENCY = when_used(r"[$€£¥]|\b(?:" + tables.CURRENCY_CODES + r"|base|home|reporting|functional|converted|equiv(?:alent)?|rate)\b", re.I)
 
 
+def _sign_of(cell: str) -> str:
+    """The currency sign or code a cell is written with, or "". "R" and "RM" count only when there is no other."""
+    found = _SIGN.findall(tables.without_formula(cell))
+    return next((sign for sign in found if sign not in ("R", "RM")), found[0] if found else "")
+
+
 def _signs_in(cells: list[str]) -> set[str]:
     """The currency signs written in some cells, a code as its sign where it has one ("USD" is "$")."""
-    return {_SIGNS.get(sign.group(0), sign.group(0)) for cell in cells if (sign := _SIGN.search(tables.without_formula(cell)))}
+    return {_SIGNS.get(sign, sign) for cell in cells if (sign := _sign_of(cell))}
 
 
 def _currency_column(table: Table) -> str:
@@ -2030,12 +2042,15 @@ def _currency_column(table: Table) -> str:
 def _currency_of(row: Row, label: str, column: str) -> str:
     """The currency of a cell: the sign or code it is written with, else what the row's Currency column (``column``)
     says; "" when neither says."""
-    if sign := _SIGN.search(tables.without_formula(row.value(label))):
-        return _SIGNS.get(sign.group(0), sign.group(0))
-    if _ONE_CURRENCY.search(label):
-        return ""
+    sign = _sign_of(row.value(label))
     code = row.value(column).strip() if column else ""
-    return _SIGNS.get(code, code) if _SIGN.fullmatch(code) else ""
+    code = code if _SIGN.fullmatch(code) else ""
+    # A row that says another currency is believed over a bare "R".
+    if sign and not (sign in ("R", "RM") and code and code != sign):
+        return _SIGNS.get(sign, sign)
+    if _ONE_CURRENCY.search(label) and not sign:
+        return ""
+    return _SIGNS.get(code, code)
 
 
 def _by_currency(table: Table, label: str, values: list[tuple[Row, Decimal]]) -> list[tuple[str, list[tuple[Row, Decimal]]]]:
