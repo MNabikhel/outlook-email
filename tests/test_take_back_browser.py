@@ -43,7 +43,7 @@ def test_classic_clear_notes_can_be_undone(site, page, loaded):
     before = _noted(loaded)
     page.goto(f"{site}/inbox/{MAIL}")
     page.get_by_role("button", name="Clear notes").press("Enter")
-    page.wait_for_url("**notice=findings-cleared*")
+    page.locator("form.take-back").wait_for()
     assert loaded.findings(MAIL) == []
     undo = page.locator("form.take-back button")
     undo.wait_for()
@@ -127,11 +127,11 @@ def test_a_name_removed_on_fraud_check_can_be_put_back(site, page, loaded, kind,
     page.goto(f"{site}/fraud")
     name = f"Remove {'@' if kind == 'domain' else ''}{value}"
     page.get_by_role("button", name=name, exact=True).press("Enter")
-    page.wait_for_url("**notice=trust-removed*")
+    page.locator("form.take-back").wait_for()
     assert loaded.trust_entries() == []
     page.wait_for_function("document.activeElement.closest('form.take-back')")
     page.keyboard.press("Enter")
-    page.wait_for_url("**notice=trust-back*")
+    page.locator("form.take-back").wait_for(state="detached")
     page.get_by_role("button", name=name, exact=True).wait_for()
     assert loaded.trust_entries() == before
 
@@ -142,7 +142,7 @@ def test_putting_a_trusted_domain_back_asks_when_held_mail_is_from_it(site, page
     loaded.set_trust("domain", domain, "safe", source="you", at="2026-11-02T09:00:00+00:00")
     page.goto(f"{site}/fraud")
     page.get_by_role("button", name=f"Remove @{domain}", exact=True).click()
-    page.wait_for_url("**notice=trust-removed*")
+    page.locator("form.take-back").wait_for()
     page.locator("form.take-back button").click()
     box = page.get_by_role("alertdialog")
     box.wait_for()
