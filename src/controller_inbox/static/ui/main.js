@@ -715,6 +715,8 @@ function renderItems() {
           ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
+          : spec.folder && S.meta && !S.meta.counts.emails
+          ? "No mail yet. Process new mail to fill it."
           : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
           ? "No tasks yet. They show here once your mail is in."
           : spec.empty
@@ -1112,6 +1114,8 @@ function showOverview() {
   else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
   else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
+  // With no mail at all there is none to choose: how to bring it in.
+  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 

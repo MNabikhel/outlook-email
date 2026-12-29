@@ -7,6 +7,9 @@ import pytest
 
 pytest.importorskip("playwright")
 
+from controller_inbox import web  # noqa: E402
+from liveserver import serving  # noqa: E402
+
 PHONE = {"width": 390, "height": 844}
 WIDE = {"width": 1280, "height": 900}
 
@@ -105,3 +108,17 @@ def test_closing_a_reply_draft_gives_the_keys_back_to_draft_reply(site, page):
     _press(page, page.get_by_role("button", name="Close the draft"))
     page.wait_for_selector(".draft", state="detached")
     assert page.evaluate("document.activeElement.textContent.trim()") == "Draft reply"
+
+
+# An empty mailbox ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path", ["/app/folder/important", "/app/folder/informational", "/app/folder/reference", "/app/all"])
+def test_a_list_of_an_empty_mailbox_says_how_to_bring_mail_in(settings, store, page, path):
+    page.set_viewport_size(WIDE)
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(f"{base}{path}")
+        said = page.locator("#list .list-empty")
+        said.wait_for()
+        assert "No mail yet" in said.inner_text()
+        page.locator("#reader").get_by_role("button", name="Process new mail").wait_for()
