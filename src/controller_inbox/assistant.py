@@ -3203,6 +3203,17 @@ def answer_stream(
     if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
+    asked_so_far = [one for one, _ids in earlier or []]
+    if day and uploads is None and not email_id and not llm_active(settings) and (currency := bills_asked.currency_asked(question, asked_so_far)) is not None:
+        said, named = bills_asked.in_currency(store, settings, currency, day)
+        emails = store.get_emails(named)
+        cards = source_cards([emails[one] for one in named if one in emails], settings)
+        for card in cards:
+            said = said.replace(f"{{{card['id']}}}", str(card["n"]))
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None}
+        yield {"type": "delta", "text": said}
+        yield {"type": "done"}
+        return
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
     held_out = talk_on.held_left_out(store, settings, question, day) if day and uploads is None and not llm_active(settings) and not talk_on.two_asked(question) else None
     if held_out is None and plain_talk and (coming := _deadlines(question, earlier or [])):

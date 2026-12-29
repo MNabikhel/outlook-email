@@ -86,3 +86,29 @@ def test_quarter_and_month_to_date(talk):
     assert asked.came("what came in year-to-date", date(2027, 1, 3)).spans == ((date(2027, 1, 1), date(2027, 1, 3)),)
 
 
+@pytest.mark.parametrize("question, amount, ids", [
+    ("what do I owe in euros?", "€3,400.00", ["BW"]),
+    ("how much do we owe in EUR", "€3,400.00", ["BW"]),
+    ("which bills are in pounds?", "£980.00", ["TP"]),
+    ("show me the euro bills", "€3,400.00", ["BW"]),
+])
+def test_what_is_owed_in_one_currency_is_that_currency_alone(talk, question, amount, ids):
+    said = talk(question)
+    assert f"You owe {amount} in " in said and talk.ids == ids, said
+    assert "other currencies" in said and "converts none" in said and "[1]" in said and "[[" not in said, said
+
+
+def test_a_currency_follow_up_and_one_with_nothing_owed(talk):
+    talk("what do I owe in euros?")
+    said = talk("and in pounds?")
+    assert "You owe £980.00 in pounds" in said and talk.ids == ["TP"], said
+    said = talk("what about dollars?")
+    assert "$31,273.10 in US dollars" in said, said
+    assert "nothing as owed in yen" in talk("and yen?")
+
+
+@pytest.mark.parametrize("question", ["what do we owe in Berlin Werkzeug euros by Friday", "how much do we owe in euros this week?", "did we pay any bills in euros?", "which invoices came in euros last week"])
+def test_a_currency_question_that_says_more_is_not_this_one(question):
+    from controller_inbox import bills_asked
+
+    assert bills_asked.currency_asked(question) is None

@@ -863,6 +863,79 @@ def discounts_answer(rows: list[dict[str, Any]], numbers: dict[str, int], questi
     return "\n".join(lines)
 
 
+# "What do I owe in euros?", "which bills are in yen?", "GBP invoices": the bills of one currency. CloseDesk converts
+# none, so the others are said in their own.
+_CURRENCIES = {"euro": "EUR", "euros": "EUR", "eur": "EUR", "pound": "GBP", "pounds": "GBP", "sterling": "GBP", "pounds sterling": "GBP", "gbp": "GBP",
+               "dollar": "", "dollars": "", "us dollars": "", "usd": "", "canadian dollars": "CAD", "cad": "CAD", "australian dollars": "AUD", "aud": "AUD",
+               "new zealand dollars": "NZD", "nzd": "NZD", "yen": "JPY", "jpy": "JPY", "swiss francs": "CHF", "chf": "CHF", "pesos": "MXN", "mxn": "MXN"}
+_CURRENCY_NAMES = {"": "US dollars", "EUR": "euros", "GBP": "pounds", "CAD": "Canadian dollars", "AUD": "Australian dollars", "NZD": "New Zealand dollars",
+                   "JPY": "yen", "CHF": "Swiss francs", "MXN": "pesos"}
+_CURRENCY = "|".join(sorted(_CURRENCIES, key=len, reverse=True))
+_IN_ONE = when_used(rf"\s*\bin\s+(?P<currency>{_CURRENCY})\b", _I)
+_LISTED_IN = when_used(
+    rf"\W*(?:(?:and|so|ok|okay)\W+)?(?:(?:(?:which|what|any)(?:\s+of\s+(?:our|the))?|(?:show|list|give)(?:\s+me)?(?:\s+(?:the|our|all))*|do\s+we\s+have(?:\s+any)?|are\s+there(?:\s+any)?|how\s+many)\s+)?"
+    rf"(?:(?:open|unpaid|outstanding)\s+)?(?:(?P<first>{_CURRENCY})[\s-]+(?:bills?|invoices?)|(?:bills?|invoices?)\s+(?:(?:are|do\s+we\s+have|we\s+have)\s+)?in\s+(?P<then>{_CURRENCY}))"
+    r"(?:\s+(?:are\s+there|do\s+we\s+have|do\s+we\s+owe|to\s+pay))?\W*", _I)
+_OWE_NOW = when_used(
+    r"\W*(?:(?:and|so|ok|okay)\W+)?(?:(?:how\s+much|what)\s+(?:(?:money\s+)?do\s+(?:we|i)\s+(?:still\s+)?(?:owe|have\s+to\s+pay)|(?:is|are)\s+(?:still\s+)?(?:owed|outstanding|unpaid))|"
+    r"(?:(?:what\s+is|what['\u2019]s)\s+)?(?:(?:the|our)\s+)?(?:total\s+(?:we\s+owe|owed|outstanding|unpaid|payables?)|(?:we|i)\s+owe|owed|outstanding|unpaid|payables?))"
+    r"(?:\s+(?:in\s+total|in\s+all|altogether|overall|right\s+now|now|total))?\W*", _I)
+_AND_IN = when_used(rf"\W*(?:(?:and|or|so|ok|okay|now)\W+)*(?:(?:what|how)\s+about\s+)?(?:(?:and|the\s+ones?)\s+)?(?:in\s+)?(?P<currency>{_CURRENCY})(?:\s+(?:ones?|bills?|invoices?))?\W*", _I)
+
+
+def currency_asked(question: str, earlier: list[str] | None = None) -> str | None:
+    """The currency ("" for US dollars) a question asks the bills to pay of, and nothing else about them; None when it asks
+    anything more. ``earlier``: the questions before it, for "and in pounds?"."""
+    if match := _LISTED_IN.fullmatch(question):
+        return _CURRENCIES[" ".join((match["first"] or match["then"]).lower().split())]
+    if (match := _IN_ONE.search(question)) and _OWE_NOW.fullmatch(_IN_ONE.sub("", question)):
+        return _CURRENCIES[" ".join(match["currency"].lower().split())]
+    if (match := _AND_IN.fullmatch(question)) and earlier:
+        # "And yen?" goes on from the last question that wasn't itself one of these.
+        before = next((one for one in reversed(earlier) if not _AND_IN.fullmatch(one)), "")
+        if currency_asked(before) is not None:
+            return _CURRENCIES[" ".join(match["currency"].lower().split())]
+    return None
+
+
+def in_currency(store: Store, settings: Settings, currency: str, today: date) -> tuple[str, list[str]]:
+    """What Bills to pay has in one currency, with each email as {its id}, and the emails said."""
+    from controller_inbox.assistant import MAX_DUE, _bill_line, _bills_listed
+
+    listed = [bill for bill in _bills_listed(store, settings, None, None, [], today.isoformat()).bills or []]
+    wanted = asked.Amount(None, None, True, True, currency, "")
+    name = _CURRENCY_NAMES[currency]
+    theirs = [bill for bill in listed if bill["amount"] is not None and wanted.compares(bill["currency"])]
+    owed = [bill for bill in theirs if bills.is_owed(bill)]
+    rest = [bill for bill in theirs if not bills.is_owed(bill)]
+    others = [bill for bill in listed if bills.is_owed(bill) and bill["amount"] is not None and not wanted.compares(bill["currency"])]
+    unread = [bill for bill in listed if bills.is_owed(bill) and bill["amount"] is None]
+    numbers = {bill["id"]: "{" + bill["id"] + "}" for bill in listed}
+    owed.sort(key=lambda bill: bill["due"] or "9999")
+    if owed:
+        lines = [f"You owe {' and '.join(bills.totals(owed))} in {name}, on {_many(owed)}, as Bills to pay has it:"]
+        lines += [_bill_line(bill, numbers) for bill in owed[:MAX_DUE]]
+        if len(owed) > MAX_DUE:
+            lines.append(f"The first {MAX_DUE} are listed: Bills to pay, in the left menu, has them all.")
+    else:
+        lines = [f"Bills to pay counts nothing as owed in {name}."]
+    if rest:
+        lines.append("Not counted, as in Bills to pay:")
+        lines += [_bill_line(bill, numbers) for bill in rest[:MOST_APART]]
+        if len(rest) > MOST_APART:
+            lines.append(f"- and {len(rest) - MOST_APART} more")
+    if others:
+        lines.append(f"Not in this: {_many(others)} in other currencies, {' and '.join(bills.totals(others))}. CloseDesk converts none: ask *what do we owe?* for all of them.")
+    if unread:
+        lines.append(f"The amount of {_many(unread)} couldn't be read, so {'its' if len(unread) == 1 else 'their'} currency isn't known.")
+    held = bills.board(store, settings, today)["held"]
+    if held:
+        marked = all(bill.get("said_fraud") for bill in held)
+        lines.append(f"{len(held)} email{' held as possible payment fraud is' if len(held) == 1 else 's held as possible payment fraud are'} left out: {fraud.left_out_advice(marked)}.")
+    text = "\n".join(lines)
+    return text, [one for one in numbers if "{" + one + "}" in text]
+
+
 def owed_to(store: Store, settings: Settings, question: str, today: date):
     """What the vendor (or on the invoice) a question names is owed, as Bills to pay has it, as an answer's list
     (``assistant.Listed``); None when it asks something else, or Bills to pay has no bill of theirs."""
