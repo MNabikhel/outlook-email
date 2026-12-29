@@ -80,3 +80,24 @@ def test_a_plural_of_a_vendors_name_is_a_copy_of_it():
 ])
 def test_talk_about_a_change_is_not_one(body):
     assert _check(body).level == "none"
+
+
+@pytest.mark.parametrize("body", [
+    "Could you put my pay in this account from now: 4410029981.",
+    "Please pay my salary into the following account: 4410029981.",
+    "I'd like my wages paid into this account: 4410029981.",
+    "The bank details on the invoice are old. Correct one: 4410029981.",
+])
+def test_my_pay_to_this_account_and_old_details_on_the_invoice_are_held(body):
+    assert _check(body, subject="Pay").level == "high"
+
+
+@pytest.mark.parametrize("body", [
+    "Please send my pay stub to this address when you have it.",
+    "Please pay my expenses into the usual account.",
+    "Could you send my payslip for September?",
+    "I paid my salary advance back into this account last week.",
+    "The bank details on the invoice are correct, please pay as usual.",
+])
+def test_ordinary_payroll_mail_is_left_alone(body):
+    assert _check(body, subject="Pay").level == "none"

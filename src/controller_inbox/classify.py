@@ -426,6 +426,9 @@ _PAYROLL = (
     r"\b(?:go|goes|going|sent|deposited|paid|put)\s+(?:in(?:to)?\s+)?there\b|"
     r"\b(?:to|into)\b[^.\n]{0,40}?\b(?:(?:a|the|my)\s+(?:new|different|other|attached)\s+(?:bank|account|one)|another\s+account|the\s+account\s+"
     r"(?:on|in|below))\b)|"
+    # "Could you put my pay in this account", "I'd like my wages paid into the following account".
+    r"(?:put|send|pay|deposit)\s+my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?))\s+(?:in|into|to)\s+(?:this|the\s+following)\s+(?:bank\s+)?account\b|"
+    r"my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?))\s+(?:paid|sent|deposited|put)\s+(?:in(?:to)?|to)\s+(?:this|the\s+following)\s+(?:bank\s+)?account\b|"
     # "I closed my old bank account. Where should I send the new one for payroll?"
     r"my\s+(?:old|previous|current)\s+bank\s+account\b[^\n]{0,100}?\bpayroll\b"
 )
@@ -454,7 +457,9 @@ _NOW_ANOTHER = (
     r"(?<!how to )(?:amend|change|update|switch|replace)\s+the\s+(?:bank\s+)?account\s+(?:that\s+)?you\s+(?:currently\s+)?"
     r"(?:pay\s+us\s+(?:in)?to|(?:send|remit)\s+(?:our\s+(?:money|payments?)|payments?\s+to\s+us)\s+to)\b|"
     r"updated?\s+our\s+account\s+(?:number\s+)?to\s+" + _LONG_NUMBER + r"|"
-    r"our\s+(?:bank\s+)?account\s+number\s+is\s+now\s+" + _LONG_NUMBER
+    r"our\s+(?:bank\s+)?account\s+number\s+is\s+now\s+" + _LONG_NUMBER + r"|"
+    r"(?:bank(?:ing)?|remittance)\s+(?:account|details|information|info)\s+(?:printed\s+|shown\s+)?(?:on|in)\s+(?:the|our|that|this)\s+"
+    r"(?:invoice|bill|pdf)\s+(?:is|are)\s+(?:old|out\s+of\s+date|outdated|wrong|incorrect)\b"
 )
 
 # Every phrasing starts a word, so the leading "\b(?=[a-z])" lets the many alternatives be tried only there:
