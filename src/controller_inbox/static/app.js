@@ -695,11 +695,12 @@
         const domain = form.elements.domain.value.trim().toLowerCase().replace(/^.*@/, "");
         if (form.dataset.heldDomains.split(" ").some((held) => held === domain || held.endsWith(`.${domain}`))) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
       }
-      if (!asks || form.dataset.sure) return;
+      const plain = !asks && by?.dataset.confirm;
+      if (!(asks || plain) || form.dataset.sure) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if ($("dialog.sure")) return;
-      sure(`${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
+      sure(plain || `${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
         if (!yes) return;
         form.dataset.sure = "1";
         if (asked) asked.value = "1";

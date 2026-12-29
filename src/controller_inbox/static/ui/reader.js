@@ -971,7 +971,7 @@ function findings(d, ctx) {
 /** Take back the correction of another email that this one is filed by. */
 async function forgetLesson(d, ctx) {
   const release = Boolean(d.lesson.frees);
-  if (release && !(await askFirst("Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had."))) return;
+  if (!(await askFirst(release ? "Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had." : "Stop filing mail this way? Mail it filed is filed again as it reads."))) return;
   try {
     toast((await postJSON(`/api/lessons/${enc(d.lesson.id)}/forget`, { release })).message, { tone: "ok", ms: 8000 });
     ctx.reload(true);
