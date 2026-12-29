@@ -301,6 +301,11 @@ def _listed_days(row: str) -> tuple[str, str]:
     return (match.group(1), match.group(2) or match.group(1)) if match else (row[:10], row[:10])
 
 
+# "Any meetings with Sara?": who is asked about, by a name written as one ("with the bank" names nobody).
+_A_NAME = r"(?!(?:The|My|Our|A|An|Any|Me|Us|Them|Mon|Tue|Wed|Thu|Fri|Sat|Sun|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)(?:[a-z]*day|uary|ruary|ch|il|e|y|ust|tember|ober|ember)?\b)(?:O['\u2019])?[A-Z][a-z-]+\b"
+_MEETING_WITH = when_used(rf"\b(?i:meetings?|calls?|calendar|anything|something|booked|scheduled)\b[^?.!]{{0,30}}?\b(?i:with)\s+(?P<name>{_A_NAME}(?:\s+{_A_NAME})?)")
+
+
 def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: tuple[date | None, date | None] = (None, None)) -> str:
     """The answer to "am I free Friday?" without a model: how many meetings there are on the days a question names
     (``asked.days``), or in the next seven days, then the calendar's lines for them. A meeting over several days is on
@@ -343,6 +348,12 @@ def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: 
     elif clear:
         lines.append(f"Nothing on your calendar {asked.said_together(clear, 'or')}{ref}.")
     lines += [f"- {_readable_day(row)}" for row in chosen]
+    if chosen and (asked_with := _MEETING_WITH.search(question)):
+        # Every meeting of the days asked stays listed: one can hold a person its line has no room to name.
+        name = asked_with.group("name")
+        named = sum(1 for row in chosen if re.search(rf"\b{re.escape(name)}\b", row, re.I))
+        which = f"{named} of them" if named else "none of these"
+        lines.insert(1 if len(lines) > len(chosen) else 0, f"{name} is named on {which}.")
     if unknown:
         lines.append(f"{_not_read(unknown, read)}{'' if lines else ref}.")
     return "\n".join(lines) if chosen else " ".join(lines)

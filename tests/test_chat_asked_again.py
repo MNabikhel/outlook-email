@@ -134,3 +134,29 @@ def test_by_the_end_of_a_period_is_what_before_it_asks(question, applied, left):
     from controller_inbox import limits
 
     assert limits.unused(question, applied) == left
+
+
+def test_meetings_asked_with_someone_say_which_of_those_listed_name_them(filled, talk):
+    from controller_inbox.calendar_events import Meeting
+
+    meetings = [Meeting(uid="a", start="2026-12-22T15:00:00+00:00", end="2026-12-22T16:00:00+00:00", subject="Cash flow standup", source="demo"),
+                Meeting(uid="b", start="2026-12-23T15:00:00+00:00", end="2026-12-23T16:00:00+00:00", subject="AP run review", source="demo",
+                        organizer="Sara Kim <sara.kim@auditco.example>")]
+    filled[1].replace_meetings("demo", meetings, start="2026-11-01", end="2026-12-31")
+    said = talk("any meetings with Sara?")
+    assert "Sara is named on 1 of them" in said and "Cash flow standup" in said, said
+    said = talk("any meetings with Priya this week?")
+    assert "Priya is named on none of these" in said and "AP run review" in said, said
+    assert "named on" not in talk("any meetings with the bank this week?")
+    assert "named on" not in talk("any meetings this week with my team?")
+
+
+@pytest.mark.parametrize("question, name", [
+    ("any meetings with Sara?", "Sara"), ("meetings with Harbor Steel next week", "Harbor Steel"), ("am I booked with Sara Friday?", "Sara"),
+    ("what's on my calendar with Sara's team", "Sara"), ("meetings with May O'Brien", None), ("any calls with The Board", None), ("meetings with AP", None),
+])
+def test_who_a_meeting_question_names(question, name):
+    from controller_inbox import assistant
+
+    found = assistant._MEETING_WITH.search(question)
+    assert (found["name"] if found else None) == name
