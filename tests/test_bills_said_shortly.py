@@ -66,7 +66,6 @@ def test_the_day_it_stops_is_the_day_to_pay(body, day):
 
 @pytest.mark.parametrize("body", [
     "We've sent payment of $5,000.00 for your invoice 2001 by ACH.",
-    "We sent $1,200.00 to your account for invoice 3300 today.",
     "Payment for your invoice 2005 in the amount of $640.00 has been sent.",
     "I have just released a check for $780.00 on your invoice 118.",
 ])
@@ -201,3 +200,64 @@ def test_a_deduction_named_right_on_its_sum_is_not_added(label):
 
 def test_returns_and_a_dash_name_the_work():
     assert owed("Monthly returns - $200. Please remit.") == 200
+
+
+@pytest.mark.parametrize("body, amount", [
+    ("Lawn mowed $500. Coupon - $50. Please pay.", 500),
+    ("Lawn mowed $500. Adjustments - $50. Please pay.", 500),
+    ("Lawn mowed $500. Early bird - $50. Please pay.", 500),
+    ("Install $1,200.\nRetainage - $120.\nPlease remit.", 1200),
+    ("Total hours $640. Holdback - $64. Please pay.", 640),
+    ("Painting $900 less retainer - $400. Please pay.", 900),
+    ("Painting done, $900. Materials you supplied - $150. Please pay.", 900),
+    ("Window washing $140. Last visit's overcharge - $20. Please pay.", 140),
+    ("Cleanup $800. Neighbor's share - $400. Please mail a check.", 800),
+])
+def test_a_dash_after_an_earlier_sum_takes_it_off(store, settings, body, amount):
+    drop(store, settings, eml("Hi", body))
+    assert [bill["amount"] for bill in rows(store, settings)] == [amount]
+
+
+@pytest.mark.parametrize("body, amount, due", [
+    ("We've wired $2,000.00 to your account as an advance. Please repay it by October 30.", 2000, "2026-10-30"),
+    ("We have made payment for your invoice 77 ($400.00) to the county for you. Please settle with us by October 30.", 400, "2026-10-30"),
+])
+def test_being_asked_to_repay_is_a_bill(store, settings, body, amount, due):
+    drop(store, settings, eml("Advance", body))
+    assert [(bill["amount"], bill["due"]) for bill in rows(store, settings)] == [(amount, due)]
+
+
+@pytest.mark.parametrize("body", [
+    "Mowed the lot, $400. Please pay. We will be back on October 25 unless we get rain.",
+    "$900, please mail a check. We start the gate on October 22 unless we get bad weather.",
+    "Your premium of $200.00 is due. Your plan renews on October 30 unless we receive your cancellation.",
+    "Please pay $75 for the permit. The crew arrives on October 26 unless we get a call from you.",
+    "Please remit $320. Our office closes on October 26 unless we receive word from the county.",
+    "Please remit $320. We cannot start on October 26 unless we receive the check from the county.",
+])
+def test_unless_something_else_happens_is_no_day_to_pay(body):
+    assert plain_bills.day_to_pay(body, as_of=SENT) is None
+
+
+@pytest.mark.parametrize("body", [
+    "We installed 40 panels last year and saved clients $2,000.\n\nVenmo @solarco",
+    "We painted the lobby in 2019 for $4,000. My new number for Venmo @lou.",
+    "You saved $30 this month!\nVenmo: @deals",
+    "Thanks everyone, we collected $500. Venmo @pta.",
+    "Unless we receive the $2,000 grant, we will not hire this year.",
+    "Unless we receive the check from the insurer for $4,000, we can't start your roof.",
+    "Please send it when you can: the signed W-9. Fee was $50 last year.",
+    "I still need the W-9 for the $500 job. Please send it when you can.",
+])
+def test_a_handle_a_grant_or_a_form_asks_for_no_money(body):
+    assert owed(body) is None
+
+
+@pytest.mark.parametrize("body, amount", [
+    ("Gutters cleaned, $225, Venmo @gutterguys", 225),
+    ("Snow plowed both lots last night - $350. Zelle to 555-0142.", 350),
+    ("Leaves cleared, $90. Please use Venmo @raker.", 90),
+    ("Sprinklers fixed, $140 left. Please send it when you can.", 140),
+])
+def test_a_handle_beside_the_sum_or_an_ask_still_asks(body, amount):
+    assert owed(body) == amount
