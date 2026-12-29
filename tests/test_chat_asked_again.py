@@ -55,7 +55,40 @@ def test_what_we_were_billed_in_a_month_is_every_bill_that_came_then(talk, quest
 
 def test_what_one_vendor_billed_us_is_theirs_alone(talk):
     said = talk("what did Harbor Steel bill us this month?")
-    assert talk.ids == ["HS"], said
+    assert talk.ids == ["HS"] and "arrived this month" in said, said
+    said = talk("how much did Harbor Steel bill us in total in November?")
+    assert talk.ids == [] and "arrived in November" in said, said
+
+
+@pytest.mark.parametrize("question", [
+    "how much were we billed altogether in November?",
+    "how much were we billed in November in all?",
+    "how much have we been billed in total in November",
+])
+def test_altogether_beside_billed_is_not_a_word_to_search_for(talk, question):
+    said = talk(question)
+    assert set(talk.ids) == {"TC", "CW"}, said
+
+
+@pytest.mark.parametrize("question", [
+    "what did Harbor Steel say when we asked how they bill us last week?",
+    "how much did Harbor Steel bill us and did we pay it in November?",
+    "what did Harbor Steel bill us for the pallets we returned last week?",
+    "what did the water company bill us in November?",  # a description, not a name to look for
+])
+def test_only_a_name_is_read_in_what_did_they_bill_us(question):
+    assert asked.came(question, TODAY) is None
+
+
+@pytest.mark.parametrize("question", [
+    "how much did Harbor Steel bill us and did we pay it in November?",
+    "how much were we billed in November and did we pay it?",
+    "what were we billed in November and have we paid it?",
+    "have we been billed by Thames Print this month and have we paid?",
+])
+def test_asking_about_payment_too_still_says_what_cannot_be_seen(talk, question):
+    said = talk(question)
+    assert "can't see from the mail what has been paid" in said, said
 
 
 @pytest.mark.parametrize("question", [
@@ -82,8 +115,41 @@ def test_year_to_date_is_everything_that_came_since_january_1(talk, question):
 
 def test_quarter_and_month_to_date(talk):
     assert asked.came("what came in quarter to date", TODAY).spans == ((date(2026, 10, 1), TODAY),)
-    assert asked.came("bills received MTD", TODAY).spans == ((date(2026, 12, 1), TODAY),)
+    assert asked.came("bills received month to date", TODAY).spans == ((date(2026, 12, 1), TODAY),)
     assert asked.came("what came in year-to-date", date(2027, 1, 3)).spans == ((date(2027, 1, 1), date(2027, 1, 3)),)
+
+
+@pytest.mark.parametrize("question", [
+    "what did HMRC send about MTD?",  # Making Tax Digital, not month to date
+    "did anything come in about MTD?",
+    "what did we get about MTD this year?",
+    "what came in about QTD?",
+    "did the YTD report come in?",
+    "what did we get about the year to date figures?",
+])
+def test_a_name_that_looks_like_to_date_is_not_a_period(question):
+    since = asked.came(question, TODAY)
+    assert since is None or "since" not in since.said and "December 1" not in since.said, since
+
+
+@pytest.mark.parametrize("question", [
+    "what came in last year to date?",
+    "what did we get from Harbor Steel prior year to date?",
+    "what came in previous quarter to date?",
+    "what came in fiscal year to date?",
+    "what bills came in for the financial year to date?",
+    "what came in year to date 2025?",
+    "what came in YTD last year?",
+    "what came in last YTD?",
+])
+def test_another_year_to_date_is_not_read_as_this_one(question):
+    found = asked.came(question, TODAY)
+    assert found is None or not found.said.startswith("since "), found
+
+
+def test_last_year_to_date_shows_last_year(filled, talk):
+    said = talk("what came in last year to date?")
+    assert "last year" in said and "since Thursday January 1" not in said, said
 
 
 @pytest.mark.parametrize("question, amount, ids", [
@@ -152,6 +218,10 @@ def test_meetings_asked_with_someone_say_which_of_those_listed_name_them(filled,
 
 
 @pytest.mark.parametrize("question, name", [
+    ("any meetings with Mr. Patel this month?", "Patel"), ("meetings with Dr Shah", "Shah"), ("any calls with Mrs. O'Brien?", "O'Brien"),
+    ("any meetings with St. Mary's this month?", "St. Mary"), ("any meetings with Van der Berg this week?", "Van der Berg"),
+    ("any meetings with Dr.?", None),
+    ("any meetings with Mary?", "Mary"), ("any meetings with March?", None),
     ("any meetings with Sara?", "Sara"), ("meetings with Harbor Steel next week", "Harbor Steel"), ("am I booked with Sara Friday?", "Sara"),
     ("what's on my calendar with Sara's team", "Sara"), ("meetings with May O'Brien", None), ("any calls with The Board", None), ("meetings with AP", None),
 ])
@@ -160,3 +230,14 @@ def test_who_a_meeting_question_names(question, name):
 
     found = assistant._MEETING_WITH.search(question)
     assert (found["name"] if found else None) == name
+
+
+def test_a_bill_left_out_of_a_currency_sum_says_why(tmp_path, monkeypatch):
+    monkeypatch.setenv("CONTROLLER_INBOX_LLM", "false")
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    settings = _test_settings(tmp_path)
+    store = Store(settings.db_path)
+    _take(store, settings, "HO", "Harbor Steel", "ar@harborsteel.example", 400, "Invoice HS-6000", _bill("HS-6000", "$77.00", "December 1, 2025"))
+    talk = Talk(TestClient(web.create_app(settings, store)))
+    said = talk("what do we owe in dollars?")
+    assert "HS-6000 $77.00 (due long ago, most likely paid already)" in said, said

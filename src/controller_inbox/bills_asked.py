@@ -921,7 +921,7 @@ def in_currency(store: Store, settings: Settings, currency: str, today: date) ->
         lines = [f"Bills to pay counts nothing as owed in {name}."]
     if rest:
         lines.append("Not counted, as in Bills to pay:")
-        lines += [_bill_line(bill, numbers) for bill in rest[:MOST_APART]]
+        lines += [_bill_line(bill, numbers, "due long ago, most likely paid already" if bill["group"] == "old" and bill["counted"] else "") for bill in rest[:MOST_APART]]
         if len(rest) > MOST_APART:
             lines.append(f"- and {len(rest) - MOST_APART} more")
     if others:

@@ -1114,7 +1114,25 @@ _WE_WERE_BILLED = when_used(
     r"\b(?:how\s+much|what)\s+did\s+(?:i|we)\s+(?:get|receive)\s+in\s+(?:invoices|bills)\b",
     re.I,
 )
-_BILLED_US = when_used(r"\b(?:how\s+much|what)\s+(?:did|has|have)\s+(?P<who>[^?.!]{1,60}?)\s+bill(?:ed)?\s+(?:us|me)\b", re.I)
+# "What did Harbor Steel bill us in November?": a name of a few words, then nothing but days. A longer question ("what did
+# they say when we asked how they bill us", "... and did we pay it?") asks something else.
+_NAME_WORD = (
+    r"(?!(?:when|how|why|where|what|who|which|we|i|you|say|says|said|ask|asks|asked|tell|told|and|or|if|about|to|that|did|does|do|"
+    r"is|are|was|were|bill|billed|us|me)\b)[\w&.'\u2019-]+"
+)
+_A_DAY_WORD = (
+    rf"(?:in|on|since|for|over|during|from|until|till|through|to|between|and|the|this|last|past|so|far|year|quarter|month|week|weekend|"
+    rf"days?|weeks|months|date|ytd|today|yesterday|morning|afternoon|couple|few|of|one|two|three|four|five|six|{WEEKDAY}|{_A_MONTH}|q[1-4]|"
+    r"\d{1,4}(?:st|nd|rd|th)?)\b"
+)
+_EVERY_VENDOR = r"(?:(?:all|our|the)\s+)?(?:vendors|suppliers|they|everyone|everybody|people|anyone|anybody)"
+_BILLED_US = when_used(
+    rf"\b(?:how\s+much|what)\s+(?:did|has|have)\s+(?P<who>{_EVERY_VENDOR}|(?!(?:the|a|an|our|my|that|this|each)\b){_NAME_WORD}(?:\s+{_NAME_WORD}){{0,4}})\s+bill(?:ed)?\s+(?:us|me)\b"
+    rf"(?=(?:\W+{_A_DAY_WORD}){{0,8}}\W*$)",
+    re.I,
+)
+# "How much were we billed altogether?": not a word to look for in the mail.
+_BILLED_FILLER = when_used(r"\s*\b(?:altogether|all\s+together|in\s+total|in\s+all(?!\s+of\b)|overall)\b", re.I)
 
 
 def _billed(match: re.Match) -> str:
@@ -1123,20 +1141,26 @@ def _billed(match: re.Match) -> str:
 
 def _billed_by(match: re.Match) -> str:
     who = match.group("who")
-    if re.fullmatch(r"(?:(?:all|our|the)\s+)?(?:vendors|suppliers|they|everyone|everybody|people|anyone|anybody)", who, re.I):
+    if re.fullmatch(_EVERY_VENDOR, who, re.I):
         return "what bills came in"
     return f"what bills did {who} send"
 
 
-# "Year to date", "YTD", "so far this quarter": since the first day of it. "What came in for year to date" too.
+# "Year to date", "YTD", "so far this quarter": since the first day of it. "What came in for year to date" too. Not a bare
+# "MTD" or "QTD": MTD is Making Tax Digital. "Year to date" and "YTD" end the question or go on to say whose ("from
+# Acme"): before another word they name a paper ("the YTD report").
 _TO_DATE = when_used(
-    r"(?:\b(?:for|in|over|during)\s+(?:the\s+)?)?\b(?:(?P<unit>year|quarter|month)[\s-]+to[\s-]+date|(?P<short>[yqm])td|"
-    r"so\s+far\s+this\s+(?P<far>year|quarter|month)|this\s+(?P<this>year|quarter|month)\s+so\s+far)\b",
+    r"(?:\b(?:for|in|over|during)\s+(?:the\s+)?)?\b(?:(?:(?P<unit>year|quarter|month)[\s-]+to[\s-]+date|(?P<short>y)td)\b(?=\s*(?:$|[?.!,;]|(?:from|did|has|have)\b))|"
+    r"(?:so\s+far\s+this\s+(?P<far>year|quarter|month)|this\s+(?P<this>year|quarter|month)\s+so\s+far)\b)",
     re.I,
 )
+# "Last year to date", "fiscal YTD", "YTD 2025", "about YTD": not the days of this year, quarter or month.
+_ANOTHER_BEFORE = when_used(r"\b(?:last|prior|previous|fiscal|financial|tax|fy\s?\d{0,4}|20\d\d|about|re|regarding|the|a|an|our|my)(?:['\u2019]s)?[\s-]*$", re.I)
 
 
 def _since_it_began(match: re.Match, today: date) -> str:
+    if _ANOTHER_BEFORE.search(match.string, max(0, match.start() - 20), match.start()):
+        return match.group(0)
     unit = next(filter(None, match.group("unit", "short", "far", "this")))[0].lower()
     month = {"y": 1, "q": (today.month - 1) // 3 * 3 + 1, "m": today.month}[unit]
     return f"since {MONTHS_ALL[month - 1].capitalize()} 1"
@@ -1147,7 +1171,9 @@ def came(question: str, today: date) -> Came | None:
     "anything new since Friday?", "what did Lakeside send this week?". Always days gone by, or today. None when it asks
     for something else, or for days to come."""
     text = " ".join((question or "")[:600].split())
-    text = _BILLED_US.sub(_billed_by, _WE_WERE_BILLED.sub(_billed, text))
+    plain = _BILLED_FILLER.sub("", text)
+    if (billed := _BILLED_US.sub(_billed_by, _WE_WERE_BILLED.sub(_billed, plain))) != plain:
+        text = billed
     text = _TO_DATE.sub(lambda match: _since_it_began(match, today), text)
     if on_a_document(text) or names_due(text) or _MISSED_THINGS.search(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
         return None
