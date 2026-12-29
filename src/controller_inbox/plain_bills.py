@@ -71,7 +71,9 @@ _LAST_ON_LINE = when_used(r"(?:^|[ \t.:=|])(?:" + _MARK + r")?(?P<sum>" + _NUMBE
 _RATE_BEFORE = when_used(
     r"(?:@|\bat|\bx|\bless|\bminus|\bper\s+\w+|\b(?:instead\s+of|rather\s+than)(?:\s+the)?)\s*$|\bcontract(?:\s+(?:price|sum|amount))?\b[^.,$\n]{0,24}$|"
     # A dash on the sum, or after figures, takes it off. Between words it only sets the sum apart: "Gutters cleaned - $225".
-    r"-$|(?<![A-Za-z)!]\s)-\s+$|\b(?:deposit|payments?|paid|received|adjust\w*|applied|allowance|rebate|write[- ]?off|returns?|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
+    r"-$|(?<![A-Za-z)!]\s)-\s+$|"
+    # Or a deduction named right on it: "Adjustment - $50".
+    r"\b(?:adjustment|allowance|rebate|write[- ]?off|less)\s+-\s+$|\b(?:deposit|payments?|paid|received|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
     r"balance\s+forward|deductible|reserve|budget|minimum(?:\s+(?:payment|amount))?(?:\s+due)?|over|under|up\s+to|more\s+than|less\s+than|save|refund\w*|was\s+for)\b"
     # "You paid the deposit, the balance of X": X is what is left, not what was paid.
     r"(?:(?![,;]\s{0,3}(?:(?:and|so)\s+)?the\s+(?:balance|rest|remainder|remaining)\b)[^.$\n]){0,24}$",
@@ -303,8 +305,9 @@ _PAY_ME = when_used(
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + _JUST_THAT + r"|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
     r"(?:^|[.!]\s+)due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)(?=[ \t]*(?:[.!\n]|$))|\b(?:rent|payment|balance|fee|dues|premium)\s+(?:is\s+)?due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)\b|\bpayable\s+with\s+(?:the|your)?\s*(?:[\w']+\s+){0,2}?(?:rent|payment|check)\b|\bplease\s+(?:include|add|put)\s+(?:it|this|that)\s+(?:with|in|on|to)\s+(?:the|your)\s+(?:[\w']+\s+){0,3}?(?:rent|payment|check)\b|"
-    r"\bplease\s+have\s+(?:a|the|your)\s+(?:check|cheque|payment)\b(?:[^.?!\n]|\.(?=\d)){0,40}?\bready\b|\bplease\s+send\s+(?:it|that)\s+(?:when|whenever)\s+(?:you\s+(?:can|get\s+a\s+chance)|convenient)\b|"
-    r"\bunless\s+(?:we\s+(?:receive|get|are\s+paid)\s+(?:(?:(?:your|the|a|full)\s+)?(?:payment|check)\b|(?:the\s+)?(?=\$\s?\d))|(?:(?:your|the|a|full)\s+)?payment\b(?:[^.\n]|\.(?=\d)){0,60}?\breceived\b)|\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
+    r"\bplease\s+have\s+(?:a|the|your)\s+(?:check|cheque|payment)\s+(?:(?:for|of)\s+\$(?:[^.?!\n]|\.(?=\d)){0,40}?\bready\b|ready\s+(?:for\s+\$|(?:at|on|upon)\s+(?:delivery|pickup|arrival)\b))|\bplease\s+send\s+(?:it|that)\s+(?:when|whenever)\s+(?:you\s+(?:can|get\s+a\s+chance)|convenient)\b|"
+    r"\bunless\s+(?:we\s+(?:receive|get|are\s+paid)\s+(?:(?:(?:your|the|a|full)\s+)?(?:payment|check)\b(?!\s+(?:instructions?|information|info|details)\b)|(?:the\s+)?(?=\$\s?\d)(?!\$[\d,. ]{1,14}(?:in|worth\s+of)\s+(?:(?:signed|new|approved|written)\s+)?(?:change\s+orders|orders|pledges|sales|bookings|donations|commitments)\b))|"
+    r"(?:(?:your|the|a|full)\s+)?payment\b(?!\s+(?:instructions?|information|info|details)\b)(?:[^.\n]|\.(?=\d)){0,60}?\breceived\b)|\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"
     r"\b(?:within|in|terms?:?)\s+(?:\d\d|ten|fifteen|twenty|thirty|forty-?five|sixty)\s+days\b|^[^\w\n]*(?:\d\d|thirty|fifteen|ten)\s+days\W*$|[,;]\s*(?:thirty|fifteen|ten|30|15|10)\s+days\b",
     re.IGNORECASE | re.MULTILINE,
@@ -454,12 +457,19 @@ def lists_several(text: str) -> bool:
     return bool(_STATEMENT.search(text)) and _open_items(_straight(text)[:MOST]) > 1
 
 
+# "We raised $500! Venmo @pta to join": money collected, not a bill. A handle under it is then no way of asking.
+_COLLECTED = when_used(r"\bwe(?:'ve|\s+have)?\s+raised\s+\$|\b(?:everyone|we\s+all)\s+chipped\s+in\b", re.IGNORECASE)
+_HANDLE = when_used(r"\b(?:venmo|zelle)\b(?:\s+(?:to|me\s+at))?[ :]{0,3}(?=@\w|\(?\d{3}\)?[-. ]\d{3}[-. ]?\d|\d{3}-\d{4}\b)", re.IGNORECASE)
+
+
 def _wants_paying(text: str, how: str = "") -> bool:
     """Whether a text asks for the money. A sum it calls owed asks by itself ("Total owed $753.60"), but not
     on a statement, which only tells. Of a sum with no name at all ("$1,900, cash or check") a way to pay it says only what it costs."""
     if how == "owed" and not _STATEMENT.search(text) and any(_OWED_NOW.search(part) and not part.rstrip().endswith("?") for part in _pieces(text)):
         return True
     text = _OTHER_THINGS_DUE.sub(" ", text)
+    if _COLLECTED.search(text):
+        text = _HANDLE.sub(" ", text)
     done = bool(_WORK_DONE.search(text) or _WORKED_OUT.search(text) or worked_out(text) is not None)
     if done and how == "total" and _MEANS.search(text) and "?" not in text:
         return True  # "Rail is up and painted, total 690. Zelle or a check by mail."

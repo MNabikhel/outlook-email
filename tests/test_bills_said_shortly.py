@@ -131,3 +131,73 @@ def test_a_colleague_passing_on_what_they_paid_brings_no_bill(store, settings, n
 def test_a_colleague_saying_anything_more_keeps_the_bill(store, settings, note):
     drop(store, settings, passed_on(note))
     assert [bill["amount"] for bill in rows(store, settings)] == [900]
+
+
+@pytest.mark.parametrize("body, amount", [
+    ("Pat,\n\nMonthly bookkeeping and payroll returns $600.00. Payment due October 1.\n\nLou", 600),
+    ("Hi Pat,\n\n2025 return preparation fee: $450.00. Payment is due September 30.\n\nLou", 450),
+    ("Gutters cleaned and downspouts adjusted, $225. Venmo or drop a check.", 225),
+    ("Pallet returns handled, $75. Please remit.", 75),
+    ("Claim adjusting services $1,200. Please remit within 30 days.", 1200),
+    ("Your adjusted balance due is $500.00. Please pay by October 30.", 500),
+    ("We applied the new primer to the deck, $340. Please mail a check.", 340),
+])
+def test_everyday_trade_words_before_a_sum_take_nothing_off(store, settings, body, amount):
+    assert owed(body) == amount
+    drop(store, settings, eml("Hi", body))
+    assert [bill["amount"] for bill in rows(store, settings)] == [amount]
+
+
+@pytest.mark.parametrize("note", [
+    "Paid by card. Declined.", "Paid. Bounced.", "Sent the check for this yesterday. Stopped.", "Already paid. Void.", "Paid. Short.",
+    "Already paid. Not.", "Paid. Reimburse.", "Already paid. Duplicate.", "Paid.\nThanks\nTom\nOne thing\nAnd another\nAnd one more\nIt bounced.",
+])
+def test_a_note_saying_more_in_one_word_keeps_the_bill(store, settings, note):
+    drop(store, settings, passed_on(note))
+    assert [bill["amount"] for bill in rows(store, settings)] == [900]
+
+
+@pytest.mark.parametrize("note", [
+    "Already paid.\n\nThanks,\nTom", "Paid this one yesterday. Thanks Tom", "Paid.\n\n- Tom Reed", "Paid. Just FYI.\n\nBest regards,\nTom",
+])
+def test_the_writers_own_name_under_it_says_nothing_more(store, settings, note):
+    drop(store, settings, passed_on(note))
+    assert rows(store, settings) == []
+
+
+@pytest.mark.parametrize("body", [
+    "Pat,\n\nWe've sent payment for your invoice from the county, $212.00, on your behalf. Please reimburse us by September 30.\n\nLou",
+    "We made a payment of $212.00 for your invoice from the county. Please pay us back by October 20.",
+])
+def test_paying_your_bill_for_you_and_asking_it_back_is_a_bill(store, settings, body):
+    drop(store, settings, eml("County fee", body))
+    assert [bill["amount"] for bill in rows(store, settings)] == [212]
+
+
+@pytest.mark.parametrize("body", [
+    "We raised $500! Venmo @pta to join.",
+    "Everyone chipped in - $20. Venmo me at 555-0142.",
+    "Your check for $900 will be mailed on Friday unless we receive payment instructions to use ACH.",
+    "Please have a check ready: we will be handing you $300 cash for the sale.",
+    "Unless we receive $300.00 in signed change orders by Friday, we will stop.",
+])
+def test_news_that_names_a_sum_is_no_bill(body):
+    assert owed(body) is None
+
+
+@pytest.mark.parametrize("body, amount", [
+    ("Mowed the back lot - $60. Venmo me at 555-0142.", 60),
+    ("Service stops October 30 unless we receive $300.00 in certified funds.", 300),
+    ("Delivery is Thursday. Please have a check ready at delivery, $610.00 total.", 610),
+])
+def test_asking_close_to_the_news_is_still_a_bill(body, amount):
+    assert owed(body) == amount
+
+
+@pytest.mark.parametrize("label", ["Adjustment", "Allowance", "Write-off", "Less"])
+def test_a_deduction_named_right_on_its_sum_is_not_added(label):
+    assert owed(f"Lawn mowed $500. {label} - $50. Please pay.") == 500
+
+
+def test_returns_and_a_dash_name_the_work():
+    assert owed("Monthly returns - $200. Please remit.") == 200

@@ -237,10 +237,18 @@ _PAID_YOURS = when_used(
 )
 
 
+# They paid it for you and want it back: "we paid your invoice from the county, please reimburse us". That is a bill.
+_PAID_FOR_YOU = when_used(
+    r"\breimburs\w*|\bon\s+your\s+behalf\b|\b(?:pay|send|paid)\s+(?:us|me)\s+back\b|"
+    r"\byour\s+(?:invoice|inv)\s+from\s+(?:the\s+)?(?!(?:\d|last\b|jan|feb|mar|apr|may|june?\b|july?\b|aug|sep|oct|nov|dec))[a-z]",
+    re.IGNORECASE,
+)
+
+
 def pays_your_invoice(subject: str, own: str) -> bool:
     """Whether the writer says they have paid, or are paying, an invoice of the reader's company."""
     parts = _parts(subject, own)
-    if any(_DEMANDS.search(part) or _LATE.search(part) for part in parts):
+    if any(_DEMANDS.search(part) or _LATE.search(part) or _PAID_FOR_YOU.search(part) for part in parts):
         return False
     return any(_PAID_YOURS.search(part) and not _NOT_SENT.search(part) for part in parts)
 
@@ -254,18 +262,29 @@ _NOTE_PAID = when_used(
     r"(?:[\s,-]+(?:(?:just\s+)?fyi|for\s+your\s+records|(?:please\s+)?file(?:\s+it)?))?[\s.!]*$",
     re.IGNORECASE,
 )
-# What may stand beside it: a thank-you, or the writer's name.
+# What may stand beside it: a thank-you, or the writer's own name under it. Any other word may say the payment failed
+# ("Declined.", "Bounced."), and then the bill stays.
 _NOTE_BESIDE = when_used(
-    r"^\W*(?:(?:(?i:just\s+)?(?i:fyi|for\s+your\s+records|please\s+file(?:\s+(?:it|this))?|thanks?|thank\s+you|no\s+action\s+needed|best|regards|cheers))|[A-Z][a-z]+)[\s.!,]*$"
+    r"^\W*(?:just\s+)?(?:fyi|for\s+your\s+records|please\s+file(?:\s+(?:it|this))?|thanks?|thank\s+you|no\s+action\s+needed|(?:best|kind)\s+regards|best|regards|cheers)[\s.!,]*$",
+    re.IGNORECASE,
 )
+_SIGNS_OFF = when_used(r"^\W*(?:(?:thanks?|thank\s+you|best\s+regards|kind\s+regards|best|regards|cheers)\b[\s,!.-]*)?", re.IGNORECASE)
 
 
-def note_says_paid(subject: str, own: str) -> bool:
-    """Whether what is written over a forwarded email says that it is paid, and nothing else."""
+def note_says_paid(subject: str, own: str, writer: str = "") -> bool:
+    """Whether what is written over a forwarded email says that it is paid, and nothing else. ``writer``: the sender's name."""
     if not re.match(r"\s*(?:fw|fwd)\s*:", subject or "", re.IGNORECASE):
         return False
-    parts = [part.strip() for part in sentences(_straight(own))[:6]]
-    return any(_NOTE_PAID.search(part) for part in parts) and all(_NOTE_PAID.search(part) or _NOTE_BESIDE.search(part) for part in parts)
+    names = set(re.findall(r"[^\W\d_]{2,}", (writer or "").lower()))
+
+    def signed(part: str) -> bool:
+        words = re.findall(r"[^\W\d_]+", _SIGNS_OFF.sub("", part).lower())
+        return bool(words) and set(words) <= names
+
+    parts = [part.strip() for part in sentences(_straight(own))]
+    if len(parts) > 6 or not any(_NOTE_PAID.search(part) for part in parts):
+        return False
+    return all(_NOTE_PAID.search(part) or _NOTE_BESIDE.search(part) or signed(part) for part in parts)
 
 
 def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
