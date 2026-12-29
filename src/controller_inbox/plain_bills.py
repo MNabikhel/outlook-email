@@ -27,9 +27,18 @@ MOST = 12_000  # characters read of an email or a file: a bill says what it is l
 
 _MARK = r"(?:USD\s?\$?|US\$|\$)\s?"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}(?:\.\d\d)?"
+# Rupees, lakhs and all ("Rs. 1,20,000"), and rand and ringgit with their cents ("R 4,500.00"): the mark is read with the
+# figure, so that no part of one is taken for the sum.
+_MARKED = (
+    r"(?:(?-i:(?<![A-Za-z])Rs\.?|₹)\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|" + _NUMBER + r")|"
+    r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
+    r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
+)
+# A sum never starts inside a longer figure: not after "1," of "1,20,000", nor after the "1 " of "R 1 200.00".
+_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])" + "".join(rf"(?<!{mark}{gap}{digits}[ \u00a0\u202f])" for mark in ("R", "RM") for gap in ("", r"[ \u00a0]") for digits in (r"\d", r"\d\d", r"\d{3}"))
 # With a dollar sign, cents or a thousands mark; or (after a word that says it is money) any whole number of dollars.
-_SUM = r"(?P<sum>" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
-_ANY_SUM = r"(?P<sum>(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
+_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
+_ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
 # Between a word and its sum: a colon, dots, a word or two of its own.
 _THEN = r"(?:[ \t]*\([^()\n]{1,20}\))?[ \t]*(?:(?:is|was|are|of|now|just|only|still|at|to|for|comes|came|the|you|a|total|today)\b[ \t]*){0,4}[:=|.\u2013\u2014_\t -]*"
 _BY_A_DAY = r"[ \t]*(?:(?:by|on|before)\b[ \t:]*)?[^$\n]{3,24}?"
@@ -102,14 +111,26 @@ _OF_AN_ORDER = when_used(r"\border\s+total\b|\bpro[\s-]?forma\s+(?:is\s+)?(?:att
 
 
 def _value(raw: str) -> float:
-    return round(float(re.sub(r"[^\d.]", "", raw)), 2)
+    return round(float(re.sub(r"[^\d.]", "", re.sub(r"^\D+", "", raw))), 2)  # the point of "Rs." is no decimal point
+
+
+# "R" and "RM" are also a letter before a reference: with no thousands mark, only a total or amount label makes it money.
+_LONE_RAND = when_used(r"RM?[ \u00a0]?\d+\.\d\d")
 
 
 def _found(pattern: re.Pattern[str], text: str) -> list[float]:
     out = []
+    labelled: set[int] | None = None
     for match in pattern.finditer(text):
         name = "sum" if match.group("sum") else "sum2"
         at, end = match.span(name)
+        if _LONE_RAND.fullmatch(match.group(name)):
+            if labelled is None:
+                from controller_inbox.extract import labelled_figures
+
+                labelled = labelled_figures(text)
+            if at not in labelled:
+                continue
         before = text[max(0, at - 60) : at].rpartition("\n")[2]
         owed = pattern in (_OWED, _TOTAL)
         lead = text[max(0, match.start() - 30) : match.start()].rpartition("\n")[2] if owed else before

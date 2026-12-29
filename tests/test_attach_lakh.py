@@ -5,6 +5,7 @@ from datetime import date
 
 import pytest
 
+from controller_inbox import plain_bills
 from controller_inbox import table_lookup
 from controller_inbox.extract import extract_fields, extract_text_from_bytes
 from controller_inbox.money import fmt_money, parse_amount, symbol_for
@@ -112,7 +113,7 @@ def test_a_column_of_lists_does_not_add_up_as_lakhs():
     [("Rate R 150.00 per hour. Total due: $150.00", [150.0], "USD"), ("R 1,200.00 USD", [1200.0], "USD"),
      ("Total due: R 150.00 USD", [150.0], "USD"), ("All amounts are in USD.\nTotal due: R 150.00", [150.0], "USD"),
      ("Tax code R 45.00\nTotal due $100.00", [100.0], "USD"), ("Sec. R 12.50 of the code. Total due: €80.00", [80.0], "EUR"),
-     ("Version R12.01\nTotal due: 500.00", [12.01, 500.0], None), ("Total due: R 1,200.00 (about $65.00)", [1200.0, 65.0], "ZAR"),
+     ("Version R12.01\nTotal due: 500.00", [500.0], None), ("Total due: R 1,200.00 (about $65.00)", [1200.0, 65.0], "ZAR"),
      ("Please pay R 450.00. Bank fee $5.00", [450.0, 5.0], "ZAR"), ("Amount due: R 450.00", [450.0], "ZAR")],
 )
 def test_a_bare_r_never_retags_a_sum_marked_otherwise(words, amounts, currency):
@@ -131,8 +132,35 @@ def test_a_cell_marked_usd_beside_an_r_is_dollars(cells):
 
 @pytest.mark.parametrize(
     ("words", "amount", "currency"),
-    [("Rental RM 850.00 is due. Bank fee $5.00", 850.0, "MYR"), ("We charged ZAR 450.00 and a $5.00 fee", 450.0, "ZAR"), ("MYR 99.00 plus $5.00", 99.0, "MYR")],
+    [("We charged ZAR 450.00 and a $5.00 fee", 450.0, "ZAR"), ("MYR 99.00 plus $5.00", 99.0, "MYR")],
 )
 def test_ringgit_and_codes_written_out_are_kept_beside_dollars(words, amount, currency):
     found = extract_fields(words, as_of=DAY)
     assert amount in found.amounts and found.currency_of(amount) == currency
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["The drawings are now Version R12.01. Please pay by October 30.", "Sec. R 12.50 of the code", "Attn RM 12.50", "Form 1040 Schedule R 22.00"],
+)
+def test_a_lone_r_with_no_label_is_no_money(words):
+    assert extract_fields(words, as_of=DAY).amounts == []
+    assert plain_bills.in_mail("Work", words, colleague=False, as_of=DAY) is None
+
+
+@pytest.mark.parametrize(
+    ("words", "amount"),
+    [
+        ("Please pay R 450.00 by October 30.", 450.0), ("Balance due: R450.00. Please remit.", 450.0), ("Please pay R 4,500.00 by October 30.", 4500.0),
+        ("Total due: Rs. 1,20,000. Please pay by October 30.", 120000.0), ("We fixed the roof. Total due: \u20b91,20,000.00. Please pay.", 120000.0),
+        ("You still owe us INR 1,20,000.00. Please pay.", 120000.0), ("Rs 500 is due. Please pay.", 500.0), ("Please pay Rs.20,000 by October 30.", 20000.0),
+    ],
+)
+def test_a_bill_said_in_words_shows_the_whole_sum(words, amount):
+    bill = plain_bills.in_mail("Work", words, colleague=False, as_of=DAY)
+    assert bill is not None and bill.amount == amount
+
+
+@pytest.mark.parametrize("words", ["Please pay $1,20,000 by October 30.", "Please pay R 1 200.00 by October 30.", "Please remit R 450.00."])
+def test_a_sum_that_cannot_be_read_whole_is_not_shown_in_part(words):
+    assert plain_bills.in_mail("Work", words, colleague=False, as_of=DAY) is None

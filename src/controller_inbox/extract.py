@@ -1256,6 +1256,12 @@ def _figure_start(match: re.Match, group: int) -> int:
     return before.start(1) if before else match.start(group)
 
 
+def labelled_figures(text: str) -> set[int]:
+    """Where each figure that stands right after a total or amount label starts, its currency mark included."""
+    found = {_figure_start(m, 1) for m in AMOUNT_WORDS_RE.finditer(text)}
+    return found | {m.start("figure") for pattern in (OWED_RE, _TOTAL_RE, _FINAL_RE, _PLEASE_RE) for m in pattern.finditer(text)}
+
+
 def parse_amount(raw: str) -> float | None:
     """An amount as ExtractedFields keeps it: a float, to the cent (see ``money.parse_amount``)."""
     amount = money.parse_amount(raw)
@@ -2728,13 +2734,12 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         amount = parse_amount(_marked(match, group))
         if amount is not None and 0.01 <= amount <= MAX_AMOUNT:
             read.append((match, group, amount, _currency(match, group)))
-    # Beside sums in another currency, a lone "R" figure with no thousands and no total label is taken for a reference.
+    # A lone "R" or "RM" figure with no thousands mark is money only right after a total or amount label: elsewhere it is
+    # a revision, a section or a room ("Version R12.01").
     firm: set[str] = set()
     stray: set[int] = set()
     if any(mark in _RAND_CODES for *_found, mark in read):
-        labelled = {_figure_start(m, 1) for m in AMOUNT_WORDS_RE.finditer(text)} | {_figure_start(m, 2) for m in in_cells}
-        labelled |= {m.start("figure") for pattern in (OWED_RE, _TOTAL_RE, _FINAL_RE, _PLEASE_RE) for m in pattern.finditer(text)}
-        other = any(mark and mark not in _RAND_CODES for *_found, mark in read)
+        labelled = labelled_figures(text) | {_figure_start(m, 2) for m in in_cells}
         for match, group, _amount, mark in read:
             if mark not in _RAND_CODES:
                 continue
@@ -2742,7 +2747,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
             sign = before.group(1) if before else ""  # "ZAR" and "MYR" written out are never a reference
             if sign not in {"R", "RM"} or _figure_start(match, group) in labelled or _WITH_THOUSANDS.search(match.group(group)):
                 firm.add(mark)
-            elif other and sign == "R":
+            else:
                 stray.add(_figure_start(match, group))
     for match, group, amount, mark in read:
         if _figure_start(match, group) not in stray:
