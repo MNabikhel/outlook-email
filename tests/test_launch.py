@@ -770,6 +770,20 @@ def test_an_environment_another_start_just_made_is_used_not_made_again(launch, m
     assert mark.exists() and handed[0][0] == str(launch.venv_python()) and handed[0][-1] == "--check"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows starts no Python in an environment without pyvenv.cfg")
+def test_an_environment_that_lost_its_settings_file_is_made_again_not_removed_under_its_own_python(launch, monkeypatch):
+    """The launcher found .venv's Python running and used it, but without pyvenv.cfg it is no environment: the folder
+    was removed with that Python in it, and a Python error was all the window said."""
+    shutil.rmtree(launch.VENV)
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", "--symlinks", str(launch.VENV)], check=True)
+    (launch.VENV / "pyvenv.cfg").unlink()
+    monkeypatch.setattr(launch.sys, "executable", str(launch.venv_python()))
+    handed: list = []
+    monkeypatch.setattr(launch, "_hand_over", lambda cmd: handed.append(cmd) or 0)
+    assert launch.create_environment(["--check"]) == 0
+    assert (launch.VENV / "pyvenv.cfg").is_file() and handed[0][0] == str(launch.venv_python())
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="Ctrl+C sent as a signal")
 def test_ctrl_c_during_the_set_up_says_stopped_and_no_traceback(tmp_path):
     import signal
