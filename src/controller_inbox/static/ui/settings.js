@@ -971,7 +971,7 @@ export function createSettings(ctx) {
           h("p", { class: "set-help" }, [row.when, row.reason].filter(Boolean).join(" · ")),
           h("div", null, h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: async (event) => {
             const button = event.currentTarget;
-            if (row.frees && !(await askFirst("Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had."))) return;
+            if (!(await askFirst(row.frees ? "Stop filing mail this way? Held mail filed this way may be let go, and its files will open. Press OK only if you have checked by phone, on a number you already had." : "Stop filing mail this way? Mail it filed is filed again as it reads."))) return;
             save("teaching", `/api/lessons/${encodeURIComponent(row.id)}/forget`, { release: Boolean(row.frees) }, button, { busyText: "Removing…" });
           } }, "Remove"))
         )

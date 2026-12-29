@@ -518,6 +518,8 @@ button.icon { display: inline-grid; place-items: center; width: 30px; height: 30
 .chat-file button { width: 20px; height: 20px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: calc(15px * var(--size)); line-height: 1; }
 .chat-file button:hover { background: var(--chip); color: var(--ink); }
 .chat-file.pending { padding-right: 10px; opacity: 0.7; }
+.chat-file.removed { color: var(--muted); }
+.chat-file.removed button { width: auto; height: auto; padding: 0 6px; border-radius: 999px; font-size: inherit; color: var(--ink); text-decoration: underline; }
 .chat-file.no-text a { color: var(--muted); }
 .chat-form button.attach { align-self: center; color: var(--navy); }
 .chat-form button.attach:hover { background: var(--chip); }

@@ -143,8 +143,13 @@ def test_a_note_for_a_row_that_went_is_still_there_to_copy(page, url, box):  # n
     page.get_by_role("button", name="Save note").click()
     page.wait_for_selector(".month-lost")
     assert "accrued in JE 114" in page.locator(".month-lost").inner_text()
-    page.get_by_role("button", name="Throw it away").click()
+    page.get_by_role("button", name="Throw it away").press("Enter")
     assert page.locator(".month-lost").count() == 0
+    page.keyboard.press("z")  # thrown away by mistake
+    page.wait_for_selector(".month-lost:has-text('accrued in JE 114')")
+    page.locator(".month-lost button").click()
+    page.locator(".toast").get_by_role("button", name="Undo").click()
+    assert "accrued in JE 114" in page.locator(".month-lost").inner_text()
 
 
 @pytest.mark.parametrize("words", ["half a note", ""])

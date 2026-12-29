@@ -19,8 +19,10 @@ and `static/app.css` (the classic pages).
 
 - What a person typed is never lost: not by a reload, a second window or an update.
 - What is under way is said, with what it is doing. A button that was pressed shows it.
-- An action can be undone where it was made; what can't be, asks first. Not there yet: **Clear notes**, a file taken out
-  of a conversation, and **Remove my table** do neither.
+- An action can be undone where it was made; what can't be, asks first. A button that takes away a person's work has an
+  **Undo** (notes, a file in a conversation, a fix on a page, a name on Fraud check, an unsaved month-end note), kept
+  only while CloseDesk or the page is open. Taking a correction back and deleting a conversation ask first. An Undo that
+  trusts someone again asks what adding them asks. Not there yet: **Cancel** on a month-end note drops what was typed.
 - The page doesn't move under the pointer, and the keys stay where they were after an action.
 
 **Words**

@@ -129,11 +129,33 @@ def add_file(
     return {**row, "replaced": names.get(name, sha256) != sha256}
 
 
-def remove_file(store: Store, settings: Settings, chat_id: str, filename: str) -> None:
-    store.remove_chat_file(chat_id, filename)
+def remove_file(store: Store, settings: Settings, chat_id: str, filename: str) -> str:
+    """Take a file out of the conversation and off the disk. The word its Undo asks with (``restore_file``)."""
     path = files_dir(settings, chat_id) / safe_filename(filename)
-    if path.is_file():
+    data = path.read_bytes() if path.is_file() else None
+    gone = store.remove_chat_file(chat_id, filename)
+    if data is not None:
         path.unlink()
+    return store.keep_for_undo("file", (chat_id, filename, data, gone))
+
+
+def restore_file(store: Store, settings: Settings, chat_id: str, token: str) -> None:
+    """Undo of ``remove_file``. ValueError, with words to show, when it can't be put back."""
+    kept = store.kept_for_undo("file", token)
+    if kept is None or kept[0] != chat_id:
+        raise ValueError("That file can't be put back any more. Add it again.")
+    _, filename, data, gone = kept
+    names = [row["filename"] for row in store.chat_files(chat_id)]
+    if filename in names:
+        raise ValueError(f"A file named {filename} has been added since, so the one you removed stays out.")
+    if len(names) >= MAX_FILES:
+        raise ValueError(f"A conversation holds up to {MAX_FILES} files. Remove one first.")
+    if data is not None:
+        folder = files_dir(settings, chat_id)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / safe_filename(filename)).write_bytes(data)
+    store.restore_chat_file(gone)
+    store.undone(token)
 
 
 def delete(store: Store, settings: Settings, chat_id: str) -> None:

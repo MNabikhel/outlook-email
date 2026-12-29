@@ -661,6 +661,32 @@ def forget_sender(store: Store, settings: Settings, sender: str, *, now=None, jo
     return _rechecked(store, settings, job, now)
 
 
+def remove_trust(store: Store, settings: Settings, kind: str, value: str, *, now=None, job=None, asked: bool | None = None) -> tuple[str, str]:
+    """A name taken off the Fraud check lists: what ``trust_domain`` answers, and the word its Undo asks with."""
+    value = value.strip().lower() if kind == "sender" else value.strip().lower().lstrip("@").strip(".")
+    row = next((row for row in store.trust_entries() if row["kind"] == kind and row["value"] == value), None)
+    if kind == "domain":
+        going = trust_domain(store, settings, value, "", now=now, job=job, asked=asked)
+    else:
+        going = forget_sender(store, settings, value, now=now, job=job, asked=asked)
+    return going, store.keep_for_undo("trust", row) if row else ""
+
+
+def restore_trust(store: Store, settings: Settings, token: str, *, now=None, job=None, asked: bool | None = None) -> str:
+    """Undo of ``remove_trust``. Putting trust back can let held mail go as adding it does, so it is asked first the
+    same way."""
+    row = store.kept_for_undo("trust", token)
+    if row is None:
+        raise Invalid(notice="undo-gone")
+    if any(other["kind"] == row["kind"] and other["value"] == row["value"] for other in store.trust_entries()):
+        raise Invalid(notice="trust-there")
+    if row["verdict"] != "fraud" and held_from(store, row["kind"], row["value"]):
+        _not_asked(asked)
+    fraud.restore_trust(store, settings, row, now=now, wait=job is None)
+    store.undone(token)
+    return _rechecked(store, settings, job, now)
+
+
 def _rechecked(store: Store, settings: Settings, job, now) -> str:
     refresh_digest(store, settings)
     return _recheck_behind(store, settings, job, now) if job is not None and fraud.rechecks_waiting(store) else ""
@@ -771,12 +797,23 @@ def findings(store: Store, email: EmailRecord, limit: int = 20) -> list[dict]:
     return store.findings(email.id, limit=limit)
 
 
-def clear_findings(store: Store, email_id: str) -> str:
-    """Forget the notes Ask CloseDesk kept on an email's files."""
+def clear_findings(store: Store, email_id: str) -> tuple[str, str]:
+    """Forget the notes Ask CloseDesk kept on an email's files. What to say, and the word its Undo asks with."""
     if not store.has_email(email_id):
         raise Missing(email_id)
-    store.clear_findings(email_id)
-    return "findings-cleared"
+    return "findings-cleared", store.keep_for_undo("notes", (email_id, store.clear_findings(email_id)))
+
+
+def restore_findings(store: Store, email_id: str, token: str) -> str:
+    """Undo of ``clear_findings``."""
+    if not store.has_email(email_id):
+        raise Missing(email_id)
+    kept = store.kept_for_undo("notes", token)
+    if kept is None or kept[0] != email_id:
+        raise Invalid(notice="undo-gone")
+    store.restore_findings(kept[1])
+    store.undone(token)
+    return "findings-back"
 
 
 # How long after new mail is read the month-end page is worked out: the pages that reload just then go first.

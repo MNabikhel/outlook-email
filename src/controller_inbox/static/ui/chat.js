@@ -508,11 +508,15 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   }
 
   /* The files added to this conversation (in the classic chat): every answer here reads them, so they are named. */
+  // Files taken out of a conversation while this page is open, each with the word its Undo asks with.
+  let takenOut = [];
+
   function renderFiles() {
-    filesBox.hidden = !files.length;
+    const gone = takenOut.filter((each) => each.id === chatId && !files.some((file) => file.name === each.name));
+    filesBox.hidden = !files.length && !gone.length;
     replace(
       filesBox,
-      files.map((file) =>
+      [...files.map((file) =>
         h(
           "li",
           { class: file.text ? "" : "no-text", title: file.text ? null : "No readable text found" },
@@ -520,7 +524,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
           h("a", { href: file.href, target: "_blank", rel: "noopener" }, file.name),
           h("button", { type: "button", title: "Remove from this conversation", "aria-label": `Remove ${file.name}`, onclick: () => removeFile(file) }, icon("x", 12))
         )
-      )
+      ),
+      ...gone.map((each) =>
+        h("li", { class: "removed" }, `Removed ${each.name}`, h("button", { type: "button", class: "file-back", "aria-label": `Undo removing ${each.name}`, dataset: { undo: each.undo }, onclick: (event) => event.detail > 1 || putFileBack(each) }, "Undo"))
+      )]
     );
   }
 
@@ -535,16 +542,35 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     const id = chatId;
     try {
       const reply = await postJSON(`/chats/${encodeURIComponent(id)}/files/${Number(file.n)}/delete`);
+      takenOut.push({ id, name: file.name, undo: reply.undo });
       if (id !== chatId) return;
-      files = reply.files || [];
-      renumber(turns, id, files);
-      renderLog();
-      if (live && live.turns === turns) live.files = files;
-      renderFiles();
-      news(id);
+      filesChanged(id, reply.files || []);
+      // The × went with the file: the keys go to its Undo.
+      if (!document.activeElement || document.activeElement === document.body) filesBox.querySelector(`[data-undo="${reply.undo}"]`)?.focus();
     } catch (error) {
       toast(inSentence(error, () => "That file couldn't be removed."), { tone: "error" });
     }
+  }
+
+  async function putFileBack(gone) {
+    try {
+      const reply = await postJSON(`/chats/${encodeURIComponent(gone.id)}/files/restore`, { undo: gone.undo });
+      takenOut = takenOut.filter((each) => each !== gone);
+      if (gone.id !== chatId) return;
+      filesChanged(gone.id, reply.files || []);
+      filesBox.querySelector(`[aria-label="Remove ${CSS.escape(gone.name)}"]`)?.focus();
+    } catch (error) {
+      toast(inSentence(error, () => "That file couldn't be put back."), { tone: "error" });
+    }
+  }
+
+  function filesChanged(id, now) {
+    files = now;
+    renumber(turns, id, files);
+    renderLog();
+    if (live && live.turns === turns) live.files = files;
+    renderFiles();
+    news(id);
   }
 
   function renderStatus() {

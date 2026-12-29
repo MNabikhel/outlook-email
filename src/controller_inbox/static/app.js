@@ -172,6 +172,8 @@
   const buttonsOf = (form) => $$("button, input[type='submit']", form);
 
   function keysAfter(form, action, button) {
+    // A form that takes something away names where the keys go: to its Undo, and from that back to where it was.
+    if (form.dataset.keys) return { to: form.dataset.keys };
     if (/\/fraud(\/|$)|\/correct$/.test(action.pathname)) return { say: true };
     // Buttons that change the whole page (the sample, new mail, today's digest, the cost codes): to what it says, else its heading.
     // Loading the sample comes back on the dashboard, also when it was pressed in Settings.
@@ -195,9 +197,10 @@
     return { kind, mark, inRow, row, at: sameButtons(kind, mark, inRow).indexOf(control) };
   }
 
-  function giveKeys({ say, same, item, row, kind, mark, inRow, at, restored, back }) {
+  function giveKeys({ say, same, item, row, kind, mark, inRow, at, restored, back, to: named }) {
     let to = null;
-    if (restored !== undefined) {
+    if (named) to = $(named, main);
+    else if (restored !== undefined) {
       const form = $$("tbody form", main).find((one) => actionOf(one).includes(`/${item}/`) && one.elements.bill?.value === restored);
       const there = form?.closest("tr");
       for (let part = there?.closest("details"); part; part = part.parentElement.closest("details")) part.open = true;
@@ -325,7 +328,7 @@
     goTo(place, notice ? after.offsetTop - notice.offsetTop : 0);
     // Out of sight: said where it can be seen, with the Undo the page offers beside it.
     const back = $(".take-back", main);
-    if (said && !(notice && notice.getBoundingClientRect().top >= 0)) toast(said, Math.max(back ? 8000 : 6000, said.length * 60), back && (() => back.requestSubmit()));
+    if (said && !(notice && notice.getBoundingClientRect().top >= 0)) toast(said, Math.max(back ? 8000 : 6000, said.length * 60), back && (() => back.requestSubmit($("button", back))));
   }
   backToPlace();
 
@@ -367,6 +370,11 @@
       away.addEventListener("click", () => {
         delete kept[month][item];
         lost.remove();
+        toast("Note thrown away.", 10000, () => {
+          kept[month][item] = note;
+          $(".main .top").after(lost);
+          away.focus({ preventScroll: true });
+        });
       });
       lost.append(away);
       $(".main .top").after(lost);
@@ -690,11 +698,12 @@
         const domain = form.elements.domain.value.trim().toLowerCase().replace(/^.*@/, "");
         if (form.dataset.heldDomains.split(" ").some((held) => held === domain || held.endsWith(`.${domain}`))) [asks, lets] = [`Trust everyone at @${domain}?`, "Held mail from there may be let go, and its files will open."];
       }
-      if (!asks || form.dataset.sure) return;
+      const plain = !asks && by?.dataset.confirm;
+      if (!(asks || plain) || form.dataset.sure) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       if ($("dialog.sure")) return;
-      sure(`${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
+      sure(plain || `${asks} ${lets} Press OK only if you have checked by phone, on a number you already had.`, by).then((yes) => {
         if (!yes) return;
         form.dataset.sure = "1";
         if (asked) asked.value = "1";
@@ -2069,10 +2078,14 @@
   const fileSize = (bytes) =>
     bytes >= 1e6 ? `${(bytes / 1e6).toFixed(1)} MB` : bytes >= 1e3 ? `${Math.round(bytes / 1e3)} KB` : `${bytes} B`;
 
+  // Files taken out of a conversation while this page is open, each with the word its Undo asks with.
+  let takenOut = [];
+
   function renderFiles() {
     if (!filesRow) return;
     const pending = addingHere();
-    filesRow.hidden = !chatFiles.length && !pending.length;
+    const gone = takenOut.filter((each) => each.id === chatId && !chatFiles.some((file) => file.name === each.name));
+    filesRow.hidden = !chatFiles.length && !pending.length && !gone.length;
     filesRow.innerHTML =
       chatFiles
         .map(
@@ -2082,7 +2095,9 @@
             `<small>${fileSize(file.size)}</small>` +
             `<button type="button" data-file-remove="${file.n}" aria-label="Remove ${escapeHtml(file.name)}" title="Remove">&times;</button></span>`
         )
-        .join("") + pending.map((name) => `<span class="chat-file pending">${escapeHtml(name)}<small>Reading…</small></span>`).join("");
+        .join("") +
+      gone.map((each) => `<span class="chat-file removed">Removed ${escapeHtml(each.name)}<button type="button" data-file-back="${escapeHtml(each.undo)}" aria-label="Undo removing ${escapeHtml(each.name)}">Undo</button></span>`).join("") +
+      pending.map((name) => `<span class="chat-file pending">${escapeHtml(name)}<small>Reading…</small></span>`).join("");
   }
 
   /* The conversation files are added to: the one shown, or a new one. Another shown meanwhile stays on screen. */
@@ -2156,11 +2171,35 @@
 
   async function removeFile(n) {
     const id = chatId;
+    const name = chatFiles.find((file) => String(file.n) === String(n))?.name;
     const response = await fetch(`/chats/${encodeURIComponent(id)}/files/${n}/delete`, { method: "POST", headers: JSON_HEADERS }).catch(() => null);
     if (id !== chatId) return;
     chatHint.textContent = response && response.ok ? "" : "That file couldn't be removed.";
     if (chatHint.textContent) return;
-    chatFiles = (await response.json()).files || [];
+    const reply = await response.json();
+    takenOut.push({ id, name, undo: reply.undo });
+    filesChanged(id, reply.files || []);
+    // The × went with the file: the keys go to its Undo.
+    if (!document.activeElement || document.activeElement === document.body) $(`[data-file-back="${reply.undo}"]`, filesRow)?.focus();
+  }
+
+  async function putFileBack(undo) {
+    const id = chatId;
+    const gone = takenOut.find((each) => each.undo === undo);
+    const response = await fetch(`/chats/${encodeURIComponent(id)}/files/restore`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ undo }) }).catch(() => null);
+    if (id !== chatId) return;
+    if (!response || !response.ok) {
+      chatHint.textContent = (response && (await notTaken(response)).message) || "That file couldn't be put back.";
+      return;
+    }
+    chatHint.textContent = "";
+    takenOut = takenOut.filter((each) => each !== gone);
+    filesChanged(id, (await response.json()).files || []);
+    $(`[aria-label="Remove ${CSS.escape(gone.name)}"]`, filesRow)?.focus();
+  }
+
+  function filesChanged(id, now) {
+    chatFiles = now;
     // Answers link to a file by its place in the list, which changed.
     for (const turn of turns)
       for (const source of turn.sources || [])
@@ -2337,6 +2376,8 @@
       }
       const remove = event.target.closest("[data-chat-delete]");
       if (remove) return deleteChat(remove.dataset.chatDelete);
+      const back = event.target.closest("[data-file-back]");
+      if (back) return event.detail > 1 ? undefined : putFileBack(back.dataset.fileBack);
       const file = event.target.closest("[data-file-remove]");
       // The second click of a double-click lands on the file that moved up.
       if (file) return event.detail > 1 ? undefined : removeFile(file.dataset.fileRemove);

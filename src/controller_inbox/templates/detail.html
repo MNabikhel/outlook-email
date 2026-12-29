@@ -181,7 +181,7 @@
     <h3>Filed by your correction</h3>
     <p>{{ lesson.said }}</p>
     <form method="post" action="/lessons/{{ lesson.id }}/forget"><input type="hidden" name="next" value="/inbox/{{ email.id }}"/>
-      <input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny"{% if lesson.frees %} data-asks="Stop filing mail this way?" data-lets="Held mail filed this way may be let go, and its files will open."{% endif %}>Stop filing mail this way</button></form>
+      <input type="hidden" name="release" value="0" data-asked/><button type="submit" class="ghost tiny"{% if lesson.frees %} data-asks="Stop filing mail this way?" data-lets="Held mail filed this way may be let go, and its files will open."{% else %} data-confirm="Stop filing mail this way? Mail it filed is filed again as it reads."{% endif %}>Stop filing mail this way</button></form>
   </section>
   {% endif %}
 
@@ -193,7 +193,7 @@
       <li>{{ row.text }}{% if row.question or row.at %}<small>{% if row.question %}While answering “{{ row.question }}”{% endif %}{% if row.at %} · {{ row.at | shortdt }}{% endif %}</small>{% endif %}</li>
       {% endfor %}
     </ul>
-    <form method="post" action="/inbox/{{ email.id }}/findings/clear">
+    <form method="post" action="/inbox/{{ email.id }}/findings/clear" data-keys=".take-back button">
       <button type="submit" class="ghost tiny">Clear notes</button>
     </form>
   </section>

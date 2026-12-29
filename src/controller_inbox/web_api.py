@@ -1072,6 +1072,7 @@ def register_workspace(
         taken = next((fix for fix in store.page_fixes(att.id) if fix["id"] == fix_id), None)
         if not store.remove_page_fix(att.id, fix_id):
             raise HTTPException(status_code=404, detail="That fix was already taken back.")
+        undo = store.keep_for_undo("fix", taken) if taken is not None else ""
         if taken is not None and taken["kind"] == "field":
             field = taken["now"]
             email = teach.untaught(store, settings, email, n, field, as_of=board_date())
@@ -1079,13 +1080,30 @@ def register_workspace(
             still = (email.attachments[n - 1].extracted_fields.taught.get(field) or {}) if n <= len(email.attachments) else {}
             if still.get("by") == "you":
                 # An earlier fix of the same field on this file is used again.
-                return {"ok": True, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''), email.attachments[n - 1].extracted_fields)} again, as you showed it before."}
+                return {"ok": True, "undo": undo, "message": f"Taken back. {name} is {teach.shown(field, str(still.get('value') or ''), email.attachments[n - 1].extracted_fields)} again, as you showed it before."}
             if any(t["field"] == field for t in teach.templates(store, email)):
-                return {"ok": True, "message": f"Taken back. {name} is read as the sender's other files taught it."}
-            return {"ok": True, "message": f"Taken back. {name} is read as before, and isn't learnt for this sender."}
+                return {"ok": True, "undo": undo, "message": f"Taken back. {name} is read as the sender's other files taught it."}
+            return {"ok": True, "undo": undo, "message": f"Taken back. {name} is read as before, and isn't learnt for this sender."}
         if taken is not None and taken["kind"] == "text":
-            return {"ok": True, "message": "Fix taken back." + read_fixed(email.id, n)}
-        return {"ok": True, "message": "Fix taken back."}
+            return {"ok": True, "undo": undo, "message": "Fix taken back." + read_fixed(email.id, n)}
+        return {"ok": True, "undo": undo, "message": "Fix taken back."}
+
+    @api.post("/mail/{email_id}/files/{n}/pages/{p}/fixes/restore")
+    def mail_file_fix_restore(email_id: str, n: int, p: int, data_in: dict = Depends(json_body)):
+        """Put back a fix just taken back, as it was, with what it taught."""
+        email, att, _data = page_file(email_id, n)
+        token = str(data_in.get("undo") or "")
+        fix = store.kept_for_undo("fix", token)
+        if fix is None or (fix["attachment_id"], fix["sha256"], fix["page"]) != (att.id, att.sha256, p):
+            raise HTTPException(status_code=409, detail="That can't be put back any more. Make the fix again.")
+        if not store.restore_page_fix(fix):
+            raise HTTPException(status_code=409, detail="That box has been fixed again since, so the earlier fix stays out.")
+        store.undone(token)
+        if fix["kind"] == "field":
+            field, anchor = fix["now"], fix["anchor"] or {}
+            taught = teach.teach_file(store, settings, email, n, field, anchor.get("value") or "", label=anchor.get("label") or "")
+            teach.spread(store, settings, taught.sender_email, not_email=taught.id, as_of=board_date(), forget=field if anchor.get("overrules") else "")
+        return {"ok": True, "message": "Put back." + (read_fixed(email.id, n) if fix["kind"] == "text" else "")}
 
     @api.post("/mail/{email_id}/files/{n}/vision")
     def mail_file_vision(email_id: str, n: int, again: int = 0):
@@ -1415,7 +1433,13 @@ def register_workspace(
     @api.post("/mail/{email_id}/findings/clear")
     def mail_findings_clear(email_id: str):
         with service_errors():
-            notice = services.clear_findings(store, email_id)
+            notice, undo = services.clear_findings(store, email_id)
+        return {**answer(notice), "undo": undo}
+
+    @api.post("/mail/{email_id}/findings/restore")
+    def mail_findings_restore(email_id: str, data: dict = Depends(json_body)):
+        with service_errors():
+            notice = services.restore_findings(store, email_id, str(data.get("undo") or ""))
         return answer(notice)
 
     @api.post("/process")

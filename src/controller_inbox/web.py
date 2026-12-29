@@ -583,7 +583,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "notice_key": request.query_params.get("notice", ""),
             "workspace_url": _in_workspace(request),
             "done_said": _done_said(request.query_params),
-            "take_back": _take_back(request.query_params),
+            "take_back": _take_back(request.query_params, store),
             # The vendors' pages (vendor_page.py): of the sender of an email in a list, by its id.
             "senders_page": lambda: vendor_page.index(store, settings).sender_link,
             # Whether marking this email done takes a bill off Bills to pay.
@@ -1059,7 +1059,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/inbox/{email_id}/findings/clear")
     def findings_clear(email_id: str):
         with service_errors():
-            notice = services.clear_findings(store, email_id)
+            notice, undo = services.clear_findings(store, email_id)
+        return RedirectResponse(f"/inbox/{email_id}?notice={notice}&take={quote(email_id, safe='')}&which={undo}#notes", status_code=303)
+
+    @app.post("/inbox/{email_id}/findings/restore")
+    def findings_restore(email_id: str, token: str = Form("")):
+        try:
+            with service_errors():
+                notice = services.restore_findings(store, email_id, token)
+        except Invalid as refused:
+            notice = refused.notice
         return RedirectResponse(f"/inbox/{email_id}?notice={notice}#notes", status_code=303)
 
     @app.post("/inbox/{email_id}/fraud")
@@ -1111,23 +1120,30 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return RedirectResponse(f"/fraud?notice={notice}", status_code=303)
         return RedirectResponse(f"/fraud?notice={'trust-reported' if verdict == 'fraud' else 'trust-added'}{going}", status_code=303)
 
-    @app.post("/fraud/domain/remove")
-    def fraud_domain_remove(domain: str = Form(...), release: str = Form("")):
+    def name_removed(kind: str, value: str, release: str) -> RedirectResponse:
         try:
-            going = services.trust_domain(store, settings, domain, "", now=board_now(), job=job, asked=release == "1")
+            going, undo = services.remove_trust(store, settings, kind, value, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
         except ValueError:
             return RedirectResponse("/fraud?notice=domain-invalid", status_code=303)
-        return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
+        return RedirectResponse(f"/fraud?notice=trust-removed{going}&take={undo}", status_code=303)
+
+    @app.post("/fraud/domain/remove")
+    def fraud_domain_remove(domain: str = Form(...), release: str = Form("")):
+        return name_removed("domain", domain, release)
 
     @app.post("/fraud/sender/remove")
     def fraud_sender_remove(sender: str = Form(...), release: str = Form("")):
+        return name_removed("sender", sender, release)
+
+    @app.post("/fraud/trust/restore")
+    def fraud_trust_restore(token: str = Form(""), release: str = Form("")):
         try:
-            going = services.forget_sender(store, settings, sender, now=board_now(), job=job, asked=release == "1")
+            going = services.restore_trust(store, settings, token, now=board_now(), job=job, asked=release == "1")
         except Invalid as refused:
             return RedirectResponse(f"/fraud?notice={refused.notice}", status_code=303)
-        return RedirectResponse(f"/fraud?notice=trust-removed{going}", status_code=303)
+        return RedirectResponse(f"/fraud?notice=trust-back{going}", status_code=303)
 
     @app.get("/fraud/log.csv")
     def fraud_log_csv():
@@ -1463,7 +1479,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         rows = store.chat_files(chat_id)
         if not 1 <= n <= len(rows):
             raise HTTPException(status_code=404, detail="No such file in this conversation")
-        chats.remove_file(store, settings, chat_id, rows[n - 1]["filename"])
+        undo = chats.remove_file(store, settings, chat_id, rows[n - 1]["filename"])
+        return JSONResponse({"files": chats.file_cards(store, chat_id), "undo": undo})
+
+    @app.post("/chats/{chat_id}/files/restore")
+    def chat_restore_file(request: Request, chat_id: str, data: dict = Depends(json_body)):
+        require_page(request)
+        known_chat(chat_id)
+        try:
+            chats.restore_file(store, settings, chat_id, str(data.get("undo") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
         return JSONResponse({"files": chats.file_cards(store, chat_id)})
 
     @app.get("/chat/window", response_class=HTMLResponse)
@@ -2246,12 +2272,22 @@ def _done_said(params) -> str:
 _PAID = ("bill-on-hold", "bill-all-on-hold", "bill-lifted", "bill-ok", "bill-none")
 
 
-def _take_back(params) -> dict | None:
+def _take_back(params, store: Store) -> dict | None:
     """The Undo of what the page says was just done: where its form goes and what it sends. ``take`` in the address is
-    the email, ``which`` its bill."""
+    the email, ``which`` its bill, or the word to ask for what was removed. ``keys``: where the keys go once it is undone."""
     notice, email_id = params.get("notice", ""), params.get("take", "")
     if email_id and notice == "needs-me":
         return {"action": f"/inbox/{quote(email_id, safe='')}/needs-me?undo=1&next=/", "fields": {}}
+    if email_id and notice == "findings-cleared":
+        return {"action": f"/inbox/{quote(email_id, safe='')}/findings/restore", "fields": {"token": params.get("which", "")}, "keys": "#notes form button"}
+    if notice in ("trust-removed", "trust-removed-going") and (row := store.kept_for_undo("trust", email_id)):
+        name = f"@{row['value']}" if row["kind"] == "domain" else row["value"]
+        back = {"action": "/fraud/trust/restore", "fields": {"token": email_id}, "keys": f'[aria-label="Remove {name}"]', "asked": True}
+        # Trusting someone held mail is from can let it go: asked first, as when they are added.
+        if row["verdict"] != "fraud" and services.held_from(store, row["kind"], row["value"]):
+            back["asks"] = f"Trust {'everyone at ' if row['kind'] == 'domain' else ''}{name} again?"
+            back["lets"] = "Held mail from there may be let go, and its files will open."
+        return back
     if email_id and notice in _PAID:
         return {"action": "/bills/pay", "fields": {"id": email_id, "bill": params.get("which", ""), "state": "undo"}}
     return None

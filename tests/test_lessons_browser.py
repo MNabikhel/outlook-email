@@ -33,6 +33,7 @@ def test_the_workspace_names_the_correction_and_takes_it_back(site, page, store,
     page.wait_for_selector(".rd-lesson:has-text('because you corrected “New in QuickBooks: 5 tips”')")
     assert page.query_selector(".rd-tag:has-text('Filed as you taught')")
     page.click("button:has-text('Stop filing mail this way')")
+    page.get_by_role("alertdialog").get_by_role("button", name="OK").click()
     page.wait_for_selector(".rd-lesson", state="detached")
     assert store.list_corrections() == [] and "user_trained" not in store.get_email(filed).flags
 
@@ -43,6 +44,7 @@ def test_the_classic_pages_take_a_correction_back(site, page, store, settings, m
     assert "because you corrected" in page.inner_text("#lesson")
     page.goto(f"{site}/settings#teaching")
     page.click("#teaching li:has-text('New in QuickBooks: 5 tips') button")
+    page.get_by_role("alertdialog").get_by_role("button", name="OK").click()
     page.wait_for_url("**/settings?notice=lesson-forgotten*")
     assert page.query_selector("#teaching li") is None
     assert "user_trained" not in store.get_email(filed).flags
