@@ -462,7 +462,10 @@ def in_full(store: Store, settings: Settings, question: str, today: date) -> str
     when, rest = asked.deadline(asked.without_amount(question))
     order, few = asked.order(rest)
     app = _PAY_APP_NAMED.search(rest)
+    from controller_inbox.assistant import _IN_A_CURRENCY
+
     rest = _IN_ALL_WORDS.sub(" ", _PAY_APP_NAMED.sub(" ", asked.without_order(rest)))
+    rest = _IN_A_CURRENCY.sub(" ", rest)  # "what do I owe in euros?": no vendor is called that
     if _SAYS_MORE.search(rest) or _POINTS.search(rest) or not (when or limit or order) and asks_what_is_owed(question):
         return question
     named = [term for term in keywords(rest) if term not in _SHORT_SAYS]

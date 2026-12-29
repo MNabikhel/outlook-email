@@ -12,6 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from controller_inbox.money import MORE_CODES, SIGNS_OF
 from controller_inbox.patterns import when_used
 
 # A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
@@ -858,12 +859,17 @@ class Amount:
         return self.currency is None or self.currency == currency
 
 
-_SIGNS = {"$": "", "us$": "", "usd": "", "ca$": "CAD", "cad": "CAD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP"}
+_SIGNS = {"$": "", "us$": "", "usd": "", "ca$": "CAD", "cad": "CAD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP",
+          "a$": "AUD", "nz$": "NZD", "mx$": "MXN", "aud": "AUD", "nzd": "NZD", "mxn": "MXN", "chf": "CHF", "yen": "JPY", "yuan": "CNY", "rand": "ZAR", "¥": "¥",
+          **{code.lower(): "CNY" if code == "RMB" else code for code in MORE_CODES.split("|")}, **{sign.lower(): code for sign, code in SIGNS_OF.items()}}
+# The signs and codes a question's figure can be written with, the longest first ("HK$" before "$").
+_SIGNED = "|".join(sorted((re.escape(sign) for sign in _SIGNS if not sign.isalpha() or not sign.isascii()), key=len, reverse=True))
+_CODED = "USD|CAD|EUR|GBP|AUD|NZD|MXN|CHF|" + MORE_CODES
 _NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?(?![\d,]*\d)"
 _TIMES = r"\s?(?:k|m|mm|thousand|million|grand)\b"
 _FIGURE = (
-    rf"(?:(?:US\$|CA\$|[$€£]|(?:USD|CAD|EUR|GBP)\b)\s*{_NUMBER}(?:{_TIMES})?(?![a-z]|\s*%)|"
-    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|USD|CAD|EUR|GBP)\b|{_NUMBER}{_TIMES}|"
+    rf"(?:(?:{_SIGNED}|(?:{_CODED})\b)\s*{_NUMBER}(?:{_TIMES})?(?![a-z]|\s*%)|"
+    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|yen|yuan|rand|{_CODED})\b|{_NUMBER}{_TIMES}|"
     # Not "over 30 days", "more than 100 emails", "under 10%", "above 2/3" or a code that starts with figures.
     rf"{_NUMBER}"
     r"(?![a-z]|/\d|-\d+-|\s*(?:%|percent\b|(?:business\s+|working\s+)?(?:days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|seconds?|e-?mails?|messages?|pages?|"

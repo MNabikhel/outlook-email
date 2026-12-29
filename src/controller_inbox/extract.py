@@ -162,14 +162,18 @@ _EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
 # Canadian dollars: "CA$1,200", "C$1,200", "CAD $1,200", "CDN$1,200". With no "$" the figure needs its thousands mark or
 # cents, as "CAD 2024" is a drawing program.
 # Mexican, Australian and New Zealand dollars and Swiss francs are written the same ways.
+# Hong Kong, Singapore, Brazil and the rest too (money.SIGNS_OF, money.VAGUE).
+_SIGN = r"(?:HK|SG?|NT|R)\$|(?:JP|CN)?[¥￥]|[₹₩₪₺₱₫฿₦₽]|(?<![A-Za-z])(?-i:kr|zł|Kč|Rs\.?)"
 _OTHER_MARK = (
-    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD)\s?)\$|"
-    r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))"
+    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|"
+    r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
+    # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
+    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:[0-9]{1,3}(?:[.,'][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2})(?![\w]|[.,]\d))"
 )
-_CODE = r"(?:USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF)"
+_CODE = r"(?:USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF|(?-i:" + money.MORE_CODES + r"))"
 # "3 480,00": thousands apart by a space, read only with its cents.
 _SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2}"
-_MARK = r"(?:USD\s?\$|USD|US\$|\$|EUR|€|GBP|£|" + _OTHER_MARK + ")"
+_MARK = r"(?:USD\s?\$|USD|US\$|" + _OTHER_MARK + r"|\$|EUR|€|GBP|£)"
 # After a currency mark, cents are optional ("$48,000"). Not followed by a further digit group,
 # so "$1,2345" is not read as $1.
 AMOUNT_RE = when_used(
@@ -181,7 +185,7 @@ AMOUNT_RE = when_used(
 # thousands separators or cents.
 _BARE_FIGURE = _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
-AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£]|" + _CODE + r"\b)|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
+AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|" + _CODE + r"\b)|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
 AMOUNT_WORDS_RE = when_used(
     r"\b(?:amount(?:\s+(?:due|payable|owed|owing))?|total(?:\s+(?:amount|invoice))?(?:\s+(?:due|payable|amount))?|balance(?:\s+(?:due|owed|owing))?|grand\s+total|"
     r"net\s+(?:due|payable)|please\s+pay)\s*(?:\(" + _CODE + r"\)\s*)?[:\-]?\s*" + _MARK + r"?\s*"
@@ -1124,26 +1128,31 @@ def _basename(filename: str) -> str:
     return filename.replace("\\", "/").split("/")[-1]
 
 
-_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD)\s?)\$|\$|" + _CODE + r"|[€£])\s*$")
-_MARK_AFTER = when_used(r"(?i)\s*(" + _CODE + r"\b|[€£])")
+_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|\$|" + _CODE + r"|[€£])\s*$")
+_MARK_AFTER = when_used(r"(?i)\s*\(?(?:(?-i:kr)\s*(?=[A-Z]{3}\b))?(" + _CODE + r"\b|[€£円]|(?-i:kr|zł|Kč)(?!\w))")
 # The currency each mark says. A "$" alone is some dollar: the code after it, or what the document says of all its
 # amounts, tells which.
 _CURRENCY_OF = {
     "€": "EUR", "EUR": "EUR", "EURO": "EUR", "EUROS": "EUR", "£": "GBP", "GBP": "GBP", "$": "$", "USD": "USD", "US": "USD", "CAD": "CAD", "CDN": "CAD", "CA": "CAD", "C": "CAD",
     "MXN": "MXN", "MX": "MXN", "AUD": "AUD", "AU": "AUD", "A": "AUD", "NZD": "NZD", "NZ": "NZD", "CHF": "CHF",
+    **{code: code for code in money.MORE_CODES.split("|")}, "RMB": "CNY",
+    **{sign.upper(): code for sign, code in money.SIGNS_OF.items()}, "￥": "¥", "¥": "¥", "KR": "kr", "RS": "Rs", "RS.": "Rs",
 }
 # Those written with a "$": said of a whole document, a "$" alone in it is one of these.
-_DOLLARS = {"CAD", "MXN", "AUD", "NZD"}
+_DOLLARS = {"CAD", "MXN", "AUD", "NZD", "HKD", "SGD", "TWD", "ARS", "CLP", "COP", "UYU", "JMD", "TTD", "BSD", "FJD"}
+# Those that write thousands with a point, "$" or not: "$120.000 CLP" is a hundred and twenty thousand.
+_COMMA_DOLLARS = {"ARS", "CLP", "COP", "UYU"}
 # "All amounts are in Canadian dollars", "Currency: EUR", "Amount (GBP)".
 _STATED_CURRENCY = when_used(
-    r"\b(?:amounts?|prices?|figures|values|totals?|invoiced|payable)\b[^.;\n]{0,30}?\bin\s+(" + _CODE + r"|(?:canadian|australian|new\s+zealand|us)\s+dollars|mexican\s+pesos|swiss\s+francs|euros?|pounds\s+sterling)\b"
+    r"\b(?:amounts?|prices?|figures|values|totals?|invoiced|payable)\b[^.;\n]{0,30}?\bin\s+(" + _CODE + r"|(?:canadian|australian|new\s+zealand|us|hong\s+kong|singapore)\s+dollars|(?:danish|norwegian)\s+(?:kroner?|krone)|swedish\s+kron(?:or|a)|japanese\s+yen|mexican\s+pesos|swiss\s+francs|euros?|pounds\s+sterling)\b"
     r"|\bcurrency\s*[:\-]?\s*(" + _CODE + r")\b"
     r"|\b(?:amount|total|price|balance)(?:\s+due)?\s*\((" + _CODE + r")\)",
     re.IGNORECASE,
 )
 _CURRENCY_WORDS = {
     "CANADIAN DOLLARS": "CAD", "AUSTRALIAN DOLLARS": "AUD", "NEW ZEALAND DOLLARS": "NZD", "US DOLLARS": "USD", "MEXICAN PESOS": "MXN",
-    "SWISS FRANCS": "CHF", "EURO": "EUR", "EUROS": "EUR", "POUNDS STERLING": "GBP", "CDN": "CAD",
+    "SWISS FRANCS": "CHF", "HONG KONG DOLLARS": "HKD", "SINGAPORE DOLLARS": "SGD", "DANISH KRONER": "DKK", "DANISH KRONE": "DKK", "NORWEGIAN KRONER": "NOK",
+    "NORWEGIAN KRONE": "NOK", "SWEDISH KRONOR": "SEK", "SWEDISH KRONA": "SEK", "JAPANESE YEN": "JPY", "RMB": "CNY", "EURO": "EUR", "EUROS": "EUR", "POUNDS STERLING": "GBP", "CDN": "CAD",
 }
 
 
@@ -1153,9 +1162,11 @@ def _currency(match: re.Match, group: int) -> str:
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     after = _MARK_AFTER.match(match.string, match.end(group))
     mark = re.sub(r"\s", "", before.group(1)).upper() if before else ""
-    found = _CURRENCY_OF.get(mark.removesuffix("$") or mark, "")
-    if found in ("", "$") and after:
-        return _CURRENCY_OF[after.group(1).upper()]
+    found = _CURRENCY_OF.get(mark) or _CURRENCY_OF.get(mark.removesuffix("$") or mark, "")
+    if after:
+        named = _CURRENCY_OF[after.group(1).upper()]
+        if found in ("", "$") or named in money.VAGUE.get(found, ()):
+            return named
     return found
 
 
@@ -1169,7 +1180,10 @@ def _currencies(marked: list[tuple[float, str]], text: str) -> dict[str, str]:
     unmarked = said or (marks.pop() if len(marks) == 1 else "")
     out: dict[str, str] = {}
     for amount, mark in marked:
-        currency = (said if said in _DOLLARS else "") if mark == "$" else (mark or unmarked)
+        if mark == "$":
+            currency = said if said in _DOLLARS else ""
+        else:
+            currency = said if said in money.VAGUE.get(mark, ()) else mark or unmarked
         if currency in money.SYMBOLS:
             out.setdefault(f"{amount:.2f}", currency)
     return out
@@ -1181,7 +1195,10 @@ def _marked(match: re.Match, group: int) -> str:
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     after = _MARK_AFTER.match(match.string, match.end(group))
     mark = before.group(1) if before else ""
-    if _CURRENCY_OF.get(re.sub(r"\s", "", mark).upper().removesuffix("$")) in _DOLLARS | {"CHF"}:
+    mark_is = re.sub(r"\s", "", mark).upper()
+    if mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and after.group(1).upper() in _COMMA_DOLLARS):
+        mark = ""
+    elif (_CURRENCY_OF.get(mark_is) or _CURRENCY_OF.get(mark_is.removesuffix("$"))) in (_DOLLARS - _COMMA_DOLLARS) | {"CHF", "CNY", "INR", "JPY", "¥"}:
         mark = "CAD "  # printed with a point, as dollars are, whichever they are and however they are written
     return mark + match.group(group) + (" " + after.group(1) if after and not before else "")
 
@@ -2008,6 +2025,8 @@ def _figure(match: re.Match[str]) -> float | None:
     """The figure after a label, read by the mark before it or the code after it: "Total: 12.500 USD" is 12.50."""
     after = _MARK_AFTER.match(match.string, match.end("figure"))
     raw = match.group("figure")
+    if after and after.group(1).upper() in _COMMA_DOLLARS:
+        raw = raw.lstrip("$ ")  # "$120.000 CLP": thousands, whatever the "$"
     return parse_amount(f"{raw} {after.group(1)}" if after and raw[0].isdigit() else raw)
 
 
@@ -2712,7 +2731,9 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
 def currencies_in(text: str) -> dict[str, str]:
     """The amounts of a text that aren't in dollars, each with its currency, as ``extract_fields`` reads them. Cheap
     for the text that names no other currency, which is nearly all of it."""
-    if not re.search(r"[€£]|\b(?:C(?:A|DN)?|MX|AU?|NZ)\$|\b(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)\b|(?:canadian|australian|zealand)\s+dollars|\beuros?\b|pesos|francs|pounds\s+sterling", text, re.I):
+    if not re.search(
+        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:\bkr\b|zł|Kč|\bRs\b)|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|\b(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)\b|(?-i:\b(?:" + money.MORE_CODES + r")\b)"
+        r"|(?:canadian|australian|zealand|kong|singapore)\s+dollars|\beuros?\b|pesos|francs|pounds\s+sterling|kron|\byen\b", text, re.I):
         return {}
     return extract_fields(text, as_of=date.today()).currencies
 
