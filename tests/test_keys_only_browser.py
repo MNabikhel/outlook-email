@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("playwright")
 
-from controller_inbox import web  # noqa: E402
+from controller_inbox import folder_mail, web  # noqa: E402
 from liveserver import serving  # noqa: E402
 
 PHONE = {"width": 390, "height": 844}
@@ -122,3 +122,28 @@ def test_a_list_of_an_empty_mailbox_says_how_to_bring_mail_in(settings, store, p
         said.wait_for()
         assert "No mail yet" in said.inner_text()
         page.locator("#reader").get_by_role("button", name="Process new mail").wait_for()
+
+
+@pytest.mark.parametrize(
+    "size, path, where",
+    [(WIDE, "/app", "#reader"), (WIDE, "/app/all", "#reader"), (PHONE, "/app", "#list"), (PHONE, "/app/all", "#list"), (WIDE, "/app/month-end", "#reader"), (PHONE, "/app/month-end", "#reader")],
+    ids=["today", "all-mail", "today-phone", "all-mail-phone", "month-end", "month-end-phone"],
+)
+def test_the_buttons_for_a_file_that_couldnt_be_read_work_on_an_empty_mailbox(settings, store, page, monkeypatch, size, path, where):
+    settings.ensure_data_dir()
+    (settings.inbox_incoming / "broken.msg").write_bytes(b"this is not an Outlook file")
+    folder_mail.ingest_folder(store, settings, report={})
+    assert store.counts()["emails"] == 0
+    opened = []
+    monkeypatch.setattr(web, "open_file", opened.append)
+    page.set_viewport_size(size)
+    with serving(web.create_app(settings, store)) as base:
+        page.goto(f"{base}{path}")
+        card = page.locator(f"{where} .not-read")
+        with page.expect_response("**/files-not-read/open"):
+            card.get_by_role("button", name="Open the folder").click()
+        with page.expect_response("**/drop-folder/open"):
+            page.locator(where).get_by_role("button", name="Open the drop folder").click()
+        assert opened == [settings.inbox_failed, settings.inbox_incoming]
+        card.get_by_role("button", name="Take off Today").click()
+        card.wait_for(state="detached")

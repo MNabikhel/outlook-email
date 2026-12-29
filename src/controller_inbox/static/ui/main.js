@@ -685,7 +685,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, todayActions)] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -1115,7 +1115,7 @@ function showOverview() {
   else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
   // With no mail at all there is none to choose: how to bring it in.
-  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key, again);
+  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, todayActions), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 
@@ -1630,9 +1630,11 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
       if (!wanted()) return;
       // A note or tick on its way: asked again, so an answer from before it isn't drawn over it.
       if (quiet && (saves !== monthSaves || sending.size)) return void setTimeout(() => wanted() && showMonthEnd(route, { again, quiet }), 1000);
-      if (quiet && JSON.stringify(data) === drawnFrom) return;
-      drawnFrom = JSON.stringify(data);
-      if (data.empty) return setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key);
+      // With no mail the page is Get started, which also names the files that couldn't be read: one taken off changes it.
+      const drawn = JSON.stringify(data.empty ? [data, S.meta && S.meta.not_read] : data);
+      if (quiet && drawn === drawnFrom) return;
+      drawnFrom = drawn;
+      if (data.empty) return setReader(getStarted(S.meta, todayActions), key);
       document.title = `Month-end: ${data.label} · CloseDesk`;
       S.monthShown = data.month;
       // Drawn again under your hands (a new day): the keys stay where they were, in a note at the same letter.
