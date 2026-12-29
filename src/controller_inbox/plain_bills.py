@@ -486,6 +486,9 @@ _ASKS_TO_BE_PAID = when_used(
 )
 # A balance to be confirmed: without it, the words above are said of some paper sent with a bill.
 _TO_CONFIRM = when_used(r"\b(?:this|balance|audit)\s+confirmation\b|\b(?:confirm|verify)\b[^.!?;]{0,100}?\b(?:balances?|owed|owing|owe)\b", re.IGNORECASE)
+# A bill with its number is let go only by a letter that names the auditors.
+_NAMES_A_BILL = when_used(r"\binvoice\s*(?:no\.?|number|#)?\s*:?\s*[\w-]{0,12}\d", re.IGNORECASE)
+_AUDITORS = when_used(r"\bauditors?\b", re.IGNORECASE)
 _OWED_AT_ALL = when_used(r"\b(?:invoices?|amount\s+due|balance\s+due|you\s+owe|past\s+due|overdue|total\s+due)\b", re.IGNORECASE)
 
 
@@ -503,7 +506,11 @@ def nobody_owes(subject: str, own: str) -> bool:
 def no_bill_yet(own: str) -> bool:
     """Whether a notice says itself that it is no bill: "This is not an assessment yet", "Nothing to pay with this notice"."""
     text = _straight(own)[:MOST]
-    return bool(_NOT_YET_ONE.search(text) or (_NO_REQUEST.search(text) and _TO_CONFIRM.search(text) and not _ASKS_TO_BE_PAID.search(text)))
+    if _NOT_YET_ONE.search(text):
+        return True
+    if not (_NO_REQUEST.search(text) and _TO_CONFIRM.search(text)) or _ASKS_TO_BE_PAID.search(text):
+        return False
+    return bool(_AUDITORS.search(text)) or not _NAMES_A_BILL.search(text)
 
 
 # "Balance: $145.00" on a line of its own: a bill's, also over "leave us a review".

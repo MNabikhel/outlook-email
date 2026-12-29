@@ -213,4 +213,27 @@ def test_an_accrual_beside_a_sum_with_no_dollar_sign_brings_no_word_that_the_bil
     from controller_inbox.mail_words import invoice_to_come
 
     assert not invoice_to_come("November comes to 2,000.00. Please accrue 900.00 for December; the invoice will arrive in January.")
+    assert not invoice_to_come("November comes to 2,000 dollars. Please accrue $900 for December; the invoice will follow.")
     assert invoice_to_come("Please accrue 900.00 for December; the invoice will arrive in January.")
+
+
+@pytest.mark.parametrize("asked", ["due upon receipt", "due in 30 days", "due 15 January", "please pay by Friday"])
+def test_a_monthly_statement_that_bills_one_invoice_keeps_its_sum(store, settings, asked):
+    body = f"Monthly statement\nInvoice 4412 $2,000.00 {asked}\nCurrent balance $0.00"
+    assert any("$2,000.00" in title for title in bills(read(store, settings, body, subject="Your statement")))
+
+
+@pytest.mark.parametrize("name", [
+    "image001.png", "Icon_Electric_4411.pdf", "Banner Supply Dec.pdf", "Logo Works 4411.pdf", "Invoice for signature.pdf", "invoice_4411_signature.pdf", "Minutes.pdf",
+])
+def test_a_scan_sent_with_a_meeting_is_a_bill_whatever_its_name(store, settings, name):
+    assert bills(read(store, settings, REVIEW, subject="Invoice review", files=(INVITE, (name, "application/pdf", b"%PDF-1.4 scan"))))
+
+
+@pytest.mark.parametrize("beside", [
+    "Please confirm receipt and that the balance will be paid this month.", "Please verify the balance on your end before paying.",
+    "Please keep this confirmation for your records.", "A balance confirmation was sent separately.",
+])
+def test_a_numbered_bill_is_kept_beside_a_word_of_confirming(store, settings, beside):
+    body = f"Invoice 4411. Total $2,000.00.\n{beside}\nThe backup is attached; it is for audit purposes only."
+    assert any("4411" in title for title in bills(read(store, settings, body, subject="December services")))

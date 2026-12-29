@@ -2355,14 +2355,15 @@ _BALANCE_SAID = when_used(
     r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*[:=|]?\s*" + _MARK + r"?\s*(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
 )
 
+_PAID_IN = when_used(r"(?i)\b(?:payments?|paid|credits?)\b[^\n\d]{0,40}\d")
 _DUE_ON_A_DAY = when_used(r"(?i)\bdue\b[^\n$]{0,12}?(?:\d{1,2}[/-]\d|\d{4}-\d|\b(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]*\.?\s+\d)")
 
 
 def _settled_statement(text: str) -> bool:
     """A statement whose last balance is 0.00. It says what it is before its first sum: a bill that mentions a statement
-    further down is none, nor is one with a day to pay by."""
+    further down is none, nor is one with a day to pay by. And it lists what was paid, or nothing shows why none is left."""
     first = AMOUNT_RE.search(text)
-    if not _STATEMENT_HEAD.search(text[: min(400, first.start() if first else 400)]) or _DUE_ON_A_DAY.search(text):
+    if not _STATEMENT_HEAD.search(text[: min(400, first.start() if first else 400)]) or _DUE_ON_A_DAY.search(text) or not _PAID_IN.search(text):
         return False
     said = [match.group("figure") for match in _BALANCE_SAID.finditer(text)]
     return bool(said) and parse_amount(said[-1]) == 0

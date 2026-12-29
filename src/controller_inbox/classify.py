@@ -2151,7 +2151,7 @@ def classify_email(
     )
 
 
-_OF_A_MEETING = when_used(r"(?i)\.ics$|(?<![a-z])(?:agenda|minutes|logo|signature|banner|icon)(?![a-z])|^image\d{3}\.\w+$")
+_OF_A_MEETING = when_used(r"(?i)\.ics$|(?<![a-z])agenda(?![a-z])|^(?:logo|signature)\d{0,2}\.(?:png|jpe?g|gif|bmp|svg)$")
 
 _INVOICE_SENT = when_used(r"(?i)\b(?:sent|sending|send|enclosed|here\s+is|here['\u2019]s)\s+(?:you\s+)?(?:the|our|an?|your|my)\s+(?:[\w-]+\s+){0,2}(?:invoice|bill)\b")
 

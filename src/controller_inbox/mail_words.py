@@ -173,7 +173,7 @@ _INVOICE_TO_COME = when_used(r"\b(?:when|once|until|before|after|till)\s+(?:the|
 # "Please accrue $4,200.00 for the legal fees; the invoice will arrive in January."
 _ACCRUE_FOR_IT = when_used(r"\baccrue\b[\s\S]{0,200}?\binvoice\s+(?:will|should)\s+(?:arrive|follow|come)\b", re.IGNORECASE)
 
-_SUM_BESIDE = when_used(r"[$€£]\s?\d|\d[.,]\d\d\b")
+_SUM_BESIDE = when_used(r"[$€£]\s?\d|\d[.,]\d\d\d?\b|\d\s+(?:dollars|euros|pounds)\b", re.IGNORECASE)
 # A bill that is here already, beside something else to accrue.
 _INVOICE_HERE = when_used(r"\b(?:invoice|inv|bill)\s*(?:no\.?|number|#)?\s*[\w/-]{0,12}\d|\b(?:invoice|bill)\s+(?:is\s+)?(?:attached|enclosed)\b|\b(?:please|kindly)\s+(?:pay|remit|settle)\b|\b(?:amount|balance)\s+due\b", re.IGNORECASE)
 
