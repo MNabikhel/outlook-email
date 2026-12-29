@@ -101,3 +101,51 @@ def test_my_pay_to_this_account_and_old_details_on_the_invoice_are_held(body):
 ])
 def test_ordinary_payroll_mail_is_left_alone(body):
     assert _check(body, subject="Pay").level == "none"
+
+
+@pytest.mark.parametrize("body", [
+    "We've switched our collections to a new account manager, Dana. Invoice $4,200.00 attached, due 10/30.",
+    "We have moved our receivables to a new account executive.",
+    "We've moved our accounts receivable to a new account rep, please copy her.",
+    "We've switched our payments to a new bank-grade portal.",
+    "We've moved our collections to a new account and billing system.",
+    "Portal tip: to change the account you pay us to, sign in and choose Settings.",
+    "You can change the account you pay us to at any time in the portal.",
+    "Autopay is on. To update the account you pay us into, visit the customer portal.",
+    "Want to switch the account you pay us into? Visit our website.",
+    "If you need to update the account you pay us into, call us on 02079460958.",
+    "Please update the account you pay us into the accounting system as vendor 7781.",
+    "To change the account you pay us to, sign in. Your account 44100299 is shown there.",
+    "Our account number is now 44100299, please quote it on your invoices.",
+])
+def test_an_account_manager_a_portal_or_a_tip_is_not_a_new_bank(body):
+    assert _check(body).level == "none"
+
+
+@pytest.mark.parametrize("body", [
+    "We've switched our payments to a new bank account.",
+    "We have moved our collections to a new bank, details attached.",
+    "We transferred our receivables to a different account at Truist.",
+    "We've moved our deposits to a new account effective today.",
+    "We've switched our collections to a new account and the details are attached.",
+    "Please update the account you pay us into to 4410029981.",
+    "Kindly change the account you pay us to.\nNew account:\n4410029981",
+])
+def test_a_new_bank_or_a_given_account_is_still_held(body):
+    assert _check(body).level == "high"
+
+
+@pytest.mark.parametrize("name", [
+    "Change of bank holiday hours.pdf", "change of banking hours.pdf", "bank change of address.pdf", "no change of bank.pdf",
+    "Updated payment info - paid invoices.xlsx", "change of bank signatories.pdf", "revised bank account statement.pdf",
+    "Christmas banking change.pdf",
+])
+def test_names_of_other_bank_paper_are_left_alone(name):
+    assert _check("See the attached.", files=[(name, "")]).level == "none"
+
+
+@pytest.mark.parametrize("name", [
+    "new_bank_details_signed.pdf", "Bank change form 2026.pdf", "new bank details from Northwind.pdf", "Change of bank account form (1).pdf",
+])
+def test_a_form_or_copy_of_a_change_is_still_a_call_to_make(name):
+    assert _check("See the attached.", files=[(name, "")]).level == "caution"

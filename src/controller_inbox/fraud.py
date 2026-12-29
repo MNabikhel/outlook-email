@@ -289,12 +289,14 @@ ROUTE_RE = when_used(
     r"\bre-?enrol?l?\s+(?:our|us)\b",
     re.I,
 )
-# A picture or a scan isn't read, but its name can say what it is: "new_bank_details.png". Not a "bank change log".
+# A picture or a scan isn't read, but its name can say what it is: "new_bank_details.png". The change has to be what the
+# name is about, so little may follow it: "change of bank holiday hours" and "bank change log" are something else.
 NAMED_CHANGE_RE = when_used(
-    r"\b(?:(?:new|updated?|revised|changed?|amended)\s+(?:bank(?:ing)?|remittance|ach|wire)\s+(?:account\s+)?(?:details|info(?:rmation)?|"
+    r"(?<!\bno )\b(?:(?:new|updated?|revised|changed?|amended)\s+(?:bank(?:ing)?|remittance|ach|wire)\s+(?:account\s+)?(?:details|info(?:rmation)?|"
     r"account|instructions|letter|form)|(?:new|updated?|revised|changed?|amended)\s+payment\s+(?:details|info(?:rmation)?|instructions)|"
-    r"(?:bank(?:ing)?|remittance)\s+(?:account\s+|details\s+)?change|change\s+of\s+bank(?:ing)?)\b"
-    r"(?!\s+(?:log|report|list|fees?|policy|procedure|audit|template|rec\w*)\b)",
+    r"(?:bank|remittance)\s+(?:account\s+|details\s+)?change|banking\s+(?:account|details)\s+change|change\s+of\s+bank(?:ing)?)"
+    r"(?:\s+(?:account|details|info(?:rmation)?|form|letter|notice|notification|instructions|signed|final|copy|scan(?:ned)?|v?\d{1,8})){0,4}"
+    r"(?:\s+(?:from|for)(?:\s+\w{1,30}){1,5})?\s*$",
     re.I,
 )
 # Words that make a sentence a warning about fraud, so reported claims in it are not the sender's own.

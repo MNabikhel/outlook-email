@@ -49,7 +49,7 @@ def test_news_of_a_payment_made_is_left_alone(store, settings, paper):
     "Kindly note the new account for your payment: 4410029981.",
     "Before you pay, please take note of the updated account: 4410029981.",
     "Please send the funds to Harbor Trust instead, account 4410029981.",
-    "All invoices are now payable to Harbor Group, account 4410029981.",
+    "Please use another bank account for this payment: 4410029981.",
 ])
 def test_a_new_account_to_pay_with_no_bank_word_is_one_to_check(store, settings, body):
     _history(store, settings)
@@ -63,6 +63,15 @@ def test_a_new_account_to_pay_with_no_bank_word_is_one_to_check(store, settings,
     "Please note the new PO 4410029981 on your payment.",
     "Payment for job 4410029981 was received, thank you.",
     "Please pay invoice 4410029981 instead of the draft.",
+    "Your electricity bill: account 4410029981, amount due $233.10, payable to City Power.",
+    "Acct 4410029981: $4,200.00 payable to Northwind on receipt.",
+    "All invoices are now payable to Northwind, please quote account 4410029981.",
+    "Funds for account 4410029981 are payable to Northwind as before.",
+    "The new account 12345678 (site 2) will be billed separately; deposit of $500.00 applies.",
+    "Please quote the new account number 4410029981 with your payment.",
+    "We've updated account 4410029981 with your payment.",
+    "We have opened a new account 4410029981 for your Leeds site; payment terms are unchanged.",
+    "Please send one payment instead of two for account 4410029981.",
 ])
 def test_numbers_of_something_else_are_left_alone(store, settings, body):
     _history(store, settings)

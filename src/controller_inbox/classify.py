@@ -449,15 +449,24 @@ _NOW_ANOTHER = (
     # "Our remittance details are different now". Not "are different for wires than for ACH".
     r"(?<!if )our\s+(?:remittance|remit[- ]to|bank(?:ing)?|payment|ach|wire)\s+(?:account\s+)?(?:details|information|info|instructions|account)\s+"
     r"(?:is|are)\s+(?:now\s+different|different\s+now)\b|"
+    # "Switched our receivables to a new bank". The words after it say it is a bank or an account that is meant, not a
+    # new account manager, account portal, account code or bank holiday calendar.
     r"(?:switch|mov|transferr)(?:ed|ing)\s+our\s+(?:receivables|accounts\s+receivable|collections|deposits|remittances|ach|payments)\s+"
-    r"(?:over\s+)?to\s+(?:a\s+|an\s+)?(?:new|different|another)\s+(?:bank(?:ing\s+partner)?\b(?!\s+(?:holiday|feed|rec\w*|statement))|financial\s+institution|lender|lock\s?box|account)\b|"
+    r"(?:over\s+)?to\s+(?:a\s+|an\s+)?(?:new|different|another)\s+"
+    r"(?:bank(?:ing\s+partner)?|financial\s+institution|lender|lock\s?box|(?:bank\s+)?account)"
+    r"(?=\s*(?:[.;:!,(\n–—]|-\s|$)|\s+(?:at|with|effective|as\s+of|from|starting|ending|number|no\b|today\b|and\s+(?:the\s+)?(?:new\s+)?details\b|"
+    r"(?:this|last|next)\s+(?:week|month|quarter|year)\b|[#*•\d]|[x]{2}))|"
     r"(?:no\s+longer\s+(?:use|bank\s+(?:with|at))|stopped\s+(?:using|banking\s+with))\s+" + _BANK_NAME + r"\b"
     r"(?=[\s\S]{0,200}?\b(?:remit|pay|send|wire|transfer|deposit)\b[^\n]{0,60}?\b(?:account|acct|routing|iban)\b[^\n\d*]{0,12}" + _NUMBER + r")|"
     r"(?<!gl )(?<!ledger )(?<!expense )(?<!your )(?:account|acct)\s+for\s+(?:[\w&'.-]+\s+){0,3}?payments?\s+is\s+now\s+" + _LONG_NUMBER + r"|"
+    # "Amend the account you pay us into", only with the account given: a portal tip says the same and gives none.
     r"(?<!how to )(?:amend|change|update|switch|replace)\s+the\s+(?:bank\s+)?account\s+(?:that\s+)?you\s+(?:currently\s+)?"
-    r"(?:pay\s+us\s+(?:in)?to|(?:send|remit)\s+(?:our\s+(?:money|payments?)|payments?\s+to\s+us)\s+to)\b|"
+    r"(?:pay\s+us\s+(?:in)?to|(?:send|remit)\s+(?:our\s+(?:money|payments?)|payments?\s+to\s+us)\s+to)\b"
+    r"(?=[\s\S]{0,100}?(?<!your )\b(?:details|account|acct|number|iban|to)\b[^\d*•]{0,12}" + _LONG_NUMBER + r")|"
     r"updated?\s+our\s+account\s+(?:number\s+)?to\s+" + _LONG_NUMBER + r"|"
-    r"our\s+(?:bank\s+)?account\s+number\s+is\s+now\s+" + _LONG_NUMBER + r"|"
+    # A customer gives their own number this way too: "please quote it on your invoices".
+    r"our\s+(?:bank\s+)?account\s+number\s+is\s+now\s+" + _LONG_NUMBER
+    + r"(?![^.!?\n]{0,60}?\b(?:quot(?:e|ing)\b|on\s+(?:your\s+|all\s+)?(?:invoices|orders|statements)\b|as\s+(?:a\s+|the\s+)?reference\b))|"
     r"(?:bank(?:ing)?|remittance)\s+(?:account|details|information|info)\s+(?:printed\s+|shown\s+)?(?:on|in)\s+(?:the|our|that|this)\s+"
     r"(?:invoice|bill|pdf)\s+(?:is|are)\s+(?:old|out\s+of\s+date|outdated|wrong|incorrect)\b"
 )
