@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import calendar_events as cal
+from controller_inbox import folder_mail
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.web import create_app
 from helpers import PAGE
@@ -1301,3 +1302,11 @@ def test_a_meeting_on_the_first_or_last_date_there_is_still_opens(store, setting
         [meeting] = [row["id"] for row in conn.execute("SELECT id FROM meetings")]
     opened = TestClient(create_app(settings, store)).get(f"/api/calendar/{meeting}", headers=PAGE)
     assert opened.status_code == 200 and [mail["id"] for mail in opened.json()["related"]] == [email.id]
+
+
+@pytest.mark.parametrize("start", ["20250310T150000Z", "20351003T150000Z", "20260105T150000Z"])
+def test_a_dropped_meeting_from_long_ago_or_far_off_is_titled_by_it(tmp_path, start):
+    """Outside the days the calendar keeps, it was titled by the file's name ("meeting (3)")."""
+    path = tmp_path / "meeting (3).ics"
+    path.write_text(_ics(_event("UID:old", "SUMMARY:Year-end audit kickoff", f"DTSTART:{start}", f"DTEND:{start}")))
+    assert folder_mail._standalone(path).subject == "Year-end audit kickoff"
