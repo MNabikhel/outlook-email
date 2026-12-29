@@ -1304,9 +1304,21 @@ def test_a_meeting_on_the_first_or_last_date_there_is_still_opens(store, setting
     assert opened.status_code == 200 and [mail["id"] for mail in opened.json()["related"]] == [email.id]
 
 
-@pytest.mark.parametrize("start", ["20250310T150000Z", "20351003T150000Z", "20260105T150000Z"])
-def test_a_dropped_meeting_from_long_ago_or_far_off_is_titled_by_it(tmp_path, start):
-    """Outside the days the calendar keeps, it was titled by the file's name ("meeting (3)")."""
+@pytest.mark.parametrize(
+    "when",
+    [
+        ("DTSTART:20250310T160000Z", "DTEND:20250310T170000Z", "RRULE:FREQ=WEEKLY;COUNT=2"),
+        ("DTSTART;VALUE=DATE:20250310", "RRULE:FREQ=MONTHLY;UNTIL=20250610"),
+        (),
+        ("DTSTART:next Tuesday",),
+        ("DTSTART:20280914T160000Z", "RRULE:FREQ=WEEKLY"),
+    ],
+    ids=["a-series-that-ended", "an-all-day-series-that-ended", "no-start", "a-start-that-cant-be-read", "a-series-that-starts-far-off"],
+)
+def test_a_dropped_file_with_no_date_the_calendar_shows_is_titled_by_its_meeting(tmp_path, when):
+    """A repeating meeting with no date in the days the calendar keeps, and a meeting with no start it can read,
+    put nothing on the calendar: the file was titled by its name ("meeting (3)"). (A meeting held once is on the
+    calendar however old it is, and was titled by it before.)"""
     path = tmp_path / "meeting (3).ics"
-    path.write_text(_ics(_event("UID:old", "SUMMARY:Year-end audit kickoff", f"DTSTART:{start}", f"DTEND:{start}")))
+    path.write_text(_ics(_event("UID:old", "SUMMARY:Year-end audit kickoff", *when)))
     assert folder_mail._standalone(path).subject == "Year-end audit kickoff"

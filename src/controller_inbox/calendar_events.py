@@ -136,8 +136,9 @@ def from_ics(
 
 
 def title_of(data: bytes) -> str:
-    """The first title a calendar file gives a meeting, whenever it is: one long past, or further off than the calendar
-    shows, names the file all the same. "" for a file that holds no meeting of its own (a reply, a proposed time)."""
+    """The first title a calendar file gives a meeting, for a file that puts nothing on the calendar: a repeating
+    meeting with no date in the days it keeps, or a meeting with no start that can be read. "" for a file that holds
+    no meeting of its own (a reply, a proposed time)."""
     lines = _unfolded(bytes(data[:MAX_ICS_BYTES]).decode("utf-8", "replace"))
     if any(name == "METHOD" and value.upper() in NOT_MEETINGS for name, _params, value in lines):
         return ""
