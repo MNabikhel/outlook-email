@@ -24,6 +24,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from controller_inbox.money import SIGNS_OF
 from controller_inbox import memo, tables, totals
 from controller_inbox.documents import HIDDEN_ROW, MARKER_RE
 from controller_inbox.patterns import when_used
@@ -2001,8 +2002,10 @@ def _worked(
 
 
 # The sign or code an amount is written with, and the sign that stands for a code.
-_SIGN = when_used(r"[$€£¥]|\b" + tables.CURRENCY_CODES + r"\b")
-_SIGNS = {"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥"}
+# "HK$" and "R$" are read whole: their "$" is no US dollar.
+_SIGN = when_used(r"(?:US|CA?|MX|AU?|NZ|HK|SG?|NT|R)\$|[$€£¥₹₩₪₺₱₫฿₦₽]|zł|Kč|\bkr\b|\b" + tables.CURRENCY_CODES + r"\b")
+_SIGNS = {"USD": "$", "US$": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "CA$": "CAD", "C$": "CAD", "MX$": "MXN", "A$": "AUD", "AU$": "AUD", "NZ$": "NZD",
+          **SIGNS_OF, "JP¥": "¥"}
 _CURRENCY_HEADING = when_used(r"(?:\w+\s+)?(?:currency|curr|cur|ccy)\.?(?:\s+code)?", re.I)
 # A column that says it is in one currency, whatever the row's own is: "Amount (USD)", "Base amount", "Home equivalent".
 _ONE_CURRENCY = when_used(r"[$€£¥]|\b(?:" + tables.CURRENCY_CODES + r"|base|home|reporting|functional|converted|equiv(?:alent)?|rate)\b", re.I)
