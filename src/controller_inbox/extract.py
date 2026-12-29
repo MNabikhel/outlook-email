@@ -168,8 +168,14 @@ _LAKHS = r"[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}(?:\.[0-9]{2})?"
 # Mexican, Australian and New Zealand dollars and Swiss francs are written the same ways.
 # Hong Kong, Singapore, Brazil and the rest too (money.SIGNS_OF, money.VAGUE).
 _SIGN = r"(?<![A-Za-z])(?:HK|SG?|NT|R)\$|(?:JP|CN)?[¥￥]|[₹₩₪₺₱₫฿₦₽]|(?<![A-Za-z])(?-i:kr|zł|Kč|Rs\.?)"
+# Rand and ringgit: "R 1,200.00", "RM450.00". Only before a figure with its cents, and not one like "R1.10" (a revision)
+# or "RM 101" (a room). "R 1 200.00" is left alone rather than read as 1.
+_RAND = (
+    r"(?<![A-Za-z0-9.])(?-i:RM|R)(?=[ \u00a0]?(?:[0-9]{1,3}(?:,[0-9]{3})+\.[0-9]{2}|[0-9]{1,3}(?:\.[0-9]{3})+,[0-9]{2}|"
+    r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2}|[0-9]{2,}\.[0-9]{2}|[0-9]+,[0-9]{2})(?![0-9]|[.,][0-9]))"
+)
 _OTHER_MARK = (
-    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|"
+    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|" + _RAND + r"|"
     r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
     # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
     r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:" + _LAKHS + r"|[0-9]{1,3}(?:[.,'][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2})(?![\w]|[.,]\d))"
@@ -1138,7 +1144,7 @@ def _basename(filename: str) -> str:
     return filename.replace("\\", "/").split("/")[-1]
 
 
-_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|\$|" + _CODE + r"|[€£])\s*$")
+_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|(?<![A-Za-z0-9.])(?-i:RM|R)|\$|" + _CODE + r"|[€£])\s*$")
 # "$1,200.00 (NZD)" are New Zealand dollars. "$1,200.00 (HKD 9,360.00)" are not Hong Kong's: the code goes with the figure after it.
 _MARK_AFTER = when_used(
     r"(?i)(?:[^\S\n]*|\s*\((?=" + _CODE + r"\s*\))|\s*(?=(?:" + _KNOWN_CODE + r")\b(?!\s*[$€£]?\s?\d)|[€£])|" + _ALONE_BELOW + r")"
@@ -1149,7 +1155,7 @@ _CURRENCY_OF = {
     "€": "EUR", "EUR": "EUR", "EURO": "EUR", "EUROS": "EUR", "£": "GBP", "GBP": "GBP", "$": "$", "USD": "USD", "US": "USD", "CAD": "CAD", "CDN": "CAD", "CA": "CAD", "C": "CAD",
     "MXN": "MXN", "MX": "MXN", "AUD": "AUD", "AU": "AUD", "A": "AUD", "NZD": "NZD", "NZ": "NZD", "CHF": "CHF",
     **{code: code for code in money.MORE_CODES.split("|")}, "RMB": "CNY",
-    **{sign.upper(): code for sign, code in money.SIGNS_OF.items()}, "￥": "¥", "¥": "¥", "KR": "kr", "RS": "Rs", "RS.": "Rs",
+    **{sign.upper(): code for sign, code in money.SIGNS_OF.items()}, "￥": "¥", "¥": "¥", "KR": "kr", "RS": "Rs", "RS.": "Rs", "R": "ZAR", "RM": "MYR",
 }
 # Those written with a "$": said of a whole document, a "$" alone in it is one of these.
 _DOLLARS = {"CAD", "MXN", "AUD", "NZD", "HKD", "SGD", "TWD", "ARS", "CLP", "COP", "UYU", "JMD", "TTD", "BSD", "FJD"}
@@ -1213,7 +1219,7 @@ def _marked(match: re.Match, group: int) -> str:
     after = _MARK_AFTER.match(match.string, match.end(group))
     mark = before.group(1) if before else ""
     mark_is = re.sub(r"\s", "", mark).upper()
-    if mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and after.group(1).upper() in _COMMA_DOLLARS):
+    if mark_is in {"R", "RM"} or mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and after.group(1).upper() in _COMMA_DOLLARS):
         mark = ""
     elif (_CURRENCY_OF.get(mark_is) or _CURRENCY_OF.get(mark_is.removesuffix("$"))) in (_DOLLARS - _COMMA_DOLLARS) | {"CHF", "CNY", "INR", "JPY", "¥"}:
         mark = "CAD "  # printed with a point, as dollars are, whichever they are and however they are written
@@ -2776,7 +2782,7 @@ def currencies_in(text: str) -> dict[str, str]:
     """The amounts of a text that aren't in dollars, each with its currency, as ``extract_fields`` reads them. Cheap
     for the text that names no other currency, which is nearly all of it."""
     if not re.search(
-        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:(?<![A-Za-z])(?:kr|Rs)(?![A-Za-z])|zł|Kč)|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?<![A-Za-z])(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)(?![A-Za-z])|(?-i:(?<![A-Za-z])(?:" + money.MORE_CODES + r")(?![A-Za-z]))"
+        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:(?<![A-Za-z])(?:kr|Rs)(?![A-Za-z])|zł|Kč|(?<![A-Za-z0-9.])RM?(?=[ \u00a0]?[0-9]))|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?<![A-Za-z])(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)(?![A-Za-z])|(?-i:(?<![A-Za-z])(?:" + money.MORE_CODES + r")(?![A-Za-z]))"
         r"|(?:canadian|australian|zealand|kong|singapore)\s+dollars|\beuros?\b|pesos|francs|pounds\s+sterling|kron|\byen\b", text, re.I):
         return {}
     return extract_fields(text, as_of=date.today()).currencies

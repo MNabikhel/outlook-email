@@ -53,3 +53,18 @@ def test_room_numbers_and_revisions_are_not_rand():
     text = extract_text_from_bytes("rooms.csv", "", csv.encode())
     [table] = table_lookup.tables_in(text)
     assert table.kinds["Room"] == "text"
+
+
+@pytest.mark.parametrize(
+    ("written", "amount", "currency"),
+    [("R 1,200.00", 1200.0, "ZAR"), ("R1,200.00", 1200.0, "ZAR"), ("R450.00", 450.0, "ZAR"), ("R 1 200,00", 1200.0, "ZAR"),
+     ("RM1,200.00", 1200.0, "MYR"), ("RM 88.50", 88.5, "MYR")],
+)
+def test_a_total_due_in_rand_or_ringgit_is_read(written, amount, currency):
+    found = extract_fields(f"Invoice INV-9\nTotal due: {written}\n", as_of=DAY)
+    assert found.amounts == [amount] and found.currency_of(amount) == currency
+
+
+@pytest.mark.parametrize("words", ["Drawing R1.10 and R2.00", "Meet in RM 101", "Model R 2026", "R 1 200.00", "Ref TR 45.00", "Part R-100"])
+def test_revisions_and_rooms_are_no_sum(words):
+    assert extract_fields(words, as_of=DAY).amounts == []
