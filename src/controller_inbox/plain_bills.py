@@ -85,7 +85,7 @@ _RATE_AFTER = when_used(
 
 
 # "We have not received your dues of $650.00", "please arrange payment of my fee of $390": that sum didn't come.
-_NOT_IN = when_used(r"\bpayment\s+of\s+(?:my|our)\s+(?=fee|bill|invoice|balance|premium)|\b(?:not|never|(?:has|have)n't)\s+(?:yet\s+)?(?:been\s+)?(?:received|paid)\b", re.IGNORECASE)
+_NOT_IN = when_used(r"\bpayment\s+of\s+(?:my|our)\s+(?=fee|bill|invoice|balance|premium)|\bunless\s+(?:we\s+are\s+paid|(?:we\s+(?:receive|get)\s+)?(?:(?:your|the|a|full)\s+)?payment\s+of)\b|\b(?:not|never|(?:has|have)n't)\s+(?:yet\s+)?(?:been\s+)?(?:received|paid)\b", re.IGNORECASE)
 
 _BEFORE_THIS = when_used(r"\b(?:previous|prior|opening|beginning)\s+$", re.IGNORECASE)  # the "balance" of last month
 _AFTER_THIS = when_used(r"\bafter\s+(?:(?:this\s+)?payment|this\s+instal+ment)\b", re.IGNORECASE)  # "Remaining policy balance after payment": what comes later
@@ -299,7 +299,7 @@ _PAY_ME = when_used(
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + _JUST_THAT + r"|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
-    r"\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
+    r"\bunless\s+(?:we\s+(?:receive|get|are\s+paid)\s+(?:(?:(?:your|the|a|full)\s+)?(?:payment|check)\b|(?:the\s+)?(?=\$\s?\d))|(?:(?:your|the|a|full)\s+)?payment\b(?:[^.\n]|\.(?=\d)){0,60}?\breceived\b)|\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"
     r"\b(?:within|in|terms?:?)\s+(?:\d\d|ten|fifteen|twenty|thirty|forty-?five|sixty)\s+days\b|^[^\w\n]*(?:\d\d|thirty|fifteen|ten)\s+days\W*$|[,;]\s*(?:thirty|fifteen|ten|30|15|10)\s+days\b",
     re.IGNORECASE | re.MULTILINE,
@@ -665,6 +665,20 @@ def _said_by_itself(own: str, as_of: date) -> str | None:
     return days.pop() if len(days) == 1 else None
 
 
+_MONTH_DAY = r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b"
+_UNLESS_PAID = r"\bunless\s+(?:we\s+(?:receive|are\s+paid|get)|(?:\w+\s+)?payment)\b"
+
+
+def _stops_on(text: str, as_of: date) -> set[str]:
+    """The days on which something stops unless it is paid by then."""
+    from controller_inbox.extract import _ANY_DATE, parse_due_date
+
+    day = "(?:" + _ANY_DATE + "|" + _MONTH_DAY + ")"
+    before = r"\b(?:on|by|before|effective)\s+(?P<day>" + day + r")\s+" + _UNLESS_PAID
+    after = _UNLESS_PAID + r"(?:[^.]|\.(?=\d)){0,60}?\b(?:by|before)\s+(?P<day>" + day + ")"
+    return {parse_due_date(match.group("day"), as_of=as_of) for pattern in (before, after) for match in re.finditer(pattern, text, re.IGNORECASE)} - {None}
+
+
 def day_to_pay(own: str, *, as_of: date) -> str | None:
     """The one day a bill in plain words wants its money by, or None when it names none, or several."""
     from controller_inbox.extract import _ANY_DATE, parse_due_date, within_days
@@ -684,6 +698,8 @@ def day_to_pay(own: str, *, as_of: date) -> str | None:
     days = [(one.weight, one.day) for one in days_said(own, as_of=as_of) if _FOR_PAYING.search(one.sentence) and (one.weight > 1 or _PAY_WORD.search(one.sentence))
             and not re.search(r"(?i)\bdue\s+(?:for|to\s+be)\s+(?:collect|deliver|install|inspect|servic)", one.sentence)]
     top = {day for weight, day in days if weight == max(days)[0]}
+    if not top:  # "Cancelled on October 24 unless we receive it": the day it stops is the last day to pay
+        top = _stops_on(" ".join(_straight(own)[:MOST].split()), as_of)
     return top.pop() if len(top) == 1 else None
 
 

@@ -32,3 +32,32 @@ def test_a_dash_before_the_sum_is_not_a_minus(body, amount):
 ])
 def test_a_minus_is_still_no_bill(body):
     assert owed(body) is None
+
+
+@pytest.mark.parametrize("body, amount", [
+    ("Policy CP-44812 will be cancelled on October 24 unless we receive $2,040.00.", 2040),
+    ("Your service will be suspended on October 18 unless payment of $245.10 is received.", 245.10),
+    ("We will file a lien on October 31 unless we are paid the $7,400.00 owed for the September work.", 7400),
+    ("Your coverage ends October 30 unless we receive your payment of $118.00.", 118),
+])
+def test_what_happens_unless_it_is_paid_is_a_bill(body, amount):
+    assert owed(body) == amount
+
+
+@pytest.mark.parametrize("body", [
+    "Your plan renews at $99.00 unless we receive your cancellation by October 20.",
+    "The $300.00 booking is released unless we receive your signed form.",
+    "Your card on file will be charged $45.00 unless we receive payment another way.",
+])
+def test_unless_something_else_arrives_is_no_bill(body):
+    assert owed(body) is None
+
+
+@pytest.mark.parametrize("body, day", [
+    ("Policy CP-44812 will be cancelled on October 24 unless we receive $2,040.00.", "2026-10-24"),
+    ("Your service will be suspended on October 18 unless payment of $245.10 is received.", "2026-10-18"),
+    ("Unless we receive payment of $500.00 by Oct 30, service stops.", "2026-10-30"),
+    ("Payment is due November 1. Service stops on November 10 unless we receive $40.00.", "2026-11-01"),
+])
+def test_the_day_it_stops_is_the_day_to_pay(body, day):
+    assert plain_bills.day_to_pay(body, as_of=SENT) == day
