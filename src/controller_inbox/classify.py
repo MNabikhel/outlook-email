@@ -1812,7 +1812,9 @@ def classify_document(
         if payapp.is_ours(app, own_domains):
             return Classification(DocumentType.AR_INVOICE, 0.9, ["your own pay application"])
         return Classification(DocumentType.AP_INVOICE, 0.9, ["a pay application"])
-    if DocumentType.AP_INVOICE in scores and _meeting_about_bills(subject, body) and not _FILE_OF_A_BILL.search(filename) and not _has_a_figure(extracted_text):
+    if DocumentType.AP_INVOICE in scores and _meeting_about_bills(subject, body) and not _FILE_OF_A_BILL.search(filename) and not (
+        _has_a_figure(extracted_text) or _PAPER_OF_A_BILL.search(extracted_text)
+    ):
         scores.pop(DocumentType.AP_INVOICE)  # the agenda of a meeting about invoices, or the invitation itself
     if DocumentType.AP_INVOICE in scores and (only_mentions_an_invoice(subject, body, own_file=True) or mail_words.invoice_to_come(body) or plain_bills.no_bill_yet(own_words(normalize_text(body))) or (extracted_text.strip() and not _BILL_WORD.search(subject) and _names_no_bill(subject, own_words(normalize_text(body))))):
         # A logo on an out-of-office reply, a newsletter's PDF: "invoice" is only in the email's words.
@@ -2153,6 +2155,10 @@ def classify_email(
 
 _FILE_OF_A_BILL = when_used(r"(?i)(?<![a-z])(?:inv|invoice|bill)(?![a-z])")
 
+# What a bill's own page says, also where its total has no cents: "Bill to", "Amount: 2000", "Please remit to".
+_PAPER_OF_A_BILL = when_used(r"(?i)\b(?:tax\s+invoice|bill(?:ed)?\s+to|remit(?:tance)?\s+to|please\s+remit)\b|\b(?:total|amount|balance)(?:\s+due)?\s*[:=|]?\s*\d")
+_INVOICE_SENT = when_used(r"(?i)\b(?:sent|sending|send|enclosed|here\s+is|here['\u2019]s)\s+(?:you\s+)?(?:the|our|an?|your|my)\s+(?:[\w-]+\s+){0,2}(?:invoice|bill)\b")
+
 
 def _has_a_figure(text: str) -> bool:
     """Whether a text names an invoice number or a sum."""
@@ -2164,7 +2170,7 @@ def _has_a_figure(text: str) -> bool:
 def _says_one_is_here(own: str) -> bool:
     from controller_inbox.extract import ATTACHMENT_MENTION_RE
 
-    return bool(_SENDS_INVOICE_RE.search(own) or ATTACHMENT_MENTION_RE.search(own) or mail_words.sends_a_bill(own))
+    return bool(_SENDS_INVOICE_RE.search(own) or _INVOICE_SENT.search(own) or ATTACHMENT_MENTION_RE.search(own) or mail_words.sends_a_bill(own))
 
 
 def _meeting_about_bills(subject: str, body: str) -> bool:

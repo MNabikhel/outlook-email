@@ -149,6 +149,10 @@ def test_putting_a_trusted_domain_back_asks_when_held_mail_is_from_it(site, page
     assert "Trust everyone at @" in box.inner_text() and "phone" in box.inner_text()
     box.get_by_role("button", name="Cancel").click()
     assert loaded.trust_entries() == [] and held in loaded.held_ids()
+    page.locator("form.take-back button").click()
+    page.get_by_role("alertdialog").get_by_role("button", name="OK").click()
+    page.get_by_role("button", name=f"Remove @{domain}", exact=True).wait_for()
+    assert [row["value"] for row in loaded.trust_entries()] == [domain]
 
 
 def test_taking_a_correction_back_asks_first_in_both_views(site, page, store, settings, mail):

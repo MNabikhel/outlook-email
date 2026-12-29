@@ -165,7 +165,7 @@ _EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
 # cents, as "CAD 2024" is a drawing program.
 # Mexican, Australian and New Zealand dollars and Swiss francs are written the same ways.
 # Hong Kong, Singapore, Brazil and the rest too (money.SIGNS_OF, money.VAGUE).
-_SIGN = r"(?:HK|SG?|NT|R)\$|(?:JP|CN)?[¥￥]|[₹₩₪₺₱₫฿₦₽]|(?<![A-Za-z])(?-i:kr|zł|Kč|Rs\.?)"
+_SIGN = r"(?<![A-Za-z])(?:HK|SG?|NT|R)\$|(?:JP|CN)?[¥￥]|[₹₩₪₺₱₫฿₦₽]|(?<![A-Za-z])(?-i:kr|zł|Kč|Rs\.?)"
 _OTHER_MARK = (
     r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|"
     r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
@@ -1151,6 +1151,7 @@ _CURRENCY_OF = {
 }
 # Those written with a "$": said of a whole document, a "$" alone in it is one of these.
 _DOLLARS = {"CAD", "MXN", "AUD", "NZD", "HKD", "SGD", "TWD", "ARS", "CLP", "COP", "UYU", "JMD", "TTD", "BSD", "FJD"}
+_MORE = set(money.MORE_CODES.split("|"))
 # Those that write thousands with a point, "$" or not: "$120.000 CLP" is a hundred and twenty thousand.
 _COMMA_DOLLARS = {"ARS", "CLP", "COP", "UYU"}
 # "All amounts are in Canadian dollars", "Currency: EUR", "Amount (GBP)".
@@ -1176,7 +1177,8 @@ def _currency(match: re.Match, group: int) -> str:
     found = _CURRENCY_OF.get(mark) or _CURRENCY_OF.get(mark.removesuffix("$") or mark, "")
     if after:
         named = _CURRENCY_OF[after.group(1).upper()]
-        if found in ("", "$") or named in money.VAGUE.get(found, ()):
+        # After a "$", only a code of dollars or one long known: "$1,200.00 PHP development", "$450.00 CRC Brakleen".
+        if not found or (found == "$" and (named in _DOLLARS or named not in _MORE)) or named in money.VAGUE.get(found, ()):
             return named
     return found
 
@@ -2344,15 +2346,17 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 
 
 # What a statement comes to, by the lines that say so. At nothing, the sums listed above it are not owed.
-_STATEMENT_HEAD = when_used(r"(?i)\bstatement\b")
+_STATEMENT_HEAD = when_used(r"(?i)\bstatement\b(?!\s+of\s+work)")
 _BALANCE_SAID = when_used(
     r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*[:=|]?\s*" + _MARK + r"?\s*(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
 )
 
 
 def _settled_statement(text: str) -> bool:
-    """A statement whose last balance is 0.00."""
-    if not _STATEMENT_HEAD.search(text[:400]):
+    """A statement whose last balance is 0.00. It says what it is before its first sum: a bill that mentions a statement
+    further down is none."""
+    first = AMOUNT_RE.search(text)
+    if not _STATEMENT_HEAD.search(text[: min(400, first.start() if first else 400)]):
         return False
     said = [match.group("figure") for match in _BALANCE_SAID.finditer(text)]
     return bool(said) and parse_amount(said[-1]) == 0

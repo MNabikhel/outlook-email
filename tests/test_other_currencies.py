@@ -102,3 +102,14 @@ def test_a_dollar_sum_stays_in_dollars_beside_another_figure_or_name(written):
 @pytest.mark.parametrize("written, currency", [("$1,200.00\nHKD\n", "HKD"), ("1,200.00\nSEK", "SEK"), ("1,200.00\nEUR", "EUR"), ("$1,200.00 HKD Due now", "HKD"), ("$1,200.00 (HKD) Due now", "HKD")])
 def test_a_code_alone_after_a_sum_is_its_currency(written, currency):
     assert extract_fields(f"Invoice 44 amount due: {written}", as_of=TODAY).currency_of(1200) == currency
+
+
+@pytest.mark.parametrize("words", [
+    "PHP development, due January 15", "SAR training", "KES consulting", "DOP Services", "SEK Supplies Inc", "OMR scanning", "THB Construction", "RUB DOWN COMPOUND", "\n\nRON\n", "CRC Brakleen",
+])
+def test_a_word_after_a_dollar_sum_is_no_currency(words):
+    assert extract_fields(f"Amount due: $1,200.00 {words}", as_of=TODAY).currencies == {}
+
+
+def test_a_label_run_into_a_dollar_sign_is_no_singapore_dollar():
+    assert extract_fields("Invoice 44\nTotals$1,234.56", as_of=TODAY).currencies == {}

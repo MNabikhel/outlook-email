@@ -152,3 +152,30 @@ def test_two_numbers_with_a_slash_between_stay_as_before(line, numbers):
 ])
 def test_a_bill_asked_for_beside_a_side_note_is_kept(store, settings, body, said):
     assert any(said in title for title in bills(read(store, settings, body, subject="Payment")))
+
+
+@pytest.mark.parametrize("body", [
+    "Invoice 4411 attached. Balance due: $2,000.00.\nThe timesheets enclosed: this is for audit purposes only.",
+    "Invoice 4411. Amount due $2,000.00. Payment terms: 30 days.\nThe backup is attached; it is for audit purposes only.",
+    "Invoice 4411. Amount due $2,000.00. Pay by January 15.\nThe backup is attached; it is for audit purposes only.",
+    "Attached is invoice 4411 for $2,000.00. Do not send payments to our auditors; remit to the lockbox.",
+    "Invoice 4411: $2,000.00 amount due. Already paid? Then this is not a request for payment.",
+    "Amount due for November is $2,000.00. Please accrue $900 for December; the invoice will follow.",
+    "Please remit $2,000.00 for November by January 10. Please also accrue $900 for December; the invoice will follow.",
+    "Invoice 4411 for services, $2,000.00 due January 15, 2027. See our statement of work.\nAccount balance: $0.00 (before this invoice)",
+    "Invoice 4411 for services, $2,000.00 due January 15, 2027. Your monthly statement follows.\nOutstanding balance 0.00",
+])
+def test_a_real_bill_keeps_its_task_and_its_sum(store, settings, body):
+    assert any("$2,000.00" in title for title in bills(read(store, settings, body, subject="December services")))
+
+
+REVIEW = "Let's review the invoice before our meeting.\n\nMicrosoft Teams meeting\nJoin on your computer\nMeeting ID: 222 333 444"
+
+
+@pytest.mark.parametrize(("body", "paper"), [
+    (REVIEW, ("Brightwell_4411.txt", "text/plain", b"TAX INVOICE\nBill To: Acme\nTotal 2000\n")),
+    (REVIEW, ("scan0001.txt", "text/plain", b"Services rendered for December\nAmount: 2000\nPlease remit to Brightwell\n")),
+    ("I've sent the invoice. Can we meet Thursday to go through it?\n\nMicrosoft Teams meeting\nMeeting ID: 222 333 444", ("scan.png", "image/png", b"\x89PNG\r\n")),
+])
+def test_a_bill_sent_with_a_meeting_is_kept(store, settings, body, paper):
+    assert bills(read(store, settings, body, subject="Invoice review", files=(INVITE, paper)))

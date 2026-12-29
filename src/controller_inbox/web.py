@@ -2282,7 +2282,7 @@ def _take_back(params, store: Store) -> dict | None:
         return {"action": f"/inbox/{quote(email_id, safe='')}/findings/restore", "fields": {"token": params.get("which", "")}, "keys": "#notes form button"}
     if notice in ("trust-removed", "trust-removed-going") and (row := store.kept_for_undo("trust", email_id)):
         name = f"@{row['value']}" if row["kind"] == "domain" else row["value"]
-        back = {"action": "/fraud/trust/restore", "fields": {"token": email_id}, "keys": f'[aria-label="Remove {name}"]', "asked": True}
+        back = {"action": "/fraud/trust/restore", "fields": {"token": email_id, "release": "0"}, "keys": f'[aria-label="Remove {name}"]', "asked": True}
         # Trusting someone held mail is from can let it go: asked first, as when they are added.
         if row["verdict"] != "fraud" and services.held_from(store, row["kind"], row["value"]):
             back["asks"] = f"Trust {'everyone at ' if row['kind'] == 'domain' else ''}{name} again?"
