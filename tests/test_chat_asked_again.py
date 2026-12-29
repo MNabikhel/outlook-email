@@ -112,3 +112,25 @@ def test_a_currency_question_that_says_more_is_not_this_one(question):
     from controller_inbox import bills_asked
 
     assert bills_asked.currency_asked(question) is None
+
+
+def test_an_answer_that_kept_to_the_days_asked_does_not_say_it_did_not(filled, talk):
+    from controller_inbox.calendar_events import Meeting
+
+    filled[1].replace_meetings("demo", [Meeting(uid="m1", start="2026-11-18T15:00:00+00:00", end="2026-11-18T16:00:00+00:00", subject="Budget kickoff", source="demo")],
+                               start="2026-11-01", end="2026-12-31")
+    said = talk("what meetings did I have last month?")
+    assert "Budget kickoff" in said and "didn't narrow" not in said, said
+    said = talk("what's due before year end?")
+    assert "HS-7731" in said and "didn't narrow" not in said, said
+
+
+@pytest.mark.parametrize("question, applied, left", [
+    ("what is due before year end", ["due by Thursday December 31"], []),
+    ("what is due before the end of the month", ["due by Thursday December 31"], []),
+    ("what is due before Friday", ["due by Friday December 25"], ["before Friday"]),  # Friday itself is not before Friday
+])
+def test_by_the_end_of_a_period_is_what_before_it_asks(question, applied, left):
+    from controller_inbox import limits
+
+    assert limits.unused(question, applied) == left

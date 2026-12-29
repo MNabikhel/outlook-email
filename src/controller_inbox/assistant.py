@@ -3760,8 +3760,8 @@ def _applied(question: str, today: str, searched: dict[str, Any], came, stands, 
         applied.append("today")
     if today and morning_asks.whole(question, date.fromisoformat(today)) != question:
         applied.append(question)  # a morning question read whole, as the one the page answers
-    if calendar and (days := asked.period(question, date.fromisoformat(today)) if today else None):
-        applied.append(days[1])
+    if calendar and (days := asked.days(question, date.fromisoformat(today)) if today else None):
+        applied += [said for _first, _last, said in days.parts]
     if follows and listed is None and came is None and stands is None:
         applied += limits.applied_by(due_window(question, today), amount_window(question))
         if _some_of(question, follows)[1]:
