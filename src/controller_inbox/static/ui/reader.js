@@ -1132,7 +1132,11 @@ function newReply(id, name, left) {
   const close = () => {
     replies.delete(key);
     keep(id, name, null);
+    // The keys, when they were in the box, go back to the button that opens one.
+    const view = box.contains(document.activeElement) ? box.closest(".rd") : null;
     box.remove();
+    const start = view && [...view.querySelectorAll("button")].find((one) => one.textContent.trim() === "Draft reply");
+    if (start) start.focus({ preventScroll: true });
     if (!text.value.trim()) return;
     toast("Reply draft closed.", { action: "Undo", ms: 10000, onAction: () => {
       // Another one started since goes the same way, with its own Undo.
