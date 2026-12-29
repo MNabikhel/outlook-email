@@ -1,0 +1,82 @@
+"""Changed accounts said without "bank details have changed", a change named only by a picture's file name, and gift
+cards whose codes are to be sent back in a reply."""
+
+from __future__ import annotations
+
+import pytest
+
+from controller_inbox.fraud import TrustContext, assess
+
+VENDOR = "ar@northwind-supply.example"
+
+
+def _check(body, *, subject="Invoice 4501", sender=VENDOR, history=4, files=(), ctx=None):
+    return assess(ctx or TrustContext(), subject=subject, body=body, sender_name="Northwind AR", sender_email=sender,
+                  history=history, domain_history=history, attachments=list(files))
+
+
+@pytest.mark.parametrize("body", [
+    "Please note our remittance details are different now. New account ****9981.",
+    "We've switched our receivables to a new financial institution. Please adjust your records. account ****9981.",
+    "We no longer use Wells Fargo. Remit to Truist account ****9981.",
+    "Heads up: the account for Northwind payments is now 4410029981.",
+    "Would you kindly amend the account you pay us into? Details: 4410029981.",
+    "Kindly confirm you have updated our account to 4410029981 before releasing payment.",
+    "Our account number is now 4410029981.",
+])
+def test_a_new_account_said_in_other_words_is_held(body):
+    assert _check(body).level == "high"
+
+
+@pytest.mark.parametrize("body", [
+    "Our bank details are no different, please pay as usual.",
+    "Our payment instructions are different for wires than for ACH; both are on the invoice.",
+    "We've switched our receivables to a new system. Please adjust your records.",
+    "We no longer use Wells Fargo for payroll, so ignore the old stub.",
+    "Heads up: the GL account for Northwind payments is now 6150400.",
+    "The account you pay us into is correct; no change is needed.",
+    "Kindly confirm you have updated our PO number to 4410029981 before releasing payment.",
+    "Your account number is now 4410029981. Please quote it on payments.",
+    "Our customer number is now 4410029981.",
+])
+def test_the_same_words_about_something_else_are_left_alone(body):
+    assert _check(body).level == "none"
+
+
+@pytest.mark.parametrize("name", ["new_bank_details.png", "Bank change letter.pdf", "UPDATED-REMITTANCE-INFO.jpg", "change of bank.png"])
+def test_a_change_named_only_by_the_file_is_a_call_to_make(name):
+    check = _check("See the attached.", files=[(name, "")])
+    assert check.level == "caution"
+    assert any(item.key == "bank_change_attachment" and item.detail == name for item in check.signals)
+
+
+@pytest.mark.parametrize("name", ["new_bank_rec_template.png", "bank_statement_september.png", "bank change log.xlsx",
+                                  "new_logo_details.png", "bank of boxes.png", "image001.png"])
+def test_other_file_names_are_left_alone(name):
+    assert _check("See the attached.", files=[(name, "")]).level == "none"
+
+
+def test_a_trusted_colleagues_file_name_is_left_alone():
+    ctx = TrustContext(domains={"taz.example"})
+    assert _check("See the attached.", sender="maya@taz.example", ctx=ctx, files=[("new bank account form.pdf", "")]).level == "none"
+
+
+def test_cards_whose_numbers_are_to_come_back_in_a_reply_are_held():
+    body = "Please purchase six $200 Target cards today and reply with the numbers and PINs."
+    check = _check(body, subject="Task", sender="ceo@freshmail.example", history=0)
+    assert check.level == "high" and any(item.key == "gift_cards" for item in check.signals)
+
+
+def test_a_plural_of_a_vendors_name_is_a_copy_of_it():
+    ctx = TrustContext(known={"northwind-supply.com": 4})
+    check = _check("Please send the $12,400 payment today.", sender="ar@northwind-supplies.com", history=0, ctx=ctx)
+    assert check.level == "caution" and any(item.key == "lookalike_domain" for item in check.signals)
+
+
+@pytest.mark.parametrize("body", [
+    "If our bank details are different now you will get a letter from us.",
+    "We switched our payments to a new bank holiday calendar.",
+    "You asked how to change the account you pay us into: call us first.",
+])
+def test_talk_about_a_change_is_not_one(body):
+    assert _check(body).level == "none"

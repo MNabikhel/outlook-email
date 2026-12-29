@@ -439,6 +439,24 @@ _THIS_ONE_INSTEAD = (
     r"use\s+(?:this|the)\s+(?:following\s+)?(?:bank\s+)?account\s+(?:(?:below|here)\s+)?(?:for\s+this\s+(?:one|time)|this\s+time|instead)\b" + _ITS_NUMBERS
 )
 
+# A number that is a bank's: hidden already, or eight digits or more. Seven may be a ledger account.
+_LONG_NUMBER = r"(?:[*xX•]{2,12}[\s-]?\d{3,6}|\d{8,17})"
+# The account on file said to be another now, without "bank details have changed".
+_NOW_ANOTHER = (
+    # "Our remittance details are different now". Not "are different for wires than for ACH".
+    r"(?<!if )our\s+(?:remittance|remit[- ]to|bank(?:ing)?|payment|ach|wire)\s+(?:account\s+)?(?:details|information|info|instructions|account)\s+"
+    r"(?:is|are)\s+(?:now\s+different|different\s+now)\b|"
+    r"(?:switch|mov|transferr)(?:ed|ing)\s+our\s+(?:receivables|accounts\s+receivable|collections|deposits|remittances|ach|payments)\s+"
+    r"(?:over\s+)?to\s+(?:a\s+|an\s+)?(?:new|different|another)\s+(?:bank(?:ing\s+partner)?\b(?!\s+(?:holiday|feed|rec\w*|statement))|financial\s+institution|lender|lock\s?box|account)\b|"
+    r"(?:no\s+longer\s+(?:use|bank\s+(?:with|at))|stopped\s+(?:using|banking\s+with))\s+" + _BANK_NAME + r"\b"
+    r"(?=[\s\S]{0,200}?\b(?:remit|pay|send|wire|transfer|deposit)\b[^\n]{0,60}?\b(?:account|acct|routing|iban)\b[^\n\d*]{0,12}" + _NUMBER + r")|"
+    r"(?<!gl )(?<!ledger )(?<!expense )(?<!your )(?:account|acct)\s+for\s+(?:[\w&'.-]+\s+){0,3}?payments?\s+is\s+now\s+" + _LONG_NUMBER + r"|"
+    r"(?<!how to )(?:amend|change|update|switch|replace)\s+the\s+(?:bank\s+)?account\s+(?:that\s+)?you\s+(?:currently\s+)?"
+    r"(?:pay\s+us\s+(?:in)?to|(?:send|remit)\s+(?:our\s+(?:money|payments?)|payments?\s+to\s+us)\s+to)\b|"
+    r"updated?\s+our\s+account\s+(?:number\s+)?to\s+" + _LONG_NUMBER + r"|"
+    r"our\s+(?:bank\s+)?account\s+number\s+is\s+now\s+" + _LONG_NUMBER
+)
+
 # Every phrasing starts a word, so the leading "\b(?=[a-z])" lets the many alternatives be tried only there:
 # three times quicker on a long email than trying each of them at every character. None repeats that "\b", and the
 # pattern is for text in lower case (``_BankChangePattern``): so one glance at the next letter rules most of them out,
@@ -538,7 +556,7 @@ PAYMENT_CHANGE_RE = when_used(
     r"(?:dados|conta|informacoes)\s+bancari[oa]s?\s+(?:(?:foram|foi)\s+)?"
     r"(?:alterad[oa]s?|atualizad[oa]s?|modificad[oa]s?|mudaram|mudou)\b|"
     r"nov[oa]s?\s+(?:dados|conta|informacoes)\s+bancari[oa]s?\b|"
-    r"(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _THIS_ONE_INSTEAD + r"|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _PAYROLL + r")"
+    r"(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _THIS_ONE_INSTEAD + r"|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _NOW_ANOTHER + r"|" + _PAYROLL + r")"
 )
 
 # A change the sentence says is not happening: "there is no change to our bank details", "we have not made any
