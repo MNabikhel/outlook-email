@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
+from controller_inbox.extract import extract_fields
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 
 NOW = datetime(2026, 12, 29, 9, 0, tzinfo=timezone.utc)
+JAN = date(2027, 1, 4)
 
 
 def read(store, settings, body, subject="Note", sender="ar@brightwell.example", files=()):
@@ -87,3 +89,55 @@ def test_an_invoice_sent_with_an_invitation_is_still_a_bill(store, settings):
 def test_a_bill_in_words_with_a_meeting_link_is_still_a_bill(store, settings):
     body = "Invoice 4411 for $2,000.00 is due January 15, 2027.\n\nTo go through it, join the Microsoft Teams meeting."
     assert bills(read(store, settings, body, subject="Invoice 4411"))
+
+
+@pytest.mark.parametrize("balance", ["Balance due: $0.00", "Closing balance: $0.00", "Current balance due 0.00"])
+def test_a_statement_at_nothing_shows_no_sum_as_owed(store, settings, balance):
+    body = (
+        "Statement of account for 2026\n\nDate  Invoice  Amount\n01/15/2026  1001  $4,000.00\n06/15/2026  1002  $4,000.00\n"
+        f"Payments received  -$8,000.00\nTotal invoiced 2026: $8,000.00\n{balance}"
+    )
+    email = read(store, settings, body, subject="Your 2026 statement")
+    assert email.extracted.primary_amount is None
+    assert bills(email) == []
+
+
+def test_a_statement_with_something_left_shows_it():
+    text = "Statement of account\nBalance brought forward: $0.00\nInvoice 1002 $4,000.00\nBalance due: $4,000.00"
+    assert extract_fields(text, as_of=JAN).primary_amount == 4000.0
+
+
+@pytest.mark.parametrize(("when", "day"), [
+    ("was due at the end of December", "2026-12-31"),
+    ("was due at end of December", "2026-12-31"),
+    ("was due at the end of Dec", "2026-12-31"),
+    ("was payable at the end of December", "2026-12-31"),
+    ("was due at year end", "2026-12-31"),
+    ("was due at the end of the year", "2026-12-31"),
+    ("was due at the end of last month", "2026-12-31"),
+    ("was due by the end of last year", "2026-12-31"),
+    ("is due at the end of January", "2027-01-31"),
+])
+def test_due_at_the_end_of_a_month_has_that_day(when, day):
+    assert extract_fields(f"Invoice 7712 for $900.00 {when}. Please pay.", as_of=JAN).due_dates == [day]
+
+
+@pytest.mark.parametrize(("line", "number"), [
+    ("Invoice Number: R#2026/045", "R#2026/045"),
+    ("Invoice No: R#2026/045", "R#2026/045"),
+    ("Invoice R#2026/045", "R#2026/045"),
+    ("Invoice GC-118/2", "GC-118/2"),
+    ("Invoice: GC-118/2 attached", "GC-118/2"),
+    ("Please pay invoice GC-118/2 for $5.00", "GC-118/2"),
+])
+def test_a_number_with_a_slash_or_a_hash_is_read_whole(line, number):
+    assert extract_fields(f"{line}\nAmount due: $800.00", as_of=JAN).invoice_numbers == [number]
+
+
+def test_two_listed_numbers_with_a_slash_are_two():
+    assert extract_fields("Invoices GC-118/2 and GC-119/1 are attached.", as_of=JAN).invoice_numbers == ["GC-118/2", "GC-119/1"]
+
+
+@pytest.mark.parametrize(("line", "numbers"), [("Invoices 10482/10483 are attached.", ["10482", "10483"]), ("Invoice INV-1001/1002", ["INV-1001"])])
+def test_two_numbers_with_a_slash_between_stay_as_before(line, numbers):
+    assert extract_fields(line, as_of=JAN).invoice_numbers == numbers

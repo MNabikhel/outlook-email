@@ -38,6 +38,8 @@ _NUMBER_WORD = r"(?:[\s#:._-]*(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.
 _SLASHED = (
     r"(?:19|20)\d{2}/\d{2,8}(?![\d/])|[A-Z]{2,6}(?:/\d{2,8}){1,3}(?![\d/])"
     r"|[A-Z]{1,6}-(?:19|20)\d{2}(?:/\d{2,8}){1,2}(?![\d/])|(?!(?:19|20)\d{2}/)\d{3,30}/(?-i:[A-Z])(?![\w/-])"
+    # A short part after the slash ("GC-118/2"), and a "#" after letters ("R#2026/045").
+    r"|[A-Z]{1,6}-\d{2,8}/\d{1,2}(?![\w/.-])|[A-Z]{1,4}#(?:19|20)\d{2}[/-]\d{2,8}(?![\w/-])"
 )
 # Figures and letters mixed, as Stripe numbers its invoices: "8F2C41-0007".
 _MIXED = r"(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{6,12}-\d{4}(?![\w-])"
@@ -59,7 +61,7 @@ _INVOICE_WORD = r"(?<![^\W_])(?:invoice|inv(?!oice|[-_/]?\d)\.?|bill)"
 INVOICE_RE = when_used(_INVOICE_WORD + _NUMBER_WORD + r"[\s#:._-]*(" + _INVOICE_ID + r")", re.IGNORECASE)
 # "Invoices 55120, 55163 and 55170", "invoices #55120 ($2,310.00) & 55163": each number after the plural is one.
 _INVOICES_RE = when_used(r"(?<![^\W_])(?:invoices|invs\.?)(?![^\W_])", re.IGNORECASE)
-_LISTED_ID = when_used(r"(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:" + _A_SUFFIX + r")?(?![\w%]|[.,]\d)", re.IGNORECASE)
+_LISTED_ID = when_used(r"[A-Z]{1,6}-\d{2,8}/\d{1,2}(?![\w/.-])|(?:[A-Z]{1,6}[-_/]?)?\d[A-Z0-9]*(?:[-_][A-Z0-9]*\d[A-Z0-9]*)*(?:" + _A_SUFFIX + r")?(?![\w%]|[.,]\d)", re.IGNORECASE)
 _BETWEEN_LISTED = when_used(r"(?:\s{1,9}|\([^()\n]{0,60}\)|[$€£]\s?\d[\d,]*(?:\.\d\d)?|\d[\d,]*\.\d\d(?![\d.])|[,;&+#:/]|(?:and|or|nos?|numbers?)\b\.?|for(?=\s{1,3}(?:[$€£]|\d[\d,]*\.\d\d(?!\d))))", re.IGNORECASE)
 
 
@@ -86,7 +88,7 @@ def _listed_invoices(text: str) -> list[tuple[int, str]]:
 
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
-_LABELLED_ID = r"(?=[A-Z0-9/.-]{0,40}\d)[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
+_LABELLED_ID = r"(?=[A-Z0-9#/.-]{0,40}\d)(?:[A-Z]{1,4}#)?[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
 _LABELLED_RE = when_used(
     _INVOICE_WORD + r"[\s#:._-]*(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*(" + _LABELLED_ID + ")",
     re.IGNORECASE,
@@ -234,13 +236,13 @@ _NTH_DAY = (
 )
 _NAMED_DAY = (
     r"(?:this[ \t]+coming|this|next|coming)[ \t]+(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|"
-    r"(?:the[ \t]+)?end[ \t]+of[ \t]+(?:the[ \t]+|this[ \t]+|next[ \t]+)?(?:(?:week|month|year)|" + _MONTH + r")" + _THEN + r"|(?:month|year)[ \t-]?end" + _THEN + r"|(?:EOW|EOM|EOY)\b"
+    r"(?:the[ \t]+)?end[ \t]+of[ \t]+(?:the[ \t]+|this[ \t]+|next[ \t]+|last[ \t]+(?=week|month|year))?(?:(?:week|month|year)|" + _MONTH + r")" + _THEN + r"|(?:month|year)[ \t-]?end" + _THEN + r"|(?:EOW|EOM|EOY)\b"
 )
 # "Due on October 12", "due on or before", "due date of", "due no later than" are all read as "due October 12".
 _NO_LATER = r"(?:on\s+or\s+before|not?\s+later\s+than)"
 _OWED_BY = (
-    r"(?:payment\s+due|due)(?:\s+date|\s+in\s+full|\s+for\s+payment|\s+and\s+payable)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before))?|"
-    r"(?:payable|to\s+be\s+paid)(?:\s+in\s+full)?\s+(?:" + _NO_LATER + r"|on|by|before)"
+    r"(?:payment\s+due|due)(?:\s+date|\s+in\s+full|\s+for\s+payment|\s+and\s+payable)?(?:\s+(?:is|was|of))?(?:\s+(?:" + _NO_LATER + r"|on|by|before|at(?=\s+(?:the\s+)?(?:end\s+of|(?:month|year)[ \t-]?end))))?|"
+    r"(?:payable|to\s+be\s+paid)(?:\s+in\s+full)?\s+(?:" + _NO_LATER + r"|on|by|before|at(?=\s+(?:the\s+)?(?:end\s+of|(?:month|year)[ \t-]?end)))"
 )
 _ASKED_BY = (
     r"remit\s+by|pay\s+by|respond\s+by|needed\s+by|please\s+(?:complete|provide|respond|approve)\s+by|"
@@ -1224,14 +1226,17 @@ def _named_day(low: str, *, as_of: date, past: bool = False) -> date | None:
     if found := re.fullmatch(r"(this coming|this|next|coming) (\w+)day", low):
         day = ("mon", "tues", "wednes", "thurs", "fri", "satur", "sun").index(found.group(2))
         return monday + timedelta(days=7 + day) if found.group(1) == "next" else as_of + timedelta(days=(day - as_of.weekday()) % 7)
-    if found := re.fullmatch(r"(?:the )?end of (the |this |next )?(week|month|year)|(month|year)[ -]?end|eo([wmy])", low):
-        after = 1 if found.group(1) == "next " else 0
+    if found := re.fullmatch(r"(?:the )?end of (the |this |next |last )?(week|month|year)|(month|year)[ -]?end|eo([wmy])", low):
+        after = {"next ": 1, "last ": -1}.get(found.group(1), 0)
         what = found.group(2) or found.group(3) or {"w": "week", "m": "month", "y": "year"}[found.group(4)]
         if what == "week":  # a working week ends on Friday; said at the weekend, it is the one to come
             return monday + timedelta(days=4 + 7 * after + (7 if as_of.weekday() > 4 and not after else 0))
         if what == "year":
-            return date(as_of.year + after, 12, 31)
-        return _month_day(as_of.year, as_of.month + after + 1, 1) - timedelta(days=1)
+            end = date(as_of.year + after, 12, 31)
+            return date(end.year - 1, 12, 31) if past and not after and end > as_of else end
+        end = _month_day(as_of.year, as_of.month + after + 1, 1) - timedelta(days=1)
+        # "Was due at month end", said on the 4th: the month just gone.
+        return as_of.replace(day=1) - timedelta(days=1) if past and not after and end > as_of else end
     if found := re.fullmatch(r"(?:the )?end of (\w+)", low):
         first = date_parser.parse(f"{found.group(1)} 1", default=datetime(as_of.year, 1, 1)).date()
         first = first.replace(year=_year_of_month(first.month, as_of, past=past))
@@ -2310,6 +2315,21 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
     return (plain[-1] if plain and plain[-1] == max(plain) else None), not_owed
 
 
+# What a statement comes to, by the lines that say so. At nothing, the sums listed above it are not owed.
+_STATEMENT_HEAD = when_used(r"(?i)\bstatement\b")
+_BALANCE_SAID = when_used(
+    r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*[:=|]?\s*" + _MARK + r"?\s*(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
+)
+
+
+def _settled_statement(text: str) -> bool:
+    """A statement whose last balance is 0.00."""
+    if not _STATEMENT_HEAD.search(text[:400]):
+        return False
+    said = [match.group("figure") for match in _BALANCE_SAID.finditer(text)]
+    return bool(said) and parse_amount(said[-1]) == 0
+
+
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
 # "Total TTC" (with all taxes), "Net à payer" and "Gesamtbetrag" say which language it is on their own.
@@ -2667,6 +2687,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if payable is None:
         amounts = _without_periods(text, amounts, placed)
     if payable is None and _CERTIFICATE_RE.search(text) and not _BILLS_RE.search(text):
+        amounts = []
+    if payable is None and _settled_statement(text):
         amounts = []
     due_dates = _due_dates(text, as_of=as_of, billed=bool(invoices or amounts))
     part = _next_part(text, {amount for _at, amount in placed}, as_of)
