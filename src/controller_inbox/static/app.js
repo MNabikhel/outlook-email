@@ -367,6 +367,11 @@
       away.addEventListener("click", () => {
         delete kept[month][item];
         lost.remove();
+        toast("Note thrown away.", 10000, () => {
+          kept[month][item] = note;
+          $(".main .top").after(lost);
+          away.focus({ preventScroll: true });
+        });
       });
       lost.append(away);
       $(".main .top").after(lost);
