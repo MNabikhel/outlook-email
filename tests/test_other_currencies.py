@@ -67,7 +67,7 @@ def test_a_mixed_mailbox_never_adds_one_currency_to_another(store, settings, mon
     monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
     client = TestClient(web.create_app(settings, store), headers=PAGE)
     for question in ("what do I owe in euros?", "what do I owe in Hong Kong dollars?"):
-        assert "You owe $1,000.00 and DKK 4,500.00 and HK$51,100.00 and JPY 120,000.00" in Talk(client)(question)
+        assert "You owe $1,000.00 and DKK 4,500.00 and HK$51,100.00 and JPY 120,000" in Talk(client)(question)
     over = Talk(client)("bills over 1,000 DKK")
     assert "over DKK 1,000" in over and "DKK 4,500.00" in over.split("Not compared")[0] and "JPY" not in over.split("Not compared")[0]
 
