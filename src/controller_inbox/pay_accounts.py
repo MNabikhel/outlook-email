@@ -79,12 +79,15 @@ def given(email: EmailRecord, own: str, *, leave_out: Iterable[str] = ()) -> lis
     from controller_inbox.fraud import ATTACHED_MAIL
     from controller_inbox.models import DocumentType
 
-    not_asking = {DocumentType.BANK_STATEMENT, DocumentType.BANK_RECONCILIATION, DocumentType.REMITTANCE_ADVICE, DocumentType.PAYROLL,
+    not_asking = {DocumentType.BANK_STATEMENT, DocumentType.BANK_RECONCILIATION, DocumentType.PAYROLL,
                   DocumentType.EXPENSE_REPORT, DocumentType.TAX_DOCUMENT, DocumentType.WORKPAPER, DocumentType.SPREADSHEET}
     left_out = set(leave_out)
     found = []
     for att in email.attachments:
         if att.id in left_out or att.document_type in not_asking or (att.extracted_text or "").startswith(ATTACHED_MAIL):
+            continue
+        # A "new remittance form" is filed as a remittance advice. An advice tells of money paid; a form asks for it.
+        if att.document_type == DocumentType.REMITTANCE_ADVICE and _MOVED.search(att.extracted_text or ""):
             continue
         if got := endings(att.extracted_text):
             found.append(got)
