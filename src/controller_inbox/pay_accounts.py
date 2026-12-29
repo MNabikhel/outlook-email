@@ -234,6 +234,22 @@ def _heard(store: Store, address: str, email: EmailRecord) -> str:
     return "bills" if store.bills_before(before, **who) >= 2 else ""
 
 
+# A bare number in a sentence that says it is another account to pay, with no word of a bank: "kindly note the new account
+# for your payment: 4410029981". Not the reader's own number with the sender ("your new account number is").
+_PAYING = when_used(r"\b(?:pay(?:ments?|able)?|send|wire|transfer|remit\w*|funds|deposit)\b", re.IGNORECASE)
+_SAID_NEW = when_used(r"\bupdated\s+(?:bank\s+)?(?:account|details)\b|\bpayable\s+to\b", re.IGNORECASE)
+_YOURS = when_used(r"\byour\s+(?:[\w'-]+\s+){0,3}?(?:account|acct)\b", re.IGNORECASE)
+
+
+# A thank-you, a payment that is missing, or one not to send, asks for nothing to be paid there.
+_NO_ASK = when_used(r"\b(?:thank\w*|received|find\s+your|not\s+due|do\s+not|don'?t)\b", re.IGNORECASE)
+
+
+def _to_pay_elsewhere(sentence: str) -> bool:
+    return bool(_PAYING.search(sentence) and (_ANOTHER.search(sentence) or _SAID_NEW.search(sentence)) and not _YOURS.search(sentence) and not _NO_ASK.search(sentence)
+                and re.search(r"\b(?:accounts?|acct)\b", sentence, re.IGNORECASE))
+
+
 _UNSEEN = "Gives an account ending {} to pay, which no earlier email has."
 
 
@@ -276,13 +292,14 @@ def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colle
                 continue
             routed = any(map(_routing_number, beside))
             says_new = bool(asked and _IS_NEW.search(after))
-            banked = routed or says_new or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
+            elsewhere = text is own and _to_pay_elsewhere(sentence + match.group(0) + re.split(r"[.!?](?:\s|$)|\n", after)[0]) and bool(heard())
+            banked = routed or says_new or elsewhere or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
             if not banked or (_BOOKS.search(before[-_NEAR:]) and not routed) or _MOVED.search(sentence + after) or _ASKS_WHETHER.search(sentence):
                 continue
             if colleague and _OPENED.search(sentence) and not re.search(_PAY, before + after, re.IGNORECASE):
                 continue
             # A vendor whose account is known is ``changed``'s, but not a number typed bare, which that doesn't read.
-            if not (says_new or _ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after))
+            if not (says_new or elsewhere or _ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after))
                     or (text is own and (first() or (whole and routed and heard()))) or (text is not own and passed_on())):
                 continue
             read.add((last4, whole))

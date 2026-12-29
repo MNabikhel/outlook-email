@@ -43,3 +43,28 @@ def test_news_of_a_payment_made_is_left_alone(store, settings, paper):
     _history(store, settings)
     email = _mail(store, settings, "advice", "Our remittance advice is attached.", files=[("remittance.txt", paper)])
     assert "payment_caution" not in email.flags
+
+
+@pytest.mark.parametrize("body", [
+    "Kindly note the new account for your payment: 4410029981.",
+    "Before you pay, please take note of the updated account: 4410029981.",
+    "Please send the funds to Harbor Trust instead, account 4410029981.",
+    "All invoices are now payable to Harbor Group, account 4410029981.",
+])
+def test_a_new_account_to_pay_with_no_bank_word_is_one_to_check(store, settings, body):
+    _history(store, settings)
+    email = _mail(store, settings, "new", body)
+    assert "payment_caution" in email.flags
+
+
+@pytest.mark.parametrize("body", [
+    "We've set up your new account 4410029981. Payment is due in 30 days as before.",
+    "Your new account number is 4410029981, please quote it when you pay.",
+    "Please note the new PO 4410029981 on your payment.",
+    "Payment for job 4410029981 was received, thank you.",
+    "Please pay invoice 4410029981 instead of the draft.",
+])
+def test_numbers_of_something_else_are_left_alone(store, settings, body):
+    _history(store, settings)
+    email = _mail(store, settings, "other", body)
+    assert "payment_caution" not in email.flags
