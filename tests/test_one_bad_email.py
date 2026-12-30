@@ -624,6 +624,22 @@ def test_a_bill_that_trips_the_matching_takes_no_hold_with_it(store: Store, sett
     assert shown[odd]["amount"] is not None, "it was read: only the comparing failed"
 
 
+@pytest.mark.parametrize("many", [4, 6, 8])
+def test_many_bills_that_trip_the_matching_take_no_hold_with_them(store: Store, settings: Settings, monkeypatch, many: int):
+    """One vendor's odd words are on all of its bills, not on three of them at most."""
+    for n in range(8):
+        words = MARK if n < many else ""
+        _came(store, settings, f"b{n}", f"Invoice AB-{n + 10} {words}", f"ar@vend{n}.example", "Please see the attached.", ((f"AB-{n + 10}.txt", _invoice(f"AB-{n + 10}", f"${100 + n}.00").encode()),))
+        _came(store, settings, f"h{n}", f"AB-{n + 10}", f"mike{n}@taz.example", f"Dana, please hold payment on invoice AB-{n + 10}.", minutes=5)
+    real = pay_word._vendor_words
+    monkeypatch.setattr(pay_word, "_vendor_words", lambda bill, *rest: 1 / 0 if MARK in bill["subject"] else real(bill, *rest))
+    memo.clear_all()
+    page = bills.board(store, settings, TODAY)
+    shown = _shown(store, settings)
+    assert len(shown) == 8 and all(bill["hold"] for bill in shown) and page["asks"] == []
+    assert sum(pay_word.NOT_COMPARED in bill["note"] for bill in shown) == many
+
+
 def test_an_email_that_trips_the_matching_is_the_one_that_is_unread(store: Store, settings: Settings, monkeypatch):
     _three_with_holds(store, settings)
     real = pay_word._named_in
@@ -671,6 +687,19 @@ def test_an_emails_own_page_opens_whatever_fails_beside_it(store: Store, setting
     pages = _own_pages(_client(store, settings), "one")
     assert "Please see the attached." in pages["/inbox/one"] and "Please see the attached." in pages["/api/mail/one"]
     assert "part of what this page shows of it is missing" in pages["/api/mail/one"]
+
+
+def test_the_page_of_a_bill_that_fails_gives_no_sum_to_pay(store: Store, settings: Settings, monkeypatch):
+    """Bills to pay has no amount for it and says to open it: its own page doesn't give the one read when it came either."""
+    _came(store, settings, "one", "Invoice AB-1", "ar@harborsteel.example", f"Please see the attached. {MARK}", (("AB-1.txt", _invoice("AB-1", "$1,200.00").encode()),))
+    client = _client(store, settings)
+    assert client.get("/api/mail/one").json()["fields"]["amount"] == "$1,200.00"
+    _cannot_be_read(monkeypatch)
+    pages, shown = _own_pages(client, "one"), client.get("/api/mail/one").json()
+    assert (shown["amount"], shown["in_short"], shown["fields"]["to_pay"], shown["fields"]["amount"]) == (None, "", False, "")
+    for text in pages.values():
+        assert "part of what this page shows of it is missing" in text and "To pay</span>" not in text
+    assert store.get_email("one").extracted.payable == 1200.0, "only the page leaves it out"
 
 
 def test_an_email_whose_held_check_fails_opens_as_held(store: Store, settings: Settings, monkeypatch):
@@ -734,3 +763,42 @@ def test_one_stored_bill_that_fails_stops_none_of_the_others_from_being_read_aga
     while teach.bills_read_again(store, settings, batch=2):
         pass
     assert seen == ["b0", "b2"] and store.get_state("figures_read").endswith(":all")
+
+
+@pytest.mark.parametrize("reader", ["_carried", "own_words"])
+def test_marking_an_email_as_fraud_works_when_one_that_passes_it_on_fails(store: Store, settings: Settings, monkeypatch, reader: str):
+    """The verdict is taken, and nothing that was read of the forward before stays in a task, a list or its page."""
+    from controller_inbox import classify
+
+    _came(store, settings, "o1", "Invoice OF-7731", "greta@olsenfreight.example", OLSEN, (("OF-7731.txt", OLSEN_FILE),))
+    _came(store, settings, "j1", "FW: Invoice OF-7731", "jamie@taz.example",
+          f"Pat, please pay this one with Tuesday's run. {MARK}\n\nJamie\n\nFrom: Greta Olsen <greta@olsenfreight.example>\nSent: Tuesday, December 22, 2026 7:00 AM\nTo: Pat <pat@taz.example>\nSubject: Invoice OF-7731\n\n{OLSEN}",
+          (("OF-7731.txt", OLSEN_FILE),), minutes=30)
+    with monkeypatch.context() as patched:
+        if reader == "_carried":
+            _fails_for(patched, fraud, "_carried", "j1")
+        else:
+            _fails_on_mark(patched, (classify, "own_words"))
+        services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+        assert set(store.held_ids()) == {"o1"} and not fraud.rechecks_waiting(store)
+        client = _client(store, settings)
+        assert "27,615" not in client.get("/api/tasks").text and "27,615" not in str({**client.get("/api/mail/j1").json(), "body": "", "related": ""})
+        assert bills.board(store, settings, TODAY)["totals"] == []
+        assert "couldn't tell whether this passes on" in store.get_email("j1").summary
+    memo.clear_all()
+    services.fraud_verdict(store, settings, "o1", "safe", now=NOW)  # once it can be read, the next verdict files it again
+    assert store.get_email("j1").extracted.payable == 27615.30 and "carries_held_mail" not in store.get_email("j1").flags
+
+
+@pytest.mark.parametrize("scope", ["email", "sender"])
+def test_your_verdict_on_an_email_that_fails_is_taken(store: Store, settings: Settings, monkeypatch, scope: str):
+    from controller_inbox import classify
+
+    _came(store, settings, "odd", "Invoice AB-1", "ar@harborsteel.example", f"{_invoice('AB-1', '$1,200.00')}\n{MARK}")
+    client = _client(store, settings)
+    assert "1,200" in client.get("/api/tasks").text
+    _fails_on_mark(monkeypatch, (classify, "own_words"))
+    memo.clear_all()
+    fraud.record_fraud_verdict(store, settings, "odd", verdict="fraud", scope=scope, now=NOW)
+    assert set(store.held_ids()) == {"odd"} and bills.board(store, settings, TODAY)["totals"] == []
+    assert "Code and enter" not in client.get("/api/tasks").text

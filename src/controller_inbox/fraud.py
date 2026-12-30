@@ -1601,7 +1601,9 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
     ctx = ctx or trust_context(store, settings)
     for email_id in sorted(targets - changed | again):
         email = store.get_email(email_id)
-        if email is not None and not attachments_locked(email):
+        if email is None or attachments_locked(email):
+            continue
+        try:
             email, _check = reassess_email(store, settings, email, ctx=ctx, now=now)
             earlier = [text for text in held if text.before(email.received_at or "")]  # no later one can be quoted
             if earlier and not store.get_state(READ_CUT + email.id) and _carried(store, email, HeldNear({email.id}, earlier)).quotes:
@@ -1611,6 +1613,28 @@ def recheck_passed_on(store: "Store", settings: "Settings", email_ids: "Iterable
                     email = refile_checked(store, settings, email, ctx=ctx, now=now)
             if any(is_invitation(att) for att in email.attachments):
                 calendar_events.follow_hold(store, settings, email, now=now, again=True)
+        except Exception as exc:
+            trouble.in_one_email(email_id, exc)
+            if held:
+                _may_pass_on(store, email_id)
+
+
+MAY_PASS_ON = "CloseDesk couldn't tell whether this passes on an email held as possible payment fraud: verify by phone before paying anything it asks for"
+
+
+def _may_pass_on(store: "Store", email_id: str) -> None:
+    """An email that couldn't be checked again after another was held, which it may pass on: what was read of it before, its
+    sum and its task to enter it, may be the held one's and goes. It is checked again with the next verdict on either."""
+    from controller_inbox.models import ExtractedFields
+
+    def cautioned(email: "EmailRecord") -> None:
+        email.flags = list(dict.fromkeys([*email.flags, "payment_caution", "carries_held_mail"]))
+        email.extracted, email.summary, email.importance_reasons = ExtractedFields(), MAY_PASS_ON, [MAY_PASS_ON]
+        email.actions = [task for task in email.actions if task.source != "invoice" or task.status != "open"]
+
+    store.drop_open_tasks(email_id, source="invoice")
+    store.change_email(email_id, cautioned)
+    store.forget_ai_links(email_id)
 
 
 def held_email_gone(store: "Store", settings: "Settings", email_id: str, *, now: datetime | None = None) -> None:
@@ -2195,6 +2219,7 @@ def _recheck(store: "Store", settings: "Settings", note: dict, *, now: datetime 
             if trouble.said(exc):
                 raise  # a full disk, a busy database: it goes on at the next run
             log.warning("Couldn't check %s again", email_id, exc_info=True)
+            _held_all_the_same(store, email_id)
         if index % _KEEP_EVERY == 0:
             with store.transaction() as conn:
                 if all(other["id"] != note["id"] for other in _to_recheck(store, conn)):
@@ -2205,6 +2230,21 @@ def _recheck(store: "Store", settings: "Settings", note: dict, *, now: datetime 
         left = [other for other in _to_recheck(store, conn) if other["id"] != note["id"]]
         store.set_state(_RECHECKS_KEY, json.dumps(left), conn=conn)
     return changed
+
+
+def _held_all_the_same(store: "Store", email_id: str) -> None:
+    """An email you reported that couldn't be filed again: it is held, so nothing of it is to be entered, and it says why."""
+    from controller_inbox.actions import held_words
+
+    def said(email: "EmailRecord") -> bool | None:
+        if not attachments_locked(email):
+            return False
+        email.summary = held_words(email.flags).summary
+        email.actions = [task for task in email.actions if task.source != "invoice" or task.status != "open"]
+
+    email = store.change_email(email_id, said)
+    if email is not None and attachments_locked(email):
+        store.drop_open_tasks(email_id, source="invoice")
 
 
 def _recheck_one(store: "Store", settings: "Settings", email_id: str, *, ctx: TrustContext, at_once: bool, now: datetime | None) -> int:
@@ -2302,7 +2342,12 @@ def record_fraud_verdict(
             continue
         if target != email.id:
             level_before = "high" if "fraud_risk" in record.flags else "caution" if "payment_caution" in record.flags else "none"
-        _, check = reassess_email(store, settings, record, ctx=ctx, now=now, at_once=at_once and target == email.id)
+        try:
+            _, check = reassess_email(store, settings, record, ctx=ctx, now=now, at_once=at_once and target == email.id)
+        except Exception as exc:
+            trouble.in_one_email(target, exc)  # what you said of it is saved, and it is held or let go by that alone
+            _held_all_the_same(store, target)
+            continue
         changed += check.level != level_before
     recheck_passed_on(store, settings, targets, ctx=ctx, now=now)
     with store.transaction() as conn:  # the one clicked is done; a verdict on it alone leaves nothing more

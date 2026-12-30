@@ -708,13 +708,19 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         # An email is unread when it fails also where only the number of each bill is known.
         for note in _that_fail(found, lambda some: said(some, every)):
             note.unread = True
-        # What still fails is a bill, unless more than a few do: then it is an email, on every bill it may be about.
-        few = min(3, max(1, len(every) - 1))
-        odd = _that_fail(every, lambda some: said(found, [bill for bill in every if not any(bill is one for one in some)]), few)
-        if len(odd) > few:
-            odd = []
-            for note in _that_fail([note for note in found if not note.unread], lambda some: said(some, [])):
-                note.unread = True
+        # What still fails is a bill, unless it is on many of them and only a few emails do it, while others that write
+        # about paying go through: then it is those emails, on every bill they may be about. In doubt it is the bills, as
+        # an email that is unread holds nothing, and one that names a bill by its number still does.
+        odd = _that_fail(every, lambda some: said(found, [bill for bill in every if not any(bill is one for one in some)]), _MOST_ODD)
+        if len(odd) > 3 or 1 < len(odd) == len(every):
+            left = [note for note in found if not note.unread]
+            theirs = {note.id for note in _that_fail(left, lambda some: said(some, []), 3)}
+            if len(theirs) <= 3 and any(note.said and note.id not in theirs for note in left):
+                odd = []
+                for note in left:
+                    note.unread = note.id in theirs
+            elif len(odd) > _MOST_ODD:
+                odd = every
     try:
         given = said(found, odd)
     except Exception:
@@ -725,6 +731,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
 
 
 NOT_COMPARED = "CloseDesk couldn't compare it with what your colleagues wrote about paying: look whether one of them asks to hold it"
+_MOST_ODD = 12  # with more bills than this that can't be compared, all are matched by their numbers: looking for each takes long
 # What of a bill is words, to be compared with an email's; and what ``_attached`` gives it.
 _ITS_WORDS = ("sender", "vendor_email", "via", "subject", "file", "pay_app")
 _GIVEN = ("said", "hold", "ok", "wrote", "credit", "undo", "label", "_number", "_app")

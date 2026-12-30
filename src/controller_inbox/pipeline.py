@@ -1544,7 +1544,10 @@ def _refile_others(store: Store, settings: Settings, email_ids: list[str], *, no
     ctx = trust_context(store, settings) if email_ids else None
     for email_id in email_ids:
         if (stored := store.get_email(email_id)) is not None:
-            refile_checked(store, settings, stored, ctx=ctx, now=now, settle=False)
+            try:
+                refile_checked(store, settings, stored, ctx=ctx, now=now, settle=False)
+            except Exception as exc:
+                trouble.in_one_email(email_id, exc)  # it stays as it was filed, and the others follow
 
 
 def _say_what_for(classified: Classification, check, verdicts: list[str]) -> None:

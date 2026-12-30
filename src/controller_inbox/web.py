@@ -853,10 +853,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         email = store.get_email(email_id)
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
-        shown = open_email.Page(store, settings, email)
-        email, part, codebook = shown.email, shown.part, cost_codes.load(settings)
-        part(lambda: cost_codes.refresh(store, settings, email_ids=[email.id]))
-        paying = part(lambda: bills.paying(store, settings, email, board_date()), [])
+        shown = open_email.Page(store, settings, email, board_date())
+        email, part, paying, codebook = shown.email, shown.part, shown.paying, cost_codes.load(settings)
         left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))
         return render(
             request,
@@ -1169,9 +1167,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         email = store.get_email(email_id)
         if not email:
             return HTMLResponse("<p class='muted'>This email is no longer here.</p>", status_code=404)
-        shown = open_email.Page(store, settings, email)
+        shown = open_email.Page(store, settings, email, board_date())
         email, part = shown.email, shown.part
-        part(lambda: cost_codes.refresh(store, settings, email_ids=[email.id]))
         on_hold.refresh(store, settings)
         left = part(lambda: bills.left_to_pay(store, settings.tz, [email]).get(email.id))
         return render(

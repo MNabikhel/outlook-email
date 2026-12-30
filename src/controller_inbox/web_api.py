@@ -528,10 +528,9 @@ def register_workspace(
     def mail_detail(email_id: str):
         statements.refresh(store, settings, wait=False)  # before the email is read: its task's title may change
         on_hold.refresh(store, settings)
-        page = open_email.Page(store, settings, known(email_id))
-        email, part = page.email, page.part
-        part(lambda: cost_codes.refresh(store, settings, email_ids=[email.id]))
         today = board_date()
+        page = open_email.Page(store, settings, known(email_id), today)
+        email, part, paying = page.email, page.part, page.paying
         original_locked = fraud.why_original_locked(store, email)
 
         def file_shown(card: dict[str, Any]) -> dict[str, Any]:
@@ -575,7 +574,6 @@ def register_workspace(
         files = part(lambda: [file_shown(card) for card in file_cards(email)], [])
         coding = part(lambda: services.coding_of(store, email))
         copied = part(lambda: bills.copies(store, settings, today, email.actions), {})
-        paying = part(lambda: bills.paying(store, settings, email, today), [])
         if coding is not None:
             book = cost_codes.load(settings)
             coding = cost_codes.with_named(store, book, coding, paying)
