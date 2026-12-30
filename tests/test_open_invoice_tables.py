@@ -74,3 +74,8 @@ def test_a_total_that_isnt_what_they_come_to_tells_none_apart():
 @pytest.mark.parametrize("piece", ["Invoice  Amount  Balance\n", "3301  $1.00  $1.00\n", "Invoice  ", "|", "a | invoice | b\n1 | 2 | 3\n"])
 def test_a_long_text_is_read_quickly(piece):
     in_time(lambda size: bills_in_blocks.rows_written_out((piece * (size // len(piece) + 1))[:size]), 12_000, 1)
+
+
+def test_what_a_statement_calls_the_balance_is_still_what_is_owed():
+    table = "Statement as of 12/18/2026\n\nInvoice   Date        Due         Amount\n3391      11/18/2026  12/18/2026  $240.00\n3420      12/02/2026  01/01/2027  $4,910.00\n\nBalance $5,150.00"
+    assert plain_bills.amount_said(table) == (5150, "owed")

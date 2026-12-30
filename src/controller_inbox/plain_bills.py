@@ -258,14 +258,16 @@ def amount_owed(text: str) -> float | None:
 def amount_said(text: str) -> tuple[float | None, str]:
     """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is). None for
     what may be only a part of a sum ("Total: 24 960.00")."""
-    amount, how = _amount_said(text)
+    from controller_inbox.bills_in_blocks import rows_written_out, without_their_headings
+
+    amount, how = _amount_said(without_their_headings(text))
+    if amount is None and (rows := rows_written_out(text)) != text:
+        amount, how = _amount_said(rows)
     return (None, "") if amount in money.cut_sums(money.with_commas(_straight(text)[:MOST])) else (amount, how)
 
 
 def _amount_said(text: str) -> tuple[float | None, str]:
-    from controller_inbox.bills_in_blocks import rows_written_out
-
-    whole = THAT_INVOICE.sub(r"\1", money.with_commas(rows_written_out(_straight(text)[:MOST])))
+    whole = THAT_INVOICE.sub(r"\1", money.with_commas(_straight(text)[:MOST]))
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
     def some(*patterns: re.Pattern[str]) -> list[float]:

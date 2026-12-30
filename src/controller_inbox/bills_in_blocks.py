@@ -157,11 +157,15 @@ def _rows_as_blocks(text: str, *, least: int = 2) -> str:
 
 
 def rows_written_out(text: str) -> str:
-    """The text with each table of invoices written row by row, one row too, and without the heading of one that can't be: read
-    as one line, "Balance  Due" over "3301  $4,480.00" would say that 3,301 is due."""
+    """The text with each table of invoices written row by row, one row too, and without the heading of one that can't be."""
+    return without_their_headings(_rows_as_blocks(text, least=1)) if _INVOICE_OVER.search(text) else text
+
+
+def without_their_headings(text: str) -> str:
+    """The text without the headings of its tables of invoices: read as one line, "Balance  Due" over "3301  $4,480.00" would
+    say that 3,301 is due."""
     if not _INVOICE_OVER.search(text):
         return text
-    text = _rows_as_blocks(text, least=1)
     lines = text.split("\n")
     for n, line in enumerate(lines[:-1]):
         heads = _cells(line) if len(line) < 400 else []
