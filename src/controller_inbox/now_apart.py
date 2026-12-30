@@ -18,10 +18,11 @@ from controller_inbox import fraud, invoices, updates
 from controller_inbox.clock import parse_stamp
 from controller_inbox.invoices import WHOLE_EMAIL, Invoice
 from controller_inbox.models import DocumentType, EmailRecord
+from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, _ids, invoice_key
 
 STATE = "bills_found:"  # and the email's id: what to say of which of its bills
-ASKS_TO_ENTER = re.compile(r"(?i)^(?:please\s+)?(?:code|enter|post|process|record|pay|book)\b")
+ASKS_TO_ENTER = when_used(r"(?i)^(?:please\s+)?(?:code|enter|post|process|record|pay|book)\b")
 _NEW = "New here: CloseDesk didn't list this one when you marked its email done"
 _SAID = {"done": "marked done", "not_bill": "marked not a bill"}
 
