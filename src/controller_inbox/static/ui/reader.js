@@ -94,7 +94,7 @@ function header(d) {
     h(
       "div",
       { class: "rd-tags" },
-      h("span", { class: `pill imp-${d.importance}` }, `${d.importance_label} · ${d.score}`),
+      h("span", { class: `pill imp-${d.importance}`, title: `Priority ${d.score} of 100. Why: further down.` }, d.importance_label),
       h("span", { class: "rd-tag" }, d.category_label),
       d.folder ? h("span", { class: "rd-tag" }, d.folder.charAt(0).toUpperCase() + d.folder.slice(1)) : null,
       d.done ? h("span", { class: "rd-tag ok" }, icon("check", 12), "Done") : null,
@@ -332,7 +332,7 @@ function facts(d, ctx) {
   return h(
     "div",
     { class: "rd-grid2" },
-    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
+    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", { aside: h("span", { class: "rd-h-aside" }, `Priority ${d.score} of 100`) }, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
     rows.length
       ? section(
           "What was read from it",
@@ -627,7 +627,7 @@ function coding(d, ctx) {
       : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, ${c.others && c.others.length ? "and none is chosen for you. The possible ones are below." : "and no description matches what was bought."}` : c.warnings.length ? c.warnings.join(" ") : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "The invoice gives ", c.unlisted.join(", "), c.unlisted.length > 1 ? ", which aren't in the workbook." : ", which isn't in the workbook.") : null,
-    h(
+    (c.status === "confirmed" || !c.codes.length) && !picker ? null : h(
       "div",
       { class: "row-actions" },
       c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({ shown: c.codes.map((item) => item.code) }) }, "check") : null,
@@ -1305,6 +1305,9 @@ function payApp(d, ctx) {
 
 export function emailView(d, ctx) {
   const wrote = d.paying.some((bill) => bill.said.length || bill.hold || bill.ok || bill.wrote || bill.credit);
+  // A warning of the fraud check is a box with the rest to act on; one that found nothing is background.
+  const check = fraudPanel(d, ctx);
+  const warns = !check.matches("details");
   return h(
     "article",
     { class: "rd", dataset: { email: d.id } },
@@ -1330,11 +1333,10 @@ export function emailView(d, ctx) {
         attachments(d, ctx),
         coding(d, ctx),
         wrote ? null : payingCard(d, ctx),
-        facts(d, ctx),
-        related(d, ctx),
-        fraudPanel(d, ctx),
+        warns ? check : null,
         findings(d, ctx),
-        correction(d, ctx)
+        // Where it all comes from: lighter than what is to be read and done above it.
+        h("div", { class: "rd-back" }, facts(d, ctx), related(d, ctx), warns ? null : check, correction(d, ctx))
       )
     )
   );

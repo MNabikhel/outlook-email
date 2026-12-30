@@ -331,6 +331,8 @@ function flaggedSaid({ held, caution }) {
   return `${plural(held, "email")} held right now${caution ? `, ${caution} more to double-check` : ""}.`;
 }
 
+const logged = (event) => event.charAt(0).toUpperCase() + event.slice(1).replace(/_/g, " ");
+
 export function fraudView(data) {
   return h(
     "div",
@@ -341,15 +343,10 @@ export function fraudView(data) {
       h("h1", { class: "page-title" }, flaggedSaid(data.counts)),
       data.counts.all > data.flagged.length ? h("p", { class: "muted small" }, `The list shows the first ${data.flagged.length} of ${data.counts.all}.`) : null,
       h(
-        "p",
-        { class: "lede" },
-        `An email is held as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
-      ),
-      h(
         "div",
         { class: "kpis" },
-        kpi("Held", data.counts.held, "danger"),
-        kpi("Caution", data.counts.caution, "warn"),
+        kpi("Held", data.counts.held, data.counts.held ? "danger" : ""),
+        kpi("Caution", data.counts.caution, data.counts.caution ? "warn" : ""),
         data.counts.cleared ? kpi("Cleared by you", data.counts.cleared) : null,
         kpi("Trusted domains", data.trusted_domains),
         kpi("Trusted senders", data.trusted_senders),
@@ -358,12 +355,17 @@ export function fraudView(data) {
       card(
         "Fraud log",
         itemList(data.log, "Nothing logged yet. Flags, level changes, and your verdicts appear here.", (row) => [
-          h("span", { class: `tag tag-log` }, row.event.replace(/_/g, " ")),
-          " ",
           row.email_id ? mailLink(row.email_id, row.subject || "(no subject)", "fraud") : h("b", null, row.sender_email),
-          h("small", null, [row.when, row.level ? `${row.level} ${row.score}` : "", row.note].filter(Boolean).join(" · ")),
+          h("small", null, [logged(row.event), row.when, row.level ? `${row.level} ${row.score}` : "", row.note].filter(Boolean).join(" · ")),
         ]),
         h("p", { class: "small" }, h("a", { href: "/fraud" }, "Manage trusted and reported domains"), " · ", h("a", { href: "/fraud/log.csv", download: true }, "Download the log (CSV)"))
+      ),
+      h(
+        "details",
+        { class: "card rd-fold" },
+        h("summary", { class: "rd-h" }, "When is an email held, and when is it a caution?"),
+        h("p", null, "An email is held as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked."),
+        h("p", null, `Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`)
       )
     )
   );
@@ -610,7 +612,7 @@ export function digestView(data, { rebuild } = {}) {
     "div",
     { class: "doc-nav" },
     data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", said(data.older)) : null,
-    data.date ? h("span", { class: "doc-date" }, said(data.date)) : null,
+    data.date && !p ? h("span", { class: "doc-date" }, said(data.date)) : null, // a digest has its day above its title
     data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
     h("span", { class: "rd-bar-gap" }),
     data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Printable page") : null,
