@@ -19,7 +19,7 @@
 {% endmacro %}
 {% macro bill_table(bills, held=False) %}
 <div class="table-wrap">
-  <table class="mail bills">
+  <table class="mail bills" style="--letters: {{ bills | map(attribute='amount_label') | select | map('length') | max | default(0) }}">
     <thead><tr><th>Due</th><th>From</th><th>Invoice</th><th class="num">Amount</th><th>Cost code</th><th aria-label="Mark"></th></tr></thead>
     <tbody>{{ bill_rows(bills, held) }}</tbody>
   </table>

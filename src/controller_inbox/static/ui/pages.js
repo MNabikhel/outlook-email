@@ -412,21 +412,23 @@ export function codingView(data, { openCodes, check }) {
 /** What the bills of each week add up to, each a button that narrows the list to them (``show``). */
 function billWeeks(data, show) {
   if (!data.count && !data.on_hold.count) return null;
+  // Held back and no due date are shown only when a bill is in them.
+  const groups = data.groups.filter((group) => group.key !== "old" && (!["hold", "undated"].includes(group.key) || group.count));
+  const sums = groups.flatMap((group) => group.totals);
+  // How wide a sum is, in figures: a comma or a point is half of one, the letters of a currency are wider.
+  const letters = (sum) => [...sum].reduce((all, one) => all + (/[.,\s]/.test(one) ? 0.5 : /[A-Z]/.test(one) ? 1.5 : 1), 0);
   return h(
     "div",
-    { class: "bill-weeks" },
-    data.groups
-      // Held back and no due date are shown only when a bill is in them.
-      .filter((group) => group.key !== "old" && (!["hold", "undated"].includes(group.key) || group.count))
-      .map((group) =>
-        h(
-          "button",
-          { type: "button", class: `bill-week${group.key === "overdue" && group.count ? " late" : group.key === "hold" ? " hold" : ""}`, disabled: !group.count, onclick: () => show(group.key) },
-          h("span", null, group.label),
-          (group.totals.length ? group.totals : ["—"]).map((total) => h("b", { class: total.length > 11 ? "long" : null }, total)),
-          h("small", null, plural(group.owed, "bill"))
-        )
+    { class: `bill-weeks${sums.some((sum) => sum.length > 11) ? " long" : ""}`, style: `--letters: ${Math.max(0, ...sums.map(letters))}` },
+    groups.map((group) =>
+      h(
+        "button",
+        { type: "button", class: `bill-week${group.key === "overdue" && group.count ? " late" : group.key === "hold" ? " hold" : ""}`, disabled: !group.count, onclick: () => show(group.key) },
+        h("span", null, group.label),
+        (group.totals.length ? group.totals : ["—"]).map((total) => h("b", null, total)),
+        h("small", null, plural(group.owed, "bill"))
       )
+    )
   );
 }
 
