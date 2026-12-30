@@ -83,7 +83,7 @@ _MAY_BE_AN_OFFER = when_used(r"[%/$€£]|percent|USD|EUR|GBP|CAD|AUD", re.I)
 _SAID_OFF_WORD = when_used(r"take|save|deduct|subtract|discount|less", re.I)
 # A discount that is already off what the bill comes to: "Less 2% discount -$40.00", "Discount ($40.00)".
 _ALREADY_OFF = when_used(
-    r"^.*\bdiscount\b.*(?:(?<![\w.])-\s?[$€£]\s?\d|\(\s?[$€£]\s?\d[\d,.]*\s?\))|^\s*less\b.*\bdiscount\b.*[$€£]\s?\d[\d,.]*\s*$", re.I | re.M)
+    r"^(?>.*?\bdiscount\b).*(?:(?<![\w.])-\s?[$€£]\s?\d|\(\s?[$€£]\s?\d[\d,.]*\s?\))|^\s*less\b(?>.*?\bdiscount\b).*[$€£]\s?\d[\d,.]*\s*$", re.I | re.M)
 
 
 @dataclass(frozen=True)

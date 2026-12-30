@@ -467,7 +467,7 @@ def _someone_elses(said: Said, note: Note) -> bool:
     at = max(own.find(said.words), 0)
     names = set(re.findall(r"[a-z]{2,}", f"{note.who} {note.sender.rpartition('@')[0]}".lower()))
     first = next(iter(re.findall(r"[a-z]{2,}", note.who.lower())), "")
-    if first and re.search(rf"^\W*(?:(?:hi|hey|hello|dear)\s+{re.escape(first)}\b|{re.escape(first)}\s*[,:\u2013\u2014-])", own[: at + len(said.words)], _I | re.M):
+    if first and re.search(rf"^\W{{0,200}}(?:(?:hi|hey|hello|dear)\s+{re.escape(first)}\b|{re.escape(first)}\s*[,:\u2013\u2014-])", own[: at + len(said.words)], _I | re.M):
         return True
     lines = [line.strip() for line in own[at + len(said.words):].splitlines() if line.strip()]
     signed = [line for n, line in enumerate(lines) if _SIGNED.fullmatch(line) and not _THANKS.fullmatch(line) and (len(line.split()) > 1 or n == 0 or _THANKS.fullmatch(lines[n - 1]))

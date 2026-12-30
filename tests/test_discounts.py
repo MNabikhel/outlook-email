@@ -11,6 +11,7 @@ from controller_inbox import bills, discounts, fraud, invoices, services, today
 from controller_inbox import store as store_module
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
+from helpers import in_time
 
 RECEIVED = date(2026, 12, 15)
 DATED = date(2026, 12, 14)
@@ -543,3 +544,20 @@ def test_hidden_words_inside_an_offer_do_not_take_it_off_today(store, settings):
     ), store, settings, now=NOW)
     assert [bill["discount"]["day"] for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]] == ["2026-12-26"]
     assert len(today.discounts_soon(store, settings, TODAY)["rows"]) == 1
+
+
+def test_a_line_that_says_discount_over_and_over_is_looked_at_in_time():
+    def look(times):
+        for text in ("Discount " * times, "less " + "discount " * times, "discount ($" * times):
+            assert not discounts._ALREADY_OFF.search(text)
+
+    in_time(look, 2_000, 0.5)
+
+
+@pytest.mark.parametrize(
+    ("line", "off"),
+    [("Less 2% discount -$40.00", True), ("Discount ($40.00)", True), ("Early discount | discount 2% | - $40.00", True), ("less discount $40.00", True),
+     ("Less: discount, trade discount $ 1,040.00 ", True), ("2% discount if paid by June 3", False), ("Discount $40.00 if paid early", False), ("Discounts - $40.00", False)],
+)
+def test_a_discount_already_taken_off_is_still_seen(line, off):
+    assert bool(discounts._ALREADY_OFF.search(f"Subtotal $2,000.00\n{line}\nTotal $1,960.00")) is off

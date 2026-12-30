@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from controller_inbox import extract, teach, to_pay, web
+from controller_inbox import classify, extract, mail_asks, mail_words, teach, to_pay, web, who_owes
 from controller_inbox.config import Settings
 from controller_inbox.demo import _pdf
 from controller_inbox.documents import xlsx_text
@@ -741,3 +741,28 @@ def test_an_email_with_a_page_of_empty_lines_after_its_total_is_read_in_time(sto
 
     in_time(read, 250, 3)
     assert all("See the portal" in store.get_email(one.id).body_text for one in store.list_emails(limit=-1))
+
+
+@pytest.mark.parametrize("line", ["-", "=", "*", ">", "- -", "."])
+def test_a_page_of_lines_with_only_a_sign_on_them_is_looked_at_in_time(line):
+    """A rule drawn down the page, or a list with nothing in it: each line could be the start of what is asked."""
+    def look(lines):
+        text = "Hello\n" + f"{line}\n" * lines + "Thanks"
+        for pattern in (classify.APPROVAL_RE, classify._SAYS_BILL, extract._IS_LATE, mail_words._BEHIND, who_owes._NAMED):
+            assert not pattern.search(text)
+        assert not mail_asks.hands_on("Fwd: Your order", "See below.\n\n---------- Forwarded message ---------\nFrom: Pat <pat@harbor.example>\n" + text, "See below.")
+
+    in_time(look, 20_000, 1.5)
+
+
+@pytest.mark.parametrize("sign", ["#", "-", ":", ". ", "_"])
+def test_a_long_row_of_signs_after_the_word_invoice_is_looked_at_in_time(sign):
+    in_time(lambda length: extract._LABELLED_RE.search("Invoice " + sign * (length // len(sign))), 12_000, 1)
+
+
+def test_what_is_asked_is_read_after_a_rule_or_a_mark():
+    assert classify.APPROVAL_RE.search("Hi Sam\n\n--------------------\n* OK to pay this one?")
+    assert classify._SAYS_BILL.search("Harbor Supply\n==========\n\n  ** TAX INVOICE **\n")
+    assert extract._IS_LATE.search("Hello\n\n*** PAST DUE ***\n")
+    assert mail_words._BEHIND.search("Hello\n--- Completed: payroll")
+    assert extract._LABELLED_RE.search("Invoice ........................ No. ........ 55120").group(1) == "55120"

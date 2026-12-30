@@ -90,8 +90,9 @@ def _listed_invoices(text: str) -> list[tuple[int, str]]:
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
 _LABELLED_ID = r"(?=[A-Z0-9#/.-]{0,40}\d)(?:[A-Z]{1,4}#)?[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
+# At most so many signs before the "#": each of a line of thousands could be the one.
 _LABELLED_RE = when_used(
-    _INVOICE_WORD + r"[\s#:._-]*(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*(" + _LABELLED_ID + ")",
+    _INVOICE_WORD + r"[\s#:._-]{0,200}(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*+(" + _LABELLED_ID + ")",
     re.IGNORECASE,
 )
 # What may stand after such a label and is no number of an invoice: a date, a phone number, an amount, "2 of 3", "4th".
@@ -1702,7 +1703,7 @@ _BILLS_OWN_DATE = when_used(
     r"([a-z]{3,9}\.?[ \t]+\d{1,2},?[ \t]+\d{4}|\d{1,2}[ \t]+[a-z]{3,9}\.?[ \t]+\d{4}|\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4})(?=[ \t]*(?:\||$))"
 )
 # Said of the bill in hand, not as a rule about late accounts.
-_IS_LATE = when_used(r"(?i)(?:\b(?:is|now)\s+(?:\d+\s+days?\s+)?(?:past[ \t-]+due|overdue)\b|^\W*(?:past[ \t-]+due|overdue)\W*$)", re.MULTILINE)
+_IS_LATE = when_used(r"(?i)(?:\b(?:is|now)\s+(?:\d+\s+days?\s+)?(?:past[ \t-]+due|overdue)\b|^\W{0,200}(?:past[ \t-]+due|overdue)\W*$)", re.MULTILINE)
 
 
 def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bool) -> str:
@@ -2461,7 +2462,7 @@ def _settled_statement(text: str) -> bool:
 # English before the text is read, so its number, total and due date are found as an English one's are.
 # "Total TTC" (with all taxes), "Net à payer" and "Gesamtbetrag" say which language it is on their own.
 _FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|factuur|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b|zahlbetrag\b|zu\s+zahlende[rn]?\s)", re.IGNORECASE)
-_NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
+_NUMBER_SIGN = r"(?:\s*+[-:]?\s*+(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _NOT_IN_FULL = when_used(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
 _NO_DISCOUNT = when_used(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)
 
@@ -2484,8 +2485,8 @@ _FOREIGN_WORDS = (
     (when_used(r"\b(?:rechnungsdatum|date\s+(?:de\s+(?:la\s+)?facture|de\s+facturation|d['\u2019][ée]mission)|fecha\s+(?:de\s+(?:la\s+)?(?:factura|emisi[óo]n))|data\s+(?:fattura|di\s+emissione))\b", re.IGNORECASE), "invoice date"),
     (when_used(r"(?<![^\n|])[ \t]{0,20}\b(?:datum|fecha|data)(?=[ \t]{0,20}[:|][ \t]{0,20}\d)", re.IGNORECASE), "date"),
     # "Facture d'acompte 26-1147", "Factura de exportación E N.º 0002-31": the kind of invoice, and its letter, before its number.
-    (when_used(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*:?\s*(?!\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2})(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
-    (when_used(r"\b(?:rechnungs|facture|factura|fattura)" + _NUMBER_SIGN[:-1] + r"\s*:?\s*(?=\|)", re.IGNORECASE), "invoice no. "),  # alone in its cell
+    (when_used(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*+:?\s*+(?!\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2})(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    (when_used(r"\b(?:rechnungs|facture|factura|fattura)" + _NUMBER_SIGN[:-1] + r"\s*+:?\s*+(?=\|)", re.IGNORECASE), "invoice no. "),  # alone in its cell
     (when_used(r"\b(?:(?:acompte|solde|montant|reste|somme|net|total)(?:[ \t]{1,9}(?:\d{1,3}[ \t]?%|ttc|d[ûu]))?[ \t]{1,9}(?:[àa][ \t]{1,9}(?:payer|r[ée]gler)(?![ \t]{1,9}avant)|d[ûu])(?!\w)|"
                 r"saldo\s+(?:pendiente|a\s+pagar)|importe\s+a\s+pagar)", re.IGNORECASE), "total due"),
     # "Règlement à 30 jours", "Zahlbar innerhalb von 14 Tagen", "Pago a 30 días". The days of a discount have another word before them.
