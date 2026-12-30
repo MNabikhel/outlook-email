@@ -1071,10 +1071,11 @@ const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key
 function keysAcross(at, samePage) {
   const same = samePage || at.matches("a[href], summary, .rd-pos button, .cal-bar button") ? keysIn() : null;
   const file = (S.shown.match(/^file:.*:(\d+):[^:]*$/) || [])[1];
+  if (!file) S.byPicture = at.matches(".file-thumb");
   return () => {
-    // Back from a file: on the link that opened it.
-    const opened = file && $(`.file-actions a[href*="/file/${file}"]`, reader);
-    if (opened) return opened.focus({ preventScroll: true });
+    // Back from a file: on what opened it, its picture or the link under it, brought in sight if it isn't.
+    const opened = file && ((S.byPicture && $(`.file-thumb[href*="/file/${file}"]`, reader)) || $(`.file-actions a[href*="/file/${file}"]`, reader));
+    if (opened) return opened.focus();
     if (!same || !same()) takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
   };
 }

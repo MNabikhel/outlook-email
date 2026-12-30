@@ -254,3 +254,30 @@ def test_changing_the_text_size_keeps_the_choice_in_sight(site, page, width, hei
         page.wait_for_selector(f"#{button}[aria-pressed=true]")
         page.wait_for_timeout(500)
         assert abs(page.evaluate(top, button) - was) < 40, size
+
+
+@pytest.mark.parametrize("opened_by", [".file-thumb", ".file-actions > a[data-nav]"])
+def test_esc_from_a_file_puts_the_keys_on_what_opened_it_in_sight(site, page, opened_by):
+    """They went to the button under the picture, which could be below the screen."""
+    page.set_viewport_size({"width": 1366, "height": 768})
+    _ready(page, f"{site}/app/mail/demo-remittance?in=today")
+    link = page.locator(opened_by).first
+    link.focus()
+    page.keyboard.press("Enter")
+    page.wait_for_selector(".file-view")
+    page.keyboard.press("Escape")
+    page.wait_for_function("opened => document.activeElement.matches(opened)", arg=opened_by, timeout=5000)
+    page.wait_for_timeout(300)
+    top, bottom = page.evaluate("() => { const box = document.activeElement.getBoundingClientRect(); return [box.top, box.bottom]; }")
+    assert top >= 90 and bottom <= 768
+
+
+def test_esc_from_a_file_opened_by_f_far_down_an_email_shows_where_the_keys_are(site, page):
+    page.set_viewport_size({"width": 1366, "height": 500})
+    _ready(page, f"{site}/app/mail/demo-inv-10482-dup?in=today")
+    page.wait_for_selector(".file-thumb")
+    page.keyboard.press("f")
+    page.wait_for_selector(".file-view")
+    page.keyboard.press("Escape")
+    page.wait_for_function("() => document.activeElement.matches('.file-thumb')", timeout=5000)
+    assert page.evaluate("() => document.activeElement.getBoundingClientRect().bottom") <= 500
