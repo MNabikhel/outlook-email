@@ -270,7 +270,7 @@ Leave LM Studio's server running overnight. In the morning, double-click CloseDe
 
 1. The CloseDesk shortcut (or double-clicking `CloseDesk.bat` / `CloseDesk.command`) opens the dashboard.
 2. A message dragged into `inbox/incoming` shows up on the Today page after **Process new mail**.
-3. The rail at the bottom-left says **Local model** with a green dot and the model's name (or you are happy with script-only filing).
+3. The rail at the bottom-left says **Local AI model: On** (Settings names the model) (or you are happy with script-only filing).
 
 ## If something is off
 
@@ -298,7 +298,7 @@ Leave LM Studio's server running overnight. In the morning, double-click CloseDe
 | The CloseDesk shortcut says *CloseDesk couldn't open*, or does nothing | What went wrong is in its log, the one the message names: `%LOCALAPPDATA%\CloseDesk\CloseDesk-app.log` (Windows; with the Microsoft Store's Python, in `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.x_qbz5n2kfra8p0\LocalCache\Local\CloseDesk`) or `~/Library/Logs/CloseDesk/CloseDesk-app.log` (Mac). Double-clicking `CloseDesk.bat` / `CloseDesk.command` shows the same start in its window, and [Check the set-up](#check-the-set-up) says what isn't in order. |
 | The CloseDesk shortcut or the Mac's CloseDesk is gone | It isn't put back once deleted. **Settings → Version and check → Add the CloseDesk shortcut again** (Mac: **Add CloseDesk to Applications again**), or see "The CloseDesk shortcut and window". |
 | Mac: CloseDesk.app opens Terminal and the browser, not a window | CloseDesk's folder, or a folder `.env` puts elsewhere (the data, the mail drop, the AP cost codes), is in Desktop, Documents, Downloads, iCloud Drive, another cloud drive or on another disk, where macOS would ask first. Move it into your home folder (and change its line in `.env`), then double-click `CloseDesk.command` once. |
-| Local model: **not running** | Open LM Studio and start the server. CloseDesk loads a model the next time it starts; or choose one in Settings → **Model that answers your questions**. Then click **Process new mail** again. Settings → **Local model** → **Check again** says whether it answers now. |
+| Local AI model: **Off** | Open LM Studio and start the server. CloseDesk loads a model the next time it starts; or choose one in Settings → **Model that answers your questions**. Then click **Process new mail** again. Settings → **Local model** → **Check again** says whether it answers now. |
 | "CloseDesk couldn't load … in LM Studio" when it starts | LM Studio couldn't load the model CloseDesk chose (usually not enough memory). The mail is filed without a model meanwhile. Close other apps, or choose a smaller model in Settings → **Model that answers your questions**. |
 | CloseDesk loaded a model I didn't want | It loads one only when none is loaded. Choose another in Settings → **Model that answers your questions** (it is used from then on), or load yours in LM Studio before you start CloseDesk. |
 | The overnight note says *Stopped reading: … takes over 816 s an email on this computer* | The model sent nothing for twice the wait CloseDesk gives it between words (Settings → **Local model** shows that wait), so it is too big to read mail at a useful speed here. Choose the smaller model the note names (or any 3B–8B one) in Settings → **Local model**. A model that writes slowly but steadily is not stopped. |
