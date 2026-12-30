@@ -227,12 +227,6 @@ def test_connect_on_top_asks_as_the_other_one_does(settings, store, page, outloo
 def test_what_a_part_says_as_it_happens_takes_the_lines_place(settings, store, page):
     answer = {"state": "downloading", "said": "The model is downloading.", "action": None, "percent": 41, "model": "", "suggested": None}
     app = web.create_app(settings, store)
-
-    def state(route):
-        reply = route.fetch()
-        route.fulfill(response=reply, json={**reply.json(), "setup_parts": ["model"]})
-
-    page.route("**/api/state", state)
     page.route("**/api/setup/model", lambda route: route.fulfill(json=answer))
     with serving(app) as base:
         _open(page, base)

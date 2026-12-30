@@ -181,9 +181,15 @@ def _files(store: Store, chat_id: str) -> list[dict[str, Any]]:
     return [row for row in rows if row not in held]
 
 
-def chat_mail(store: Store, chat_id: str) -> EmailRecord | None:
-    """The conversation's files as a stand-in email, so the assistant reads them like any attachment."""
-    rows = _files(store, chat_id)
+def files_now(store: Store, chat_id: str) -> list[list[str]]:
+    """The conversation's files by name and content, for a question answered later (``chat_mail``)."""
+    return [[row["filename"], row["sha256"] or ""] for row in _files(store, chat_id)]
+
+
+def chat_mail(store: Store, chat_id: str, *, only: list[list[str]] | None = None) -> EmailRecord | None:
+    """The conversation's files as a stand-in email, so the assistant reads them like any attachment. ``only``: those
+    there when the question was asked (``files_now``), less any removed or held since."""
+    rows = [row for row in _files(store, chat_id) if only is None or [row["filename"], row["sha256"] or ""] in only]
     if not rows:
         return None
     email_id = f"{PREFIX}{chat_id}"
@@ -235,7 +241,8 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
                     file["n"] = now.get(file.get("name"), 0)
     for place, turn in enumerate(turns):
         if turn["role"] == "assistant" and _held_since(store, turn):
-            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": []}
+            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": [],
+                            **{key: turn[key] for key in ("waiting", "late") if key in turn}}
             continue
         if turn.get("checks"):
             turn["checks"] = answer_check.check_items(turn["checks"])
@@ -356,6 +363,20 @@ def last_cited(turns: list[dict[str, Any]]) -> list[str]:
         if named:
             return [str(card.get("id") or "") for card in named if not card.get("chat") and not card.get("calendar")]
     return []
+
+
+def asked_in_place(turns: list[dict[str, Any]], question: str, place: Any) -> int | None:
+    """The place in ``turns`` of the question "Try again" asks again, which stood at ``place`` on the page: the place it
+    was first asked at, so that a follow-up ("when is it due?") goes on from what stood above it then. None when it
+    isn't asked again. Where something else is at that place, the same words stand for it; asked more than once, or not
+    at all, nothing above is taken for what it was about (0)."""
+    if place is None:
+        return None
+    asked = [n for n, turn in enumerate(turns) if turn["role"] == "user" and turn["text"] == question]
+    if type(place) is not int or place not in asked:
+        firsts = {turns[n].get("again_of", n) for n in asked}
+        return firsts.pop() if len(firsts) == 1 else 0
+    return turns[place].get("again_of", place)
 
 
 LOCKED_ANSWER = "(An earlier answer here drew on an email now held as possible payment fraud, so it is left out.)"

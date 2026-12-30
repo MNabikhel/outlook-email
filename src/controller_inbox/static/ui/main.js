@@ -254,25 +254,22 @@ function railStand() {
   if (on) $(`[data-stand="${on}"]`, box)?.focus({ preventScroll: true });
 }
 
-/** Ask how the set-up of the model stands, where CloseDesk answers that: once a minute, and every few
-    seconds while something is on its way. */
+/** Ask how the model stands, where CloseDesk answers that: once a minute, and every few seconds while something is on
+    its way. The chat asks (model_state.js), and tells the side bar and Settings what it hears: one look for them all. */
 async function askSetup() {
   clearTimeout(S.setupTimer);
-  const parts = (S.meta && S.meta.setup_parts) || [];
-  if (!parts.length || S.updating) return;
-  const before = JSON.stringify(standingNow());
-  await Promise.all(parts.map(async (part) => {
-    try {
-      S.setup = { ...S.setup, [part]: await getJSON(`/api/setup/${part}`) };
-    } catch (error) {
-      S.setup = { ...S.setup, [part]: null }; // what the state of the workspace says of it is shown
-    }
-  }));
-  if (JSON.stringify(standingNow()) !== before) {
-    railStand();
-    if (S.route && S.route.view === "settings") settings.stand();
-  }
+  if (S.updating) return;
+  await chat.lookAtModel();
   askSetupLater();
+}
+
+/** How the model stands, as the chat was told just now; null: what the state of the workspace says of it is shown. */
+function modelIs(view) {
+  const before = JSON.stringify(standingNow());
+  S.setup = { ...S.setup, model: view };
+  if (JSON.stringify(standingNow()) === before) return;
+  railStand();
+  if (S.route && S.route.view === "settings") settings.stand();
 }
 
 /** One question to come at a time, whoever set the last one. */
@@ -1264,6 +1261,11 @@ const ctx = {
   later: (d, until) => (until === undefined ? askLater(d.id) : setLater(d.id, until)),
   taskStatus: (task, status) => setTask(task.id, status),
   ask: (question, emailId) => chat.ask(question, emailId),
+  // Asked, and the keys in the box for the next question about it.
+  askHere: (question, emailId) => {
+    chat.ask(question, emailId);
+    chat.open();
+  },
   prefill: (text) => chat.prefill(text),
   closeEmail,
   fileUrl: (n, tab) => fileUrl(S.email.id, n, tab),
@@ -1594,9 +1596,8 @@ const settings = createSettings({
   },
   // Settings asks how the model stands more often than the side bar does: what it was told counts for both.
   modelStands(view) {
-    S.setup = { ...S.setup, model: view };
     askSetupLater(); // put off while Settings asks
-    railStand();
+    chat.modelTold(view);
   },
   openSetting: (id) => navigate(`/app/settings#set-${id}`),
   appearance: () => ({
@@ -1984,7 +1985,7 @@ function setup() {
         if (!S.meta) return;
         // What is connected is said in the side bar too, beside this page: the same, as of the same look.
         S.meta.standing = setup.standing;
-        for (const part of setup.has) S.setup = { ...S.setup, [part]: more[part] };
+        chat.modelTold(more.model);
         railStand();
         if (setup.emails && !S.meta.counts.emails) poll();
       },
@@ -2885,9 +2886,21 @@ function openFirstFile() {
 /** The dot on Ask CloseDesk: filled while a local model runs, a ring when none does, and words on hover. They start
     with what the button does: on a narrow window it shows only its icon. Its name stays "Ask CloseDesk" (app.html). */
 function modelDot(model) {
+  if (chat.modelKnown()) return; // the chat says it, with more than yes or no (modelDotAs)
   const button = $("#chat-btn");
+  button.classList.remove("getting");
   button.classList.toggle("live", model.active);
   button.title = model.active ? "Ask CloseDesk: local model running" : "Ask CloseDesk: no local model running";
+}
+
+/** The same as the line at the top of the chat says (model_state.js): half filled while the model gets ready. */
+function modelDotAs(as, view) {
+  modelIs(view);
+  if (!as) return S.meta && modelDot(S.meta.model);
+  const button = $("#chat-btn");
+  button.classList.toggle("live", as.dot === "live");
+  button.classList.toggle("getting", as.dot === "getting");
+  button.title = as.title;
 }
 
 /** The CloseDesk shortcut was just added, or couldn't be: said once, long enough to read. */
@@ -2936,6 +2949,7 @@ async function poll() {
     updateRail(navId());
     chat.setModel(meta.model);
     modelDot(meta.model);
+    chat.tellAnswered(meta.chat);
     if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) {
       finished(meta.job);
       askSetup();
@@ -2951,6 +2965,8 @@ async function poll() {
   } finally {
     S.polling = false;
   }
+  chat.sayDays();
+  chat.lookAtModel(); // also when CloseDesk didn't answer: the line doesn't go on saying it is ready
   const running = S.meta && S.meta.job.state === "running";
   clearTimeout(S.poll);
   S.poll = setTimeout(poll, S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
@@ -3355,6 +3371,7 @@ const chat = createChat({
   root: $("#chat"),
   visionRead: (emailId, n) => visionRead(emailId, n),
   modelChanged: () => poll(),
+  onModel: modelDotAs,
   onToggle(open) {
     coverPage();
     const button = $("#chat-btn");
@@ -3696,6 +3713,7 @@ async function boot() {
   replace($(".chat-icon"), icon("chat", 16));
   replace($(".process-icon"), icon("refresh", 16));
   replace($("#add-mail-btn"), icon("plus", 16));
+  chat.lookAtModel();
   shape(parse()); // before CloseDesk answers, so no column is drawn and then taken away
   try {
     S.meta = await getJSON("/api/state");
@@ -3712,6 +3730,7 @@ async function boot() {
   chat.setModel(S.meta.model);
   modelDot(S.meta.model);
   askSetup();
+  chat.tellAnswered(S.meta.chat);
   await sync();
   // Loaded again by a button pressed on the page before: the keys start at this page's heading, not at nothing.
   if (keysWereAsked() && document.activeElement === document.body) takeKeys($(".rd-subject, .page-title", reader) || reader);

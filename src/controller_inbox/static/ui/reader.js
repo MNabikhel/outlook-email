@@ -88,7 +88,7 @@ function toolbar(d, ctx) {
       : d.later
         ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: () => ctx.later(d, "") }, "undo")
         : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
-    btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.ask("What does this email need from me?", d.id) }, "chat"),
+    btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.askHere("What does this email need from me?", d.id) }, "chat"),
     btn("Draft reply", { class: "btn-quiet", title: "Write a reply to copy (r)", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
     // files would work.

@@ -77,9 +77,9 @@ def test_a_question_that_only_mentions_outlook_still_searches_the_mail(client):
 @pytest.mark.parametrize("question", ["What about the Zanzibar lighthouse?", "Hello"])
 def test_a_model_that_failed_isnt_told_to_be_started(settings, question):
     """After a timeout the lookup's answer said to start the model, with the server running."""
-    assert "start the local model in Settings → Local model" in assistant.offline_answer(question, [], about_today=False, focus=[]).replace("Start", "start")
+    assert "the line at the top of this chat says how it stands" in assistant.offline_answer(question, [], about_today=False, focus=[])
     failed = assistant.offline_answer(question, [], about_today=False, focus=[], model_failed=True)
-    assert "local model" not in failed.lower() and "invoice number" in failed
+    assert "LM Studio" not in failed and "local model" not in failed.lower() and "invoice number" in failed
 
 
 def test_a_connection_that_breaks_is_said_in_plain_words():

@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import asked, bills, bills_asked
+from controller_inbox import asked, bills, bills_asked, quick_asks
 from controller_inbox.config import Settings
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
@@ -22,6 +22,8 @@ _NEXT = when_used(_LEAD + r"(?:(?:what(?:['’]?s|\s+is)|when(?:['’]?s|\s+is))
 _FIRST = when_used(_LEAD + r"(?:which\s+(?:one\s+)?(?:is\s+)?(?:due\s+)?first|(?:(?:which\s+(?:one\s+)?is\s+)?the\s+)?oldest(?:\s+one)?)\W*$", re.I)
 _LATE = when_used(_LEAD + r"(?:how\s+(?:late|overdue)(?:\s+(?:is|are)\s+(?:it|that|they|those))?|how\s+many\s+days(?:\s+(?:late|overdue|past\s+due|is\s+(?:it|that)(?:\s+(?:late|overdue))?))?)\W*$", re.I)
 _AVERAGE = when_used(_LEAD + r"(?:what(?:['’]?s|\s+is)\s+)?(?:the\s+)?average(?:\s+(?:amount|of\s+(?:those|them|these)))?\W*$", re.I)
+# Of one thing: "it", "that", or no word for it at all.
+_ONE_ASKED = when_used(_LEAD + r"(?:(?:how\s+(?:much|late|overdue|many\s+days)|is|are\s+we|will\s+we)\b(?!.*\b(?:they|them|those|these|all|both|any|total|altogether|together|combined)\b)).*$", re.I)
 _BILLS_IN = when_used(_LEAD + r"(?:are\s+there\s+)?any\s+(?:bills|invoices)\s+(?:in|among)\s+(?:that|those|them|there|these)\W*$", re.I)
 _PAID = when_used(
     _LEAD + r"(?:(?:are|is)\s+(?:any|it|that|they|those|these)(?:\s+(?:of\s+(?:them|those|these)\s+)?)?\s*(?:still\s+)?(?:paid|unpaid)(?:\s+(?:yet|already))?|"
@@ -83,6 +85,7 @@ def both(answers: list[Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
     head: dict[str, Any] = {}
     drew_on: list[str] = []
     said = []
+    part = False  # whether either half needs the model
     for events in answers:
         own: dict[int, int] = {}
         text = ""
@@ -94,13 +97,15 @@ def both(answers: list[Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
                         cards.append(card | {"n": numbers[card["id"]]})
                     own[card["n"]] = numbers[card["id"]]
                 drew_on += event.get("drew_on", [])
+                part = part or bool(event.get("part"))
                 head = event | head
             elif event["type"] == "delta":
                 text += event.get("text", "")
         said.append(re.sub(r"\[(\d+)\]", lambda match, own=own: f"[{own.get(int(match[1]), match[1])}]", text))
     for n, text in enumerate(said[1:], start=1):
         said[n] = text.removeprefix("The local model isn't running, so this is a straight lookup. ")
-    yield head | {"type": "sources", "sources": cards, "drew_on": [one for one in dict.fromkeys(drew_on) if one not in numbers],
+    head.pop("about", None)  # each half may be about another email
+    yield head | {"type": "sources", "sources": cards, "part": part, "drew_on": [one for one in dict.fromkeys(drew_on) if one not in numbers],
                   "applied": None}  # each half has said its own
     yield {"type": "delta", "text": "\n\n".join(said)}
     yield {"type": "done"}
@@ -299,6 +304,8 @@ def about_last(store: Store, settings: Settings, question: str, before: list[str
         return None
     every = [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]]
     rows = [bill for bill in every if bill["id"] in set(before)]
+    if (adds or late or paid) and _ONE_ASKED.match(question) and len({bill["id"] for bill in rows}) < len(set(before)):
+        return None  # "how much was it?" after several emails: the one that is a bill needn't be the one meant
     if next_due:
         # "When's the next one due?" after one vendor's bills: the next of that vendor's, whichever were listed.
         vendors = {bill["vendor"] for bill in rows} if re.search(r"\bone\b", question, re.I) else set()
@@ -319,6 +326,8 @@ def about_last(store: Store, settings: Settings, question: str, before: list[str
         if not dated:
             return "No bill with a due date still to come is counted as owed.", []
         soonest = min(bill["due"] for bill in dated)
+        if first and quick_asks.due_sooner(store, before, {bill["id"] for bill in every}, soonest):
+            return None  # a tax filing in that list comes before them
         found = [bill for bill in dated if bill["due"] == soonest]
         out = [f"{'Due soonest of those' if first else 'Next due'}:", *lines(found)]
         if next_due and (gone := sum(1 for bill in owed if bill["due"] and bill["due"] < today.isoformat())):

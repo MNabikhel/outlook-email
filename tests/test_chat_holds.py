@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from controller_inbox import assistant, bills, services
+from controller_inbox import assistant, bills, chats, services
 from test_pay_word import _bill, _mail, _page
 from test_pay_word import TODAY as WORD_DAY
 from test_payapp import THREE, TODAY, form, pdf, send
@@ -82,7 +82,7 @@ def test_who_said_ok(three, settings):
     said, _ = ask(three, settings, "which invoices haven't been approved?")
     assert "SE-2204" in said and "SE-2203" not in said, said
     said, _ = ask(three, settings, "who approved SE-2204?")
-    assert "No OK" in said and "SE-2204" in said, said
+    assert "didn't find an OK" in said and "SE-2204" in said, said
 
 
 def test_other_questions_with_those_words_are_searched_as_before(three, settings):
@@ -153,4 +153,106 @@ def test_no_ok_says_what_a_colleague_did_write(store, settings):
     _mail(store, settings, "checked", "SE-2204", "The delivery checked out, OK to pay SE-2204.")
     for question in ("did Mike OK anything?", "which bills have an OK?"):
         said, _ = ask(store, settings, question)
-        assert "No bill has an OK" in said and "Mike Reyes wrote about this" in said and "checked out" in said, (question, said)
+        assert "CloseDesk didn't find a bill that has an OK" in said and "Mike Reyes wrote" in said and "checked out" in said, (question, said)
+
+
+# What was written, beside an OK CloseDesk counts ------------------------------------------------------------------
+
+
+def sources_of(events):
+    return {one["id"] for one in next(e for e in events if e["type"] == "sources")["sources"]}
+
+
+def test_an_approval_written_in_other_words_is_quoted_not_denied(three, settings):
+    _bill(three, settings, "SE-2204", "77.00")
+    _mail(three, settings, "sorry", "SE-2204", "SE-2204 is approved, my fault for sitting on it. Code it to 2409 site work.")
+    assert not _page(three, settings)[1]["SE-2204"]["ok"], "said beside more: not counted as an OK, here or on Bills to pay"
+    for question in ("who approved SE-2204?", "did Mike approve SE-2204?", "Has SE-2204 been approved?", "Can I pay SE-2204?"):
+        said, events = ask(three, settings, question)
+        assert "SE-2204 is approved, my fault for sitting on it." in said and "Mike Reyes" in said, (question, said)
+        assert "No OK" not in said and "didn't find an OK it can count" in said and "has an OK" not in said, (question, said)
+        assert "sorry" in sources_of(events), question
+    said, _ = ask(three, settings, "Which bills have no OK yet?")
+    assert "SE-2204 is approved, my fault for sitting on it." in said and "didn't find an OK" in said, said
+
+
+def test_an_approval_is_found_by_the_amount_and_the_vendor_too(three, settings):
+    _bill(three, settings, "SE-2204", "12,650.00", sender=("Keystone Drywall", "billing@keystonedrywall.example"))
+    _mail(three, settings, "co4", "Keystone CO 4", "Dana, I approved Keystone change order 4 for $12,650.00 in SiteLedger today. Please issue the paper copy.")
+    for question, email in (("did Mike approve it?", "bill-SE-2204"), ("who approved Keystone's invoice?", None)):
+        said, _ = ask(three, settings, question, email)
+        assert "I approved Keystone change order 4 for $12,650.00 in SiteLedger today." in said and "No OK" not in said, (question, said)
+
+
+def test_with_nothing_written_closedesk_says_only_that_it_found_none(three, settings):
+    _bill(three, settings, "SE-2204", "77.00")
+    _bill(three, settings, "SE-2205", "78.00")
+    _mail(three, settings, "other", "SE-2205", "SE-2205 is approved, sorry it took so long to get to it.")
+    _mail(three, settings, "asks", "SE-2204", "Can you get SE-2204 approved by Friday?")
+    # An outsider who says it was approved is no colleague's word.
+    _mail(three, settings, "claims", "SE-2204", "Jess said SE-2204 is approved, my fault for the late notice.", sender=("Sam Vendor", "sam@elsewhere.example"))
+    said, events = ask(three, settings, "who approved SE-2204?")
+    assert "CloseDesk didn't find an OK in your mail, or noted by you, for this bill" in said, said
+    assert "SE-2205" not in said and "Friday" not in said and "Jess" not in said and "claims" not in sources_of(events), said
+
+
+def test_an_approval_in_mail_held_as_fraud_is_not_quoted(three, settings):
+    _bill(three, settings, "SE-2204", "77.00")
+    _mail(three, settings, "sorry", "SE-2204", "SE-2204 is approved, my fault for sitting on it.")
+    services.fraud_verdict(three, settings, "sorry", "fraud")
+    said, events = ask(three, settings, "who approved SE-2204?")
+    assert "my fault" not in said and "sorry" not in sources_of(events) and "didn't find an OK" in said, said
+
+
+@pytest.mark.parametrize("question", ["which invoices haven't been approved?", "which bills have an OK?"])
+def test_every_email_an_answer_quotes_an_approval_from_is_kept_with_it(store, settings, question):
+    """Also of a long list, whose last ones have no number: held later as possible fraud, one takes the answer with it."""
+    for n in range(12):
+        _bill(store, settings, f"SE-33{n:02}", f"{500 + n}.00")
+        _mail(store, settings, f"late-{n}", f"SE-33{n:02}", f"SE-33{n:02} is approved, my fault for sitting on it.")
+    said, events = ask(store, settings, question)
+    quoted = {f"late-{n}" for n in range(12) if f"SE-33{n:02} is approved, my fault" in said}
+    sources = next(e for e in events if e["type"] == "sources")
+    assert len(quoted) == 12, said
+    assert quoted <= {one["id"] for one in sources["sources"]} | set(sources["drew_on"])
+
+
+@pytest.mark.parametrize(("question", "before"), [
+    ("what bills do we have", None), ("which bill is due first", None), ("just the unpaid ones", ["bill-SE-2202", "bill-SE-2203"]), ("what do they come to", ["bill-SE-2201", "bill-SE-2203"]),
+    ("which one is due first", ["bill-SE-2203"]), ("is it paid?", ["bill-SE-2203"]), ("how much do we owe in dollars", None),
+    ("which bills are over $500", None),
+])
+def test_a_short_answer_from_bills_to_pay_keeps_the_email_it_quotes_with_it(three, settings, question, before):
+    """ "Mike Reyes said OK in an email": held later as possible fraud, that email takes the answer with it."""
+    said, events = ask(three, settings, question, before=before)
+    assert 'said OK in an email' in said, said
+    sources = next(e for e in events if e["type"] == "sources")
+    assert "fine" in {one["id"] for one in sources["sources"]} | set(sources.get("drew_on") or []), sources
+
+
+def test_an_answer_that_quoted_an_email_held_since_is_neither_shown_nor_given_to_the_model(store, settings):
+    _bill(store, settings, "SE-2203", "900.00")
+    _mail(store, settings, "fine", "SE-2203", "OK to pay SE-2203.")
+    chat = chats.new_id()
+    question = "which bills are over $500"
+    said, events = ask(store, settings, question)
+    sources = next(e for e in events if e["type"] == "sources")
+    store.create_chat(chat, question)
+    store.add_chat_turn(chat, "user", question)
+    store.add_chat_turn(chat, "assistant", said, {key: value for key, value in sources.items() if key != "type"})
+    given = lambda: str(chats.history_for_model(store, store.chat_turns(chat)))  # noqa: E731
+    shown = lambda: str([turn["text"] for turn in chats.shown_turns(store, chat)])  # noqa: E731
+    assert "said OK in an email" in given() and "said OK in an email" in shown()
+    services.fraud_verdict(store, settings, "fine", "fraud")
+    assert "said OK in an email" not in given() and "said OK in an email" not in shown()
+
+
+def test_an_email_the_answer_does_not_quote_is_not_kept_with_it(store, settings):
+    """ "Which bill is due first?" names the first bills alone: an OK on a later one, held since, has nothing to do with it."""
+    _bill(store, settings, "SE-2203", "900.00", due="January 20, 2027")
+    _mail(store, settings, "fine", "SE-2203", "OK to pay SE-2203.")
+    _bill(store, settings, "SE-2190", "50.00")
+    _bill(store, settings, "SE-2191", "60.00", due="January 4, 2027")
+    said, events = ask(store, settings, "which bill is due first?")
+    assert "SE-2190" in said and "said OK" not in said, said
+    assert "fine" not in (next(e for e in events if e["type"] == "sources").get("drew_on") or [])

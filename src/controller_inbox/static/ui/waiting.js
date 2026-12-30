@@ -1,5 +1,5 @@
 /* Waiting for an answer, in both chats (chat.js, and static/app.js through classic.js): what is said when the model
-   takes longer than it should, why it does, and Stop. */
+   takes longer than it should, why it does, and Stop; and which full answers that came later were said already. */
 
 import { getJSON, postJSON } from "./api.js";
 
@@ -95,4 +95,114 @@ export function watchAnswer(answer, paint) {
       answer.waiting = "";
     },
   };
+}
+
+// The full answers that came while the person was elsewhere, and were said or seen: once in all of the browser's windows.
+const TOLD_KEY = "closedesk-chat-told";
+const toldHere = new Set(); // no storage: once in this window
+function toldList() {
+  try {
+    return JSON.parse(localStorage.getItem(TOLD_KEY)) || [];
+  } catch (error) {
+    return [];
+  }
+}
+
+/* CloseDesk keeps a full answer as not told yet until a page says that it was, however long nobody looks and also over a
+   restart. Said a moment later: a page left just then told nobody (forgetTold). */
+const TOLD_AFTER_MS = 1600;
+const saying = new Map();
+const sayTold = (id) => postJSON("/chat/waiting/told", { id }).catch(() => null);
+function sayToldSoon(id) {
+  clearTimeout(saying.get(id));
+  saying.set(id, setTimeout(() => (saying.delete(id), sayTold(id)), TOLD_AFTER_MS));
+}
+
+/** One of the browser's windows told it already, and CloseDesk hasn't heard. */
+export function toldAlready(id) {
+  if (!wasTold(id)) return false;
+  if (!saying.has(id)) sayTold(id);
+  return true;
+}
+
+/** Whether a good part of ``el`` can be seen in the chat's ``log``: an answer above it that changed was seen by nobody. */
+export function inSight(log, el) {
+  if (!el || !el.isConnected) return false;
+  const seen = log.getBoundingClientRect();
+  const at = el.getBoundingClientRect();
+  return Math.min(seen.bottom, at.bottom) - Math.max(seen.top, at.top) >= Math.min(40, at.height);
+}
+
+export const wasTold = (id) => toldHere.has(id) || toldList().includes(id);
+
+export function markTold(id) {
+  sayToldSoon(id);
+  if (wasTold(id)) return;
+  toldHere.add(id);
+  try {
+    localStorage.setItem(TOLD_KEY, JSON.stringify([...toldList(), id].slice(-100)));
+  } catch (error) {
+    /* private mode */
+  }
+}
+
+/** It wasn't on screen long enough to be read: another page is to say it. */
+export function forgetTold(id) {
+  clearTimeout(saying.get(id));
+  saying.delete(id);
+  toldHere.delete(id);
+  try {
+    localStorage.setItem(TOLD_KEY, JSON.stringify(toldList().filter((each) => each !== id)));
+  } catch (error) {
+    /* private mode */
+  }
+}
+
+/** True for the one window that is to say it: two may see the same answer at the same moment. */
+export async function firstToTell(id) {
+  const first = () => !wasTold(id) && (markTold(id), true);
+  return navigator.locks ? navigator.locks.request(TOLD_KEY, first) : first();
+}
+
+/** What is said of a full answer that came while the person was elsewhere. */
+export function answerCame({ question }) {
+  const text = (question || "").replace(/\s+/g, " ").trim();
+  return `Your question has its full answer: ${text.length > 60 ? `${text.slice(0, 59).trimEnd()}…` : text}`;
+}
+
+/** Where that answer is in its conversation's ``turns``: -1 when it isn't there any more. */
+export function answerAt(turns, item) {
+  const asks = (i) => i > 0 && turns[i - 1].text.trim() === (item.question || "").trim();
+  const last = (fits) => turns.reduce((at, turn, i) => (fits(turn, i) ? i : at), -1);
+  let at = last((turn) => turn.late === item.id);
+  if (at < 0) at = last((turn, i) => turn.late && asks(i));
+  if (at < 0) at = last((turn, i) => turn.role === "assistant" && asks(i));
+  return at;
+}
+
+/** The saved turn that answers the same question as the one shown at ``i`` of ``turns``: at the same place, or a
+    little before it when a question shown here never got to CloseDesk. */
+export function savedFor(saved, turns, i) {
+  const now = turns[i];
+  const same = (a, b) => Boolean(a && b) && a.role === "user" && b.role === "user" && a.text.trim() === b.text.trim();
+  if (now.later) {
+    const waiting = saved.turns.find((turn) => turn.waiting && turn.waiting.id === now.later.id);
+    if (waiting) return waiting;
+    for (let j = i; j > 0; j -= 1) if (saved.turns[j] && saved.turns[j].role === "assistant" && same(saved.turns[j - 1], turns[i - 1])) return saved.turns[j];
+    return null;
+  }
+  // Nothing waits here, but it does in the saved one: asked for in another window.
+  const there = saved.turns[i];
+  return there && there.role === "assistant" && (there.waiting || (there.late && !now.late)) && same(saved.turns[i - 1], turns[i - 1]) ? there : null;
+}
+
+/** Change something in the chat's ``log``, and leave what is being read where it is. */
+export function keepPlace(log, change) {
+  const { top, bottom } = log.getBoundingClientRect();
+  const at = (el) => el.getBoundingClientRect();
+  const all = [...log.children];
+  const mark = all.find((el) => at(el).top >= top && at(el).top < bottom) || all.find((el) => at(el).bottom > top);
+  const was = mark && at(mark).top;
+  change();
+  if (mark && mark.isConnected) log.scrollTop += at(mark).top - was;
 }

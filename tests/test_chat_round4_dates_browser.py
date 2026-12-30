@@ -46,3 +46,17 @@ def test_past_conversations_and_messages_say_when(base, page, where, toggle):
     page.wait_for_function("() => document.querySelectorAll('#chat .msg-day').length === 2")
     days = page.locator("#chat .msg-day").all_inner_texts()
     assert days[1].startswith("Today, "), days
+
+
+@pytest.mark.parametrize("where, toggle", [("/app/all", "#chat-btn"), ("/inbox", "#chat-toggle")])
+def test_a_page_left_open_over_midnight_does_not_go_on_saying_today(base, page, where, toggle):
+    """The amount owed under Monday's question looked like today's until the page was loaded again."""
+    page.clock.install()
+    page.goto(base + where)
+    if page.locator("#chat").is_hidden():
+        page.click(toggle)
+    page.click("#chat [aria-label='Past conversations']")
+    page.locator("#chat .chat-history-open", has_text="Question of now").click()
+    page.wait_for_selector("#chat .msg-day:has-text('Today, ')")
+    page.clock.fast_forward("24:00:00")
+    page.wait_for_selector("#chat .msg-day:has-text('Yesterday, ')", timeout=8000)

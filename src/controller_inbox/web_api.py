@@ -35,7 +35,7 @@ from starlette.routing import Match
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, company, connections, cost_codes, documents, first_setup, fixes, fraud, later, learn, link_judge, links, local_llm, mail_drop, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_state, outlook_sync, page_details, page_view, pay_run, pay_word, payapp, payment_questions,
-    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, trouble, unread_files, updates, usual, vendor_page, version, vision,
+    same_bill, semantic, senders, services, shortcut, sort_again, starters, statements, table_finder, table_lookup, trouble, unread_files, updates, usual, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
@@ -360,11 +360,10 @@ def register_workspace(
                 "describe": model.describe(),
                 "where": model.where,
             },
-            # The mail, the calendar and the model in a line each, and which of them can be asked about as it happens.
+            # The mail, the calendar and the model in a line each.
             "standing": connections.lines(store, settings, stands, snapshot),
-            # (Outlook has its answer there too: how it stands is in ``standing`` already.)
-            "setup_parts": [part for part in setup_answers() if part != "outlook"],
             "models": model_roles.models_in_use(settings, status=model),
+            "chat": app.state.waiting.view(),
             "model_tip": tip,
             "sort_again": sorting,
             "not_read": not_read,
@@ -430,6 +429,11 @@ def register_workspace(
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.own_meetings(services.meetings_on(store, settings, today, today)),
         })
+
+    @api.get("/chat/starters")
+    def chat_starters(view: str = "", email_id: str = ""):
+        """The first questions Ask CloseDesk offers beside this page, or this email: ``{"label", "question"}`` each."""
+        return starters.starters(store, settings, board_date(), view=view, email_id=email_id)
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)

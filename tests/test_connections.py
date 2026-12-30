@@ -233,13 +233,6 @@ def test_the_first_set_up_knows_of_microsoft_365(store, settings, ready):
     assert now["outlook"]["said"] == now["standing"][0]["said"] and "waits for you to sign in" in now["outlook"]["said"]
 
 
-def test_only_addresses_that_are_there_are_asked(store, settings):
-    app = web.create_app(settings, store)
-    client = TestClient(app)
-    there = [part for part in ("model",) if client.get(f"/api/setup/{part}", headers={"X-CloseDesk": "1"}).status_code == 200]
-    assert client.get("/api/state", headers={"X-CloseDesk": "1"}).json()["setup_parts"] == there
-
-
 WINDOWS = {"windows": True, "classic": True, "new": False, "uses_new": False, "set_up": True, "blocked": ""}
 
 

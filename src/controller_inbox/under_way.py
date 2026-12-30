@@ -19,6 +19,7 @@ WORK = {
     "file": ("adding a file to a conversation", "It isn't in the conversation yet, so add it again afterwards."),
     "drop": ("adding mail files", "They may not all be there yet, so add them again afterwards."),
     "answer": ("writing an answer", "What it has written so far is kept; ask again for the whole of it."),
+    "late": ("writing the full answer to a question that waited", "The question waits, and gets its full answer the next time CloseDesk is open."),
     "reply": ("writing a reply", "Nothing of it is kept, so ask for it again afterwards."),
     "table-finder": ("downloading the table finder", "It isn't there yet, so turn it on again afterwards."),
     "sample": ("loading the sample mailbox", "Only part of it may be there, so load it again afterwards."),

@@ -1042,6 +1042,53 @@ def _line(event: dict[str, Any], today: date) -> str:
     }[event["kind"]]
 
 
+# "Grady 1177 is approved, my fault for sitting on it": an approval in so many words. It is shown as it was written, and
+# is no OK for that: only ``pay_sentences`` says what is one.
+_APPROVAL = when_used(r"\bapproved\b|\bi\s+(?:hereby\s+)?approve\b|\bok(?:'?e?d|ayed)\b|\bsigned\s+off\b|\b(?:ok|okay|good|fine|clear(?:ed)?)\s+to\s+(?:pay|go|release)\b", _I)
+
+# "Grady 1177 is not approved yet", "approved once we have the waiver", "needs to be approved": no approval as it stands.
+_NOT_APPROVED = when_used(
+    r"\b(?:not|never|cannot|nobody|none|nothing|neither|without|until|till|once|unless|if|before|after|when|whenever|assuming|provided|providing|pending|awaiting|waiting\s+(?:for|to|on)|subject\s+to|as\s+(?:soon|long)\s+as)\b"
+    r"|n['\u2019]t\b|\b(?:is|are|was|were|has|have|do|does|did|ca|wo|should|would|could)nt\b|\bno\s+(?:one\b|(?:\w+\s+){0,2}?approv)"
+    r"|\b(?:to|will|should|must|can|may|might|would|could)\s+(?:be|get|have)\b[^.\n]{0,20}\b(?:approved|signed|ok|okayed|cleared|good|clear|fine)\b|\b(?:need|get|getting|want)s?\b[^.\n]{0,40}\bapproved\b|\b(?:almost|nearly|un|dis)-?\s?approved\b", _I)
+
+
+def approvals(store: Store, settings: Settings, rows: list[dict[str, Any]], board: dict[str, Any], today: date) -> dict[str, list[dict[str, Any]]]:
+    """What colleagues wrote that reads as an approval of each of ``rows`` with no OK, by the bill's id and key, the
+    latest last: by its number, else by its vendor or its exact amount. Not a question, nor an email that isn't taken at
+    its word (``notes``, ``Note.doubted``). One that isn't given, or only on a condition, is no approval, and what was
+    written before it isn't quoted either: it may take that back."""
+
+    def read_as(bill: dict[str, Any]) -> dict[str, Any]:
+        apps = _apps_in(bill["pay_app"]) or _apps_in(bill["subject"])
+        return {**bill, "_number": links.number_key(bill["invoice"]), "_app": next(iter(apps)) if len(apps) == 1 else None, "_copy_of": None}
+
+    pool = _Pool(read_as(bill) for bill in [*(bill for group in board["groups"] for bill in group["bills"]), *board["extra"]] if not bill["locked"])
+    asked = [read_as(row) for row in rows if not row["ok"] and not row["locked"]]
+    out: dict[str, list[dict[str, Any]]] = {}
+    for note in notes(store, settings, today) if asked else ():
+        if note.doubted:
+            continue
+        for sentence in sentences(note.own):
+            if "?" in sentence or not _APPROVAL.search(normalize_text(sentence)):
+                continue
+            numbered = {(bill["id"], bill["key"]) for bill in _named_in(sentence, note, pool, today)}
+            if not numbered and _another_invoice(sentence, [], today):
+                continue  # one that isn't here
+            vendors = _vendors_in(note.unsigned(sentence, pool), pool)
+            for bill in asked:
+                if numbered:
+                    fits = (bill["id"], bill["key"]) in numbered
+                else:
+                    fits = bill["id"] == note.id or bill["vendor"].casefold() in vendors or bill["amount"] is not None and bill["amount"] in _fields(sentence, today).amounts or (
+                        not vendors and any(one["email_id"] == note.id for one in bill["said"]))
+                if fits and _NOT_APPROVED.search(normalize_text(sentence)):
+                    out.pop(f"{bill['id']}|{bill['key']}", None)
+                elif fits:
+                    out.setdefault(f"{bill['id']}|{bill['key']}", []).append({"line": f'{note.who} wrote, {_day(note.day, today)}: "{_quoted(sentence)}"', "email_id": note.id})
+    return out
+
+
 # --- Credits -----------------------------------------------------------------------------------------------------
 
 

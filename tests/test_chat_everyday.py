@@ -786,7 +786,7 @@ def test_a_vendor_left_out_is_left_out(talk, question, ids):
 @pytest.mark.parametrize("question", ["what isn't approved yet?", "What hasn't been approved?", "which are not approved?", "anything not approved?", "which bills are not approved?"])
 def test_what_has_no_ok_is_not_what_has_one(talk, question):
     said = talk(question)
-    assert "no OK yet" in said and "TC" not in talk.ids, said
+    assert "didn't find an OK yet" in said and "TC" not in talk.ids, said
 
 
 @pytest.mark.parametrize(("question", "ids"), [

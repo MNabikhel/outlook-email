@@ -584,6 +584,30 @@ def site(settings, loaded):
         yield base
 
 
+def _routes_hold_at_once(page) -> None:
+    """``page.route`` comes back once the browser was told, which on a busy computer is before the page itself knows: a
+    press right after it could ask CloseDesk past the route, and Playwright then never tells of that question. So a
+    route is set once a question of the page's own is seen to be caught."""
+    set_route = page.route
+    asks = "/static/icon.svg?caught"
+
+    def route(*args, **kwargs):
+        set_route(*args, **kwargs)
+        if not page.url.startswith("http"):
+            return  # nothing opened yet: a page opened from now on knows from its start
+
+        def caught(found):
+            found.fulfill(headers={"X-Caught": "1"})
+
+        set_route(f"**{asks}", caught)
+        page.wait_for_function(
+            "(asks) => fetch(asks, { method: 'HEAD' }).then((answer) => answer.headers.has('X-Caught'), () => false)", arg=asks
+        )
+        page.unroute(f"**{asks}", caught)
+
+    page.route = route
+
+
 @pytest.fixture
 def page(browser):
     """A fresh browser tab; the test fails if the page threw an error."""
@@ -591,7 +615,9 @@ def page(browser):
     context.set_default_timeout(15000)
     context.errors = []
     context.on("weberror", lambda error: context.errors.append(str(error.error)))
-    yield context.new_page()
+    page = context.new_page()
+    _routes_hold_at_once(page)
+    yield page
     assert context.errors == []
     context.close()
 

@@ -15,7 +15,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import asked, bills, fraud, payapp
+from controller_inbox import asked, bills, fraud, pay_word, payapp
 from controller_inbox.config import Settings
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.models import DocumentType, EmailRecord
@@ -98,19 +98,28 @@ class Stands:
     what: str = ""  # for "unusual": its own "not what they usually charge", and whom it names
     lines: list[str] = field(default_factory=list)  # for "unusual": the answer, each bill's email as {its id}
     compared: list[str] = field(default_factory=list)  # for "unusual": the emails of the earlier bills
+    wrote: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # what reads as an approval and isn't counted as an OK (pay_word.approvals)
+
+    def wrote_of(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        """The latest approvals written of a bill, and what was written of it since, when that may take them back."""
+        found = self.wrote.get(f"{row['id']}|{row['key']}", [])[-2:]
+        since = row.get("wrote")
+        return found + [since] if found and since and since["email_id"] not in {one["email_id"] for one in found} and row["said"][-1]["email_id"] == since["email_id"] else found
 
     @property
     def ids(self) -> list[str]:
         """The emails the answer draws on: the bills', then those that say to hold or pay them."""
         shown = self.rows[:MOST]
         words = [one["email_id"] for row in shown for one in (row.get("hold"), row.get("ok")) if one and one["email_id"]]
-        words += [row["wrote"]["email_id"] for row in self.written[:MOST] if row["wrote"]["email_id"]]
+        words += [one["email_id"] for row in shown for one in self.wrote_of(row)] if self.wrote else []
+        words += [one["email_id"] for row in self.written[:MOST] for one in self.wrote_of(row) or [row["wrote"]] if one["email_id"]]
         return list(dict.fromkeys([*(row["id"] for row in shown), *words]))[: MOST + 1]
 
     @property
     def drew_on(self) -> list[str]:
-        """Every email whose words the answer quotes."""
-        return list(dict.fromkeys([*self.ids, *drawn_on(self.rows), *self.compared]))
+        """Every email whose words the answer quotes, also those of a long list that have no number."""
+        wrote = [one["email_id"] for row in (*self.rows, *self.written) for one in [*self.wrote_of(row), row.get("wrote")] if one and one["email_id"]] if self.kind in ("ok", "no_ok") else []
+        return list(dict.fromkeys([*self.ids, *drawn_on(self.rows), *self.compared, *wrote]))
 
 
 # "Any duplicate invoices?", "did we get any bill twice?"
@@ -328,7 +337,8 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
         "but": lambda row: bills.is_owed(row) or bool(row["hold"]),
     }[kind]
     wanted = [row for row in rows if fits(row) and not (kind == "ok" and row["hold"] and _NOT_HOLD.search(question))]
-    written = [row for row in rows if row.get("wrote")] if kind == "ok" and not wanted else []
+    approved = pay_word.approvals(store, settings, rows, board, today) if kind in ("ok", "no_ok") else {}
+    written = [row for row in rows if row.get("wrote") or f"{row['id']}|{row['key']}" in approved] if kind == "ok" and not wanted else []
     if (asks_which or kind == "copy") and (wanted or not named or kind == "copy"):
         rows, named = wanted, False
     if kind != "copy":  # a bill that came twice is one bill: its copy isn't a second one on hold, or with an OK
@@ -337,7 +347,7 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
     out.said = " and ".join(part.said for part in (limit, window) if part is not None)
     out.but = but
-    out.written = written
+    out.written, out.wrote = written, approved
     if kind == "check" and named:
         for email in store.get_emails(out.ids).values():
             cards = payapp.view(store, settings, email)
@@ -360,10 +370,16 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
     also_is = "".join(f" and {'is' if one or not rows else 'are'} {said}" for said in (stands.said, stands.but) if said)
     lines: list[str] = []
 
+    def quoted(one: dict[str, Any]) -> str:
+        return one["line"] + (f" [{numbers[one['email_id']]}]" if one["email_id"] in numbers else "")
+
     def listed(head: str, some: list[dict[str, Any]]) -> None:
         if some:
+            head = head.strip()
             lines.append(head)
-            lines.extend(_bill_line(row, numbers) for row in some)
+            for row in some:
+                lines.append(_bill_line(row, numbers))
+                lines.extend(f"  - {quoted(one)}" for one in (stands.wrote_of(row) if stands.kind in ("ok", "no_ok") and not row["hold"] and not row["ok"] else []))
 
     if stands.named:
         shown = rows[:MOST]
@@ -381,22 +397,26 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
                 listed(f"{note if not lines else ''} {word(fine + rest)} not on hold:".strip(), fine + rest)
             else:
                 listed(f"{note if not lines else ''} {'This bill has' if len(fine) == 1 else 'These bills have'} an OK:".strip(), fine)
-                listed(f"{note if not lines else ''} No OK was found in your mail, or noted by you, for {'this bill' if len(rest) == 1 else 'these bills'}:".strip(), rest)
+                for some in ([row for row in rest if stands.wrote_of(row)], [row for row in rest if not stands.wrote_of(row)]):
+                    this = "this bill" if len(some) == 1 else "these bills"
+                    # "Grady 1177 is approved, my fault for sitting on it" isn't counted as an OK, but it was written.
+                    listed(f"{note if not lines else ''} CloseDesk didn't find an OK " + (f"it can count for {this}, but a colleague wrote:" if some and stands.wrote_of(some[0]) else f"in your mail, or noted by you, for {this}:"), some)
     else:
         some, none = {
             "but": (f"{those} {'is' if one else 'are'} {fell[5:]}:", f"No bill to pay is {fell[5:]}."),
             "copy": (f"{'This may be a copy' if one else f'These {len(rows)} may be copies'} of a bill that came before{fell}:", f"No bill in Bills to pay was found to be a copy of another{fell}."),
             "hold": (f"{those} {'is' if one else 'are'} on hold{fell}:", f"No bill is on hold{fell}."),
             "not_hold": (f"{those} {'is' if one else 'are'} not on hold{fell}:", f"No bill to pay was found that is not on hold{fell}."),
-            "ok": (f"{those} {'has' if one else 'have'} an OK{also_is}:", f"No bill has an OK{also_is}, in your mail or noted by you."),
-            "no_ok": (f"{those} {'has' if one else 'have'} no OK yet{also_is}:", f"No bill is still without an OK{fell}."),
+            "ok": (f"{those} {'has' if one else 'have'} an OK{also_is}:", f"CloseDesk didn't find a bill that has an OK{also_is}, in your mail or noted by you."),
+            "no_ok": (f"CloseDesk didn't find an OK yet for {'this bill' if one else f'these {len(rows)} bills'}{f', which {also_is[5:]}' if also_is else ''}:", f"No bill is still without an OK{fell}."),
             "check": (f"{'This pay app has' if one else f'These {len(rows)} pay apps have'} figures that don't match{also_is}:", f"No pay app has figures known not to match{fell}."),
         }[stands.kind]
         lines.append(f"{note} {some if rows else none}")
         if stands.kind == "ok" and not rows:
             # "Checked out, OK to pay it" isn't counted as an OK with more said beside it, but it was written.
-            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}{_away(row)}" for row in stands.written[:MOST]]
-        lines += [_bill_line(row, numbers) for row in rows[:MOST]]
+            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {'; '.join(quoted(one).rstrip('.') for one in stands.wrote_of(row) or [row['wrote']])}{_away(row)}" for row in stands.written[:MOST]]
+        for row in rows[:MOST]:
+            lines += [_bill_line(row, numbers), *(f"  - {quoted(one)}" for one in (stands.wrote_of(row) if stands.kind == "no_ok" else []))]
         if len(rows) > MOST:
             lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
         waits = sum(bool(row["hold"]) for row in rows) if stands.kind == "but" else 0
@@ -701,12 +721,74 @@ _WHAT_TO_PAY = when_used(
     r"(?:\s+(?:right\s+)?now)?\W*", _I)
 
 
+# "The Friday payment run": the list somebody sent for approval, when the mail has one called that.
+_A_RUN = when_used(r"\b(?:pay(?:ment)?|check|cheque|AP)[ _-]+run\b", _I)
+
+
+_RUN_DATE = when_used(r"(?<![\d/.-])(\d{1,2})[-/.](\d{1,2})(?:[-/.](\d{4}|\d{2}))?(?![\d/.-])", _I)
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+RUN_DAYS = 14  # a run sent longer ago is over, unless its date is asked for
+
+
+def _run_dates(text: str, sent: date) -> set[date]:
+    """The days "Payment run 09-12" can mean, the month first or the day first, each in the year nearest to ``sent``."""
+    out = set()
+    for one, two, year in _RUN_DATE.findall(text):
+        for month, day in ((int(one), int(two)), (int(two), int(one))):
+            found = []
+            for its_year in [int(year) + (2000 if len(year) == 2 else 0)] if year else [sent.year - 1, sent.year, sent.year + 1]:
+                try:
+                    found.append(date(its_year, month, day))
+                except ValueError:
+                    pass
+            if found:
+                out.add(min(found, key=lambda each: abs((each - sent).days)))
+    named = asked.named_day(text, sent)
+    return out or ({named} if named else set())
+
+
+def _that_run(title: str, sent: date, question: str, today: date) -> bool:
+    """Whether a run with this title, sent on that day, is the one a question means: the one of the day it names, or
+    without a day, one of these two weeks."""
+    if wanted := _run_dates(question, today):
+        return bool(wanted & (_run_dates(title, sent) or {sent + timedelta(days=n) for n in range(7)}))
+    # A run is sent days before it: of the 12th of September and the 9th of December, the day nearest to that.
+    dated, days = set(sorted(_run_dates(title, sent), key=lambda each: abs((each - sent).days))[:1]), [n for n, name in enumerate(_WEEKDAYS) if re.search(rf"\b{name}\b", title, _I)]
+    dated |= {sent + timedelta(days=(day - sent.weekday()) % 7) for day in days} if not dated else set()
+    asked_days = [n for n, name in enumerate(_WEEKDAYS) if re.search(rf"\b{name}\b", question, _I)]
+    if not dated:
+        return 0 <= (today - sent).days <= (7 if asked_days else RUN_DAYS)
+    # "The run for Friday" is one to come; "Friday's run" may be the last one too.
+    first = today if re.search(r"\brun\s+(?:for|on|by|this|next)\b", question, _I) else today - timedelta(days=7)
+    return any((day.weekday() in asked_days and first <= day <= today + timedelta(days=RUN_DAYS)) if asked_days else abs((day - today).days) <= RUN_DAYS for day in dated)
+
+
+def runs_sent(store: Store, settings: Settings, question: str, today: date) -> list[EmailRecord]:
+    """The emails whose title or file is called a payment run, when a question asks about one: what is on it is in that
+    file, not what Bills to pay has due by then. One of another day, or sent long ago, isn't the run asked about."""
+    from controller_inbox.actions import received_day
+
+    if not _A_RUN.search(question):
+        return []
+    out = []
+    for email in store.search_ranked(["run"], limit=60):
+        title = " ".join([email.subject, *(att.filename for att in email.attachments)]).replace("_", " ")
+        sent = received_day(email.received_at, settings.tz, fallback=today)
+        if _A_RUN.search(title) and not fraud.attachments_locked(email) and email.category != DocumentType.MEETING and _that_run(title, sent, question, today):
+            out.append(email)
+    return out
+
+
 def in_full(store: Store, settings: Settings, question: str, today: date) -> str:
     """A question typed short, put as the whole one that Bills to pay answers: "summit balance" as "how much do we owe
     summit?", "pay run for Friday" as "how much are the bills due by Friday?". Only when every word of it is a vendor
     there, a day, an amount or about owing; one that says anything more is given back as it is."""
     from controller_inbox.assistant import _as_typed, asks_about_meetings, keywords
 
+    if _PRICE_OF_ONE.search(question):
+        return question
+    if runs_sent(store, settings, question, today):
+        return question  # what is on it is in the file that was sent
     if _WHAT_TO_PAY.fullmatch(question):
         return in_full(store, settings, "show me the unpaid bills", today)  # itself a short way of asking, put in full too
     if two := _AND_IS_IT_LATE.fullmatch(question):
@@ -1000,6 +1082,9 @@ _FIRM = {"inc", "llc", "ltd", "corp", "llp", "plc", "gmbh", "incorporated", "cor
 _IN_ALL_WORDS = when_used(r"\b(?:altogether|overall|in\s+(?:all|total)|(?:right\s+)?now|as\s+of\s+today|today)\b", _I)
 
 
+_PRICE_OF_ONE = when_used(r"\bhow\s+much\s+(?:is|was|are|does|did|for)\s+(?:an?|one|each|every)\b(?!\s+(?:total|sum)\b)", _I)
+
+
 def owes_one(question: str) -> bool:
     """Whether a question asks what one vendor is owed: it says so, and names someone."""
     return bool(_OWES_THEM.search(question)) and not _NOT_THEIRS.search(question) and not _PAID.search(question) and not asked.on_a_document(question) and bool(_asked_terms(question) or _PAY_APP_NAMED.search(question))
@@ -1210,6 +1295,8 @@ def owed_to(store: Store, settings: Settings, question: str, today: date):
     from controller_inbox.assistant import MAX_DUE, Listed, _as_typed, _copies_once
     from controller_inbox.fraud import attachments_locked
 
+    if _PRICE_OF_ONE.search(question):
+        return None  # "how much is a Sparkle cleaning?": what one costs, not all that is owed
     if not owes_one(question) or asked.due(question, today) is not None or asked.amount(question) is not None or asked.order(question)[0]:
         return None
     terms, rows = _asked_terms(question), _every_bill(store, settings, today)
@@ -1333,12 +1420,15 @@ _A_TIME = when_used(r"day|week|month|quarter|year|20\d\d|january|february|march|
 def none_of_theirs(store: Store, settings: Settings, question: str, today: date) -> str:
     """"Bills to pay has no bill from “Bayview”", for a question what they are owed; "" when it asks something else."""
     from controller_inbox.assistant import _as_typed, _is_about
+    from controller_inbox.waiting_questions import asks_for_writing
 
     terms = _asked_terms(question)
     if not owes_one(question) or not _WE_OWE.search(question) or any(ch.isdigit() for term in terms for ch in term):
         return ""
     if any(_A_TIME.fullmatch(term) for term in terms) or re.search(r"\b(?:percent\w*|share|average|difference)\b", question, _I):
         return ""  # "last month": Bills to pay has what is owed now
+    if asks_for_writing(question):
+        return ""  # "a short note to my boss about what we owe": words of the note, no vendor
     rows = _every_bill(store, settings, today)
     if of_vendor(rows, terms) or any(of_vendor(rows, words) for _name, words in each_named(question)) or any(_is_about(email, terms) for email in store.get_emails(list({row["id"] for row in rows})).values()):
         return ""  # "for the Riverside job?": no vendor, but bills name it

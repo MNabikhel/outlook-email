@@ -303,8 +303,10 @@ body:has(> .folder-warning:not([hidden])) > .ws { flex: 1 1 0; height: auto; min
 .rail-chip { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--radius-sm); font-size: calc(13px * var(--size)); color: var(--muted); white-space: nowrap; text-decoration: none; }
 a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 /* No local model: a hollow ring; one running: a filled dot, so they differ by more than their colour. */
-.rail-chip .dot, .btn-chat .dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); flex: none; }
-.rail-chip.model.on .dot, .btn-chat.live .dot { background: var(--ok); box-shadow: none; }
+.rail-chip .dot, .btn-chat .dot, .model-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--faint); flex: none; }
+.rail-chip.model.on .dot, .btn-chat.live .dot, .model-dot.live { background: var(--ok); box-shadow: none; }
+/* Getting ready: neither the filled dot nor the ring. */
+.btn-chat.getting .dot, .model-dot.getting { background: linear-gradient(90deg, var(--ok) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--ok); }
 .rail-chip.close b { font-size: calc(15px * var(--size)); color: var(--gold); font-variant-numeric: tabular-nums; min-width: 18px; text-align: center; }
 .rail-classic { font-size: calc(13px * var(--size)); }
 .rail-version { padding: 2px 10px 0; font-size: calc(12px * var(--size)); color: var(--faint); white-space: nowrap; }
@@ -1508,6 +1510,18 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 .chat-name { font-size: calc(14px * var(--size)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-status { font-size: calc(12px * var(--size)); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-tools { display: flex; gap: 2px; }
+.chat-model { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; padding: 6px 14px; border-bottom: 1px solid var(--border); font-size: calc(12.5px * var(--size)); color: var(--text-2); flex: none; }
+.chat-model[hidden], .chat-model > [hidden] { display: none; }
+.chat-model details { flex: 1 1 calc(180px * var(--size)); min-width: 0; }
+.chat-model summary { display: flex; align-items: baseline; gap: 7px; padding: 4px 0; cursor: pointer; list-style: none; }
+.chat-model summary::-webkit-details-marker { display: none; }
+.chat-model summary::after { content: "▸"; margin-left: auto; font-size: 9px; color: var(--muted); transition: transform var(--dur) var(--ease); }
+.chat-model details[open] > summary::after { transform: rotate(90deg); }
+.model-line { min-width: 0; }
+.model-said { padding: 0 0 4px 15px; color: var(--muted); overflow-wrap: anywhere; }
+.model-said p, .model-problem { margin: 0 0 4px; }
+.model-problem { flex-basis: 100%; color: var(--danger); }
+.model-problem:empty { display: none; }
 .chat-body { flex: 1; position: relative; min-height: 0; display: flex; }
 .chat-log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; overscroll-behavior: contain; }
 .chat-empty { margin: auto 0; color: var(--muted); font-size: calc(13px * var(--size)); padding: 8px; }
@@ -1553,6 +1567,9 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 .msg-progress { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: calc(13px * var(--size)); }
 .msg-progress .progress-text { color: var(--text-2); }
 .msg-waiting { margin: 6px 0 0; font-size: calc(13px * var(--size)); color: var(--warn); }
+.msg-later { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); font-size: calc(13px * var(--size)); color: var(--text-2); }
+.msg-later p { margin: 0; }
+.later-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .msg-elsewhere { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .progress-bar { position: relative; display: block; height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
 .progress-bar i { display: block; height: 100%; width: 0; background: var(--accent); animation: progress-fill linear forwards; }
@@ -1585,6 +1602,12 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 .cite-file { display: inline-flex; align-items: center; gap: 3px; font-size: calc(12px * var(--size)); }
 .msg-sources-all > summary { cursor: pointer; font-size: calc(12px * var(--size)); color: var(--faint); }
 .msg-sources-all ul { margin: 4px 0 0; padding-left: 16px; font-size: calc(12.5px * var(--size)); }
+/* Copy and Try again, under each finished answer: small words, not a row of buttons. */
+.msg-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; }
+.msg-tool { border: 0; background: transparent; padding: 3px 4px; margin-left: -4px; border-radius: 4px; font-size: calc(12px * var(--size)); color: var(--muted); cursor: pointer; }
+.msg-tool:hover { color: var(--text); text-decoration: underline; }
+.msg-tools-said { font-size: calc(12.5px * var(--size)); color: var(--muted); }
+.msg-tools-said:empty { display: none; }
 .msg-stopped { font-size: calc(12.5px * var(--size)); color: var(--muted); font-style: italic; }
 .chat-history { position: absolute; inset: 0; background: var(--surface); display: flex; flex-direction: column; z-index: 2; }
 .chat-history-head { padding: 10px 12px; border-bottom: 1px solid var(--border); }
