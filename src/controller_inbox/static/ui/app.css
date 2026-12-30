@@ -799,6 +799,8 @@ a.rd-h-aside { color: var(--accent); }
   .rd-inner > .rd-sec { padding: 8px 12px 10px; }
   .rd-inner > .rd-sec > .rd-h { margin-bottom: 4px; }
   .rd-tasks li { padding-block: 5px; }
+  .rd .draft { padding: 8px 12px; gap: 6px; }
+  .draft-text { height: 9.6em; } /* six lines: Copy and Open in mail app stay in the window */
 }
 .rd-tasks li > div { display: flex; flex-direction: column; min-width: 0; }
 .rd-tasks small { color: var(--muted); font-size: calc(12.5px * var(--size)); }
