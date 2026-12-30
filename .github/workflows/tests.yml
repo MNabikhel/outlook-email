@@ -166,11 +166,14 @@ jobs:
           CLOSEDESK_OWN_PYTHON: "1"
           CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12-own-python
         run: python tests/launcher_smoke.py ${{ matrix.own_python }}
-      - name: This Mac's name
-        # GitHub's Macs take half a minute to find out that nobody on their network knows them by name, and a test that
-        # asks waited for it three times over. Written down here, the name is found at once.
+      # A name of its own for this Mac: GitHub's end in .local, which a Mac looks for on the network, for 35 seconds each
+      # time. A test that asks for it waited three times over; with a plain name, once.
+      - name: A plain name for this Mac
         if: ${{ !cancelled() }}
-        run: sudo sh -c 'echo "127.0.0.1 $(hostname)" >> /etc/hosts'
+        run: sudo hostname closedesk-mac
+      - name: Where that name is
+        if: ${{ !cancelled() }}
+        run: sudo sh -c 'echo "127.0.0.1 closedesk-mac" >> /etc/hosts'
       - name: Install
         if: ${{ !cancelled() }}
         run: pip install -e ".[dev,ocr,tables]"
