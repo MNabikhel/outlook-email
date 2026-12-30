@@ -216,9 +216,9 @@ def test_closed_during_the_day_it_is_brought_back_once_and_then_left_alone(keepe
     _day(keeper, pc, 3600)
     left = keeper.view(fresh=True)
     assert pc.log == ["opened", "server"] * 2 and left["state"] == "closed" and "leaves it closed" in left["said"]
-    # The person opens it themselves: its server is started for them.
+    # The person opens it themselves: its server is started for them, in two minutes at most.
     pc.running = True
-    _day(keeper, pc, 20)
+    _day(keeper, pc, model_ready.SELDOM_SECONDS)
     assert pc.log[-1] == "server" and len(pc.log) == 5 and keeper.view(fresh=True)["state"] == "ready"
 
 

@@ -6,6 +6,7 @@ computer that runs the tests is never looked for or started."""
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import subprocess
@@ -171,6 +172,32 @@ def test_an_lms_this_computer_refuses(lms, tmp_path):
     assert lm_studio.runs(str(tmp_path / "gone")) == "unknown"
     with pytest.raises(lm_studio.Refused):
         lm_studio.open_program(tool)
+
+
+@scripts
+def test_an_lms_still_being_written_is_no_refusal(lms):
+    tool = lms('echo \'{"status":"running"}\'')
+    with open(tool, "ab"):
+        said = lm_studio.runs(tool)
+    # macOS runs a file that is still open for writing.
+    assert said == ("open" if sys.platform == "darwin" else "half") and lm_studio.runs(tool) == "open"
+    with open(tool, "wb") as half:
+        half.write(b"\x00\x01")
+    assert lm_studio.runs(tool) in ("half", "unknown")
+
+
+@pytest.mark.parametrize("winerror, runs", [(32, "half"), (193, "half"), (5, "refused"), (1260, "refused"), (4551, "refused")])
+def test_what_windows_says_of_an_lms_it_does_not_run(monkeypatch, winerror, runs):
+    """32: the file is held by the program that writes or checks it; 193: not a whole program; 5, 1260 and 4551: not
+    allowed. As Windows' own errors come out of Popen: made up here, to be seen on a real one."""
+    failed = PermissionError(errno.EACCES, "no") if winerror in (5, 32) else OSError(errno.ENOEXEC if winerror == 193 else errno.EINVAL, "no")
+    failed.winerror = winerror
+
+    def refuses(*_args, **_options):
+        raise failed
+
+    monkeypatch.setattr(lm_studio.subprocess, "Popen", refuses)
+    assert lm_studio.runs("lms.exe") == runs
 
 
 @scripts

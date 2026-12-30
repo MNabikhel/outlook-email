@@ -535,3 +535,280 @@ def test_spotlight_takes_no_lm_studio_from_a_disk_image_or_downloads(monkeypatch
     lm_studio._spotlight.cache_clear()
     assert lm_studio._spotlight(1) == ["/Users/ann/Tools/LM Studio.app"]
     lm_studio._spotlight.cache_clear()
+
+
+# LM Studio closed, open without its server, or not told ---------------------------------------------------------
+
+
+OTHER = "made-up/other-4b"
+
+
+def _asked(monkeypatch, pc) -> list[float]:
+    """When ``lms`` is asked whether LM Studio runs."""
+    asked, runs = [], lm_studio.runs
+    monkeypatch.setattr(lm_studio, "runs", lambda lms: asked.append(pc.now) or runs(lms))
+    return asked
+
+
+@pytest.mark.parametrize("closed_after", [20, 50, 70, 85])
+def test_an_old_lms_and_the_person_closing_it_while_it_starts_no_hidden_one(keeper, pc, closed_after):
+    pc.old_lms, begun = True, pc.now
+
+    def closes():
+        if pc.now - begun >= closed_after and pc.program.code is None:
+            pc.close()
+
+    pc.at_wait = closes
+    keeper.start()
+    assert "closed before it was ready" in finish(keeper)["said"] and pc.log == ["opened"] and not pc.hidden
+
+
+def test_an_old_lms_and_one_that_is_open_already_gets_its_server(keeper, pc, monkeypatch):
+    pc.old_lms = pc.running = True
+
+    def second(_program):  # it hands over to the first, and ends
+        pc.log.append("opened")
+        ended = Program()
+        ended.code = 0
+        return ended
+
+    monkeypatch.setattr(lm_studio, "open_program", second)
+    keeper.do("start")
+    assert finish(keeper)["state"] == "ready" and pc.log == ["opened", "server"] and not pc.hidden
+
+
+def test_an_lms_this_computer_refuses_is_not_tried_again_until_a_press(keeper, pc, monkeypatch):
+    asked = _asked(monkeypatch, pc)
+    pc.refuses_lms = True
+    keeper.start()
+    finish(keeper)
+    _day(keeper, pc, 3600)
+    assert keeper.view(fresh=True)["state"] == "blocked" and len(asked) == 1
+    pc.refuses_lms = False
+    keeper.do("again")
+    assert finish(keeper)["state"] == "ready"
+
+
+@pytest.mark.parametrize("says", ["half", "refused"])
+@pytest.mark.parametrize("seconds, state", [(8, "ready"), (100_000, "blocked")])
+def test_an_lms_still_being_put_in_place_at_the_first_opening(here, store, monkeypatch, says, seconds, state):
+    pc = Computer(monkeypatch, opened_before=False)
+    keeper, runs = Keeper(here, store, sleep=pc.wait, clock=pc.clock), pc.runs
+    whole = pc.now + pc.takes + seconds
+    tries = []
+    monkeypatch.setattr(lm_studio, "runs", lambda lms: tries.append(1) or (runs(lms) if pc.now >= whole else says))
+    keeper.do("start")
+    assert finish(keeper)["state"] == state and len(tries) < 12
+
+
+def test_one_slow_answer_does_not_undo_what_the_person_switched_off(keeper, pc, monkeypatch):
+    keeper.start()
+    finish(keeper)
+    for _ in range(2):
+        pc.server, pc.loaded = False, []
+        _day(keeper, pc, 300)
+    log, runs = list(pc.log), lm_studio.runs
+    assert log == ["opened", "server", "server"] and pc.running
+    view = keeper.view(fresh=True)
+    assert "server was switched off again" in view["said"] and "LM Studio was closed" not in view["said"] and view["action"]["id"] == "start"
+    for slow in ("late", "unknown", "half"):
+        monkeypatch.setattr(lm_studio, "runs", lambda _lms, slow=slow: slow)
+        _day(keeper, pc, 200)
+        monkeypatch.setattr(lm_studio, "runs", runs)
+        _day(keeper, pc, 300)
+    assert pc.log == log and not pc.server
+    pc.close()  # now LM Studio itself, too
+    _day(keeper, pc, 200)
+    assert "LM Studio was closed again" in keeper.view(fresh=True)["said"]
+    pc.running = True
+    _day(keeper, pc, 200)
+    assert pc.log == [*log, "server"] and keeper.view(fresh=True)["state"] == "ready"
+
+
+def test_left_closed_lms_is_asked_less_and_less_and_at_once_with_settings_open(keeper, pc, monkeypatch):
+    keeper.start()
+    finish(keeper)
+    for _ in range(2):
+        pc.close()
+        _day(keeper, pc, 200)
+    asked = _asked(monkeypatch, pc)
+    _day(keeper, pc, 8 * 3600)
+    assert len(asked) < 8 * 40
+    pc.running = True
+    for _ in range(2):  # the line in Settings asks every ten seconds
+        pc.wait(10)
+        keeper.view()
+        keeper.tick()
+    assert finish(keeper)["state"] == "ready" and not pc.hidden
+
+
+# An address of the person's own ---------------------------------------------------------------------------------
+
+
+def test_at_another_port_lm_studio_is_only_opened_when_asked_or_known_there(here, store, pc, monkeypatch):
+    here.llm_base_url = "http://127.0.0.1:8080/v1"
+    ports, start = [], pc.start_server
+    monkeypatch.setattr(lm_studio, "start_server", lambda lms, port, seconds: ports.append(port) or start(lms, 1234, seconds))
+    keeper = Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    keeper.start()
+    view = finish(keeper)
+    _day(keeper, pc, 600)
+    pc.running = True  # for something else: its server isn't switched on at that port either
+    _day(keeper, pc, 600)
+    assert ports == [] and pc.log == [] and "8080" in view["said"] and view["action"]["id"] == "start"
+    keeper.do("start")
+    assert finish(keeper)["state"] == "ready" and ports == [8080]
+    pc.close()
+    tomorrow = Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    tomorrow.start()
+    assert finish(tomorrow)["state"] == "ready" and ports == [8080, 8080], "LM Studio has answered there"
+
+
+# A download that didn't come, and a model that did --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("auto", [True, False])
+@pytest.mark.parametrize("how", ["never began", "stopped on the way"])
+def test_another_model_is_used_when_the_download_does_not_come(here, store, keeper, pc, empty, how, auto):
+    if how == "never began":
+        pc.no_internet = True
+    else:
+        _until(keeper, pc, lambda view: (view["percent"] or 0) > 10, lambda: setattr(pc, "no_internet", True))
+    keeper.do("download")
+    assert finish(keeper)["state"] == "failed"
+    pc.at_wait = lambda: None
+    asked = len(pc.asked_for)
+    keeper.choose(auto=auto)
+    pc.models = {OTHER: 3 * GB}
+    if auto:
+        _day(keeper, pc, 60)
+    else:
+        view = keeper.view(fresh=True)
+        assert view["action"]["label"] == "Load the model"
+        keeper.do(view["action"]["id"])
+        finish(keeper)
+    assert keeper.view(fresh=True)["model"] == OTHER and pc.loads == [OTHER]
+    pc.no_internet = False
+    pc.close()
+    tomorrow = Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    tomorrow.do("start")
+    finish(tomorrow)
+    _day(tomorrow, pc, 600)
+    assert len(pc.asked_for) == asked and pc.loads == [OTHER, OTHER], "the download nobody needs isn't gone on with"
+
+
+def test_another_model_put_there_while_closedesk_was_closed_comes_before_the_download(here, store, keeper, pc, empty):
+    pc.no_internet = True
+    keeper.do("download")
+    finish(keeper)
+    pc.close()
+    pc.no_internet, pc.models = False, {OTHER: 3 * GB}
+    tomorrow = Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    tomorrow.start()
+    assert finish(tomorrow)["model"] == OTHER and len(pc.asked_for) == 1
+
+
+def test_a_download_that_goes_well_is_not_given_up_for_another_model(keeper, pc, empty):
+    _until(keeper, pc, lambda view: (view["percent"] or 0) > 10, lambda: pc.models.update({OTHER: 3 * GB}))
+    keeper.do("download")
+    assert finish(keeper)["state"] == "ready" and pc.asked_for[0] in pc.models
+
+
+# "Open LM Studio when CloseDesk opens" unticked -----------------------------------------------------------------
+
+
+def test_unticked_an_open_lm_studio_is_not_called_closed(keeper, pc):
+    keeper.choose(auto=False)
+    pc.running = True
+    view = keeper.view()
+    assert "is open, but its server is off" in view["said"] and view["action"]["id"] == "start"
+    _day(keeper, pc, 600)
+    assert pc.log == []
+    keeper.do("start")
+    assert finish(keeper)["state"] == "ready" and pc.log == ["server"]
+
+
+@pytest.mark.parametrize("why", ["refused", "not found"])
+@pytest.mark.parametrize("opened_after", [0, 30, 1800])
+def test_unticked_closedesk_goes_on_by_itself_where_it_said_so(keeper, pc, monkeypatch, why, opened_after):
+    keeper.choose(auto=False)
+    if why == "refused":
+        pc.refuses = True
+    else:
+        monkeypatch.setattr(lm_studio, "look", lambda: lm_studio.Place("", LMS))
+        assert "goes on by itself" not in keeper.view()["said"], "nobody pressed anything yet"
+    if not opened_after:  # just as the press ends
+        ends = keeper._ends
+        monkeypatch.setattr(keeper, "_ends", lambda *a, **k: setattr(pc, "running", True) or ends(*a, **k))
+    keeper.do("start")
+    view = finish(keeper)
+    if opened_after:
+        assert "goes on by itself" in view["said"]
+        _day(keeper, pc, opened_after)
+        assert pc.log == []
+    pc.running = True
+    _day(keeper, pc, model_ready.SELDOM_SECONDS + 10)
+    assert keeper.view(fresh=True)["state"] == "ready" and pc.log == ["server"]
+
+
+# The model goes, and LM Studio stays ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("auto", [True, False])
+@pytest.mark.parametrize("then", ["download", "the same again", "another"])
+def test_mail_that_waited_for_the_next_model_is_read_by_it(here, store, pc, then, auto):
+    ready = []
+    keeper = Keeper(here, store, sleep=pc.wait, clock=pc.clock, on_ready=lambda: ready.append(1))
+    keeper.start()
+    finish(keeper)
+    keeper.choose(auto=auto)
+    _day(keeper, pc, 600)
+    pc.models, pc.loaded = {}, []
+    _day(keeper, pc, 120)
+    if then == "download":
+        keeper.do(keeper.view(fresh=True)["action"]["id"])
+    else:
+        pc.models = {SMALL if then == "the same again" else OTHER: 3 * GB}
+        _day(keeper, pc, 60)
+        if action := keeper.view(fresh=True)["action"]:  # unticked, CloseDesk loads no other by itself
+            assert not auto
+            keeper.do(action["id"])
+    assert finish(keeper)["state"] == "ready"
+    _day(keeper, pc, 3600)
+    time.sleep(0.2)
+    assert ready == [1, 1]
+
+
+def test_a_model_the_person_unloaded_is_not_loaded_again(keeper, pc, monkeypatch):
+    keeper.start()
+    finish(keeper)
+
+    def only_loaded(request):  # LM Studio with loading on request switched off
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json={"data": [{"id": key} for key in pc.loaded]})
+        return pc.answer(request)
+
+    _answers(monkeypatch, only_loaded)
+    pc.loaded = []
+    local_llm._status_cache.clear()
+    _day(keeper, pc, 600)
+    assert pc.loads == [SMALL] and keeper.view(fresh=True)["action"]["label"] == "Load the model"
+
+
+def test_an_lm_studio_too_busy_to_list_its_models_is_not_said_to_have_none(keeper, pc, monkeypatch):
+    pc.running = pc.server = True
+
+    def busy(request):
+        if request.url.path.startswith("/api/"):
+            raise httpx.ReadTimeout("slow", request=request)
+        return pc.answer(request)
+
+    _answers(monkeypatch, busy)
+    for _ in range(20):
+        view = keeper.view(fresh=True)
+        assert view["state"] == "starting" and "busy" in view["said"]
+        pc.wait(10)
+    _answers(monkeypatch, pc.answer)
+    local_llm._status_cache.clear()
+    _day(keeper, pc, 60)
+    assert keeper.view(fresh=True)["state"] == "ready"

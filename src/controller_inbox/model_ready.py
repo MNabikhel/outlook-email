@@ -36,14 +36,19 @@ log = logging.getLogger(__name__)
 AUTO_KEY = "lm_studio_auto"  # "0": CloseDesk doesn't open LM Studio by itself
 WINDOW_KEY = "lm_studio_window"  # "0": LM Studio starts without its window
 OTHER_KEY = "model_server_other"  # the model's address, when another program than LM Studio serves it (Ollama)
+LM_STUDIO_KEY = "model_server_lm_studio"  # the model's address, once LM Studio has answered there
 DOWNLOAD_KEY = "lm_studio_download"  # the download the person said yes to, until it is in or stopped
 
 START_SECONDS = 180.0  # LM Studio can take a minute and a half on a slow computer
 FIRST_SECONDS = 900.0  # the first opening waits for the person, who has a welcome to click through
 HANDED_OVER_SECONDS = 45.0  # its program ended without a fault: another one may still be coming up
+AT_ONCE_SECONDS = 5.0  # a program that ended this soon without a fault handed over; one that lived longer was closed
 UNKNOWN_SECONDS = 90.0  # an old lms can't say whether LM Studio runs: asked for its server only after this
+REFUSED_SECONDS = 30.0  # lms that LM Studio may be putting in place this moment doesn't run yet: refused after this
 SERVER_SECONDS = 15.0  # the least the server is given
 WATCH_SECONDS = 10.0
+SELDOM_SECONDS = 120.0  # with LM Studio left closed, lms is asked less and less often, down to this
+TOLD_SECONDS = 60.0  # between two looks whether a model that was ready is still there
 GONE_SECONDS = 40.0  # not answering for this long is gone, not LM Studio opening itself again after an update
 SLEPT_SECONDS = 60.0  # a gap this long between two looks: the computer slept
 BUSY_SECONDS = 120.0  # a server that never answered for this long isn't only busy
@@ -81,6 +86,10 @@ class Keeper:
         self._brought_back = False
         self._last_tick: float | None = None
         self._place: tuple[str, str] | None = None
+        self._lms_said: tuple[float, str] = (0.0, "")  # when lms was last asked whether LM Studio runs, and its answer
+        self._lms_refused = False  # this computer doesn't let lms run: not tried again until the person presses
+        self._quiet_since: float | None = None  # nothing has changed since, while LM Studio's server doesn't answer
+        self._wanted_here = False  # the person pressed the button: LM Studio is what runs at this address
         self._shown: model_choice.Suggested | None = None  # the model last offered: what a yes is a yes to
         self._stop = threading.Event()  # the person stopped the download
         self._go_on = threading.Event()  # the person asked for a download that stands still to go on
@@ -110,10 +119,19 @@ class Keeper:
             return 0
         return lm_studio.port_here(self.settings.llm_base_url)
 
+    def _ours(self) -> bool:
+        """The model's address is LM Studio's: its usual one, one it has answered at, or the person pressed the button.
+        At any other, a program that isn't running yet (llama.cpp's server) would find its port taken."""
+        url = self.settings.llm_base_url
+        return self._wanted_here or lm_studio.port_here(url) == lm_studio.USUAL_PORT or self.store.get_state(LM_STUDIO_KEY) == url
+
     def _whose(self, status: ModelStatus) -> None:
-        """Remember an address another program serves the model at, so LM Studio is never started for it."""
+        """Remember an address another program serves the model at, so LM Studio is never started for it; and one LM
+        Studio answers at, so it is started there."""
         if not status.reachable:
             return
+        if status.server == "lm_studio" and self.store.get_state(LM_STUDIO_KEY) != self.settings.llm_base_url:
+            self.store.set_state(LM_STUDIO_KEY, self.settings.llm_base_url)
         kept = self.store.get_state(OTHER_KEY) or ""
         theirs = status.base_url != "" and status.server != "lm_studio" and status.active and not status.busy
         now = self.settings.llm_base_url if theirs else "" if status.server == "lm_studio" else kept
@@ -124,7 +142,8 @@ class Keeper:
 
     def view(self, *, fresh: bool = False) -> dict[str, Any]:
         """How the model stands: ``state``, ``said`` (a sentence), ``action`` (the one button), ``percent``, ``model``
-        and ``suggested``. Asks LM Studio's server and ``lms daemon status`` at most every ``VIEW_SECONDS``."""
+        and ``suggested``. Asks LM Studio's server at most every ``VIEW_SECONDS``, and with no server there ``lms daemon
+        status`` at most every ``WATCH_SECONDS``."""
         if phase := self._phase:
             return dict(phase)
         with self._looking:
@@ -152,18 +171,31 @@ class Keeper:
             name = "The program that runs your model" if name in ("LM Studio", "your model server") else name
             return _view("closed", f"{name} isn't running. Start it, and CloseDesk finds it by itself.")
         place = lm_studio.look()
+        runs = self._ask_lms(place.lms, WATCH_SECONDS) if place.lms else "closed"
+        trouble = self._trouble if place.state != "none" and self._about != "model" else None
+        if trouble and trouble["said"] == LEFT_OFF and runs == "closed":  # and now LM Studio itself is closed too
+            trouble = _view("closed", LEFT, START)
+        if runs == "open" and (not trouble or (trouble["state"] == "closed" and trouble["said"] != LEFT_OFF)):
+            if self._was_up and self.auto and not self._brought_back:
+                return _view("closed", "LM Studio's server stopped. CloseDesk starts it again in a moment.", SERVER)
+            return _view("closed", "LM Studio is open, but its server is off, so the model isn't running.", SERVER)
         if place.lms and not place.program and self.window:  # taken off the computer, most likely
-            return _view("not_installed", "CloseDesk doesn't find LM Studio on this computer. If you have it, open it yourself, and CloseDesk goes on by itself.", GET)
-        if self._trouble and place.state != "none" and self._about != "model":
-            return dict(self._trouble)
+            then = f"and {GOES_ON}." if self.auto or self._promised() else "and come back here."
+            return _view("not_installed", f"CloseDesk doesn't find LM Studio on this computer. If you have it, open it yourself, {then}", GET)
+        if trouble:
+            return dict(trouble)
         if place.state == "none":
             if why := lm_studio.cannot_run():
                 return _view("not_installed", f"{why} CloseDesk works without a model.")
             return _view("not_installed", "LM Studio, the free program a local model runs in, isn't on this computer. CloseDesk works without it.", GET)
         if place.state == "unopened":
             return _view("never_opened", "LM Studio is installed but hasn't been opened yet. Open it once, and CloseDesk does the rest.", OPEN)
+        if not self._ours():
+            return _view("closed", f"Nothing answers at your model's address, port {self._port()}. If LM Studio runs your model, start it here. If another program does, start that one.", START)
         if self._was_up and self.auto and not self._brought_back:
             return _view("closed", "LM Studio stopped answering. CloseDesk opens it again in a moment.", START)
+        if runs != "closed":  # lms can't say
+            return _view("closed", "LM Studio's server is off, so the model isn't running.", START)
         return _view("closed", "LM Studio is closed, so the model isn't running.", START)
 
     def _look_at_server(self, status: ModelStatus) -> dict[str, Any]:
@@ -179,7 +211,7 @@ class Keeper:
             self._silent = since, now
             if now - since > BUSY_SECONDS:
                 return _view("failed", "LM Studio doesn't answer. Close it, and press the button once it is closed.", AGAIN)
-            return _view("starting", "LM Studio is busy and hasn't answered yet.")
+            return _view("starting", BUSY)
         self._silent = None
         if self._about == "start":  # it has started since
             self._trouble = None
@@ -191,9 +223,13 @@ class Keeper:
         if local_llm.loading_now():
             model = status.model or local_llm.remembered_model(self.settings)
             return _view("loading", _loading(model), model=model)
-        if self._trouble:
+        if status.lm_studio:  # the model has gone and LM Studio stayed: mail may wait for the next one
+            self._told = False
+        if self._trouble and not (self._about == "download" and self._trouble["state"] == "failed" and self._another(status)):
             return dict(self._trouble)
         if not status.lm_studio:
+            if status.busy:
+                return _view("starting", BUSY)
             if status.server == "lm_studio":
                 return _view("failed", "This LM Studio is too old for CloseDesk to load a model in it. Update LM Studio, then try again.", AGAIN)
             return _view("no_model", "The model server is running, but it has no model.")
@@ -262,7 +298,8 @@ class Keeper:
             if not (self._port() or (by_person and lm_studio.listening(self.settings.llm_base_url))):
                 return False
             if by_person:
-                self._brought_back = False  # wanted again
+                self._brought_back = self._lms_refused = False  # wanted again
+                self._wanted_here = True
             offered = None
             if download:  # one yes, one download
                 offered, self._shown = self._shown, None
@@ -307,8 +344,10 @@ class Keeper:
             self._ends("failed", "Something went wrong while CloseDesk got the model ready. Try again, or open LM Studio yourself.")
         finally:
             now = ("here", "open") if ready else self._place_now()  # LM Studio seen open from here on, when it isn't now, is one the person opened
+            if self._promised() and now[1] == "open":  # opened just as this ended: seen to at the next look
+                now = (now[0], "closed")
             with self._lock:
-                self._place = now
+                self._place, self._quiet_since = now, None
                 self._phase = self._seen = None
                 if self._stop.is_set():
                     self._keep_download(None)
@@ -319,9 +358,25 @@ class Keeper:
         if ready:
             self._tell()
 
-    def _place_now(self) -> tuple[str, str]:
+    def _place_now(self, within: float = 0.0) -> tuple[str, str]:
         place = lm_studio.look()
-        return place.state, lm_studio.runs(place.lms) if place.lms else "closed"
+        return place.state, self._ask_lms(place.lms, within) if place.lms else "closed"
+
+    def _ask_lms(self, lms: str, within: float = 0.0) -> str:
+        """Whether LM Studio runs (``lm_studio.runs``), as ``lms`` said ``within`` seconds ago or says now. Each time is
+        a program started, so one this computer refused isn't tried again until the person presses the button."""
+        if self._lms_refused:
+            return "refused"
+        at, said = self._lms_said
+        if not said or time.monotonic() - at >= within:
+            said = lm_studio.runs(lms)
+            self._lms_said = time.monotonic(), said
+            self._lms_refused = said == "refused"
+        return said
+
+    def _promised(self) -> bool:
+        """The sentence shown asks the person to open LM Studio, and says that CloseDesk goes on then."""
+        return bool(self._trouble) and GOES_ON in self._trouble["said"]
 
     def _tell(self) -> None:
         """A model answers: once for each time LM Studio comes up, the mail that waited for it is read."""
@@ -335,6 +390,8 @@ class Keeper:
         port, place = self._port(), lm_studio.look()
         if not port or place.state == "none" or (place.state == "unopened" and not by_person):
             return False  # the first opening shows a welcome to click through: only when the person asks
+        if not self._ours():
+            return False
         self._told, self._silent = False, None  # it was closed: mail may have waited since
         local_llm.loads_gone()
         if not self._phase:
@@ -358,16 +415,16 @@ class Keeper:
             self._sleep(0.5)
         if asked.refused:
             return self._refused_tool()
-        if asked.late or asked.ok:
+        if asked.late or asked.ok or asked.half:
             return self._late()
-        if not place.program:
-            return self._ends("failed", "CloseDesk couldn't start LM Studio: it isn't in any of its usual folders. Open LM Studio yourself, and CloseDesk goes on by itself.")
+        if not place.program and not self.window:
+            return self._ends("failed", f"CloseDesk couldn't start LM Studio: it isn't in any of its usual folders. Open LM Studio yourself, and {GOES_ON}.")
         return self._ends("failed", "LM Studio didn't start its server. Open LM Studio, go to its Developer tab and switch the server on.")
 
     def _open(self, place: lm_studio.Place, until: float, back: bool) -> str:
         """LM Studio's program, open and seen by ``lms`` ("open"), or with its server on already ("up"); "" when that
         didn't work, and why is kept. An LM Studio that runs already is left as it is."""
-        runs = lm_studio.runs(place.lms) if place.lms else "unknown"
+        runs = self._ask_lms(place.lms) if place.lms else "unknown"
         if runs == "refused":
             return self._refused_tool() or ""
         if runs == "open":
@@ -375,15 +432,15 @@ class Keeper:
         first = not place.lms
         if self._opened is None or self._opened.poll() is not None:
             if not place.program:  # lms would start it, but hidden
-                return self._ends("not_installed", "CloseDesk doesn't find LM Studio on this computer. If you have it, open it yourself, and CloseDesk goes on by itself.", GET) or ""
+                return self._ends("not_installed", f"CloseDesk doesn't find LM Studio on this computer. If you have it, open it yourself, and {GOES_ON}.", GET) or ""
             try:
                 self._opened = lm_studio.open_program(place.program)
             except lm_studio.Refused:
-                return self._ends("blocked", "This computer didn't let CloseDesk open LM Studio: a security setting may block it. Open LM Studio yourself, and CloseDesk goes on by itself.") or ""
+                return self._ends("blocked", f"This computer didn't let CloseDesk open LM Studio: a security setting may block it. Open LM Studio yourself, and {GOES_ON}.") or ""
             except FileNotFoundError:
                 return self._ends("failed", "LM Studio was there a moment ago, and now it isn't. It may be updating itself: wait a minute, then try again.") or ""
         self._say("starting", FIRST if first else (BACK if back else "") + OPENING)
-        opened, asked_at, ended_at = self._opened, time.monotonic(), 0.0
+        opened, asked_at, ended_at, refused_at = self._opened, time.monotonic(), 0.0, 0.0
         on_mac, lived = place.program.endswith(".app"), 0.0
         while time.monotonic() < until:
             self._sleep(1.0)
@@ -391,27 +448,39 @@ class Keeper:
                 return "up"
             lms = place.lms or lm_studio.look().lms
             runs = lm_studio.runs(lms) if lms else "closed"
-            if runs == "refused":
-                return self._refused_tool() or ""
-            if runs == "open" or (runs == "unknown" and time.monotonic() - asked_at > UNKNOWN_SECONDS):
+            if runs in ("refused", "half"):  # LM Studio puts lms in place at its first opening: it may not be whole yet
+                refused_at = refused_at or time.monotonic()
+                if (runs == "refused" and not first) or time.monotonic() - refused_at > REFUSED_SECONDS:
+                    return self._refused_tool() or ""
+                self._sleep(4.0)  # each try is one a security program may write down
+                continue
+            refused_at = 0.0
+            if runs == "open":
                 return "open"
-            code = opened.poll()
+            code, waited = opened.poll(), time.monotonic() - asked_at
             if code is None:
-                lived = time.monotonic() - asked_at
+                lived = waited
+                if runs == "unknown" and waited > UNKNOWN_SECONDS:
+                    return "open"
                 continue
             if on_mac and code:  # macOS' "open" says no itself
-                return self._ends("blocked", "This Mac didn't open LM Studio. Open LM Studio yourself, and CloseDesk goes on by itself.") or ""
+                return self._ends("blocked", f"This Mac didn't open LM Studio. Open LM Studio yourself, and {GOES_ON}.") or ""
             ended_at = ended_at or time.monotonic()
-            # It handed over to one that is still coming up (as "open" on a Mac does), or the person closed it.
-            if time.monotonic() - ended_at > (FIRST_SECONDS if on_mac else HANDED_OVER_SECONDS):
+            # It handed over to one that is open or still coming up (as "open" on a Mac does), or the person closed it.
+            # An old lms can't tell which, and asked for the server of a closed one it would start it hidden.
+            handed_over = runs == "unknown" and not code and lived < AT_ONCE_SECONDS
+            if handed_over and waited > UNKNOWN_SECONDS:
+                return "open"
+            if time.monotonic() - ended_at > (FIRST_SECONDS if on_mac else UNKNOWN_SECONDS if handed_over else HANDED_OVER_SECONDS):
                 break
         else:
             return self._late() or ""
         if lived < 10:  # its program ended at once: closed, or one that was coming up already took over
-            return self._ends("closed", "LM Studio didn't open. If it is still starting, CloseDesk goes on by itself once it is there.", START) or ""
+            return self._ends("closed", f"LM Studio didn't open. If it is still starting, {GOES_ON} once it is there.", START) or ""
         return self._ends("closed", "LM Studio was closed before it was ready, so the model isn't running.", START) or ""
 
     def _refused_tool(self) -> bool:
+        self._lms_refused = True
         return self._ends("blocked", "This computer didn't let CloseDesk start LM Studio's server: a security setting may block it. In LM Studio, open the Developer tab and switch the server on.")
 
     def _late(self) -> bool:
@@ -437,8 +506,20 @@ class Keeper:
         if offered:
             self._keep_download({"id": offered.id, "name": offered.name, "gb": offered.gb})
         self._was_up, self._tried_with = True, set(status.chat_models)
-        if (wanted := self._kept_download()) and not self._download(wanted) and not (self._paused() and status.chat_models):
-            return False
+        wanted = self._kept_download()
+        if wanted and not offered and not self._paused() and self._another(status):
+            wanted = self._not_needed()  # the person got another one since
+        if wanted and not self._download(wanted):
+            if self._stop.is_set():
+                return False
+            status = check_model(self.settings, use_cache=False)
+            if self._paused():
+                if not status.chat_models:
+                    return False
+            elif self._another(status):
+                wanted = self._not_needed()
+            else:
+                return False
         for _ in range(6 if wanted else 1):  # it lists a model that just came in a moment later
             status = check_model(self.settings, use_cache=False)
             if status.chat_models:
@@ -472,6 +553,18 @@ class Keeper:
             return None
         # Only what is offered is ever downloaded, whatever is kept.
         return kept if isinstance(kept, dict) and any(model.id == kept.get("id") for model in model_choice.SUGGESTED) else None
+
+    def _another(self, status: ModelStatus) -> bool:
+        """LM Studio has a chat model to use that isn't the one it was asked to download."""
+        wanted = (self._kept_download() or {}).get("id", "")
+        if wanted in status.chat_models:
+            return False
+        return bool(model_choice.loaded_chat(status) or model_choice.auto_choice(self.settings, status))
+
+    def _not_needed(self) -> None:
+        """The download can't go on, or waits to, and another model is there: it isn't asked for again by itself."""
+        self._keep_download(None)
+        self._trouble = None
 
     def _keep_download(self, wanted: dict | None) -> None:
         self.store.set_state(DOWNLOAD_KEY, json.dumps(wanted) if wanted else "")
@@ -530,7 +623,7 @@ class Keeper:
                     return True
                 if code == 404:
                     self._keep_download(None)
-                    return self._ends("failed", f"LM Studio doesn't find {name} any more. Download a chat model in LM Studio itself, and CloseDesk goes on by itself.", about="download")
+                    return self._ends("failed", f"LM Studio doesn't find {name} any more. Download a chat model in LM Studio itself, and {GOES_ON}.", about="download")
                 if answer.get("job_id"):
                     job = str(answer["job_id"])
                     wanted = {**wanted, "job": job, "paused": False}
@@ -619,16 +712,22 @@ class Keeper:
         if self._busy:
             self._gone_since = None
             return
-        if not self.auto and self._port():  # nothing is opened: only an LM Studio the person opened is seen to
-            if not lm_studio.listening(self.settings.llm_base_url):
-                self._told = False
-            elif self._goes_on() or self._goes_on_there():
-                self.start()
-            elif not self._told and self.view()["state"] == "ready":
-                self._tell()
-        if not self.auto or not self._port():
+        if not self._port():
             self._was_up = False
             return
+        if not self.auto:  # nothing is opened: only an LM Studio the person opened is seen to
+            self._was_up = False
+            if not lm_studio.listening(self.settings.llm_base_url):
+                self._told = False
+                if self._promised():
+                    self._look_for_one_opened()
+            elif self._goes_on() or self._goes_on_there() or (self._promised() and self._another(check_model(self.settings))):
+                self.start()
+            elif self._gone_or_new() and self.view()["state"] == "ready":
+                self._tell()
+            return
+        if slept:
+            self._quiet_since = None
         if slept and self._was_up:
             self._brought_back, self._gone_since = False, None  # the computer closed it, not the person
         if lm_studio.listening(self.settings.llm_base_url):
@@ -639,16 +738,35 @@ class Keeper:
             if now - self._gone_since < GONE_SECONDS:
                 return
             self._was_up = self._told = False
-            self._gone_since = self._place = self._tried_with = None
+            self._gone_since = self._place = self._tried_with = self._quiet_since = None
             if self._brought_back:  # brought back already: the person closes it on purpose
-                self._ends("closed", LEFT, START)
+                runs = self._place_now()[1]
+                self._ends("closed", LEFT, START) if runs == "closed" else self._ends("closed", LEFT_OFF, SERVER)
                 return
             self._brought_back = True
             self.start(back=True)
             return
-        before, self._place = self._place, self._place_now()
-        if before and self._place != before and self._place[0] == "here" and (before[0] != "here" or self._place[1] == "open"):
+        self._look_for_one_opened()
+
+    def _look_for_one_opened(self) -> None:
+        """With no server answering: an LM Studio just installed, or that the person opened, gets its server started.
+        ``lms`` is asked less and less often while nothing changes; Settings, open on the screen, asks it too."""
+        now = time.monotonic()
+        self._quiet_since = now if self._quiet_since is None else self._quiet_since
+        before, (state, runs) = self._place, self._place_now(min(SELDOM_SECONDS, (now - self._quiet_since) / 10))
+        if runs in ("late", "half", "unknown") and (before is None or before[0] == state):
+            return  # no answer changes nothing: the last clear one stands
+        if before == (state, runs):
+            return
+        self._place, self._quiet_since = (state, runs), now
+        if before and state == "here" and (before[0] != "here" or runs == "open"):
             self.start()
+
+    def _gone_or_new(self) -> bool:
+        """No model was ready yet since LM Studio came up, or the one that was has gone (``view`` notices)."""
+        if self._told and time.monotonic() - self._seen_at >= TOLD_SECONDS:
+            self.view()
+        return not self._told
 
     def _goes_on(self) -> bool:
         """A download the person said yes to waits for LM Studio, and for nothing else (the internet, disk space)."""
@@ -666,8 +784,8 @@ class Keeper:
 
     def _up(self) -> None:
         """LM Studio's server answers."""
-        self._was_up, self._gone_since, self._place = True, None, None
-        if self._told:
+        self._was_up, self._gone_since, self._place, self._quiet_since = True, None, None, None
+        if not self._gone_or_new():
             return
         if self.view()["state"] == "ready":
             self._tell()
@@ -676,6 +794,8 @@ class Keeper:
             self.start()
             return
         status = check_model(self.settings)
+        if status.lm_studio and not status.chat_models:
+            self._tried_with = set()  # the same one downloaded again is a new one
         if status.lm_studio and not status.active and self._tried_with != set(status.chat_models) and model_choice.auto_choice(self.settings, status):
             self.start()
 
@@ -683,12 +803,16 @@ class Keeper:
 GET = {"id": "get", "label": "Get LM Studio"}
 OPEN = {"id": "start", "label": "Open LM Studio"}
 START = {"id": "start", "label": "Start LM Studio"}
+SERVER = {"id": "start", "label": "Start its server"}
 AGAIN = {"id": "again", "label": "Try again"}
 GO_ON = {"id": "download", "label": "Go on with it"}
 STOP = {"id": "stop_download", "label": "Stop the download"}
 OPENING = "Opening LM Studio. You can minimise its window, but closing it stops the model."
 FIRST = "LM Studio is opening for the first time. Click through its welcome, and CloseDesk does the rest."
 BACK = "LM Studio had closed. "
+GOES_ON = "CloseDesk goes on by itself"  # where a sentence says so, ``tick`` keeps the promise
+BUSY = "LM Studio is busy and hasn't answered yet."
+LEFT_OFF = "LM Studio's server was switched off again, so CloseDesk leaves it off. Start it when you want the model."
 LEFT = "LM Studio was closed again, so CloseDesk leaves it closed. Start it when you want the model."
 
 

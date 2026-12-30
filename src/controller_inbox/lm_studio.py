@@ -11,6 +11,7 @@ only once ``lms daemon status`` sees it running.
 
 from __future__ import annotations
 
+import errno
 import functools
 import json
 import logging
@@ -35,6 +36,7 @@ from controller_inbox.local_llm import THIS_COMPUTER
 log = logging.getLogger(__name__)
 
 DOWNLOAD_PAGE = "https://lmstudio.ai/download"
+USUAL_PORT = 1234  # LM Studio's own
 OLLAMA_PORT = 11434  # Ollama's own: the model there isn't LM Studio's to start
 STATUS_SECONDS = 10.0  # the longest ``lms daemon status`` is waited for
 WINDOWS_PROGRAM = "LM Studio.exe"
@@ -46,6 +48,8 @@ ON_ITS_OWN = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "C
 # Not handed to LM Studio: the first two would run it as a plain Node.js without a window, the third breaks lms, and the
 # rest is CloseDesk's own (its settings and keys, its Python).
 KEPT_BACK = ("ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "BUN_OPTIONS", "PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "OPENAI_API_KEY", "__CFBUNDLEIDENTIFIER")
+NOT_WHOLE = (errno.ENOEXEC, getattr(errno, "ETXTBSY", errno.ENOEXEC))  # not a program (yet), or still written to
+HELD = (32, 33)  # Windows: another program has the file open
 KEPT_BACK_STARTS = ("CONTROLLER_INBOX_", "CLOSEDESK_", "AZURE_")
 
 
@@ -66,11 +70,13 @@ class Place:
 @dataclass(frozen=True)
 class Asked:
     """What came of running ``lms``: ``ok``; ``refused``: this computer didn't let it run; ``late``: it didn't end in
-    time (LM Studio may still be starting); ``said``: its last line."""
+    time (LM Studio may still be starting); ``half``: it isn't whole yet, or is held by the program that writes or
+    checks it; ``said``: its last line."""
 
     ok: bool = False
     refused: bool = False
     late: bool = False
+    half: bool = False
     said: str = ""
 
 
@@ -240,18 +246,22 @@ def _lms(lms: str, args: tuple[str, ...], seconds: float) -> Asked:
     except subprocess.TimeoutExpired:
         return Asked(late=True)
     except OSError as exc:
-        # Not there after all is no refusal. A policy of Windows' comes as an error of its own number.
-        return Asked(refused=not isinstance(exc, FileNotFoundError))
+        # Not there after all is no refusal, nor is a file still being written. A policy of Windows' comes as an error
+        # of its own number.
+        half = exc.errno in NOT_WHOLE or getattr(exc, "winerror", 0) in HELD
+        return Asked(refused=not half and not isinstance(exc, FileNotFoundError), half=half)
     return Asked(ok=code == 0, said=said)
 
 
 def runs(lms: str) -> str:
     """Whether LM Studio runs, with its server or without: "open", "closed", "refused" (this computer doesn't let
-    ``lms`` run), "late" (no answer in time: a slow computer, most likely one where LM Studio is just starting), or
+    ``lms`` run), "half" (``lms`` is only being put in place), "late" (no answer in time: a slow computer, most likely one where LM Studio is just starting), or
     "unknown" (an older ``lms`` that can't say). The one question that starts nothing."""
     asked = _lms(lms, ("daemon", "status", "--json"), STATUS_SECONDS)
     if asked.refused:
         return "refused"
+    if asked.half:
+        return "half"
     if asked.late:
         return "late"
     text = asked.said
