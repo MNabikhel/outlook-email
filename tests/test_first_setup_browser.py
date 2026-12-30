@@ -368,6 +368,15 @@ def test_the_mails_step_doesnt_wait_for_a_slow_look_at_lm_studio(page, there, ur
     _step(page, "model").get_by_text("The model is ready: small-one.").wait_for()
 
 
+def test_a_silent_model_on_another_computer_isnt_done(page, there, url):  # noqa: F811
+    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 0}, calendar={"on": True, "read": True, "said": ""})
+    there.model.update(state="elsewhere", said="The model is set to run on 10.0.0.5, and it isn't answering.", action=None, model="", suggested=None)
+    page.goto(url + "/app/setup")
+    _step(page, "model").get_by_role("button", name="Not now").wait_for()
+    assert "Done" not in _step(page, "model").inner_text()
+    page.locator('[data-stand="model"]').filter(has_text="Off").wait_for()
+
+
 def test_not_now_goes_on_and_is_not_asked_again(page, there, url):  # noqa: F811
     there.outlook.update(state="connected", action=None, mail={"on": True, "read": 0})
     page.goto(url + "/app")
