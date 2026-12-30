@@ -109,7 +109,9 @@ Every address is a link you can keep, such as `/app/mail/<id>` for an email or `
 1. Put Outlook messages in `inbox/incoming/` (`.msg` or `.eml`). Attachments stored inside the message are unpacked automatically, including forwarded emails attached as items.
 2. If the files were saved separately, put them in `inbox/attachments/<same name as the message>/`.
 3. A loose PDF or workbook dropped straight into `inbox/incoming/` is classified on its own.
-4. Click **Process new mail** on the dashboard, or run `python -m controller_inbox run` (or `ingest` for the scripts only).
+4. Or drop files anywhere on a page (or click **Add mail files**): they are saved into the same folder and read at once.
+5. A zip of two or more saved emails, with no more loose documents than emails, is taken apart into those emails, each read on its own; a zip of documents stays one file.
+6. While the dashboard is open, files put into the folder are read by themselves within a minute. Otherwise click **Process new mail** on the dashboard, or run `python -m controller_inbox run` (or `ingest` for the scripts only).
 
 Originals move to `inbox/processed/`, by day; the files that came beside a message go in a folder with its name, so the day's folder can be dropped in again as it is. Unpacked copies are written to `inbox/extracted/`. A file that cannot be read moves to `inbox/failed/` with a `.why.txt` note instead of being retried forever. When the disk is full, another program holds the database or the database is damaged, the files stay in the drop folder and are read on the next run.
 
@@ -488,6 +490,9 @@ src/controller_inbox/
   outlook_state.py  How the connection to Outlook stands, in one answer (/api/setup/outlook): not here, needs a yes, reading, connected, closed
   outlook_sync.py   Copies mail from classic Outlook in, and keeps the copies in step with it
   folder_mail.py    Drop folder: .msg / .eml / loose files, inbox/failed
+  mail_drop.py      Mail files dropped on a page or picked with Add mail files, saved safely into the drop folder
+  mail_zip.py       A zip of saved emails in the drop folder, taken apart into those emails within limits
+  drop_watch.py     Reads what is put into the drop folder by itself while the dashboard is open
   mail_identity.py  Whether a message is already stored, however it came in, and the id it is filed under
   links.py          Which emails belong together (one conversation, the same invoice, PO or file), a whole matter, what changed
   link_judge.py     The local model's view of which emails are about the same matter where nothing they carry says so
@@ -630,7 +635,8 @@ src/controller_inbox/
   static/app.js     Open-in-place preview, chat box, search shortcut (answers formatted by static/ui/format.js)
   static/ui/        The workspace's scripts and styles (no build step, no CDN); find.js, "Find in this file" by the same
                     rules as documents.find_in_parts; update_ask.js, the update question
-                    as CloseDesk opens, and in_window.js, what leaves CloseDesk from its window, are the classic pages' too
+                    as CloseDesk opens, in_window.js, what leaves CloseDesk from its window, and drop_mail.js, mail files dropped on
+                    the page, are the classic pages' too
   static/closedesk.* CloseDesk's icon: .ico (Windows), .icns (macOS; -full for macOS 26), .png; and static/icon.svg
 CloseDesk.bat / CloseDesk.command   Double-click launchers: find the computer's Python, then run launch.py (--get-python downloads one, only when asked); after Settings' Update button, update and start again
 CloseDesk-Update.bat / .command     Double-click to fetch the newest version (mail and settings are kept)

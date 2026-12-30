@@ -884,16 +884,17 @@ export function createSettings(ctx) {
       "mail-in",
       "Getting mail in",
       "mail",
-      "No Outlook add-in or IT approval needed: save messages into the drop folder and CloseDesk reads them.",
+      "No Outlook add-in or IT approval needed: save emails as files and drop them on this page.",
       h(
         "ol",
         { class: "set-steps" },
-        h("li", null, b("Classic Outlook (Windows):"), " select yesterday's mail (click the first, Shift+click the last), then drag the selection onto the ", code("incoming"), " folder in File Explorer. Each message is saved as a ", code(".msg"), " with its attachments inside."),
-        h("li", null, b("New Outlook / Outlook on the web:"), " open a message, choose ", b("… → Save as"), " (or ", b("Download"), "), and save the ", code(".eml"), " into the ", code("incoming"), " folder. Dragging to the folder works too."),
-        h("li", null, b("Outlook for Mac:"), " drag messages from the list into the ", code("incoming"), " folder in Finder."),
-        h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or open CloseDesk again.")
+        h("li", null, b("New Outlook:"), " right-click the email and choose ", b("Save as"), ". One email at a time; it becomes an ", code(".eml"), " or ", code(".msg"), " file."),
+        h("li", null, b("Outlook on the web:"), " right-click the email and choose ", b("Download"), ". It is saved in your Downloads folder."),
+        h("li", null, b("Outlook for Mac:"), " drag emails from the list to a folder in Finder, or to the desktop."),
+        h("li", null, b("Classic Outlook (Windows):"), " select yesterday's mail (click the first, Shift+click the last) and drag it to a folder in File Explorer, or straight onto this page in Chrome or Edge."),
+        h("li", null, "Then drop the files anywhere on this page, or click ", b("Add mail files"), ". Files saved into the ", code("incoming"), " folder are read by themselves while CloseDesk is open.")
       ),
-      h("p", { class: "set-help" }, "A desktop shortcut to the drop folder makes this a ten-second job. Dropping the same email twice is fine — it is recognized and not filed twice."),
+      h("p", { class: "set-help" }, "A zip of saved emails and a calendar file (.ics) work too. Dropping the same email twice is fine: it is recognized and not filed twice. CloseDesk knows only the files you give it: new mail, and what you read or delete in Outlook, doesn't follow by itself."),
       data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " below connects it once and copies your mail in by itself, read only.") : null,
       facts([
         pathRow("Drop folder", f.incoming),
@@ -903,7 +904,7 @@ export function createSettings(ctx) {
         pathRow("Attachments saved apart", `${f.attachments}/<same name as the message>/`),
       ]),
       h("p", { class: "set-help" }, "Anything that cannot be read goes to the folder above with a note saying why."),
-      h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
+      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-sm", dataset: { action: "add-mail-files" } }, icon("plus", 13), "Add mail files"), h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
     );
   }
 

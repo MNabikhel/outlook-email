@@ -42,7 +42,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
+    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, drop_watch, fraud, graph_sign_in, later, learn, links, local_llm, mail_drop, model_choice, model_fit, model_roles, month_end, ocr,
     on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
@@ -73,7 +73,7 @@ from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
-from controller_inbox.web_api import register_workspace, ui_import_map, written_at
+from controller_inbox.web_api import page_only, register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
     EMPTY,
     DOWNLOADABLE,
@@ -514,6 +514,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app.state.graph_sign_in = graph_sign_in.SignIn()  # the Microsoft 365 sign-in asked for in Settings
     # What requests have under way (an answer, a file, a backup), which closing CloseDesk would cut off.
     work = app.state.work = under_way.Work()
+    # Mail dropped on a page, and files put into the drop folder while CloseDesk is open (started by cli._serve).
+    app.state.drop_watch = drop_watch.DropWatch(store, settings, job, closing=lambda: bool(getattr(app.state, "update_asked", False)))
+    mail_drop.add_routes(app, settings, work, [Depends(page_only)], app.state.drop_watch.read_now)
     # This start of CloseDesk (/health says it): a page waiting for CloseDesk to start again after Update now knows a
     # start that came back as the same version (the update didn't finish) from this one, however quick it was.
     app.state.run = secrets.token_hex(8)
@@ -1196,7 +1199,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/drop-folder/open")
     def drop_folder_open(request: Request):
         """Open the drop folder on the computer running CloseDesk, to drag mail into."""
-        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. Drag your mail into it, then click Process new mail.")
+        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. What you put into it is read within a minute, or at once when you click Process new mail.")
 
     @app.post("/files-not-read/open")
     def files_not_read_open(request: Request):

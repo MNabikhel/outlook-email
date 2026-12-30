@@ -1529,6 +1529,15 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 /* ---------- Toasts and overlays ---------- */
 
 /* Across the window, so a message on a phone has its width (centred at half of it, it wrapped at half the screen). */
+/* Over everything while files are dragged over the page (drop_mail.js). */
+.mail-drop-cover {
+  position: fixed; inset: 10px; z-index: 55; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  border: 2px dashed var(--accent); border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 97%, transparent); color: var(--text-2);
+}
+.mail-drop-cover strong { font-size: calc(20px * var(--size)); color: var(--text); }
+.mail-drop-cover[hidden] { display: none; }
 .toasts { position: fixed; left: 12px; right: 12px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
 .toast {
   pointer-events: auto;

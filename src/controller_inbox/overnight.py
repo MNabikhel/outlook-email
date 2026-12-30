@@ -605,6 +605,7 @@ def _run_overnight(
         "already_read": folder_report.get("already_read", 0),
         "failed_files": folder_report.get("failed", []),
         "files_left": folder_report.get("left", ""),  # still in the drop folder, and why
+        "calendar_note": folder_report.get("calendar", ""),  # what a calendar file dropped in brought
         "graph_synced": graph_count,
         "graph_note": graph_note,
         "outlook": outlook,
@@ -703,6 +704,8 @@ def _log(summary: dict, *, store: Store) -> str:
         lines.append(f"Could not read {row['file']}: {row['error']}")
     if summary.get("files_left"):
         lines += [summary["files_left"], ""]
+    if summary.get("calendar_note"):
+        lines += [summary["calendar_note"], ""]
     if summary["graph_note"]:
         lines += [f"Outlook sync note: {summary['graph_note']}", ""]
     if summary.get("outlook_message"):
