@@ -90,8 +90,8 @@ MEANING_RULES = {
         (".flag.do_not_process", "background", "--danger"),
         (".flag.duplicate_invoice", "color", "--warn"),
         (".flag.missing_attachment", "color", "--warn"),
-        (".flag.payment_caution", "color", "--warn"),
-        (".flag.bank_change_caution", "color", "--warn"),
+        (".flag.payment_caution", "background", "--warn"),
+        (".flag.bank_change_caution", "background", "--warn"),
         (".panel.alert", "background", "--danger"),
         (".panel.alert", "border-color", "--danger-deep"),
         (".focus-item.fraud", "border-left-color", "--danger"),
@@ -399,16 +399,16 @@ def test_the_classic_chat_tells_a_correction_from_a_figure_to_check():
 def test_a_payment_to_check_first_is_flagged_in_the_amber_of_a_warning():
     """The classic lists showed "Payment Caution" in the same plain beige as any other label, beside the red of a
     held email's flags; the workspace shows it as an amber "Check before paying", and the fraud check as an amber
-    Caution. In the amber of warning words, in a box; a plain label is grey words with none."""
+    Caution. Filled with it: a plain label is grey words with no box."""
     css = pm.CLASSIC_CSS
     assert pm.rule_value(css, ".flag", "background") is None, "a plain label has no box"
     for colors in ("standard", "color-blind"):
         tokens = pm.classic(colors)
-        plain = pm.rule_colour(css, ".flag", "color", tokens)
+        beside = [tokens["--card"], pm.rule_colour(css, ".flag", "color", tokens)]
         for flag in ("payment_caution", "bank_change_caution"):
-            words, box = (pm.rule_colour(css, f".flag.{flag}", prop, tokens) for prop in ("color", "background"))
-            assert (words, box) == (tokens["--warn"], tokens["--warn-soft"]), (colors, flag, words, box)
-            assert min(pm.delta_e(words, plain, vision) for vision in pm.VISIONS) >= 20, (colors, flag)
+            fill = pm.rule_colour(css, f".flag.{flag}", "background", tokens)
+            assert fill == tokens["--warn"], (colors, flag, fill)
+            assert min(pm.delta_e(fill, other, vision) for other in beside for vision in pm.VISIONS) >= 20, (colors, flag)
 
 
 @pytest.mark.parametrize(("ui", "colors", "theme"), pm.LOOKS)
