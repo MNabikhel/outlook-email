@@ -224,7 +224,7 @@
   {% if shortcut_said and shortcut_said.said %}<p class="{{ 'notice' if shortcut_said.ok else 'warn-box' }}" role="status">{{ shortcut_said.said }}</p>{% endif %}
   {% endif %}
 </section>
-<section class="panel llm-card">
+<section class="panel llm-card" id="local-model">
   <h3>Local model</h3>
   {% if model.mode != 'off' and not model.reachable %}
   <p class="model-line off">No local model is running. That's fine: sorting, summaries, tasks, the digest, search, and <b>Ask CloseDesk</b> all work without one.</p>

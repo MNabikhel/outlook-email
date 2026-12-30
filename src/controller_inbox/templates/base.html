@@ -57,17 +57,22 @@
         <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}" data-icon="settings">Settings</a>
       </nav>
       <div class="rail-foot" id="rail-info">
-        <a class="model-chip {{ 'on' if model.active else 'off' }}" href="/settings" title="{{ model.describe() }}">
-          <span>Local model</span>
-          <b>{{ model.model if model.active else ('off' if model.mode == 'off' else 'not running') }}</b>
-        </a>
+        {# What is connected, in the same words as the workspace's side bar (connections.py). #}
+        <div class="stand-box" role="group" aria-label="What is connected">
+          {% for line in standing %}
+          <a class="model-chip stand {{ line.state }}" href="{{ {'mail': '/settings#outlook', 'calendar': '/app/settings#set-calendar', 'model': '/settings#local-model'}[line.id] }}" title="{{ line.said }}">
+            <span>{{ line.label }}</span>
+            <b>{{ line.word }}</b>
+          </a>
+          {% endfor %}
+        </div>
         {% if finance %}
         <div class="close-chip">
           <span>Days to month-end</span>
           <b>{{ days_to_close }}</b>
         </div>
         {% endif %}
-        <p class="mode">{{ 'Outlook connected' if outlook_connected else 'Drop folder' }}{{ ' · sample mailbox' if is_sample else '' }}</p>
+        {% if is_sample %}<p class="mode">Sample mailbox</p>{% endif %}
         <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
         {% if closedesk is defined %}
         {# Not on the page that says CloseDesk is updating: nothing offers the update that runs. #}

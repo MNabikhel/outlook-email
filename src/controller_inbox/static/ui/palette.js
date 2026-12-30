@@ -3,6 +3,7 @@
 import { h, icon, keepTabIn, replace } from "./dom.js";
 import { getJSON } from "./api.js";
 import { folded, hasWords, startsWords, typedWords } from "./lists.js";
+import { FINDABLE } from "./settings.js";
 
 const SHORTCUTS = [
   ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
@@ -12,7 +13,7 @@ const SHORTCUTS = [
   ["Layout", [["[", "Collapse the side bar"], ["?", "This sheet"]]],
 ];
 
-export function createOverlays({ overlay, commands, about, localMail, ask, openMail, openVendor }) {
+export function createOverlays({ overlay, commands, about, localMail, ask, openMail, openVendor, openSetting }) {
   let mode = "";
   let returnFocus = null;
 
@@ -38,7 +39,7 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
   /* ---------- Palette ---------- */
 
   function palette(initial = "") {
-    const input = h("input", { type: "text", placeholder: "Jump to a folder, find an email, or ask a question", "aria-label": "Search or jump", autocomplete: "off", spellcheck: "false" });
+    const input = h("input", { type: "text", placeholder: "Find an email, a page or a setting, or ask a question", "aria-label": "Search or jump", autocomplete: "off", spellcheck: "false" });
     const list = h("ul", { class: "pal-list", role: "listbox", id: "pal-list" });
     input.setAttribute("aria-controls", "pal-list");
     const panel = h(
@@ -68,6 +69,10 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
       if (own.length) out.push({ group: "This email" }, ...own);
       const cmds = commands().filter(asked);
       if (cmds.length) out.push({ group: "Go to and do" }, ...cmds.slice(0, words.length ? 6 : 12));
+      // A setting by its name or by what people call it; without words typed, Settings itself is on the list above.
+      const settings = words.length ? FINDABLE.filter(([, label, others]) => matches(folded(`${label} ${others} settings`), words)) : [];
+      const named = settings.map(([id, label]) => ({ label, hint: "Settings", icon: "settings", run: () => openSetting(id) }));
+      if (named.length) out.push({ group: "Settings" }, ...named.slice(0, 5));
       const seen = new Set();
       const mail = [];
       const later = []; // the words typed are only in the middle of others

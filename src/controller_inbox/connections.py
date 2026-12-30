@@ -1,0 +1,67 @@
+"""What is connected, in one line each: the mail, the calendar and the local model. The side bar of both views and the
+top of Settings show these same lines. Something switched off, or never set up, is no fault: only what was connected and
+stopped working is ("trouble")."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from controller_inbox import outlook_desktop, outlook_sync
+from controller_inbox.clock import format_when
+from controller_inbox.config import Settings
+from controller_inbox.store import Store
+
+
+def _line(name: str, label: str, state: str, word: str, said: str, action: str = "", does: str = "") -> dict[str, Any]:
+    """``word`` is what fits beside the name in the side bar, ``said`` the whole sentence. ``does``: what the button
+    called ``action`` does ("connect", "sync"); without it, the button goes to the part of Settings to do it in."""
+    return {"id": name, "label": label, "state": state, "word": word, "said": said,
+            "action": {"id": does or "show", "label": action} if action else None}
+
+
+def _mail(store: Store, settings: Settings, cfg: dict[str, Any], ready: bool, graph_note: str) -> dict[str, Any]:
+    if cfg["consent"]:
+        failed = outlook_sync.last_failure(store)
+        if failed.get("error"):
+            return _line("mail", "Mail", "trouble", "Needs a look", f"The last look at Outlook didn't work. {failed['error']}", "Try again", "sync")
+        last = format_when(store.get_state(outlook_sync.LAST_SYNC_KEY) or "", settings.tz)
+        read = f"Mail last read {last}." if last else "No mail read yet."
+        return _line("mail", "Mail", "on", "Connected", f"Connected to Outlook. {read}{'' if cfg['auto'] else ' It is read only when you click Sync now.'}")
+    if settings.graph_configured:
+        if graph_note:
+            return _line("mail", "Mail", "trouble", "Needs a look", graph_note, "Show me")
+        last = format_when(store.get_state("last_sync_at") or "", settings.tz)
+        return _line("mail", "Mail", "on", "Connected", f"Connected to Microsoft 365. {f'Mail last read {last}.' if last else 'No mail read yet.'}")
+    if ready:
+        return _line("mail", "Mail", "off", "Drop folder", "Not connected to Outlook. CloseDesk reads the emails you put in its drop folder.", "Connect to Outlook", "connect")
+    return _line("mail", "Mail", "on", "Drop folder", "CloseDesk reads the emails you put in its drop folder.", "How to add mail", "add")
+
+
+def _calendar(store: Store, settings: Settings, cfg: dict[str, Any], ready: bool) -> dict[str, Any]:
+    if cfg["consent"] and cfg["calendar"]:
+        last = format_when(store.get_state(outlook_sync.CALENDAR_LAST_KEY) or "", settings.tz)
+        return _line("calendar", "Calendar", "on", "Connected", f"Connected to Outlook. {f'Meetings last read {last}.' if last else 'Meetings are read with the next sync.'}")
+    if cfg["consent"]:
+        return _line("calendar", "Calendar", "off", "Not connected", "Not connected. Only meetings from invitations in your mail are shown.", "Connect the calendar")
+    if ready:
+        return _line("calendar", "Calendar", "off", "Not connected", "Not connected. Your calendar comes from Outlook, together with your mail.", "Connect to Outlook", "connect")
+    return _line("calendar", "Calendar", "off", "Not connected", "Reading a calendar needs classic Outlook on Windows. Meetings from invitations in your mail are shown.")
+
+
+def _model(model: Any) -> dict[str, Any]:
+    if model.active:
+        where = f" It runs at {model.elsewhere}, not on this computer." if model.elsewhere else ""
+        return _line("model", "Local model", "on", "On", f"On: {model.model}.{where}")
+    if model.mode == "off":
+        return _line("model", "Local model", "off", "Off", "Switched off. CloseDesk works without one.", "How to switch it on")
+    return _line("model", "Local model", "off", "Off", "Not running. CloseDesk works without one.", "How to start one")
+
+
+def lines(store: Store, settings: Settings, model: Any) -> list[dict[str, Any]]:
+    """The three lines, in the order they are shown. ``model``: what ``check_model`` found."""
+    from controller_inbox.overnight import GRAPH_NOTE_KEY
+
+    cfg = outlook_sync.config(store)
+    ready = not outlook_desktop.available()
+    note = (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else ""
+    return [_mail(store, settings, cfg, ready, note), _calendar(store, settings, cfg, ready), _model(model)]

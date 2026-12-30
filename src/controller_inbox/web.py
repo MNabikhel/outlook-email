@@ -42,7 +42,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
+    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
     on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
@@ -552,6 +552,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         today = board_date(sample)  # first: what comes back today is in the counts
         counts = store.counts()
         profile = active_profile(settings, store)
+        model = check_model(settings)
         base_job = job.snapshot()
         base = {
             "request": request,
@@ -565,7 +566,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
-            "model": check_model(settings),
+            "model": model,
+            "standing": connections.lines(store, settings, model),
             "job": base_job,
             "inbox_incoming": str(settings.inbox_incoming),
             "inbox_attachments": str(settings.inbox_attachments),

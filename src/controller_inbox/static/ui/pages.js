@@ -616,11 +616,11 @@ export function digestView(data, { rebuild } = {}) {
     data.date ? h("span", { class: "doc-date" }, said(data.date)) : null,
     data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
     h("span", { class: "rd-bar-gap" }),
-    data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Printable page") : null,
-    past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : h("a", { class: "btn btn-sm", href: "/digests" }, "All past digests")
+    data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Page to print or save") : null,
+    past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : null
   );
   if (!p) {
-    return h("div", { class: "page" }, h("div", { class: "page-inner" }, nav, h("h1", { class: "page-title" }, "No digest yet."), h("p", { class: "lede" }, "Process new mail and a digest is saved for the day."), past));
+    return h("div", { class: "page" }, h("div", { class: "page-inner" }, nav, h("h1", { class: "page-title" }, "No digest yet."), h("p", { class: "lede" }, "The digest is Today as a page to print or forward. One is saved each day CloseDesk reads new mail."), rebuild ? h("p", null, h("button", { type: "button", class: "btn btn-primary", onclick: (event) => rebuild(event.currentTarget) }, "Write today's digest")) : null, past));
   }
   // An email says its importance when Settings → Appearance asks for it, as in the lists (a task has none of its own).
   const list = (items, empty, summary = false) =>

@@ -258,6 +258,12 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: c
 .model-chip b { display: block; font-size: calc(13px * var(--size)); margin-top: 2px; overflow-wrap: anywhere; }
 .model-chip.on b::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-on); margin-right: 6px; }
 .model-chip.off b { color: var(--dot-off); }
+.stand-box { border: 1px solid #34527a; border-radius: 8px; margin-bottom: 10px; padding: 4px 0; }
+.model-chip.stand { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0; padding: 4px 12px; border: 0; }
+.model-chip.stand:hover span { color: #fff; text-decoration: underline; }
+.model-chip.stand span { font-size: calc(12.5px * var(--size)); letter-spacing: 0; text-transform: none; }
+.model-chip.stand b { margin: 0; font-size: calc(12.5px * var(--size)); font-weight: 600; }
+.model-chip.stand.trouble b { color: #e6c57a; }
 .notice { background: #f3ecda; border-left: 3px solid var(--gold); padding: 10px 12px; margin: 0 0 14px; }
 /* The part of the page an address points at isn't right at the edge of the window. */
 :target { scroll-margin-top: 14px; }

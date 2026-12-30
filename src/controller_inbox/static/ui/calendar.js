@@ -139,14 +139,14 @@ function sourceNote(source) {
   }
   if (source.sample) {
     // Only the sample mailbox is loaded: these meetings came with it, not from invitations in anyone's mail.
-    return h("p", { class: "cal-note muted small" }, icon("info", 13), " The sample calendar. Your own meetings show here once your mail is in.");
+    return h("p", { class: "cal-note muted small" }, icon("info", 13), " The sample calendar. ", h("a", { href: "/app/settings#set-calendar", dataset: { nav: "" } }, "Connect your own calendar"), ", or add mail: meetings from invitations in it show here.");
   }
   if (source.outlook_available) {
     return h(
       "p",
       { class: "cal-note muted small" },
       "Showing the meetings from invitations in your mail. ",
-      h("a", { href: "/app/settings#set-outlook", dataset: { nav: "" } }, source.connected ? "Turn on Read my calendar too" : "Connect Outlook"),
+      h("a", { href: source.connected ? "/app/settings#set-calendar" : "/app/settings#set-outlook", dataset: { nav: "" } }, source.connected ? "Turn on Read my calendar too" : "Connect Outlook"),
       " to see your whole Outlook calendar here."
     );
   }
