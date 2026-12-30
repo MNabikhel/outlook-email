@@ -267,6 +267,10 @@ _NAMES_ANOTHER = when_used(
     r"cop(?:y|ies)|replac\w*|supersed\w*|correct\w*|cancel\w*|void\w*|refund\w*|adjust\w*|revis\w*|reissu\w*|duplicat\w*|already|received|same\s+as)\b", re.IGNORECASE)
 
 
+# "Paid 09/02/2026, thank you" right under an invoice's sum or its day due: said of that one, not of the next.
+_PAID_ABOVE = when_used(r"\d[^\n]{0,40}\n[ \t]*(?:status[ \t]*:[ \t]*)?(?:(?:already|was|has[ \t]been)[ \t]+)?paid\b(?![ \t]*(?:invoices?|bills?)\b)[^\n:]{0,60}\s*$", re.IGNORECASE)
+
+
 def others(text: str, received: date) -> set[str]:
     """The invoices that have a heading and are only named, as ``invoice_key`` writes them: "Less credit memo:" stands right
     over it. Not a line with a sum, nor one printed over each invoice ("ORIGINAL")."""
@@ -275,10 +279,37 @@ def others(text: str, received: date) -> set[str]:
     for n, (number, piece, _fields) in enumerate(pieces):
         lines = [line.strip() for line in above.splitlines() if line.strip()]
         over = lines[-1] if lines else ""
-        if n and len(over) <= 80 and _NAMES_ANOTHER.search(over) and not _A_SUM.search(over) and over not in (line.strip() for line in before.splitlines()):
+        its = n and pieces[n - 1][2].amounts and _PAID_ABOVE.search(above[-400:])
+        if n and not its and len(over) <= 80 and _NAMES_ANOTHER.search(over) and not _A_SUM.search(over) and over not in (line.strip() for line in before.splitlines()):
             found.add(invoice_key(number))
         above = piece
     return found
+
+
+# The whole line, so neither "Paid $50.00 on account" nor "Paid by 10/15 it is $200" is one.
+_SAYS_PAID = when_used(r"[\s*=<>~-]{0,20}(?:status\s*:\s*)?(?:already\s+)?paid(?:\s+in\s+full)?(?:\s*[,-]?\s*(?:on\s+)?(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4}|\d{4}-\d\d-\d\d|[a-z]{3,9}\.?\s+\d{1,2}(?:,?\s+\d{4})?))?(?:\s*[,.!-]*\s*(?:with\s+)?thanks?(?:\s+you)?)?[\s*=<>~.!-]{0,20}", re.IGNORECASE)
+
+
+def _is_settled(piece: str) -> bool:
+    """Whether the lines of one invoice end in the word that it is paid ("PAID", "Paid by check 1042") and it has a sum. One
+    set off by an empty line may be said of them all."""
+    from controller_inbox.mail_words import stamp_line
+
+    above, _line, last = piece.rstrip().rpartition("\n")
+    if not above.strip() or not above.rpartition("\n")[2].strip() or not _A_SUM.search(above):
+        return False
+    return _SAYS_PAID.fullmatch(last) is not None or stamp_line(piece)[0] == last.strip(" \t*=|<>~-") != ""
+
+
+def paid_alone(text: str) -> bool:
+    """Whether "PAID" is said under some of the invoices written out one by one, and another has a sum and isn't: it settles
+    its own alone."""
+    text = _BOLD.sub(r"\2", text[:MOST].replace("\r\n", "\n"))
+    if len(re.findall(r"(?i)inv|bill", text)) < 2:
+        return False
+    _before, pieces, _after, again = _pieces(re.sub(r"\n[ \t]+(?=\n)", "\n", text))
+    paid = [_is_settled(piece) for _number, piece in pieces]
+    return not again and any(paid) and any(_A_SUM.search(piece) and not its and not re.search(r"(?i)\bpaid\b", piece) for (_number, piece), its in zip(pieces, paid, strict=True))
 
 
 def whose(text: str, received: date, amount: float) -> tuple[str, list[str]] | None:
@@ -305,6 +336,8 @@ def told_apart(text: str, received: date) -> list[Block]:
     before, pieces, after, again = _read(text, received)
     if again or others(text, received):
         return []
+    still_open = tuple(one for one in pieces if not _is_settled(one[1]))
+    pieces = still_open if len(still_open) > 1 else pieces  # one stamped "PAID" is settled alone, and the others are bills
     said = _OF_ANY_BILL.sub(" ", "\n".join([before, *(piece for _number, piece, _fields in pieces), after])) if pieces else ""
     if not pieces or _UNSURE.search(said) or _NOT_ALL_TO_PAY.search(said):
         return []

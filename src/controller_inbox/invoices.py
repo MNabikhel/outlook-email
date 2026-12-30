@@ -154,7 +154,8 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
     amount, how = plain_bills.amount_said(text)
     if how != "owed" or amount is None:
         amount = own_amount(fields, text, plain=True)
-    return replace(fields, payable=amount, payable_in_file=False, amount_unsure=amount is None)
+    fields = replace(fields, payable=amount, payable_in_file=False, amount_unsure=amount is None)
+    return fields if fields.taught else _with_its_number(fields, text, received or date.today())  # "Invoice 3301 has been paid. Invoice 3309 for $216.00 is due"
 
 
 # --- A total that is a credit ------------------------------------------------------------------------------------
@@ -728,10 +729,36 @@ def _marked_total(fields: ExtractedFields, amounts: list[float]) -> tuple[Extrac
     return replace(fields, currencies={**fields.currencies, f"{sum(amounts):.2f}": currency}) if currency else fields, True
 
 
+_WAS_PAID = when_used(r"\b(?:paid|paying|payment\s+(?:for|of|on))\b", re.I)
+
+
+def _named_beside(text: str, fields: ExtractedFields, amount: float) -> tuple[str, list[str]] | None:
+    """The one invoice in the same sentence as the sum, where the first one named is said to be paid in a sentence of its own:
+    "Invoice 3301 was paid on 9/2, thank you. Invoice 3309 for $216.00 is due October 15"."""
+    from controller_inbox.mail_words import sentences
+
+    first, beside = invoice_key(fields.invoice_numbers[0]), set()
+    paid = False
+    for part in sentences(text[: bills_in_blocks.MOST])[:80]:
+        here = {f"INV{number}" if (number := match.group("number") or match.group("next")).startswith("-") else number for match in _NAMES_ONE.finditer(part)}
+        sums = {float(figure.replace(",", "")) for figure in _SAID_SUM.findall(part)}
+        if amount in sums:
+            if len(here) != 1 or len(sums) != 1 or _NOT_TO_ADD_UP.search(_NOT_PAID_YET.sub("", part)):
+                return None
+            beside |= here
+        elif not sums and {invoice_key(number) for number in here} == {first}:
+            paid = _WAS_PAID.search(_NOT_PAID_YET.sub("", part)) is not None
+    return (beside.pop(), []) if paid and len(beside) == 1 else None
+
+
 def _with_its_number(fields: ExtractedFields, text: str, received: date) -> ExtractedFields:
     """The fields with the number and the day of the invoice whose sum was read, when several are named, each under its own
     heading, and couldn't all be told apart: never the first one's number beside another's sum."""
-    whose = bills_in_blocks.whose(text, received, fields.payable) if fields.payable is not None and len(fields.invoice_numbers) > 1 else None
+    sums = {fields.payable} if fields.payable is not None else {amount for amount in fields.amounts if amount not in fields.not_owed}
+    if len(sums) != 1 or len(fields.invoice_numbers) < 2:
+        return fields
+    amount = sums.pop()
+    whose = bills_in_blocks.whose(text, received, amount) or _named_beside(text, fields, amount)
     if whose is None or invoice_key(whose[0]) == invoice_key(fields.invoice_numbers[0]):
         return fields
     number, days = whose
