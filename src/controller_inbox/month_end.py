@@ -363,7 +363,7 @@ def _for_month(one: Bill, month: date, end: date) -> tuple[int, str]:
 
 def _open(store: Store, settings: Settings, month: date, end: date, today: date, sent: list[str], near: Any) -> tuple[list[dict[str, Any]], int, int]:
     """The groups of what still waits, how many bills of the month only wait to be paid, and of how many of those
-    something was written that may mean they are paid, credited or replaced."""
+    something was written that may mean they are paid, credited, cancelled or replaced."""
     to_pay = said_of = 0
     groups: dict[str, list[dict[str, Any]]] = {key: [] for key, _label in OPEN_GROUPS}
     shown: set[str] = set()
@@ -384,7 +384,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
                 groups[where].append(_bill_row(bill, ". ".join([*([bill["hold"]["line"]] if bill["hold"] else []), *missing])))
             else:
                 to_pay += 1
-                said_of += bool(bill["credit"] or bill["wrote"] or bill.get("paid_word") or bills.REPLACES in bill["note"])
+                said_of += bool(bill["credit"] or bill["wrote"] or bill.get("cancelled") or bill.get("paid_word") or bills.REPLACES in bill["note"])
     waiting = [task for task in store.statement_tasks()]
     mine = {task["email_id"] for task in waiting}
     looked_up = statements._Mail(store, settings, kept={})  # every statement looks at the held mail, and a vendor's: once
@@ -598,7 +598,7 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
     n = page["to_pay"]
     to_pay = f"{n} bill{'' if n == 1 else 's'} that came in {name} only {'waits' if n == 1 else 'wait'} to be paid, and {'is' if n == 1 else 'are'} not listed here." if n else ""
     if said := page["to_pay_said"]:
-        to_pay += f" Mail about {said} of them speaks of paying, a credit or a replacement: check {'it' if said == 1 else 'those'} first."
+        to_pay += f" Mail about {said} of them speaks of paying, a credit, a cancellation or a replacement: check {'it' if said == 1 else 'those'} first."
     still = {
         "key": "open", "title": "Still open", "rows": [], "about": f"What came in {name} and waits." if page["open"] else "", "empty": f"Nothing {'else ' if n else ''}from {name} is still open.", "unread": [], "to_pay": to_pay,
         "folds": [{**_fold(group["key"], group["label"], "", group["rows"]), "open": not group["fold"]} for group in page["open"]],

@@ -1322,12 +1322,31 @@ def replaced_refs(store: Store, settings: Settings, every: list, today: date) ->
     return gone | {one.ref for one in every} - {one.ref for one in month_end._not_replaced(store, settings, every, bills.held_near(store))}
 
 
-def said_replaced(store: Store, settings: Settings, today: date) -> dict[tuple[str, str], str]:
-    """The bills that one with another number says it replaces: Bills to pay leaves which is owed to you, and so is said here."""
-    return {
-        (row["id"], row["key"]): put(said) for group in bills.board(store, settings, today)["groups"] for row in group["bills"]
-        if (said := next((part for part in re.split(r"\.\s+", row["note"]) if bills.REPLACES in part), ""))
-    }
+def said_of_them(store: Store, settings: Settings, today: date) -> dict[tuple[str, str], str]:
+    """What Bills to pay says of a bill that may not be owed after all: one with another number says it replaces it,
+    they wrote that it is cancelled, or a credit leaves nothing of it."""
+    out = {}
+    for row in (row for group in bills.board(store, settings, today)["groups"] for row in group["bills"]):
+        said = [part for part in re.split(r"\.\s+", row["note"]) if bills.REPLACES in part]
+        said += [row["cancelled"]] if row.get("cancelled") else []
+        said += [row["credit"]["line"]] if row["credit"] and not re.search(r"[1-9]", row["credit"]["left_label"] or "?1") else []
+        if said:
+            out[row["id"], row["key"]] = put(". ".join(said))
+    return out
+
+
+_FOR_A_MONTH = when_used(rf"\b(?:for|in|during)\s+(?:the\s+month\s+of\s+)?(?P<month>{'|'.join(name for name in asked.MONTHS_ALL if name != 'may')}|may(?=\s+20\d\d))(?:,?\s+(?P<year>20\d\d))?\b", re.I)
+
+
+def months_in(one) -> set[date]:
+    """The months a bill names ("hosting for January 2027", "gas used in December") without saying so of its time as
+    ``says`` reads it: enough to doubt whose month it is, and no more."""
+    out, near = set(), one.dated or one.day
+    for found in _FOR_A_MONTH.finditer(one.paper):
+        number = asked.MONTHS_ALL.index(found["month"].lower()) + 1
+        years = [int(found["year"])] if found["year"] else [near.year - 1, near.year, near.year + 1]
+        out.add(min((date(year, number, 1) for year in years), key=lambda month: abs((near - month).days)))
+    return out
 
 
 def whether_sent(store: Store, settings: Settings, vendor, today: date, month: date, *, named: bool, asked_none: bool = False, within: bool = False) -> tuple[str, list[str]] | None:
@@ -1337,7 +1356,7 @@ def whether_sent(store: Store, settings: Settings, vendor, today: date, month: d
     from controller_inbox import month_end, monthly_bills
 
     # A bill a corrected invoice replaced isn't the one that came: the corrected one is, with its amount.
-    replaced, or_that = replaced_refs(store, settings, vendor.bills, today), said_replaced(store, settings, today)
+    replaced, or_that = replaced_refs(store, settings, vendor.bills, today), said_of_them(store, settings, today)
     vendor = dataclasses.replace(vendor, bills=[one for one in vendor.bills if one.ref not in replaced])
     theirs = monthly_bills._once(one for one in vendor.bills if not one.not_bill and not one.asks and one.counts)
     if not theirs:
@@ -1348,11 +1367,17 @@ def whether_sent(store: Store, settings: Settings, vendor, today: date, month: d
     else:  # "did they bill us in December?": what came then, and what came before or later for it
         came = [one for one in theirs if one in came or is_for(one, month)]
     # "Your December invoice is delayed" has no number and no amount: it may be no bill, unless theirs never have one.
-    real = [one for one in theirs if not one.bare]
-    bare = [one for one in came if one.bare] if real else []
-    came = [one for one in came if one not in bare]
+    lacks = {one.ref: said for one in theirs if (said := monthly_bills.unlike(one, theirs))}
+    real = [one for one in theirs if one.ref not in lacks]
+    bare = [one for one in came if one.ref in lacks]
+    came = [one for one in came if one.ref not in lacks]
+    # What it names isn't surely the month it is for: "hosting for January 2027", dated December 31.
+    others = {one.ref for one in came if not says(one) and (told := months_in(one)) and month not in told} if named and not within else set()
+    # Dated January 2, for "gas used in December"; or in the first days of January, saying nothing of its time.
+    after = month_end._next(month)
+    maybe = [one for one in real if not came and named and not says(one) and (month in months_in(one) or not months_in(one) and after <= one.day < after + timedelta(days=10))]
     # A bill of November 30 that came December 1 and doesn't say what it is for: whose month it is can't be told.
-    unsure = named and not within and bool(came) and all(one.dated is not None and not is_for(one, month) for one in came)
+    unsure = named and not within and bool(came) and all(one.ref in others or one.dated is not None and not is_for(one, month) for one in came)
 
     def said_of(one) -> str:
         what = " ".join(part for part in (one.number, one.amount_label) if part)
@@ -1380,11 +1405,14 @@ def whether_sent(store: Store, settings: Settings, vendor, today: date, month: d
         out += [f"Another copy of it came {day_words(one.day.isoformat(), today)} {number(one)}." for one in again]
     elif bare:
         shown = bare[-1]
-        out.append(f"An email from **{name}** that may be the invoice came {day_words(shown.day.isoformat(), today)} {number(shown)}, but no number or amount was read in it: open it to see whether it is for {_month_said(month, today)}.")
+        out.append(f"An email from **{name}** that may be the invoice came {day_words(shown.day.isoformat(), today)} {number(shown)}, but no {lacks[shown.ref]} was read in it: open it to see whether it is for {_month_said(month, today)}.")
+    elif maybe:
+        out.append(f"CloseDesk can't tell whether the invoice of **{name}** for {_month_said(month, today)} is here: none says that it is, but it may be {said_of(maybe[0])} {number(maybe[0])}.")
     else:
         last = (real or theirs)[-1]
         begins = mail_begins(store, settings, today, month)
-        out.append(f"{'Not that CloseDesk can see: no' if begins else 'No. No'} invoice from **{name}** for {_month_said(month, today)} is in your mail. The last one, {said_of(last)} {number(last)}.")
+        unsure_too = any(set(row["names"]) & vendor.names for row in page["unsure"]) if page else False  # Month-end says why, below
+        out.append(f"{'Not that CloseDesk can see: no' if begins or unsure_too else 'No. No'} invoice from **{name}** for {_month_said(month, today)} is in your mail. The last one, {said_of(last)} {number(last)}.")
         out += [begins] if begins else []
         out += [page["stops"]] if page and page["stops"] else []
     out += _month_end_says(page, vendor.names, one_came=bool(came)) if page else []

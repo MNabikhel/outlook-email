@@ -518,7 +518,7 @@ def test_bills_said_to_be_paid_or_credited_do_not_only_wait(mailbox, wrote):
     wrote("2026-12-21", "thanks", "Payment received QF-100", "Thank you. We received your payment of $1,100.00 for invoice QF-100.", TIBER)
     wrote("2026-12-22", "credit", "Credit memo CM-55", "Credit memo number: CM-55\nThis credit memo cancels invoice QF-101 in full.\nCredit amount: $1,300.00", TIBER)
     for question in ("can I close december?", "write a note to my manager about december"):
-        assert "Mail about 2 of them speaks of paying, a credit or a replacement" in said(question), said(question)
+        assert "Mail about 2 of them speaks of paying, a credit, a cancellation or a replacement" in said(question), said(question)
 
 
 @pytest.mark.parametrize("question, right, wrong", [
@@ -540,3 +540,42 @@ def test_who_is_missing_says_that_held_mail_may_have_it(mailbox, wrote):
 
 def test_the_office_closed_on_a_day_is_no_months_close(read):  # noqa: F811
     assert of(read("are we closed for december 31st?")) == []
+
+
+@pytest.mark.parametrize("subject, body, said_so", [
+    ("Invoice QF-100 is void", "Please disregard invoice QF-100 for $1,100.00. It was sent in error and is cancelled.", "They wrote on Dec 15 that it was cancelled"),
+    ("Credit memo CM-55", "Credit memo number: CM-55\nThis credit memo cancels invoice QF-100 in full.\nCredit amount: $1,100.00", "Credit CM-55, $1,100.00"),
+])
+def test_a_bill_taken_back_says_so(mailbox, wrote, subject, body, said_so):
+    said = mailbox(JAN5, [("2026-12-02", "QF-100", "$1,100.00", TIBER, "Freight")])
+    wrote("2026-12-15", "void", subject, body, TIBER)
+    for question in ("has tiber security billed us for december?", "what did tiber security bill us in december?"):
+        assert said_so in said(question), said(question)
+    assert "Mail about 1 of them" in said("can I close december?")
+
+
+def test_a_new_price_is_no_bill(mailbox, wrote):
+    said = mailbox(JAN5, monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"))
+    wrote("2026-12-09", "price", "New price from January", "Dear customer, from January your monthly invoice will be $98.00 instead of $88.50.", LAKE)
+    told = said("has the lakeside bill come for december?")
+    assert "Yes" not in told and "no invoice number was read in it" in told, told
+    assert "Couldn't tell: 1\n- **Lakeside Telecom**" in said("what's missing for december?")
+
+
+@pytest.mark.parametrize("bill, december, january", [
+    (("2027-01-02", "MX-12", "$200.00", TIBER, "Gas used in December"), "CloseDesk can't tell whether the invoice of **Tiber Security** for December is here", "One came then, but CloseDesk can't tell"),
+    (("2027-01-03", "MX-12", "$200.00", TIBER, "Monthly fee"), "CloseDesk can't tell whether the invoice of **Tiber Security** for December is here", "Yes. "),
+    (("2026-12-31", "MX-12", "$200.00", TIBER, "Hosting for January 2027"), "One came then, but CloseDesk can't tell", "CloseDesk can't tell whether the invoice of **Tiber Security** for January is here"),
+])
+def test_a_bill_on_either_side_of_new_year_that_names_the_other_month(mailbox, bill, december, january):
+    said = mailbox(JAN5, [("2026-11-10", "MX-11", "$200.00", TIBER, "Monthly fee"), bill])
+    for month, right in (("december", december), ("january", january)):
+        told = said(f"has tiber security billed us for {month}?")
+        assert told.startswith(right) and "MX-12" in told, told
+
+
+def test_a_bill_a_colleague_passed_on_is_no_plain_no(mailbox, wrote):
+    said = mailbox(JAN5, monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"))
+    wrote("2026-12-10", "fwd", "FW: Invoice LT-1226", "Begin forwarded message\nFrom: Lakeside Telecom\n\nInvoice number: LT-1226\nInvoice date: 2026-12-10\nAmount due: $88.50\nDue date: 2027-01-20", ("Mike Reyes", "mike.reyes@horizongoods.example"))
+    told = said("has the lakeside bill come for december?")
+    assert not told.startswith("No.") and ("Yes. " in told or "Month-end isn't sure it is missing" in told), told

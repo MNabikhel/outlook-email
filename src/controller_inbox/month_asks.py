@@ -966,11 +966,11 @@ def _credits(store: Store, settings: Settings, vendor: monthly_bills.Vendor, mon
 
 def _billed(store: Store, settings: Settings, vendor: monthly_bills.Vendor, every: list[monthly_bills.Bill], months: tuple[date, ...], today: date, cited: _Cited) -> str:
     """The bills of theirs that came in each month, and those that came later for it, as the Month-end page has them."""
-    replaced, or_that = bills_asked.replaced_refs(store, settings, every, today), bills_asked.said_replaced(store, settings, today)
+    replaced, or_that = bills_asked.replaced_refs(store, settings, every, today), bills_asked.said_of_them(store, settings, today)
     theirs = monthly_bills._once(one for one in vendor.bills if one.ref not in replaced and not one.not_bill and not one.asks and one.counts)
     # An email with no number and no amount may only write of a bill, unless theirs never have one.
-    bare = [one for one in theirs if one.bare] if any(not one.bare for one in theirs) else []
-    theirs = [one for one in theirs if one not in bare]
+    lacks = {one.ref: said for one in theirs if (said := monthly_bills.unlike(one, theirs))}
+    bare, theirs = [one for one in theirs if one.ref in lacks], [one for one in theirs if one.ref not in lacks]
     out = [f"What **{_put(vendor.shown)}** billed, by the day it came:"]
     for month in months:
         came = [one for one in theirs if (one.day.year, one.day.month) == (month.year, month.month)]
@@ -998,7 +998,7 @@ def _billed(store: Store, settings: Settings, vendor: monthly_bills.Vendor, ever
             out.append(f"- Came {'before' if one.day < month else 'later'}, for {month:%B}: {what}, came {one.day:%b} {one.day.day}{cited(one.id)}. It says \u201c{_put(bills_asked.says(one))}\u201d")
         for one in bare:
             if (one.day.year, one.day.month) == (month.year, month.month):
-                out.append(f"- An email of {one.day:%b} {one.day.day}{cited(one.id)} may be a bill of theirs, but no number or amount was read in it")
+                out.append(f"- An email of {one.day:%b} {one.day.day}{cited(one.id)} may be a bill of theirs, but no {lacks[one.ref]} was read in it")
         gone = [one for one in vendor.bills if one.ref in replaced and (one.day.year, one.day.month) == (month.year, month.month)]
         if gone:
             out.append(f"- {len(gone)} that came then {'was' if len(gone) == 1 else 'were'} replaced by a later one, and {'is' if len(gone) == 1 else 'are'} not counted")
