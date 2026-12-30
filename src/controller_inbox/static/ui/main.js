@@ -1285,6 +1285,14 @@ function showGone(id) {
   setReader(goneView(id), "error");
 }
 
+/** An email or file CloseDesk didn't answer for is opened by itself, ``again``, once it answers (poll), while its message
+    is still what the pane shows. Gives the pane's key. */
+function whenBack(error, again) {
+  if (!unanswered(error)) return "error";
+  S.openAgain = again;
+  return "unanswered";
+}
+
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
@@ -1302,7 +1310,7 @@ async function showEmail(id, file, tab) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
         const again = () => showEmail(id, file, tab);
-        setReader(error.status === 404 ? goneView(id) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
+        setReader(error.status === 404 ? goneView(id) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), whenBack(error, again));
       }
       return null;
     }
@@ -1342,7 +1350,10 @@ async function showFile(d, n, tab, token) {
         const held = error.status === 403;
         const back = h("a", { class: "btn btn-sm", href: mailUrl(d.id), dataset: { nav: "", focus: held ? "fraud" : "heading" } }, held ? "See the fraud check" : "Back to the email");
         setReader(errorView(error.message, null, back), "error");
-      } else setReader(errorView(error.message, () => showFile(d, n, tab, token)), "error");
+      } else {
+        const again = () => showFile(d, n, tab, token);
+        setReader(errorView(error.message, again), whenBack(error, again));
+      }
       return;
     }
     if (token !== S.emailToken) return;
@@ -2425,6 +2436,7 @@ async function poll() {
     if (before && before.version !== meta.version) refreshData();
     if (before && (before.today !== meta.today || before.tz !== meta.tz)) newDay(before.today, meta.today);
     if (S.route && S.route.view === "settings") settings.job(meta.job);
+    if (S.shown === "unanswered") S.openAgain();
   } catch (error) {
     /* offline for a moment: try again later */
   } finally {
