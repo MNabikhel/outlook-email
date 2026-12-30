@@ -35,6 +35,11 @@ _OF_MONTH = when_used(
     r"\b(?:for\s+the\s+month(?:\s+of)?|(?:billing|service|rental)\s+(?:month|period)|month\s+of\s+service|" + _WORK + _DONE + r"(?:\s+(?:for|in|during)(?:\s+the\s+month\s+of)?)?|(?:fees?|retainer)\s+for)"
     + _GAP + r"(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?(?!\s*[-/,]?\s*\d)", re.I)
 _MONTHS_WORK = when_used(r"\b(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?\s+(?:monthly\s+)?(?:rent(?:al)?|services?|usage|retainer|hours|cleaning|lease)\b(?!\s+(?:increase|start|begin|change))", re.I)
+# "Rent - December 2026", "Charges for December 2026", "Service period: 12/2026": plainer ways to name the month, read
+# only where nothing above names a time, and only with the year.
+_PLAINLY = when_used(
+    r"\b(?:(?:rent(?:al)?|services?|service\s+fees?|storage|retainer|cleaning|usage|lease)\s*[-\u2013\u2014]|charges\s+for)\s*(?P<month>" + _MONTH + r")\b\.?,?\s+(?P<year>20\d{2})(?!\s*[-\u2013\u2014/,]?\s*(?:\d|" + _MONTH + r"))"
+    r"|\b(?:service|billing|rental|usage)\s+(?:period|month)\b" + _GAP + r"(?P<number>0?[1-9]|1[0-2])\s*/\s*(?P<of>20\d{2})(?![\d/])(?!\s*(?:[-\u2013\u2014]|to\b|through\b|thru\b))", re.I)
 # "Previous billing period", "payment period", "warranty period": another time than the one this bill is for.
 _ANOTHER = when_used(r"\b(?:previous|prior|last|next|grace|warranty|guarantee|notice|payment|pay|trial|retention|dispute|return|discount|contract|agreement|policy|tax|same)\s+(?:year'?s\s+)?$", re.I)
 # "Services rendered 12/29/2026": the one day of the work, beside those ``invoices._work_day`` knows.
@@ -127,7 +132,7 @@ def read(text: str, received: date) -> Period | None:
     all in one month."""
     text = (text or "")[:_MOST]
     low = text.lower()
-    if not any(word in low for word in ("period", "service", "week end", "w/e", "month", "rent", "work", "labor", "labour", "usage", "hours", "retainer", "cleaning", "lease", "through", "fee", "time", "date")):
+    if not any(word in low for word in ("period", "service", "week end", "w/e", "month", "rent", "work", "labor", "labour", "usage", "hours", "retainer", "cleaning", "lease", "through", "fee", "time", "date", "storage", "charges")):
         return None
     day_first = reads_day_first(text)
     found: list[Period] = []
@@ -157,6 +162,11 @@ def read(text: str, received: date) -> Period | None:
             month = _near(int(match["year"] or 0), _NAMES[match["month"][:3].lower()], 15, received)
             if month:
                 add(match, month.replace(day=1), month_last(month))
+    if not found:
+        for match in _PLAINLY.finditer(text):
+            number = int(match["number"]) if match["number"] else _NAMES[match["month"][:3].lower()]
+            month = date(int(match["year"] or match["of"]), number, 1)
+            add(match, month, month_last(month))
     if not found:
         return None
     if len({(one.first, one.last) for one in found}) == 1:

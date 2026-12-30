@@ -28,6 +28,12 @@ NOV = date(2026, 11, 1)
         ("Rent for November 2026", (2026, 11, 1), (2026, 11, 30)),
         ("For the month of November 2026", (2026, 11, 1), (2026, 11, 30)),
         ("Service period: 12/15 - 1/14", (2026, 12, 15), (2027, 1, 14)),
+        ("Rent - November 2026", (2026, 11, 1), (2026, 11, 30)),
+        ("Monthly service fee \u2013 November 2026", (2026, 11, 1), (2026, 11, 30)),
+        ("Charges for November 2026", (2026, 11, 1), (2026, 11, 30)),
+        ("Service period: 11/2026", (2026, 11, 1), (2026, 11, 30)),
+        ("Billing month 11/2026", (2026, 11, 1), (2026, 11, 30)),
+        ("Rent - October 2026\nService period 11/01/2026 - 11/30/2026", (2026, 11, 1), (2026, 11, 30)),
     ],
 )
 def test_the_time_a_bill_is_for_is_read_where_it_says_so(text, first, last):
@@ -41,6 +47,7 @@ def test_the_time_a_bill_is_for_is_read_where_it_says_so(text, first, last):
     "text",
     [
         "Due date: 11/30/2026", "Invoice date: November 30, 2026", "November newsletter", "Previous billing period: 10/01/2026 - 10/31/2026", "Payment received November 12",
+        "Rent - November 30, 2026", "Service - November 2026 - January 2027", "Charges for November", "Service period: 11/2026 - 01/2027", "Previous billing period: 10/2026", "Card expires 11/2026",
         "Warranty period 11/01/2026 - 11/01/2027", "Net 30", "PO date 11/12/2026", "Thank you for your business in November", "", "Customer service 555-0134",
     ],
 )
