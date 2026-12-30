@@ -473,7 +473,9 @@ def time_mail(desk: Desk, folder: Path, mail: dict[str, str], say, found: dict[s
         raise SystemExit(f"The new mail wasn't read: {job}")
     say("read 100 new emails: the mail is in", (imported or whole) * 1000, "ms")
     say("read 100 new emails: all of it", whole * 1000, "ms")
-    say("a page meanwhile, the middle one", middle(waits) * 1000, "ms", f"   the slowest {max(waits) * 1000:,.0f} ms")
+    say("a page meanwhile, the middle one", middle(waits) * 1000, "ms", f"   the slowest {max(waits) * 1000:,.0f} ms, of {len(waits)} asked for one after another")
+    # A version that freezes answers few pages, so the middle one alone can look better than it was.
+    found["pages answered meanwhile"] = len(waits)
     found["a page meanwhile, the slowest (ms)"] = round(max(waits) * 1000, 1)
     # 4. A long day: every page 20 more times, with changes between.
     say("memory after reading mail", desk.megabytes(), "MB")
