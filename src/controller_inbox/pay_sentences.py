@@ -138,6 +138,21 @@ DOUBT = when_used(
     r"reduc\w*|skip\w*|problems?|issues?\s+with|don'?t\s+(?:touch|do|enter|post|submit|send)|do\s+not\s+(?:touch|do|enter|post|submit|send)|instead|should\s+(?:we|i|you)\s+(?:\w{1,30}\s+){0,2}pay\w*|leave\s+(?:it|this|that)(?:\s+one)?\s+(?:out|off))\b",
     _I,
 )
+# That it is paid already: "Paid with my company card", "this one's been paid". Said on the bill as it was written,
+# and no more: the bill stays, and an earlier OK doesn't.
+_AFTER_PAID = r"(?=\s*(?:$|[.!,;()-]|(?:with|by|via|in\s+(?:full|cash)|on|yesterday|today|this|last|already|online|at\s+the)\b))"
+_SAYS_PAID = when_used(
+    r"(?:^\W*|\btaken\s+care\s+of(?:\s+(?:this|it))?(?:\s+already)?\s*[,;-]\s*)(?:fyi\b[\s,:-]*)?(?:already\s+)?paid\b" + _AFTER_PAID
+    + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:this|it|that)(?:\s+(?:one|invoice|bill))?" + _AFTER_PAID
+    + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:the\s+)?(?:deposit|half|part|some|balance)\s+(?:of|on)\s+(?:this|it|that)\b"
+    r"|(?:\b(?:this|it|that|one|invoice|bill)|" + _NUM + r")(?:['\u2019]s|\s+(?:is|was|has))(?:\s+(?:already|now))?(?:\s+been)?(?:\s+already)?\s+paid\b"
+    r"(?=\s*(?:$|[.!,;()-]|\d|(?:with|via|by\s+(?:check|cheque|card|ach|wire|credit)|in\s+(?:full|cash)|on|yesterday|today|this|last|already|online|at\s+the)\b))"
+    r"|\bno\s+need\s+to\s+pay\b(?=\s*(?:$|[.!,;-]|(?:this|it|that)\b))"
+    r"|\b(?:this|it|that|one)\s+(?:went|was\s+put)\s+on\s+(?:my|our|the)\s+(?:(?:company|corporate)\s+)?(?:card|amex|visa|mastercard)\b",
+    _I,
+)
+# Before it: not yet so, or only asked.
+_NOT_YET_PAID = when_used(r"\b(?:once|until|till|after|when(?:ever)?|if|unless|before|whether|make\s+sure|ensure|confirm|let\s+me\s+know|check|see|verify|not|never|\w{1,30}n't)\b", _I)
 
 # With one of these anywhere in the note, an OK is only "wrote about this".
 CARE = when_used(
@@ -170,7 +185,7 @@ ELSE = when_used(
 ANY = when_used(
     r"\bok|pay|approv|h[oe]ld|good\s+to|fine|clear|reject|disput|sit\s+on|send|releas|process|\brun\b|check|wait|stop|paus|suspend|fr[eo]ez|postpon|defer|delay|refus|declin|cancel|void|duplicat|twice|double|wrong|incorrect|mistak|"
     r"error|over[- ]?(?:bill|charg|stat)|short|scratch|never|disregard|ignore|retract|revok|rescind|back\b|second\s+th|chang|paid|not\b|first|waiver|missing|without|need|fraud|scam|suspicious|pending|half|partial|reduc|skip|problem|issu|"
-    r"wire|instead|leave|don'?t|sign",
+    r"wire|instead|leave|don'?t|sign|card|amex|visa",
     _I,
 )
 WAITS = when_used(r"\b(?:hold\w*|disput\w*|reject\w*|wait\w*|short[- ]?pay|cancel\w*|credit\s+(?:memo|note)|refus\w*)\b", _I)
@@ -343,6 +358,8 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         return "doubt"
     if asked:
         return ""
+    if (paid := _SAYS_PAID.search(left)) and not _NOT_YET_PAID.search(f"{before} {left[: paid.start()]}"):
+        return "doubt"
     if idle:
         return "wrote"
     if not OK.search(clause) or ASKS.match(sentence):

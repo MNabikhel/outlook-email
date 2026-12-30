@@ -12,6 +12,7 @@ from urllib.parse import unquote
 import pytest
 
 from controller_inbox import bills, fraud, pay_word, services
+from controller_inbox.demo import make_pdf
 from controller_inbox.models import DocumentType, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from helpers import PAGE
@@ -1175,3 +1176,47 @@ def test_the_vendors_name_alone_does_not_free_a_bill_held_by_its_number(store, s
     _mail(store, settings, "stop", "Hold", "Please hold invoice 55163, it is disputed.", days=2)
     _mail(store, settings, "go", "Harbor", words, days=1)
     assert _page(store, settings)[1]["55163"]["hold"]
+
+
+# A colleague forwards the bill, its file and all, under a note that it is paid.
+
+PASSED_ON = (
+    "\n\n---------- Forwarded message ---------\nFrom: Tri-County Concrete <ar@tricounty.example>\nDate: Dec 16, 2026\n"
+    "Subject: Invoice TCC-20418\nTo: Mike Reyes <mike@ridgeline.example>\n\nPlease find our invoice attached.\n"
+)
+
+
+def _passed_on(store, settings, note):
+    data = make_pdf([["Tri-County Concrete", "INVOICE", "Invoice Number: TCC-20418", "Invoice Date: 12/14/2026", "Due Date: 12/30/2026", "Total Due: $6,315.00"]])
+    file = RawAttachment(id="inv", filename="Invoice TCC-20418.pdf", content_type="application/pdf", size_bytes=len(data), content=data)
+    _mail(store, settings, "fwd", "FW: Invoice TCC-20418", note + PASSED_ON, files=[file], days=2)
+    return _page(store, settings)
+
+
+@pytest.mark.parametrize("note", [
+    "Paid with my company card yesterday.", "FYI this one is paid.", "We paid this one last week, please file.", "Paid by check #4471 on 12/15.",
+    "This has been paid.", "Paid in full - receipt to follow.", "Already taken care of, paid via ACH on Monday.", "This one's been paid, attaching for coding.",
+    "No need to pay, this went on my Amex.", "Dana, I paid this on the company card. Please code to 5200.", "I paid the deposit on this; balance still due.", "Paid. Mike",
+])
+def test_a_forwarded_bill_says_what_the_note_over_it_says_of_paying(store, settings, note):
+    found, rows = _passed_on(store, settings, note)
+    bill = rows["TCC-20418"]
+    assert found["totals"] == ["$6,315.00"] and bill["counted"]  # it is not taken off
+    assert bill["wrote"] and bill["wrote"]["words"].split()[0] in note
+
+
+@pytest.mark.parametrize("note", [
+    "Has this been paid?", "Let me know once it is paid.", "Please make sure this is paid by Friday.", "If it was already paid, ignore me.",
+    "This needs to be paid today.", "We paid that vendor late in the spring.", "Paid time off forms are due too.", "Confirm it has been paid.",
+])
+def test_a_note_that_does_not_say_it_is_paid_is_not_said_to(store, settings, note):
+    bill = _passed_on(store, settings, note)[1]["TCC-20418"]
+    wrote = bill["wrote"]
+    assert wrote is None or note.startswith("If it was already paid")  # "already paid" was a doubt before
+
+
+def test_an_ok_does_not_outlive_word_that_it_is_paid(store, settings):
+    _bill(store, settings)
+    _mail(store, settings, "ok", "Payment run", "OK to pay TCC-20418.", days=3)
+    _mail(store, settings, "paid", "Payment run", "TCC-20418 has been paid.", sender=CARLA, days=2)
+    assert _states(store, settings) == {"TCC-20418": "wrote"}
