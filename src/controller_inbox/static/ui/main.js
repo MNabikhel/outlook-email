@@ -1780,7 +1780,9 @@ async function savePayRun(route, bills, was) {
     const { n } = await onItsWay(postJSON("/api/pay-runs", { run: route.run, bills, was }));
     keepDraft(route.run, null);
     billsChanged();
-    if (here()) navigate(`/app/pay-run?run=${n}`, { replace: Boolean(route.run) });
+    // Changed from the run's own page: back to it, so that Back leaves it at once.
+    if (here() && route.run && openedFrom() === `/app/pay-run?run=${n}`) history.back();
+    else if (here()) navigate(`/app/pay-run?run=${n}`, { replace: Boolean(route.run) });
     else toast(`Payment run ${n} is saved. Open it from Bills to pay, Make a payment run.`, { ms: 6000 });
     return true;
   } catch (error) {
@@ -2982,6 +2984,7 @@ const overlays = createOverlays({
   openVendor: (key) => navigate(vendorUrl(key)),
   commands: () => [
     ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
+    { label: "Payment runs", icon: "bills", keywords: "make a payment run pay bills together approve", run: () => navigate("/app/pay-run") },
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
     { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light", run: () => setTheme(isDark() ? "light" : "dark") },

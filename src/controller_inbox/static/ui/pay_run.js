@@ -27,6 +27,8 @@ export function sums(rows) {
 }
 
 const said = (totals, n) => `${totals.join(" + ") || "No amounts read"} in ${plural(n, "bill")}`;
+/** What a run comes to, or that nothing of it does. */
+const runSaid = (run) => (run.count ? said(run.totals, run.count) : run.state === "paid" ? "No bill was marked paid" : "Nothing in this run can be paid now");
 const noAmount = (n) => (n ? h("p", { class: "pr-note" }, `${n} of them ${n === 1 ? "has" : "have"} no amount and ${n === 1 ? "isn't" : "aren't"} in this sum.`) : null);
 
 /** A bill's words, the same where it is chosen and in its run. */
@@ -38,9 +40,12 @@ const words = (row, name, id = null) =>
     row.who || row.billed_to ? h("small", null, [row.who, row.billed_to && `Billed to ${row.billed_to}`].filter(Boolean).join(" · ")) : null,
     row.what.length || row.subject ? h("small", null, [...row.what, row.subject].filter(Boolean).join(" · ")) : null,
     row.saving ? h("small", { class: "pr-saving" }, row.saving) : null,
-    row.ok ? h("small", null, row.ok) : null,
+    row.ok || row.no_ok ? h("small", null, row.ok || row.no_ok) : null,
     row.checks.map((check) => h("small", { class: "pr-check" }, icon("alert", 12), h("span", null, h("span", { class: "sr-only" }, "Check: "), check)))
   );
+
+/** What its due day comes from ("Net 30 from Dec 2"): it only explains it. */
+const dueNote = (row) => (row.due && row.due_note ? h("small", null, row.due_note) : null);
 
 const heads = (runs) =>
   h(
@@ -51,7 +56,7 @@ const heads = (runs) =>
         "li",
         null,
         nav(runUrl(run.n), `Payment run ${run.n}, made ${run.made}`),
-        h("small", null, [run.state_label, said(run.totals, run.count), run.left ? `${run.left} not in the sum` : ""].filter(Boolean).join(" · "))
+        h("small", null, [run.state_label, runSaid(run), run.left ? `${run.left} not in the sum` : ""].filter(Boolean).join(" · "))
       )
     )
   );
@@ -115,7 +120,7 @@ export function chooseView(data, { draft, keep, save, undoable, again }) {
     plain.forEach((row) => tick(row, true));
     count();
     keep();
-    say(`${plain.length ? `${plural(plain.length, "bill")} due by then ${plain.length === 1 ? "is" : "are"} ticked.` : "No bill due by then was ticked."}${look ? ` ${look} more ${look === 1 ? "has" : "have"} something to check first: tick ${look === 1 ? "it" : "them"} yourself.` : ""}`);
+    say(`${plain.length ? `${plural(plain.length, "bill")} due by then ${plain.length === 1 ? "is" : "are"} ticked.` : "No bill due by then was ticked."}${look ? ` ${look}${plain.length ? " more" : ""} ${look === 1 ? "has" : "have"} something to check first: tick ${look === 1 ? "it" : "them"} yourself.` : ""}`);
   });
   function clear() {
     const had = picked();
@@ -166,7 +171,7 @@ export function chooseView(data, { draft, keep, save, undoable, again }) {
       { class: `pr-row${row.cant ? " cant" : ""}`, dataset: { key: keyOf(row) } },
       h("label", { class: "pr-tick" }, box),
       h("div", null, words(row.cant ? { ...row, checks: row.checks.filter((check) => !row.cant.includes(check)) } : row, mail(row, row.vendor)), row.cant ? h("small", { class: "pr-why" }, `Can't be chosen: ${row.cant}`) : null),
-      h("span", { class: "pr-due" }, row.due ? `Due ${row.due_label}` : "No due date", row.due_in ? h("small", null, row.due_in) : null),
+      h("span", { class: "pr-due" }, row.due ? `Due ${row.due_label}` : "No due date", row.due_in ? h("small", null, row.due_in) : null, dueNote(row)),
       h("span", { class: "pr-amount" }, row.amount_label || "No amount")
     );
   };
@@ -203,7 +208,7 @@ export function runView(data, { act, settled }) {
       "li",
       { class: `pr-row${d.counted ? "" : " cant"}`, dataset: { key: keyOf(d) } },
       h("div", null, words({ ...d, checks: d.counted ? d.checks : [] }, mail(d, d.vendor)), h("small", { class: "pr-from" }, [d.address, d.received_label].filter(Boolean).join(", ")), d.why ? h("small", { class: "pr-why" }, d.why) : null),
-      h("span", { class: "pr-due" }, d.due_label ? `Due ${d.due_label}` : "No due date"),
+      h("span", { class: "pr-due" }, d.due_label ? `Due ${d.due_label}` : "No due date", dueNote(d)),
       h("span", { class: "pr-amount" }, d.amount_label || "No amount")
     );
   const list = (title, rows, cls = "") => (rows.length ? h("section", { class: `card ${cls}` }, h("h2", { class: "rd-h" }, title), h("ul", { class: "pr-rows in-run" }, rows.map(row))) : null);
@@ -216,14 +221,14 @@ export function runView(data, { act, settled }) {
       { class: "page-inner" },
       h("nav", { class: "doc-nav", "aria-label": "Payment runs" }, nav("/app/pay-run", "← All payment runs", "btn btn-sm")),
       h("p", { class: "kicker" }, `Payment run ${data.n} · ${data.state_label}`),
-      h("h1", { class: "page-title", tabindex: "-1" }, data.count ? said(data.totals, data.count) : "Nothing in this run can be paid now"),
+      h("h1", { class: "page-title", tabindex: "-1" }, runSaid(data)),
       noAmount(data.no_amount),
-      h("p", { class: "lede" }, `Made ${data.made}. ${open ? "Print the page for whoever approves, pay in your bank, then mark the bills paid here. " : ""}${data.about}`),
-      data.state === "aside" ? null : h("p", { class: "pr-file" }, data.use_file),
+      h("p", { class: "lede" }, `Made ${data.made}. ${open && data.count ? "Print the page for whoever approves, pay in your bank, then mark the bills paid here. " : ""}${data.about}`),
+      data.state === "aside" || !data.count ? null : h("p", { class: "pr-file" }, data.use_file),
       h(
         "div",
         { class: "row-actions" },
-        h("a", { class: `btn${open ? " btn-primary" : ""}`, href: `/pay-run/${data.n}`, target: "_blank", rel: "noopener" }, icon("external", 14), "Page to print or save"),
+        h("a", { class: `btn${open && data.count ? " btn-primary" : ""}`, href: `/pay-run/${data.n}`, target: "_blank", rel: "noopener" }, icon("external", 14), "Page to print or save"),
         open && data.count ? doing("paid", `Mark ${data.count === 1 ? "this bill" : `these ${data.count} bills`} paid`, "btn", "check") : null,
         data.state === "paid" ? doing("unpaid", "Undo: put its bills back to pay", "btn", "undo") : null,
         open ? nav(`${runUrl(data.n)}&change=1`, "Change its bills", "btn") : null,
@@ -231,7 +236,7 @@ export function runView(data, { act, settled }) {
         data.state === "aside" ? doing("open", "Take it up again") : null,
         h("a", { class: "btn btn-quiet", href: `/pay-run/${data.n}/list.csv`, download: true }, "Download as a spreadsheet (CSV)")
       ),
-      list(data.state === "paid" ? "Marked paid" : "In the total", data.bills),
+      list(data.state === "paid" ? "Marked paid" : open ? "In the total" : "Its bills", data.bills),
       list(data.state === "paid" ? "Not marked paid with this run" : "Not in the total: don't pay these from this run", data.out, "pr-out")
     )
   );

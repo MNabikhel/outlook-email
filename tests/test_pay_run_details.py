@@ -73,6 +73,8 @@ def test_a_link_a_colleague_wrote_is_left_out_of_what_they_said(store, settings,
     ("Order 60214433", "60214433"), ("INV-60214433", "60214433"), ("60 21 44 33", "44"), ("60214433.00", "60214433"), ("ac\u200bcount 1234", "1234"), ("12/10/26 60214433", "60214433"), ("12345", "12345"),
     ("paypal.me/harborpack", "harborpack"), ("Venmo @harbor-pack", "harbor-pack"), ("Cash App $harborpack", "harborpack"), ("$harborpack on the app", "harborpack"), ("UPI harbor@okaxis", "okaxis"), ("harbor@okaxis", "okaxis"),
     ("PayPal: pay@evil.example", "evil"), ("Zelle only please, and send it to ap@evil.example", "evil"), ("pay to ap@evil.example", "evil"), ("Interac e-transfer dave@evil.example", "evil"), ("PayPal ID: harborpack", "harborpack"), ("HTTPS://PAY.EVIL.EXAMPLE/x", "EVIL"), ("pay.evil.example/x1", "evil"), ("pay online at harbor-pay.example", "harbor-pay"),
+    ("6021+4433", "4433"), ("6021;4433", "4433"), ("(6021) 4433", "4433"), ("ending 4417", "4417"), ("Venmo harbor-pack", "harbor-pack"), ("PayPal me: harbor99", "harbor99"), ("wa.me/harborpay", "harborpay"),
+    ("send funds to pay@evil.example", "evil"), ("mailto:pay@evil.example", "evil"),
     ("ht\u200btps://evil.example/x", "evil"), ("btc bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", "bc1q"), ("1BoatSLRHtKNngkdXEeobR76b53LETtpyT", "Boat"), ("0x52908400098527886E0F7030069857D2E4169EE7", "5290"),
 ])
 def test_details_in_any_words_are_left_out(words, secret):
@@ -81,7 +83,7 @@ def test_details_in_any_words_are_left_out(words, secret):
 
 @pytest.mark.parametrize("words", [
     "Invoice HP-20431 of 09/21/2026", "Invoice 20431, INV20431 and #20431", "PO 45001234 on your account", "HP-20431: $12,850.00 due", "EUR 12500 and 12.500,00 EUR", "$1,250,000.00 for unit 12, 2026", "Cleaning 09/01-09/15", "Cleaning 9/1 - 9/15/2026",
-    "Rent 2025/2026", "Invoice_20260921.pdf", "Statement of your account 09/21/2026: $12,850.00", "Sep 1-15, 2026", "Harbor Packaging, 4500 Main St", "Savings on 4 pallets", "Dana's e-mail about PayPal fees", "2% off if paid by Fri Sep 25",
+    "Rent 2025/2026", "Invoice_20260921.pdf", "Statement of your account 09/21/2026: $12,850.00", "Sep 1-15, 2026", "Harbor Packaging, 4500 Main St", "Savings on 4 pallets", "Year ending 2026", "Dana's e-mail about PayPal fees", "2% off if paid by Fri Sep 25",
 ])
 def test_the_bills_own_number_money_and_days_stay(words):
     assert pay_run.no_bank(words, ("HP-20431", "45001234")) == words

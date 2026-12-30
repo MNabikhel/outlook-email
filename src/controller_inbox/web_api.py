@@ -575,7 +575,7 @@ def register_workspace(
             files.append(item)
         coding = services.coding_of(store, email)
         copied = bills.copies(store, settings, today, email.actions)
-        paying = bills.paying(store, settings, email, today)
+        paying = pay_run.with_runs(store, bills.paying(store, settings, email, today))
         if coding is not None:
             book = cost_codes.load(settings)
             coding = cost_codes.with_named(store, book, coding, paying)

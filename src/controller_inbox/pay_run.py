@@ -47,7 +47,7 @@ NOT_MARKED = "Not marked: CloseDesk was closed before it was done"
 LEFT_OUT = "bank details left out"
 NUMBER_OUT = "number left out"  # nothing beside it says that it is an account's
 LINK_OUT = "link left out"
-ADDRESS_OUT = "pay address left out"
+ADDRESS_OUT = "address left out"
 STATES = {"open": "Not paid yet", "paid": "Paid", "aside": "Set aside"}
 # What stays with a bill in a run, as it was when it was chosen or marked paid.
 _KEPT = (
@@ -63,7 +63,7 @@ _SAME = ("amount", "currency", "invoice", "vendor")
 # Characters nobody sees, which can stand inside a number or a link, and those a bill's own number is put away as below.
 _UNSEEN = when_used(r"[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\ue000-\uf8ff]")
 # What may stand between the digits of one number.
-_GAP = r"(?: ?[-.,:/_\u2010-\u2015] ?|[ \u00a0\u202f]{1,2})"
+_GAP = r"(?: ?[-.,:;/_|~+*'()\u2010-\u2015] ?|[ \u00a0\u202f]{1,2})"
 # How long an IBAN is, by its country.
 _IBAN_LONG = {
     "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29, "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22,
@@ -92,13 +92,13 @@ _NO_CODE = {"HOLDINGS", "MACHINES", "COURIERS", "CARRIERS", "SUPPLIES", "ELECTRI
 _IFSC = when_used(r"(?<![A-Za-z0-9])[A-Z]{4}0[A-Z0-9]{6}(?![A-Za-z0-9])")
 _LAST_FOUR = r"(?<![A-Z])last\s+(?:four|4)(?:\s+digits)?(?:\s+(?:is|are|of))?"
 _MASKED = when_used(rf"(?i)(?:(?<![*\u2022])[*\u2022]+|(?<![A-Z0-9])x+|(?<!\.)\.{{2,}}|\u2026|(?<![A-Z])end(?:ing|s)(?:\s+(?:in|with))?|{_LAST_FOUR})[\s:-]{{0,3}}\d{{2,6}}(?!\d)")
-_MASKED_BY_ITSELF = when_used(rf"(?i)(?:(?<![*\u2022])[*\u2022]{{2,}}|(?<![A-Z0-9])x{{2,}}|{_LAST_FOUR})[\s:-]{{0,3}}\d{{4}}(?!\d)")
+_MASKED_BY_ITSELF = when_used(rf"(?i)(?:(?<![*\u2022])[*\u2022]{{2,}}|(?<![A-Z0-9])x{{2,}}|(?<![A-Z])end(?:ing|s)(?:\s+(?:in|with))?\s+(?!(?:19|20)\d\d)|{_LAST_FOUR})[\s:-]{{0,3}}\d{{4}}(?!\d)")
 _SORT = when_used(rf"(?i)((?<![A-Z])(?:sort(?:[\s_-]*code)?|s/c)[^A-Z0-9\n]{{0,4}})\d\d{_GAP}\d\d{_GAP}\d\d(?!\d)")  # "12/10/26" too, which looks like a day
 # A sort code that could be a day, with an account number after it: "12/10/26 60214433".
 _SORT_AND_ACCOUNT = when_used(r"(?<!\d)\d\d([-/. ])\d\d\1\d\d[^\w\n]{0,3}(?:(?i:an|a/c|acc?t?)[^\w\n]{1,3})?\d{7,8}(?!\d)")
 
 # A link, with its "https://" or without ("paypal.me/harbor"), and a site by its name alone where it says to pay there.
-_LINK = when_used(r"(?i)(?:(?<![A-Z0-9+])[A-Z][A-Z0-9+]{1,20}://|(?<![A-Z0-9])www\.|(?<![A-Z0-9@._-])(?:[A-Z0-9-]{1,63}\.){0,8}[A-Z0-9-]{3,63}\.[A-Z]{2,24}/)[^\s\"<>\u201d]+")
+_LINK = when_used(r"(?i)(?:(?<![A-Z0-9+])[A-Z][A-Z0-9+]{1,20}://|(?<![A-Z0-9])www\.|(?<![A-Z0-9@._-])(?:(?:[A-Z0-9-]{1,63}\.){0,8}[A-Z0-9-]{3,63}\.[A-Z]{2,24}|(?:t|wa|g|fb)\.[A-Z]{2,4})/)[^\s\"<>\u201d]+")
 _PAY_AT = when_used(
     r"(?i)((?<![A-Z])(?:pay|paid|payment|payable|portal|link|click)(?:\s{1,3}(?:here|now|online|us|at|on|via|by|through|link|page|portal|is|it)(?![A-Z])){0,4}[\s:]{1,4})"
     r"(?<![A-Z0-9])(?:[A-Z0-9-]{1,63}\.){1,8}(?!(?:pdf|docx?|xls[xm]?|csv|txt|png|jpe?g|gif|tiff?|heic|zip|html?|eml|msg)(?![A-Z]))[A-Z]{2,24}(?![A-Z0-9@])"
@@ -111,7 +111,7 @@ _APPS = (
 _APP = when_used(rf"(?i){_APPS}")
 _APP_ADDRESS = when_used(
     rf"(?i)({_APPS}(?:[\s:#=(]{{1,4}}(?:to|at|id|handle|username|user|tag|address|account|via|me|us)(?![A-Z0-9@.-])){{0,4}}[\s:#=(]{{1,4}})[^\s@,;]{{0,64}}@[^\s,;)]{{1,200}}"
-    rf"|({_APPS}(?:\s{{0,2}}[:#=]\s{{0,2}}|(?:[\s:#=(]{{1,4}}(?:to|at|id|handle|username|user|tag|address)(?![A-Z0-9@.-])){{1,4}}[\s:#=(]{{1,4}}))[^\s,;)\[\ue000-\uf8ff][^\s,;)]{{1,200}}"
+    rf"|({_APPS}(?:\s{{0,2}}[:#=]\s{{0,2}}|(?:[\s:#=(]{{1,4}}(?:to|at|id|is|me|us|name|handle|username|user|tag|address)(?![A-Z0-9@.-])){{1,4}}[\s:#=(]{{1,4}}|\s{{1,3}}(?=[^\s,;)]{{0,60}}[-_.\d])))[^\s,;)\[\ue000-\uf8ff][^\s,;)]{{1,200}}"
 )
 _MAIL = when_used(r"(?i)(?<![A-Z0-9._%+'-])[A-Z0-9._%+'-]{1,64}@[A-Z0-9-]{1,63}(?:\.[A-Z0-9-]{1,63}){0,8}")
 _HANDLE = when_used(r"(?<![A-Za-z0-9._%+'-])@(?=[\d.]{0,40}[A-Za-z])[\w.-]{2,60}|(?<![A-Za-z0-9])\$[A-Za-z][\w-]{1,60}")
@@ -209,8 +209,7 @@ def no_bank(text: str, keep: Collection[str] = ()) -> str:
     near = bool(_BANK.search(text.replace(LEFT_OUT, "")))
     pays = near or bool(_APP.search(text))
     theirs = {one.lower() for one in keep if one and "@" in one}
-    # "harbor@okaxis" is no email address. One that is may be where to pay, beside a word of a bank or an app.
-    text = _MAIL.sub(lambda match: f"[{ADDRESS_OUT}]" if "." not in match.group().partition("@")[2] or (pays and match.group().lower() not in theirs) else match.group(), text)
+    text = _MAIL.sub(lambda match: match.group() if match.group().lower() in theirs else f"[{ADDRESS_OUT}]", text)  # any other may be where to pay
     text = _HANDLE.sub(f"[{ADDRESS_OUT}]", text)
     text = (_MASKED if near else _MASKED_BY_ITSELF).sub(left_out, text)
     number = left_out if pays else f"[{NUMBER_OUT}]"
@@ -239,7 +238,7 @@ _LONGEST = 400  # letters of one line on the page
 def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others: Collection[str] = ()) -> dict[str, Any]:
     """A bill of Bills to pay as a run has it. ``others``: the numbers of the other bills there, which CloseDesk's own
     notes name ("HP-20432 says it replaces this one")."""
-    mine = (bill["invoice"], bill["po"], bill["po_label"], *bill["codes"], bill["vendor_email"])
+    mine = (bill["invoice"], bill["po"], bill["po_label"], *bill["codes"], *(one for one in (bill["vendor_email"], bill["sender"]) if "@" in one))
 
     def said(text: str, also: Collection[str] = ()) -> str:
         line = no_bank(" ".join(str(text or "")[:4 * _LONGEST].split()), (*mine, *also))
@@ -539,7 +538,7 @@ def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
             fresh = now.row(bill, run["n"])
             if not _reads_same(fresh, said):
                 was, is_ = (" ".join(part for part in (one_["vendor"], one_["invoice"], one_["amount_label"] or "no amount") if part) for one_ in ({"vendor": "", "invoice": "", "amount_label": "", **said}, fresh))
-                row["why"] = f"It reads differently since it was chosen: {is_} now, {was} then. Change the bills of this run to take it as it is now"
+                row["why"] = f"It reads differently since it was chosen: {is_} now, {was} then. Change the bills of this run and tick it again to take it as it is now"
             else:
                 row.update(fresh, counted=True)
                 if said.get("saving") and not fresh["saving"]:
@@ -717,6 +716,12 @@ def _reopen(store: Store, run: dict[str, Any], was: str, not_so: str) -> None:
 def in_runs(store: Store) -> dict[str, int]:
     """The open run each bill is in, by "email#which", for the rows of Bills to pay."""
     return {f"{one['email_id']}#{one['bill']}": run["n"] for run in store.pay_runs("open") for one in run["bills"]}
+
+
+def with_runs(store: Store, paying: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The bills of one email (``bills.paying``), each with the open run it is in, or 0."""
+    runs = in_runs(store) if paying else {}
+    return [{**bill, "in_run": runs.get(f"{bill['id']}#{bill['key']}", 0)} for bill in paying]
 
 
 def as_csv(found: dict[str, Any]) -> str:

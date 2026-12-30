@@ -1996,7 +1996,7 @@ dialog.update-ask progress { width: 100%; }
 }
 /* Payment runs (pay_run.js): the bills to tick, with their sum always in sight, and one run. */
 .pay-run .pr-note { margin: 0; color: var(--text-2); }
-.pay-run .pr-note .ic { vertical-align: -2px; }
+.pay-run .pr-note .ic { display: inline-block; vertical-align: -2px; }
 .pr-file { margin: 0; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-weight: 600; }
 .pr-by { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .pr-by input { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 3px 8px; }

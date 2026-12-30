@@ -855,7 +855,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
         cost_codes.refresh(store, settings, email_ids=[email.id])
-        paying, codebook = bills.paying(store, settings, email, board_date()), cost_codes.load(settings)
+        paying, codebook = pay_run.with_runs(store, bills.paying(store, settings, email, board_date())), cost_codes.load(settings)
         return render(
             request,
             "detail.html",
@@ -1579,7 +1579,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
         today = board_date()
-        return render(request, "bills.html", page="bills", found=bills.board(store, settings, today), warned=bills.WARNED,
+        return render(request, "bills.html", page="bills", found=bills.board(store, settings, today), warned=bills.WARNED, in_runs=pay_run.in_runs(store),
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")

@@ -255,3 +255,53 @@ def test_terms_and_a_missing_ok_leave_a_bill_to_be_ticked_by_its_day(store, sett
 def test_a_note_in_place_of_a_due_day_is_a_check():
     row = {"due": "", "due_note": "It lists several bills, the first due Sep 25"}
     assert pay_run._day_checks(row) == [row["due_note"]] and pay_run._day_checks({**row, "due": "2026-09-25"}) == []
+
+
+# --- The pages ----------------------------------------------------------------------------------------------------
+
+
+def test_every_page_that_lists_a_bill_says_which_run_it_is_in(store, settings, bill):  # noqa: F811
+    one = bill("HP-1")
+    bill("HP-2")
+    n = _make(store, settings, "HP-1")
+    client, said = _client(store, settings), "In payment run 1, not paid yet"
+    key = _view(store, settings, n)["bills"][0]
+    vendor = next(row["vendor_key"] for group in bills.board(store, settings, TODAY)["groups"] for row in group["bills"])
+    assert client.get("/bills").text.count("In payment run 1") == 1
+    assert client.get(f"/vendor/{vendor}").text.count(said) == 1 and client.get(f"/api/vendor/{vendor}").text.count(said) == 1
+    assert said in client.get(f"/inbox/{one.id}").text and client.get(f"/api/mail/{one.id}").json()["paying"][0]["in_run"] == n
+    assert key["id"] == one.id
+    pay_run.set_aside(store, n)
+    assert not [url for url in ("/bills", f"/vendor/{vendor}", f"/inbox/{one.id}") if "In payment run" in client.get(url).text]
+
+
+def test_a_held_bill_is_said_to_be_in_no_run(store, settings, bill):  # noqa: F811
+    one = bill("ZZ-9", "$9,000.00")
+    _make(store, settings, "ZZ-9")
+    _hold(store, settings, one.id)
+    assert "In payment run" not in _client(store, settings).get("/bills").text
+
+
+def test_a_run_with_nothing_left_to_pay_asks_for_no_signature(store, settings, bill):  # noqa: F811
+    one = bill("HP-1")
+    n = _make(store, settings, "HP-1")
+    services.mark_bill(store, settings, one.id, "", "done", TODAY)
+    page = _texts(store, settings, n)[f"/pay-run/{n}"]
+    assert "Nothing in this run can be paid now" in page and "Already marked done" in page
+    assert not [said for said in ("No amounts read", "Signature", pay_run.USE_FILE) if said in page]
+
+
+def test_a_run_set_aside_says_so_large_and_asks_for_no_signature(store, settings, bill):  # noqa: F811
+    bill("HP-1")
+    n = _make(store, settings, "HP-1")
+    pay_run.set_aside(store, n)
+    page = _texts(store, settings, n)[f"/pay-run/{n}"]
+    assert '<p class="file">Set aside: do not pay from this page.</p>' in page
+    assert not [said for said in ("Signature", pay_run.USE_FILE) if said in page]
+
+
+def test_the_signature_names_the_run_and_what_is_approved(store, settings, bill):  # noqa: F811
+    bill("HP-1", "$100.10")
+    n = _make(store, settings, "HP-1")
+    signed = _texts(store, settings, n)[f"/pay-run/{n}"].split('class="approve"')[1]
+    assert "Payment run 1: $100.10 in 1 bill" in signed and "Signature" in signed

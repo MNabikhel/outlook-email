@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from controller_inbox import services
+from controller_inbox.extract import extract_fields
 from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.web import create_app
@@ -328,3 +329,113 @@ def test_a_slow_save_does_not_take_over_the_page_opened_meanwhile(page, url, ans
     page.locator("#toasts .toast", has_text="Payment run 1 is saved" if answer == "saved" else "Look again").wait_for()
     page.wait_for_timeout(300)
     assert page.locator(".rd[data-email]").count() == 1 and "/mail/" in page.url
+
+
+def test_back_after_changing_a_run_leaves_it_at_once(page, url):
+    _choose(page, url)
+    _run_of(page)
+    page.goto(url + "/app/pay-run")
+    page.locator(".pr-runs a").click()
+    page.get_by_role("link", name="Change its bills").click()
+    page.get_by_role("checkbox", name="GB-7").uncheck()
+    page.get_by_role("button", name="Save this run").click()
+    page.wait_for_selector(".pr-file")
+    assert page.locator(".pay-run h1").inner_text() == "$1,300.30 in 2 bills" and page.url.endswith("/app/pay-run?run=1")
+    page.go_back()
+    page.wait_for_selector(".pr-runs")
+    assert page.url.endswith("/app/pay-run")
+
+
+def test_the_search_box_finds_the_payment_runs(page, url):
+    page.goto(url + "/app")
+    page.wait_for_selector(".rail")
+    page.keyboard.press("Control+k")
+    page.keyboard.type("payment run")
+    page.get_by_role("option", name="Payment runs").click()
+    page.wait_for_selector(".pay-run .pr-row")
+
+
+def test_the_mark_beside_the_held_note_stands_in_its_line(page, url):
+    _choose(page, url)
+    note = page.locator(".pr-note", has_text="possible payment fraud")
+    assert note.locator(".ic").evaluate("el => getComputedStyle(el).display") == "inline-block" and note.bounding_box()["height"] < 30
+
+
+def test_terms_are_said_beside_the_day_and_the_bill_is_ticked(page, url, filled, settings):
+    email = _add(filled, settings, "NT-1", "$10.00", 1, "Avery Freight", "ar@avery.example")
+
+    def terms(one):
+        one.body_text = f"Invoice number: NT-1\nAmount due: $10.00\nTerms: Net 30\nInvoice date: {NOW - timedelta(days=29):%m/%d/%Y}\n"
+        one.extracted = extract_fields(one.body_text, as_of=NOW.date())
+
+    filled.change_email(email.id, terms)
+    _choose(page, url)
+    _by(page, 2)
+    assert page.get_by_role("checkbox", name="NT-1").is_checked() and "something to check" not in page.locator(".pr-status").inner_text()
+    assert "Net 30" in page.locator(".pr-row", has_text="NT-1").locator(".pr-due").inner_text()
+
+
+def test_none_ticked_by_a_day_counts_no_more(page, url, filled):
+    filled.change_email("m-HP-1", lambda one: one.flags.append("bank_change_caution"))
+    _choose(page, url)
+    _by(page, 0)
+    assert page.locator(".pr-status").inner_text() == "No bill due by then was ticked. 1 has something to check first: tick it yourself."
+
+
+def test_a_bill_that_reads_otherwise_is_not_ticked_when_the_run_is_changed(page, url, filled):
+    _choose(page, url)
+    _run_of(page)
+
+    def dearer(one):
+        one.body_text = one.body_text.replace("$200.20", "$900.00")
+        one.extracted = extract_fields(one.body_text, as_of=NOW.date())
+
+    filled.change_email("m-HP-2", dearer)
+    page.goto(url + "/app/pay-run?run=1&change=1")
+    page.wait_for_selector(".pr-row")
+    assert not page.get_by_role("checkbox", name="HP-2").is_checked()
+    assert "Harbor Packaging HP-2" in page.locator(".pr-note", has_text="No longer ticked").inner_text()
+
+
+def test_a_run_with_nothing_left_does_not_ask_to_be_paid(page, url, filled, settings):
+    _choose(page, url)
+    page.get_by_role("checkbox", name="HP-1").check()
+    page.get_by_role("button", name="Make the page to approve").click()
+    page.wait_for_selector(".pr-file")
+    services.mark_bill(filled, settings, "m-HP-1", "", "done", services.board_day(filled, settings))
+    page.reload()
+    page.wait_for_selector(".pr-out")
+    text = page.locator(".pay-run").inner_text()
+    assert "Nothing in this run can be paid now" in text and "pay in your bank" not in text and "on file" not in text
+
+
+def test_a_saving_does_not_squeeze_the_printed_table(page, url, filled, settings):
+    _choose(page, url)
+    _run_of(page, 60)
+    page.goto(url + "/pay-run/1")
+    wide = "document.querySelector('td.num').offsetWidth"
+    was = page.evaluate(wide)
+    email = filled.get_email("m-HP-1")
+    last = services.board_day(filled, settings) + timedelta(days=9)
+    filled.change_email(email.id, lambda one: setattr(one, "body_text", f"{one.body_text}Pay by {last:%m/%d/%Y} and take $24.00 off\n"))
+    page.reload()
+    assert "$24.00 off if paid by" in page.locator("tbody").inner_text()
+    assert page.evaluate(wide) < was + 20
+
+
+def test_each_printed_sheet_says_which_run_it_is(page, url):
+    _choose(page, url)
+    _run_of(page)
+    page.goto(url + "/pay-run/1")
+    assert not page.locator(".again").first.is_visible()
+    page.emulate_media(media="print")
+    assert page.locator("thead .again").first.inner_text().startswith("Payment run 1, made ")
+    assert "Payment run 1: $1,300.30 + £80.00 in 3 bills" in page.locator(".approve").inner_text()
+
+
+def test_the_email_of_a_bill_in_a_run_leads_to_the_run(page, url):
+    _choose(page, url)
+    _run_of(page)
+    page.goto(url + "/app/mail/m-HP-1")
+    page.get_by_role("link", name="In payment run 1, not paid yet").click()
+    page.wait_for_selector(".pr-file")
