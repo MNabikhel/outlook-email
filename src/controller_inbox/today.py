@@ -19,9 +19,9 @@ from typing import Any
 from controller_inbox import services
 from controller_inbox.clock import clock_time, parse_stamp
 from controller_inbox.config import Settings
-from controller_inbox.fraud import CAUTION_FLAGS
+from controller_inbox.fraud import attachments_locked, CAUTION_FLAGS
 from controller_inbox.later import working_day
-from controller_inbox.models import ActionStatus
+from controller_inbox.models import ActionStatus, EmailRecord
 from controller_inbox.services import Missing
 from controller_inbox.store import Store
 
@@ -30,6 +30,8 @@ STATE = "today"
 FILED_SHOWN = 100
 # How many rows of the list classic Today draws until all are asked for (the workspace draws more as one scrolls).
 FOCUS_SHOWN = 100
+# The folders whose mail with nothing left to do can be marked done together, as on Today.
+CLEARED_FOLDERS = ("informational", "reference")
 # An email with one of these asks for a check before paying: it isn't marked done with the others.
 _CAUTIONS = CAUTION_FLAGS
 
@@ -150,7 +152,7 @@ def came_in(store: Store, payload: dict[str, Any]) -> dict[str, Any]:
         | {"caution": bool(_CAUTIONS & set(item["flags"]))}
         for item in rows
     ]
-    closable = [item["id"] for item in rows if not (item["tasks"] or item["due"] or item["id"] in bills or _CAUTIONS & set(item["flags"]))]
+    closable = [item["id"] for item in rows if not _left_to_do(item["tasks"], item["due"], item["id"] in bills, item["flags"])]
     kept = len(shown) - len(closable)
     stays = "it has a task, a date or a bill, or asks" if kept == 1 else "they have a task, a date or a bill, or ask"
     return {
@@ -164,6 +166,23 @@ def came_in(store: Store, payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _left_to_do(tasks: int, due: str | None, bill: bool, flags: list[str]) -> bool:
+    """Whether a filed email stays when the others are marked done together."""
+    return bool(tasks or due or bill or _CAUTIONS & set(flags))
+
+
+def closable(store: Store, emails: list[EmailRecord]) -> set[str]:
+    """Which of these emails of Informational and Reference, not done yet, have nothing left to do, so they can be marked
+    done together there. The same stay as on Today, with what is held as possible payment fraud and what Today lists."""
+    bills = store.bringing_invoices([email.id for email in emails])
+    listed = store.asked_ids() | store.back_days().keys()
+    return {
+        email.id for email in emails
+        if email.folder in CLEARED_FOLDERS and email.id not in listed and not attachments_locked(email)
+        and not _left_to_do(sum(action.status != ActionStatus.DONE for action in email.actions), email.due_day, email.id in bills, email.flags)
+    }
+
+
 def needs_me(store: Store, email_id: str, on: bool, today: date) -> None:
     """"Needs me" on a filed email: it is on Today until it is dealt with. Its folder and category stay, and nothing is
     learnt from it. ``on`` False takes it back."""
@@ -174,10 +193,14 @@ def needs_me(store: Store, email_id: str, on: bool, today: date) -> None:
         _change(store, today, lambda record: record.update(finished=None))  # asked for, not new mail
 
 
-def mark_filed_done(store: Store, settings: Settings, today: date, ids: list[str]) -> list[str]:
+def mark_filed_done(store: Store, settings: Settings, today: date, ids: list[str], *, folder: bool = False) -> list[str]:
     """Mark the filed emails the page showed done, and which that was. Each is looked at again: one that is on the list
-    by now, or has something left to do, stays; and one that came after the page was drawn isn't among ``ids``."""
-    may = set(came_in(store, services.digest_now(store, settings, today, whole=True))["closable"])
+    by now, or has something left to do, stays; and one that came after the page was drawn isn't among ``ids``. ``folder``: from a folder's list, however old they are."""
+    if folder:
+        gone = store.done_ids() | store.later_days().keys()
+        may = closable(store, list(store.get_emails([one for one in ids if one not in gone]).values()))
+    else:
+        may = set(came_in(store, services.digest_now(store, settings, today, whole=True))["closable"])
     marked = [one for one in dict.fromkeys(ids) if one in may]
     for one in marked:
         store.set_done(one, True)

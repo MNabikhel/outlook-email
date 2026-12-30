@@ -40,13 +40,25 @@ document.addEventListener("focusin", (event) => {
     changes; nothing to say for an email that isn't in it (opened from a search, a link, a meeting). */
 export function showPosition(box, ctx) {
   const pos = ctx.position();
-  const known = pos.total > 0 && pos.index >= 0;
+  const gone = pos.index < 0 && pos.next >= 0; // its row has gone from the list, and the arrows go on from there
+  const known = pos.total > 0 && (pos.index >= 0 || gone);
   box.hidden = !known;
   if (!known) return;
-  box.querySelector(".rd-pos-text").textContent = `${pos.index + 1} of ${pos.total}`;
+  box.querySelector(".rd-pos-text").textContent = gone ? `${pos.total} more` : `${pos.index + 1} of ${pos.total}`;
   const [up, down] = box.querySelectorAll("button");
-  up.disabled = pos.index <= 0;
-  down.disabled = pos.index >= pos.total - 1;
+  up.disabled = (gone ? pos.next : pos.index) <= 0;
+  down.disabled = !gone && pos.index >= pos.total - 1;
+}
+
+// Where Done was clicked last: Undo done then stands there, and a second click on the same spot isn't meant for it.
+let doneAt = null;
+const again = (event) =>
+  Boolean(doneAt && event.detail && performance.now() - doneAt.when < 1500 && Math.abs(event.clientX - doneAt.x) < 8 && Math.abs(event.clientY - doneAt.y) < 8);
+
+function doneClicked(d, ctx, event) {
+  if (d.done && again(event)) return;
+  doneAt = d.done ? null : { when: performance.now(), x: event.clientX, y: event.clientY };
+  ctx.emailDone(d, !d.done);
 }
 
 function toolbar(d, ctx) {
@@ -63,7 +75,7 @@ function toolbar(d, ctx) {
     ? btn("Review warning", { class: "btn-danger-quiet", title: "Go to the fraud check (e)", dataset: { keep: "done" }, onclick: () => ctx.review() }, "fraud")
     : btn(
         d.done ? "Undo done" : "Done",
-        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once(() => ctx.emailDone(d, !d.done)) },
+        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once((event) => doneClicked(d, ctx, event)) },
         d.done ? "undo" : "check"
       );
   return h(
@@ -817,7 +829,7 @@ function fraudPanel(d, ctx) {
     const others = Boolean(f.others_held?.[choice.split(":")[1]]);
     const releases = choice.startsWith("safe") && (d.locked || f.held || others);
     if (releases) {
-      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
+      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email.toLowerCase()}?` : `Trust @${f.sender_domain}?`;
       const words = d.locked || f.held ? `${RELEASE_WORDS}${others ? " Other held mail from there may be let go too." : ""}` : OTHERS_WORDS;
       if (!(await askFirst(`${asked} ${words}`))) return;
     }
@@ -840,7 +852,7 @@ function fraudPanel(d, ctx) {
   const choices = [];
   // Offered whenever the email is held, also when what you taught about its sender holds it and the check found nothing.
   if (f.verdict !== "safe" && (level !== "none" || f.verdict === "fraud" || f.held)) choices.push(btn("Not fraud", { class: "btn-sm", onclick: () => verdict("safe:email") }));
-  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:sender") }));
+  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email.toLowerCase()}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:sender") }));
   if (f.can_trust_domain) choices.push(btn(`Trust @${f.sender_domain}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:domain") }));
   if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
   if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));

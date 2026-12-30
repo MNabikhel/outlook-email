@@ -7,7 +7,7 @@ import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { typedAbout } from "./kept.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, clearFolder, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -689,6 +689,7 @@ function renderItems() {
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
+  const clear = spec.folder && !spec.done && whole ? clearFolder(items, todayActions) : null;
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
   const also = spec.kind === "focus" && whole ? alsoWaiting(S.list.data.more) : null;
   const more =
@@ -756,7 +757,7 @@ function renderItems() {
     : undrawn > 0
     ? h("div", { class: "list-more" }, `Showing ${S.rows} of ${shown.length} · `, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, "Show more"))
     : more;
-  replace(body, top, ul, rest, rest === more ? null : also, foot);
+  replace(body, top, clear, ul, rest, rest === more ? null : also, foot);
   // A list gone back to is where it was left, once its rows are here.
   body.scrollTop = S.top || scrolled;
   S.top = 0;
@@ -1139,15 +1140,24 @@ function openIndex(shown) {
   return i >= 0 ? i : shown.findIndex((item) => item.emailId === S.email.id);
 }
 
+/** The row that took the place of the open email's, which went with its last task while a reply is being written on it;
+    -1 when its own is there. */
+function afterGone(shown) {
+  if (!S.email || S.gone !== S.email.id || openIndex(shown) >= 0) return -1;
+  return shown.findIndex((item) => item.key === S.sel);
+}
+
 const ctx = {
   position() {
     const shown = visible();
-    return { index: openIndex(shown), total: keptCount(shown) };
+    return { index: openIndex(shown), next: afterGone(shown), total: keptCount(shown) };
   },
   step(dir) {
     const shown = visible();
     let i = openIndex(shown);
-    if (i < 0) return;
+    const place = afterGone(shown);
+    if (place >= 0) i = dir > 0 ? place - 1 : place; // Next is the row that took its place
+    else if (i < 0) return;
     // Past the other rows of the same email, to the next email.
     do i += dir;
     while (shown[i] && shown[i].emailId === S.email.id);
@@ -1155,6 +1165,7 @@ const ctx = {
     if (next) {
       S.sel = next.key;
       if (i >= S.rows) renderItems(); // its row is drawn too
+      updateSelection(); // and in sight
       navigate(mailUrl(next.emailId), { replace: true });
     } else if (dir > 0 && keptCount(shown) > shown.length) {
       // Past the rows sent so far: the next page of them first.
@@ -1820,6 +1831,7 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     if (typeof now.data.total === "number") now.data.total += by;
     if (now.data.filters) now.data.filters.all += by;
   };
+  const onto = wasOpen && !stay && next && next.emailId !== item.emailId ? next.emailId : "";
   let timer = 0;
   const drop = async () => {
     timer = 0;
@@ -1827,7 +1839,10 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     const now = list.items.indexOf(item);
     if (now >= 0) list.items.splice(now, 1);
     if (pressed) await pressed;
-    if (S.list === list) renderItems();
+    if (S.list !== list) return;
+    renderItems();
+    // Done on the open email: the list follows to the one that opens. A row done under the pointer moves nothing.
+    if (onto && S.sel === next.key) updateSelection();
   };
   item.leaving = true;
   counted(list, -1);
@@ -1840,7 +1855,6 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     timer = setTimeout(drop, 170);
     updateSelection(false);
   } else drop();
-  const onto = wasOpen && !stay && next && next.emailId !== item.emailId ? next.emailId : "";
   if (onto) {
     // The keys were on the email that goes (its Done button): on the list, not nowhere.
     if (reader.contains(document.activeElement)) focusList();
@@ -1890,8 +1904,9 @@ function onItsWay(work) {
 
 /** Say what was done, with Undo: the button, or z, also once the message has gone (again, the one before it).
     ``act`` undoes it and gives whether it could; null when CloseDesk didn't answer, and it can be tried again. ``short``: what was done, without what is no longer true once it is
-    undone (its bill stays, the email is done too). */
-function undoable(said, act, ms = 6500, short = said) {
+    undone (its bill stays, the email is done too). ``also``: another button beside Undo; when what it ``run``s gives
+    a new message (``said``, ``act``), that one's Undo is of the whole step, in this one's place. */
+function undoable(said, act, ms = 6500, short = said, also = null) {
   const mine = { short };
   mine.act = () => {
     const at = S.undo.indexOf(mine);
@@ -1903,7 +1918,13 @@ function undoable(said, act, ms = 6500, short = said) {
       })
     );
   };
-  mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
+  const run = async () => {
+    const now = await also.run();
+    if (!now) return;
+    S.undo = S.undo.filter((one) => one !== mine);
+    undoable(now.said, now.act, undefined, short);
+  };
+  mine.close = toast(said, { action: "Undo", ms, onAction: mine.act, also: also && { label: also.label, run: () => onItsWay(run()) } });
   mine.button = undoShown();
   S.undo = [...S.undo, mine].slice(-UNDO_KEPT);
 }
@@ -1930,7 +1951,7 @@ async function undoOne() {
 /** What an undo gives when it failed. */
 const notUndone = (error) => (unanswered(error) ? null : false);
 
-async function optimistic({ apply, revert, request, undo, message, short, item, changed = null }) {
+async function optimistic({ apply, revert, request, undo, message, short, item, changed = null, also = null }) {
   apply();
   let result;
   // A second click or key while the first is on its way does nothing (doneItem).
@@ -1959,7 +1980,7 @@ async function optimistic({ apply, revert, request, undo, message, short, item, 
       toast(error.message, { tone: "error" });
       return notUndone(error);
     }
-  }, undefined, short);
+  }, undefined, short, also && also(result));
 }
 
 /** An email changed here: read again when it is the one open, or still on its way (that answer may be from before). */
@@ -1996,6 +2017,17 @@ function setEmailDone(id, done, item = null) {
   const bills = going.filter((x) => x.kind === "bill").length;
   const name = (S.email && S.email.id === id && S.email.subject) || (listed[0] && listed[0].data.subject) || "the email";
   const stays = !going.length && item && item.kind === "mail" ? item : null;
+  // Search keeps what is done in its results: on to the next one that isn't, or the nearest before it.
+  const results = done && stays && spec.q && S.route.emailId === id && !S.route.file ? visible() : [];
+  const at = results.indexOf(stays);
+  const toDo = (x) => x !== stays && !x.done && !needsReview(x);
+  const onto = at < 0 ? null : results.slice(at + 1).find(toDo) || results.slice(0, at).reverse().find(toDo) || null;
+  const goTo = (row) => {
+    S.sel = row.key;
+    updateSelection();
+    if (reader.contains(document.activeElement)) focusList();
+    navigate(mailUrl(row.emailId), { replace: true });
+  };
   let putBack = () => {};
   const show = (value) => {
     if (S.email && S.email.id === id) {
@@ -2012,6 +2044,10 @@ function setEmailDone(id, done, item = null) {
     apply() {
       show(done);
       if (going.length) putBack = leaveAll(going);
+      if (onto) {
+        goTo(onto);
+        putBack = () => S.route.emailId === onto.emailId && !S.route.file && S.list && S.list.spec.key === spec.key && goTo(stays);
+      }
     },
     revert() {
       show(!done);
@@ -2033,7 +2069,41 @@ function setEmailDone(id, done, item = null) {
       emailChanged(id);
       if (bills) poll(); // the totals beside the list
     },
+    also: (result) => (done && !bills && result.keep ? { label: result.bills === 1 ? "Keep it to pay" : "Keep them to pay", run: () => keepToPay(id, name, result.bills, () => (show(false), putBack())) } : null),
   });
+}
+
+/** An email marked done took its bills off Bills to pay, and they are only entered, not paid: they are to pay again, and
+    its tasks stay done, as when those are ticked. ``putBack``: its rows, for the Undo, which undoes Done as well. */
+async function keepToPay(id, name, bills, putBack) {
+  const now = (result) => {
+    afterChange(result.counts);
+    emailChanged(id);
+    refreshLists();
+  };
+  let kept;
+  try {
+    kept = await postJSON(`/api/mail/${enc(id)}/keep-to-pay`);
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+    return null;
+  }
+  now(kept);
+  return {
+    said: `${bills === 1 ? "Its bill is" : `Its ${bills} bills are`} on Bills to pay again${kept.tasks.length ? `, and the ${kept.tasks.length === 1 ? "task stays" : "tasks stay"} done` : ""}: ${stop(called(name))}`,
+    act: async () => {
+      try {
+        let back = kept;
+        for (const task of kept.tasks) back = await postJSON(`/api/tasks/${enc(task)}`, { status: "open" });
+        putBack();
+        now(back);
+        return true;
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+        return notUndone(error);
+      }
+    },
+  };
 }
 
 function setTask(actionId, status, item = null) {
@@ -2144,6 +2214,20 @@ const filedDone = (ids, button) =>
     (done) => `${plural(done.ids.length, "email")} marked done.`
   );
 
+/** The same from a folder's list. ``kept``: how many of the others stay, and why. */
+const folderDone = (ids, button, kept) => {
+  const again = () => {
+    refreshLists();
+    if (S.email && ids.includes(S.email.id)) emailChanged(S.email.id);
+  };
+  return onToday(
+    button,
+    () => postJSON("/api/today/filed/done", { ids, folder: true }).finally(again),
+    (done) => postJSON("/api/today/filed/done", { undo: done.ids }).finally(again),
+    (done) => (done.ids.length === ids.length ? `${plural(done.ids.length, "email")} marked done.${kept}` : `${plural(done.ids.length, "email")} marked done. The others changed since, and stay here.`)
+  );
+};
+
 /** Put back those marked done together, while the day lasts: the message with Undo goes after a few seconds. */
 async function undoFiled(button) {
   if (!claim(button)) return;
@@ -2159,7 +2243,7 @@ async function undoFiled(button) {
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
+const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, folderDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
 
 /* ---------- Bills to pay ---------- */
 
