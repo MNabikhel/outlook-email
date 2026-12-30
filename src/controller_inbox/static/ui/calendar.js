@@ -78,7 +78,20 @@ function minutesOn(m, text) {
 export function calendarView(data, route, ctx) {
   const view = VIEWS.some(([v]) => v === route.calView) ? route.calView : "week";
   const date = route.date || data.today;
-  const go = (nextView, nextDate) => ctx.navigate(`/app/calendar?${new URLSearchParams({ view: nextView, date: nextDate })}`);
+  // The days gone to are named at once, over the ones before until their meetings are here; pressed again meanwhile,
+  // it goes on from those.
+  let to = { view, date };
+  const go = (nextView, nextDate) => {
+    to = { view: nextView, date: nextDate };
+    page.classList.add("going");
+    bar.querySelector(".cal-title").textContent = title(nextView, nextDate);
+    for (const button of bar.querySelectorAll(".seg-btn")) {
+      button.classList.toggle("on", button.dataset.view === nextView);
+      button.setAttribute("aria-pressed", String(button.dataset.view === nextView));
+    }
+    ctx.navigate(`/app/calendar?${new URLSearchParams({ view: nextView, date: nextDate })}`);
+  };
+  const turn = (by) => go(to.view, step(to.view, to.date, by));
   const panel = h("aside", { class: "cal-panel", "aria-live": "polite", "aria-label": "Meeting" });
   // The open meeting is in the address, so coming back from its mail (Esc, Back) opens it again.
   const open = (meeting) => {
@@ -106,21 +119,21 @@ export function calendarView(data, route, ctx) {
   const bar = h(
     "div",
     { class: "rd-bar cal-bar" },
-    h("button", { type: "button", class: "btn btn-sm", title: "Today (t)", onclick: () => go(view, data.today) }, "Today"),
-    h("button", { type: "button", class: "icon-btn", title: "Back (←)", "aria-label": `Previous ${view}`, onclick: () => go(view, step(view, date, -1)) }, icon("back", 16)),
-    h("button", { type: "button", class: "icon-btn cal-next", title: "On (→)", "aria-label": `Next ${view}`, onclick: () => go(view, step(view, date, 1)) }, icon("back", 16)),
+    h("button", { type: "button", class: "btn btn-sm", title: "Today (t)", onclick: () => go(to.view, data.today) }, "Today"),
+    h("button", { type: "button", class: "icon-btn", title: "Back (←)", "aria-label": `Previous ${view}`, onclick: () => turn(-1) }, icon("back", 16)),
+    h("button", { type: "button", class: "icon-btn cal-next", title: "On (→)", "aria-label": `Next ${view}`, onclick: () => turn(1) }, icon("back", 16)),
     h("h1", { class: "cal-title" }, title(view, date)),
     h("span", { class: "rd-bar-gap" }),
     h(
       "div",
       { class: "cal-views", role: "group", "aria-label": "Show" },
-      VIEWS.map(([key, label]) => h("button", { type: "button", class: `seg-btn${key === view ? " on" : ""}`, "aria-pressed": String(key === view), title: `${label} (${key[0]})`, onclick: () => go(key, date) }, label))
+      VIEWS.map(([key, label]) => h("button", { type: "button", class: `seg-btn${key === view ? " on" : ""}`, "aria-pressed": String(key === view), title: `${label} (${key[0]})`, dataset: { view: key }, onclick: () => go(key, to.date) }, label))
     )
   );
   const body = view === "month" ? monthGrid(data, date, open, (day) => go("day", dayText(day))) : timeGrid(data, view, date, open);
   page = h("article", { class: "rd cal" }, bar, sourceNote(data.source), h("div", { class: "cal-main" }, h("div", { class: "cal-body" }, body), panel));
   page.keys = (event) => {
-    const keys = { t: () => go(view, data.today), d: () => go("day", date), w: () => go("week", date), m: () => go("month", date), ArrowLeft: () => go(view, step(view, date, -1)), ArrowRight: () => go(view, step(view, date, 1)) };
+    const keys = { t: () => go(to.view, data.today), d: () => go("day", to.date), w: () => go("week", to.date), m: () => go("month", to.date), ArrowLeft: () => turn(-1), ArrowRight: () => turn(1) };
     const key = event.key.length === 1 && !event.shiftKey ? event.key.toLowerCase() : event.key; // Caps Lock on
     if (!keys[key]) return false;
     event.preventDefault();
@@ -187,7 +200,7 @@ function sourceNote(source) {
   }
   if (source.sample) {
     // Only the sample mailbox is loaded: these meetings came with it, not from invitations in anyone's mail.
-    return h("p", { class: "cal-note muted small" }, icon("info", 13), h("span", null, "The sample calendar. ", h("a", { href: "/app/settings#set-calendar", dataset: { nav: "" } }, "Connect your own calendar"), ", or add mail: meetings from invitations in it show here."));
+    return h("p", { class: "cal-note muted small" }, icon("info", 13), " ", h("span", null, "The sample calendar. ", h("a", { href: "/app/settings#set-calendar", dataset: { nav: "" } }, "Connect your own calendar"), ", or add mail: meetings from invitations in it show here."));
   }
   if (source.outlook_available) {
     return h(

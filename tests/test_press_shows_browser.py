@@ -1,0 +1,219 @@
+"""How the pages feel under the hand, in a real browser: a press shows at once, also while CloseDesk is busy, and only
+counts once; and what is on the page stays where it is as the rest of it comes."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from controller_inbox import web
+
+FRAUD = "demo-bec-wire"
+
+# Each part that moved by itself since the page began, and how much of the window moved with it.
+WATCH = """
+window.moved = [];
+new PerformanceObserver((seen) => {
+  for (const entry of seen.getEntries()) if (!entry.hadRecentInput) window.moved.push({
+    by: entry.value,
+    what: entry.sources.map((s) => `${s.node?.className || s.node?.nodeName}: ${s.previousRect.x},${s.previousRect.y} to ${s.currentRect.x},${s.currentRect.y}`),
+  });
+}).observe({ type: "layout-shift", buffered: true });
+"""
+
+
+@pytest.fixture
+def held(page):
+    """Holds back CloseDesk's answers to the addresses given, until let go: what a busy CloseDesk is like."""
+    waiting, free = [], []
+
+    def hold(pattern):
+        page.route(pattern, lambda route: route.continue_() if free else waiting.append(route))
+
+    def let_go():
+        free.append(True)
+        while waiting:
+            waiting.pop().continue_()
+
+    hold.let_go = let_go
+    yield hold
+    let_go()
+
+
+def _go(page, url, sign="body.ready"):
+    page.goto(url)
+    page.wait_for_selector(sign)
+
+
+def _busy(button):
+    return button.get_attribute("aria-disabled") == "true"
+
+
+# ---------- A press shows at once ----------
+
+
+def test_todays_tick_fills_at_once_on_an_email_with_another_task(site, page, held):
+    _go(page, f"{site}/app", "#list .item")
+    row = page.locator("#list .item", has_text="Task 1 of 2").first
+    key = row.get_attribute("data-key")
+    held("**/api/**")
+    row.locator(".item-done").click()
+    tick = page.locator(f"#list .item[data-key='{key}'] .item-done")
+    assert "ticked" in tick.get_attribute("class")
+    held.let_go()
+    page.wait_for_function("() => !document.querySelector('#list .item-done.ticked')")
+
+
+def test_a_tick_that_could_not_be_kept_is_empty_again(site, page):
+    _go(page, f"{site}/app", "#list .item")
+    page.route("**/api/tasks/**", lambda route: route.abort())
+    page.locator("#list .item", has_text="Task 1 of 2").first.locator(".item-done").click()
+    page.wait_for_selector(".toast")
+    page.wait_for_function("() => !document.querySelector('#list .item-done.ticked')")
+
+
+@pytest.mark.parametrize(
+    ("path", "name", "api"),
+    [
+        ("mail/demo-inv-10482", "Open in Outlook", "**/open"),
+        (f"mail/{FRAUD}", "Report this sender", "**/fraud**"),
+        ("settings", "Open the drop folder", "**/drop-folder/open"),
+    ],
+)
+def test_a_button_looks_pressed_until_closedesk_has_answered(site, page, held, path, name, api):
+    _go(page, f"{site}/app/{path}")
+    button = page.get_by_role("button", name=name, exact=True).first
+    button.wait_for()
+    held(api)
+    button.click()
+    assert _busy(button)
+    # Not switched off, which would take the keys away from it.
+    assert button.evaluate("el => el === document.activeElement && !el.disabled")
+
+
+def test_process_new_mail_looks_pressed_at_once(site, page, held):
+    _go(page, f"{site}/app", "#list .item")
+    held("**/api/process")
+    page.click("#process-btn")
+    assert _busy(page.locator("#process-btn"))
+
+
+def test_a_fraud_answer_goes_in_the_log_once(site, page, held, loaded):
+    before = len(loaded.fraud_log())
+    _go(page, f"{site}/app/mail/{FRAUD}")
+    fraud = page.get_by_role("button", name="This is fraud", exact=True)
+    fraud.wait_for()
+    held("**/fraud")
+    fraud.click()
+    assert _busy(fraud)
+    fraud.click(force=True)
+    page.get_by_role("button", name="Report this sender", exact=True).click()
+    page.wait_for_timeout(200)
+    held.let_go()
+    page.wait_for_selector("text=You reported this email as fraud.")
+    page.wait_for_timeout(300)
+    assert len(loaded.fraud_log()) == before + 1
+
+
+def test_the_calendar_names_the_days_gone_to_at_once(site, page, held):
+    _go(page, f"{site}/app/calendar", ".cal-title")
+    first = page.inner_text(".cal-title")
+    held("**/api/calendar**")
+    page.click(".cal-next")
+    second = page.inner_text(".cal-title")
+    assert second != first
+    page.click(".cal-next")  # on from the week asked for, not once more to the same one
+    third = page.inner_text(".cal-title")
+    assert third not in (first, second)
+    page.get_by_role("button", name="Month", exact=True).click()
+    assert page.get_by_role("button", name="Month", exact=True).get_attribute("aria-pressed") == "true"
+    held.let_go()
+    page.wait_for_selector(".cal:not(.going)")
+    assert "view=month" in page.url
+
+
+def test_today_pressed_on_todays_week_leaves_the_calendar_as_it_was(site, page):
+    _go(page, f"{site}/app/calendar", ".cal-title")
+    before = page.inner_text(".cal-title")
+    page.locator(".cal-bar").get_by_role("button", name="Today", exact=True).click()
+    page.wait_for_selector(".cal:not(.going)")
+    assert page.inner_text(".cal-title") == before
+
+
+@pytest.mark.parametrize(("path", "name"), [("/", "Done"), (f"/inbox/{FRAUD}", "This is fraud")])
+def test_a_classic_button_looks_pressed_until_the_next_page(site, page, path, name):
+    page.goto(f"{site}{path}")
+    button = page.locator("main button", has_text=name).first
+    page.route("**/*", lambda route: None if route.request.method == "POST" else route.continue_())
+    button.click(no_wait_after=True)
+    assert button.get_attribute("aria-disabled") == "true"
+
+
+def test_a_classic_open_in_outlook_looks_pressed(site, page, held):
+    page.goto(f"{site}/inbox/demo-inv-10482")
+    button = page.locator("[data-action='open-original']").first
+    held("**/open")
+    button.click()
+    assert _busy(button)
+
+
+# ---------- Nothing moves by itself ----------
+
+
+def _moved(page, site, path, width, height):
+    page.set_viewport_size({"width": width, "height": height})
+    page.add_init_script(WATCH)
+    _go(page, f"{site}{path}")
+    page.wait_for_timeout(500)
+    return page.evaluate("window.moved")
+
+
+@pytest.mark.parametrize("path", ["calendar", "month-end", "digest", "settings", "pay-run", "setup"])
+def test_a_page_with_no_list_starts_where_it_stays(site, page, path):
+    moved = _moved(page, site, f"/app/{path}", 1280, 720)
+    assert sum(each["by"] for each in moved) < 0.03, moved
+
+
+def test_the_first_set_up_starts_where_it_stays(settings, store, page):
+    from liveserver import serving
+
+    with serving(web.create_app(settings, store)) as base:
+        sent = re.search(r'<div class="ws([^"]*)"', page.request.get(f"{base}/app").text())[1]
+        assert "doc" in sent.split()
+        page.add_init_script(
+            "new MutationObserver(() => { const ws = document.getElementById('ws'); if (ws) (window.shapes ||= new Set()).add(ws.classList.contains('doc')); })"
+            ".observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] })"
+        )
+        _go(page, f"{base}/app")
+        page.wait_for_timeout(300)
+        assert page.evaluate("[...window.shapes]") == [True]
+
+
+def test_the_pages_sent_with_no_list_are_those_the_scripts_draw_with_none(site, page):
+    """One list is in web_api.py and one in static/ui/main.js: they say the same."""
+    _go(page, f"{site}/app", "#list .item")
+    for path in ("", "/tasks", "/bills", "/later", "/folder/important", "/coding", "/mail/demo-inv-10482", "/calendar", "/digest", "/settings", "/setup", "/month-end", "/pay-run", "/vendor/x", "/trace/x"):
+        sent = re.search(r'<div class="ws([^"]*)"', page.request.get(f"{site}/app{path}").text())[1]
+        _go(page, f"{site}/app{path}")
+        assert ("doc" in sent.split()) == page.evaluate("document.getElementById('ws').classList.contains('doc')"), path
+
+
+@pytest.mark.parametrize("path", ["", "/tasks", "/folder/important"])
+def test_the_rows_start_where_they_stay(site, page, held, path):
+    """The search box and the first row are where the grey shapes were, but for one more line of words."""
+    page.set_viewport_size({"width": 1440, "height": 900})
+    held("**/api/focus*")
+    held("**/api/tasks*")
+    held("**/api/mail?*")
+    page.goto(f"{site}/app{path}")
+    page.wait_for_selector("#list .list-body")
+    page.wait_for_timeout(400)
+    top = "() => ['.list-search-wrap', '.list-body'].map((each) => document.querySelector(each).getBoundingClientRect().top)"
+    before = page.evaluate(top)
+    held.let_go()
+    page.wait_for_selector("#list .item")
+    page.wait_for_timeout(300)
+    after = page.evaluate(top)
+    assert after[0] - before[0] <= 24, (before, after)
+    assert after[1] - before[1] <= 56, (before, after)

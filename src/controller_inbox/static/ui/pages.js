@@ -1,7 +1,7 @@
 /* What the reading pane shows when no email is open (the day's overview, the fraud and coding summaries),
    and the daily digest. The Settings page is settings.js. */
 
-import { h, icon, plural, stateSaid, toast } from "./dom.js";
+import { h, icon, plural, stateSaid, taken, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
 import { setupLine } from "./setup.js";
 import { vendorUrl } from "./vendor.js";
@@ -68,8 +68,8 @@ export function notRead(rows, actions) {
         ? h(
             "div",
             { class: "row-actions" },
-            h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => actions.openFailed() }, "Open the folder"),
-            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: () => actions.okFailed(row.files_to) }, "Take off Today")
+            h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: taken(() => actions.openFailed()) }, "Open the folder"),
+            h("button", { type: "button", class: "btn btn-sm btn-primary", title: "Take this off Today. The files stay in their folder.", onclick: taken(() => actions.okFailed(row.files_to)) }, "Take off Today")
           )
         : null
     )

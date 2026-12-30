@@ -3,7 +3,7 @@
    Each change goes to the same server code as the classic form; the page is then drawn again from what the
    server says now, with a line under the change saying what happened. */
 
-import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast, confirmAfterKeys, askFirst } from "./dom.js";
+import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, taken, toast, confirmAfterKeys, askFirst } from "./dom.js";
 import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
 import { modelLine } from "./model_line.js";
@@ -999,7 +999,7 @@ export function createSettings(ctx) {
       h("p", null, h("a", { id: "set-setup", href: "/app/setup", dataset: { nav: "" } }, "Open the first set-up"), ": your mail, your calendar and the local AI model, one step at a time. It goes on where you left it."),
       h("p", { class: "set-help" }, "A zip of saved emails and a calendar file (.ics) work too. Adding the same email twice is fine: it is filed once. CloseDesk knows only the files you give it: new mail, and what you read or delete in Outlook, doesn't follow by itself."),
       data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " connects it once and copies your mail in by itself, read only.") : null,
-      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-primary btn-sm", dataset: { action: "add-mail-files" } }, icon("plus", 13), "Add mail files"), h("button", { type: "button", id: "set-process-mail", class: "btn btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder")),
+      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-primary btn-sm", dataset: { action: "add-mail-files" } }, icon("plus", 13), "Add mail files"), h("button", { type: "button", id: "set-process-mail", class: "btn btn-sm", "aria-disabled": running ? "true" : null, onclick: running ? null : taken(() => ctx.processMail()) }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: taken(() => ctx.openDropFolder()) }, icon("folder", 13), "Open the drop folder")),
       h("details", { class: "set-more", id: "set-mail-in-more" }, h("summary", null, "Where the folders are"), facts([
         pathRow("Drop folder", f.incoming),
         pathRow("Read files move to", f.processed),
@@ -1329,7 +1329,7 @@ export function createSettings(ctx) {
         ...shared,
         actions(
           "outlook",
-          h("button", { type: "button", id: "set-outlook-sync", class: "btn btn-primary btn-sm", disabled: running, onclick: () => ctx.syncOutlook() }, icon("refresh", 13), syncing ? "Syncing…" : "Sync now"),
+          h("button", { type: "button", id: "set-outlook-sync", class: "btn btn-primary btn-sm", disabled: running, onclick: taken(() => ctx.syncOutlook()) }, icon("refresh", 13), syncing ? "Syncing…" : "Sync now"),
           h("button", { type: "button", id: "set-outlook-disconnect", class: "btn btn-sm btn-quiet", onclick: disconnect }, "Disconnect")
         )
       ),

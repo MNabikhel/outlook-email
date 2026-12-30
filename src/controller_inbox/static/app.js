@@ -840,8 +840,12 @@
 
   let slow = 0;
   let sentAt = -Infinity; // when a form was sent whose answer isn't here yet
+  let pressed = null; // the button that sent it: it looks pressed until the next page is here
   window.addEventListener("submit", (event) => {
     if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
+    if (pressed) release(pressed);
+    pressed = event.submitter;
+    if (pressed) claim(pressed);
     clearTimeout(slow);
     sentAt = tick();
     slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
@@ -849,6 +853,7 @@
   window.addEventListener("pagehide", () => {
     clearTimeout(slow);
     sentAt = -Infinity;
+    if (pressed) release(pressed); // for Back
   });
 
   document.addEventListener("submit", keepPlace);
@@ -2818,17 +2823,19 @@
     const actionButton = target.closest("[data-action]");
     if (actionButton) {
       const id = actionButton.dataset.id;
+      // Shown as pressed until the program or the folder has opened, or it is said why not.
+      const opening = (work) => claim(actionButton) && work().finally(() => release(actionButton));
       switch (actionButton.dataset.action) {
         case "open-original":
-          return openOriginal(id);
+          return opening(() => openOriginal(id));
         case "open-codes":
-          return openCodes();
+          return opening(openCodes);
         case "open-failed":
-          return openFolder("/files-not-read/open");
+          return opening(() => openFolder("/files-not-read/open"));
         case "print":
           return window.print();
         case "open-drop-folder":
-          return openFolder("/drop-folder/open");
+          return opening(() => openFolder("/drop-folder/open"));
         case "draft":
           return draftReply(id, actionButton);
         case "copy-draft":

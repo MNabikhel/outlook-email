@@ -2202,12 +2202,17 @@ def register_workspace(
 
     app.include_router(api)
 
-    def workspace(request: Request) -> HTMLResponse:
+    # The workspace's pages of their own, sent with no room for a list beside them, which would go again once the scripts
+    # run (static/ui/main.js, ``shape``). So is Today while there is no mail.
+    WHOLE_PAGES = {"digest", "settings", "setup", "trace", "vendor", "calendar", "month-end", "pay-run"}
+
+    def workspace(request: Request, page: str = "") -> HTMLResponse:
+        whole = page.split("/")[0] in WHOLE_PAGES or (page in ("", "today") and not store.counts()["emails"])
         return templates.TemplateResponse(
             request,
             "app.html",
             {"ui_version": UI_VERSION, "import_map": ui_import_map(), "tz": settings.tz.key, "appearance": appearance.current(store),
-             "folder_warnings": request.app.state.folder_warnings()},
+             "folder_warnings": request.app.state.folder_warnings(), "whole_page": whole},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -2217,5 +2222,5 @@ def register_workspace(
 
     @app.get("/app/{rest:path}", response_class=HTMLResponse)
     def workspace_page(request: Request, rest: str):
-        return workspace(request)
+        return workspace(request, rest)
 

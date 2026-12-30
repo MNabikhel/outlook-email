@@ -577,9 +577,13 @@ function listHeader(spec) {
       if (chosen) move(1);
     }
   });
+  // Until the list is here, the room for what comes above its rows (Today's line, a row of quick filters) is kept, so that
+  // the search box and the rows don't move down as it comes.
+  const waits = !data && !S.list.error;
   const chips = h(
     "div",
     { class: "filters", role: "group", "aria-label": "Quick filters" },
+    waits && spec.kind !== "bill" && spec.filters.length > 1 ? h("span", { class: "fchip sk", "aria-hidden": "true" }, "\u00a0") : null,
     spec.filters.length > 1
       ? spec.filters.map((f) =>
           h("button", { type: "button", class: `fchip${S.filter === f.id ? " on" : ""}${f.tile ? " in-tiles" : ""}`, hidden: true, "aria-pressed": String(S.filter === f.id), dataset: { filter: f.id }, onclick: () => pickFilter(f.id) }, f.label, h("span", { class: "fcount" }))
@@ -607,7 +611,7 @@ function listHeader(spec) {
         ? h("a", { class: "link-sm", href: listSpec(`folder:${spec.folder}:done`).url, dataset: { nav: "" } }, `Done (${doneCount})`)
         : null;
   }
-  const subtitle = spec.kind === "focus" && data && S.meta && S.meta.counts.emails ? dayLine(data) : spec.q ? `Results for “${spec.q}”` : "";
+  const subtitle = spec.kind === "focus" && data && S.meta && S.meta.counts.emails ? dayLine(data) : spec.q ? `Results for “${spec.q}”` : waits && spec.kind === "focus" ? h("div", { "aria-hidden": "true" }, h("p", { class: "sk" }, "\u00a0"), h("div", { class: "day-bar" })) : "";
   return h(
     "div",
     { class: "list-head" },
@@ -703,6 +707,7 @@ function renderItems() {
   const body = $(".list-body", listPane);
   if (!body) return;
   const { spec, items, error } = S.list;
+  if (items || error) $(".filters > .sk", listPane)?.remove();
   if (error) {
     replace(body, h("div", { class: "list-empty" }, icon("alert", 24), stateSaid(error), h("button", { type: "button", class: "btn btn-sm", onclick: () => ensureList(spec.key, { force: true }) }, "Try again")));
     return;
@@ -962,6 +967,7 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     if (S.list.items) renderItems();
     else {
       S.list.error = inSentence(error, (why) => `Couldn't load this list (${why}).`);
+      refreshHeader();
       renderItems();
       // The list says so: no grey shapes go on beside it as if the page were still on its way.
       if (S.route && !S.route.emailId && S.route.list) showOverview();
@@ -2028,9 +2034,14 @@ function setup() {
   return setupPage.node;
 }
 
+// Whether CloseDesk sent this page with no list (web_api.py, ``workspace``): Today so is the first set-up, before the
+// counts have come to say that there is no mail.
+const sentWhole = ws.classList.contains("doc");
+
 /** The panes the address asks for. A page of its own (``true``) has no list beside it. */
 function shape(route) {
-  const doc = ["digest", "settings", "setup", "trace", "vendor", "calendar", "month-end", "pay-run"].includes(route.view) || firstPage(route);
+  const first = S.meta ? firstPage(route) : sentWhole && !ONE_PANE.matches && route.list === "today" && !route.emailId;
+  const doc = ["digest", "settings", "setup", "trace", "vendor", "calendar", "month-end", "pay-run"].includes(route.view) || first;
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
@@ -2471,6 +2482,7 @@ function setTask(actionId, status, item = null) {
     apply() {
       setOpen(status);
       if (!item) return;
+      if (place >= 0) tickRow(item);
       if (leaves) putBack = leave(item, { stay });
       else if (item.kind === "task") {
         item.done = status === "done";
@@ -2481,6 +2493,7 @@ function setTask(actionId, status, item = null) {
     revert() {
       setOpen(back);
       if (!item) return;
+      if (place >= 0) tickRow(item, false);
       if (leaves) putBack();
       else if (item.kind === "task") {
         item.done = back === "done";
@@ -2818,11 +2831,25 @@ function laterSelected() {
   askLater(email ? email.id : item.emailId);
 }
 
+/** A row that stays until CloseDesk has answered (the email's next task takes its place, or it is brought back from Later):
+    its tick is filled at once, so that the press shows. */
+function tickRow(item, on = true) {
+  item.ticked = on;
+  $(`#${CSS.escape(rowId(item.key))} .item-done`, listPane)?.classList.toggle("ticked", on);
+}
+
 function doneItem(item) {
   if (item.leaving || item.busy) return;
   if (needsReview(item)) return navigate(mailUrl(item.emailId));
   const spec = S.list.spec;
-  if (spec.later) return setLater(item.emailId, "");
+  if (spec.later) {
+    item.busy = true;
+    tickRow(item);
+    return setLater(item.emailId, "").finally(() => {
+      item.busy = false;
+      tickRow(item, false);
+    });
+  }
   if (item.kind === "task") return setTask(item.data.id, item.done ? "open" : "done", item);
   if (item.kind === "focus") return item.data.action_id ? setTask(item.data.action_id, "done", item) : setEmailDone(item.emailId, true, item);
   if (item.kind === "mail") return setEmailDone(item.emailId, !(spec.done || item.done), item);
@@ -3328,6 +3355,7 @@ async function sortAgain(answer, button) {
 }
 
 async function processMail() {
+  claim($("#process-btn")); // shown as pressed until CloseDesk has answered (renderTop)
   try {
     const result = await postJSON("/api/process");
     const reading = !result.started && result.job && result.job.about && result.job.about.kind === "vision";
@@ -3345,6 +3373,8 @@ async function processMail() {
     S.poll = setTimeout(poll, 600);
   } catch (error) {
     toast(error.message, { tone: "error" });
+  } finally {
+    if (S.meta) renderTop();
   }
 }
 
