@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import calendar_events as cal
+from controller_inbox import folder_mail
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.web import create_app
 from helpers import PAGE
@@ -1301,3 +1302,23 @@ def test_a_meeting_on_the_first_or_last_date_there_is_still_opens(store, setting
         [meeting] = [row["id"] for row in conn.execute("SELECT id FROM meetings")]
     opened = TestClient(create_app(settings, store)).get(f"/api/calendar/{meeting}", headers=PAGE)
     assert opened.status_code == 200 and [mail["id"] for mail in opened.json()["related"]] == [email.id]
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        ("DTSTART:20250310T160000Z", "DTEND:20250310T170000Z", "RRULE:FREQ=WEEKLY;COUNT=2"),
+        ("DTSTART;VALUE=DATE:20250310", "RRULE:FREQ=MONTHLY;UNTIL=20250610"),
+        (),
+        ("DTSTART:next Tuesday",),
+        ("DTSTART:20280914T160000Z", "RRULE:FREQ=WEEKLY"),
+    ],
+    ids=["a-series-that-ended", "an-all-day-series-that-ended", "no-start", "a-start-that-cant-be-read", "a-series-that-starts-far-off"],
+)
+def test_a_dropped_file_with_no_date_the_calendar_shows_is_titled_by_its_meeting(tmp_path, when):
+    """A repeating meeting with no date in the days the calendar keeps, and a meeting with no start it can read,
+    put nothing on the calendar: the file was titled by its name ("meeting (3)"). (A meeting held once is on the
+    calendar however old it is, and was titled by it before.)"""
+    path = tmp_path / "meeting (3).ics"
+    path.write_text(_ics(_event("UID:old", "SUMMARY:Year-end audit kickoff", *when)))
+    assert folder_mail._standalone(path).subject == "Year-end audit kickoff"

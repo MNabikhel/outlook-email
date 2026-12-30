@@ -1229,7 +1229,7 @@ def _standalone(path: Path) -> RawMessage:
             meetings = calendar_events.from_ics(data[:calendar_events.MAX_ICS_BYTES])
         except Exception:
             meetings = []
-        subject = next((meeting.subject for meeting in meetings if meeting.subject), subject)
+        subject = next((meeting.subject for meeting in meetings if meeting.subject), "") or calendar_events.title_of(data) or subject
     return RawMessage(
         id=file_id(data),
         subject=subject,
