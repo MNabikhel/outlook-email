@@ -188,7 +188,7 @@ _OTHER_MARK = (
     r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|" + _RAND + r"|"
     r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
     # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
-    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:" + _LAKH_GROUPS + r"(?:\.[0-9]{2})?|[0-9]{1,3}(?:[.,'][0-9]{3}){1,8}(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2})(?![\w]|[.,]\d))"
+    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:[0-9]{1,15}" + money.POINT + r"[0-9]{3}|" + _LAKH_GROUPS + r"(?:\.[0-9]{2})?|[0-9]{1,3}(?:[.,'][0-9]{3}){1,8}(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2})(?![\w]|[.,]\d))"
 )
 _KNOWN_CODE = r"USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF"
 _CODE = r"(?:" + _KNOWN_CODE + r"|(?-i:" + money.MORE_CODES + r"))"
@@ -197,19 +197,21 @@ _MORE_AFTER = r"(?-i:(?!(?:TRY|PHP|COP|AED|GHS|RON)\b[^\S\n]*[A-Z0-9])(?:" + mon
 _CODE_AFTER = r"(?:" + _KNOWN_CODE + r"|" + _MORE_AFTER + r")"
 # On the next line, a code belongs to the figure above only when it stands alone there: "HKD Trading Ltd" is a name.
 _ALONE_BELOW = r"\s*(?=(?-i:" + money.MORE_CODES + r")[^\S\n]*(?:\n|\Z))"
+# A sum in thousandths, as ``money.with_thousandths`` writes it.
+_THOUSANDTHS = r"[0-9]{1,15}" + money.POINT + r"[0-9]{3}"
 # "3 480,00": thousands apart by a space, read only with its cents.
 _SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2}"
 _MARK = r"(?:USD\s?\$|USD|US\$|" + _OTHER_MARK + r"|\$|EUR|€|GBP|£)"
 # After a currency mark, cents are optional ("$48,000"). Not followed by a further digit group,
 # so "$1,2345" is not read as $1.
 AMOUNT_RE = when_used(
-    r"(?<!\w)" + _MARK + r"\s*(" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
+    r"(?<!\w)" + _MARK + r"\s*(" + _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
     + _EU_FIGURE
     + r")(?![\w]|[.,]\d)"
 )
 # Without a currency mark a bare whole number ("total 3 items") is not an amount: it needs
 # thousands separators or cents.
-_BARE_FIGURE = _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
+_BARE_FIGURE = _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
 _TOTAL_FIGURE = _LAKHS_TOTAL + r"|" + _BARE_FIGURE  # the same, after a total label
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
 AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
@@ -231,7 +233,7 @@ AMOUNT_CELL_RE = when_used(
 _SHEET_OWED_RE = when_used(
     r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|net[ \t]+due[ \t]+this[ \t]+(?:request|application|draw)|invoice[ \t]+total|grand[ \t]+total|total[ \t]*\(?(?:£|€|\$|gbp\b)\)?)[ \t]*:?[ \t]*"
     r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
-    r"(" + _NOT_DOLLARS + _LAKH_GROUPS + r"(?:\.[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
+    r"([0-9]{1,15}" + money.POINT + r"[0-9]{3}|" + _NOT_DOLLARS + _LAKH_GROUPS + r"(?:\.[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
@@ -317,7 +319,7 @@ _NOT_FOR_THE_BILL = when_used(r"(?i)\b(?:disput\w*|return\w*|claims?|report\w*|n
 _DISCOUNT = when_used(r"(?i)\bdiscount\b|\d\s*%\s*off\b|\bto\s+save\b")
 
 # What a figure on an invoice is called when it is what is to be paid. "Previous balance due" isn't.
-_FIGURE = _MARK + r"\s*(?:" + _SPACED_FIGURE + r"|" + _LAKHS_TOTAL + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _TOTAL_FIGURE
+_FIGURE = _MARK + r"\s*(?:" + _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS_TOTAL + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _TOTAL_FIGURE
 _LABEL_END = (
     r"[ \t]*(?:\([^()\n]{1,14}\)[ \t]*)?(?:(?:is|of|now|today)\b[ \t]*){0,2}"
     r"(?:(?:by|on|before)\b[^:$€£|\n]{4,28}?)?[:=\-\u2013]?\s*"
@@ -1264,7 +1266,7 @@ def labelled_figures(text: str) -> set[int]:
 
 def prints_a_sum(text: str) -> bool:
     """Whether a figure with a currency mark stands in the text. "R12.01" is a release, unless a total label names it."""
-    labelled: set[int] | None = None
+    text, labelled = money.with_thousandths(text), None
     for match in AMOUNT_RE.finditer(text):
         before = _MARK_BEFORE.search(text, match.start(), match.start(1))
         if not before or before.group(1) not in {"R", "RM"} or _WITH_THOUSANDS.search(match.group(1)):
@@ -1276,9 +1278,10 @@ def prints_a_sum(text: str) -> bool:
 
 
 def parse_amount(raw: str) -> float | None:
-    """An amount as ExtractedFields keeps it: a float, to the cent (see ``money.parse_amount``)."""
+    """An amount as ExtractedFields keeps it: a float, to the cent, or to the thousandth in a currency that has
+    them (see ``money.parse_amount``)."""
     amount = money.parse_amount(raw)
-    return None if amount is None else round(float(amount), 2)
+    return None if amount is None else round(float(amount), 3 if money.POINT in money.with_thousandths(raw) else 2)
 
 
 def _month_day(year: int, month: int, day: int) -> date | None:

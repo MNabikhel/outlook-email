@@ -139,7 +139,7 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
         if not one_currency:
             return replace(fields, several=len(apart), payable=None, amount_unsure=True, invoice_numbers=[number for number, _amount, _day in apart])
         days = sorted(day for _number, _amount, day in apart if day)
-        return replace(fields, several=len(apart), payable=round(sum(amount for _number, amount, _day in apart), 2), amount_unsure=False,
+        return replace(fields, several=len(apart), payable=round(sum(amount for _number, amount, _day in apart), 3), amount_unsure=False,
                        invoice_numbers=[number for number, _amount, _day in apart], due_dates=days or fields.due_dates)
     if not fields.taught and not fields.payable_in_file and not fields.several:
         fields = _with_its_number(fields, said if mail_asks.handed_on(subject, said) else own_words(said), received or date.today())
@@ -1061,7 +1061,7 @@ def _backs_up(first: ExtractedFields, amounts: list[float | None]) -> bool:
 
 def _comes_to_all(last: ExtractedFields, before: list[float]) -> bool:
     """Whether the last invoice's total is that of every one before it too, with or without its own lines."""
-    left = round(last.payable - sum(before), 2)
+    left = round(last.payable - sum(before), 3)
     return left == 0 or left in last.amounts and left != last.payable
 
 
@@ -1094,7 +1094,7 @@ def of_file(att: AttachmentRecord, received: date) -> ExtractedFields:
     if len(parts) == 1 and parts[0].more:
         fields = replace(fields, invoice_numbers=parts[0].fields.invoice_numbers)
     if len(parts) > 1:
-        return replace(fields, several=len(parts), payable=round(sum(one.amount or 0 for one in parts), 2))
+        return replace(fields, several=len(parts), payable=round(sum(one.amount or 0 for one in parts), 3))
     return replace(fields, payable=parts[0].fields.payable, amount_unsure=bool(fields.amounts) and parts[0].amount is None)
 
 
@@ -1108,7 +1108,7 @@ def sum_up(fields: ExtractedFields, files: Files, received: date | None = None) 
     if len(found) > 1:
         amounts = [one.amount for one in found]
         same = len({one.fields.currency_of(one.amount) for one in found}) == 1
-        total = round(sum(amounts), 2) if same and None not in amounts else None
+        total = round(sum(amounts), 3) if same and None not in amounts else None
         currency = found[0].fields.currency_of(amounts[0])
         marks = {**fields.currencies, f"{total:.2f}": currency} if total is not None and currency else fields.currencies
         return replace(fields, several=len(found), payable=total, payable_in_file=True, amount_unsure=total is None, currencies=marks)

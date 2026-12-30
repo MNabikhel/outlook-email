@@ -975,7 +975,7 @@ def amount(question: str) -> Amount | None:
 def _shown(value: float, currency: str | None) -> str:
     from controller_inbox.money import fmt_money, symbol_for
 
-    return fmt_money(value, symbol=symbol_for(currency or "")).removesuffix(".00")
+    return fmt_money(value, symbol=symbol_for(currency or "")).removesuffix(".000").removesuffix(".00")
 
 
 def limits_typed(question: str) -> str:

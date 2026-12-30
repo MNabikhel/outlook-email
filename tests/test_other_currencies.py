@@ -138,3 +138,92 @@ def test_yen_and_the_sign_it_shares_are_held_against_each_other():
     assert limit.compares("¥") and limit.compares("JPY") and not limit.compares("CNY") and not limit.compares("")
     sign = asked.amount("bills over ¥100,000")
     assert sign.compares("JPY") and sign.compares("CNY") and not sign.compares("DKK")
+
+
+# Currencies counted in thousandths: "KWD 10.125" was read as ten thousand, or not at all.
+@pytest.mark.parametrize("written, amount, currency", [
+    *((f"{code} 10.125", 10.125, code) for code in ("KWD", "BHD", "OMR", "JOD", "TND", "LYD")), ("10.125 KWD", 10.125, "KWD"), ("10.125 TND", 10.125, "TND"),
+    ("KWD 1,250.500", 1250.5, "KWD"), ("KWD 1250.500", 1250.5, "KWD"), ("1 250,500 KWD", 1250.5, "KWD"), ("KWD 1.250,500", 1250.5, "KWD"), ("KWD 0.750", 0.75, "KWD"),
+    ("KWD 85.50", 85.5, "KWD"), ("KWD 10,125", 10125, "KWD"), ("Kuwaiti dinars 10.125", 10.125, "KWD"),
+])
+def test_a_currency_with_three_decimals_is_read_to_the_thousandth(written, amount, currency):
+    found = extract_fields(f"Invoice number: A-1\nAmount due: {written}\nDue date: January 20, 2027\n", as_of=TODAY)
+    assert found.amounts == [amount] and found.currency_of(amount) == currency
+
+
+@pytest.mark.parametrize("written, amount", [
+    ("€1.234", 1234), ("1.234 EUR", 1234), ("€1.234,56", 1234.56), ("$1,234.00", 1234), ("$10.12", 10.12), ("£1,234.56", 1234.56), ("QAR 1,234.50", 1234.5), ("DKK 4.500,00", 4500),
+])
+def test_other_currencies_are_read_as_before_also_beside_dinars(written, amount):
+    said = f"Invoice number: A-1\nAmount due: {written}\n"
+    assert extract_fields(said, as_of=TODAY).amounts == [amount]
+    assert set(extract_fields(f"{said}Paid earlier: KWD 500.000\n", as_of=TODAY).amounts) == {amount, 500}
+
+
+def test_dinars_keep_their_thousandths_on_the_board_and_in_the_csv(store, settings):
+    _mailbox(store, settings, [("Elm", "KWD 10.125"), ("Fir", "KWD 1,250.500"), ("Ash", "$1,000.00")])
+    page = bills.board(store, settings, TODAY)
+    assert sorted(page["totals"]) == ["$1,000.00", "KWD 1,260.625"]
+    assert sorted(bill["amount_label"] for group in page["groups"] for bill in group["bills"]) == ["$1,000.00", "KWD 1,250.500", "KWD 10.125"]
+    assert sorted(row["amount"] for row in csv.DictReader(io.StringIO(bills.as_csv(page)))) == ["10.125", "1000.00", "1250.500"]
+
+
+def test_a_dinar_bill_with_nothing_due_is_not_added_up(store, settings):
+    _mailbox(store, settings, [("Elm", "KWD 0.000\nInvoice total: KWD 100.500\nPaid: KWD 100.500\nBalance due: KWD 0.000")])
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+def test_dinars_stored_as_thousands_are_read_again(store, settings):
+    from controller_inbox import teach
+
+    _mailbox(store, settings, [("Elm", "KWD 10.125")])
+    email = store.get_email("C0")
+    email.extracted.amounts, email.extracted.currencies = [10125.0], {"10125.00": "KWD"}
+    assert teach.bill_read_again(store, settings, email).extracted.amounts == [10.125]
+    assert int(teach.FIGURES_VERSION) >= 12  # so that every stored bill is
+
+
+@pytest.mark.parametrize("written, amount", [
+    ("IQD 250.000", 250_000), ("250.000 IQD", 250_000), ("IQD 250,000", 250_000), ("250 000 IQD", 250_000), ("IQD 1.250.000", 1_250_000), ("IQD 1,250,000.000", 1_250_000),
+    ("IQD 12.500", 12_500), ("250.000 Iraqi dinars", 250_000), ("IQD 250,000.00", 250_000), ("IQD 250.000\nWhole contract: IQD 1,250,000.000", 250_000),
+])
+def test_iraqi_dinars_are_in_thousands_whichever_mark_they_have(written, amount):
+    """Fils are hardly ever used in Iraq: "250.000" there is no 250 dinars, which would buy nothing."""
+    found = extract_fields(f"Invoice number: A-1\nAmount due: {written}\n", as_of=TODAY)
+    assert found.payable == amount and found.currency_of(amount) == "IQD"
+
+
+def test_iraqi_dinars_are_shown_and_exported_whole(store, settings):
+    _mailbox(store, settings, [("Elm", "IQD 250.000"), ("Fir", "IQD 1,250,000"), ("Ash", "750.000\nCurrency: IQD")])
+    page = bills.board(store, settings, TODAY)
+    assert page["totals"] == ["IQD 2,250,000"]
+    rows = list(csv.DictReader(io.StringIO(bills.as_csv(page))))
+    assert sorted(row["amount"] for row in rows) == ["1250000.00", "250000.00", "750000.00"] and not any(row["note"] for row in rows)
+
+
+@pytest.mark.parametrize("code", ["TND", "LYD"])
+@pytest.mark.parametrize("beside, written, amount", [
+    ("Net: {} 1.100,250", "250,500", 250.5), ("Net: {} 1.100,250", "12.500", 12_500), ("Net: {} 1,100.250", "250.500", 250.5), ("Net: {} 1,100.250", "12,500", 12_500),
+    ("Stamp: {} 85,50", "12.500", 12_500), ("Steel: {} 1.250.000", "12.500", 12_500), ("Steel: {} 1.250.000", "85,500", 85.5),
+])
+def test_the_other_sums_of_the_mail_say_what_the_mark_stands_for(store, settings, code, beside, written, amount):
+    _mailbox(store, settings, [("Elm", f"{code} {written}\n{beside.format(code)}")])
+    (row,) = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    assert (row["amount"], row["currency"], row["note"]) == (f"{amount:.3f}", code, "")
+
+
+@pytest.mark.parametrize("written, amount, other", [
+    ("TND 250.000", "250.000", "TND 250,000.000"), ("250,000 TND", "250000.000", "TND 250.000"), ("LYD 12.500", "12.500", "LYD 12,500.000"), ("LYD 12,500", "12500.000", "LYD 12.500"),
+])
+def test_a_sum_that_can_be_read_two_ways_says_so(store, settings, written, amount, other):
+    """In Tunis and Tripoli both are written, and one is 1,000 times the other."""
+    _mailbox(store, settings, [("Elm", written)])
+    (row,) = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    assert (row["amount"], row["note"]) == (amount, f"Its total could also be read as {other}: check the amount")
+
+
+@pytest.mark.parametrize("written", ["TND 1.250,500", "KWD 10.125", "KWD 10,125", "IQD 250.000", "€1.234", "$12,500"])
+def test_a_sum_that_is_clear_says_nothing(store, settings, written):
+    _mailbox(store, settings, [("Elm", written)])
+    (row,) = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    assert row["amount"] and row["note"] == ""
