@@ -404,7 +404,7 @@ def register_workspace(
             "alerts": payload["critical_alerts"],
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
-            "meetings_today": services.meetings_on(store, settings, today, today),
+            "meetings_today": services.own_meetings(services.meetings_on(store, settings, today, today)),
         })
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.

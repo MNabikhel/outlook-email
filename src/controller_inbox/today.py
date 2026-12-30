@@ -274,7 +274,9 @@ def _what_next(store: Store, settings: Settings, today: date) -> tuple[int, list
 
     said = []
     day = working_day(today + timedelta(days=1))
-    meetings = [one for one in services.meetings_on(store, settings, day, day) if not one["cancelled"]]
+    # The user's own, and none that Outlook shows as free ("Payday"): that is a note, not a meeting to be at.
+    meetings = [one for one in services.own_meetings(services.meetings_on(store, settings, day, day))
+                if not one["cancelled"] and one.get("busy") != "free"]
     if meetings:
         # One that goes on from the day before has begun already, as an all-day one has.
         first = min(meetings, key=lambda one: (one["all_day"] or one["start"][:10] < day.isoformat(), one["start"]))

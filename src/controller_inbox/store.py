@@ -396,7 +396,9 @@ CREATE TABLE IF NOT EXISTS ai_link_checks (
 -- came by mail (email_id), or the sample's. Times in UTC; an all-day meeting's start and end are dates. An update to
 -- one occurrence of a repeating meeting names the start it replaces (occurrence); expanded is when an invitation's
 -- repeats were worked out (they are again overnight, calendar_events.refresh_invites). Source 'held': only the
--- meeting an invitation on held mail named (its uid), nothing of what it says.
+-- meeting an invitation on held mail named (its uid), nothing of what it says. A private one keeps its time, not its
+-- title, place or people. calendar: whose it is when it isn't the user's own (another mailbox open in Outlook, or the
+-- name a dropped calendar file gives itself).
 CREATE TABLE IF NOT EXISTS meetings (
     id TEXT PRIMARY KEY,
     uid TEXT NOT NULL,
@@ -417,7 +419,9 @@ CREATE TABLE IF NOT EXISTS meetings (
     received TEXT DEFAULT '',
     first_seen TEXT DEFAULT '',
     occurrence TEXT DEFAULT '',
-    expanded TEXT DEFAULT ''
+    expanded TEXT DEFAULT '',
+    private INTEGER DEFAULT 0,
+    calendar TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_meetings_start ON meetings(start);
 CREATE INDEX IF NOT EXISTS idx_meetings_uid ON meetings(uid);
@@ -1207,19 +1211,34 @@ class Store:
         with self.connect() as conn:
             conn.execute("UPDATE meetings SET expanded = ? WHERE email_id = ? AND source = 'invite'", (stamp, email_id))
 
-    def replace_meetings(self, source: str, meetings: list, *, start: str, end: str, conn: sqlite3.Connection | None = None) -> int:
+    def meetings_kept(self, source: str, *, start: str, end: str, calendar: str = "") -> set[str]:
+        """The ids (``Meeting.id``) of ``source``'s meetings that start between ``start`` and ``end``."""
+        with self.connect() as conn:
+            return {row[0] for row in conn.execute("SELECT id FROM meetings WHERE source = ? AND calendar = ? AND start >= ? AND start <= ?",
+                                                   (source, calendar, start, end))}
+
+    def replace_meetings(
+        self, source: str, meetings: list, *, start: str, end: str, calendar: str = "", declined: Iterable[str] = (),
+        conn: sqlite3.Connection | None = None,
+    ) -> int:
         """Keep ``meetings`` as ``source``'s between ``start`` and ``end`` (ISO, UTC), dropping that source's others in
-        the window: a meeting deleted in Outlook goes. Returns how many are kept. With ``conn``, inside that
+        the window: a meeting deleted in Outlook goes. Returns how many are kept. ``calendar``: the shared calendar
+        they are on, "" for the user's own; the others' meetings stay. ``declined``: the ids of meetings the user
+        declined, whose invitations are shown no more. With ``conn``, inside that
         transaction (outlook_sync checks the user still wants the calendar read in the same one)."""
         if conn is None:
             with self.transaction() as own:
-                return self.replace_meetings(source, meetings, start=start, end=end, conn=own)
-        window = (source, start, end)
-        before = {row[0] for row in conn.execute("SELECT DISTINCT uid FROM meetings WHERE source = ? AND start >= ? AND start <= ?", window)}
-        conn.execute('DELETE FROM meetings WHERE source = ? AND start >= ? AND start <= ?', window)
+                return self.replace_meetings(source, meetings, start=start, end=end, calendar=calendar, declined=declined, conn=own)
+        window = (source, calendar, start, end)
+        where = "source = ? AND calendar = ? AND start >= ? AND start <= ?"
+        before = {row[0] for row in conn.execute(f"SELECT DISTINCT uid FROM meetings WHERE {where}", window)}
+        conn.execute(f"DELETE FROM meetings WHERE {where}", window)
+        # A meeting that doesn't repeat is at one time: read at this one, it was moved from any other it was kept at.
+        conn.executemany("DELETE FROM meetings WHERE uid = ? AND source = ? AND calendar = ? AND recurring = 0",
+                         [(meeting.uid, source, calendar) for meeting in meetings if not meeting.recurring])
         for meeting in meetings:
             self._put_meeting(conn, meeting)
-        if source == "outlook":
+        if source == "outlook" and not calendar:
             # A meeting Outlook had in the window and has no more was declined or deleted there: its invitation
             # (kept when Outlook deletes the request it answered) doesn't bring it back.
             now_on = sorted({meeting.uid for meeting in meetings})
@@ -1233,22 +1252,26 @@ class Store:
                        SELECT 1 FROM meetings other JOIN emails e ON e.id = other.email_id WHERE other.uid = m.uid AND other.source = 'invite')""",
                 (start, end),
             )
-            conn.executemany("INSERT OR IGNORE INTO outlook_dropped (uid) VALUES (?)", [(uid,) for uid in before - set(now_on)])
+            conn.executemany("INSERT OR IGNORE INTO outlook_dropped (uid) VALUES (?)", [(uid,) for uid in (before | set(declined)) - set(now_on)])
             conn.executemany("DELETE FROM outlook_dropped WHERE uid = ?", [(uid,) for uid in now_on])
         return len(meetings)
 
     def _put_meeting(
         self, conn: sqlite3.Connection, meeting, *, sender: str = "", received: str = "", first_seen: str = "", expanded: str = ""
     ) -> None:
+        private = meeting.private
+        # Of a private one, only when it is. An invitation's organizer stays: which of two emails is about the same
+        # meeting is told by it (``_meeting_of``). It isn't shown (``calendar_events.shown``).
+        organizer = "" if private and meeting.source != "invite" else meeting.organizer
         conn.execute(
             """
             INSERT OR REPLACE INTO meetings (id, uid, source, start, "end", all_day, subject, location, organizer,
-                attendees, cancelled, recurring, busy, email_id, sequence, sender, received, first_seen, occurrence, expanded)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                attendees, cancelled, recurring, busy, email_id, sequence, sender, received, first_seen, occurrence, expanded, private, calendar)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (meeting.id, meeting.uid, meeting.source, meeting.start, meeting.end, int(meeting.all_day), meeting.subject,
-             meeting.location, meeting.organizer, _dumps(meeting.attendees), int(meeting.cancelled), int(meeting.recurring),
-             meeting.busy, meeting.email_id, meeting.sequence, sender, received, first_seen, meeting.occurrence, expanded),
+            (meeting.id, meeting.uid, meeting.source, meeting.start, meeting.end, int(meeting.all_day), "" if private else meeting.subject,
+             "" if private else meeting.location, organizer, _dumps([] if private else meeting.attendees), int(meeting.cancelled), int(meeting.recurring),
+             meeting.busy, meeting.email_id, meeting.sequence, sender, received, first_seen, meeting.occurrence, expanded, int(private), meeting.calendar),
         )
 
     def meetings_between(self, start: str, end: str, *, limit: int = 2000, outlook: bool = True, uid: str = "") -> list[dict]:
@@ -1269,7 +1292,7 @@ class Store:
             one, its = (" AND m.uid = ?", (uid,)) if uid else ("", ())
             rows = conn.execute(MEETINGS_NEAR + one, (low, end, start, start, end, *its)).fetchall()
             rows += conn.execute(MEETINGS_LONG + one, (start, low, *its)).fetchall()
-            rows.sort(key=lambda row: (row["start"], row["source"] != "outlook"))
+            rows.sort(key=lambda row: (row["start"], row["source"] != "outlook", row["calendar"]))
             shown = _shown_meetings(conn, rows, outlook=outlook)
         seen: set[tuple[str, str, str]] = set()
         out = []
@@ -1317,6 +1340,11 @@ class Store:
                 (start, end, limit),
             ).fetchall()
         return [(row[0], row[1] or "", row[2] or "") for row in rows]
+
+    def forget_shared_meetings(self, *, keep: Iterable[str], conn: sqlite3.Connection) -> None:
+        """The meetings read from other mailboxes' calendars than ``keep`` go."""
+        marks = [name for name in keep if name]
+        conn.execute(f"DELETE FROM meetings WHERE source = 'outlook' AND calendar != '' AND calendar NOT IN ({', '.join('?' * len(marks))})", marks)
 
     def forget_meetings(self, source: str) -> None:
         with self.connect() as conn:
@@ -4301,7 +4329,7 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
     on_outlook: set[str] = set()
     held: dict[tuple[str, str], set[str]] = {}
     if outlook:
-        sql = "SELECT DISTINCT uid FROM meetings WHERE source = 'outlook' AND uid IN ({})"
+        sql = "SELECT DISTINCT uid FROM meetings WHERE source = 'outlook' AND calendar = '' AND uid IN ({})"
         on_outlook = {row["uid"] for row in _in_chunks(conn, sql, invited)}
         # Declined or deleted in Outlook: not on its calendar, so not on this one.
         on_outlook |= {row["uid"] for row in _in_chunks(conn, "SELECT uid FROM outlook_dropped WHERE uid IN ({})", invited)}
@@ -4321,9 +4349,17 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
                     # Outlook expands a repeating request itself, with no end, and further on than the weeks the
                     # invitation was read for: every week of it is its copy.
                     held.setdefault((row["uid"], ""), set()).update(who)
+    # One meeting on a shared calendar and on the user's own (or in an invitation sent to them) shows once, as theirs.
+    shared = [row["uid"] for row in rows if row["source"] == "outlook" and row["calendar"]] if outlook else []
+    sql = "SELECT uid, start, recurring FROM meetings WHERE source = 'outlook' AND calendar = '' AND uid IN ({})"
+    own = {(row["uid"], row["start"] if row["recurring"] else "") for row in _in_chunks(conn, sql, shared)}
+    own |= {(row["uid"], "") for row in rows if shared and row["source"] == "invite" and not _held_invite(row) and row["uid"] not in on_outlook and word.counts(row)}
+    replaced = _older_files(conn, rows)
     out = []
     for row in rows:
-        if row["source"] == "held":
+        if row["source"] == "held" or (row["source"] == "invite" and row["id"] in replaced):
+            continue
+        if row["source"] == "outlook" and row["calendar"] and {(row["uid"], ""), (row["uid"], row["start"])} & own:
             continue
         if row["source"] == "outlook" and (not outlook or _held_copy(row, held)):
             continue
@@ -4331,6 +4367,52 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
             continue
         out.append(row)
     return out
+
+
+_CLIP = re.compile(r"(?im)^X-CLIP(START|END):(\d{8})")
+_CALENDAR_ID = re.compile(r"(?im)^X-WR-RELCALID:\s*(\S+)")
+
+
+def _older_files(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> set[str]:
+    """The ids of the meetings, of ``rows``, from a calendar file that a later file of the same calendar replaces
+    (Outlook's Save Calendar, Google's export): saved again next month, its meetings are listed as that one has them,
+    and one deleted since is gone. The same calendar is one with the same id in the file (X-WR-RELCALID), or, in files
+    that give none, the same name and a meeting in both; and from the same sender. Outlook says which days a file is
+    for (X-CLIPSTART, X-CLIPEND): on the days a later one leaves out, the earlier one still counts."""
+    ours = [row for row in rows if row["source"] == "invite" and row["calendar"]]
+    if not ours:
+        return set()
+    names = sorted({row["calendar"] for row in ours})
+    files = [dict(row) for row in _in_chunks(conn, """
+        SELECT m.email_id, m.calendar, MAX(m.sender) AS sender, MAX(m.received) AS received, MIN(m.first_seen) AS first_seen, 'invite' AS source,
+               e.flags AS email_flags, e.category AS email_category
+        FROM meetings m JOIN emails e ON e.id = m.email_id WHERE m.source = 'invite' AND m.calendar IN ({})
+        GROUP BY m.email_id, m.calendar""", names)]
+    if len(files) < 2:
+        return set()
+    heads: dict[str, str] = {}
+    for row in _in_chunks(conn, "SELECT email_id, substr(extracted_text, 1, 4000) AS head FROM attachments WHERE email_id IN ({})", [one["email_id"] for one in files]):
+        if "VCALENDAR" in (row["head"] or ""):
+            heads[row["email_id"]] = row["head"]
+    for one in files:
+        head = heads.get(one["email_id"], "")
+        one["days"] = {side.upper(): f"{day[:4]}-{day[4:6]}-{day[6:]}" for side, day in _CLIP.findall(head)}
+        one["cal_id"] = found.group(1) if (found := _CALENDAR_ID.search(head)) else ""
+
+    def same(a: dict, b: dict) -> bool:
+        if a["calendar"] != b["calendar"] or a["sender"] != b["sender"]:
+            return False
+        if a["cal_id"] and b["cal_id"]:
+            return a["cal_id"] == b["cal_id"]
+        return conn.execute("""SELECT 1 FROM meetings x JOIN meetings y ON y.uid = x.uid AND y.source = 'invite' AND y.email_id = ?
+                               WHERE x.source = 'invite' AND x.email_id = ? LIMIT 1""", (a["email_id"], b["email_id"])).fetchone() is not None
+
+    later: dict[str, list[dict]] = {}
+    for one in files:
+        later[one["email_id"]] = [other for other in files if other is not one and not _held_invite(other)
+                                  and (other["received"], other["first_seen"]) > (one["received"], one["first_seen"]) and same(one, other)]
+    return {row["id"] for row in ours for other in later.get(row["email_id"], ())
+            if other["days"].get("START", "") <= row["start"][:10] <= other["days"].get("END", "9999")}
 
 
 @dataclass
@@ -4628,7 +4710,7 @@ def _held_flags(flags_text: str, category: str | None) -> bool:
 
 def _meeting_row(row: sqlite3.Row) -> dict[str, Any]:
     out = {key: row[key] for key in row.keys() if key not in {"email_flags", "email_category"}}
-    out.update(attendees=_loads(row["attendees"], []), all_day=bool(row["all_day"]), cancelled=bool(row["cancelled"]), recurring=bool(row["recurring"]))
+    out.update(attendees=_loads(row["attendees"], []), all_day=bool(row["all_day"]), private=bool(row["private"]), cancelled=bool(row["cancelled"]), recurring=bool(row["recurring"]))
     return out
 
 

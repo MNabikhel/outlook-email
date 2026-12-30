@@ -799,7 +799,10 @@ def _read_bytes(filename: str, content_type: str, data: bytes) -> str:
         if name.endswith((".ics", ".vcs")) or "calendar" in ctype:
             # An invitation is kept whole: its meetings are read again from it overnight, after an update and when
             # a hold is cleared, and a sample cut short of its END:VEVENT holds no meeting.
-            return decode_text(data)[:400_000]
+            # Of a private meeting in somebody's calendar, only its time.
+            from controller_inbox.calendar_events import without_private
+
+            return decode_text(without_private(data))[:400_000]
         if name.endswith(".rtf") or "rtf" in ctype:
             return cap(_rtf_text(data, hidden_words="marked"))
         if "html" in ctype or name.endswith((".html", ".htm")):

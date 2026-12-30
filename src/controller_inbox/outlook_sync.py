@@ -62,7 +62,12 @@ CONSENT_KEY = "outlook_consent"
 CALENDAR_KEY = "outlook_calendar"
 CALENDAR_LAST_KEY = "outlook_calendar_last"
 CALENDAR_READ_KEY = "outlook_calendar_read"  # the days it was read for (``calendar_read``)
+CALENDAR_NEAR_KEY = "outlook_calendar_near"  # when the coming days were last read (``sync_calendar``'s ``near``)
+# The other mailboxes' calendars the user picked to be read too (names as in ``FolderInfo.mailbox``): none unless picked.
+SHARED_CALENDARS_KEY = "outlook_shared_calendars"
+SHARED_READ_KEY = "outlook_shared_read"  # when each was last read, and why not (``shared_read``)
 CALENDAR_EVERY = timedelta(minutes=60)
+CALENDAR_NEAR = timedelta(days=14)  # read with every sync
 
 INTERVALS = (5, 15, 30, 60)  # minutes between automatic syncs while CloseDesk is open
 DAYS = (7, 30, 90, 365)  # how far back mail is copied
@@ -135,6 +140,53 @@ def calendar_read(store: Store) -> CalendarRead | None:
     return CalendarRead(at - calendar_events.WINDOW_BACK, at + calendar_events.WINDOW_AHEAD, at, False)
 
 
+def calendar_seen(store: Store) -> datetime | None:
+    """When Outlook's calendar was last read, the coming days alone included; None when it isn't on or never was."""
+    if not calendar_on(store):
+        return None
+    found = []
+    for key in (CALENDAR_LAST_KEY, CALENDAR_NEAR_KEY):
+        try:
+            found.append(datetime.fromisoformat(store.get_state(key) or ""))
+        except ValueError:
+            continue
+    return max(found, default=None)
+
+
+def shared_calendars(store: Store, conn=None) -> list[str]:
+    """The other mailboxes whose calendars are read too, as the user picked them; [] while the calendar is off."""
+    try:
+        names = json.loads(store.get_state(SHARED_CALENDARS_KEY, conn=conn) or "[]") if calendar_on(store, conn) else []
+    except ValueError:
+        return []
+    return [name for name in names if isinstance(name, str) and name] if isinstance(names, list) else []
+
+
+def set_shared_calendars(store: Store, names: list[str]) -> None:
+    """Read these other mailboxes' calendars too, with the next sync. What was read of one no longer picked goes."""
+    picked = [name for name in dict.fromkeys(names) if name]
+    with store.transaction() as conn:
+        store.set_state(SHARED_CALENDARS_KEY, json.dumps(picked), conn=conn)
+        store.forget_shared_meetings(keep=picked, conn=conn)
+        store.set_state(SHARED_READ_KEY, json.dumps({name: said for name, said in shared_read(store, conn).items() if name in picked}), conn=conn)
+
+
+def shared_read(store: Store, conn=None) -> dict[str, dict]:
+    """For each shared calendar read or tried: ``at``, when it was last read ("" for never), and ``error``, why it
+    couldn't be the last time ("" when it was)."""
+    try:
+        said = json.loads(store.get_state(SHARED_READ_KEY, conn=conn) or "{}")
+    except ValueError:
+        return {}
+    return said if isinstance(said, dict) else {}
+
+
+def _note_shared(store: Store, name: str, conn, *, at: str = "", error: str = "") -> None:
+    said = shared_read(store, conn)
+    said[name] = {"at": at or (said.get(name) or {}).get("at", ""), "error": error}
+    store.set_state(SHARED_READ_KEY, json.dumps(said), conn=conn)
+
+
 def _connected(store: Store, conn=None) -> bool:
     """Whether the user still agrees that CloseDesk reads Outlook (Disconnect may be clicked while a sync runs)."""
     return (store.get_state(CONSENT_KEY, conn=conn) or "") not in NO_CONSENT
@@ -172,7 +224,7 @@ def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays (a long reading that was under way is still put in order); the
     meetings read from its calendar go (they would only go stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_NEAR_KEY, SHARED_CALENDARS_KEY, SHARED_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
@@ -229,8 +281,8 @@ def missing(store: Store) -> list[dict]:
 def set_calendar(store: Store, on: bool) -> None:
     store.set_state(CALENDAR_KEY, "1" if on else "0")
     if not on:
-        store.set_state(CALENDAR_LAST_KEY, "")
-        store.set_state(CALENDAR_READ_KEY, "")
+        for key in (CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_NEAR_KEY, SHARED_CALENDARS_KEY, SHARED_READ_KEY):
+            store.set_state(key, "")
         store.forget_meetings("outlook")
 
 
@@ -729,9 +781,10 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     cfg = config(store)
     if not cfg["consent"]:
         return report
-    if cfg["calendar"] and calendar_due(store, now):
+    if cfg["calendar"]:
         try:
-            report["meetings"] = sync_calendar(store, session, now=now)
+            # The coming days with every sync, so a change in Outlook shows with the mail; all of it once an hour.
+            report["meetings"] = sync_calendar(store, session, now=now, near=not calendar_due(store, now), failed=report["failed"])
         except OutlookError as exc:
             if gone(exc):
                 return _outlook_gone(store, report, now)
@@ -804,56 +857,113 @@ def _why_not_there(path: str, mailbox: str, offline: bool) -> str:
 
 
 def calendar_due(store: Store, now: datetime) -> bool:
-    """The calendar is read at most once an hour: reading it takes Outlook's attention while Outlook is in use."""
+    """The whole calendar is read at most once an hour: reading it takes Outlook's attention while Outlook is in use.
+    (The coming days, a few dozen meetings, are read with every sync.)"""
     last = store.get_state(CALENDAR_LAST_KEY)
+    if set(shared_calendars(store)) - set(shared_read(store)):
+        return True  # a shared calendar just picked isn't left for an hour
     try:
         return not last or _passed(datetime.fromisoformat(last), now, CALENDAR_EVERY)
     except ValueError:
         return True
 
 
-def sync_calendar(store: Store, session, *, now: datetime | None = None) -> int:
+def sync_calendar(store: Store, session, *, now: datetime | None = None, near: bool = False, failed: list | None = None) -> int:
     """Read Outlook's calendar for the window around now and keep it: a meeting moved or deleted in Outlook
     follows. Returns how many meetings are kept: none when the user disconnected or turned the calendar off while it
-    was read (checked in the same transaction the meetings are written in, so Disconnect's clearing comes after)."""
+    was read (checked in the same transaction the meetings are written in, so Disconnect's clearing comes after).
+    ``near``: only the coming two weeks are read; the others stay as they were, and so does what is said of when the
+    whole was read. When one of those days' meetings is gone, it may have moved further on: the whole is read then. The
+    shared calendars the user picked are read after their own; one that couldn't be is added to ``failed``, and keeps
+    what was read of it."""
     from controller_inbox import calendar_events
 
     now = now or datetime.now(timezone.utc)
+    if near:
+        start, end = now - timedelta(days=1), now + CALENDAR_NEAR
+        # Read a day further than what is replaced: an all-day meeting is kept by its date, which may begin after ``end``.
+        meetings, declined, partly = _calendar_meetings(session.calendar(start - timedelta(days=1), end + timedelta(days=1)))
+        window = {"start": _stamp(start), "end": _stamp(end)}
+        if not partly and not store.meetings_kept("outlook", **window) <= {meeting.id for meeting in meetings}:
+            return sync_calendar(store, session, now=now, failed=failed)
+        with store.transaction() as conn:
+            if not calendar_on(store, conn):
+                return 0
+            kept = store.replace_meetings("outlook", meetings, **(window | ({"end": ""} if partly else {})), declined=declined, conn=conn)
+            store.set_state(CALENDAR_NEAR_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
+        return kept
+
     start, end = now - calendar_events.WINDOW_BACK, now + calendar_events.WINDOW_AHEAD
     found = session.calendar(start, end)
-    meetings = [
-        calendar_events.Meeting(**{**item, "uid": calendar_events.series_uid(item["uid"]), "occurrence": calendar_events.outlook_occurrence(item["uid"])},
-                                source="outlook")
-        for item in found
-    ]
-    # What wasn't read is kept as it was, not taken for deleted: meetings Outlook wouldn't hand over (``unreadable``),
-    # and those past where a read of a very busy calendar stopped at Outlook's limit (``cut_short``; the meetings it
-    # read and left out, ended before the window, count to its limit).
-    if getattr(found, "unreadable", 0):
-        upto = ""  # none removed
-    elif getattr(found, "cut_short", False):
-        # Removed up to two days before the last one read: another at that time may not have been reached, and Outlook
-        # lists an all-day meeting at local midnight, up to a day away from its date in UTC.
-        last = max((m.start for m in meetings), default="")  # none read in the window: none removed
-        upto = f"{date.fromisoformat(last[:10]) - timedelta(days=2)}T23:59:59+00:00" if last else ""
-    else:
-        upto = end.isoformat()
+    meetings, declined, _partly = _calendar_meetings(found)
+    upto = _removed_upto(found, meetings, end)
     whole = upto == end.isoformat()
     was = calendar_read(store)
     # The days before this window stay as they were read, when that read reached this one's.
     reached = CalendarRead(was.start if was and was.start <= start <= was.end else start,
                            datetime.fromisoformat(upto) if upto and not whole else end if whole or getattr(found, "unreadable", 0) else now, now, whole)
+    # From the window's start to the second: only meetings ending after it are read, so one that ended before it
+    # on its first day is kept, as the days before are.
+    since = _stamp(start)
     with store.transaction() as conn:
         if not calendar_on(store, conn):
             return 0
-        # From the window's start to the second: only meetings ending after it are read, so one that ended before it
-        # on its first day is kept, as the days before are.
-        since = start.astimezone(timezone.utc).isoformat(timespec="seconds")
-        kept = store.replace_meetings("outlook", meetings, start=since, end=upto, conn=conn)
+        kept = store.replace_meetings("outlook", meetings, start=since, end=upto, declined=declined, conn=conn)
         store.set_state(CALENDAR_LAST_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
         said = {key: getattr(reached, key).astimezone(timezone.utc).isoformat() for key in ("start", "end", "at")}
         store.set_state(CALENDAR_READ_KEY, json.dumps(said | {"whole": whole}), conn=conn)
+    for name in shared_calendars(store):
+        try:
+            found = session.calendar(start, end, mailbox=name)
+        except Exception as exc:  # that mailbox is offline, or shared no more: the others are still read
+            if gone(exc):
+                raise
+            log.warning("Couldn't read a shared calendar", exc_info=True)
+            why = (str(exc) if isinstance(exc, OutlookError) else trouble(f"The calendar of {name} couldn't be read just now", exc))[:300]
+            if failed is not None:
+                failed.append({"folder": f"Calendar of {name}", "error": why})
+            with store.transaction() as conn:
+                if name in shared_calendars(store, conn):
+                    _note_shared(store, name, conn, error=why)
+            continue
+        theirs, _declined, _partly = _calendar_meetings(found, name)
+        with store.transaction() as conn:
+            if name not in shared_calendars(store, conn):
+                continue  # turned off while it was read
+            kept += store.replace_meetings("outlook", theirs, start=since, end=_removed_upto(found, theirs, end), calendar=name, conn=conn)
+            _note_shared(store, name, conn, at=now.astimezone(timezone.utc).isoformat())
     return kept
+
+
+def _stamp(when: datetime) -> str:
+    return when.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _calendar_meetings(found, calendar: str = "") -> tuple[list, list[str], bool]:
+    """What ``session.calendar`` read, as meetings to keep; the ids of the declined ones; whether it wasn't all read."""
+    from controller_inbox import calendar_events
+
+    meetings = [
+        calendar_events.Meeting(**{**item, "uid": calendar_events.series_uid(item["uid"]), "occurrence": calendar_events.outlook_occurrence(item["uid"])},
+                                source="outlook", calendar=calendar)
+        for item in found
+    ]
+    declined = [calendar_events.series_uid(uid) for uid in getattr(found, "declined", ())]
+    return meetings, declined, bool(getattr(found, "unreadable", 0) or getattr(found, "cut_short", False))
+
+
+def _removed_upto(found, meetings: list, end: datetime) -> str:
+    """Up to when a kept meeting that wasn't read is taken for deleted. What wasn't read is kept as it was: meetings
+    Outlook wouldn't hand over (``unreadable``), and those past where a read of a very busy calendar stopped at
+    Outlook's limit (``cut_short``; the meetings it read and left out, ended before the window, count to its limit)."""
+    if getattr(found, "unreadable", 0):
+        return ""  # none removed
+    if not getattr(found, "cut_short", False):
+        return end.isoformat()
+    # Removed up to two days before the last one read: another at that time may not have been reached, and Outlook
+    # lists an all-day meeting at local midnight, up to a day away from its date in UTC.
+    last = max((m.start for m in meetings), default="")  # none read in the window: none removed
+    return f"{date.fromisoformat(last[:10]) - timedelta(days=2)}T23:59:59+00:00" if last else ""
 
 
 def _same_time(stamp: str, when: datetime) -> bool:

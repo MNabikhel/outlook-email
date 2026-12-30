@@ -1374,10 +1374,12 @@ def _standalone(path: Path) -> RawMessage:
         from controller_inbox import calendar_events
 
         try:
-            meetings = calendar_events.from_ics(data[:calendar_events.MAX_ICS_BYTES])
+            meetings = calendar_events.from_ics(data)
         except Exception:
             meetings = []
-        subject = next((meeting.subject for meeting in meetings if meeting.subject), "") or calendar_events.title_of(data) or subject
+        # A whole calendar, saved or exported, is titled by its own name.
+        whole = next((meeting.calendar for meeting in meetings if meeting.calendar), "") if len({meeting.uid for meeting in meetings}) > 1 else ""
+        subject = whole or next((meeting.subject for meeting in meetings if meeting.subject and not meeting.private), "") or calendar_events.title_of(data) or subject
     return RawMessage(
         id=file_id(data),
         subject=subject,

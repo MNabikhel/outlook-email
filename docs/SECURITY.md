@@ -17,6 +17,7 @@ For anyone changing the code. What people using CloseDesk are told is under "Pri
 | A held email's files don't open, preview or download. Its text is shown to the person on its own page, and on the page of a forward that quotes it, always with the warning; a backup they make holds everything. | `tests/test_held_every_address.py` lists each address that may show it |
 | Whatever the model says, it can't lift a hold. The fraud rules are plain code. | `tests/test_fraud.py` |
 | Outlook is only read, and only after the person agrees in Settings. The calendar is a separate yes. | `tests/test_outlook_desktop.py`, `tests/test_graph_read_only.py`, `tests/test_outlook_sync.py` |
+| Of a meeting marked private or confidential in Outlook only the time is read: not its title, place or people. Other mailboxes' calendars are read only once picked. | `tests/test_outlook_desktop.py`, `tests/test_calendar_outlook.py` |
 | Mail goes only to the model's own address, never through a proxy. | `tests/test_model_proxy.py` |
 | Other websites can't read or change anything through the browser. | `tests/test_web_api.py`, `tests/test_web.py` |
 | A bank account or card number written beside its label is cut to its last four digits in the text kept of an email and its files. The original files are kept as they came. | `tests/test_extract.py` |

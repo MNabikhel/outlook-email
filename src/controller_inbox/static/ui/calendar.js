@@ -154,7 +154,7 @@ function sourceNote(source) {
 }
 
 function chip(meeting, open, { time = true } = {}) {
-  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.off_calendar ? " · not on your Outlook calendar" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
+  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.source === "outlook" && meeting.calendar ? ` · on the calendar of ${meeting.calendar}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.off_calendar ? " · not on your Outlook calendar" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
   return h(
     "button",
     {
@@ -297,7 +297,7 @@ async function showMeeting(panel, meeting, ctx) {
     meeting.location ? ["Where", meeting.location] : null,
     meeting.organizer ? ["Organizer", meeting.organizer] : null,
     meeting.attendees.length ? ["With", meeting.attendees.join(", ")] : null,
-    ["From", meeting.source === "outlook" ? "Your Outlook calendar" : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}${meeting.off_calendar ? ". It isn't on your Outlook calendar." : ""}`],
+    ["From", meeting.source === "outlook" ? (meeting.calendar ? `The calendar of ${meeting.calendar}, open in your Outlook` : "Your Outlook calendar") : meeting.calendar && !meeting.sender ? `The calendar file you dropped in, ${meeting.calendar}` : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}${meeting.off_calendar ? ". It isn't on your Outlook calendar." : ""}`],
   ].filter(Boolean);
   const list = h("div", { class: "cal-related" }, h("p", { class: "muted small" }, "Looking for the mail about it…"));
   const ask = h(
@@ -336,7 +336,7 @@ async function showMeeting(panel, meeting, ctx) {
               )
             )
           )
-        : h("p", { class: "muted small" }, "No mail near its date names this meeting, and its people wrote nothing in the two working days before it.")
+        : h("p", { class: "muted small" }, meeting.private ? "It is marked private: CloseDesk shows only its time." : "No mail near its date names this meeting, and its people wrote nothing in the two working days before it.")
     );
   } catch (error) {
     list.replaceChildren(h("p", { class: "muted small" }, error.message));
