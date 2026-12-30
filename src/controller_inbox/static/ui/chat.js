@@ -517,6 +517,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
   const waits = () => turns.some((turn) => turn.later && turn.later.state !== "over");
 
   const laterBoxes = new WeakMap();
+  const lookedFor = new Set(); // the full answers this conversation was looked at again for
 
   /* Under the answer looked up: why there is no more yet, and that it comes by itself. */
   function laterEl(turn) {
@@ -621,7 +622,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
       if (!there) return;
       const next = fromSaved(there);
       const was = turn.later;
-      if (next.later && was && next.later.id === was.id) {
+      const hidden = there.mode === "safety" && turn.mode !== "safety"; // what it drew on is held since
+      if (next.later && was && next.later.id === was.id && !hidden) {
         if (next.later.state !== was.state) {
           turn.later = { ...was, ...next.later };
           inPlace(() => drawLater(turn));
@@ -646,7 +648,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
       if (wasTold(item.id)) continue;
       if (isOpen() && item.chat_id === chatId) {
         if (!loaded) return;
-        if (turns.some((turn) => turn.later && turn.later.id === item.id)) return void look(chatId);
+        if (!turns.some((turn) => turn.late === item.id) && !lookedFor.has(item.id)) {
+          lookedFor.add(item.id); // once: its conversation may have been changed since
+          return void look(chatId);
+        }
         markTold(item.id);
         continue;
       }

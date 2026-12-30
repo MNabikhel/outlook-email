@@ -181,9 +181,15 @@ def _files(store: Store, chat_id: str) -> list[dict[str, Any]]:
     return [row for row in rows if row not in held]
 
 
-def chat_mail(store: Store, chat_id: str) -> EmailRecord | None:
-    """The conversation's files as a stand-in email, so the assistant reads them like any attachment."""
-    rows = _files(store, chat_id)
+def files_now(store: Store, chat_id: str) -> list[list[str]]:
+    """The conversation's files by name and content, for a question answered later (``chat_mail``)."""
+    return [[row["filename"], row["sha256"] or ""] for row in _files(store, chat_id)]
+
+
+def chat_mail(store: Store, chat_id: str, *, only: list[list[str]] | None = None) -> EmailRecord | None:
+    """The conversation's files as a stand-in email, so the assistant reads them like any attachment. ``only``: those
+    there when the question was asked (``files_now``), less any removed or held since."""
+    rows = [row for row in _files(store, chat_id) if only is None or [row["filename"], row["sha256"] or ""] in only]
     if not rows:
         return None
     email_id = f"{PREFIX}{chat_id}"
@@ -235,7 +241,8 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
                     file["n"] = now.get(file.get("name"), 0)
     for place, turn in enumerate(turns):
         if turn["role"] == "assistant" and _held_since(store, turn):
-            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": []}
+            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": [],
+                            **{key: turn[key] for key in ("waiting", "late") if key in turn}}
             continue
         if turn.get("checks"):
             turn["checks"] = answer_check.check_items(turn["checks"])

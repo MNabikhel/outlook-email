@@ -72,7 +72,7 @@ export function modelDot(now) {
 
 /** Under an answer that waits for the model. ``state``: "waiting", "writing" or "over"; ``now``: the model's, or null. */
 export function waitingLine(state, now) {
-  if (state === "over") return "The local model wasn't there in time for this.";
+  if (state === "over") return "The local model didn't give a full answer to this.";
   if (state === "writing") return "The local model is writing the full answer. It comes here by itself.";
   if (gettingReady(now)) return "This needs the local model, which is getting ready. The full answer comes here by itself.";
   if (notRunning(now)) return "This needs the local model, which isn't running. The full answer comes here once it is.";

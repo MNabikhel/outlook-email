@@ -24,7 +24,7 @@ READY = {"state": "ready", "said": "LM Studio is running.", "action": None, "per
 BY_ITSELF = "This needs the local model, which is getting ready. The full answer comes here by itself."
 ONCE_IT_IS = "This needs the local model, which isn't running. The full answer comes here once it is."
 WRITING = "The local model is writing the full answer. It comes here by itself."
-OVER = "The local model wasn't there in time for this."
+OVER = "The local model didn't give a full answer to this."
 TOAST = "#toasts .toast:has-text('Your question has its full answer')"
 
 

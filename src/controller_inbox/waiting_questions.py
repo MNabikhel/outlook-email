@@ -28,8 +28,8 @@ READY = {"ready", "elsewhere"}
 NEVER = {"off", "not_installed"}  # CloseDesk is used without a model: nothing waits for one
 WAIT_HOURS = 12
 LOOK_SECONDS = 2.0
-TRIES = 5
-AGAIN_SECONDS = 30.0  # after the model went away while it wrote one
+TRIES = 3  # how often the model may fail with one before the looked-up answer is left as it is
+AGAIN_SECONDS = 30.0  # after it failed
 TOLD_SECONDS = 600.0
 
 NOT_RUNNING = "The local model isn't running, so this is a straight lookup."
@@ -55,8 +55,9 @@ def asks_for_writing(question: str) -> bool:
 
 
 def model_failed(data: dict[str, Any]) -> bool:
-    """Whether the model didn't write this answer to its end (``answers.AnswerLog``)."""
-    return bool(data.get("failed")) or (data.get("mode") == "lookup" and bool(data.get("note")))
+    """Whether the model didn't write this answer to its end (``answers.AnswerLog``). ``part``: it was gone before it
+    began, and what was looked up instead doesn't answer the question whole."""
+    return bool(data.get("failed")) or (data.get("mode") == "lookup" and bool(data.get("note") or data.get("part")))
 
 
 def said_plainly(text: str) -> str:
@@ -104,10 +105,11 @@ class Waiting:
 
     # ---- The questions -------------------------------------------------------------------------------------------
 
-    def new(self, question: str, email_id: str | None, before: list[str]) -> dict[str, Any]:
+    def new(self, question: str, email_id: str | None, before: list[str], *, day: str, files: list[list[str]]) -> dict[str, Any]:
         """What is kept with the looked-up answer of a question that waits. ``before``: the emails the answer before it
-        was about, as the person saw them: "the second one" stays that one, whatever comes in their place."""
-        return {"id": secrets.token_hex(8), "question": question, "email_id": email_id or "", "before": before,
+        was about, as the person saw them: "the second one" stays that one, whatever comes in their place. ``day``: the
+        day it was asked, whose "tomorrow" it means. ``files``: the conversation's files then (``chats.files_now``)."""
+        return {"id": secrets.token_hex(8), "question": question, "email_id": email_id or "", "before": before, "day": day, "files": files,
                 "since": datetime.now(timezone.utc).isoformat()}
 
     def add(self, chat_id: str, waiting: dict[str, Any]) -> None:
@@ -132,10 +134,10 @@ class Waiting:
 
     def drop(self, token: str) -> bool:
         """"Don't wait": the looked-up answer stays as it is."""
+        dropped = self._store.change_waiting(token, _without)  # first: where this fails, it waits on
         with self._lock:
             known = self._turns.pop(token, None) is not None
             answer = self._writing.pop(token, None)
-        dropped = self._store.change_waiting(token, _without)
         if answer is not None:
             answer.keep = False
             answer.hang_up.now()
@@ -159,8 +161,9 @@ class Waiting:
             return token in self._turns
 
     def save(self, token: str, text: str, data: dict[str, Any]) -> None:
-        """The full answer is written, or broke off. It takes the looked-up one's place, unless the model went away, or
-        CloseDesk is being closed: then the question waits on."""
+        """The full answer is written, or broke off. Only one written to its end takes the looked-up one's place. Where
+        CloseDesk is being closed, or the model failed, the question waits on; when it failed ``TRIES`` times, or for
+        something only the person can change (more memory, more time), the looked-up answer stays, and says so."""
         with self._lock:
             turn = self._turns.get(token)
             self._writing.pop(token, None)
@@ -168,8 +171,10 @@ class Waiting:
             return
         if text.endswith(answers.STOPPED):
             return  # CloseDesk is closing
-        if model_failed(data) and turn.setdefault("tries", 0) < TRIES and not self.model_there():
-            turn["tries"] += 1
+        if model_failed(data):
+            turn["tries"] = turn.get("tries", 0) + 1
+            if turn["tries"] >= TRIES or data.get("step_back") or data.get("more_time"):
+                self._give_up(token)
             return
         kept = {**data, "late": token}
         if self._store.change_waiting(token, lambda _text, _data: (text, kept)):
@@ -195,15 +200,18 @@ class Waiting:
 
     def _run(self) -> None:
         while True:
-            self._give_up_old()
             with self._lock:
                 if self._closed or not self._turns:
                     self._thread = None
                     return
-                token, turn = next(iter(self._turns.items()))
             wait = LOOK_SECONDS
             try:
-                if self.model_there():
+                self._give_up_old()
+                with self._lock:
+                    token, turn = next(iter(self._turns.items()), ("", {}))
+                if not token:
+                    wait = 0
+                elif self.model_there():
                     wait = 0 if self._write(token, turn) else AGAIN_SECONDS
             except answers.Busy:
                 pass
@@ -235,10 +243,13 @@ class Waiting:
         latest = (datetime.now(timezone.utc) - timedelta(hours=WAIT_HOURS)).isoformat()
         with self._lock:
             old = [token for token, turn in self._turns.items() if str(turn["waiting"].get("since") or "") < latest]
-            for token in old:
-                self._turns.pop(token)
         for token in old:
-            self._store.change_waiting(token, lambda text, data: (text, {**data, "waiting": {**data["waiting"], "over": True}}))
+            self._give_up(token)
+
+    def _give_up(self, token: str) -> None:
+        self._store.change_waiting(token, lambda text, data: (text, {**data, "waiting": {**data["waiting"], "over": True}}))
+        with self._lock:
+            self._turns.pop(token, None)
 
 
 def _without(text: str, data: dict[str, Any]) -> tuple[str, dict[str, Any]]:

@@ -39,6 +39,8 @@ class AnswerLog:
         if kind == "sources":
             self.data["sources"] = event.get("sources") or []
             self.data["mode"] = event.get("mode", "")
+            if event.get("part"):  # looked up, and not the whole answer (waiting_questions.py)
+                self.data["part"] = True
             # The emails it is written from beside its sources (``chats._turn_cites_locked_mail``).
             self.data["drew_on"] = list(dict.fromkeys([*self.data["drew_on"], *(event.get("drew_on") or [])]))
             if event.get("warning"):
@@ -117,7 +119,7 @@ class Answer:
         for wake in list(self._readers):
             wake()
 
-    def end(self, save: Callable[[str, dict], None], forget: Callable[[], None]) -> None:
+    def end(self, save: Callable[[str, dict], dict | None], forget: Callable[[], None]) -> None:
         """Save what was said, marked when it was stopped partway, and let the page go. Only the first call does
         anything: an answer that was stopped is saved then, not once the model's call breaks off."""
         with self._lock:
@@ -133,7 +135,9 @@ class Answer:
                     self.log.data["failed"] = True
                 if self.keep:
                     try:
-                        save(self.log.text or "(No answer came.)", self.log.data)
+                        said = save(self.log.text or "(No answer came.)", self.log.data)
+                        if said:  # the rest of it comes later
+                            self._say(said)
                     except Exception as exc:  # shown on screen, but not in the conversation: the page is told
                         logging.getLogger(__name__).warning("Couldn't save an answer: %s", exc)
                         why = trouble.said(exc) or f"({type(exc).__name__})"
@@ -184,10 +188,11 @@ class Answer:
 
 
 class Answers:
-    """The answers being written, by conversation. ``save(chat_id, text, data)`` keeps a finished or stopped one.
+    """The answers being written, by conversation. ``save(chat_id, text, data)`` keeps a finished or stopped one,
+    and gives the page one more event before it ends, or None.
     ``work``: what CloseDesk has under way, which each is part of until it has ended (under_way.py)."""
 
-    def __init__(self, save: Callable[[str, str, dict], None], work: Work | None = None) -> None:
+    def __init__(self, save: Callable[[str, str, dict], dict | None], work: Work | None = None) -> None:
         self._save = save
         self._work = work or Work()
         self._lock = threading.Lock()

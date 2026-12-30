@@ -1300,19 +1300,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             logging.getLogger(__name__).warning("The model's state couldn't be told: %s", type(exc).__name__)
             return ""
 
-    def save_answer(key: str, text: str, data: dict) -> None:
+    def save_answer(key: str, text: str, data: dict) -> dict | None:
+        """Keeps an answer. What the page is told besides: that its question waits, when the model went away with it."""
         if waiting.waits(key):  # the full answer to a question that waited
-            return waiting.save(key, text, data)
-        kept = data.get("waiting")
+            waiting.save(key, text, data)
+            return None
+        kept, told = data.get("waiting"), None
         if kept is None and not text.endswith(answers.STOPPED) and waiting_questions.model_failed(data) and data.get("asked") and model_state() and not waiting.model_there():
-            kept = data["asked"]  # the model went away while it wrote: the whole of it comes later
-        data = {name: value for name, value in data.items() if name not in ("asked", "waiting")}
+            kept = data["asked"]  # the model went away with it: the whole of it comes later
+            told = {"type": "waiting", "id": kept["id"]}
+            text = waiting_questions.said_plainly(text)
+        data = {name: value for name, value in data.items() if name not in ("asked", "waiting", "part")}
         store.add_chat_turn(key, "assistant", text, {**data, "waiting": kept} if kept else data)
         if kept:
             waiting.add(key, kept)
+        return told
 
     def answer_late(token: str, turn: dict) -> answers.Answer | None:
-        """Begins the full answer to a question that waited, from the mail and the conversation as they are now."""
+        """Begins the full answer to a question that waited, from the mail as it is now. The day, the conversation above
+        it and its files are those it was asked with."""
         chat_id, kept = turn["chat_id"], turn["waiting"]
         saved = store.chat_turns(chat_id)
         place = next((n for n, one in enumerate(saved) if (one.get("waiting") or {}).get("id") == token), None)
@@ -1320,7 +1326,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return None
         answer = writing.begin(token, late=True)
         try:
-            events = answer_events(chat_id, kept["question"], saved[: max(0, place - 1)], kept.get("email_id") or None, before=kept.get("before") or [])
+            events = answer_events(chat_id, kept["question"], saved[: max(0, place - 1)], kept.get("email_id") or None, asked=kept)
         except BaseException:
             writing.drop(answer)
             raise
@@ -1341,21 +1347,24 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                 yield {"type": "waiting", "id": kept["id"], "kept": kept}
             yield event
 
-    def answer_events(chat_id: str, question: str, saved: list[dict], email_id: str | None, *, before: list[str] | None = None, model: str = ""):
+    def answer_events(chat_id: str, question: str, saved: list[dict], email_id: str | None, *, asked: dict | None = None, model: str = ""):
         """What an answer needs, gathered now, and the function that then writes it. ``saved``: the conversation before
-        the question. ``model``: whether the model is there (``Waiting.now``), "" to find out."""
+        the question. ``asked``: what was kept of one that waited (``Waiting.new``). ``model``: whether the model is there
+        (``Waiting.now``), "" to find out."""
         drew_on: list[str] = []  # what the earlier answers the model is given were written from
         history = chats.history_for_model(store, saved, drew_on=drew_on)
-        uploads = chats.chat_mail(store, chat_id)
+        uploads = chats.chat_mail(store, chat_id, only=asked.get("files") if asked else None)
         past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
-        if before is None:
+        if asked:
+            before = asked.get("before") or []
+        else:
             before = chats.last_cited(saved)
             if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
                 before = []  # files added since the last answer: the question is about those
-        as_of = board_date()
+        as_of = date.fromisoformat(asked["day"]) if asked and asked.get("day") else board_date()
         now = services.digest_now(store, settings, as_of)
         without = model in ("waits", "never")
-        kept = waiting.new(question, email_id, before) if model in ("waits", "ready") else {}
+        kept = waiting.new(question, email_id, before, day=as_of.isoformat(), files=chats.files_now(store, chat_id)) if model in ("waits", "ready") else {}
 
         def events():
             with store.kept_open():  # in the thread that writes it, from its first question to the last
@@ -1484,15 +1493,26 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=404, detail="That conversation isn't saved here.")
         return found
 
+    def waiting_states(turns: list[dict]) -> dict[int, str]:
+        """How each of these turns' waiting questions stands, by the turn's place."""
+        tokens = {place: (turn.get("waiting") or {}).get("id") for place, turn in enumerate(turns)}
+        return {place: waiting.state_of(token) for place, token in tokens.items() if token}
+
     @app.get("/chats/{chat_id}")
     def chat_show(chat_id: str):
         found = known_chat(chat_id)
         # Asked before the turns are read: an answer that ends in between is among them, not still to come.
         being_answered = writing.writing(chat_id)
         turns = chats.shown_turns(store, chat_id)
-        for turn in turns:
-            if token := (turn.get("waiting") or {}).get("id"):
-                turn["waiting"] = {"id": token, "state": waiting.state_of(token), "email_id": turn["waiting"].get("email_id") or None}
+        states = waiting_states(turns)
+        if any(state == "over" and not turns[place]["waiting"].get("over") for place, state in states.items()):
+            turns = chats.shown_turns(store, chat_id)  # answered since they were read
+            states = waiting_states(turns)
+        for place, state in states.items():
+            kept = turns[place]["waiting"]
+            if state == "over" and being_answered and not kept.get("over"):
+                state = "waiting"  # saved this moment
+            turns[place]["waiting"] = {"id": kept["id"], "state": state, "email_id": kept.get("email_id") or None}
         return JSONResponse(
             {**found, "turns": turns, "files": chats.file_cards(store, chat_id), "answering": being_answered}
         )

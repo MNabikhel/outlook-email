@@ -286,7 +286,7 @@ def test_mail_held_while_the_question_waits_never_reaches_the_model(client, mode
     if not attachments_locked(loaded.get_email(email.id)):
         pytest.fail(f"the test couldn't hold the email: {marked.status_code}")
     model.state, model.active = "ready", True
-    assert _until(lambda: "waiting" not in _turns(client, chat_id)[1])
+    assert _until(lambda: client.get("/api/state", headers=PAGE).json()["chat"]["waiting"] == 0), "its turn never came"
     assert not model.given
     assert email.body_text[:60] not in str(_turns(client, chat_id))
 
