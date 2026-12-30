@@ -528,9 +528,10 @@ _ONES = {word: n for n, word in enumerate("one two three four five six seven eig
 _TENS = {word: 10 * n for n, word in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
 _A_NUMBER_WORD = r"(?:" + "|".join(sorted([*_ONES, *_TENS], key=len, reverse=True)) + r")"
 _SCALES = {"thousand": 1_000, "million": 1_000_000, "billion": 1_000_000_000}
-_NUMBER_WORDS = r"(?:(?:a|an)\s+(?:hundred|thousand|million|billion)|" + _A_NUMBER_WORD + r")(?:(?:[\s-]+(?:and[\s-]+)?)(?:" + _A_NUMBER_WORD + r"|hundred|thousand|million|billion))*"
-# Before the words, so they are only the end of a figure: "a few hundred and fifty", "half a million", "one point two million".
-_MORE_BEFORE = when_used(r"(?i)(?:\b(?:half|point|hundred|thousand|million|billion)(?:\s+and)?|\d)[\s-]*$")
+_NUMBER_WORDS = r"(?:(?:a|an)\s+(?:hundred|thousand|million|billion)|" + _A_NUMBER_WORD + r")(?:(?:[\s-]+(?:and[\s-]+)?)(?:" + _A_NUMBER_WORD + r"|hundred|thousand|million|billion)){0,40}"  # no figure has more
+# Before the words, so they are only the end of a figure: "a few hundred and fifty", "half a million", "one point two million",
+# or of a longer row of such words, which is none.
+_MORE_BEFORE = when_used(r"(?i)(?:\b(?:half|point|hundred|thousand|million|billion|" + _A_NUMBER_WORD + r")(?:[\s-]+and)?|\d)[\s-]*$")
 _SUM_IN_WORDS = when_used(r"(?i)\b(?<![\w-])(?P<whole>" + _NUMBER_WORDS + r")\s+(?P<unit>dollars|pounds)\b(?:\s+and\s+(?P<cents>" + _NUMBER_WORDS + r")\s+(?:cents|pence)\b)?")
 _ORDINALS = dict(zip("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth".split(), [*range(1, 21), 30]))
 _DAY_IN_WORDS = when_used(r"(?i)\b(?:(?P<tens>twenty|thirty)[\s-]?)?(?<![a-z])(?P<nth>" + "|".join(_ORDINALS) + r")(?=\s+(?:of\s+)?(?P<month>january|february|march|april|may|june|july|august|september|october|november|december)\b)\s+(?:of\s+)?")
@@ -2201,7 +2202,7 @@ def ends_in_credit(text: str) -> bool:
 
 
 # A line that says money was already paid, and the plain "Balance" under it: what is left to pay.
-_PAID_PART = when_used(r"(?i)\b(?:deposit|down[ \t-]?payment|amount[ \t]+paid|paid[ \t]+to[ \t]+date|payments?[ \t]+received)\b[^\n]*?\d\.\d\d")
+_PAID_PART = when_used(r"(?im)^(?>[^\n]*?\b(?:deposit|down[ \t-]?payment|amount[ \t]+paid|paid[ \t]+to[ \t]+date|payments?[ \t]+received)\b)[^\n]*?\d\.\d\d")  # each line gone over once
 _BALANCE_LINE = when_used(r"(?im)^[ \t]*balance[ \t]*[:|]?[ \t]*[$€£]?[ \t]?([\d,]+\.\d\d)[ \t]*$")
 
 

@@ -659,7 +659,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
 
 # --- Several, in one sentence --------------------------------------------------------------------------------------
 
-_INVOICE_NO = r"(?P<number>(?=[\w/-]*\d)[A-Za-z]{0,6}[-/]?\d[\w/-]*)"
+_INVOICE_NO = r"(?P<number>(?=[\w/-]{0,7}\d)[A-Za-z]{0,6}[-/]?\d[\w/-]*)"
 # "Invoice 3301", then "and 3309 ($2,275.00)": another only where its sum follows at once.
 _NAMES_ONE = when_used(r"\b(?:invoices?|inv)\b\.?\s*(?:(?:no|number|num)\b\.?|#)?\s*:?\s*#?" + _INVOICE_NO + r"|(?:,|&|\band)\s*#?" + _INVOICE_NO.replace("number", "next") + r"(?=\s*(?:\(|for\b|at\b|[-\u2013:])\s*(?:[$\u20ac\u00a3]|(?:USD|EUR|GBP|CAD)\s?[$\u20ac\u00a3]?\s?\d))", re.I)
 _SAID_SUM = when_used(r"(?:[$\u20ac\u00a3]|(?<![A-Za-z])(?:USD|EUR|GBP|CAD)\s?[$\u20ac\u00a3]?)\s?(\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d+(?:\.\d\d)?)(?![\d%])")

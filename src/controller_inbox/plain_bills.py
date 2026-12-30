@@ -414,7 +414,7 @@ _NOT_OWED = when_used(
 )
 # Somebody else owes it, or owes it to the reader; it is offered, and paid only by who takes it; it falls due once something has
 # happened; the bank writes about a check the reader took in.
-_NAME = r"(?-i:(?!(?:We|I|You|It|This|That|They|Our|Your|The|Invoice|Balance|Payment|Bill|Account)\b)[A-Z][\w&'-]+)"
+_NAME = r"(?-i:(?!(?:We|I|You|It|This|That|They|Our|Your|The|Invoice|Balance|Payment|Bill|Account)\b)[A-Z][\w&'-]{1,60})"
 _NOT_YOURS = when_used(
     r"\b(?:" + _NAME + r"|he|she|they|(?:the|a|your|our)\s+(?:tenants?|buyers?|customers?|clients?|owners?|homeowners?|renters?)(?:\s+(?:in|at|of|from)\s+\w+(?:\s+\w+)?)?)\s+(?:(?:still|just|also)\s+)?(?:has|have|had)(?:n't|\s+not|\s+still\s+not|\s+never)\s+(?:yet\s+)?paid\b|"
     r"\b(?:due|owed|owing|payable)\s+(?:to\s+you\b|from\s+(?!you\b|your\b))|\b(?:do|would)\s+you\s+(?:want|like)\s+(?:me|us)\s+to\s+(?:file|collect|sue|chase|call|send\s+(?:a|the|them|him|her|another)\s+(?:\w+\s+)?(?:letter|notice|demand|reminder))\b|"

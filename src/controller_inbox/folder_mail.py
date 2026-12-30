@@ -18,9 +18,9 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timezone
-from email import policy
 from email.header import decode_header, make_header
 from email.parser import BytesParser
+from email.policy import EmailPolicy
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
@@ -700,6 +700,19 @@ NOT_AN_EMAIL = "This file is not an email: it may be another kind of file named 
 _MAIL_HEADERS = {"from", "to", "subject", "date", "message-id", "received", "content-type", "mime-version"}
 
 
+class _Headers(EmailPolicy):
+    """How Python's own reader takes a header apart, with a very long one cut first: it goes over what it has read again
+    for every word, so one of a hundred thousand letters took minutes. A list of addresses is read apart from it
+    (``_address_header``), and the emails an answer refers to are only a line of text to it."""
+
+    def header_fetch_parse(self, name: str, value: str):
+        return super().header_fetch_parse(name, value if name.lower() in ("references", "in-reply-to") else value[:MAX_HEADER])
+
+
+MAX_HEADER = 5_000
+MAIL_POLICY = _Headers()
+
+
 def parsed_mail(data: bytes, *, headers_only: bool = False):
     """A MIME message from its bytes. A file can hold more than the message as it was sent: a byte-order mark or blank
     lines first, UTF-16 letters, line ends doubled by a program that copied it. The headers would then be taken for text
@@ -709,7 +722,7 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     data = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
-    return BytesParser(policy=policy.default).parsebytes(data, headersonly=headers_only)
+    return BytesParser(policy=MAIL_POLICY).parsebytes(data, headersonly=headers_only)
 
 
 def _parse_eml(path: Path) -> RawMessage:
