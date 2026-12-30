@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from controller_inbox import mail_asks, mail_words, to_pay, who_owes
+from controller_inbox import mail_asks, mail_words, money, to_pay, who_owes
 from controller_inbox.mail_words import _straight, sentences, unwrap
 from controller_inbox.models import ExtractedFields
 from controller_inbox.patterns import when_used
@@ -34,11 +34,11 @@ _MARKED = (
     r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
     r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
 )
-# A sum never starts inside a longer figure: not after "1," of "1,20,000".
-_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])"
+# A sum never starts inside a longer figure: not after "1," of "1,20,000", or "4'" of "4'500".
+_NOT_INSIDE = r"(?<!\d)(?<!\d[.,'\u2019])"
 # With a dollar sign, cents or a thousands mark; or (after a word that says it is money) any whole number of dollars.
 _SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
-_ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
+_ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,'\u2019]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
 # Between a word and its sum: a colon, dots, a word or two of its own.
 _THEN = r"(?:[ \t]*\([^()\n]{1,20}\))?[ \t]*(?:(?:is|was|are|of|now|just|only|still|at|to|for|comes|came|the|you|a|total|today)\b[ \t]*){0,4}[:=|.\u2013\u2014_\t -]*"
 _BY_A_DAY = r"[ \t]*(?:(?:by|on|before)\b[ \t:]*)?[^$\n]{3,24}?"
@@ -246,7 +246,7 @@ def amount_owed(text: str) -> float | None:
 
 def amount_said(text: str) -> tuple[float | None, str]:
     """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is)."""
-    whole = _straight(text)[:MOST]
+    whole = money.with_commas(_straight(text)[:MOST])
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
     def some(*patterns: re.Pattern[str]) -> list[float]:
@@ -599,7 +599,8 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
     ``asked``: a colleague who passes it on asks to have it paid."""
     if not own.strip() or not re.search(r"\d", own):
         return None
-    own = own[: 4 * MOST]  # what says that it is paid, or pays itself, is looked for further on than the sum
+    own = money.with_commas(own[: 4 * MOST])  # what says that it is paid, or pays itself, is looked for further on than the sum
+    subject = money.with_commas(subject)
     text = _straight(own)[:MOST]
     said = _DEPOSIT_IN.sub(" ", _FINE.sub(" ", f"{_straight(subject)}\n{text}"))
     deposit = _deposit(f"{_straight(subject)}\n{text}")
@@ -680,7 +681,7 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
     from controller_inbox import asked_sums
     from controller_inbox.classify import normalize_text, own_words
 
-    subject, text = normalize_text(subject), normalize_text(body)
+    subject, text = money.with_commas(normalize_text(subject)), money.with_commas(normalize_text(body))
     own = own_words(text)
     if not colleague:
         fields = asked_sums.laid_out(subject, _straight(own)[:MOST], as_of=as_of) if as_of else None
