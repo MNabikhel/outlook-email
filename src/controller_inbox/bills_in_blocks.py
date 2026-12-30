@@ -94,8 +94,8 @@ def _sums(pieces: tuple[tuple[str, str, ExtractedFields], ...]) -> list[float | 
     """What each comes to. "Total for both: $6,755.00" right under the last one is what they come to together, not its own."""
     sums = [_sum(fields) for _number, _piece, fields in pieces]
     if sums and None not in sums:
-        others = round(sum(sums[:-1]), 2)
-        sums[-1] = next((amount for amount in pieces[-1][2].amounts if round(others + amount, 2) == sums[-1]), sums[-1])
+        others = round(sum(sums[:-1]), 3)
+        sums[-1] = next((amount for amount in pieces[-1][2].amounts if round(others + amount, 3) == sums[-1]), sums[-1])
     return sums
 
 
@@ -131,9 +131,9 @@ def told_apart(text: str, received: date) -> list[Block]:
     sums = _sums(pieces)
     if any(not amount or amount < 0 for amount in sums):
         return []
-    if len(sums) > 2 and round(sum(sums[:-1]), 2) == sums[-1] or any(amount in pieces[0][2].amounts and amount != sums[0] for amount in sums[1:]):
+    if len(sums) > 2 and round(sum(sums[:-1]), 3) == sums[-1] or any(amount in pieces[0][2].amounts and amount != sums[0] for amount in sums[1:]):
         return []  # the last is what they all come to, or a later one is a line of the first: its backup
-    total = round(sum(sums), 2)
+    total = round(sum(sums), 3)
     around = extract_fields(f"{before}\n\n{after}", as_of=received)
     if any(amount != total for amount in around.amounts):
         return []  # another sum beside them, which they don't come to

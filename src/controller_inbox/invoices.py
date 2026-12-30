@@ -980,7 +980,7 @@ def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
     if len(set(fields.invoice_numbers)) > 1 and not fields.pay_app and not fields.taught and "\n[page 2]" not in text:
         # Each with its sum on its own line, or in its own sentence, which are no headings of a paper.
         blocks = bills_in_blocks.told_apart(text, received)
-        if blocks and (fields.payable is None or fields.payable in {round(sum(one.amount for one in blocks), 2), *(one.amount for one in blocks)}):
+        if blocks and (fields.payable is None or fields.payable in {round(sum(one.amount for one in blocks), 3), *(one.amount for one in blocks)}):
             return [
                 Invoice(f"{key}#{invoice_key(one.number)}", att, replace(one.fields, invoice_numbers=[one.number], payable=one.amount, due_dates=[one.due] if one.due else []), one.text, one.number, one.amount)
                 for one in blocks
@@ -1089,10 +1089,10 @@ def of_file(att: AttachmentRecord, received: date) -> ExtractedFields:
         if asks is not None:
             fields = replace(fields, payable=asks.amount, due_dates=[asks.due] if asks.due else fields.due_dates, invoice_numbers=fields.invoice_numbers or ([asks.number] if asks.number else []))
     parts = _parts(replace(att, extracted_fields=fields), received)
+    if len(parts) == 1 and parts[0].more:
+        fields = replace(fields, invoice_numbers=parts[0].fields.invoice_numbers)
     if len(parts) > 1:
         return replace(fields, several=len(parts), payable=round(sum(one.amount or 0 for one in parts), 2))
-    if parts[0].more:
-        fields = replace(fields, invoice_numbers=parts[0].fields.invoice_numbers)
     return replace(fields, payable=parts[0].fields.payable, amount_unsure=bool(fields.amounts) and parts[0].amount is None)
 
 
