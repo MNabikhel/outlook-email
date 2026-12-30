@@ -12,7 +12,7 @@ from email.message import EmailMessage
 
 import pytest
 
-from controller_inbox import backups, fraud, learn, overnight, services, sort_again, teach
+from controller_inbox import backups, bills, fraud, learn, overnight, services, sort_again, teach
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import READING_VERSION, ActionItem, ActionStatus, DocumentType, Importance
 from helpers import unwatched
@@ -663,6 +663,35 @@ def test_mail_the_released_version_read_is_offered(store, settings, drop):
     store.set_read_version(email.id, 3)
     store.set_state(sort_again.ASKED_KEY, "3")
     assert sort_again.offer(store)["count"] == 1
+
+
+def test_mail_version_4_read_is_offered_and_a_bill_it_took_for_a_receipt_comes_back(store, settings, drop):
+    """Version 4 filed an email with one invoice paid and another open as a receipt, so the open one was on no list."""
+    words = "Invoice 3301\nTotal: $108.00\nPAID\n\nInvoice 3309\nTotal due: $216.00\nDue date: 01/15/2027"
+    receipt, held = drop("Your invoices", words), drop("Invoice 7710", INVOICE)
+    receipt.category, receipt.importance, receipt.folder, receipt.actions = DocumentType.NOTIFICATION, Importance.LOW, "filed", []
+    store.upsert_email(receipt)
+    services.mark_paying(store, settings, held.id, "email", "hold", NOW.date(), reason="short")
+    for email in (receipt, held):
+        store.set_read_version(email.id, 4)
+    store.set_state(sort_again.ASKED_KEY, "4")
+    assert sort_again.offer(store)["count"] == 2 and "a bill be missing" in sort_again.older_said(store)
+    sort(store, settings)
+    found = {bill["invoice"]: bill for group in bills.board(store, settings, NOW.date())["groups"] for bill in group["bills"]}
+    assert {number: bill["amount"] for number, bill in found.items()} == {"3309": 216, "7710": 425}
+    assert found["7710"]["hold"] and not found["3309"]["hold"]
+    assert sort_again.offer(store) is None and sort_again.older_said(store) == ""
+
+
+def test_figures_an_older_version_misread_are_mended_without_asking(store, settings, drop):
+    """What a stored bill comes to is read again by itself after an update (teach.bills_read_again): nobody is asked."""
+    email = drop("Invoice K-9", "Invoice number: K-9\nTotal due: JOD 10.125\nDue date: 01/15/2027")
+    email.extracted.payable, email.extracted.amounts = 10125.0, [10125.0]
+    store.upsert_email(email)
+    store.set_state("figures_read", "14:all")
+    while teach.bills_read_again(store, settings):
+        pass
+    assert store.get_email(email.id).extracted.primary_amount == 10.125
 
 
 def test_an_empty_mailbox_and_the_sample_are_not_asked_about(store, settings, loaded):
