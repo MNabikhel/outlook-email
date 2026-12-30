@@ -61,3 +61,19 @@ def test_what_is_open_since_is_left_alone(site, page):
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_timeout(800)
     assert "The invoices vendors sent you" in page.locator("#reader").inner_text()
+
+
+def test_the_chat_is_not_about_the_email_before(site, page):
+    first = _first_email_open(site, page)
+    page.get_by_role("button", name="Ask CloseDesk").first.click()
+    chip = page.locator("#chat .scope-chip")
+    chip.wait_for()
+    assert first in chip.inner_text()
+    _closed(page)
+    page.locator("#list .item").nth(1).click()
+    page.locator("#reader", has_text=GONE).wait_for()
+    assert chip.count() == 0
+    _answers_again(page)
+    page.locator(SUBJECT).wait_for()
+    chip.wait_for()
+    assert page.locator(SUBJECT).inner_text() in chip.inner_text()
