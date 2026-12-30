@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from helpers import LONG, fine_clock, in_time, may_be_slow
+from helpers import in_time, may_be_slow
 
 
 @pytest.fixture
@@ -52,27 +52,21 @@ def test_what_runs_away_with_the_length_or_is_far_too_slow_fails(computer, secon
         in_time(work, 200_000, 2)
 
 
-@pytest.fixture(params=["fine steps", "steps as on Windows"])
-def steps(request, monkeypatch):
-    """The clock of this program's working time as it is, and as Windows has it: it moves 64 times a second."""
-    if request.param == "steps as on Windows":
-        exact = time.process_time
-        monkeypatch.setattr(time, "process_time", lambda: exact() // (1 / 64) / 64)
-        monkeypatch.setattr(time, "get_clock_info", lambda name: SimpleNamespace(resolution=1 / 64))
-        assert fine_clock() is time.perf_counter
+@pytest.mark.parametrize("step", [1e-7, 1 / 64], ids=["fine steps", "steps as on Windows"])
+def test_only_what_runs_away_is_read_in_full(monkeypatch, step):
+    """Windows counts a program's working time in steps of 16 thousandths of a second, longer than a short reading. Each
+    reading here takes exactly as long as it says."""
+    now = [0.0]
+    monkeypatch.setattr(time, "process_time", lambda: now[0] // step * step)
+    monkeypatch.setattr(time, "perf_counter", lambda: now[0])
+    monkeypatch.setattr(time, "get_clock_info", lambda name: SimpleNamespace(resolution=step))
 
+    def evenly(words):
+        now[0] += len(words) * 1e-6
 
-def _evenly(words):
-    for _ in range(len(words) // 10):
-        sum(range(20))
+    def runs_away(words):
+        now[0] += len(words) * 1e-6 + (len(words) / 200_000) ** 2 * 5
 
-
-def _runs_away(words):
-    for _ in range((len(words) // 25) ** 2):
-        sum(range(20))
-
-
-def test_only_what_runs_away_is_read_in_full(steps):
-    # Read in full, the one takes under a tenth of a second, and the other seconds.
-    assert not may_be_slow("evenly", _evenly, "word ", LONG * 4 * 400)
-    assert may_be_slow("runs away", _runs_away, "word ", LONG * 4 * 400)
+    for size in (120_000, 200_000, 400_000):
+        assert not may_be_slow("evenly", evenly, "x", size)
+        assert may_be_slow("runs away", runs_away, "x", size)
