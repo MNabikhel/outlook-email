@@ -956,7 +956,9 @@ def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     said = [invoice.file_name.replace("_", " "), *(line for line in paper if len(line) <= 80)]
     if not email.extracted.several:  # else which of them it is about can't be told
         said += [email.subject, *(pay_sentences.sentences(pay_sentences.typed(email.body_text or "")[:4000]) if own else ())]
-    return any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said)
+    # "Corrected TC-101 attached": with this invoice's own number, the word "invoice" isn't needed.
+    by_number = re.compile(rf"\b(?:corrected|revised|amended)\s+(?:#\s?)?(?:{cancelled.pattern(invoice.number).pattern})", re.I) if len(invoice.number) >= 3 else None
+    return any((_CORRECTED.search(one) or by_number and by_number.search(one)) and not _NOT_YET.search(one) for one in said)
 
 
 def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozenset[str]:
@@ -1287,6 +1289,7 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
             made = bill["counted"] and bill["_corrects"] and not bill["note"]
             if made and any(bill["_from"] and bill["_from"] == place for number, found in done.items() if _made_from(key, number) for place, _sha256, _names in found):
                 bill["note"] = "You marked the invoice this one corrects done: check it isn't paid already"
+    _say_replaced_by_another_number(store, bills, by_number)
     # "GC-1180R" beside "GC-1180": the retainage on it, or GC-1180 again, corrected. The invoice says which, or nobody does.
     _mark_balances_that_only_mention(store, bills)
     families: dict[str, list[str]] = defaultdict(list)
@@ -1477,6 +1480,24 @@ def copies_by_email(store: Store, settings: Settings, today: date) -> dict[str, 
 def copy_emails(store: Store, settings: Settings, today: date) -> set[str]:
     """The emails that bring a bill that is another copy: the only ones whose tasks ``copies`` says anything of."""
     return {email_id for email_id, _key in _copy_bills(store, settings, today)}
+
+
+def _say_replaced_by_another_number(store: Store, bills: list[dict[str, Any]], by_number: dict[str, list[dict[str, Any]]]) -> None:
+    """"This replaces invoice TC-100" on TC-101: TC-100 says so. Both stay in the total, as which one is owed is yours
+    to check."""
+    for newer in bills:
+        if not (newer["_corrects"] and newer["counted"] and newer["_from"]):
+            continue
+        mine = invoice_key(newer["invoice"]) or ""
+        for number in newer["_replaces"]:
+            if not mine or number == mine or _made_from(mine, number):
+                continue  # the same number, or an ending on it, is said below
+            for bill in by_number.get(number, ()):
+                if (bill["counted"] and bill["_from"] == newer["_from"] and bill["received_at"] < newer["received_at"] and not invoices.other_customer(newer["_for"], bill["_for"])
+                        and bill["id"] not in store.different_bills(newer["id"])):
+                    came = date.fromisoformat(newer["received_on"])
+                    said = f"{newer['invoice']} of {came:%b} {came.day} says it replaces this one: check which to pay"
+                    bill["note"] = ". ".join(part for part in (bill["note"], said) if part)
 
 
 def _takes_the_place(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str]) -> bool:
