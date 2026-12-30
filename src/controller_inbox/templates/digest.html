@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_nothing.html" import nothing %}
 {% from "_level.html" import level, focus_edge, edge_class, check_first %}
 {% block title %}Daily digest · CloseDesk{% endblock %}
 {% block heading %}Daily digest{% endblock %}
@@ -135,6 +136,6 @@
   <pre class="body">{{ digest.markdown }}</pre>
 </details>
 {% else %}
-<p class="muted">No digest yet. Click <b>Process new mail</b> on the Today page, or rebuild.</p>
+{% call nothing("No digest yet.") %}Click <b>Process new mail</b> on the Today page, or rebuild.{% endcall %}
 {% endif %}
 {% endblock %}

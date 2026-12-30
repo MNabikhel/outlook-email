@@ -1074,6 +1074,23 @@ def test_a_printed_list_has_its_amounts(desk, page):
         assert "$48,500.00" in text and "FILES" in text.upper() and "Search all mail" not in text, paper
 
 
+def test_sums_on_paper_can_be_searched_and_line_up(desk, page):
+    """The figures of even width come out of the PDF of some fonts as marks no search finds."""
+    import io
+
+    from pypdf import PdfReader
+
+    page.emulate_media(media="print")
+    for path in ("/bills", "/coding?status=all", "/inbox"):
+        page.goto(desk.url + path)
+        text = "".join(sheet.extract_text() for sheet in PdfReader(io.BytesIO(page.pdf(format="Letter"))).pages)
+        assert "$12,850.00" in text, path
+        columns = page.eval_on_selector_all(
+            "table.mail", "all => all.map((t) => [...t.querySelectorAll('.num')].map((c) => getComputedStyle(c).textAlign))"
+        )
+        assert columns and all(set(column) == {"right"} for column in columns), (path, columns)
+
+
 def test_a_list_printed_sideways_has_every_row(desk, page):
     import io
 

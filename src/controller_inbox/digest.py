@@ -861,32 +861,33 @@ def render_html(payload: dict[str, Any]) -> str:
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>CloseDesk digest {payload['date']}</title>
   <style>
-    body {{ font-family: Georgia, 'Times New Roman', serif; background:#f4f1ea; color:#1b241b; margin:0; }}
+    body {{ font-family: Georgia, 'Times New Roman', serif; background:#f6f4ef; color:#18283b; margin:0; line-height:1.4; }}
     main {{ max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; overflow-wrap: anywhere; }}
     h1 {{ font-size: 28px; margin: 0 0 4px; }}
-    .lede {{ color:#4c584c; margin: 0 0 20px; font-size: 18px; }}
-    h2 {{ font-size:19px; border-bottom:1px solid #d9d1c3; padding-bottom:6px; margin-top:30px; }}
+    .lede {{ color:#4b5767; margin: 0 0 20px; font-size: 18px; }}
+    h2 {{ font-size:19px; border-bottom:1px solid #d8cfbd; padding-bottom:6px; margin-top:30px; }}
     h3 {{ font-size:15px; margin: 18px 0 4px; font-family: system-ui, sans-serif; }}
-    h3 small {{ color:#6a746a; font-weight: normal; }}
+    h3 small {{ color:#4b5767; font-weight: normal; }}
     ul.list, ol.focus {{ list-style:none; padding:0; margin: 0; }}
     ul.list li {{ padding:3px 0; margin:0; font-size:15px; }}
-    ul.list li span, ol.focus span {{ color:#4c584c; font-size:13px; font-family: system-ui, sans-serif; }}
+    ul.list li span, ol.focus span {{ color:#4b5767; font-size:13px; font-family: system-ui, sans-serif; }}
     ol.focus span {{ display:block; }}
     ol.focus li {{ display:flex; gap:10px; padding:5px 0; margin:0; border-bottom:1px solid #e6dfd2; }}
     ol.focus li > div {{ min-width: 0; }}
-    .rank {{ font-size: 17px; min-width: 22px; color:#1f5130; }}
-    .tag {{ display:inline-block; margin-left:8px; font-style:normal; font-size:12px; font-family: system-ui, sans-serif;
-            padding:1px 8px; border-radius: 10px; background:#e7efe5; color:#1f5130; }}
-    .empty {{ color:#6a746a; font-style:italic; }}
-    .alert {{ padding:4px 14px 10px; margin-top: 16px; }}
+    .rank {{ font-size: 17px; min-width: 22px; color:#1b365d; }}
+    .tag {{ display:inline-block; margin-left:8px; font-style:normal; font-size:12.5px; font-weight:600; font-family: system-ui, sans-serif;
+            padding:1px 8px; border-radius: 4px; background:#dfe6f0; color:#1b365d; }}
+    .empty {{ color:#4b5767; font-style:italic; }}
+    .alert {{ padding:4px 16px 12px; margin-top: 16px; border-radius: 8px; }}
 {COLORS_CSS}
     .alert h2 {{ margin-top: 12px; }}
     .alert ul.list li, .alert ul.list li span {{ color: inherit; }}
-    .stats {{ color:#4c584c; font-family: system-ui, sans-serif; font-size: 13px; }}
+    .stats {{ color:#4b5767; font-family: system-ui, sans-serif; font-size: 13px; }}
     /* A normal day on one sheet. */
     @media print {{
       @page {{ margin: 12mm 14mm; }}
-      body {{ background:none; }}
+      body {{ background:none; color:#000; }}
+      .lede, .empty, .stats, h3 small, ul.list li span, ol.focus span {{ color:#333; }}
       main {{ max-width:none; padding:0; }}
       h1 {{ font-size:20px; }}
       .lede {{ font-size:14px; margin-bottom:8px; }}
@@ -899,7 +900,7 @@ def render_html(payload: dict[str, Any]) -> str:
       .alert h2 {{ margin-top:6px; }}
       .empty {{ font-size:12px; margin:2px 0; }}
       .snapshot {{ display:none; }}
-      .stats {{ font-size:11px; margin:10px 0 0; padding-top:4px; border-top:1px solid #d9d1c3; }}
+      .stats {{ font-size:11px; margin:10px 0 0; padding-top:4px; border-top:1px solid #d8cfbd; }}
     }}
   </style>
 </head>

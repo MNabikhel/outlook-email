@@ -77,8 +77,8 @@ MEANING_RULES = {
     "classic": [
         ("table.mail tr.critical", "box-shadow", "--imp-critical"),
         ("table.mail tr.high", "box-shadow", "--imp-high"),
-        (".pill.critical", "background", "--imp-critical"),
-        (".pill.high", "background", "--imp-high-fill"),
+        (".pill.critical::before", "background", "--imp-critical"),
+        (".pill.high::before", "background", "--imp-high-fill"),
         (".pill.item-level.critical", "color", "--danger"),
         (".pill.item-level.held", "color", "--danger"),
         (".pill.item-level.high", "color", "--warn"),
@@ -88,10 +88,10 @@ MEANING_RULES = {
         (".tag.caution", "color", "--warn"),
         (".flag.fraud_risk", "background", "--danger"),
         (".flag.do_not_process", "background", "--danger"),
-        (".flag.duplicate_invoice", "background", "--warn"),
-        (".flag.missing_attachment", "background", "--warn"),
-        (".flag.payment_caution", "background", "--warn"),
-        (".flag.bank_change_caution", "background", "--warn"),
+        (".flag.duplicate_invoice", "color", "--warn"),
+        (".flag.missing_attachment", "color", "--warn"),
+        (".flag.payment_caution", "color", "--warn"),
+        (".flag.bank_change_caution", "color", "--warn"),
         (".panel.alert", "background", "--danger"),
         (".panel.alert", "border-color", "--danger-deep"),
         (".focus-item.fraud", "border-left-color", "--danger"),
@@ -214,10 +214,10 @@ def test_default_levels_stay_apart(ui, theme):
         assert pm.delta_e(medium, low) >= 15 and pm.delta_e(medium, high) >= 34, (medium, high, low)
 
 
-# The Medium pill and the High and Low pills beside it: the classic Inbox's Importance column, and an email's
+# The Medium pill and the High and Low pills beside it (in the classic Inbox's Importance column, their marks), and an email's
 # importance in the workspace. (Medium, High, Low.)
 MEDIUM_PILLS = {
-    "classic": (".pill.medium", ".pill.high", ".pill.low"),
+    "classic": (".pill.medium::before", ".pill.high::before", ".pill.low::before"),
     "workspace": (".pill", ".pill.imp-high", ".pill.imp-low"),
 }
 
@@ -335,7 +335,7 @@ def test_the_classic_amber_stands_apart_from_the_colours_beside_it():
         assert rule(".tag.due_soon", "box-shadow") == rule(".tag.due_week", "box-shadow")
         pairs = {
             "the due-today tag / due later this week": (rule(".tag.due_today", "background"), rule(".tag.due_week", "box-shadow")),
-            "the High pill / the model's flags": (rule(".pill.high", "background"), rule(".flag.needs_model", "background")),
+            "the High pill / the model's flags": (rule(".pill.high::before", "background"), rule(".flag.needs_model", "background")),
             "AP coding: Suggested / No code found": (rule(".coding-state.suggested", "background"), rule(".coding-state.unmatched", "background")),
             "AP coding: their words": (rule(".coding-state.suggested", "color"), rule(".coding-state.unmatched", "color")),
         }
@@ -399,14 +399,16 @@ def test_the_classic_chat_tells_a_correction_from_a_figure_to_check():
 def test_a_payment_to_check_first_is_flagged_in_the_amber_of_a_warning():
     """The classic lists showed "Payment Caution" in the same plain beige as any other label, beside the red of a
     held email's flags; the workspace shows it as an amber "Check before paying", and the fraud check as an amber
-    Caution."""
+    Caution. In the amber of warning words, in a box; a plain label is grey words with none."""
+    css = pm.CLASSIC_CSS
+    assert pm.rule_value(css, ".flag", "background") is None, "a plain label has no box"
     for colors in ("standard", "color-blind"):
         tokens = pm.classic(colors)
-        plain = pm.rule_colour(pm.CLASSIC_CSS, ".flag", "background", tokens)
+        plain = pm.rule_colour(css, ".flag", "color", tokens)
         for flag in ("payment_caution", "bank_change_caution"):
-            fill = pm.rule_colour(pm.CLASSIC_CSS, f".flag.{flag}", "background", tokens)
-            assert fill == tokens["--warn"], (colors, flag, fill)
-            assert min(pm.delta_e(fill, plain, vision) for vision in pm.VISIONS) >= 20, (colors, flag)
+            words, box = (pm.rule_colour(css, f".flag.{flag}", prop, tokens) for prop in ("color", "background"))
+            assert (words, box) == (tokens["--warn"], tokens["--warn-soft"]), (colors, flag, words, box)
+            assert min(pm.delta_e(words, plain, vision) for vision in pm.VISIONS) >= 20, (colors, flag)
 
 
 @pytest.mark.parametrize(("ui", "colors", "theme"), pm.LOOKS)
