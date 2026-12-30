@@ -315,7 +315,7 @@ def _python() -> Check:
 def _optional(settings, *, database: bool = True) -> list[Check]:
     import importlib.util
 
-    from controller_inbox import ocr, outlook_desktop, vision
+    from controller_inbox import ocr, outlook_desktop, outlook_found, vision
 
     found = []
     engine = ocr.engine_name()
@@ -336,7 +336,10 @@ def _optional(settings, *, database: bool = True) -> list[Check]:
     if importlib.util.find_spec("camelot") is None:
         found.append(Check(NOTE, "PDF tables: read by the built-in reader only (the second reader, Camelot, isn't installed)"))
     if sys.platform == "win32":
+        here = outlook_found.look()  # looked up in Windows: Outlook isn't opened
         why = outlook_desktop.available()
+        if here.windows and (not here.classic or here.blocked or here.set_up is False):
+            why = " ".join(filter(None, outlook_found.say(here)))
         if why or database:  # when it was last synced is read from the database
             found.append(Check(NOTE, f"Classic Outlook: {why}") if why else _outlook_sync(settings))
     try:

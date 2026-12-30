@@ -485,6 +485,7 @@ src/controller_inbox/
   graph_sign_in.py  Signing in to Microsoft 365 from Settings, with a code typed at Microsoft
   outlook_desktop.py Classic Outlook on this Windows computer, read only (COM)
   outlook_found.py  Which Outlook is on this computer and whether it can be read, without going near its mail
+  outlook_state.py  How the connection to Outlook stands, in one answer (/api/setup/outlook): not here, needs a yes, reading, connected, closed
   outlook_sync.py   Copies mail from classic Outlook in, and keeps the copies in step with it
   folder_mail.py    Drop folder: .msg / .eml / loose files, inbox/failed
   mail_identity.py  Whether a message is already stored, however it came in, and the id it is filed under
