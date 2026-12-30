@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import time
+import types
 
 import pytest
 
-from helpers import in_time
+import helpers
+from helpers import fine_clock, in_time, may_be_slow
 
 
 @pytest.fixture
@@ -49,3 +51,36 @@ def test_what_runs_away_with_the_length_or_is_far_too_slow_fails(computer, secon
     work, _ = computer(seconds, remembers=remembers)
     with pytest.raises(AssertionError):
         in_time(work, 200_000, 2)
+
+
+@pytest.mark.parametrize("system", ["win32", "darwin", "linux"])
+def test_the_clock_for_short_readings_is_one_of_pythons_own(monkeypatch, system):
+    # One written in Python gives other threads their turn in the middle of the profiler's work, and Python crashed.
+    monkeypatch.setattr(helpers.sys, "platform", system)
+    assert isinstance(fine_clock(), types.BuiltinFunctionType)
+
+
+def test_the_clock_for_short_readings_moves_in_steps_far_shorter_than_one():
+    # Windows' usual one stands still for 16 thousandths of a second, and says it doesn't.
+    clock, steps = fine_clock(), []
+    for _ in range(5):
+        began = clock()
+        while (now := clock()) == began:
+            pass
+        steps.append(now - began)
+    assert 0 < min(steps) < 0.001
+
+
+@pytest.mark.parametrize("size", [120_000, 200_000, 400_000])
+def test_only_what_runs_away_is_read_in_full(monkeypatch, size):
+    now = [0.0]  # each reading takes exactly as long as it says
+    monkeypatch.setattr(helpers, "fine_clock", lambda: lambda: now[0])
+
+    def evenly(words):
+        now[0] += len(words) * 1e-6
+
+    def runs_away(words):
+        now[0] += len(words) * 1e-6 + (len(words) / 200_000) ** 2 * 5
+
+    assert not may_be_slow("evenly", evenly, "x", size)
+    assert may_be_slow("runs away", runs_away, "x", size)

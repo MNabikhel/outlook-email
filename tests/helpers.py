@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import cProfile
 import json
+import sys
 import time
 
 # The header CloseDesk's own pages send with every request; the JSON API refuses requests without it.
@@ -48,9 +49,20 @@ def in_time(work, size: int, limit: float) -> None:
 LONG = 12
 
 
+def fine_clock():
+    """The clock for places that take thousandths of a second: this program's own working time. On Windows that one moves
+    64 times a second (and says it is finer), so a short reading took nothing or a whole step: nearly every wording
+    looked as if it ran away, and was read in full for minutes. There it is the time of day to the millionth: what other
+    programs got counts too, but only ever adds (see ``least``).
+
+    It has to be one of Python's own clocks. One written in Python lets another thread have its turn while it is asked,
+    the profiler counts that thread too, and Python crashed for it."""
+    return time.perf_counter if sys.platform == "win32" else time.process_time
+
+
 def time_by_place(read, words: str) -> dict:
     """The seconds spent in each function, and in each one that a function calls (a pattern's search, say)."""
-    profile = cProfile.Profile(time.process_time)  # not the time given to other programs
+    profile = cProfile.Profile(fine_clock())
     profile.runcall(read, words)
     spent: dict = {}
     for entry in profile.getstats():

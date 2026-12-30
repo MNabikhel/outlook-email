@@ -357,9 +357,9 @@ _PER_TEST = {"data_dir", "inbox_dir"}
 @contextmanager
 def _apart():
     """For a mailbox read once for many tests. A session or module fixture is set up before a test's own fixtures, so
-    nothing a test patches can reach it; the environment, the graphics card and the table finder are kept as the
-    autouse fixtures above keep them for a test. Yields what to patch with while reading."""
-    from controller_inbox import memo, model_roles, table_finder
+    nothing a test patches can reach it; the environment, the graphics card, the table finder and the wait for a new file
+    are kept as the autouse fixtures above keep them for a test. Yields what to patch with while reading."""
+    from controller_inbox import folder_mail, memo, model_roles, table_finder
 
     with pytest.MonkeyPatch.context() as patch:
         for key in list(os.environ):
@@ -375,6 +375,7 @@ def _apart():
         patch.setattr(table_finder, "_download", refuse)
         patch.setattr(table_finder, "_session", None)
         patch.setattr(Store, "_opened", _opened_without_waiting_for_the_disk)
+        patch.setattr(folder_mail, "SETTLE_PROBE_SECONDS", 0)
         memo.clear_all()
         yield patch
         memo.clear_all()
