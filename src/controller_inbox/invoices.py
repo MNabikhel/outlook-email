@@ -136,13 +136,9 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
         days = sorted(day for _number, _amount, day in apart if day)
         return replace(fields, several=len(apart), payable=round(sum(amount for _number, amount, _day in apart), 2), amount_unsure=False,
                        invoice_numbers=[number for number, _amount, _day in apart], due_dates=days or fields.due_dates)
-    if fields.payable is not None or fields.amount_unsure or fields.several or fields.taught.get("total"):
+    if fields.payable is not None or fields.several or fields.taught.get("total") or len({amount for amount in fields.amounts if amount not in fields.not_owed}) < 2:
         return fields
     text = said if mail_asks.handed_on(subject, said) else own_words(said)
-    if plain_bills.unclear(text):
-        return replace(fields, payable=None, amount_unsure=True)  # what it asks for can't be read whole: no other figure is it
-    if len({amount for amount in fields.amounts if amount not in fields.not_owed}) < 2:
-        return fields
     amount, how = plain_bills.amount_said(text)
     if how != "owed" or amount is None:
         amount = own_amount(fields, text, plain=True)

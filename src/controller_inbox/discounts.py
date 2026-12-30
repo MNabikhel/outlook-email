@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_DOWN, Decimal
 
-from controller_inbox import invoices, money
+from controller_inbox import invoices
 from controller_inbox.extract import parse_due_date, reads_day_first
 from controller_inbox.patterns import when_used
 
@@ -269,7 +269,6 @@ def could_offer(text: str, received: date) -> bool:
 def read(text: str, *, received: date, dated: date | None, total: float | None) -> Offer | None:
     """The early-payment offer a bill's words make, or None: none, or two that differ. ``dated``: the invoice's own date
     where it prints one; ``total``: what it comes to."""
-    text = money.with_commas(text)
     if not mentions(text) or _ALREADY_OFF.search(text):
         return None
     day_first = reads_day_first(text, received)

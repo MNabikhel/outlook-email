@@ -34,11 +34,11 @@ _MARKED = (
     r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
     r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
 )
-# A sum never starts inside a longer figure: not after "1," of "1,20,000", or "4'" of "4'500".
-_NOT_INSIDE = r"(?<!\d)(?<!\d[.,'\u2019])"
+# A sum never starts inside a longer figure: not after "1," of "1,20,000".
+_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])"
 # With a dollar sign, cents or a thousands mark; or (after a word that says it is money) any whole number of dollars.
 _SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
-_ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,'\u2019]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
+_ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
 # Between a word and its sum: a colon, dots, a word or two of its own.
 _THEN = r"(?:[ \t]*\([^()\n]{1,20}\))?[ \t]*(?:(?:is|was|are|of|now|just|only|still|at|to|for|comes|came|the|you|a|total|today)\b[ \t]*){0,4}[:=|.\u2013\u2014_\t -]*"
 _BY_A_DAY = r"[ \t]*(?:(?:by|on|before)\b[ \t:]*)?[^$\n]{3,24}?"
@@ -244,33 +244,9 @@ def amount_owed(text: str) -> float | None:
     return amount_said(text)[0]
 
 
-# A sum no mail asks for, put where a figure can't be read whole, to see whether that figure is the one owed.
-_STAND_IN = "$9,999,999,999.99"
-_STOOD = 9_000_000_000.0
-
-
-def _stand_in(text: str) -> str:
-    return text.replace(money.UNREAD, _STAND_IN)
-
-
-def unclear(text: str) -> bool:
-    """Whether what is owed is, or may be, a figure that can't be read whole ("$5k", "$1,200 000")."""
-    whole = money.with_commas(_straight(text)[:MOST])
-    if money.UNREAD not in whole:
-        return False
-    stood = _amount_said(_stand_in(whole))[0]
-    return stood is not None and (stood >= _STOOD or stood != _amount_said(whole)[0])
-
-
 def amount_said(text: str) -> tuple[float | None, str]:
-    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is).
-    None where the sum can't be read whole: no other sum beside it is taken in its place."""
-    if unclear(text):
-        return None, ""
-    return _amount_said(money.with_commas(_straight(text)[:MOST]))
-
-
-def _amount_said(whole: str) -> tuple[float | None, str]:
+    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is)."""
+    whole = money.with_commas(_straight(text)[:MOST])
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
     def some(*patterns: re.Pattern[str]) -> list[float]:
@@ -462,7 +438,7 @@ _ASKS_FOR_MONEY = when_used(r"\b(?:pay|paid|(?<!you )checks?|cheques?|payment|ba
 class PlainBill:
     """A bill that is only said: what is owed, and whether it is a statement or a reminder of one."""
 
-    amount: float | None  # None: they want paying, and the sum can't be read whole
+    amount: float
     reminds: bool = False
     due: str = ""  # the day it is wanted by, when asked_sums.py read it, with the number it goes by
     number: str = ""
@@ -623,8 +599,7 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
     ``asked``: a colleague who passes it on asks to have it paid."""
     if not own.strip() or not re.search(r"\d", own):
         return None
-    own = money.with_commas(own[: 4 * MOST])  # what says that it is paid, or pays itself, is looked for further on than the sum
-    subject = money.with_commas(subject)
+    own = own[: 4 * MOST]  # what says that it is paid, or pays itself, is looked for further on than the sum
     text = _straight(own)[:MOST]
     said = _DEPOSIT_IN.sub(" ", _FINE.sub(" ", f"{_straight(subject)}\n{text}"))
     deposit = _deposit(f"{_straight(subject)}\n{text}")
@@ -684,7 +659,7 @@ def of_paper(subject: str, own: str, name: str, text: str) -> PlainBill | None:
     if not (_BRINGS_BILL.search(letter) or _wants_paying(own) or re.search(r"\b(?:bill|charges|statement)\b", f"{letter}\n{head}", re.IGNORECASE)):
         return None
     amount = amount_owed(text)
-    return PlainBill(amount, reminds(subject, own)) if amount or unclear(text) else None
+    return PlainBill(amount, reminds(subject, own)) if amount else None
 
 
 def _asked(subject: str, own: str, as_of: date | None) -> PlainBill | None:
@@ -701,27 +676,11 @@ def _asked(subject: str, own: str, as_of: date | None) -> PlainBill | None:
 def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = None) -> PlainBill | None:
     """The bill an email is, in its sender's words, or, when a colleague passes one on to be paid (or with nothing said), in
     those of the email under theirs. What a colleague says they are owed themselves is no vendor's bill. ``as_of``: the day
-    it was sent.
-
-    A bill whose figure can't be read whole ("$5k", "$1 ,200") is one all the same, with no sum."""
-    from controller_inbox.classify import normalize_text
+    it was sent."""
+    from controller_inbox import asked_sums
+    from controller_inbox.classify import normalize_text, own_words
 
     subject, text = money.with_commas(normalize_text(subject)), money.with_commas(normalize_text(body))
-    found = _in_mail(subject, text, colleague=colleague, as_of=as_of)
-    if money.UNREAD not in subject + text:
-        return found
-    stood = _in_mail(_stand_in(subject), _stand_in(text), colleague=colleague, as_of=as_of)
-    if stood is None:
-        return found and replace(found, amount=None, several=0)
-    if found and stood.amount == found.amount and found.amount < _STOOD:
-        return found
-    return replace(stood, amount=None, several=0)
-
-
-def _in_mail(subject: str, text: str, *, colleague: bool, as_of: date | None) -> PlainBill | None:
-    from controller_inbox import asked_sums
-    from controller_inbox.classify import own_words
-
     own = own_words(text)
     if not colleague:
         fields = asked_sums.laid_out(subject, _straight(own)[:MOST], as_of=as_of) if as_of else None
@@ -742,10 +701,7 @@ def _in_mail(subject: str, text: str, *, colleague: bool, as_of: date | None) ->
 
 def with_bill(fields: ExtractedFields, bill: PlainBill, own: str, *, as_of: date) -> ExtractedFields:
     """An email's fields with the sum it says is owed, unless its papers or you say another, and the day it wants it by."""
-    if not fields.taught.get("total") and bill.amount is None:
-        if fields.payable is None or not fields.invoice_numbers:
-            fields = replace(fields, payable=None, payable_in_file=False, amount_unsure=True, several=0)
-    elif not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
+    if not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
         others = [amount for amount in fields.amounts if amount != bill.amount]
         from controller_inbox import part_payments
 
