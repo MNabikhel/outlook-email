@@ -22,7 +22,6 @@ from controller_inbox.config import Settings
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
-COMING = {"starting", "downloading", "loading"}
 READY = {"ready", "elsewhere"}
 NEVER = {"off", "not_installed"}  # CloseDesk is used without a model: nothing waits for one
 WAIT_HOURS = 12
