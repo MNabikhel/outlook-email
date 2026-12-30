@@ -686,6 +686,7 @@ def merged_files(
     """An email's fields: what its own text says (``fields``) and what each file adds, with the number it goes by
     first. A credit memo goes by its own number, unless it came with an invoice. The amount is what its invoice files
     come to (``invoices.sum_up``); ``before`` are the files that ``fields`` hold already."""
+    files = invoices.in_full(files, fields.invoice_numbers)
     every = [*((att, att.document_type) for att in before or []), *files]
     billed = any(document_type == DocumentType.AP_INVOICE for _att, document_type in every)
     for att, document_type in files:

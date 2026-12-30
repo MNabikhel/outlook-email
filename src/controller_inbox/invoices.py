@@ -817,12 +817,38 @@ def of(files: Files, fields: ExtractedFields, body: str, received: date) -> list
     return [replace(first, credits=tuple(credits.values())), *rest] if credits else [first, *rest]
 
 
+_ENDS_IN_DIGITS = when_used(r"\d[\d-]{2,}\d$")
+
+
+def number_in_full(att: AttachmentRecord, numbers: Iterable[str]) -> str:
+    """The number the email gives in full (``numbers``) for a file that has a part of it in its name and prints none:
+    "Invoice-10051.pdf" beside "INV-2026-10051". "" when the file says a number itself, or it could be more than one."""
+    own = att.extracted_fields
+    if len(own.invoice_numbers) != 1 or own.taught.get("invoice_number") or not (tail := _ENDS_IN_DIGITS.search(short := own.invoice_numbers[0])):
+        return ""
+    digits, letters = tail.group(), re.match(r"[A-Za-z]*", short).group().lower()
+    if digits not in att.filename or digits in (att.extracted_text or "").replace(att.filename, ""):
+        return ""
+    longer = {invoice_key(number): number for number in numbers if invoice_key(number) != invoice_key(short) and re.search(rf"(?<!\d){re.escape(digits)}$", number) and number.lower().startswith(letters)}
+    return longer.popitem()[1] if len(longer) == 1 else ""
+
+
+def in_full(files: Files, numbers: Iterable[str]) -> Files:
+    """The invoice files, each going by its number as the email writes it in full (``number_in_full``)."""
+    numbers = list(numbers)
+    return [
+        (replace(att, extracted_fields=replace(att.extracted_fields, invoice_numbers=[full])), kind) if kind == DocumentType.AP_INVOICE and (full := number_in_full(att, numbers)) else (att, kind)
+        for att, kind in files
+    ]
+
+
 def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> list[Invoice]:
     """The invoices an email brings: one for each of its invoice files with a number of its own, one for each without
     a number that comes to another amount, and one for each invoice inside a file that holds several. ``fields`` are the
     email's. An email whose files are no invoices, or that has none, is one invoice itself."""
     from controller_inbox.classify import own_words
 
+    files = in_full(files, fields.invoice_numbers)
     found, unread = _in_files(files, received)
     if not found:
         text = "\n".join([body, *(on_show(att.extracted_text or "") for att, _kind in files)])

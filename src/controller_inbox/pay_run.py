@@ -23,9 +23,10 @@ import hashlib
 import io
 import json
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Iterable
 from datetime import date
 from functools import lru_cache
+from itertools import permutations
 from typing import Any
 
 from controller_inbox import bills, fraud, usual
@@ -371,6 +372,23 @@ def _look(bill: dict[str, Any], row: dict[str, Any]) -> bool:
     return bool(row["checks"] or bill["cancelled"] or bill["paid_word"] or bill["later"] or bill["group"] == "old")
 
 
+def _one_ends_in_the_other(store: Store, open_bills: Iterable[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    """The bills that may be another one with its number cut short ("10051" and "INV-2026-10051"), each with that one's
+    number: one vendor's, with one amount and one due day."""
+    alike: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for bill in open_bills:
+        if bill["invoice"] and bill["vendor_key"] and bill["amount"] and bill["due"] and bill["counted"] and not bill["hold"]:
+            alike.setdefault((bill["vendor_key"], bill["amount"], bill["currency"], bill["due"]), []).append(bill)
+    found: dict[tuple[str, str], str] = {}
+    for same in alike.values():
+        for one, other in permutations(same[:50], 2):
+            short, whole = one["invoice"], other["invoice"]
+            if one["id"] != other["id"] and re.search(r"\d{4}$", short) and len(whole) > len(short) and re.search(rf"(?<!\d){re.escape(short)}$", whole, re.I) and other["id"] not in store.different_bills(one["id"]):
+                found.setdefault((one["id"], one["key"]), whole)
+                found.setdefault((other["id"], other["key"]), short)
+    return found
+
+
 class _Now:
     """Bills to pay and the runs as they are at this moment."""
 
@@ -382,6 +400,7 @@ class _Now:
         # Whoever approves sees only the run's page: an amount far from the vendor's others is said there too.
         usual.attach(store, settings, list(self.open.values()), today)
         self.off = {(bill["id"], bill["key"]): bill for bill in bills.taken_off(store, settings, today)}
+        self.twins = _one_ends_in_the_other(store, self.open.values())
         self.numbers = tuple({bill["invoice"] for bill in self.open.values() if bill["invoice"]})
         self.codings = store.cost_codings_for(list({email_id for email_id, _key in self.open}))
         # The bills of paid runs, by number: asked for again, perhaps by an email that came since.
@@ -438,6 +457,8 @@ class _Now:
         """A bill as the run ``n`` has it, or a new one (None)."""
         coding = self.codings.get(bill["id"], {}) if bill["codes"] else {}
         row = _row(bill, coding, self.paid_before(bill), self.numbers)
+        if twin := self.twins.get((bill["id"], bill["key"])):
+            row["checks"].append(no_bank(f"{twin} is to be paid too, with the same amount and due day: check it isn't the same invoice", (bill["invoice"], twin), self.numbers))
         if other := self.in_another(bill, n):
             row["checks"].append(other)
         return row
