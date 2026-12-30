@@ -14,6 +14,7 @@ Mail held as possible payment fraud is neither compared nor compared with, nor i
 
 from __future__ import annotations
 
+import copy
 import re
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
@@ -49,6 +50,7 @@ _COUNTS = ("no", "one", "two", "three", "four", "five", "six", "seven", "eight",
 
 _CHARGES = memo.LRU(8_000)
 _VENDORS = memo.LRU(2_000)
+_NOTES = memo.LRU(4_000)
 
 # Words by which a bill says that it is another sort than the vendor's usual one, or why it is another amount. A sort
 # counts only when the earlier bills don't have it: "a late fee of 1.5% applies" at every bill's foot says nothing.
@@ -247,32 +249,53 @@ def _read(store: Store, settings: Settings, email: EmailRecord, near: Any, ours:
 
 def charged(store: Store, settings: Settings, key: str) -> list[Charge]:
     """What one vendor (vendors.py) billed, done or not, of its latest ``MOST_READ`` emails: what you marked "Not a bill" left out."""
-    word, mail = store.bills_word()
+    return _of_vendors(store, settings, [key], store.bills_word())[key]
 
-    def read() -> list[Charge]:
+
+def _of_vendors(store: Store, settings: Settings, keys: Collection[str], word: tuple[str, str]) -> dict[str, list[Charge]]:
+    """``charged`` of several, read together. Kept under the database's words (``Store.bills_word``) for as long as they stay."""
+    place = (str(store.path), str(settings.tz), settings.mailbox)
+    found = {key: _VENDORS.get((*place, word[1], key)) if word[1] else None for key in keys}
+    if new := [key for key, kept in found.items() if kept is None]:
         known, ours, near = vendor_page.index(store, settings), company.ours(store, settings), bills.held_near(store)
-        ids = [head.id for head in known.of_key.get(key, ()) if head.brings and head.id not in known.passed][:MOST_READ]
-        return [one for email in store.get_emails(ids).values() for whose, one in _of_email(store, settings, email, near, ours, known.sent) if whose == key]
+        ids = {key: [head.id for head in known.of_key.get(key, ()) if head.brings and head.id not in known.passed][:MOST_READ] for key in new}
+        emails = store.get_emails([one for some in ids.values() for one in some])
+        for key in new:
+            found[key] = [one for one_id in ids[key] if one_id in emails for whose, one in _of_email(store, settings, emails[one_id], near, ours, known.sent) if whose == key]
+            if word[1]:
+                _VENDORS.put((*place, word[1], key), found[key])
+    marks = store.bill_marks([one.id for some in found.values() for one in some])
+    off = {(email_id, bill) for email_id, marked in marks.items() for bill, mark in marked.items() if mark["mark"] == "not_bill"}
+    return {key: [one for one in some if not {one.ref, (one.id, invoices.WHOLE_EMAIL)} & off] for key, some in found.items()}
 
-    def left() -> list[Charge]:
-        found = _VENDORS.get_or((str(store.path), mail, key, str(settings.tz), settings.mailbox), read) if mail else read()
-        marks = store.bill_marks(list({one.id for one in found}))
-        off = {(email_id, bill) for email_id, marked in marks.items() for bill, mark in marked.items() if mark["mark"] == "not_bill"}
-        return [one for one in found if not {one.ref, (one.id, invoices.WHOLE_EMAIL)} & off]
 
-    return _VENDORS.get_or((str(store.path), word, key, str(settings.tz), settings.mailbox, "marked"), left) if word else left()
-
-
-def attach(store: Store, settings: Settings, rows: Iterable[dict[str, Any]], today: date) -> None:
+def attach(store: Store, settings: Settings, rows: Collection[dict[str, Any]], today: date) -> None:
     """Give each bill of Bills to pay its ``unusual``: what is said of its amount, with the earlier bills; None when there
     is nothing to say, as of one held, done, not added up or long past due."""
-    done = store.done_ids()
+    done, word = store.done_ids(), store.bills_word()
+    ask = []
     for bill in rows:
         bill["unusual"] = None
-        if bill["vendor_key"] and bill["id"] not in done and bill["amount"] and bill["counted"] and not (bill["locked"] or bill["mark"] or bill["via"] or bill["pay_app"]) and bill["group"] != "old":
-            every = charged(store, settings, bill["vendor_key"])
-            if mine := next((one for one in every if one.ref == (bill["id"], bill["key"]) and one.amount == bill["amount"]), None):
-                bill["unusual"] = said(mine, every, today)
+        if (bill["vendor_key"] and bill["amount"] and bill["counted"] and not (bill["locked"] or bill["mark"] or bill["via"] or bill["pay_app"])
+                and bill["group"] != "old" and bill["id"] not in done):
+            key = (str(store.path), word, str(settings.tz), settings.mailbox, today, bill["id"], bill["key"], bill["amount"])
+            kept = _NOTES.get(key, ask) if word[0] else ask  # ``ask`` itself: not known yet
+            if kept is ask:
+                ask.append((key, bill))
+            else:
+                bill["unusual"] = copy.deepcopy(kept)
+    every = _of_vendors(store, settings, {bill["vendor_key"] for _key, bill in ask}, word) if ask else {}
+    for key, bill in ask:
+        theirs = every[bill["vendor_key"]]
+        mine = next((one for one in theirs if one.ref == (bill["id"], bill["key"]) and one.amount == bill["amount"]), None)
+        bill["unusual"] = said(mine, theirs, today) if mine else None
+        if word[0]:
+            _NOTES.put(key, copy.deepcopy(bill["unusual"]))
+
+
+def ready(store: Store, settings: Settings, today: date) -> None:
+    """Read the earlier bills once CloseDesk is open, so that Bills to pay opens as quickly the first time."""
+    attach(store, settings, [bill for group in bills.board(store, settings, today)["groups"] for bill in group["bills"]], today)
 
 
 SHOWN = 6
