@@ -970,6 +970,9 @@ function openSelected() {
   if (item) navigate(mailUrl(item.emailId));
 }
 
+/** Whether the open email was opened from a page that lists mail of its own: it goes back there, not on in a list. */
+const fromAPage = () => ["/app/month-end", "/app/vendor/", "/app/pay-run"].some((page) => openedFrom().startsWith(page));
+
 function closeEmail() {
   if (!S.route) return;
   if (S.route.file && S.email) {
@@ -992,7 +995,7 @@ function closeEmail() {
     // Opened from the daily digest: back to it, where it was being read.
     if (openedFrom().startsWith("/app/digest")) return history.back();
     // Opened from the month's list or a vendor's page: back to it, where it was being read.
-    if (["/app/month-end", "/app/vendor/", "/app/pay-run"].some((page) => openedFrom().startsWith(page))) return history.back();
+    if (fromAPage()) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");
@@ -1967,7 +1970,8 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
   if (onto) {
     // The keys were on the email that goes (its Done button): on the list, not nowhere.
     if (reader.contains(document.activeElement)) focusList();
-    navigate(mailUrl(onto), { replace: true });
+    if (fromAPage()) history.back();
+    else navigate(mailUrl(onto), { replace: true });
   }
   return () => {
     // Put back before it had gone (the change was refused at once): it doesn't go after all.
@@ -2154,6 +2158,7 @@ function setEmailDone(id, done, item = null) {
     // Its open tasks were done with it, or are open again: the open email shows them.
     changed() {
       emailChanged(id);
+      refreshPage(); // the run it was opened from, gone back to: its sum is another now
       if (bills) poll(); // the totals beside the list
     },
   });
@@ -2651,7 +2656,11 @@ function refreshData() {
   S.files.clear();
   refreshLists();
   refreshEmail();
-  // The two pages made from the mail that are neither a list nor an email.
+  refreshPage();
+}
+
+/** The pages made from the mail that are neither a list nor an email, as they are now. */
+function refreshPage() {
   if (S.route?.view === "month-end" && S.shown.startsWith("month-end:")) {
     keepMonth();
     showMonthEnd(S.route, { again: true, quiet: true });

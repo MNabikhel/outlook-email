@@ -6,9 +6,10 @@ gives it. A run only keeps which bills were chosen and what they said then, and 
 is shown: a bill that was paid elsewhere, put on hold, cancelled, corrected or held as possible payment fraud since, or
 that gives another amount now, is said to be so, isn't in the sum and isn't marked paid with the rest.
 
-What can be chosen is what Bills to pay adds up, and nothing else. Held mail is never offered, and is refused when it is
-asked for. A bill is in one open run at most, or it could be paid twice; the same invoice in two of them (a corrected
-one, another copy) says so in both. A bill with no amount can be in a run, is in no sum, and says so.
+What can be chosen is what Bills to pay adds up, and what is long past due, which says so. Held mail is never offered, nor
+an email that passes some on, and it is refused when it is asked for. A bill is in one open run at most, or it could be
+paid twice; the same invoice in two of them (a corrected one, another copy) says so in both. A bill with no amount can be
+in a run, is in no sum, and says so.
 
 The page is taken to a bank: no account number, payment link or pay-app address is on it, whatever the mail says
 (``no_bank``, which rather leaves out too much).
@@ -23,6 +24,7 @@ import json
 import re
 from collections.abc import Collection
 from datetime import date
+from functools import lru_cache
 from typing import Any
 
 from controller_inbox import bills, fraud
@@ -38,6 +40,9 @@ ABOUT = "It is a list on your computer: CloseDesk pays nothing and sends nothing
 USE_FILE = "Pay to the bank details you already have on file for each vendor, never to details in an email."
 HELD = "Now held as possible payment fraud: don't pay it. Check it by phone first"
 NO_AMOUNT = "No amount was read: write it in from the bill. It isn't in the total"
+LONG_AGO = f"Due more than {bills.OLD_DAYS} days ago: {bills.CHECK_PAID}"
+LONG_HERE = f"It came long ago and has no due day: {bills.CHECK_PAID}"
+NOT_FROM_HERE = "Set aside: do not pay from this list"
 NO_OK = "No one at your company has written an OK for it"
 GONE = "Its email isn't here any more"
 READ_AGAIN = "Its email was read again: choose the bill again"
@@ -63,7 +68,13 @@ _SAME = ("amount", "currency", "invoice", "vendor")
 # Characters nobody sees, which can stand inside a number or a link, and those a bill's own number is put away as below.
 _UNSEEN = when_used(r"[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff\ue000-\uf8ff]")
 # What may stand between the digits of one number.
-_GAP = r"(?: ?[-.,:;/_|~+*'()\u2010-\u2015] ?|[ \u00a0\u202f]{1,2})"
+_GAP = r"(?: ?[-.,:;/_|~+*'()=\\\u2010-\u2015\u00b7\u2022\u2219\u22c5\u203a\u30fb] ?|[#&]|[ \u00a0\u202f]{1,2})"
+# "ap(at)harbor [dot] example", "paypal[.]me", "ap @ harbor.example": written so that no program sees an address.
+_DOT_IN_WORDS = when_used(r"(?i)(?<=[A-Z0-9])\s?[\[({]\s?(?:\.|dot)\s?[\])}]\s?(?=[A-Z0-9])")
+_AT_IN_WORDS = when_used(
+    r"(?i)(?<=[A-Z0-9])(?:\s?[\[({]\s?(?:@|at)\s?[\])}]\s?|\s?@\s?|\sat\s(?=[A-Z0-9-]{1,63}\sdot\s))(?=[0-9-]{0,20}[A-Z][A-Z0-9-]{0,62}(?:\.|\s\.\s|\sdot\s)[A-Z])"
+)
+_SPACED_DOT = when_used(r"(?i)(@[A-Z0-9-]{1,63}|(?<![A-Z])pay\s?pal)\s(?:\.|dot)\s(?=[A-Z])")
 # How long an IBAN is, by its country.
 _IBAN_LONG = {
     "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29, "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22,
@@ -100,8 +111,13 @@ _SORT_AND_ACCOUNT = when_used(r"(?<!\d)\d\d([-/. ])\d\d\1\d\d[^\w\n]{0,3}(?:(?i:
 # A link, with its "https://" or without ("paypal.me/harbor"), and a site by its name alone where it says to pay there.
 _LINK = when_used(r"(?i)(?:(?<![A-Z0-9+])[A-Z][A-Z0-9+]{1,20}://|(?<![A-Z0-9])www\.|(?<![A-Z0-9@._-])(?:(?:[A-Z0-9-]{1,63}\.){0,8}[A-Z0-9-]{3,63}\.[A-Z]{2,24}|(?:t|wa|g|fb)\.[A-Z]{2,4})/)[^\s\"<>\u201d]+")
 _PAY_AT = when_used(
-    r"(?i)((?<![A-Z])(?:pay|paid|payment|payable|portal|link|click)(?:\s{1,3}(?:here|now|online|us|at|on|via|by|through|link|page|portal|is|it)(?![A-Z])){0,4}[\s:]{1,4})"
+    r"(?i)((?<![A-Z])(?:pay|paid|payment|payable|portal|link|click|settled?|settlement|remit|remittance)(?:\s{1,3}(?:here|now|online|us|at|on|via|by|through|link|page|portal|is|it)(?![A-Z])){0,4}[\s:]{1,4})"
     r"(?<![A-Z0-9])(?:[A-Z0-9-]{1,63}\.){1,8}(?!(?:pdf|docx?|xls[xm]?|csv|txt|png|jpe?g|gif|tiff?|heic|zip|html?|eml|msg)(?![A-Z]))[A-Z]{2,24}(?![A-Z0-9@])"
+)
+# A site named for paying ("harbor-pay.example", "pay.harbor.example"), whatever is written beside it.
+_PAY_SITE = when_used(
+    r"(?i)(?<![A-Z0-9.@_-])(?:[A-Z0-9-]{1,63}\.){0,4}(?:pay(?:ments?)?\.(?:[A-Z0-9-]{1,63}\.){1,4}|(?:[A-Z0-9]{1,30}-){1,4}pay(?:ments?)?\.(?:[A-Z0-9-]{1,63}\.){0,4}|pay(?:ments?)?(?:-[A-Z0-9]{1,30}){1,4}\.(?:[A-Z0-9-]{1,63}\.){0,4})"
+    r"(?!(?:pdf|docx?|xls[xm]?|csv|txt|png|jpe?g|gif|tiff?|heic|zip|html?|eml|msg)(?![A-Z]))[A-Z]{2,24}(?![A-Z0-9@-])"
 )
 # The ways to pay by an app, and an address after one: "Zelle ap@...", "Venmo: harbor-pack", "PayPal ID harbor".
 _APPS = (
@@ -113,12 +129,34 @@ _APP_ADDRESS = when_used(
     rf"(?i)({_APPS}(?:[\s:#=(]{{1,4}}(?:to|at|id|handle|username|user|tag|address|account|via|me|us)(?![A-Z0-9@.-])){{0,4}}[\s:#=(]{{1,4}})[^\s@,;]{{0,64}}@[^\s,;)]{{1,200}}"
     rf"|({_APPS}(?:\s{{0,2}}[:#=]\s{{0,2}}|(?:[\s:#=(]{{1,4}}(?:to|at|id|is|me|us|name|handle|username|user|tag|address)(?![A-Z0-9@.-])){{1,4}}[\s:#=(]{{1,4}}|\s{{1,3}}(?=[^\s,;)]{{0,60}}[-_.\d])))[^\s,;)\[\ue000-\uf8ff][^\s,;)]{{1,200}}"
 )
+# A name alone after one ("Venmo harborpack", "PayPal HarborPack"): one word that isn't one people write there ("PayPal
+# fees"). "Zelle Harbor Packaging" and "PayPal Canada" only say who.
+_AFTER_AN_APP = (
+    r"(?!(?i:fees?|invoices?|invoiced|payments?|payouts?|receipts?|refund(?:s|ed)?|transactions?|transfers?|transferred|statements?|accounts?|orders?|charge[sd]?|credits?|debits?|cards?|balances?|disputes?|checkout"
+    r"|business|process(?:ing|or|ed)|subscriptions?|activity|reports?|summary|settlements?|deposits?|sales|purchases?|integration|buttons?|links?|apps?|users?|username|working|capital|holdings|costs?|bills?|billing"
+    r"|request(?:s|ed)?|sent|received|accepted|approved|confirmed|confirmation|declined|available|allowed|paid|pays?|only|please|thanks|thank|okay|ok|instead|today|now|here|again|too|also|per|website|monthly|weekly|annual|yearly"
+    r"|yesterday|tomorrow|last|next|first|online|terms|money|details|address|email|notices?|reminders?|support|team|services?|merchants?|sellers?|buyers?|customers?|vendors?|suppliers?|options?|methods?|total|names?|handles?|tag|id|acct|amounts?|taxes"
+    r"|and|or|for|to|on|in|at|by|is|are|was|were|has|have|had|the|an|from|of|with|as|if|not|no|but|so|then|when|until|before|after|because|since|via|using|you|your|our|we|us|me|my|it|its|this|that|these|them|him|her|they"
+    r"|will|would|can|could|should|may|might|does|doesn|didn|don|isn|wasn|january|february|march|april|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)(?![A-Za-z0-9]))"
+)
+# What may stand between the two: "Venmo acct harborpack", "PayPal - harborpack".
+_TO_ITS_NAME = r"(?:[\s:#=(/]{1,4}|\s?[-\u2013]\s)(?:(?i:names?|handle|tag|id|user(?:name)?|acct|account|address|is|me|to|at)(?:[\s:#=(/]{1,4}|\s?[-\u2013]\s)){0,3}"
+_APP_NAME = when_used(
+    rf"((?<![A-Za-z])(?i:zelle|venmo|cash\s?app|pay\s?pal(?:\s?\.?\s?me)?|revolut){_TO_ITS_NAME}){_AFTER_AN_APP}"
+    r"(?:[a-z][a-z0-9]{2,60}|[A-Z]{1,3}[a-z0-9]{1,40}[A-Z][A-Za-z0-9]{0,40}|[A-Z][A-Z0-9]{5,40}(?!\s[A-Z]))(?![A-Za-z0-9])"
+    rf"|((?<![A-Za-z])(?i:venmo|cash\s?app){_TO_ITS_NAME}){_AFTER_AN_APP}[A-Z][a-z0-9]{{2,60}}(?![A-Za-z0-9]|\s[A-Z])"
+)
 _MAIL = when_used(r"(?i)(?<![A-Z0-9._%+'-])[A-Z0-9._%+'-]{1,64}@[A-Z0-9-]{1,63}(?:\.[A-Z0-9-]{1,63}){0,8}")
 _HANDLE = when_used(r"(?<![A-Za-z0-9._%+'-])@(?=[\d.]{0,40}[A-Za-z])[\w.-]{2,60}|(?<![A-Za-z0-9])\$[A-Za-z][\w-]{1,60}")
-_COINS = when_used(r"(?<![A-Za-z0-9])(?:bc1[a-z0-9]{20,80}|[13T][1-9A-HJ-NP-Za-km-z]{25,34}|0x[0-9A-Fa-f]{40})(?![A-Za-z0-9])")
+_COINS = when_used(r"(?<![A-Za-z0-9])(?:(?i:bc|tb|ltc)1[A-Za-z0-9]{20,80}|(?=[A-Za-z]{0,60}\d)[1348TLMDr][1-9A-HJ-NP-Za-km-z]{25,105}|0x[0-9A-Fa-f]{40})(?![A-Za-z0-9])")
 
 # Figures that are what they look like, money and days. Any other of five digits or more is left out.
 _CODES = r"(?:USD|EUR|GBP|CAD|AUD|NZD|CHF|JPY|CNY|INR|MXN|SEK|NOK|DKK|PLN|SGD|HKD|ZAR|AED|SAR|KWD|BHD|OMR|JOD|TND)"
+# A sum with its currency after it, or with spaces in it: "12 500 EUR", "12.500 €", "12500 euros", "EUR 1 250 000,00".
+_SUM = (
+    rf"(?<![\d])(?<!\d[-./_:, ])(?:\d{{1,3}}(?P<apart>[., '\u2019\u00a0\u202f])\d{{3}}(?:(?P=apart)\d{{3}}){{0,2}}|\d{{1,6}})(?:[.,]\d{{1,2}})?\s?(?:{_CODES}(?![A-Za-z])|[\u20ac\u00a3](?!\s?\d)|(?i:euros?|dollars?|pounds?)(?![A-Za-z]))"
+    rf"|(?<![A-Za-z]){_CODES}\s?\d{{1,3}}(?:[ '\u2019\u00a0\u202f]\d{{3}}){{1,2}}(?:[.,]\d{{1,2}})?(?![\d]|[-.,/_ ]\d)"
+)
 _MONEY = (
     rf"[$\u20ac\u00a3\u00a5\u20b9]\s?(?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,6}}|\d+(?=\.\d\d))(?:[.,]\d{{1,2}})?(?![\d]|[-.,/_]\d)"
     rf"|(?<![A-Za-z]){_CODES}\s?(?:\d{{1,3}}(?:[.,]\d{{3}})+|\d{{1,6}})(?:[.,]\d{{1,2}})?(?![\d]|[-.,/_]\d)"
@@ -128,7 +166,13 @@ _MONEY = (
     r"|(?<![\d])(?<!\d[-./_])\d+\.\d{2}(?![\d]|[-./_]\d)"
 )
 _A_DAY = r"(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])(?:/(?:20)?\d{2})?"
+_YEAR = r"(?:19|20)\d{2}(?![\d]|[-./_ ]\d)"
+_MONTH = r"(?<![A-Za-z])(?i:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]{0,6}\.?"
+_PLACE = r"(?<![A-Za-z])(?i:unit|week|wk|draw|phase|building|bldg|suite|ste|floor|lot|block|tower|room|period|month|section|stage|step|milestone|part|batch|estimate|pay\sapp|application|level|area)"
 _DAYS = (
+    # "Q3 2026", "Week 38 2026", "Draw 4 2026", "Sep 1 - 15 2026", "Sep 21, 2026 10:30".
+    rf"(?<![A-Za-z])(?i:[qh][1-4])[ -]?{_YEAR}|{_PLACE}\s#?\d{{1,3}}\s{_YEAR}"
+    rf"|{_MONTH}\s\d{{1,2}}\s?[-\u2013]\s?\d{{1,2}},?\s{_YEAR}|{_MONTH}\s\d{{1,2}},?\s(?:19|20)\d{{2}},?\s(?:[01]?\d|2[0-3]):[0-5]\d(?![\d]|[-./:_ ]\d)|"
     r"(?<![A-Za-z])(?i:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]{0,6}\.?\s\d{1,2},?\s(?:19|20)\d{2}(?![\d]|[-./_ ]\d)"
     rf"|(?<![\d])(?<!\d[-./_: ]){_A_DAY}\s?[-\u2013]\s?{_A_DAY}(?![\d]|[-./_ ]\d)"
     r"|(?<![\d])(?<!\d[-./_: ])20\d{2}\s?[-/\u2013]\s?20\d{2}(?![\d]|[-./_ ]\d)"
@@ -141,9 +185,17 @@ _DAYS = (
     r"|(?<![\d])(?<!\d[-./_ ])(?:19|20)\d{2}(?![\d]|[-./_ ]\d)"
     r"|(?P<stamp>(?<![\d])(?<!\d[-./_ ])20[0-4]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?![\d]|[-./_ ]\d))"  # "Invoice_20260921.pdf"
 )
-_NUMBERS = when_used(rf"(?P<money>{_MONEY})|(?P<day>{_DAYS})|(?P<figure>\d(?:{_GAP}?\d)*)")
+_NUMBERS = when_used(rf"(?P<sum>{_SUM})|(?P<money>{_MONEY})|(?P<day>{_DAYS})|(?P<figure>\d(?:{_GAP}?\d)*)")
+# Of six digits in twos, a day: "21/09/26", "09-21-26". A sort code can look like one, so only where nothing speaks of a bank.
+_SHORT_DAY = when_used(r"(?:(?:0?[1-9]|[12]\d|3[01])([-/.])(?:0?[1-9]|1[0-2])|(?:0?[1-9]|1[0-2])([-/.])(?:0?[1-9]|[12]\d|3[01]))(?:\1|\2)[23]\d")
+# And two numbers side by side, a period or a place and what comes after it: "Fiscal 09 2026", "Building 7 1200 Main St".
+_NUMBER_AND_YEAR = when_used(r"\d{1,2} (?:19|20)\d{2}")
+_NUMBER_AND_NUMBER = when_used(r"\d{1,3} \d{3,4}")
+_IN_A_PLACE = when_used(rf"{_PLACE}\s#?$")
 # What may stand between "account" and its number.
-_ITS_NUMBER = when_used(r"(?i)[^A-Z0-9\n]*(?:(?:no|nr|number|num|is|code|ending|in|with|last|four|digits|the|our|new|to|at|now|has|been|changed|updated)[^A-Z0-9\n]+)*$")
+_ITS_NUMBER = when_used(r"(?i)[^A-Z0-9\n]*(?:(?:n|no|nr|number|num|is|was|be|should|must|will|code|ending|in|with|last|four|digits|the|our|new|from|to|at|for|payments?|now|has|been|changed|updated|\d{2,20})[^A-Z0-9\n]+)*$")
+# "account with HSBC: 4417", "account name Harbor no 1234".
+_ITS_BANK = when_used(r"(?i)\s+(?:name|with|at|in|of|for)\b(?![^\n]{0,60}\b(?:invoice|order|po|job|unit|project|suite|building)\b)[^\d\n]{1,40}(?:[:#=]|\b(?:no|nr|number)\b\.?)\s{0,3}$")
 _THEN_A_DAY = when_used(r" (?:\d{1,2}/\d{1,2}/\d{2,4}|20\d\d-\d\d-\d\d|20\d\d)(?!\d|[-./ ]\d)")
 
 
@@ -166,15 +218,21 @@ def _after_bank(before: str) -> bool:
     last = None
     for last in _BANK.finditer(before):
         pass
-    return last is not None and bool(_ITS_NUMBER.match(before, last.end()))
+    return last is not None and bool(_ITS_NUMBER.match(before, last.end()) or _ITS_BANK.match(before, last.end()))
 
 
-def _put_away(text: str, keep: Collection[str]) -> tuple[str, list[str]]:
-    """The numbers of the bill itself taken out of its words, so that nothing below reads them as a bank's: a character
-    that no mail has here stands for each. One of digits alone isn't when it touches other digits, as "2144" in
-    "60-2144-33": it is a part of another number there."""
-    names = {" ".join(_UNSEEN.sub("", one).split()) for one in keep if one and "@" not in one and re.search(r"\d", one)}
-    names |= {part for one in names for part in re.findall(r"\d{5,}", one)}  # "20431" of "INV-20431"
+@lru_cache(maxsize=256)
+def _numbers_of(numbers: tuple[str, ...]) -> frozenset[str]:
+    found = {" ".join(_UNSEEN.sub("", one).split()) for one in numbers if one and "@" not in one and re.search(r"\d", one)}
+    return frozenset(found | {part for one in found for part in re.findall(r"\d{5,}", one)})  # "20431" of "INV-20431"
+
+
+def _put_away(text: str, keep: Collection[str], others: Collection[str] = ()) -> tuple[str, list[str]]:
+    """The numbers of the bill itself, and of the ``others`` on Bills to pay, taken out of its words, so that nothing below
+    reads them as a bank's: a character that no mail has here stands for each. One of digits alone isn't when it touches
+    other digits, as "2144" in "60-2144-33": it is a part of another number there. Nor is another bill's after "account"."""
+    low, own_ones = text.lower(), _numbers_of(tuple(keep))
+    names = own_ones | {one for one in _numbers_of(tuple(others)) if one.lower() in low}
     away: list[str] = []
     if not names:
         return text, away
@@ -182,7 +240,8 @@ def _put_away(text: str, keep: Collection[str]) -> tuple[str, list[str]]:
     def put(match: re.Match[str]) -> str:
         own, whole = match.group(), match.string
         touches = re.search(r"\d[-./ ]?$", whole[max(0, match.start() - 2) : match.start()]) or re.match(r"[-./ ]?\d", whole[match.end() :]) and not _THEN_A_DAY.match(whole, match.end())
-        if touches and not re.search(r"[^\W\d_]", own) or len(away) > 6000:
+        alone = not re.search(r"[^\W\d_]", own)  # digits and nothing else
+        if touches and alone or len(away) > 6000 or alone and own not in own_ones and _after_bank(whole[max(0, match.start() - 60) : match.start()]):
             return own
         away.append(own)
         return chr(0xE000 + len(away) - 1)
@@ -191,17 +250,20 @@ def _put_away(text: str, keep: Collection[str]) -> tuple[str, list[str]]:
     return re.sub(rf"(?i)(?:{own})(?![A-Za-z0-9])", put, text), away
 
 
-def no_bank(text: str, keep: Collection[str] = ()) -> str:
+def no_bank(text: str, keep: Collection[str] = (), others: Collection[str] = ()) -> str:
     """Words from an email without any account, routing or card number in them, not even its last four digits, and
     without a link or an address to pay to. Any other number of five digits or more goes too, as one with no word beside
     it may be an account's. ``keep``: the numbers of the bill itself (its invoice and PO), which stay, and its sender's
-    address. Money and days stay as they are."""
+    address. ``others``: those of the other bills to pay. Money and days stay as they are."""
     left_out = f"[{LEFT_OUT}]"
-    text = _UNSEEN.sub("", text or "")
+    text = _DOT_IN_WORDS.sub(".", _UNSEEN.sub("", text or ""))
+    text = _SPACED_DOT.sub(r"\1.", _AT_IN_WORDS.sub("@", text))
     text = _IBAN.sub(_iban, _IBAN_SAID.sub(rf"\1{left_out}", text))
-    text, away = _put_away(text, keep)
-    text = _PAY_AT.sub(rf"\1[{LINK_OUT}]", _LINK.sub(f"[{LINK_OUT}]", text))
-    text = _COINS.sub(f"[{ADDRESS_OUT}]", _APP_ADDRESS.sub(lambda match: f"{match.group(1) or match.group(2)}[{ADDRESS_OUT}]", text))
+    text, away = _put_away(text, keep, others)
+    text = _PAY_AT.sub(rf"\1[{LINK_OUT}]", _PAY_SITE.sub(f"[{LINK_OUT}]", _LINK.sub(f"[{LINK_OUT}]", text)))
+    for after_app in (_APP_ADDRESS, _APP_NAME):
+        text = after_app.sub(lambda match: f"{match.group(1) or match.group(2)}[{ADDRESS_OUT}]", text)
+    text = _COINS.sub(f"[{ADDRESS_OUT}]", text)
     text = _SORT.sub(rf"\1{left_out}", _SORT_AND_ACCOUNT.sub(left_out, text))
     text = _IFSC.sub(left_out, _SWIFT.sub(rf"\1{left_out}", redact_financial_secrets(text)))
     text = _BANK_CODE.sub(lambda match: match.group(1) + left_out if match.group(3) in _IBAN_LONG | _OTHER_BANKS and match.group(2) not in _NO_CODE else match.group(), text)
@@ -219,11 +281,17 @@ def no_bank(text: str, keep: Collection[str] = ()) -> str:
         after = near and _after_bank(match.string[max(0, match.start() - 60) : match.start()])
         if match.group("day") is not None:
             return left_out if near and match.group("stamp") else raw
+        digits = re.sub(r"\D", "", raw)
+        if match.group("sum") is not None:
+            whole = len(re.sub(r"\D", "", re.sub(r"[.,]\d{1,2}(?!\d)", "", raw)))  # its digits before the cents
+            return number if whole > 7 or after and (whole >= 6 or re.search(r"\d[^\d,]\d{3}(?!\d)", raw)) else raw
         if match.group("money") is not None:  # "$12345678.90" and "account no 12,345,678" are written to pass for money
             return number if re.search(r"\d{7}", raw) or after and re.search(r"\d{6}|^\d{1,3}(?:,\d{3}){2,}$", raw) else raw
         if not near and ", " in raw:  # "unit 12, 2026"
             return ", ".join(number if len(re.sub(r"\D", "", part)) >= 5 else part for part in raw.split(", "))
-        return number if len(re.sub(r"\D", "", raw)) >= (4 if after else 5) else raw
+        if not pays and (_SHORT_DAY.fullmatch(raw) or _NUMBER_AND_YEAR.fullmatch(raw) or _NUMBER_AND_NUMBER.fullmatch(raw) and _IN_A_PLACE.search(match.string[max(0, match.start() - 20) : match.start()])):
+            return raw
+        return number if len(digits) >= (4 if after else 5) else raw
 
     text = _NUMBERS.sub(figure, text)
     return re.sub(r"[\ue000-\uf8ff]", lambda match: away[ord(match.group()) - 0xE000], text) if away else text
@@ -237,18 +305,19 @@ _LONGEST = 400  # letters of one line on the page
 
 def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others: Collection[str] = ()) -> dict[str, Any]:
     """A bill of Bills to pay as a run has it. ``others``: the numbers of the other bills there, which CloseDesk's own
-    notes name ("HP-20432 says it replaces this one")."""
+    notes name ("HP-20432 says it replaces this one"), and colleagues ("OK to pay HP-20431, not HP-20433")."""
     mine = (bill["invoice"], bill["po"], bill["po_label"], *bill["codes"], *(one for one in (bill["vendor_email"], bill["sender"]) if "@" in one))
 
     def said(text: str, also: Collection[str] = ()) -> str:
-        line = no_bank(" ".join(str(text or "")[:4 * _LONGEST].split()), (*mine, *also))
+        line = no_bank(" ".join(str(text or "")[:4 * _LONGEST].split()), (*mine, *also), others)
         return line if len(line) <= _LONGEST else line[:_LONGEST].rstrip() + "\u2026"
 
     codes = ", ".join(" ".join(part for part in (code.get("code", ""), code.get("description", "")) if part) for code in coding.get("codes", []))
     if codes and bill["codes_status"] == "suggested":
         codes += " (suggested)"
     checks = [
-        fraud.CHECK_FIRST if bill["caution"] else "", bills.WARNED if bill["warned"] else "", said(bill["note"], others), said(bill["check"], others), paid_before,
+        fraud.CHECK_FIRST if bill["caution"] else "", bills.WARNED if bill["warned"] else "", said(bill["note"]), said(bill["check"]), paid_before,
+        (LONG_AGO if bill["due"] else LONG_HERE) if bill["group"] == "old" else "",
         said(bill["wrote"]["line"]) if bill["wrote"] else "", said(bill["credit"]["line"], bill["credit"]["numbers"]) if bill["credit"] else "",
         NO_AMOUNT if bill["amount"] is None else "",
     ]
@@ -257,7 +326,7 @@ def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others:
         "vendor": said(bill["vendor"]), "who": said(bill["who"]), "address": said(bill["vendor_email"]), "invoice": said(bill["invoice"]),
         "what": [part for part in (said(bill["pay_app"]), said(bill["po_label"]), said(codes, [code.get("code", "") for code in coding.get("codes", [])]), said(bill["file"] or "")) if part],
         "billed_to": said(bill["billed_to"]), **due, "due_label": bill["due_label"], "amount": bill["amount"], "currency": bill["currency"],
-        "amount_label": bill["amount_label"], "saving": said(bill["discount"]["line"]) if bill["discount"] else "", "saving_by": bill["discount"]["day"] if bill["discount"] else "",
+        "amount_label": bill["amount_label"], "saving": _by_its_day(said(bill["discount"]["line"]), bill["discount"]["day"]) if bill["discount"] else "", "saving_by": bill["discount"]["day"] if bill["discount"] else "",
         "subject": said(bill["subject"]), "received": bill["received_on"] if bill["received_at"] else "", "ok": said(bill["ok"]["line"]) if bill["ok"] else "",
         # That nobody has written an OK is said, and stops nothing: most bills have none.
         "no_ok": NO_OK if bill["no_ok"] else "", "checks": [check.rstrip(".") for check in [*checks, *_day_checks(due)] if check],
@@ -266,19 +335,24 @@ def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others:
     }
 
 
+def _by_its_day(saving: str, day: str) -> str:
+    """A saving with its last day by name: the page is kept, and signed on another day than "today"."""
+    return re.sub(r" if paid by today$", lambda _: f" if paid by {day_words(day)}", saving) if day else saving
+
+
 def _day_checks(due: dict[str, Any]) -> list[str]:
     """A note on the due day ("Net 30 from Dec 2") only explains it, unless it stands in place of one."""
     return [due["due_note"]] if due["due_note"] and not due["due"] else []
 
 
-def _cant(bill: dict[str, Any]) -> str:
+def _cant(bill: dict[str, Any], others: Collection[str] = ()) -> str:
     """Why a bill that is still to pay can't be in a run; "" when it can. What Bills to pay doesn't add up can't."""
-    if bill["locked"]:
+    if bill["locked"] or bill["passes_held"]:
         return HELD
     if bill["hold"] or bill["group"] == "hold":
-        return no_bank(bill["hold"]["line"], (bill["invoice"], bill["po"])) if bill["hold"] else "On hold"
+        return no_bank(bill["hold"]["line"], (bill["invoice"], bill["po"]), others) if bill["hold"] else "On hold"
     if not bill["counted"] or bill["copy_of"]:
-        return no_bank(bill["note"], (bill["invoice"], bill["po"])) or "Bills to pay doesn't add it up"
+        return no_bank(bill["note"], (bill["invoice"], bill["po"]), others) or "Bills to pay doesn't add it up"
     if bill["amount"] is not None and bill["amount"] <= 0:
         return "Nothing to pay on it"
     return ""
@@ -383,7 +457,7 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
         rows = []
         for bill in group["bills"]:
             which = bill["id"], bill["key"]
-            cant = _cant(bill) or (f"In payment run {elsewhere[which]}, not paid yet" if which in elsewhere else "")
+            cant = _cant(bill, now.numbers) or (f"In payment run {elsewhere[which]}, not paid yet" if which in elsewhere else "")
             row = now.row(bill, n)
             rows.append({
                 **row, "id": bill["id"], "bill": bill["key"], "symbol": symbol_for(bill["currency"]), "no_cents": symbol_for(bill["currency"]) in NO_CENTS, "due_in": bill["due_in"], "which": no_bank(bill.get("which", ""), (bill["invoice"], bill["po"])),
@@ -427,13 +501,13 @@ def save(store: Store, settings: Settings, today: date, chosen: Any, n: int | No
     picked: dict[tuple[str, str], dict[str, Any]] = {}
     for one in chosen:
         which = _text(one.get("id")), _text(one.get("bill"))
-        if which[0] in held or _is_held(store, which[0]):
-            raise Invalid(notice="bill-held")
         bill = now.open.get(which)
+        if which[0] in held or _is_held(store, which[0]):
+            raise Invalid(f"{_name(bill)} can't be in a run. {HELD}.") if bill else Invalid(notice="bill-held")
         if bill is None:
             raise Invalid("One of these bills isn't to pay any more. The list is as it is now: look again.")
         name = _name(bill)
-        if why := _cant(bill):
+        if why := _cant(bill, now.numbers):
             raise Invalid(f"{name} can't be in a run. {why}.")
         if one.get("amount_label") != bill["amount_label"]:
             raise Invalid(f"{name} says {bill['amount_label'] or 'no amount'} now, not what the page showed. The list is as it is now: look again.")
@@ -491,7 +565,7 @@ def _head(run: dict[str, Any], now: _Now) -> dict[str, Any]:
     counted = [row for row in rows if row["counted"]]
     return {
         "n": run["n"], "state": run["state"], "state_label": f"Paid {day_words(run['paid_on'], now.today)}" if run["state"] == "paid" else STATES[run["state"]],
-        "made": day_words(run["made_on"]), "paid_on": day_words(run["paid_on"]) if run["paid_on"] else "", "count": len(counted), "totals": bills.totals(counted),
+        "made": day_words(run["made_on"]), "paid_on": day_words(run["paid_on"]) if run["paid_on"] else "", "paid_day": run["paid_on"] or "", "count": len(counted), "totals": bills.totals(counted),
         "left": len(rows) - len(counted), "no_amount": sum(1 for row in counted if row["amount"] is None),
     }
 
@@ -513,6 +587,7 @@ def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
         which = one["email_id"], one["bill"]
         said = {"checks": [], "what": [], "quoted": [], "due_note": "", "no_ok": "", **one["said"]}
         email, bill = emails.get(which[0]), now.open.get(which)
+        said["saving"] = _by_its_day(said.get("saving") or "", said.get("saving_by") or "")  # one kept before this was so
         held = _doubted(email) if email is not None else which[0] in held_gone  # deleted since, it is no safer
         said.update(due_label=day_words(said.get("due") or "", now.today), received_label=day_words(said.get("received") or "", now.today))
         row = {**said, "quoted": [], "id": which[0], "bill": which[1], "here": email is not None, "held": held, "counted": False, "why": ""}
@@ -530,7 +605,7 @@ def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
             row["why"] = HELD
         elif bill is None:
             row["why"] = _gone(which, email, now)
-        elif why := _cant(bill):
+        elif why := _cant(bill, now.numbers):
             row["why"] = why
             if bill["hold"] and bill["hold"]["email_id"]:
                 row["quoted"] = [bill["hold"]["email_id"]]  # the reason may be a colleague's words
@@ -725,15 +800,17 @@ def with_runs(store: Store, paying: list[dict[str, Any]]) -> list[dict[str, Any]
 
 
 def as_csv(found: dict[str, Any]) -> str:
-    """A run as a spreadsheet: a row a bill, those that aren't in its sum last, with why (``view``)."""
+    """A run as a spreadsheet: a row a bill, those that aren't in its sum last, with why (``view``). Each row says whether
+    the run is paid or set aside: one that is set aside adds up nothing, as its bills may be in another run."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["payment_run", "vendor", "invoice", "for", "billed_to", "due", "due_note", "amount", "currency", "in_total", "early_payment", "check_first", "ok", "from", "email_subject", "received", "email_id"])
+    aside = found["state"] == "aside"
+    writer.writerow(["payment_run", "run_state", "paid_on", "vendor", "invoice", "for", "billed_to", "due", "due_note", "amount", "currency", "in_total", "early_payment", "check_first", "ok", "from", "email_subject", "received", "email_id"])
     cell = fraud._cell
     for row in [*found["bills"], *found["out"]]:
         writer.writerow([
-            found["n"], cell(row["vendor"]), cell(row["invoice"]), cell("; ".join(row["what"])), cell(row.get("billed_to", "")), row["due"], cell(row["due_note"]),
-            "" if row["amount"] is None else f"{row['amount']:.2f}", row["currency"] or "USD", "yes" if row["counted"] and row["amount"] is not None else "no",
-            cell(row["saving"]), cell("; ".join([row["why"], *row["checks"]] if row["why"] else row["checks"])), cell(row["ok"] or row["no_ok"]), cell(row["address"]), cell(row["subject"]), row["received"], row["id"],
+            found["n"], STATES[found["state"]], found["paid_day"], cell(row["vendor"]), cell(row["invoice"]), cell("; ".join(row["what"])), cell(row.get("billed_to", "")), row["due"], cell(row["due_note"]),
+            "" if row["amount"] is None else f"{row['amount']:.2f}", row["currency"] or "USD", "yes" if row["counted"] and row["amount"] is not None and not aside else "no",
+            cell(row["saving"]), cell("; ".join(part for part in (NOT_FROM_HERE if aside else "", row["why"], *row["checks"]) if part)), cell(row["ok"] or row["no_ok"]), cell(row["address"]), cell(row["subject"]), row["received"], row["id"],
         ])
     return buf.getvalue()

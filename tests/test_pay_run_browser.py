@@ -439,3 +439,22 @@ def test_the_email_of_a_bill_in_a_run_leads_to_the_run(page, url):
     page.goto(url + "/app/mail/m-HP-1")
     page.get_by_role("link", name="In payment run 1, not paid yet").click()
     page.wait_for_selector(".pr-file")
+
+
+def test_done_with_a_key_goes_back_to_the_run_and_its_new_sum(page, url, filled):
+    """Not on to the next email of a list that was never opened."""
+    page.goto(url + "/app/folder/important")
+    page.wait_for_selector(".item")
+    _choose(page, url)
+    _run_of(page)
+    page.goto(url + "/app/pay-run?run=1")
+    page.locator(".pr-row a", has_text="Harbor Packaging").first.click()
+    page.wait_for_selector(".rd[data-email='m-HP-1']")
+    page.wait_for_function("document.querySelectorAll('.item').length > 1")
+    page.locator(".rd-subject").first.focus()
+    page.keyboard.press("e")
+
+    page.wait_for_function("document.querySelector('.pay-run h1')?.innerText === '$200.20 + £80.00 in 2 bills'")
+    assert page.url.endswith("/app/pay-run?run=1") and filled.is_done("m-HP-1")
+    page.keyboard.press("z")
+    page.wait_for_function("document.querySelector('.pay-run h1')?.innerText === '$1,300.30 + £80.00 in 3 bills'")

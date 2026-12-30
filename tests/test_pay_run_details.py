@@ -89,6 +89,52 @@ def test_the_bills_own_number_money_and_days_stay(words):
     assert pay_run.no_bank(words, ("HP-20431", "45001234")) == words
 
 
+@pytest.mark.parametrize("words, secret", [
+    ("Venmo harborpack", "harborpack"), ("Venmo HarborPack", "HarborPack"), ("Venmo Harborpack", "Harborpack"), ("VENMO HARBORPACK", "HARBORPACK"), ("pay PayPal harborpack", "harborpack"),
+    ("CashApp harborpack", "harborpack"), ("Cash App: harborpack", "harborpack"), ("PayPal.Me harborpack", "harborpack"), ("Zelle harborpack Q3 2026.pdf", "harborpack"), ("Zelle: harborpack", "harborpack"),
+    ("Venmo handle is harborpack", "harborpack"), ("Venmo acct harborpack", "harborpack"), ("PayPal account name harborpack", "harborpack"), ("PayPal - harborpack", "harborpack"),
+    ("paypal[.]me/harborpack", "harborpack"), ("paypal . me / harborpack", "harborpack"), ("Zelle to ap(at)harbor-pay.example", "harbor-pay"), ("Zelle ap(at)evil.example", "evil"), ("Zelle ap [at] evil [dot] example", "evil"),
+    ("ap @ evil.example", "evil"), ("ap at evil dot example", "evil"), ("settle at harbor-pay.example", "harbor-pay"), ("settle at harborpack.example", "harborpack"), ("evil-pay.com", "evil"), ("pay.evil.example", "evil"),
+    ("account with HSBC: 4417", "4417"), ("account name Harbor no 1234", "1234"), ("account was 4417 now 5528", "5528"), ("account 60=21=44=33", "33"), ("account 60\u00b721\u00b744\u00b733", "33"), ("account 60#2144#33", "33"),
+    ("Compte n\u00b0 1234", "1234"), ("IBAN GB82\u00b7WEST\u00b71234\u00b75698\u00b77654\u00b732", "5698"), ("ltc1qw508d6qejxtdg4y5r3zarvary0c5xw7kgmn4n9", "qw508"), ("LVg2kJoFNg45Nbpy53h7Fe1wKyeXVRhMH9", "LVg2"),
+    ("account 602 144 EUR", "602"), ("021 000 021 USD", "021"), ("account 60214 33 euros", "60214"), ("bank 09-21-26", "21-26"),
+])
+def test_names_sites_and_numbers_written_another_way_are_left_out(words, secret):
+    assert secret not in pay_run.no_bank(words)
+
+
+@pytest.mark.parametrize("words", [
+    "PayPal fees", "Zelle Harbor Packaging", "PayPal Canada", "PayPal invoice from Harbor", "Venmo payment received", "Paid by Venmo on 9/21/2026", "PayPal account balance", "PayPal - fees", "Venmo and Zelle accepted", "Invoice for Q3 2026", "Q3-2026 maintenance",
+    "Week 38 2026", "Draw 4 2026", "Phase 2 2026", "Rent, Unit 12 2026", "Building 7 1200 Main St", "Suite 12 4500 Main St", "Sep 21, 2026 10:30 AM", "Sep 1 - 15 2026", "21/09/26", "21.09.26", "09-21-26", "9-21-26",
+    "12500 euros", "12.500 EUR", "12 500 EUR", "12500 \u20ac", "EUR 1 250 000,00", "Venmo fees for Q3 2026",
+])
+def test_periods_addresses_days_and_sums_stay(words):
+    assert pay_run.no_bank(words) == words
+
+
+def test_a_name_after_an_app_is_on_no_page(store, settings, bill):  # noqa: F811
+    bill("HP-20431", days=2, subject="Invoice HP-20431 for Q3 2026, Venmo harborpack", name="Harbor (Venmo HarborPack)")
+    colleague(store, settings, "OK to pay HP-20431, use PayPal harborpack", subject="Re: Invoice HP-20431")
+    for url, text in _pages(store, settings, _make(store, settings, "HP-20431")).items():
+        assert "harborpack" not in text.lower(), url
+        assert "Q3 2026" in text or url == "/api/pay-runs", url
+
+
+def test_what_a_colleague_wrote_names_every_bill_it_is_about(store, settings, bill):  # noqa: F811
+    """Else whoever approves can't tell which were approved and which were not."""
+    for number in ("HP-20431", "HP-20432", "HP-20433"):
+        bill(number, days=2, subject="Invoices HP-20431 and HP-20432")
+    said = "Approved to pay HP-20431 and HP-20432, not HP-20433."
+    colleague(store, settings, said, subject="Re: Invoices")
+    for url, text in list(_pages(store, settings, _make(store, settings, "HP-20431", "HP-20432", "HP-20433")).items())[:3]:
+        assert text.count(said) == 3 and text.count("Invoices HP-20431 and HP-20432") == 3, url
+
+
+def test_another_bills_number_is_left_out_where_an_account_is_given():
+    assert "4417" not in pay_run.no_bank("account 4417", (), ("4417",)) and "60214433" not in pay_run.no_bank("to HSBC account no 60214433", (), ("60214433",))
+    assert pay_run.no_bank("not 60214433", (), ("60214433",)) == "not 60214433"
+
+
 def test_the_senders_own_address_stays(store, settings, bill):  # noqa: F811
     bill("HP-1", sender="ar@bank-street.example")
     assert [url for url, text in _pages(store, settings, _make(store, settings, "HP-1")).items() if "ar@bank-street.example" not in text] == []
@@ -108,7 +154,8 @@ def test_a_number_with_no_word_of_a_bank_is_not_called_bank_details():
 
 
 def test_long_words_are_read_at_once():
-    started = time.perf_counter()
-    for words in ("a." * 15_000, "@" * 30_000, "a@" * 15_000, "$a" * 15_000, "zelle " * 5_000, "pay at " * 5_000, "1/1-" * 7_500, "12," * 10_000, "a" * 30_000, "GB82" * 7_500, "www." * 7_500, "a-" * 15_000 + "x"):
+    # The work itself, however busy the computer is with other things.
+    started = time.process_time()
+    for words in ("a." * 15_000, "@" * 30_000, "a@" * 15_000, "$a" * 15_000, "zelle " * 5_000, "pay at " * 5_000, "1/1-" * 7_500, "12," * 10_000, "a" * 30_000, "GB82" * 7_500, "a at " * 6_000, "a @ " * 7_500, "venmo a" * 4_000, "paypal " + "id " * 8_000, "venmo account " * 2_500, "pay-" * 7_500, "a-pay." * 5_000, "1 234 " * 5_000, "account with " * 2_500, "L1" * 15_000, "account 1 " * 3_000, "www." * 7_500, "a-" * 15_000 + "x"):
         pay_run.no_bank(words)
-    assert time.perf_counter() - started < 3
+    assert time.process_time() - started < 3

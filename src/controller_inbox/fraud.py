@@ -1497,7 +1497,8 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
             out.files |= {att.id for att in email.attachments if att.sha256 == digest}
     for att in email.attachments:
         inner = att.extracted_text or ""
-        if not inner.startswith(ATTACHED_MAIL):
+        # One attached too deep to be read as an email is kept as the file it came in.
+        if not inner.startswith(ATTACHED_MAIL) and not att.filename.lower().endswith(".eml"):
             continue
         inside = {text.id for text in carried(inner, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
         named = _held_named(inner[:2_000], held)

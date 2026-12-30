@@ -3,15 +3,18 @@ on or quoted, the same invoice in two runs, a run cut short, an Undo days later.
 
 from __future__ import annotations
 
+import csv
+import io
 import sqlite3
 from datetime import date, timedelta
+from email.message import EmailMessage
 
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, pay_run, services
+from controller_inbox import bills, folder_mail, pay_run, services, vendor_page
 from controller_inbox.extract import extract_fields
-from controller_inbox.models import RawMessage
+from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.web import create_app
 from helpers import PAGE
@@ -305,3 +308,125 @@ def test_the_signature_names_the_run_and_what_is_approved(store, settings, bill)
     n = _make(store, settings, "HP-1")
     signed = _texts(store, settings, n)[f"/pay-run/{n}"].split('class="approve"')[1]
     assert "Payment run 1: $100.10 in 1 bill" in signed and "Signature" in signed
+
+
+# --- What names held mail, or passes it on --------------------------------------------------------------------------
+
+MALLORY = {"name": "Mallory Supply", "sender": "pay@mallory-supply.example"}
+CHANGED = "Our bank details changed. New account number 12345678, routing 021000021."
+
+
+def _paper():
+    return _pdf("BAD-1.pdf", "INVOICE", "Mallory Supply", "Invoice number: BAD-1", "Amount due: $9,000.00", "Due date: 09/25/2026")
+
+
+def test_a_copy_of_held_mail_with_its_own_file_is_not_offered(store, settings, bill):  # noqa: F811
+    bill("HP-1")
+    first = bill("BAD-1", "$9,000.00", **MALLORY)
+    quoted = ZED.replace("Zed Supply", MALLORY["name"]).replace("ar@zed.example", MALLORY["sender"]).replace("ZZ-9", "BAD-1").replace("September 19", "September 21")
+    copy = colleague(store, settings, quoted, subject="Fwd: Invoice BAD-1", name="Pat", files=(_paper(),))
+    _hold(store, settings, first.id)
+    assert "carries_held_mail" in store.get_email(copy.id).flags
+    rows = _all(store, settings)
+    assert (rows["BAD-1"]["cant"], rows["BAD-1"]["look"], rows["HP-1"]["cant"]) == (pay_run.HELD, False, "")
+    board = bills.board(store, settings, TODAY)
+    assert board["totals"] == ["$100.00"], "Bills to pay doesn't add it up either"
+    assert [row["note"] for group in board["groups"] for row in group["bills"] if row["invoice"] == "BAD-1"] == [bills.PASSES_HELD]
+    with pytest.raises(services.Invalid, match="BAD-1 can't be in a run") as refused:
+        pay_run.save(store, settings, TODAY, list(rows.values()))
+    assert "held as possible payment fraud" in str(refused.value) and store.pay_runs() == []
+
+
+@pytest.mark.parametrize("subject, words", [
+    ("Re: Invoice BAD-1", "Amount due: $9,000.00\nDue date: 09/25/2026\nPlease pay today"),
+    ("Corrected invoice BAD-1A", "Invoice number: BAD-1A\nAmount due: $9,000.00\nDue date: 09/25/2026\nThis corrected invoice replaces invoice BAD-1."),
+    ("Corrected invoice CC-7", "Invoice number: CC-7\nAmount due: $9,000.00\nDue date: 09/25/2026\nThis corrected invoice replaces invoice BAD-1."),
+    ("Invoice BAD-1A", "Invoice number: BAD-1A\nAmount due: $9,000.00\nDue date: 09/25/2026"),
+])
+def test_a_bill_about_a_held_invoice_says_so_and_is_ticked_by_hand_only(store, settings, bill, subject, words):  # noqa: F811
+    first = bill("BAD-1", "$9,000.00", body=CHANGED, **MALLORY)
+    assert "fraud_risk" in first.flags
+    process_message(RawMessage(id="next", subject=subject, sender_name=MALLORY["name"], sender_email=MALLORY["sender"], received_at=NOW, body_text=words, body_preview="",
+                               has_attachments=False, internet_message_id="<next>"), store, settings, now=NOW)
+    (row,) = _all(store, settings).values()
+    assert row["look"] and bills.WARNED in row["checks"] and not row["cant"]
+
+
+def test_a_bill_that_names_no_held_invoice_has_no_warning(store, settings, bill):  # noqa: F811
+    bill("BAD-1", "$9,000.00", body=CHANGED, **MALLORY)
+    bill("BAD-10")
+    bill("", subject="Rent for BAD-12", sender="rent@tower.example", name="Tower")
+    assert [row["checks"] for row in _all(store, settings).values()] == [[], []]
+
+
+@pytest.mark.parametrize("bank", [CHANGED, ""])
+@pytest.mark.parametrize("read", [True, False])
+def test_held_mail_attached_as_an_email_brings_no_bill(store, settings, bill, bank, read, tmp_path):  # noqa: F811
+    """Read as the folder and Microsoft 365 readers do, and as the file it came in, as one attached too deep is kept."""
+    bill("BAD-1", "$9,000.00", body=CHANGED, **MALLORY)
+    inner = EmailMessage()
+    inner["From"], inner["To"], inner["Subject"], inner["Date"] = "Mallory Supply <pay@mallory-supply.example>", "pat@buildco.example", "Invoice BAD-1", "Mon, 21 Sep 2026 09:00:00 +0000"
+    inner.set_content(f"Invoice number: BAD-1\nAmount due: $9,000.00\nDue date: 09/25/2026\n{bank}")
+    if read:
+        outer = EmailMessage()
+        outer["From"], outer["To"], outer["Subject"], outer["Date"] = "Pat <pat@buildco.example>", "you@buildco.example", "FW: Invoice BAD-1", "Tue, 22 Sep 2026 12:00:00 +0000"
+        outer.set_content("See attached")
+        outer.add_attachment(inner, filename="Invoice BAD-1.eml")
+        (tmp_path / "fw.eml").write_bytes(bytes(outer))
+        process_message(folder_mail._parse_message(tmp_path / "fw.eml"), store, settings, now=NOW)
+    else:
+        data = bytes(inner)
+        colleague(store, settings, "See attached", subject="FW: Invoice BAD-1", name="Pat",
+                  files=(RawAttachment(id="e", filename="Invoice BAD-1.eml", content_type="message/rfc822", size_bytes=len(data), content=data),))
+    assert [name for name, row in _all(store, settings).items() if not row["cant"]] == []
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+# --- What is read on another day ------------------------------------------------------------------------------------
+
+
+def test_a_saving_names_its_last_day_on_that_day_too(store, settings, bill):  # noqa: F811
+    bill("E-1", "$1,000.00", body="Pay by 09/22/2026 and take $20.00 off")
+    assert _all(store, settings)["E-1"]["saving"].endswith("if paid by Sep 22, 2026")
+    n = _make(store, settings, "E-1")
+    _pay(store, settings, n)
+    # One marked paid before this was so kept the word.
+    kept = store.pay_run(n)["bills"][0]
+    store.set_run_marks(n, {(kept["email_id"], kept["bill"]): (kept["marked"], "", {**kept["said"], "saving": "$20.00 off if paid by today"})})
+    found = pay_run.view(store, settings, date(2026, 11, 22), n)
+    assert found["bills"][0]["saving"] == "$20.00 off if paid by Sep 22, 2026" and "by today" not in pay_run.as_csv(found)
+
+
+def test_the_spreadsheet_says_whether_its_run_is_paid_or_set_aside(store, settings, bill):  # noqa: F811
+    bill("HP-1")
+    n = _make(store, settings, "HP-1")
+
+    def row():
+        (one,) = csv.DictReader(io.StringIO(pay_run.as_csv(_view(store, settings, n)).lstrip("\ufeff")))
+        return one["run_state"], one["paid_on"], one["in_total"], one["check_first"]
+
+    assert row() == ("Not paid yet", "", "yes", "")
+    pay_run.set_aside(store, n)
+    assert row() == ("Set aside", "", "no", pay_run.NOT_FROM_HERE)
+    pay_run.set_aside(store, n, undo=True)
+    _pay(store, settings, n)
+    assert row() == ("Paid", "2026-09-22", "yes", "")
+
+
+def test_a_bill_long_past_due_says_so_on_every_page(store, settings, bill):  # noqa: F811
+    bill("OLD-1", "$300.00", due="06/24/2026", days=95)
+    bill("HP-1", "$30.00")
+    rows = _all(store, settings)
+    assert rows["OLD-1"]["checks"] == [pay_run.LONG_AGO] and rows["OLD-1"]["look"] and not rows["OLD-1"]["cant"]
+    n = _make(store, settings, "OLD-1", "HP-1")
+    for url, text in _texts(store, settings, n).items():
+        assert "Due more than 30 days ago: check it isn" in text, url
+    key = next(row["vendor_key"] for group in bills.board(store, settings, TODAY)["groups"] for row in group["bills"])
+    (old,) = vendor_page.page(store, settings, key, TODAY)["old"]
+    assert old["state"] == "90 days late. In payment run 1, not paid yet"
+
+
+def test_nothing_is_printed_below_the_signatures(store, settings, bill):  # noqa: F811
+    bill("HP-1")
+    page = _texts(store, settings, _make(store, settings, "HP-1"))["/pay-run/1"]
+    assert page.index("CloseDesk pays nothing") < page.index('class="approve"') and "<p" not in page.split('class="sign"')[1]

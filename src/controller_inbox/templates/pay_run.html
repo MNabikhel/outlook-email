@@ -26,7 +26,7 @@
   small { display: block; font-size: 12px; color: #333; }
   .check { font-weight: 600; color: #111; }
   .check::before { content: "Check: "; }
-  .approve { margin-top: 24px; break-inside: avoid; }
+  .approve { margin-top: 16px; break-inside: avoid; }
   .again { display: none; }
   .sign { display: flex; flex-wrap: wrap; gap: 28px 40px; margin-top: 44px; }
   .sign div { flex: 1 1 180px; border-top: 1px solid #111; padding-top: 4px; }
@@ -79,12 +79,13 @@
 </table>
 </div>
 {% endif %}
+{# Above the signatures: below them it could be all there is on a last sheet. #}
+<p class="how">{{ run.about }} Amounts and days are as CloseDesk read them in your mail: check them against the bills.</p>
 {% if run.count and run.state != 'aside' %}
 <div class="approve">
 <p><b>Payment run {{ run.n }}: {{ sum }}</b></p>
 <div class="sign"><div>Approved by (name)</div><div>Signature</div><div>Date</div></div>
 </div>
 {% endif %}
-<p class="how" style="margin-top: 28px">{{ run.about }} Amounts and days are as CloseDesk read them in your mail: check them against the bills.</p>
 </body>
 </html>

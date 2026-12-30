@@ -195,7 +195,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
         "apart": [{name: other[name] for name in ("key", "name", "where", "text")} for other in others[:MOST_APART]],
         "apart_more": max(0, len(others) - MOST_APART),
         "bills": [_open_bill(bill, [*rows, *earlier], key, runs.get(f"{bill['id']}#{bill['key']}", 0)) for bill in rows if bill["group"] != "old"],
-        "old": [_old_bill(bill, days) for bill in rows if bill["group"] == "old"],
+        "old": [_old_bill(bill, days, runs.get(f"{bill['id']}#{bill['key']}", 0)) for bill in rows if bill["group"] == "old"],
         "earlier": [_old_bill(bill, days) for bill in earlier],
         "earlier_more": more,
         "two_names": _two_names(rows),
@@ -495,8 +495,10 @@ def _earlier(store: Store, settings: Settings, known: Index, key: str, heads: li
     return found[:EARLIER], max(0, len(ids) - EARLIER) + max(0, len(found) - EARLIER)
 
 
-def _old_bill(bill: dict[str, Any], days: _Days) -> dict[str, Any]:
+def _old_bill(bill: dict[str, Any], days: _Days, run: int = 0) -> dict[str, Any]:
     state = {"done": "Done", "not_bill": "Not a bill"}.get(bill["mark"], bill["due_in"] or "Came long ago")
+    if run:
+        state += f". In payment run {run}, not paid yet"
     return {"id": bill["id"], "number": _named(bill), "amount": bill["amount_label"] or "No amount read", "came": days.said(bill["received_at"]), "state": state}
 
 
