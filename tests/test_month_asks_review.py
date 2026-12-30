@@ -341,7 +341,50 @@ def test_a_bill_dated_in_another_month_is_no_plain_yes(mailbox, store, settings)
 ])
 def test_a_word_in_a_name_or_on_a_bill_makes_no_utility(mailbox, who, what, service):
     said = mailbox(JAN5, [("2026-11-10", "ZZ-1", "$700.00", who, what), ("2026-12-10", "ZZ-2", "$700.00", who, what)])
-    assert said(f"has the {service} bill come for december?") == ""
+    told = said(f"has the {service} bill come for december?")
+    assert told == "" or told.startswith(f"CloseDesk can't tell whose bill is for {service}") and "Yes" not in told and "Read as" not in told, told
+
+
+@pytest.mark.parametrize("real, what, other, about, service", [
+    (("Parkway Leasing", "ar@parkway.example"), "Office rent, suite 200", ("Maple Property Appraisers", "ar@mapleapp.example"), "Appraisal report", "rent"),
+    (("Casella Waste Systems", "ar@casella.example"), "Weekly service", ("Green Recycling Bins", "ar@greenbins.example"), "Desk bins", "waste"),
+    (("North Texas Water Supply Corp", "ar@ntwater.example"), "Metered usage", ("Water Street Catering", "ar@waterstreet.example"), "Lunch", "water"),
+])
+def test_anothers_bill_is_no_yes_for_a_service(mailbox, real, what, other, about, service):
+    said = mailbox(JAN5, [*monthly("RL", real, 1, "$610.00", what), ("2026-12-15", "MA-12", "$700.00", other, about)])
+    told = said(f"has the {service} bill come for december?")
+    assert "Yes" not in told and f"No. No invoice from **{real[0]}**" in told and other[0] not in told, told
+
+
+@pytest.mark.parametrize("who, what, service", [
+    (("Parkway Leasing", "ar@parkway.example"), "Office rent, suite 200", "rent"), (("Peoples Heating", "ar@peoples.example"), "Natural gas usage", "gas"), (("Cogent Systems", "ar@cogent.example"), "Internet service", "internet"),
+    (("Crystal Clean Systems", "ar@crystal.example"), "Cleaning services", "cleaning"), (("Allied Risk Consulting", "ar@alliedrisk.example"), "Insurance premium, fourth quarter", "insurance"),
+])
+def test_a_vendor_whose_bills_say_the_service_is_found(mailbox, who, what, service):
+    told = mailbox(JAN5, monthly("SV", who, 8, "$300.00", what, (9, 10, 11, 12)))(f"has the {service} bill come for december?")
+    assert f"Read as **{who[0]}**" in told and "Yes. " in told, told
+
+
+@pytest.mark.parametrize("question", [
+    "did the electric bill drop in december?", "has harbor steel dropped the december bill?", "has our december invoice reached harbor steel?", "did the bill reach lakeside in december?", "did lakeside bill us on time in december?",
+    "which vendors did not bill on time in december?", "gaps in our invoicing for december?", "which december bills have not gone through?", "which december invoices have not been delivered?", "has the harbor steel december bill gone through?", "who is absent in december?", "who's awol in december?",
+])
+def test_other_words_that_mean_another_thing(read, question):  # noqa: F811
+    assert of(read(question)) == []
+
+
+@pytest.mark.parametrize("question", ["electric bills oct thru jan?", "what did city power bill us from october to january?"])
+def test_a_range_across_the_new_year(read, question):  # noqa: F811
+    assert of(read(question, box.DEC29)) == [("billed", ["2026-12", "2026-11", "2026-10"])]
+
+
+def test_back_to_a_month_is_no_range(read):  # noqa: F811
+    assert of(read("which invoices from this month should be booked back to november?", box.DEC29)) == [("late", ["2026-11"])]
+
+
+@pytest.mark.parametrize("question", ["what's left for the year end close?", "what's left for year end?", "can we do the year end close?"])
+def test_the_year_end_is_december(question, store, settings):
+    assert of(month_asks.read(question, date(2027, 2, 1), [], month_asks._Names(store, settings, date(2027, 2, 1)))) == [("close", ["2026-12"])]
 
 
 def test_the_rent_sent_ahead_is_here(mailbox):
