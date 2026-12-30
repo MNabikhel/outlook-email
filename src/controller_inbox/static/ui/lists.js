@@ -189,8 +189,8 @@ export function listSpec(key) {
       // Held ones first, as Today shows them: they are the ones not to pay.
       items: (data) =>
         [
-          ...data.held.map((d) => ({ ...d, group: "held" })),
-          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "" }))),
+          ...data.held.map((d) => ({ ...d, group: "held", heading: "Do not pay" })),
+          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "", heading: [group.label, group.totals.join(" + ")].filter(Boolean).join(" · ") }))),
         ].map((d) => ({
           key: `${d.id}#${d.key || ""}`,
           emailId: d.id,
@@ -270,6 +270,9 @@ export async function loadList(spec, signal, want = pageOf(spec), only = "") {
 
 /* ---------- Rows ---------- */
 
+/** A row's quiet facts on one line ("Due Mon Oct 5 · 1 file · 2 tasks"): ``[words, class]`` each, the empty ones left out. */
+const factLine = (...facts) =>
+  h("span", { class: "item-facts" }, facts.filter(([words]) => words).map(([words, cls = ""], i) => h("span", { class: cls || null }, i ? ` · ${words}` : words)));
 const chip = (text, cls = "", iconName = "") => h("span", { class: `chip ${cls}` }, iconName ? icon(iconName, 12) : null, text);
 // Held as possible payment fraud: "Files locked" when it has files; without any, that it is held (no files to look for).
 // That one isn't shown while the importance is written on each email: the row's word says "Held for fraud" (app.css).
@@ -300,13 +303,10 @@ function mailRow(d) {
     h(
       "div",
       { class: "item-meta" },
-      d.later ? chip(`Back ${d.later}`, "chip-later", "later") : null,
       d.locked ? heldChip(d) : cautionChip(d),
-      d.amount_label ? chip(d.amount_label, "chip-num") : null,
-      d.due ? chip(`Due ${d.due_label}`) : null,
-      d.files ? chip(String(d.files), "", "clip") : null,
-      d.open_tasks ? chip(plural(d.open_tasks, "task"), "", "tasks") : null,
-      h("span", { class: "item-cat item-kind" }, d.category_label)
+      // The category last: it is the one cut short in a narrow list, and the line above mostly starts with it.
+      factLine([d.later && `Back ${d.later}`, "item-back"], [d.due && `Due ${d.due_label}`, "item-due"], [d.files && plural(d.files, "file")], [d.open_tasks && plural(d.open_tasks, "task")], [d.category_label, "item-kind"]),
+      d.amount_label ? h("span", { class: "item-amount" }, d.amount_label) : null
     ),
   ];
 }
@@ -333,8 +333,7 @@ function focusRow(d) {
           "div",
           { class: "item-meta" },
           d.locked ? heldChip(d) : cautionChip(d),
-          several(d) ? chip(`Task ${d.tasks_done + 1} of ${d.tasks_total}`) : null,
-          d.files ? chip(String(d.files), "", "clip") : null
+          factLine([several(d) && `Task ${d.tasks_done + 1} of ${d.tasks_total}`], [d.files && plural(d.files, "file")])
         )
       : null,
   ];
@@ -414,7 +413,7 @@ const discountLine = (one) =>
   h("div", { class: "bill-discount" }, h("b", null, one.line), h("small", null, `${one.how}. The bill says: “${one.quote}”`));
 
 function billRow(d) {
-  const late = d.group === "overdue" || d.group === "old";
+  const late = d.due && (d.group === "overdue" || d.group === "old");
   return [
     h(
       "div",
@@ -487,12 +486,20 @@ function doneLabel(item, spec) {
   return "";
 }
 
+/** The edge of a row. On most lists it says how important the email is. On Bills to pay it says what the bill needs: red
+    for one overdue, amber for one due this week, none for one there is time for or that isn't added up. */
+const rowEdge = (item) => {
+  const d = item.data;
+  if (item.kind === "bill") return !d.counted ? "" : d.group === "overdue" ? " edge-late" : d.group === "this_week" ? " edge-soon" : "";
+  const importance = d.importance || d.priority || "";
+  return importance ? ` imp-${importance}` : "";
+};
+
 /** The id of a row's element, for the list to point at the chosen one. */
 export const rowId = (key) => `row-${key}`.replace(/[^\w-]/g, "_");
 
 export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
   const d = item.data;
-  const importance = d.importance || d.priority || "";
   const href = `/app/mail/${enc(item.emailId)}?in=${enc(spec.key)}`;
   const review = needsReview(item);
   const label = review ? "Review warning" : doneLabel(item, spec);
@@ -520,9 +527,10 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
   const li = h(
     "li",
     {
-      class: `item kind-${item.kind}${importance ? ` imp-${importance}` : ""}${d.locked || d.level === "high" ? " is-locked" : ""}${item.done ? " is-done" : ""}${selected ? " is-sel" : ""}${open ? " is-open" : ""}`,
+      class: `item kind-${item.kind}${rowEdge(item)}${item.kind === "bill" ? ` in-${d.group}` : ""}${d.locked || d.level === "high" ? " is-locked" : ""}${item.done ? " is-done" : ""}${selected ? " is-sel" : ""}${open ? " is-open" : ""}`,
       id: rowId(item.key),
-      dataset: { key: item.key },
+      // ``heading``: a bill's group and what it adds up to, drawn over the first row of the group (app.css).
+      dataset: d.heading ? { key: item.key, heading: d.heading } : { key: item.key },
       role: "option",
       "aria-selected": selected ? "true" : "false",
     },
