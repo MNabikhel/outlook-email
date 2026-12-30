@@ -2371,6 +2371,28 @@ function doneSelected() {
   return doneItem(item);
 }
 
+/** The open email's Draft reply button, by its key. On a held one it writes the same advice to verify by phone. */
+function replyToOpen() {
+  const { email } = underKeys();
+  if (!email) return S.route.emailId ? undefined : toast("Open the email first, then press r to draft a reply.");
+  if (S.route.file) navigate(mailUrl(email.id));
+  draftReply(email, $(".rd", reader));
+}
+
+/** The first file of the open email that can be looked at here, as a click on it opens it. */
+function openFirstFile() {
+  const { email } = underKeys();
+  if (!email) return S.route.emailId ? undefined : toast("Open the email first, then press f for its first file.");
+  if (S.route.file) return toast("A file is open already. Esc goes back to its email.");
+  const link = $(".file-thumb, .file-actions > a[data-nav]", reader);
+  if (link) {
+    link.focus({ preventScroll: true }); // the keys come back here from the file
+    return link.click();
+  }
+  if (toReview(email)) return toast(CHECK_FIRST);
+  toast(email.attachments.length ? "This email's files can't be shown here." : "This email has no files.");
+}
+
 /* ---------- Live status ---------- */
 
 /** The dot on Ask CloseDesk: filled while a local model runs, a ring when none does, and words on hover. They start
@@ -2833,7 +2855,7 @@ function aboutOpen() {
   return [
     d.folder ? { label: d.done ? "Undo done" : "Mark done", icon: d.done ? "undo" : "check", keywords: "done finished", keys: "e", run: () => setEmailDone(d.id, !d.done) } : null,
     d.locked ? null : d.later ? { label: "Bring back", icon: "undo", keywords: "later", run: () => setLater(d.id, "") } : { label: "Later", icon: "later", keywords: "put away snooze", keys: "l", run: () => askLater(d.id) },
-    { label: "Draft a reply", icon: "pen", keywords: "write answer", run: onIt(() => draftReply(d, $(".rd", reader))) },
+    { label: "Draft a reply", icon: "pen", keywords: "write answer", keys: "r", run: onIt(() => draftReply(d, $(".rd", reader))) },
     { label: "Ask about it", icon: "chat", keywords: "question this email", run: () => chat.ask("What does this email need from me?", d.id) },
     d.original_locked ? null : { label: "Open in Outlook", icon: "mail", keywords: "original mail app", run: () => openOriginal(d) },
   ].filter(Boolean);
@@ -3030,7 +3052,7 @@ document.addEventListener("keydown", (event) => {
   // The calendar's own keys: t today, d / w / m the view, ← / → back and on.
   if (S.route && S.route.view === "calendar" && calendarPage && calendarPage.isConnected && calendarPage.keys(event)) return;
   // On a full page (the digest, Setup), the list behind it is hidden: its keys mustn't act on it.
-  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v"].includes(key)) return;
+  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v", "r", "f"].includes(key)) return;
   const inList = listPane.contains(document.activeElement) || document.activeElement === document.body;
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
@@ -3073,6 +3095,12 @@ document.addEventListener("keydown", (event) => {
     case "v":
       event.preventDefault();
       return vendorSelected();
+    case "r":
+      event.preventDefault();
+      return event.repeat ? undefined : replyToOpen();
+    case "f":
+      event.preventDefault();
+      return event.repeat ? undefined : openFirstFile();
     case "/": {
       const search = $(".list-search", listPane);
       event.preventDefault();

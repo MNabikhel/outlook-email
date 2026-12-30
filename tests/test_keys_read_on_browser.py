@@ -166,3 +166,70 @@ def test_the_draft_opens_with_its_top_in_sight_in_a_small_window(site, page, siz
     page.wait_for_timeout(900)  # a smooth scroll
     top, bar = page.evaluate("() => [document.querySelector('.draft').getBoundingClientRect().top, document.querySelector('.rd-bar').getBoundingClientRect().bottom]")
     assert bar <= top < bar + 60
+
+
+def _toast(page, words: str) -> None:
+    page.locator(".toast", has_text=words).first.wait_for()
+
+
+def test_r_drafts_a_reply_and_typing_r_or_f_in_it_only_types(site, page):
+    _open_by_keys(page, site)
+    at = page.url
+    page.keyboard.press("r")
+    page.wait_for_function("() => document.activeElement.matches('.draft-text') && document.activeElement.value")
+    page.keyboard.type("rf")
+    assert page.locator(".draft-text").input_value().startswith("rf") and page.url == at
+    page.locator(".list-search").focus()
+    page.keyboard.type("rf")
+    assert page.locator(".list-search").input_value() == "rf" and page.url == at
+
+
+def test_f_opens_the_first_file_and_esc_comes_back_to_it(site, page):
+    _open_by_keys(page, site)
+    at = page.url
+    page.keyboard.press("f")
+    page.wait_for_url("**/file/1*")
+    page.wait_for_selector(".file-view")
+    page.wait_for_function("() => document.querySelector('.file-view').contains(document.activeElement)")
+    page.keyboard.press("Escape")
+    page.wait_for_url(at)
+    page.wait_for_function("() => document.activeElement.closest('.file')")
+
+
+def test_r_from_a_file_goes_back_to_its_email_and_drafts(site, page):
+    page.goto(f"{site}/app/mail/demo-inv-10482/file/1?tab=text")
+    page.wait_for_selector(".file-view .text-view")
+    page.keyboard.press("r")
+    page.wait_for_selector(".draft-text")
+    assert "/file/" not in page.url
+
+
+def test_held_mail_gets_the_phone_advice_by_r_as_by_its_button_and_no_file_by_f(site, page, loaded):
+    held = "demo-bec-wire"
+    page.goto(f"{site}/app/mail/{held}?in=today")
+    page.wait_for_selector("body.ready .rd-subject")
+    page.keyboard.press("f")
+    _toast(page, "check it by phone first")
+    assert "/file/" not in page.url
+    page.get_by_role("button", name="Draft reply", exact=True).click()
+    page.wait_for_function("() => document.querySelector('.draft.safety .draft-text')?.value")
+    by_button = page.locator(".draft-text").input_value()
+    page.get_by_role("button", name="Close the draft").click()
+    page.locator(".draft").wait_for(state="detached")
+    page.locator("body").evaluate("() => document.activeElement.blur()")
+    page.keyboard.press("r")
+    page.wait_for_function("() => document.querySelector('.draft.safety .draft-text')?.value")
+    assert page.locator(".draft-text").input_value() == by_button and "phone" in by_button
+
+
+def test_r_and_f_say_why_nothing_happens(site, page):
+    _ready(page, f"{site}/app")
+    page.keyboard.press("j")
+    page.keyboard.press("r")
+    _toast(page, "Open the email first, then press r")
+    page.keyboard.press("f")
+    _toast(page, "Open the email first, then press f")
+    page.goto(f"{site}/app/mail/demo-pbc?in=today")
+    page.wait_for_selector("body.ready .rd-subject")
+    page.keyboard.press("f")
+    _toast(page, "This email has no files.")
