@@ -1485,7 +1485,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
       renderStatus();
     },
     lookAtModel: () => theModel.look(),
-    modelKnown: () => Boolean(theModel.now()),
+    modelKnown: () => theModel.now() && { ...modelDot(theModel.now()), line: modelLine(theModel.now()) },
     tellAnswered,
     sayDays,
     /** ``text`` goes in front of what is typed already, in place of what was put there before. */

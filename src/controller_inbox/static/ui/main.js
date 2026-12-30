@@ -214,11 +214,24 @@ function updateRail(active) {
   if (!meta) return;
   replace(
     $("#rail-foot"),
-    h("a", { class: `rail-chip model ${meta.model.active ? "on" : "off"}`, href: "/app/settings", dataset: { nav: "" }, title: meta.model.describe }, h("span", { class: "dot" }), h("span", { class: "rail-label" }, `Local model ${meta.model.label}`)),
+    h("a", { class: "rail-chip model", href: "/app/settings", dataset: { nav: "" } }, h("span", { class: "dot" }), h("span", { class: "rail-label" })),
     meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_label || meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
     h("a", { class: "rail-item rail-classic", href: classicUrl(), title: "This page in the classic CloseDesk pages" }, icon("classic", 17), h("span", { class: "rail-label" }, "Classic view")),
     meta.closedesk ? h("span", { class: "rail-version rail-label", title: meta.closedesk.label }, meta.closedesk.label) : null
   );
+  railModel(meta.model);
+}
+
+/** "Local model getting ready", at the foot of the side bar: the same as the line at the top of the chat says. */
+function railModel(model) {
+  const chip = $("#rail-foot .rail-chip.model");
+  if (!chip) return;
+  const as = chat.modelKnown();
+  chip.classList.toggle("on", as ? as.dot === "live" : model.active);
+  chip.classList.toggle("off", as ? !as.dot : !model.active);
+  chip.classList.toggle("getting", Boolean(as) && as.dot === "getting");
+  chip.title = as ? as.line : model.describe;
+  $(".rail-label", chip).textContent = `Local model ${as ? as.short || model.label : model.label}`;
 }
 
 function toggleRail() {
@@ -2378,6 +2391,7 @@ function modelDot(model) {
 
 /** The same as the line at the top of the chat says (model_state.js): half filled while the model gets ready. */
 function modelDotAs(as) {
+  if (S.meta) railModel(S.meta.model);
   if (!as) return S.meta && modelDot(S.meta.model);
   const button = $("#chat-btn");
   button.classList.toggle("live", as.dot === "live");
