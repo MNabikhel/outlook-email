@@ -128,6 +128,15 @@ def _no_table_finder_download(monkeypatch):
     monkeypatch.setattr(table_finder, "_session", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_lm_studio_on_this_computer(monkeypatch):
+    """No test finds, opens or asks the LM Studio of the computer that runs it: there is none, unless the test makes
+    one up (stand_in_lm_studio.py)."""
+    from controller_inbox import lm_studio
+
+    monkeypatch.setattr(lm_studio, "look", lambda **_kw: lm_studio.Place())
+
+
 _connect = socket.create_connection
 
 
