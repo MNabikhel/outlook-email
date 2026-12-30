@@ -14,6 +14,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
+from helpers import only_here
 
 from controller_inbox import cli
 from controller_inbox.cli import watch_tick
@@ -113,7 +114,7 @@ def test_watch_keeps_running_after_a_failed_check(settings: Settings, store: Sto
             raise Stop
 
     monkeypatch.setattr(cli, "watch_tick", tick)
-    monkeypatch.setattr(cli.time, "sleep", sleep)
+    monkeypatch.setattr(cli.time, "sleep", only_here(sleep))
     with pytest.raises(Stop):
         cli._watch(settings, store, once=False)
     assert len(calls) == 3

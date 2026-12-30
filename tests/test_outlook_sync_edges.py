@@ -6,6 +6,7 @@ import time
 from datetime import timedelta
 
 import pytest
+from helpers import only_here
 
 from controller_inbox import outlook_desktop, outlook_sync, web, web_api
 from controller_inbox.folder_mail import ingest_folder
@@ -200,7 +201,7 @@ def test_automatic_sync_runs_on_start_soon_after_the_computer_boots(store, setti
         if len(sleeps) > 2:
             raise _Stop
 
-    monkeypatch.setattr(time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", only_here(sleep))
     monkeypatch.setattr(time, "monotonic", lambda: 120.0)
     with pytest.raises(_Stop):
         targets[0]()

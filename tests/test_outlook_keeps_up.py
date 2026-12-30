@@ -20,7 +20,7 @@ from controller_inbox.outlook_desktop import FolderInfo, OutlookError, OutlookSe
 from controller_inbox.outlook_pace import Pace
 from controller_inbox.store import Store
 from controller_inbox.demo import make_pdf
-from helpers import PAGE
+from helpers import PAGE, only_here
 from msgfactory import PDF
 from outlook_standin import NOW, Mailbox, a_month_of_mail, bill
 from test_outlook_desktop import ComError, Folder, Namespace, Row, Table
@@ -616,7 +616,7 @@ def test_the_ticker_says_a_hang_while_the_sync_goes_on(store, settings, monkeypa
         if len(ticks) > outlook_pace.STUCK_LOOKS + 3:
             raise _Stop
 
-    monkeypatch.setattr(time, "sleep", tick)
+    monkeypatch.setattr(time, "sleep", only_here(tick))
     with pytest.raises(_Stop):
         targets[0]()
     assert outlook_sync.last_failure(store)["kind"] == "busy"

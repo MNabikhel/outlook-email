@@ -181,6 +181,28 @@ def _line(page, text):
     page.wait_for_function("(text) => document.querySelector('.chat-model .model-line').textContent === text", arg=text)
 
 
+def _on_their_way(page) -> set:
+    """The page's requests that have no answer yet."""
+    going: set = set()
+    page.on("request", going.add)
+    page.on("requestfinished", going.discard)
+    page.on("requestfailed", going.discard)
+    return going
+
+
+def _quiet(page, going, seconds=0.5):
+    """Everything asked is answered, and nothing more is asked for a while."""
+    still = time.monotonic()
+
+    def true():
+        nonlocal still
+        if going:
+            still = time.monotonic()
+        return time.monotonic() - still > seconds
+
+    _wait_for(page, true)
+
+
 def _wait_for(page, true, seconds=10):
     until = time.monotonic() + seconds
     while not true():
@@ -616,11 +638,16 @@ def test_ready_on_an_open_chat_does_not_go_stale(page, later):
     """Nothing is asked and nobody comes back to the page: the model was closed meanwhile."""
     later.model = READY
     page.clock.install()
+    going = _on_their_way(page)
     with serving(later) as base:
         _open(page, base)
         _line(page, "Ready")
+        _quiet(page, going)
         later.model = OFF
-        page.clock.run_for(31_000)
+        # A look the clock jumps ten seconds past is given up as unanswered: in small steps, each look answered in its turn.
+        for _ in range(7):
+            page.clock.run_for(4_500)
+            _quiet(page, going, 0.1)
         _line(page, "No local model running. Looking things up works.")
 
 

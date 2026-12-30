@@ -5,6 +5,7 @@ from __future__ import annotations
 import cProfile
 import json
 import sys
+import threading
 import time
 
 # The header CloseDesk's own pages send with every request; the JSON API refuses requests without it.
@@ -20,6 +21,13 @@ def unwatched(conn) -> None:
     """The database as a version before Bills to pay was kept left it: no triggers that name its columns."""
     for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'").fetchall():
         conn.execute(f"DROP TRIGGER {name}")
+
+
+def only_here(wait):
+    """``wait`` in place of ``time.sleep`` for this test alone. A thread an earlier test left going (the one that looks in
+    the drop folder every few seconds) goes on with the real one: it used to take turns this test counted."""
+    here, real = threading.get_ident(), time.sleep
+    return lambda seconds: wait(seconds) if threading.get_ident() == here else real(seconds)
 
 
 def in_time(work, size: int, limit: float) -> None:
