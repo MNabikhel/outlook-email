@@ -7,7 +7,7 @@ from datetime import date
 
 import pytest
 
-from controller_inbox import discounts, memo, month_end, services, statements, today
+from controller_inbox import discounts, memo, month_end, services, statements, today, vendor_page
 from test_month_end import NOV, TODAY, bill, box, filled, page  # noqa: F401
 
 BRIGHT = ("Brightline Cleaning", "ar@brightlinecleaning.example")
@@ -109,3 +109,20 @@ def test_today_asks_a_bills_words_for_a_discount_once(ready, settings, box, monk
     assert len(asked) == n
     bill(box, "GR", "2026-12-05", "$95.00", number="GR-2", more="2% discount if paid within 5 days.")
     assert today.discounts_soon(ready, settings, TODAY)["rows"] and len(asked) > n
+
+
+def test_a_vendors_page_checks_its_statement_again_only_when_that_can_differ(ready, settings, monkeypatch):
+    checked = []
+    real = statements.check
+    monkeypatch.setattr(vendor_page.statements, "check", lambda *args, **kwargs: checked.append(1) or real(*args, **kwargs))
+    key = vendor_page.index(ready, settings).key_of["statement-2026-11-26"]
+    first = vendor_page.page(ready, settings, key, TODAY)["statement"]
+    n = len(checked)
+    ready.set_done("lt-2026-11-08", True)
+    ready.set_done("bc-2026-10-15", True)  # the one on the statement
+    assert vendor_page.page(ready, settings, key, TODAY)["statement"] == first and len(checked) == n
+    memo.clear_all()
+    assert vendor_page.page(ready, settings, key, TODAY)["statement"] == first
+    n = len(checked)
+    statements.have(ready, settings, ready.get_email("statement-2026-11-26"), "BC-9001", True, TODAY)
+    assert vendor_page.page(ready, settings, key, TODAY)["statement"] != first and len(checked) > n
