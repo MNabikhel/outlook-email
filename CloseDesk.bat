@@ -130,6 +130,8 @@ if "%CODE%"=="76" set "CLOSEDESK_REBUILT=1"
 if "%CODE%"=="76" goto :remake
 rem 77: an update runs in this folder now; launch.py said so, and nothing was started.
 if "%CODE%"=="77" goto :updating
+rem 79: launch.py said what stands in the way and what to do about it; an update wouldn't help.
+if "%CODE%"=="79" goto :said
 goto :fail
 
 :remake
@@ -307,6 +309,13 @@ del ".closedesk-write-test" >nul 2>&1
 echo If opening it again doesn't help, double-click CloseDesk-Update.bat in this folder: it gets the newest version,
 echo and your mail and settings are kept.
 :fail_end
+pause
+popd
+exit /b 1
+
+:said
+echo.
+echo CloseDesk stopped. The message above says what to do.
 pause
 popd
 exit /b 1

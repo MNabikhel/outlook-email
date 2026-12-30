@@ -482,6 +482,8 @@ SETTING_KEYS = frozenset(
         # update asked for (the top bar's Update ready and Setup's "A newer CloseDesk is ready" go on saying so)
         "update_latest", "version_seen", "version_updated", "update_asked_from", "update_asked_log",
         "update_reopen_port",
+        # What was answered in the first set-up (first_setup.py), which asks nothing twice
+        "first_setup",
     }
 )
 
@@ -5391,7 +5393,7 @@ _NOT_FOR_BILLS = frozenset({
     "outlook_items", "outlook_dropped", "requests_gone", "month_marks",
 })
 # And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
-_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest", "cost_codes_none_in")
+_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest", "cost_codes_none_in", "first_setup")
 
 # What changes with a mark (done, on hold, put away, a cost code) and leaves the mail as it was read: these tables, and
 # these columns of ``emails``.

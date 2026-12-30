@@ -330,8 +330,14 @@ def waiting_files(store: Store, settings: Settings) -> int:
         batches = collect_batches(settings)
     except OSError:
         return 0
-    stayed = set(_stayed(store)) if batches else set()
-    return sum(1 for path, _sidecars in batches if not stayed or _file_mark(path) not in stayed)
+    stuck = stuck_files(store)
+    return sum(1 for path, _sidecars in batches if not stuck(path))
+
+
+def stuck_files(store: Store) -> Callable[[Path], bool]:
+    """Whether a file was dealt with already and couldn't be moved out of the drop folder: asked of each in turn."""
+    stayed = set(_stayed(store))
+    return lambda path: bool(stayed) and _file_mark(path) in stayed
 
 
 def stuck_said(settings: Settings, read: list[str], unread: list[str]) -> str:

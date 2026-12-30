@@ -7,8 +7,9 @@ import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept, undoWith } from "./reader.js";
 import { typedAbout } from "./kept.js";
-import { todayView, todayBrief, cameIn, clearFolder, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, clearFolder, fraudCheckLink, meetingsCard, getStarted, notRead, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
+import { createSetup } from "./setup.js";
 import { railLines, standing, underWay } from "./standing.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -83,7 +84,7 @@ function parse() {
   else if (first === "fraud") route.list = "fraud";
   else if (first === "bills") route.list = "bills";
   else if (first === "coding") route.list = `coding:${q.get("status") || "review"}`;
-  else if (first === "digest" || first === "settings") route.list = null;
+  else if (["digest", "settings", "setup"].includes(first)) route.list = null;
   else if (first === "month-end") {
     route.list = null;
     route.month = q.get("month") || "";
@@ -249,7 +250,7 @@ function railStand() {
     seconds while something is on its way. */
 async function askSetup() {
   clearTimeout(S.setupTimer);
-  const parts = (S.meta && S.meta.setup) || [];
+  const parts = (S.meta && S.meta.setup_parts) || [];
   if (!parts.length || S.updating) return;
   const before = JSON.stringify(standingNow());
   await Promise.all(parts.map(async (part) => {
@@ -307,7 +308,7 @@ function renderTop() {
     $("#top-date"),
     h("b", null, meta.today_long),
     h("span", { class: meta.finance ? "muted" : "muted sorted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
-    meta.is_sample ? h("span", { class: "chip faint sample" }, "sample mailbox") : null
+    meta.is_sample ? h("a", { class: "chip faint sample", href: "/app/setup", dataset: { nav: "" }, title: "Invented mail, on its own day. Click to use your own." }, "sample mailbox") : null
   );
   // A newer CloseDesk is ready: a small link to Settings, where its Update button is ("Update…" where the top bar is
   // tight: heard whole all the same).
@@ -738,7 +739,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, todayActions)] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : (empty && ONE_PANE.matches) || (spec.kind === "focus" && setupInList()) ? [getStarted(S.meta, todayActions)] : empty ? [] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -972,7 +973,7 @@ function loadMore(spec) {
   return ensureList(spec.key, { force: true, quiet: true }).finally(() => buttons.forEach(release));
 }
 
-const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
+const navId = () => (S.route && S.route.list ? listSpec(S.route.list).nav : S.route && !S.route.list && ["digest", "settings", "setup", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
 
 /* ---------- Moving and opening ---------- */
 
@@ -1037,7 +1038,7 @@ function closeEmail() {
     return navigate(`/app/mail/${enc(S.route.traceId)}`);
   }
   if (S.route.view === "vendor" && openedFrom()) return history.back(); // to the email, bill or answer it was opened from
-  if (["vendor", "calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
+  if (["vendor", "calendar", "settings", "setup", "digest", "month-end"].includes(S.route.view)) {
     // The back arrow on a page of its own: to the list left open behind it.
     return backToList();
   }
@@ -1172,12 +1173,13 @@ function showOverview() {
   if (!data) return setReader(failed ? emptyReader("Nothing to show yet. It comes here once the list has loaded.", false) : skeletonReader(), key, { animate: false });
   // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.
   const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
-  if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
+  if (ONE_PANE.matches && (setupInList() || (S.meta && !S.meta.counts.emails))) setReader(h("div"), key, again);
+  else if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
   else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
   else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
-  // With no mail at all there is none to choose: how to bring it in.
-  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, todayActions), key, again);
+  // With no mail at all there is none to choose: how to bring it in. (One pane shows it in the list, or not at all.)
+  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails && !ONE_PANE.matches) setReader(getStarted(S.meta, todayActions), key, again);
   // Nothing in the list: no email to choose, and no keys to move with.
   else if (!S.list.items.length) setReader(emptyReader(spec.q ? `${spec.empty.split("”. ")[0]}”. An email you choose in a list opens on this side.` : "Nothing to read here. An email you choose in a list opens on this side.", false), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
@@ -1786,9 +1788,75 @@ function showSettings() {
 
 /* ---------- Rendering what the address says ---------- */
 
+/** A window this narrow shows the list or what is read, not both (app.css): the first set-up stands in the list then. */
+const ONE_PANE = matchMedia("(max-width: 900px)");
+ONE_PANE.addEventListener("change", () => {
+  if (!S.route || !S.meta || S.meta.counts.emails) return;
+  S.shown = "";
+  if (S.list && S.list.data) renderItems();
+  sync();
+});
+
+/** Today, with no mail at all, is the first set-up on a page of its own. */
+const firstPage = (route) => Boolean(!ONE_PANE.matches && route.list === "today" && !route.emailId && S.meta && !S.meta.counts.emails);
+
+/** The first set-up: at its own address (from Settings, and Today's line for one left part way), and in Today's place
+    while there is no mail. */
+function showSetup() {
+  document.title = "Get started · CloseDesk";
+  if (S.shown === "setup") return;
+  setReader(getStarted(S.meta, todayActions), "setup");
+}
+
+let setupPage = null;
+/** It is in the list, in a narrow window, and somebody is at it: the first email coming in doesn't take it away. */
+const setupInList = () => Boolean(setupPage && listPane.contains(setupPage.node));
+/** One set-up for as long as it shows, so that what was pressed on it isn't lost when the page is drawn again. */
+function setup() {
+  if (!setupPage)
+    setupPage = createSetup({
+      home: "/app",
+      settings: "/app/settings",
+      title: "Get started",
+      sample: (button) => loadSample({ currentTarget: button }),
+      notRead: (rows) => notRead(rows, todayActions),
+      // The first email is in: this page has to know before Today can be opened.
+      looked(setup, more) {
+        if (!S.meta) return;
+        // What is connected is said in the side bar too, beside this page: the same, as of the same look.
+        S.meta.standing = setup.standing;
+        for (const part of setup.has) S.setup = { ...S.setup, [part]: more[part] };
+        railStand();
+        if (setup.emails && !S.meta.counts.emails) poll();
+      },
+      go: async (url) => {
+        // Today is there only once this page knows of the mail. A look already on its way may be from before it came.
+        for (let tries = 0; tries < 30 && !(S.meta && S.meta.counts.emails); tries += 1) {
+          await poll();
+          if (S.polling) await new Promise((done) => setTimeout(done, 100));
+        }
+        S.cache.clear();
+        S.shown = "";
+        setupPage = null;
+        navigate(url, { replace: true });
+        if (S.list && S.list.data) renderItems();
+      },
+      job(job) {
+        if (!S.meta) return;
+        S.jobSeq += 1;
+        S.meta.job = { ...job, stage_label: STARTED[(job.about || {}).kind] || "Starting" };
+        renderTop();
+        clearTimeout(S.poll);
+        S.poll = setTimeout(poll, 600);
+      },
+    });
+  setupPage.start();
+  return setupPage.node;
+}
+
 /** The panes the address asks for. A page of its own (``true``) has no list beside it. */
 function shape(route) {
-  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
+  const doc = ["digest", "settings", "setup", "trace", "vendor", "calendar", "month-end"].includes(route.view) || firstPage(route);
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
@@ -1809,12 +1877,13 @@ async function sync() {
     S.opening = null;
   }
   const doc = shape(route);
-  $(".top-back").hidden = !(route.emailId || doc);
+  $(".top-back").hidden = !(route.emailId || doc) || firstPage(route);
   fitTop(); // the way back takes room from the rest
   if (doc) {
     S.email = null;
     chat.setScope(null);
-    updateRail(route.view);
+    updateRail(route.list ? listSpec(route.list).nav : route.view);
+    if (route.view === "setup" || route.list) return showSetup(); // Today, with no mail yet
     if (route.view === "trace") return showTrace(route.traceId);
     if (route.view === "vendor") return showVendor(route.vendor);
     if (route.view === "calendar") return showCalendar(route);
@@ -2329,7 +2398,20 @@ async function undoFiled(button) {
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, folderDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
+/** Today's line on the set-up is put away for good: Settings still has it. */
+async function setupClose(button) {
+  if (!claim(button)) return;
+  try {
+    await postJSON("/api/setup", { close: true });
+    toast("The set-up stays in Settings, under Getting mail in.", { ms: 6000 });
+  } catch (error) {
+    release(button);
+    toast(error.message, { tone: "error" });
+  }
+  await poll();
+}
+
+const todayActions = { setup, setupClose, processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, folderDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
 
 /* ---------- Bills to pay ---------- */
 
@@ -2917,7 +2999,10 @@ function finished(job) {
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped || cloud);
-  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted ? 12000 : 6000 });
+  // Nothing was there to read, and no Outlook brings any: where mail goes, for someone who doesn't know yet.
+  const nowhere = result.ingested === 0 && !already && !left && !brought && !synced && !cloud && S.route && S.route.view !== "setup" && !firstPage(S.route);
+  const how = nowhere ? { action: "How to add mail", onAction: () => navigate("/app/setup") } : {};
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted || nowhere ? 12000 : 6000, ...how });
   // A file that can't be read is moved aside, not retried: which, and Today says why and what to do.
   toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }

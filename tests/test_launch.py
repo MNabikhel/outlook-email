@@ -693,7 +693,7 @@ def test_a_folder_that_cant_be_written_says_to_move_it(launch, monkeypatch, tmp_
     _refuse_writing(launch, monkeypatch)
     assert launch.main(list(args)) == 1
     out = capsys.readouterr().out
-    assert "can't write in its folder" in out and "Documents" in out and "Debian" not in out, out
+    assert "can't write in its folder" in out and str(Path.home()) in out and "Documents" not in out and "Debian" not in out, out
     assert (launch.ROOT / ".venv").is_dir()
 
 

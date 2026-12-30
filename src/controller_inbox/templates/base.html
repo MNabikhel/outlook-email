@@ -25,7 +25,7 @@
   {# Without scripts, a button that only a script answers would do nothing. #}
   <noscript><style>[data-action], #chat-toggle { display: none !important; }</style></noscript>
 </head>
-<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% if page in ('home', 'important', 'informational', 'reference', 'inbox', 'actions', 'later', 'bills', 'coding', 'fraud', 'attachments') and not email %} data-mail="{{ mail_mark() }}"{% endif %}{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
+<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% if page in ('home', 'important', 'informational', 'reference', 'inbox', 'actions', 'later', 'bills', 'coding', 'fraud', 'attachments') and not email and (page != 'home' or counts.emails) %} data-mail="{{ mail_mark() }}"{% endif %}{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
     <a class="skip" href="#main">Skip to the page</a>
     <aside class="rail">
@@ -113,6 +113,7 @@
           <a class="kpi-link {{ 'hot' if counts.fraud_alerts else '' }}" href="/fraud"><span>Held for fraud</span><b>{{ counts.fraud_alerts }}</b></a>
         </div>
       </header>
+      {% if is_sample %}<p class="muted" id="sample-note">This is invented sample mail, on the sample's own day. <a href="/app/setup">Use your own mail</a></p>{% endif %}
       {% for warning in folder_warnings | default([]) %}<p class="notice folder-warning" role="alert">{{ warning }}</p>{% endfor %}
       {# A page that goes back to the section that was changed says so there, in sight (settings.html). #}
       {% set shortcut_new = shortcut_note() if shortcut_note is defined else "" %}
@@ -137,6 +138,7 @@
   {% include "_chat.html" %}
   <div class="toast" id="toast" role="status" hidden></div>
   {% include "_scripts.html" %}
+  {% block after_scripts %}{% endblock %}
   {# Each time CloseDesk opens, its first page asks whether to update when a newer version is out (static/ui/update_ask.js). #}
   <script type="module">import { askOnOpening } from "/static/ui/update_ask.js"; askOnOpening();</script>
 </body>

@@ -3,6 +3,7 @@
 
 import { h, icon, plural, stateSaid, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
+import { setupLine } from "./setup.js";
 import { vendorUrl } from "./vendor.js";
 import { cautionChip, edgeClass, levelTag } from "./lists.js";
 
@@ -48,41 +49,14 @@ export function emptyReader(text, hints = true) {
   );
 }
 
-/* With no mail at all, Today says how to get some in, as the classic "Get started" page does. */
+/* With no mail at all, a page about the mail is the first set-up (setup.js), which ``actions`` keeps. */
 export function getStarted(meta, actions) {
-  const running = meta.job && meta.job.state === "running";
-  return h(
-    "div",
-    { class: "page" },
-    h(
-      "div",
-      { class: "page-inner narrow get-started" },
-      h("p", { class: "kicker" }, meta.today_long),
-      h("h1", { class: "page-title" }, "Get started"),
-      h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
-      ...notRead(meta.not_read, actions),
-      h(
-        "ol",
-        { class: "set-steps" },
-        h("li", null, "Drag messages from Outlook into the drop folder: ", h("code", { class: "path" }, meta.drop_folder || "inbox/incoming"), ". Classic Outlook saves ", h("code", null, ".msg"), " files; the new Outlook and Outlook on the web save ", h("code", null, ".eml"), "."),
-        h("li", null, "Click ", h("b", null, "Process new mail"), ". Each message is sorted, summarized and searchable, with or without a local model."),
-        meta.outlook_ready ? h("li", null, "Or let CloseDesk copy your mail from Outlook, read only: ", h("a", { href: "/app/settings#set-outlook", dataset: { nav: "" } }, "Settings → Sync inbox"), ".") : null
-      ),
-      h(
-        "div",
-        { class: "row-actions" },
-        h("button", { type: "button", class: "btn btn-primary", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
-        h("button", { type: "button", class: "btn", "data-once": true, onclick: actions.openDropFolder }, icon("folder", 14), "Open the drop folder"),
-        h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
-      ),
-      h("p", { class: "muted small" }, "The sample mailbox lets you try it first; it is removed the first time you process your own mail. ", h("a", { href: "/app/settings#set-mail-in", dataset: { nav: "" } }, "More on getting mail in"), ".")
-    )
-  );
+  return h("div", { class: "page" }, h("div", { class: "page-inner narrow" }, actions.setup()));
 }
 
 /* Mail CloseDesk knows it couldn't read (a message Outlook won't hand over, Microsoft 365 asking for a sign-in): named,
    so it can be opened where it is, until it comes in. */
-function notRead(rows, actions) {
+export function notRead(rows, actions) {
   return (rows || []).map((row) =>
     h(
       "section",
@@ -155,6 +129,7 @@ export function todayView(data, meta, actions) {
       fraudCheckLink(data),
       meta.finance ? h("p", { class: "lede" }, `${plural(meta.days_to_close, "day")} to month-end`) : null,
       alertsCard(data),
+      firstSetup(meta, actions),
       h(
         "div",
         { class: "kpis" },
@@ -303,6 +278,9 @@ function alertsCard(data) {
   );
 }
 
+/** For someone new: that their first mail is still being read, or what is left of the first set-up. */
+const firstSetup = (meta, actions) => setupLine(meta && meta.setup, { href: "/app/setup", close: actions && actions.setupClose });
+
 /** Whether to sort the mail again after an update, a model that would fit better, mail that couldn't be read, discounts
     that end soon, and what comes next. */
 const otherNews = (data, meta, actions) =>
@@ -310,7 +288,7 @@ const otherNews = (data, meta, actions) =>
 
 /** The top of Today for a phone, which shows the list on its own and these above it (main.js). */
 export function todayBrief(data, meta, actions) {
-  return [alertsCard(data), ...otherNews(data, meta, actions), meetingsCard(data.meetings_today || [])].filter(Boolean);
+  return [alertsCard(data), firstSetup(meta, actions), ...otherNews(data, meta, actions), meetingsCard(data.meetings_today || [])].filter(Boolean);
 }
 
 /* Today's meetings, each opening in the calendar beside the mail about it. A doubtful invitation's (a lookalike's,

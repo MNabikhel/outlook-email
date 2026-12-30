@@ -1,5 +1,5 @@
 """What is connected, in one line each: the mail, the calendar and the local model. The side bar of both views and the
-top of Settings show these same lines. Something switched off, or never set up, is no fault: only what was connected and
+top of Settings show these same lines, and the first set-up (first_setup.py) says what is wrong in their words. Something switched off, or never set up, is no fault: only what was connected and
 stopped working is ("trouble")."""
 
 from __future__ import annotations
@@ -71,11 +71,16 @@ def _model(model: Any) -> dict[str, Any]:
     return _line("model", "Local AI model", "off", "Off", "No AI model is running. CloseDesk works without one.", "How to start one")
 
 
-def lines(store: Store, settings: Settings, model: Any) -> list[dict[str, Any]]:
-    """The three lines, in the order they are shown. ``model``: what ``check_model`` found."""
+def mail(store: Store, settings: Settings) -> dict[str, Any]:
+    """The mail's line alone."""
     from controller_inbox.overnight import GRAPH_NOTE_KEY
 
+    note = (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else ""
+    return _mail(store, settings, outlook_sync.config(store), not outlook_desktop.available(), note)
+
+
+def lines(store: Store, settings: Settings, model: Any) -> list[dict[str, Any]]:
+    """The three lines, in the order they are shown. ``model``: what ``check_model`` found."""
     cfg = outlook_sync.config(store)
     ready = not outlook_desktop.available()
-    note = (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else ""
-    return [_mail(store, settings, cfg, ready, note), _calendar(store, settings, cfg, ready), _model(model)]
+    return [mail(store, settings), _calendar(store, settings, cfg, ready), _model(model)]

@@ -53,6 +53,7 @@
 </article>
 <article class="panel" id="getting-mail">
   <h3>Getting mail in (no Outlook add-in or IT approval needed)</h3>
+  <p><a href="/app/setup">Add emails from this page, or open the first set-up again</a></p>
   {% include "_export_help.html" %}
   <form method="post" action="/process">
     <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>

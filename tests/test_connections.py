@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import connections, outlook_desktop, outlook_sync, web
+from controller_inbox import connections, first_setup, outlook_desktop, outlook_sync, web
 
 NO_MODEL = SimpleNamespace(active=False, mode="auto", model="", elsewhere="")
 
@@ -151,8 +151,37 @@ def test_both_views_say_the_same(store, settings, ready):
         assert all(words in html for words in said), page
 
 
+def test_the_first_set_up_says_what_is_wrong_in_the_same_words(store, settings, ready):
+    outlook_sync.connect(store, calendar=True)
+    store.set_state(outlook_sync.CALENDAR_ERROR_KEY, '{"at": "2026-10-20T15:00:00+00:00", "error": "Outlook is asking for a password."}')
+    client = TestClient(web.create_app(settings, store), headers={"X-CloseDesk": "1"})
+    now = client.get("/api/setup").json()
+    said = {line["id"]: line["said"] for line in now["standing"]}
+    assert now["outlook"]["calendar"]["said"] == "Outlook is asking for a password." and "asking for a password" in said["calendar"]
+    store.set_state(outlook_sync.LAST_ERROR_KEY, '{"at": "2026-10-20T15:00:00+00:00", "error": "Outlook didn\'t answer."}')
+    now = client.get("/api/setup").json()
+    assert now["outlook"]["state"] == "failed" and now["outlook"]["said"] == now["standing"][0]["said"]
+    assert now["standing"] == client.get("/api/state").json()["standing"]
+
+
+def test_the_first_set_up_knows_of_microsoft_365(store, settings, ready):
+    """It asked to connect classic Outlook, beside a side bar saying that Microsoft 365 waits for a sign-in."""
+    settings.azure_client_id, settings.azure_client_secret = "configured", ""
+    now = TestClient(web.create_app(settings, store), headers={"X-CloseDesk": "1"}).get("/api/setup").json()
+    assert now["outlook"]["state"] == "microsoft_365" and now["outlook"]["action"] is None
+    assert now["outlook"]["said"] == now["standing"][0]["said"] and "waits for you to sign in" in now["outlook"]["said"]
+
+
+def test_the_first_set_up_says_a_model_runs_on_another_computer(settings, monkeypatch):
+    model = SimpleNamespace(active=True, reachable=True, mode="auto", model="small-one", elsewhere="10.0.0.5")
+    monkeypatch.setattr(first_setup, "check_model", lambda _settings: model)
+    monkeypatch.setattr(type(settings), "llm_mode", property(lambda self: "auto"))
+    now = first_setup.model_now(settings)
+    assert now["state"] == "elsewhere" and "10.0.0.5, not on this computer" in now["said"] and now["model"] == "small-one"
+
+
 def test_only_addresses_that_are_there_are_asked(store, settings):
     app = web.create_app(settings, store)
     client = TestClient(app)
     there = [part for part in ("model", "outlook") if client.get(f"/api/setup/{part}", headers={"X-CloseDesk": "1"}).status_code == 200]
-    assert client.get("/api/state", headers={"X-CloseDesk": "1"}).json()["setup"] == there
+    assert client.get("/api/state", headers={"X-CloseDesk": "1"}).json()["setup_parts"] == there

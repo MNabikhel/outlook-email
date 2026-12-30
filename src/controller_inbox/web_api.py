@@ -30,9 +30,10 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import Match
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, connections, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, company, connections, cost_codes, documents, first_setup, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, usual, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
@@ -320,8 +321,8 @@ def register_workspace(
 
     def setup_answers() -> list[str]:
         """The parts that say how their set-up stands at /api/setup/<part>."""
-        there = {getattr(route, "path", "") for route in app.routes} | {getattr(route, "path", "") for route in api.routes}
-        return [name for name in ("model", "outlook") if f"/api/setup/{name}" in there]
+        asked = [(name, {"type": "http", "method": "GET", "path": f"/api/setup/{name}", "headers": []}) for name in ("model", "outlook")]
+        return [name for name, scope in asked if any(route.matches(scope)[0] is Match.FULL for route in app.routes)]
 
     def meta() -> dict[str, Any]:
         sample = store.only_sample()
@@ -338,6 +339,8 @@ def register_workspace(
         sorting = services.sort_offer(store, snapshot)
         not_read = services.not_read(store, settings)
         files_waiting = services.files_waiting(store, settings, snapshot)
+        # Today's quiet line for someone new: their first mail is still being read, or what is left of the first set-up.
+        setting_up = first_setup.reminder(store, settings, model_ready=model.active, working=first_setup.first_reading(snapshot))
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -352,13 +355,14 @@ def register_workspace(
             },
             # The mail, the calendar and the model in a line each, and which of them can be asked about as it happens.
             "standing": connections.lines(store, settings, model),
-            "setup": setup_answers(),
+            "setup_parts": setup_answers(),
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
             "sort_again": sorting,
             "not_read": not_read,
             # Dropped files the next run has to read: only how many.
             "files_waiting": files_waiting,
+            "setup": setting_up,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
@@ -379,7 +383,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, files_waiting], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, files_waiting, setting_up], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -1478,6 +1482,67 @@ def register_workspace(
         started = services.start_processing(store, settings, job) == "processing"
         return {"ok": True, "started": started, "job": job.snapshot()}
 
+    # The first set-up (static/ui/setup.js, first_setup.py). What Outlook and the local model are doing is asked at
+    # /api/setup/outlook and /api/setup/model; "outlook" and "model" here are what is known without them.
+
+    def setup_view() -> dict[str, Any]:
+        snapshot = job.snapshot()
+        counts = store.counts()
+        real = store.real_mail_count()
+        answers = first_setup.state(store)
+        model = first_setup.model_now(settings)
+        waiting, mark = first_setup.waiting(store, settings)
+        return {
+            "whose": first_setup.whose(store, settings),
+            "answers": {step: answers[step] for step in ("calendar", "model")},
+            "left": first_setup.left(store, settings, model_ready=model["state"] in ("ready", "elsewhere")),
+            "emails": counts["emails"],
+            "own": real,
+            "waiting": waiting,
+            "waiting_mark": mark,
+            "drop_folder": str(settings.inbox_incoming),
+            "copies": first_setup.copies(store),
+            "outlook": first_setup.outlook_now(store, settings, running=snapshot if snapshot["state"] == "running" else None),
+            "model": model,
+            # The side bar's lines as of this look, which stand beside the page.
+            "standing": connections.lines(store, settings, check_model(settings)),
+            "not_read": services.not_read(store, settings),
+            "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+        }
+
+    @api.get("/setup")
+    def setup_now():
+        # Which of the steps' own addresses this CloseDesk answers, so that the page asks for no other.
+        return {**setup_view(), "has": setup_answers()}
+
+    @api.post("/setup")
+    def setup_answer(data: dict = Depends(json_body)):
+        """An answer to the calendar's or the model's step ({"step", "answer": "later", "yes" or ""}), or
+        {"close": true}: Today stops mentioning the set-up."""
+        if _yes(data.get("close")):
+            first_setup.close(store, settings)
+        else:
+            try:
+                first_setup.answer(store, settings, str(data.get("step") or ""), str(data.get("answer") or ""))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+        return setup_view()
+
+    @api.post("/setup/mail")
+    async def setup_mail(request: Request, name: str = ""):
+        """One email dropped on the set-up (its bytes are the body): it goes into the drop folder. Reading what lies
+        there is /api/process."""
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > first_setup.MAX_MESSAGE_BYTES:
+                break
+        try:
+            path = await run_in_threadpool(first_setup.add_mail, settings, name, data)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, "file": path.name}
+
     @api.post("/sort-again")
     def sort_mail_again(data: dict = Depends(json_body)):
         """Today's question whether to sort the mail an older version read again ({answer: "yes" or "no"}), and
@@ -1854,7 +1919,10 @@ def register_workspace(
         must_be_connected()
         on = _yes(data.get("on"))
         outlook_sync.set_calendar(store, on)
-        return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook."}
+        if on and _yes(data.get("now")):
+            read_calendar_soon()
+        return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook.",
+                "job": job.snapshot()}
 
     @api.post("/settings/outlook")
     def settings_outlook(data: dict = Depends(json_body)):
@@ -1904,6 +1972,27 @@ def register_workspace(
         except RunBusy:
             message = "Another run was processing mail, so Outlook wasn't synced. It syncs next time."
             return {"kind": "outlook", "message": message, "outlook": {}, "quiet": auto}
+
+    reading_calendar = threading.Lock()
+
+    def read_calendar_soon() -> None:
+        """The first set-up's yes to the calendar: Outlook is read now, or as soon as the run under way is over (it can be
+        past the calendar's turn already, with the model reading)."""
+
+        def wanted() -> bool:
+            return not getattr(app.state, "update_asked", False) and outlook_sync.calendar_on(store) and outlook_sync.calendar_read(store) is None
+
+        def start() -> bool:
+            return job.start(outlook_job, about={"kind": "outlook"})
+
+        def wait() -> None:
+            with reading_calendar:
+                while wanted() and not start():
+                    time.sleep(1)
+
+        if outlook_desktop.available() or not wanted() or start() or reading_calendar.locked():
+            return
+        threading.Thread(target=wait, name="calendar-soon", daemon=True).start()
 
     @api.post("/outlook/sync")
     def outlook_sync_now():

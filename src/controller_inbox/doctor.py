@@ -329,6 +329,8 @@ def _optional(settings, *, database: bool = True) -> list[Check]:
                 "It works on Python 3.11 and 3.12: install Python 3.12.10 (the last 3.12 with an installer on python.org), delete the .venv folder and open CloseDesk again. Or install Tesseract.",
             )
         )
+    elif ocr.on_its_way():
+        found.append(Check(NOTE, "Scanned pages and pictures: not read yet (the OCR add-on's download didn't get through: CloseDesk tries again by itself)"))
     else:
         found.append(Check(NOTE, "Scanned pages and pictures: not read (the OCR add-on couldn't be installed here)"))
     if not vision.can_render():

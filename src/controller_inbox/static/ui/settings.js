@@ -917,6 +917,7 @@ export function createSettings(ctx) {
         h("li", null, b("An email someone sent you as a file"), " (", code(".msg"), " or ", code(".eml"), "): save it into the same folder."),
         h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or open CloseDesk again.")
       ),
+      h("p", null, h("a", { id: "set-setup", href: "/app/setup", dataset: { nav: "" } }, "Open the first set-up"), ": your mail, your calendar and the local AI model, one step at a time. It goes on where you left it."),
       h("p", { class: "set-help" }, "Dropping the same email twice is fine: it is filed once."),
       data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " connects it once and copies your mail in by itself, read only.") : null,
       h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder")),

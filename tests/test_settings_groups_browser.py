@@ -151,7 +151,7 @@ def test_what_outlook_says_as_it_happens_follows_a_change_and_hides_no_trouble(s
 
     def state(route):
         reply = route.fetch()
-        route.fulfill(response=reply, json={**reply.json(), "setup": ["outlook"]})
+        route.fulfill(response=reply, json={**reply.json(), "setup_parts": ["outlook"]})
 
     def now(route):
         on = outlook_sync.config(store)["calendar"]
@@ -223,7 +223,7 @@ def test_what_a_part_says_as_it_happens_takes_the_lines_place(settings, store, p
 
     def state(route):
         reply = route.fetch()
-        route.fulfill(response=reply, json={**reply.json(), "setup": ["model"]})
+        route.fulfill(response=reply, json={**reply.json(), "setup_parts": ["model"]})
 
     page.route("**/api/state", state)
     page.route("**/api/setup/model", lambda route: route.fulfill(json=answer))

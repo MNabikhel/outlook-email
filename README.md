@@ -279,7 +279,7 @@ CloseDesk's own reader is built for the schedules accounting programs print (agi
 
 CloseDesk's own tables are never taken away: every rule tried for replacing them made some of the schedules it reads well worse. A page of prose Camelot reads as a table is left out, and so are letters, and a table that is CloseDesk's own rows again with the letterhead above them. Camelot's tables are written the way CloseDesk writes tables (`Label: value` rows), with their heading lines as printed.
 
-Camelot is installed by the launchers, tried once: where it can't be installed (an Intel Mac older than macOS 12 has no OpenCV build for it) that is remembered in `.venv/closedesk-setup.json` and it isn't tried again on each start, until an update changes what it needs (delete the file to try again). Where it isn't installed or it fails on a file, PDFs are read exactly as before.
+Camelot is installed by the launchers, tried once: where it can't be installed (an Intel Mac older than macOS 12 has no OpenCV build for it) that is remembered in `.venv/closedesk-setup.json` and it isn't tried again on each start, until an update changes what it needs (delete the file to try again). When only its download was stopped (no internet, a proxy that refused), the launcher downloads it again beside CloseDesk, at the next start and then once a day at most, and the start after that adds it from the disk; so it does for the OCR reader. Where it isn't installed or it fails on a file, PDFs are read exactly as before.
 
 How it was measured: the rows of the tables on real pages, as the FinTabNet and ParseBench benchmarks mark them, a row counting as read when its figures and its words both match. *Annual reports* are 240 FinTabNet pages from companies' annual reports; the *mixed set* is 180 ParseBench pages (insurance rate filings, fund reports, SEC filings, schedules, timetables). The rules were tuned on 60 and 30 of them; the *test* pages were used only to compare versions; the *fresh* pages were drawn last and looked at only to check the result.
 
@@ -601,6 +601,7 @@ src/controller_inbox/
   tools.py          JSON tools for the Bionic agent
   web.py            Local dashboard
   web_api.py        The workspace page (/app) and the JSON it is built from (/api)
+  first_setup.py    The first set-up (Get started): what was answered, what is left, and an email dropped on the page
   web_common.py     What both share: notices, which files download, same-page checks, finding an attachment
   appearance.py     How the pages look: how large the text is, the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
@@ -633,7 +634,8 @@ src/controller_inbox/
                     elsewhere), and made again from Settings
   templates/        The classic pages
   static/app.js     Open-in-place preview, chat box, search shortcut (answers formatted by static/ui/format.js)
-  static/ui/        The workspace's scripts and styles (no build step, no CDN); find.js, "Find in this file" by the same
+  static/ui/        The workspace's scripts and styles (no build step, no CDN); setup.js, the first set-up, on the
+                    classic first page too; find.js, "Find in this file" by the same
                     rules as documents.find_in_parts; update_ask.js, the update question
                     as CloseDesk opens, and in_window.js, what leaves CloseDesk from its window, are the classic pages' too
   static/closedesk.* CloseDesk's icon: .ico (Windows), .icns (macOS; -full for macOS 26), .png; and static/icon.svg

@@ -580,7 +580,7 @@ def test_the_fix_form_stays_open_while_the_page_scrolls_and_follows_its_box(sett
 def test_slash_on_the_digest_opens_an_empty_palette(site, page):
     page.goto(f"{site}/app/digest")
     page.wait_for_selector("body.ready")
-    page.wait_for_selector(".doc-nav")
+    page.wait_for_selector(".state-page .page-title")  # no digest is saved yet: the page says so, with no other day to go to
     page.keyboard.press("/")
     page.wait_for_selector(".palette input")
     assert page.input_value(".palette input") == ""
