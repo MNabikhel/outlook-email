@@ -147,8 +147,7 @@ def test_when_it_cant_be_told_the_page_says_there_are_several(store, us, intro):
 
 def test_a_sum_before_each_number_is_never_given_to_the_other(store, us):
     drop(store, us, eml("Invoices", "Amount due: $4,480.00\nInvoice: 3301\n\nAmount due: $2,275.00\nInvoice: 3309\n\nTotal: $6,755.00"))
-    [bill] = rows(store, us)
-    assert (bill["invoice"], bill["amount"]) == ("3301", 4480.0) and "more than one invoice" in bill["note"]
+    assert [(number, amount) for number, amount, _day in listed(store, us)] == [("3301", 4480.0), ("3309", 2275.0)]
 
 
 @pytest.mark.parametrize(
@@ -244,3 +243,129 @@ def test_and_on_a_file(store, us, body):
 def test_one_that_is_paid_or_none_is_no_bill(store, us, body):
     drop(store, us, eml("September", body))
     assert rows(store, us) == []
+
+
+# --- What a second reading found ---------------------------------------------------------------------------------
+
+PAIR = "Invoice 3301\nAmount due: $400.00\nDue date: 10/01/2026\n\nInvoice 3309\nAmount due: $275.00\nDue date: 10/08/2026"
+PAIR_TOLD = [("3301", 400.0, "2026-10-01"), ("3309", 275.0, "2026-10-08")]
+CELLS = "3301{0}09/01/2026{0}$400.00{0}10/01/2026\n3309{0}09/08/2026{0}$275.00{0}10/08/2026"
+
+
+def _told(text: str) -> list[tuple[str, float, str]]:
+    return [(one.number, one.amount, one.due) for one in bills_in_blocks.told_apart(text, date(2026, 9, 22))]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "You can ignore 3301, it went out by mistake.",
+        "Please pay only the first one for now.",
+        "The second one is a test invoice, please delete.",
+        "We already have your check for the first one, thanks.",
+        "Thank you for your payment on 3301!",
+        "These will be charged to the card on file on October 1.",
+        "The invoices above will be drafted from your account automatically.",
+        "We will pay these on Friday.",
+        "A check for these invoices went out today.",
+        "No payment is needed for these.",
+    ],
+)
+def test_words_that_take_one_back_or_pay_them_keep_it_to_one_row(store, settings, words):
+    """Two bills to pay were made of them, and one of the two, or both, isn't owed."""
+    assert _told(f"{PAIR}\n\n{words}") == []
+    drop(store, settings, eml("Invoices", f"{PAIR}\n\n{words}"))
+    [bill] = rows(store, settings)
+    assert "3301, 3309" in bill["note"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Please ignore this reminder if you have already sent the check.",
+        "Disregard this notice if payment has been made.",
+        "Thank you for your prompt payment.",
+        "If the amount is wrong or you got this in error, call us.",
+        "If you pay by card there is a 3% fee.",
+        "This is the first invoice of three.",
+    ],
+)
+def test_words_that_stand_on_any_bill_leave_them_two(words):
+    assert _told(f"{PAIR}\n\n{words}") == PAIR_TOLD
+
+
+def test_one_clearly_taken_back_says_so_beside_the_other(store, settings):
+    drop(store, settings, eml("Invoices", f"{PAIR}\n\nDisregard 3301, sent in error."))
+    assert {(bill["invoice"], bill["counted"]) for bill in rows(store, settings)} == {("3309", True), ("3301", False)}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        PAIR.replace("Invoice 3301", "*Invoice 3301*").replace("Invoice 3309", "*Invoice 3309*").replace("$400.00", "*$400.00*"),
+        PAIR.replace("Invoice", "## Invoice"),
+        "Invoice Number\n 3301\n Amount Due\n $400.00\n Due Date\n 10/01/2026\n\n Invoice Number\n 3309\n Amount Due\n $275.00\n Due Date\n 10/08/2026",
+        "Amount due: $400.00\nDue date: 10/01/2026\nInvoice number: 3301\n\nAmount due: $275.00\nDue date: 10/08/2026\nInvoice number: 3309",
+        "Amount due: $400.00\nDue date: 10/01/2026\nInvoice number: 3301\nAmount due: $275.00\nDue date: 10/08/2026\nInvoice number: 3309\nTotal: $675.00",
+        "Invoice\tDate\tAmount\tDue\n" + CELLS.format("\t"),
+        "Invoice | Date | Amount | Due\n" + CELLS.format(" | ") + "\nTotal | | $675.00 |",
+        "Invoice   Date        Amount    Due\n" + CELLS.format("  "),
+    ],
+    ids=["bold", "marked headings", "cells one under another", "number last", "number last, no empty lines", "table", "table with bars", "table with spaces"],
+)
+def test_other_ways_of_writing_them_out(text):
+    assert _told(text) == PAIR_TOLD
+
+
+def test_a_table_of_invoices_is_never_a_bill_for_an_invoice_number(store, settings):
+    """The number under "Invoice" was read as the sum: a bill for $3,301.00."""
+    drop(store, settings, eml("Invoices", "Hello,\n\nInvoice\tDate\tAmount\tDue\n" + CELLS.format("\t")))
+    assert sorted((bill["invoice"], float(bill["amount"])) for bill in rows(store, settings)) == [("3301", 400.0), ("3309", 275.0)]
+
+
+def test_a_table_that_says_one_is_paid_or_has_two_sums_is_not_split():
+    assert _told("Invoice | Amount | Status\n3301 | $400.00 | Paid\n3309 | $275.00 | Open") == []
+    assert _told("Invoice | Amount | Balance\n3301 | $400.00 | $100.00\n3309 | $275.00 | $275.00") == []
+
+
+def test_an_invoice_made_up_of_the_others_is_not_counted_twice():
+    assert _told("Invoice 88\nAmount due: $675.00\nWork as listed on\nInvoice 3301\nLabor $400.00\nInvoice 3309\nLabor $275.00") == []
+
+
+def test_terms_in_a_paragraph_of_their_own_are_said_of_them_all():
+    told = _told("Job: Basin Rd\nInvoice 3301\nTotal $400.00\n\nJob: Elm St\nInvoice 3309\nTotal $275.00\n\nNet 30")
+    assert [day for _number, _amount, day in told] == ["2026-10-22", "2026-10-22"]
+
+
+def test_an_invoice_named_again_below_still_gives_the_word(store, settings):
+    drop(store, settings, eml("Invoices", f"{PAIR}\n\nInvoice 3301 should have gone to Harrow Properties. Sorry!"))
+    [bill] = rows(store, settings)
+    assert "3301, 3309" in bill["note"]
+
+
+@pytest.mark.parametrize(
+    ("subject", "body"),
+    [
+        ("Your cart is waiting", "You left something behind!\n\nAmount to pay: $79.99\n\nCheck out now and get free shipping."),
+        ("Items still here", "Your basket: mug, tea.\nTotal to pay: $31.20"),
+        ("Timesheet", "Hours 31\nTotal to pay: $620.00\nApproved by Dana for Friday"),
+        ("Ihre Bestellung", "Danke für Ihre Bestellung 5512.\nRechnungsbetrag: 54,00 €\nZahlungsart: Kreditkarte"),
+        ("Pedido", "Gracias por su pedido.\nTotal a pagar: 54,00 €\nPago con tarjeta"),
+    ],
+)
+def test_a_sum_to_pay_that_no_bill_asks_for(store, settings, subject, body):
+    drop(store, settings, eml(subject, body))
+    assert rows(store, settings) == []
+
+
+@pytest.mark.parametrize("body", ["Golf cart rental, 2 days.\nPay this amount: $180.00", "Payroll service for September.\nTotal to pay: $180.00"])
+def test_a_cart_or_payroll_that_is_billed_is_a_bill(store, settings, body):
+    drop(store, settings, eml("September", body))
+    assert [float(bill["amount"]) for bill in rows(store, settings)] == [180.0]
+
+
+def test_a_forward_with_a_line_above_it_gives_the_word_too(store, settings):
+    forwarded = "---------- Forwarded message ---------\nFrom: Billing <billing@orrin.example>\nDate: Mon, Sep 21, 2026\nSubject: Invoices\n\n"
+    drop(store, settings, eml("Fwd: invoices", f"Pat, please pay only the first one.\n\n{forwarded}{PAIR}"))
+    [bill] = rows(store, settings)
+    assert bill["invoice"] == "3301" and "3301, 3309" in bill["note"]

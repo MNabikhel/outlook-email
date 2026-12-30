@@ -965,7 +965,10 @@ _NOT_TO_PAY = (
     r"(?<!nicht )\bbezahlt\b(?! werden)|\b(?:beglichen|abgebucht|eingezogen|lastschrift|quittung|kassenbon|(?:lohn|gehalts|entgelt)abrechnung|angebot|(?:bestell|auftrags)best[äa]e?tigung)\b|"
     r"(?<!non )(?<!pas )(?<![êe]tre )\b(?:(?:pay|r[ée]gl|acquitt|pr[ée]lev)[ée]s?|(?:r[ée]gl|acquitt|pr[ée]lev)[ée]es?|pay[ée]es?\s+(?:le|par))\b(?!\s+avant)|\b(?:pr[ée]l[èe]vement|re[çc]u|devis|bulletin\s+de\s+paie)\b|"
     r"(?<!no )(?<!ser )\b(?:pagad[oa]|cobrad[oa])\b|\b(?:domiciliad[oa]|recibo|presupuesto|n[óo]mina)\b|(?<!non )(?<!essere )\bpagat[oa]\b|\b(?:ricevuta|preventivo|busta\s+paga)\b|(?<!niet )\bbetaald\b(?! worden)|\b(?:offerte|loonstrook|kassabon)\b|"
-    r"(?:^|\n)[ \t]*(?:your[ \t]+|sales[ \t]+|cash[ \t]+)?receipt\b(?![ \t]+of\b)"
+    r"(?:^|\n)[ \t]*(?:your[ \t]+|sales[ \t]+|cash[ \t]+)?receipt\b(?![ \t]+of\b)|"
+    # What is bought or worked for, and not billed: a shop's basket, an order form, a timesheet, an order paid by card.
+    r"\b(?:your|shopping)\s+(?:cart|basket|checkout)\b|\bcheck\s?out\s+now\b|(?:^|\n)[ \t]*(?:(?:weekly|signed)[ \t]+)?(?:order\s+form|time\s?sheet)\b|"
+    r"\b(?:vielen\s+)?dank\s+f[\u00fcu]e?r\s+(?:ihre|deine)\s+bestellung\b|\bzahlungsart\s*:\s*(?:kreditkarte|paypal)|\bgracias\s+por\s+(?:su|tu)\s+(?:pedido|compra)\b|\bpago\s+con\s+tarjeta\b"
 )
 SUM_TO_PAY = when_used(
     r"\A(?![\s\S]{0,12000}?(?:" + _NOT_TO_PAY + r"))[\s\S]{0,12000}?"

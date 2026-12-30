@@ -724,6 +724,8 @@ def _say_more(found: list[Invoice], fields: ExtractedFields, body: str, received
         named = [number for number, _amount, _day in _apart(said, received)]
     else:
         # Beside several that are listed, one that is said to be paid needs no word.
+        # The bill of a forward with a line written above it stands in what was forwarded, and so do the others.
+        said = said if not found[0].number or found[0].number in said else body
         named = bills_in_blocks.named(said, received, still_open=len(found) > 1)
         if len(named) < 2 and len(found) == 1 and found[0].amount is None and len(fields.amounts) > 1:
             named = fields.invoice_numbers
