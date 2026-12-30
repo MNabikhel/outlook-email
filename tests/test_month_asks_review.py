@@ -193,3 +193,13 @@ def test_brackets_in_a_note_open_no_email(mailbox, store, settings):
 def test_the_note_says_the_month_is_not_over(mailbox):
     note = mailbox(date(2026, 12, 29), monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"))("write me a note on what's open for december")
     assert "December isn't over yet" in note and "Lakeside Telecom" in note, note
+
+
+@pytest.mark.parametrize("day", [box.DEC29, JAN5])
+@pytest.mark.parametrize("question", ["What is still missing for November?", "whats missing for november", "what are we still waiting on for November?", "Which bills came in late for November?"])
+def test_novembers_own_rows_are_told_and_no_bill_that_is_here(ask, question, day):  # noqa: F811
+    said, ids = ask(question, day)
+    if "late" in question:
+        assert "**Came later, for November 2026**: 1" in said and "BC-1203" in said and ids == ["BC-2026-12-03"], said
+    else:
+        assert "**Month-end: November 2026**" in said and "No monthly vendor is missing." in said and not ids, said
