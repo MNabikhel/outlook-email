@@ -256,7 +256,7 @@ function cameLine(came, actions) {
   );
 }
 
-const keptSaid = (n) => `${n} ${n === 1 ? "stays here: it has a task, a date or a bill, is on Today, or asks" : "stay here: they have a task, a date or a bill, are on Today, or ask"} you to check before paying.`;
+const keptSaid = (n) => `${n} ${n === 1 ? "stays here: it has a task, a date, a bill or a file that couldn't be read, is on Today, or asks" : "stay here: they have a task, a date, a bill or a file that couldn't be read, are on Today, or ask"} you to check before paying.`;
 
 /** In Informational and Reference: those with nothing left to do, marked done together, and how many stay. */
 export function clearFolder(items, actions) {
@@ -572,7 +572,7 @@ function takenOff(data, putBack) {
 const putBackList = (bills, putBack) =>
     itemList(bills, "", (bill) => [
       mailLink(bill.id, bill.vendor, "bills"),
-      h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label].filter(Boolean).join(" · ")),
+      h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label, bill.came > 1 ? `came ${bill.came} times` : ""].filter(Boolean).join(" · ")),
       h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}${bill.which ? `, ${bill.which}` : ""}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
     ]);
 

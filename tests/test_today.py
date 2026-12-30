@@ -8,7 +8,7 @@ import pytest
 
 from controller_inbox import bills, fraud, later, services, today
 from controller_inbox.digest import FOCUS_LIMIT, build_digest
-from controller_inbox.models import RawMessage
+from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.store import Store
 from helpers import unwatched
@@ -406,3 +406,25 @@ def test_what_is_held_on_the_list_and_off_it_is_said_once():
     from controller_inbox.today import first_line
 
     assert first_line(12, held=1, held_off=1)[1] == "2 are held as possible payment fraud."
+
+
+def test_mail_with_a_file_that_could_not_be_read_is_not_marked_done_with_the_others(store, settings):
+    """An office scanner's email with a damaged scan may be a bill: Informational's button took it with the newsletters."""
+    now = datetime(2026, 9, 22, 13, 0, tzinfo=timezone.utc)
+
+    def mail(id, subject, body, sender, days, files=()):
+        process_message(RawMessage(
+            id=id, subject=subject, sender_name=sender.split("@")[0], sender_email=sender, received_at=now - timedelta(days=days),
+            body_text=body, body_preview="", has_attachments=bool(files), attachments=list(files), internet_message_id=f"<{id}@x>",
+        ), store, settings, now=now)
+
+    scan = [RawAttachment(id="x", filename="scan.pdf", content_type="application/pdf", size_bytes=9, content=b"%PDF-broken")]
+    for age, days in (("old", 20), ("new", 0)):
+        mail(f"news-{age}", "Weekly newsletter", "Our weekly news. Unsubscribe.", "news@press.example", days)
+        mail(f"scan-{age}", "Scan", "", "scan@ourco.example", days, scan)
+    ids = [email.id for email in store.list_emails(limit=-1)]
+    assert {store.get_email(one).folder for one in ids} == {"informational"}
+    came = today.board(store, settings, now.date(), services.digest_now(store, settings, now.date(), whole=True))["came_in"]
+    assert "scan-new" in {item["id"] for item in came["filed"]} and "scan-new" not in came["closable"]
+    assert "a file that couldn't be read" in came["kept_said"]
+    assert sorted(today.mark_filed_done(store, settings, now.date(), ids, folder=True)) == ["news-new", "news-old"]

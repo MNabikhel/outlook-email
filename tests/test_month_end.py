@@ -199,8 +199,9 @@ def test_none_is_not_said_to_be_missing_while_one_has_not_come(rent, box, settin
     for month in ("08", "09", "10"):
         bill(box, "BC", f"2026-{month}-28", "$1,210.00")
     assert said(NOV, date(2026, 12, 2)) == "2 monthly bills aren't in your mail yet and aren't a week late: see Not due yet."
-    # The mail here ends Dec 4, too early to call them missing on Dec 7: a week has passed all the same.
-    assert said(NOV, TODAY) == "2 monthly bills aren't in your mail yet and aren't late enough to be called missing: see Not due yet."
+    # The mail here ends Dec 4: weeks later nothing says that they aren't late, only that no mail was read since.
+    for today in (TODAY, date(2026, 12, 20)):
+        assert said(NOV, today) == "2 monthly bills aren't in your mail yet: see Not due yet. The mail here ends Dec 4. Read new mail to see whether they came."
     box("last", "2026-12-07", "Lunch", "Notes from today. Nothing needed.")
     assert names(page(rent, settings, NOV, TODAY)["expected"]) == ["Granite Rentals", "Brightline Cleaning"]  # the week's rule stays
     assert said(NOV, date(2026, 11, 28)) == "No monthly vendor is missing."  # the month isn't over

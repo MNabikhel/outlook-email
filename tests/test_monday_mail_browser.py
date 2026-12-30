@@ -139,6 +139,7 @@ def test_done_in_search_goes_on_to_the_next_result_not_done_and_undo_comes_back(
     assert not loaded.is_done(first)
     for key, then in zip([first, *rest], [*rest, None]):
         page.wait_for_selector(f'.rd[data-email="{key}"]')
+        page.wait_for_timeout(950)  # sooner on the same spot it would be a double click
         done.click()
         page.wait_for_selector(f'.rd[data-email="{then}"]') if then else page.get_by_role("button", name="Undo done").wait_for()
     page.wait_for_timeout(400)
@@ -173,6 +174,27 @@ def test_a_bill_put_back_is_said_and_undo_takes_it_off_again(site, page, loaded)
     page.locator(".toast").get_by_role("button", name="Undo", exact=True).click()
     page.wait_for_timeout(500)
     assert loaded.is_done("demo-inv-10482")
+
+
+@pytest.mark.parametrize("path", ["/app/all?q=packing+note", "/app/folder/informational"])
+@pytest.mark.parametrize("gap", [120, 450])
+def test_a_double_click_on_done_leaves_the_email_that_opens(site, page, loaded, path, gap):
+    """The next email's Done stands under the pointer: the second click marked it done, unread."""
+    _many(loaded, 4)
+    _ready(page, f"{site}{path}")
+    page.locator('#list .item[data-key^="copy-"]').first.click()
+    page.wait_for_selector(".rd[data-email]")
+    box = page.locator("#reader").get_by_role("button", name="Done", exact=True).bounding_box()
+    at = (box["x"] + 20, box["y"] + 10)
+    page.mouse.click(*at)
+    page.wait_for_timeout(gap)
+    page.mouse.click(*at)
+    page.wait_for_timeout(800)
+    assert len(loaded.done_ids()) == 1
+    # Meant, a moment later.
+    page.mouse.click(*at)
+    page.wait_for_timeout(500)
+    assert len(loaded.done_ids()) == 2
 
 
 @pytest.mark.parametrize("path", ["/app/all", "/app/all?q=packing+note"])
@@ -219,6 +241,23 @@ def test_with_a_reply_open_the_email_stays_and_the_arrows_go_on_from_its_place(s
     page.get_by_role("button", name=which).click()
     then = rows[one + 1] if which == "Next email" else rows[one - 1]
     page.wait_for_selector(f'.rd[data-email="{then}"]')
+
+
+def test_after_the_last_row_goes_previous_opens_the_one_just_above(site, page, loaded):
+    """It passed over that one, and Next was on with nothing below."""
+    _ready(page, f"{site}/app/tasks")
+    rows = [row.get_attribute("href").split("/mail/")[1].split("?")[0] for row in page.locator("#list .item .item-main").all()]
+    last, above = rows[-1], rows[-2]
+    assert last != above and rows.count(last) == 1 and len(loaded.get_email(last).actions) == 1
+    page.locator("#list .item").last.click()
+    page.wait_for_selector(f'.rd[data-email="{last}"]')
+    page.keyboard.press("r")
+    page.locator(".draft-text").wait_for()
+    page.locator("#reader .task-check").click()
+    page.wait_for_function("(gone) => ![...document.querySelectorAll('#list .item-main')].some((a) => a.href.includes(gone))", arg=last)
+    assert _open_email(page) == last and page.get_by_role("button", name="Next email").is_disabled()
+    page.get_by_role("button", name="Previous email").click()
+    page.wait_for_selector(f'.rd[data-email="{above}"]')
 
 
 # ---------- A folder cleared at once ----------

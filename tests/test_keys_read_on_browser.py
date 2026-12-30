@@ -281,3 +281,41 @@ def test_esc_from_a_file_opened_by_f_far_down_an_email_shows_where_the_keys_are(
     page.keyboard.press("Escape")
     page.wait_for_function("() => document.activeElement.matches('.file-thumb')", timeout=5000)
     assert page.evaluate("() => document.activeElement.getBoundingClientRect().bottom") <= 500
+
+
+# ---------- r and f before the email has opened ----------
+
+
+@pytest.mark.parametrize("first", [["j", "Enter"], ["j", "Enter", "j"]])
+def test_r_pressed_while_the_email_opens_waits_for_it_and_the_words_go_into_the_reply(site, page, loaded, first):
+    """Nothing happened, and what was typed next were the list's keys: the e of "Please" marked an email done."""
+    _ready(page, f"{site}/app/folder/informational")
+    page.route("**/api/mail/*", lambda route: (page.wait_for_timeout(400), route.continue_()))
+    for key in first:
+        page.keyboard.press(key)
+    page.keyboard.press("r")
+    page.keyboard.type("Please send", delay=60)
+    page.wait_for_function("() => document.querySelector('.draft-text')?.value.includes('Please send')", timeout=8000)
+    page.wait_for_timeout(300)
+    assert not loaded.done_ids() and page.evaluate("document.activeElement.className") == "draft-text"
+
+
+def test_f_pressed_while_the_email_opens_opens_its_file(site, page):
+    _ready(page, f"{site}/app")
+    page.locator('#list .item a[href*="demo-inv-10482-dup"]').first.wait_for()
+    rows = page.locator("#list .item .item-main").evaluate_all("all => all.map((a) => a.getAttribute('href'))")
+    for _ in range(next(n for n, address in enumerate(rows) if "demo-inv-10482-dup" in address) + 1):
+        page.keyboard.press("j")
+    page.keyboard.press("Enter")
+    page.keyboard.press("f")
+    page.wait_for_selector(".file-view", timeout=8000)
+
+
+def test_what_r_waited_for_is_dropped_when_the_email_is_closed(site, page, loaded):
+    _ready(page, f"{site}/app/folder/informational")
+    page.route("**/api/mail/*", lambda route: (page.wait_for_timeout(500), route.continue_()))
+    for key in ("j", "Enter", "r", "Escape"):
+        page.keyboard.press(key)
+    page.keyboard.press("j")
+    page.wait_for_timeout(900)
+    assert page.locator(".draft").count() == 0 and page.locator("#list .is-sel").count() == 1

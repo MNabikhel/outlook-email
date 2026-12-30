@@ -316,3 +316,24 @@ def test_a_bill_taken_off_is_named_with_its_number_and_its_vendor(site, page, lo
     row.hover()
     row.get_by_role("button", name="Not a bill").click()
     page.locator(".toast", has_text="INV-10482 from Northwind Supplies is taken off: not a bill.").wait_for()
+
+
+def test_z_goes_past_two_replies_that_took_each_others_place(site, page, loaded):
+    """Each undo closed the other reply and counted as something new to undo: z only swapped the two."""
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    text = page.locator(".draft .draft-text")
+    for words in ("FIRST", "SECOND"):
+        page.get_by_role("button", name="Draft reply").click()
+        page.wait_for_function("() => document.querySelector('.draft .draft-text')?.value")
+        text.fill(words)
+        if words == "FIRST":
+            page.get_by_role("button", name="Close the draft").click()
+    page.locator("#list .items").focus()
+    page.keyboard.press("z")
+    page.wait_for_function("() => document.querySelector('.draft .draft-text')?.value === 'FIRST'")
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Nothing to undo.").wait_for()
+    assert text.input_value() == "FIRST"
+    # The other is one press away on its message.
+    page.locator(".toast", has_text="Reply draft closed.").get_by_role("button", name="Undo").first.click()
+    page.wait_for_function("() => document.querySelector('.draft .draft-text')?.value === 'SECOND'")

@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -473,6 +473,7 @@ class Expected:
     why: str
     based_on: tuple[Bill, ...]
     statement: bool = False
+    unread: bool = False  # "waiting" only because no mail has been read since: by today it would be late
 
 
 def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement: bool = False) -> Expected | None:
@@ -513,7 +514,7 @@ def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement:
     if why := _doubt(vendor, month, last, until, history, mail, statement):
         return make("unsure", why)
     if read_to <= late:
-        return make("waiting")
+        return replace(make("waiting"), unread=today > late)
     for before, after in zip(mail.days, mail.days[1:]):
         if (after - before).days > NO_MAIL and after > beat.due - timedelta(days=NEAR) and before < beat.due + timedelta(days=NEAR):
             return make("unsure", f"No mail at all was read between {_short(before)} and {_short(after)}")

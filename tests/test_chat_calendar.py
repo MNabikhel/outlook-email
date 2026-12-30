@@ -164,6 +164,22 @@ def test_the_next_meeting_with_someone_is_said_when_it_is_not_this_week(loaded, 
     assert "Later on" not in _ask(loaded, settings, "any meetings with Harbor Steel tomorrow?")
 
 
+def test_a_name_in_small_letters_is_read_whole(loaded, settings):
+    """"with john smith" was cut to John, and John Doe's meeting given as his."""
+    loaded.replace_meetings("demo", [
+        Meeting(uid="a", start="2026-09-23T15:00:00+00:00", end="2026-09-23T16:00:00+00:00", subject="Cash flow", source="demo", attendees=["John Doe"]),
+        Meeting(uid="b", start="2026-10-06T15:00:00+00:00", end="2026-10-06T16:00:00+00:00", subject="Harbor Packaging visit", source="demo"),
+    ], start="2026-09-01", end="2026-12-31")
+    text = _ask(loaded, settings, "any meetings with john smith?")
+    assert "John Smith is named on none of these" in text and "John is named" not in text, text
+    text = _ask(loaded, settings, "any meetings with harbor steel?")
+    assert "Harbor Steel is named on none of these" in text and "Later on" not in text, text
+    assert "John Doe is named on 1 of them" in _ask(loaded, settings, "any meetings with john doe?")
+    for question in ("any meetings with john tomorrow?", "any meetings with john coming up?", "any meetings with john?"):
+        text = _ask(loaded, settings, question)
+        assert "John is named on" in text, text
+
+
 def test_a_meeting_with_more_people_than_its_line_names_says_how_many():
     from controller_inbox.calendar_events import listing
 

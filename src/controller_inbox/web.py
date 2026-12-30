@@ -1606,11 +1606,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(next, "/bills", notice, anchor), status_code=303)
 
     @app.post("/bills/{email_id}/mark")
-    def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form("")):
-        """Done, Not a bill or Put back, on one row."""
+    def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form(""), copies: str = Form("")):
+        """Done, Not a bill or Put back, on one row. ``copies``: put back with its other copies marked done, not an Undo."""
         notice = {"done": "bill-done", "not_bill": "bill-off"}.get(mark, "bill-back")
         with service_errors(invalid=400, back=lambda why: _with_notice("/bills", "/bills", why)):
-            said = services.mark_bill(store, settings, email_id, bill, mark, board_date())
+            said = services.mark_bill(store, settings, email_id, bill, mark, board_date()) if mark or not copies else services.put_bill_back(store, settings, email_id, bill, board_date())
         along = f"&closed={said['tasks']}" if mark == "done" and said["tasks"] else ""
         if mark == "done" and said["email_done"] and store.call_left(email_id):  # as from the inbox (``mark_done``)
             along += "&call=1"
