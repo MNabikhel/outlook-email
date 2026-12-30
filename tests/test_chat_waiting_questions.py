@@ -290,3 +290,16 @@ def test_mail_held_while_the_question_waits_never_reaches_the_model(client, mode
     assert not model.given
     assert email.body_text[:60] not in str(_turns(client, chat_id))
 
+
+
+def test_a_template_draft_waits_for_the_one_the_model_writes(client, model, loaded):
+    email = _open_email(loaded)
+    chat_id, events = _ask(client, "Draft a reply to this email", email_id=email.id)
+    assert _turns(client, chat_id)[1]["text"], "something at once"
+    assert _waits(events)
+
+
+def test_no_draft_waits_for_held_mail(client, model, loaded):
+    held = next(one for one in loaded.list_emails(limit=200) if attachments_locked(one))
+    _chat, events = _ask(client, "Draft a reply to this email", email_id=held.id)
+    assert not _waits(events)

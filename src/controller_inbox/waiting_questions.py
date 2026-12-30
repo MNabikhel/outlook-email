@@ -44,7 +44,7 @@ _SAID_ABOVE = (
 # Asked for something written, which a list of what was found doesn't answer.
 _WRITTEN = when_used(
     r"\b(?:summar\w*|sum (?:it |this |that |them )?up|draft\w*|writ(?:e|ing) (?:me |up |a |an |the |back|to |something)|reword\w*|rewrit\w*|rephras\w*|"
-    r"short(?:en|er)|explain\w*|compar(?:e|ison)|translat\w*|(?:reply|respond) (?:to|for|saying)|key points|tl;?dr|gist|"
+    r"short(?:en|er)|friendlier|(?:more|less) (?:formal|friendly)|explain\w*|compar(?:e|ison)|translat\w*|(?:reply|respond) (?:to|for|saying)|key points|tl;?dr|gist|"
     r"recap|in plain (?:words|english)|walk me through)\b",
     re.I,
 )

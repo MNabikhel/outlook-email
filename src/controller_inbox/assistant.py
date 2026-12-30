@@ -3236,7 +3236,9 @@ def answer_stream(
             yield {"type": "step", "text": f"Read as: {question}"}
         if (told := quick_asks.answer(quick_asks.Asked(store, settings, day, question, store.get_email(email_id) if email_id else None, before or [], earlier or [], uploads is not None))) is not None:
             above = fraud_warning(told.emails) if any(is_fraud(email) for email in told.emails) else CAUTION_WARNING if any(doubted(email) for email in told.emails) else ""
-            yield {"type": "sources", "sources": source_cards(told.emails, settings, store), "mode": "lookup", "applied": None, **({"warning": above} if above else {})}
+            yield {"type": "sources", "sources": source_cards(told.emails, settings, store), "mode": "lookup", "applied": None, **({"warning": above} if above else {}),
+                   # A template stands in for what the model would write, but for held mail: nothing more comes of that.
+                   "part": asks_for_writing(question) and not any(attachments_locked(email) for email in told.emails)}
             yield {"type": "delta", "text": told.text}
             yield {"type": "done"}
             return
