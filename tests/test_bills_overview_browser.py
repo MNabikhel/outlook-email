@@ -36,6 +36,9 @@ ROWS = """() => [...document.querySelectorAll('#list .item')].map((li) => {
 })"""
 
 
+CLASSIC_EDGES = "() => [...document.querySelectorAll('table.bills tbody tr')].map((row) => getComputedStyle(row).boxShadow !== 'none')"
+
+
 @pytest.mark.browser
 def test_the_edge_follows_the_day_and_each_group_has_a_heading(store, ours, page):  # noqa: F811
     now = datetime.now(ours.tz)
@@ -60,8 +63,7 @@ def test_the_edge_follows_the_day_and_each_group_has_a_heading(store, ours, page
         page.wait_for_url("**/app/vendor/**")
         # The classic page's edges say the same.
         page.goto(f"{base}/bills")
-        edges = "() => [...document.querySelectorAll('table.bills tbody tr')].map((row) => getComputedStyle(row).boxShadow !== 'none')"
-        assert page.evaluate(edges) == [True, True, False]
+        assert page.evaluate(CLASSIC_EDGES) == [True, True, False]
 
 
 @pytest.mark.browser
@@ -106,3 +108,10 @@ def test_mail_rows_are_of_one_height_with_their_sums_in_one_column(site, page):
       heights: [...new Set([...document.querySelectorAll('#list .item')].map((li) => Math.round(li.getBoundingClientRect().height)))],
       ends: [...new Set([...document.querySelectorAll('#list .item-amount')].map((el) => Math.round(el.getBoundingClientRect().right)))] })""")
     assert len(found["ends"]) == 1 and max(found["heights"]) - min(found["heights"]) <= 1, found
+
+
+@pytest.mark.browser
+def test_a_large_bill_due_in_two_weeks_has_no_edge_on_the_classic_page_either(site, page):
+    """It had a red one, for the importance of its email, where the workspace had none: red means stop."""
+    page.goto(f"{site}/bills")
+    assert page.evaluate(CLASSIC_EDGES) == [False, False, False]
