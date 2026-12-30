@@ -1698,6 +1698,7 @@ function shape(route) {
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
+  $(".skip").textContent = doc ? "Skip to the page" : "Skip to the mail list";
   return doc;
 }
 
@@ -2838,6 +2839,21 @@ function aboutOpen() {
   ].filter(Boolean);
 }
 
+/** To a page, by the keyboard. On a page of its own (Month-end, Settings) the keys go to its title once it is drawn:
+    the list they were on is out of sight there, and the side bar's links come before anything on the page. */
+function goByKeys(url) {
+  if (!/^\/app\/(calendar|month-end|digest|settings)\b/.test(url)) return navigate(url);
+  const give = () => takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
+  document.activeElement?.blur();
+  S.lostKeys = give;
+  navigate(url);
+  // Drawn at once, or shown already: nothing is left that would give them back.
+  if (!$(".sk-reader", reader) && document.activeElement === document.body) {
+    S.lostKeys = null;
+    give();
+  }
+}
+
 /** The keys that go to a page: "g t" for Today. */
 const goKeys = (url) => {
   const found = Object.entries(GO).find(([, to]) => to === url);
@@ -2852,7 +2868,7 @@ const overlays = createOverlays({
   openMail: (id) => navigate(mailUrl(id)),
   openVendor: (key) => navigate(vendorUrl(key)),
   commands: () => [
-    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
+    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => goByKeys(item.url) })),
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
     { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light", run: () => setTheme(isDark() ? "light" : "dark") },
@@ -2922,6 +2938,8 @@ document.addEventListener("click", (event) => {
     const id = decodeURIComponent(mail[1]);
     S.focus = { emailId: id, at: anchor.dataset.focus || (S.route && S.route.view === "trace" && S.route.traceId === id ? "matter" : "heading") };
   }
+  // Enter on a link of the side bar.
+  if (event.detail === 0 && $("#rail").contains(anchor)) return goByKeys(url.pathname + url.search + url.hash);
   navigate(url.pathname + url.search + url.hash, { replace: "replace" in anchor.dataset });
 });
 
@@ -3003,7 +3021,7 @@ document.addEventListener("keydown", (event) => {
     if (GO[key]) {
       event.preventDefault();
       const nowhere = document.activeElement === document.body;
-      navigate(GO[key]);
+      goByKeys(GO[key]);
       // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
       if (nowhere && !ws.classList.contains("doc")) keysToList();
     }

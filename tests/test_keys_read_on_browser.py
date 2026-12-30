@@ -64,3 +64,57 @@ def test_space_still_presses_a_button_and_types_in_a_field(site, page):
     page.keyboard.type("a b")
     assert page.locator(".list-search").input_value() == "a b"
     assert page.evaluate(TOPS)[0] == 0
+
+
+# ---------- Going to a page ----------
+
+ON_THE_TITLE = "title => document.activeElement.matches('h1, h2') && document.activeElement.textContent.includes(title)"
+PAGES = [("m", "September"), ("e", "Month-end"), ("s", "Settings and setup"), ("d", "No digest yet")]
+
+
+@pytest.mark.parametrize("key, title", PAGES)
+@pytest.mark.parametrize("start", ["list", "nowhere", "side bar"])
+def test_going_to_a_page_by_keys_puts_them_on_its_title(site, page, key, title, start):
+    """They were nowhere: Tab went through the whole side bar first, and Page Down did nothing."""
+    _ready(page, f"{site}/app")
+    if start == "list":
+        page.keyboard.press("j")
+    elif start == "side bar":
+        page.locator("#rail .rail-item", has_text="Tasks").focus()
+    page.keyboard.press("g")
+    page.keyboard.press(key)
+    page.wait_for_function(ON_THE_TITLE, arg=title, timeout=5000)
+
+
+def test_the_page_already_open_and_the_next_one_get_the_keys_too(site, page):
+    page.goto(f"{site}/app/settings")
+    page.wait_for_selector("body.ready .page-title")
+    for key, title in [("s", "Settings and setup"), ("e", "Month-end"), ("e", "Month-end"), ("s", "Settings and setup")]:
+        page.keyboard.press("g")
+        page.keyboard.press(key)
+        page.wait_for_function(ON_THE_TITLE, arg=title, timeout=5000)
+
+
+def test_month_end_from_the_search_box_or_the_side_bar_puts_the_keys_on_its_title(site, page):
+    _ready(page, f"{site}/app")
+    page.keyboard.press("j")
+    page.keyboard.press("Control+k")
+    page.keyboard.type("month-end")
+    page.locator(".pal-item", has_text="Month-end").first.wait_for()
+    page.keyboard.press("Enter")
+    page.wait_for_function(ON_THE_TITLE, arg="Month-end", timeout=5000)
+    page.locator("#rail .rail-item", has_text="Settings").focus()
+    page.keyboard.press("Enter")
+    page.wait_for_function(ON_THE_TITLE, arg="Settings", timeout=5000)
+
+
+def test_the_skip_link_says_what_it_skips_to(site, page):
+    _ready(page, f"{site}/app")
+    assert page.locator(".skip").text_content() == "Skip to the mail list"
+    page.keyboard.press("g")
+    page.keyboard.press("e")
+    page.wait_for_selector(".page-title")
+    assert page.locator(".skip").text_content() == "Skip to the page"
+    page.locator(".skip").focus()
+    page.keyboard.press("Enter")
+    assert page.evaluate("document.activeElement.id") == "reader"
