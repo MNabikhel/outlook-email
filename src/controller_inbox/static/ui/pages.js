@@ -213,7 +213,9 @@ export const fraudCheckLink = (data) =>
 export function cameIn(data, actions) {
   const n = data.today.undo;
   const line = cameLine(data.today.came_in, actions);
-  return n ? h("div", null, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
+  const waiting = data.today.files_waiting ? h("p", { class: "files-waiting" }, data.today.files_waiting) : null;
+  if (waiting && !n) return h("div", null, waiting, line);
+  return n ? h("div", null, waiting, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
 }
 
 function cameLine(came, actions) {
@@ -251,6 +253,21 @@ function cameLine(came, actions) {
     came.filed_count > came.filed.length ? h("p", { class: "muted small" }, `The first ${came.filed.length} of ${came.filed_count} filed emails. The others are in Informational and Reference.`) : null,
     n ? h("button", { type: "button", class: "btn btn-sm came-done", onclick: (event) => actions.filedDone(came.closable, event.currentTarget) }, came.kept ? `Mark the other ${n} done` : n === 1 ? "Mark it done" : `Mark all ${n} done`) : null,
     came.kept ? h("p", { class: "muted small" }, came.kept_said) : null
+  );
+}
+
+const keptSaid = (n) => `${n} ${n === 1 ? "stays here: it has a task, a date or a bill, is on Today, or asks" : "stay here: they have a task, a date or a bill, are on Today, or ask"} you to check before paying.`;
+
+/** In Informational and Reference: those with nothing left to do, marked done together, and how many stay. */
+export function clearFolder(items, actions) {
+  const ids = items.filter((item) => item.data.closable && !item.leaving).map((item) => item.emailId);
+  if (ids.length < 2) return null;
+  const kept = items.filter((item) => !item.leaving).length - ids.length;
+  return h(
+    "div",
+    { class: "list-clear" },
+    h("button", { type: "button", class: "btn btn-sm", onclick: (event) => actions.folderDone(ids, event.currentTarget, kept ? ` ${keptSaid(kept)}` : "") }, kept ? `Mark the other ${ids.length} done` : `Mark all ${ids.length} done`),
+    kept ? h("p", { class: "muted small" }, keptSaid(kept)) : null
   );
 }
 
@@ -547,11 +564,27 @@ function takenOff(data, putBack) {
     "details",
     { class: "card taken-off" },
     h("summary", null, `Taken off this list (${data.off.length})`),
-    itemList(data.off, "", (bill) => [
+    putBackList(data.off, putBack)
+  );
+}
+
+/** Bills off the list, each with Put back. */
+const putBackList = (bills, putBack) =>
+    itemList(bills, "", (bill) => [
       mailLink(bill.id, bill.vendor, "bills"),
       h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label].filter(Boolean).join(" · ")),
       h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}${bill.which ? `, ${bill.which}` : ""}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
-    ])
+    ]);
+
+/** The bills marked done in the last days, the last first, to put back one marked by mistake. */
+function doneLately(data, putBack) {
+  if (!data.lately.bills.length) return null;
+  return h(
+    "details",
+    { class: "card taken-off done-lately" },
+    h("summary", null, `Marked done lately (${data.lately.bills.length})`),
+    h("p", { class: "muted small" }, data.lately.said),
+    putBackList(data.lately.bills, putBack)
   );
 }
 
@@ -577,7 +610,7 @@ function retainageHeld(data) {
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -625,6 +658,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
           )
         : null,
       retainageHeld(data),
+      doneLately(data, putBack),
       takenOff(data, putBack),
       h("p", { class: "muted small" }, "The invoices vendors sent you, by the day they are due. CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide."),
       csv

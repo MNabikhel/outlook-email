@@ -123,6 +123,15 @@
   </details>
 </section>
 {% endif %}
+{% if lately.bills %}
+<section class="bill-group" id="bills-lately">
+  <details>
+    <summary><h3>Marked done lately <small>{{ lately.bills | length }}</small></h3></summary>
+    <p class="muted">{{ lately.said }}</p>
+    {{ bill_table(lately.bills) }}
+  </details>
+</section>
+{% endif %}
 {% if found.off %}
 <section class="bill-group" id="bills-off">
   <details id="bills-off-list">

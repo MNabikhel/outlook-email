@@ -370,7 +370,7 @@ function fraudRow(d) {
       h("span", { class: "item-when" }, `score ${d.score} · ${d.when}`)
     ),
     h("div", { class: "item-subj" }, d.subject),
-    h("div", { class: "item-snip" }, d.sender_email || d.sender),
+    h("div", { class: "item-snip" }, (d.sender_email || "").toLowerCase() || d.sender),
     d.signals.length ? h("div", { class: "item-snip faint" }, d.signals.join(" · ")) : null,
   ];
 }

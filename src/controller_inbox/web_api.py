@@ -332,6 +332,7 @@ def register_workspace(
         # Whether to sort the mail an older version read again, asked once after an update.
         sorting = services.sort_offer(store, snapshot)
         not_read = services.not_read(store, settings)
+        files_waiting = services.files_waiting(store, settings, snapshot)
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -348,6 +349,8 @@ def register_workspace(
             "model_tip": tip,
             "sort_again": sorting,
             "not_read": not_read,
+            # Dropped files the next run has to read: only how many.
+            "files_waiting": files_waiting,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
@@ -368,7 +371,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, files_waiting], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -394,7 +397,7 @@ def register_workspace(
         return JSONResponse({
             "headline": payload["headline"],
             # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
-            "today": today_page.board(store, settings, today, payload),
+            "today": today_page.board(store, settings, today, payload, files_waiting=services.files_waiting(store, settings, job.snapshot())),
             "date_long": payload["date_long"],
             "since_label": payload["window"]["since_label"],
             "kpis": payload["kpis"],
@@ -483,6 +486,9 @@ def register_workspace(
             filters = dict(folder=folder, done=bool(done), q=q or None, only=only or None)
             emails = store.list_emails(**filters, order="score", limit=limit, offset=offset)
             items = [mail_card(email, settings.tz, today, done=bool(done)) for email in emails]
+            if folder in today_page.CLEARED_FOLDERS and not done:  # those one button marks done together
+                clear = today_page.closable(store, emails)
+                items = [item | {"closable": item["id"] in clear} for item in items]
             return {"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
         if q:
             cost_codes.refresh_if_changed(store, settings)
@@ -1261,7 +1267,7 @@ def register_workspace(
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
         found = bills.board(store, settings, board_date())
-        return {**found, "owed_to": bills.owed_to(found), "warned": bills.WARNED, "older": sort_again.older_said(store)}
+        return {**found, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store)}
 
     @api.post("/bills/old/done")
     def old_bills_done(data: dict = Depends(json_body)):
@@ -1346,7 +1352,14 @@ def register_workspace(
             tasks = services.mark_done(store, email_id, done)
         # Put away until later before it was done: away again, until that day.
         until = "" if done else later.shown(store, email_id, board_date())
-        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "call": done and store.call_left(email_id), "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "keep": bool(bills_off) and not fraud.attachments_locked(store.get_email(email_id)), "call": done and store.call_left(email_id), "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+
+    @api.post("/mail/{email_id}/keep-to-pay")
+    def mail_keep_to_pay(email_id: str):
+        """Its bills, taken off Bills to pay by marking it done, are to pay again; its tasks stay done."""
+        with service_errors():
+            tasks = services.keep_to_pay(store, email_id)
+        return {"ok": True, "tasks": tasks, "counts": store.counts()}
 
     @api.post("/tasks/{action_id}")
     def task_status(action_id: str, data: dict = Depends(json_body)):
@@ -1382,7 +1395,7 @@ def register_workspace(
     @api.post("/today/filed/done")
     async def filed_done(request: Request):
         """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``: their ids, or true for
-        all of today's)."""
+        all of today's). ``folder``: they are from a folder's list, not from Today's line."""
         data = await json_body(request)
         undo, ids = data.get("undo"), data.get("ids")
         if undo is True or isinstance(undo, list):
@@ -1390,7 +1403,7 @@ def register_workspace(
                 today_page.undo_filed(store, board_date(), None if undo is True else [str(one) for one in undo])
             return {"ok": True, "ids": [], "counts": store.counts()}
         wanted = [str(one) for one in ids] if isinstance(ids, list) else []
-        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
+        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted, folder=data.get("folder") is True), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):

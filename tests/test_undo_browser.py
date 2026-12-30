@@ -266,3 +266,53 @@ def test_a_message_stays_while_the_keys_are_on_it_though_the_pointer_left(site, 
     page.keyboard.press("Enter")
     page.wait_for_timeout(500)
     assert loaded.done_ids() == set()
+
+
+def test_a_reply_closed_comes_back_with_z_once_its_message_has_gone(site, page, loaded):
+    """Its words were gone for good with the message, and Draft reply started a new one."""
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    text = page.locator(".draft .draft-text")
+    page.get_by_role("button", name="Draft reply").click()
+    page.wait_for_function("() => document.querySelector('.draft .draft-text')?.value")
+    text.fill("We accrued 42,000. Tom")
+    page.get_by_role("button", name="Close the draft").click()
+    page.locator(".toast", has_text="Reply draft closed.").get_by_role("button", name="Dismiss").click()
+    page.locator(".toast").wait_for(state="detached")
+    # An email marked done since: z takes back the last one first.
+    page.keyboard.press("e")
+    page.locator(".toast", has_text="Marked done").wait_for()
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Undone: Marked done").wait_for()
+    assert not text.count() and not loaded.done_ids()
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Undone: Reply draft closed: ").wait_for()
+    if page.locator(".rd").get_attribute("data-email") != APPROVAL:
+        page.goto(f"{site}/app/mail/{APPROVAL}")
+    text.wait_for()
+    assert text.input_value() == "We accrued 42,000. Tom"
+
+
+def test_the_messages_of_later_and_undo_done_name_the_email(site, page, loaded):
+    """Several put away one after another all said "Put away until Mon Dec 7.", and Undo is about one of them."""
+    subject = loaded.get_email(APPROVAL).subject
+    named = subject[:40]
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    page.keyboard.press("l")
+    page.get_by_role("dialog").get_by_role("button", name="Next week").click()
+    page.locator(".toast", has_text="Put away until").filter(has_text=f": {named}").wait_for()
+    _ready(page, f"{site}/app/mail/{APPROVAL}")  # the next one had opened
+    page.get_by_role("button", name="Bring back", exact=True).click()
+    page.locator(".toast", has_text=f"It is back: {named}").wait_for()
+    loaded.set_done(APPROVAL, True)
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    page.get_by_role("button", name="Undo done").click()
+    page.locator(".toast", has_text=f"Back in its list: {named}").wait_for()
+
+
+def test_a_bill_taken_off_is_named_with_its_number_and_its_vendor(site, page, loaded):
+    """Two vendors can use one number, and a number alone doesn't say whose bill it was."""
+    _ready(page, f"{site}/app/bills")
+    row = page.locator(".item:has-text('Northwind Supplies')").first
+    row.hover()
+    row.get_by_role("button", name="Not a bill").click()
+    page.locator(".toast", has_text="INV-10482 from Northwind Supplies is taken off: not a bill.").wait_for()

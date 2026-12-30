@@ -40,13 +40,25 @@ document.addEventListener("focusin", (event) => {
     changes; nothing to say for an email that isn't in it (opened from a search, a link, a meeting). */
 export function showPosition(box, ctx) {
   const pos = ctx.position();
-  const known = pos.total > 0 && pos.index >= 0;
+  const gone = pos.index < 0 && pos.next >= 0; // its row has gone from the list, and the arrows go on from there
+  const known = pos.total > 0 && (pos.index >= 0 || gone);
   box.hidden = !known;
   if (!known) return;
-  box.querySelector(".rd-pos-text").textContent = `${pos.index + 1} of ${pos.total}`;
+  box.querySelector(".rd-pos-text").textContent = gone ? `${pos.total} more` : `${pos.index + 1} of ${pos.total}`;
   const [up, down] = box.querySelectorAll("button");
-  up.disabled = pos.index <= 0;
-  down.disabled = pos.index >= pos.total - 1;
+  up.disabled = (gone ? pos.next : pos.index) <= 0;
+  down.disabled = !gone && pos.index >= pos.total - 1;
+}
+
+// Where Done was clicked last: Undo done then stands there, and a second click on the same spot isn't meant for it.
+let doneAt = null;
+const again = (event) =>
+  Boolean(doneAt && event.detail && performance.now() - doneAt.when < 900 && Math.abs(event.clientX - doneAt.x) < 8 && Math.abs(event.clientY - doneAt.y) < 8);
+
+function doneClicked(d, ctx, event) {
+  if (d.done && again(event)) return;
+  doneAt = d.done ? null : { when: performance.now(), x: event.clientX, y: event.clientY };
+  ctx.emailDone(d, !d.done);
 }
 
 function toolbar(d, ctx) {
@@ -63,7 +75,7 @@ function toolbar(d, ctx) {
     ? btn("Review warning", { class: "btn-danger-quiet", title: "Go to the fraud check (e)", dataset: { keep: "done" }, onclick: () => ctx.review() }, "fraud")
     : btn(
         d.done ? "Undo done" : "Done",
-        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once(() => ctx.emailDone(d, !d.done)) },
+        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once((event) => doneClicked(d, ctx, event)) },
         d.done ? "undo" : "check"
       );
   return h(
@@ -76,7 +88,7 @@ function toolbar(d, ctx) {
         ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: () => ctx.later(d, "") }, "undo")
         : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
     btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.ask("What does this email need from me?", d.id) }, "chat"),
-    btn("Draft reply", { class: "btn-quiet", title: "Draft a reply", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
+    btn("Draft reply", { class: "btn-quiet", title: "Write a reply to copy (r)", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
     // files would work.
     d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet rd-outlook", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: () => openOriginal(d) }, "mail"),
@@ -86,7 +98,7 @@ function toolbar(d, ctx) {
   );
 }
 
-function header(d) {
+function header(d, ctx) {
   const differentReply = d.reply_to && d.reply_to.toLowerCase() !== (d.sender_email || "").toLowerCase();
   return h(
     "header",
@@ -98,7 +110,7 @@ function header(d) {
       h("span", { class: "rd-tag" }, d.category_label),
       d.folder ? h("span", { class: "rd-tag" }, d.folder.charAt(0).toUpperCase() + d.folder.slice(1)) : null,
       d.done ? h("span", { class: "rd-tag ok" }, icon("check", 12), "Done") : null,
-      d.later ? h("span", { class: "rd-tag" }, icon("later", 12), `Back ${d.later}`) : null,
+      d.later ? h("button", { type: "button", class: "rd-tag", title: "Pick another day (l)", "aria-haspopup": "dialog", dataset: { keep: "back" }, onclick: () => ctx.later(d) }, icon("later", 12), `Back ${d.later}`) : null,
       d.model_status === "bionic" ? h("span", { class: "rd-tag" }, "Read by local model") : d.model_status === "corrected" ? h("span", { class: "rd-tag" }, d.corrected_by_you ? "Corrected by you" : "Filed as you taught") : null
     ),
     h("h1", { class: "rd-subject" }, d.subject),
@@ -817,7 +829,7 @@ function fraudPanel(d, ctx) {
     const others = Boolean(f.others_held?.[choice.split(":")[1]]);
     const releases = choice.startsWith("safe") && (d.locked || f.held || others);
     if (releases) {
-      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
+      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email.toLowerCase()}?` : `Trust @${f.sender_domain}?`;
       const words = d.locked || f.held ? `${RELEASE_WORDS}${others ? " Other held mail from there may be let go too." : ""}` : OTHERS_WORDS;
       if (!(await askFirst(`${asked} ${words}`))) return;
     }
@@ -840,7 +852,7 @@ function fraudPanel(d, ctx) {
   const choices = [];
   // Offered whenever the email is held, also when what you taught about its sender holds it and the check found nothing.
   if (f.verdict !== "safe" && (level !== "none" || f.verdict === "fraud" || f.held)) choices.push(btn("Not fraud", { class: "btn-sm", onclick: () => verdict("safe:email") }));
-  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:sender") }));
+  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email.toLowerCase()}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:sender") }));
   if (f.can_trust_domain) choices.push(btn(`Trust @${f.sender_domain}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:domain") }));
   if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
   if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));
@@ -1081,14 +1093,18 @@ function replyBox(d, { open = false } = {}) {
   if (!box) {
     const left = kept(d.id, name);
     if (!left && !open) return null;
-    box = newReply(d.id, name, left || {});
+    box = newReply(d.id, name, left || {}, d.subject);
     replies.set(key, box);
   }
   box.hold(d.locked);
   return box;
 }
 
-function newReply(id, name, left) {
+// How a closed reply is brought back: the message's Undo, and in the workspace z as well, like Done (main.js).
+let offerUndo = (said, act) => toast(said, { action: "Undo", ms: 10000, onAction: act });
+export const undoWith = (offer) => (offerUndo = offer);
+
+function newReply(id, name, left, subject) {
   const key = `${name}:${id}`;
   const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
   const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
@@ -1124,9 +1140,9 @@ function newReply(id, name, left) {
     typed = true;
     changed();
   };
-  // Back where it belongs, when its email is the one shown.
+  // Back where it belongs, when its email is the one shown. Held as possible fraud since, that has a box of its own.
   const place = () => {
-    const head = document.querySelector(`.rd[data-email="${CSS.escape(id)}"] .rd-head`);
+    const head = document.querySelector(`.rd[data-email="${CSS.escape(id)}"]${name === "reply" ? ":not([data-locked])" : ""} .rd-head`);
     if (head) head.after(box);
   };
   const close = () => {
@@ -1138,13 +1154,13 @@ function newReply(id, name, left) {
     const start = view && [...view.querySelectorAll("button")].find((one) => one.textContent.trim() === "Draft reply");
     if (start) start.focus({ preventScroll: true });
     if (!text.value.trim()) return;
-    toast("Reply draft closed.", { action: "Undo", ms: 10000, onAction: () => {
+    offerUndo("Reply draft closed.", () => {
       // Another one started since goes the same way, with its own Undo.
       if (replies.has(key)) replies.get(key).shut();
       replies.set(key, box);
       changed();
       place();
-    } });
+    }, subject);
   };
 
   const box = h(
@@ -1233,6 +1249,8 @@ export function draftReply(d, root) {
   // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
   text.focus({ preventScroll: true });
   if (!there) box.write();
+  // Clear of the button bar, which stays over the top of the pane.
+  box.style.scrollMarginTop = `${($(".rd-bar", root)?.offsetHeight || 0) + 8}px`;
   box.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
 }
 
@@ -1310,7 +1328,7 @@ export function emailView(d, ctx) {
   const warns = !check.matches("details");
   return h(
     "article",
-    { class: "rd", dataset: { email: d.id } },
+    { class: "rd", dataset: d.locked ? { email: d.id, locked: "" } : { email: d.id } },
     toolbar(d, ctx),
     h(
       "div",
@@ -1318,7 +1336,7 @@ export function emailView(d, ctx) {
       h(
         "div",
         { class: "rd-inner" },
-        header(d),
+        header(d, ctx),
         replyBox(d),
         alertBox(d),
         copyBox(d, ctx),
@@ -2386,13 +2404,19 @@ export function fileView(data, tab, ctx) {
     draw();
     content = h("div", { class: "text-view" }, h("div", { class: "find" }, icon("search", 14), find, count), note, parts);
   }
+  // As Esc and the arrow at the top do: to the email where it was being read. With Ctrl or Shift, the browser's own.
+  const back = (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    ctx.closeEmail();
+  };
   return h(
     "article",
     { class: "rd file-view" },
     h(
       "div",
       { class: "rd-bar" },
-      h("a", { class: "btn btn-quiet", href: ctx.emailUrl(), dataset: { nav: "" }, title: "Back to the email (Esc)" }, icon("back", 15), h("span", { class: "trunc" }, email.subject)),
+      h("a", { class: "btn btn-quiet", href: ctx.emailUrl(), dataset: { nav: "" }, title: "Back to the email (Esc)", onclick: back }, icon("back", 15), h("span", { class: "trunc" }, email.subject)),
       h("span", { class: "rd-bar-gap" }),
       file.view ? h("a", { class: "btn btn-quiet", href: `${base}/view`, target: "_blank", rel: "noopener" }, icon("external", 15), "Original") : null,
       file.download ? h("a", { class: "btn btn-quiet", href: `${base}/download`, download: true }, icon("download", 15), "Download") : null,
@@ -2404,7 +2428,7 @@ export function fileView(data, tab, ctx) {
       h(
         "div",
         { class: "rd-inner wide" },
-        h("header", { class: "rd-head" }, h("div", { class: "rd-tags" }, h("span", { class: "rd-tag" }, file.kind), h("span", { class: "rd-tag" }, file.size), h("span", { class: "rd-tag" }, file.type_label)), h("h1", { class: "rd-subject" }, file.name), h("p", { class: "rd-from muted" }, `From ${email.sender} · `, h("a", { href: ctx.emailUrl(), dataset: { nav: "" } }, email.subject))),
+        h("header", { class: "rd-head" }, h("div", { class: "rd-tags" }, h("span", { class: "rd-tag" }, file.kind), h("span", { class: "rd-tag" }, file.size), h("span", { class: "rd-tag" }, file.type_label)), h("h1", { class: "rd-subject" }, file.name), h("p", { class: "rd-from muted" }, `From ${email.sender} · `, h("a", { href: ctx.emailUrl(), dataset: { nav: "" }, onclick: back }, email.subject))),
         visionBox(data, ctx, { brief: tab === "page" }),
         tabs,
         content

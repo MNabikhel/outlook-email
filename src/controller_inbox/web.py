@@ -677,7 +677,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return render(
             request,
             "morning.html",
-            day=today_page.board(store, settings, today, payload),
+            day=today_page.board(store, settings, today, payload, files_waiting=services.files_waiting(store, settings, job.snapshot())),
             copied=services.focus_copies(store, settings, today, payload["focus"]),
             first_rows=FOCUS_LIMIT,
             # A mailbox with thousands of open tasks made this page five megabytes: the first of them, and a link to all.
@@ -1579,7 +1579,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def bills_page(request: Request):
         today = board_date()
         found = bills.board(store, settings, today)
-        return render(request, "bills.html", page="bills", found=found, owed_to=bills.owed_to(found), warned=bills.WARNED,
+        return render(request, "bills.html", page="bills", found=found, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED,
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")

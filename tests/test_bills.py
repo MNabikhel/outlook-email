@@ -1117,3 +1117,77 @@ def test_another_months_bill_less_an_advance_is_no_rest_of_the_first(store, sett
     _mail(store, settings, "first", "Invoice 4419", "Invoice 4419\nTotal due: $3,150.00\nDue date: December 28, 2026", sender=vendor, days=6)
     _mail(store, settings, "second", "Invoice 4419", words, sender=vendor, days=1)
     assert _page(store, settings)[0]["totals"] == [total]
+
+
+# Marked done lately ------------------------------------------------------------------------------------
+
+
+def _lately(store, settings, today=TODAY):
+    return bills.lately(store, settings, today)
+
+
+def _done_on(store, email_id, day):
+    store.set_done(email_id, True)
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", (f"{day.isoformat()}T15:00:00+00:00", email_id))
+
+
+def test_a_bill_marked_done_is_found_and_put_back_from_bills_to_pay(store, settings):
+    """Once the message with Undo had gone, only the end of Tasks, Done had it."""
+    emails = {number: _bill(store, settings, number, f"Amount due: ${n}0.00") for n, number in enumerate(("L-1001", "L-1002", "L-1003"), 1)}
+    assert _lately(store, settings)["bills"] == []
+    _done_on(store, emails["L-1001"].id, TODAY - timedelta(days=3))
+    _done_on(store, emails["L-1002"].id, TODAY - timedelta(days=1))
+    _done_on(store, emails["L-1003"].id, TODAY - timedelta(days=bills.LATELY_DAYS + 2))  # too long ago
+    found = _lately(store, settings)
+    assert [bill["invoice"] for bill in found["bills"]] == ["L-1002", "L-1001"]
+    assert found["said"].startswith(f"What you marked done since {bills.day_label(TODAY - timedelta(days=bills.LATELY_DAYS), TODAY)}.")
+
+    _mark(store, settings, found["bills"][0], "")
+    assert list(_to_pay(store, settings)) == ["L-1002"] and [bill["invoice"] for bill in _lately(store, settings)["bills"]] == ["L-1001"]
+
+
+def test_held_mail_and_what_is_no_bill_are_not_among_the_bills_marked_done(store, settings):
+    held, bill, other = (_bill(store, settings, number, "Amount due: $10.00") for number in ("L-2001", "L-2002", "L-2003"))
+    for email in (held, bill, other):
+        _done_on(store, email.id, TODAY)
+    assert len(_lately(store, settings)["bills"]) == 3
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET flags = '[\"fraud_risk\"]' WHERE id = ?", (held.id,))
+    store.mark_bill(other.id, bills.of_email(store, settings, other, TODAY)[0].key, "not_bill", tasks=[])
+    assert [row["invoice"] for row in _lately(store, settings)["bills"]] == ["L-2002"]
+
+
+def test_the_bills_marked_done_stay_a_short_list_that_says_how_far_back_it_goes(store, settings, monkeypatch):
+    monkeypatch.setattr(bills, "MOST_LATELY", 2)
+    for n in range(1, 4):
+        _done_on(store, _bill(store, settings, f"L-300{n}", "Amount due: $10.00").id, TODAY - timedelta(days=n))
+    found = _lately(store, settings)
+    assert [bill["invoice"] for bill in found["bills"]] == ["L-3001", "L-3002"]
+    assert found["said"].startswith(f"The last 2 you marked done, back to {bills.day_label(TODAY - timedelta(days=2), TODAY)}.")
+
+
+@pytest.mark.browser
+def test_a_bill_marked_done_by_mistake_is_put_back_after_a_reload_in_both_views(site, page):
+    page.goto(f"{site}/app/bills")
+    page.wait_for_selector(".item")
+    rows = page.locator(".item").count()
+    page.locator(".item:has-text('Harbor Packaging')").hover()
+    page.locator(".item:has-text('Harbor Packaging') .item-done").click()
+    page.wait_for_selector(".bills-overview .done-lately", state="attached")
+    page.reload()
+    page.wait_for_selector(".bills-overview .done-lately")
+    assert page.locator(".item").count() == rows - 1 and not page.locator(".bills-overview .done-lately li").first.is_visible()
+    page.click(".bills-overview .done-lately summary")
+    page.click(".bills-overview .done-lately li:has-text('Harbor Packaging') button:has-text('Put back')")
+    page.wait_for_selector(".item:has-text('Harbor Packaging')")
+    assert page.locator(".item").count() == rows and page.locator(".done-lately").count() == 0
+
+    page.goto(f"{site}/bills")
+    with page.expect_navigation():
+        page.click("tr:has-text('Harbor Packaging') button:text-is('Done')")
+    page.goto(f"{site}/bills")
+    page.click("#bills-lately summary")
+    with page.expect_navigation():
+        page.click("#bills-lately tr:has-text('Harbor Packaging') button:has-text('Put back')")
+    assert page.locator("#bills-lately").count() == 0 and page.locator("tr:has-text('Harbor Packaging')").count() == 1

@@ -134,7 +134,7 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date) -> d
         "month": f"{month:%Y-%m}", "label": f"{month:%B} {month.year}", "name": f"{month:%B}", "over": today > end,
         "before": f"{_back(month, 1):%Y-%m}", "before_label": f"{_back(month, 1):%B}",
         "after": f"{_next(month):%Y-%m}" if month < now else "", "after_label": f"{_next(month):%B}" if month < now else "",
-        "empty": not days, "read_to": "", "held": 0, "too_little": "", "stops": "", "unread": [],
+        "empty": not days, "read_to": "", "held": 0, "too_little": "", "stops": "", "not_yet": "", "unread": [],
         "expected": [], "waiting": [], "unsure": [], "statements": [], "late": [],
         "open": [], "to_pay": 0, "off": [], "later": f"{_short(end + timedelta(days=1))}",
     }
@@ -228,6 +228,8 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
         page["too_little"] = f"CloseDesk needs three months of mail before {page['name']} to tell who is missing. The mail here starts {day_words(days[0].isoformat())}."
     elif days[-1] < min(today, billing_period.month_last(month) + timedelta(days=monthly_bills.GRACE)) - timedelta(days=3):
         page["stops"] = f"The mail here ends {_short(days[-1])}. Read new mail to see who is missing after that."
+    if page["waiting"] and page["over"]:
+        page["not_yet"] = _not_yet(page["waiting"], today)
     # A file nobody can place (from the scanner, a colleague, or dropped in) may be any of these bills.
     if page["expected"]:
         since = min(date.fromisoformat(row["due"]) for row in page["expected"]) - timedelta(days=15)
@@ -236,6 +238,16 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
             {"email_id": row["id"], "label": row["unread"], "day": _short(row["day"])} for row in rows
             if row["unread"] and since <= row["day"] <= until and (not row["goes_by"] or row["goes_by"] & own_marks)
         ][:5]
+
+
+def _not_yet(rows: list[dict[str, Any]], today: date) -> str:
+    """The month is over, and bills that haven't come aren't late enough to be called missing: said, so that nobody
+    reads that none is missing."""
+    one = len(rows) == 1
+    a_week = all((today - date.fromisoformat(row["due"])).days <= monthly_bills.GRACE for row in rows)
+    late = "a week late" if a_week else "late enough to be called missing"  # a vendor often late has longer
+    not_yet = "isn't" if one else "aren't"
+    return f"{len(rows)} monthly bill{'' if one else 's'} {not_yet} in your mail yet and {not_yet} {late}: see Not due yet."
 
 
 def _without_passed_on(store: Store, rows: list[dict[str, Any]], since: date, near: Any) -> None:
@@ -348,7 +360,7 @@ def _for_month(one: Bill, month: date, end: date) -> tuple[int, str]:
         day, words = one.work
         return 0, f"It says \u201c{words}\u201d" if month <= day <= end else ""
     if one.dated is not None and month <= one.dated <= end:
-        return 2, f"Dated {_short(one.dated)}. It doesn't say what time it is for"
+        return 2, f"Dated {_short(one.dated)}"  # no words on its time were found, which isn't to say that it has none
     return 0, ""
 
 
@@ -575,7 +587,7 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
     expected = {
         "key": "expected", "title": "Expected but not here", "rows": _shown(page["expected"]),
         "about": "Each sent a bill about once a month, at least three months running, and none was found this time. It may have come by post or on a website." if page["expected"] else "",
-        "empty": page["too_little"] or ("" if page["stops"] else "No monthly vendor is missing."), "unread": unread,
+        "empty": page["too_little"] or ("" if page["stops"] else page["not_yet"] or "No monthly vendor is missing."), "unread": unread,
         "folds": [
             _fold("waiting", "Not due yet", "Monthly vendors whose bill isn't late yet.", page["waiting"]),
             _fold("unsure", "Couldn't tell", "Their bill may be here: each says why.", page["unsure"]),
@@ -584,7 +596,7 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
     }
     late = {
         "key": "late", "title": f"Came later, for {name}", "rows": _shown(page["late"]), "unread": [], "folds": [],
-        "about": f"Bills that came after {name} ended and say they are for it, paid or not." if page["late"] else "",
+        "about": f"Bills that came after {name} ended and say they are for it or are dated in it, paid or not." if page["late"] else "",
         "empty": f"No later bill is for {name}." if page["over"] else f"Starts {page['later']}, when {name} is over.",
     }
     n = page["to_pay"]

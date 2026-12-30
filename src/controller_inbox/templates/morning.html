@@ -136,6 +136,7 @@
   {% endif %}
 </section>
 
+{% if day.files_waiting %}<p class="files-waiting">{{ day.files_waiting }}</p>{% endif %}
 {% set came = day.came_in %}
 {% if came.filed %}
 <details class="panel came-in" id="came-in">

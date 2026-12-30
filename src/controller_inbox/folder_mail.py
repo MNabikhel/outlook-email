@@ -86,6 +86,7 @@ def ingest_folder(
     blocked: list[str] = []  # why CloseDesk couldn't keep a message's files, one for each message
     stuck_read: list[str] = []  # read, and still in the drop folder: the move didn't happen
     stuck_unread: list[str] = []  # the same, for files that couldn't be read
+    dealt_with: list[Path] = []  # read, or named as unreadable: no longer waiting, wherever they are
     for index, (path, sidecars) in enumerate(batches, start=1):
         if should_stop and should_stop():
             stopped = _stopped_said(len(batches) - index + 1, "You clicked Stop.")
@@ -119,6 +120,7 @@ def ingest_folder(
                 unplaced = existing is not None and not (existing.source_path and os.path.exists(existing.source_path))
                 _file_away(store, settings, path, owned, raw.id if unplaced else "")
                 stuck_read += _still_in_place(owned)
+                dealt_with += owned
                 continue
             if raw.id in seen:
                 records = [item for item in records if item.id != raw.id]
@@ -160,6 +162,7 @@ def ingest_folder(
             unread_files.note(store, path.name, exc, _quarantine(settings, owned, exc))
             stayed = _still_in_place(owned)
             stuck_unread += stayed
+            dealt_with += owned
             report["failed"].append({"file": path.name, "error": str(exc)[:300], "moved": path.name not in stayed})
             if cleared:
                 sample_checked = restore_sample(store, settings, report, now)
@@ -167,6 +170,7 @@ def ingest_folder(
         # Stored, so on the board: what goes wrong from here is logged, and the file isn't reported unreadable.
         archived = _file_away(store, settings, path, owned, record.id)
         stuck_read += _still_in_place(owned)
+        dealt_with += owned
         if archived:
             record.source_path = str(archived)
         records.append(record)
@@ -175,6 +179,7 @@ def ingest_folder(
         else:
             report["already_read"] += 1
     reading.end(whole=not stopped)
+    _keep_stayed(store, dealt_with)
     kept_out = _stopped_said(len(blocked), blocked[0]) if blocked else ""
     stuck = stuck_said(settings, stuck_read, stuck_unread)
     report["left"] = " ".join(filter(None, [kept_out, stopped, stuck, left_said(alone, report["waiting"][len(alone):])]))
@@ -286,6 +291,47 @@ def left_said(alone: list[str], in_use: list[str]) -> str:
 def _still_in_place(paths: list[Path]) -> list[str]:
     """The names of the files that are still where they were after they should have been moved."""
     return [path.name for path in paths if os.path.exists(path)]
+
+
+_STAYED_KEY = "drop_folder_stayed"
+
+
+def _file_mark(path: Path) -> str:
+    """A file by its place, size and time: saved again under its name, it is another one. "" when it isn't there."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return ""
+    return f"{path}|{stat.st_size}|{stat.st_mtime_ns}"
+
+
+def _stayed(store: Store) -> list[str]:
+    try:
+        marks = json.loads(store.get_state(_STAYED_KEY) or "[]")
+    except ValueError:
+        return []
+    return marks if isinstance(marks, list) else []
+
+
+def _keep_stayed(store: Store, paths: list[Path]) -> None:
+    """Note the files this run dealt with that couldn't be moved out of the drop folder, beside those of earlier runs."""
+    before = _stayed(store)
+    here = {mark for path in paths if (mark := _file_mark(path))}
+    here |= {mark for mark in before if isinstance(mark, str) and _file_mark(Path(mark.rsplit("|", 2)[0])) == mark}
+    if sorted(here) != before:
+        store.set_state(_STAYED_KEY, json.dumps(sorted(here)))
+
+
+def waiting_files(store: Store, settings: Settings) -> int:
+    """How many dropped files the next run has to read, a message and the files beside it being one. Asked every few
+    seconds by the open pages: the folder is only listed, and no file is opened. One that was read, or named as
+    unreadable, and couldn't be moved away isn't counted."""
+    try:
+        batches = collect_batches(settings)
+    except OSError:
+        return 0
+    stayed = set(_stayed(store)) if batches else set()
+    return sum(1 for path, _sidecars in batches if not stayed or _file_mark(path) not in stayed)
 
 
 def stuck_said(settings: Settings, read: list[str], unread: list[str]) -> str:

@@ -1358,7 +1358,8 @@ def listing(meetings: list[dict]) -> str:
         if meeting["organizer"]:
             parts.append(f"organized by {meeting['organizer']}")
         if meeting["attendees"]:
-            parts.append("with " + ", ".join(meeting["attendees"][:8]))
+            more = len(meeting["attendees"]) - 8
+            parts.append("with " + ", ".join(meeting["attendees"][:8]) + (f" and {more} more" if more > 0 else ""))
         if meeting["cancelled"]:
             parts.append("CANCELLED")
         if meeting.get("caution"):
