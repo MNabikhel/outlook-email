@@ -829,7 +829,7 @@ function fraudPanel(d, ctx) {
     const others = Boolean(f.others_held?.[choice.split(":")[1]]);
     const releases = choice.startsWith("safe") && (d.locked || f.held || others);
     if (releases) {
-      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email}?` : `Trust @${f.sender_domain}?`;
+      const asked = choice === "safe:email" ? "Not fraud?" : choice === "safe:sender" ? `Trust ${d.sender_email.toLowerCase()}?` : `Trust @${f.sender_domain}?`;
       const words = d.locked || f.held ? `${RELEASE_WORDS}${others ? " Other held mail from there may be let go too." : ""}` : OTHERS_WORDS;
       if (!(await askFirst(`${asked} ${words}`))) return;
     }
@@ -852,7 +852,7 @@ function fraudPanel(d, ctx) {
   const choices = [];
   // Offered whenever the email is held, also when what you taught about its sender holds it and the check found nothing.
   if (f.verdict !== "safe" && (level !== "none" || f.verdict === "fraud" || f.held)) choices.push(btn("Not fraud", { class: "btn-sm", onclick: () => verdict("safe:email") }));
-  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:sender") }));
+  if (f.can_trust_sender) choices.push(btn(`Trust ${d.sender_email.toLowerCase()}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:sender") }));
   if (f.can_trust_domain) choices.push(btn(`Trust @${f.sender_domain}`, { class: "btn-sm btn-quiet", onclick: () => verdict("safe:domain") }));
   if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
   if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));

@@ -248,3 +248,22 @@ def test_a_folder_is_cleared_with_one_button_and_one_undo(site, page, loaded):
         page.goto(f"{site}/app/{path}")
         page.wait_for_selector("#list .item, #list .list-empty")
         assert page.locator(".list-clear").count() == 0
+
+
+# ---------- A capital I that looks like an l ----------
+
+
+def test_the_fraud_check_and_its_trust_button_write_the_address_in_lower_case(site, page, loaded):
+    held = next(email for email in loaded.list_emails() if fraud.attachments_locked(email))
+    loaded.upsert_email(replace(held, id="look-alike", internet_message_id="<look@x>", sender_email="ar@acmesteeI-billing.com"))
+    _ready(page, f"{site}/app/fraud")
+    row = page.locator('#list .item:has(a[href*="/mail/look-alike"])')
+    assert row.locator(".item-snip").first.inner_text() == "ar@acmesteei-billing.com"
+    row.click()
+    page.wait_for_selector('.rd[data-email="look-alike"]')
+    button = page.locator("#reader button", has_text="Trust ar@")
+    assert button.inner_text() == "Trust ar@acmesteei-billing.com"
+    button.click()
+    page.get_by_text("Trust ar@acmesteei-billing.com?").wait_for()
+    assert "steeI" not in page.locator("body").inner_text()
+    assert loaded.get_email("look-alike").sender_email == "ar@acmesteeI-billing.com"
