@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import cProfile
 import json
+import sys
 import time
 
 # The header CloseDesk's own pages send with every request; the JSON API refuses requests without it.
@@ -51,8 +52,9 @@ LONG = 12
 def fine_clock():
     """The clock for places that take thousandths of a second: this program's own working time, not what other programs
     got. Windows counts that in steps of 16 thousandths, in which a short reading is nothing or a whole step: nearly
-    every wording looked as if it ran away there, and was read in full for minutes. The time of day is exact there."""
-    return time.process_time if time.get_clock_info("process_time").resolution < 0.001 else time.perf_counter
+    every wording looked as if it ran away there, and was read in full for minutes. (Python doesn't say so: it gives the
+    step as a ten-millionth.) The other clock is exact there."""
+    return time.perf_counter if sys.platform == "win32" else time.process_time
 
 
 def time_by_place(read, words: str) -> dict:

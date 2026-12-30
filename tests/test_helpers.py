@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import sys
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -52,14 +52,14 @@ def test_what_runs_away_with_the_length_or_is_far_too_slow_fails(computer, secon
         in_time(work, 200_000, 2)
 
 
-@pytest.mark.parametrize("step", [1e-7, 1 / 64], ids=["fine steps", "steps as on Windows"])
-def test_only_what_runs_away_is_read_in_full(monkeypatch, step):
+@pytest.mark.parametrize("system, step", [("linux", 1e-7), ("win32", 1 / 64)])
+def test_only_what_runs_away_is_read_in_full(monkeypatch, system, step):
     """Windows counts a program's working time in steps of 16 thousandths of a second, longer than a short reading. Each
     reading here takes exactly as long as it says."""
     now = [0.0]
     monkeypatch.setattr(time, "process_time", lambda: now[0] // step * step)
     monkeypatch.setattr(time, "perf_counter", lambda: now[0])
-    monkeypatch.setattr(time, "get_clock_info", lambda name: SimpleNamespace(resolution=step))
+    monkeypatch.setattr(sys, "platform", system)
 
     def evenly(words):
         now[0] += len(words) * 1e-6
