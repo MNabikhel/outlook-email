@@ -332,7 +332,7 @@ function facts(d, ctx) {
   return h(
     "div",
     { class: "rd-grid2" },
-    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", { aside: h("span", { class: "rd-h-aside" }, `Priority ${d.score} of 100`) }, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
+    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, h("p", { class: "muted small" }, `Priority ${d.score} of 100`), lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
     rows.length
       ? section(
           "What was read from it",
