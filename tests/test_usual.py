@@ -21,7 +21,7 @@ def history(*amounts, every=30, last=30, **more):
 
 def bill(amount, days=0, *, text="", currency="USD", id="new", number="A-99", **more):
     day = TODAY - timedelta(days=days)
-    words = {"sorts": usual.sorts_of(text), "words": usual.words_of(text), "parts": usual.parts_of(text, amount)}
+    words = {"sorts": usual.sorts_of(text), "words": usual.words_of(text), "parts": usual.parts_of(text, amount), "numbers": usual.numbers_of(text), "counts": usual.counts_of(text)}
     return Charge(id=id, key="", day=day, received_at=day.isoformat(), amount=amount, currency=currency, amount_label=f"${amount:,.2f}", number=number, **{**words, **more})
 
 
@@ -78,6 +78,31 @@ def test_the_usual_amount_among_its_sums_explains_the_rest():
     assert noted(bill(235.0, text="Payment of $95.00 received. Thank you."), earlier)
 
 
+@pytest.mark.parametrize("amount, usually, text, words", [
+    (990.0, 660.0, "Monthly parking, 9 permits at $110", "Monthly parking, 6 permits at $110"),
+    (280.0, 560.0, "4 sessions, $70 per session", "8 sessions, $70 per session"),
+    (65.0, 325.0, "1 tests @ $65.00", "5 tests @ $65.00"),
+    (1100.0, 550.0, "2 private offices", "1 private office"),
+    (1700.0, 850.0, "Photographs, the 2-day shoot", "Photographs"),
+    (290.0, 145.0, "Office plant care: January and February", "Office plant care: December"),
+    (3391.5, 380.8, "Jahresabschluss 2024", "Buchhaltung"),
+    (489.44, 1689.44, "Brackets $1,689.44. Less payment received 1,200.00", "Brackets"),
+])
+def test_a_bill_for_more_or_fewer_of_the_usual_thing_says_so_itself(amount, usually, text, words):
+    earlier = [bill(usually, 30 * n, id=f"e{n}", number=f"A-{n}", text=words) for n in range(1, 10)]
+    assert not noted(bill(amount, text=text), earlier) and noted(bill(amount * (10 if amount > usually else 0.9), text=words), earlier)
+
+
+def test_three_times_the_hours_of_a_steady_vendor_is_said_though_the_bill_counts_them():
+    earlier = [bill(22.0 * hours, 30 * n, id=f"e{n}", number=f"A-{n}", text=f"{hours} hours at $22.00") for n, hours in enumerate((30, 32, 28, 31, 30, 33), 1)]
+    assert noted(bill(2200.0, text="100 hours at $22.00"), earlier) and not noted(bill(1100.0, text="50 hours at $22.00"), earlier)
+
+
+def test_another_currency_between_them_is_told_by_like_it():
+    euros = [bill(700.0, 30 * n + 5, id=f"u{n}", number=f"E-{n}", currency="EUR") for n in range(1, 6)]
+    assert usual.said(bill(5000.0), [*history(*[500.0] * 5), *euros], TODAY)["line"] == "$5,000.00. The last five like it were all $500.00."
+
+
 def test_once_a_year_is_known_only_what_is_beyond_every_season_is_said():
     year = [900.0, 880.0, 600.0, 300.0, 150.0, 120.0, 110.0, 115.0, 160.0, 400.0, 700.0, 860.0, 930.0]
     assert not noted(bill(1500.0), history(*year)) and noted(bill(4400.0), history(*year))
@@ -85,7 +110,7 @@ def test_once_a_year_is_known_only_what_is_beyond_every_season_is_said():
 
 def test_a_slip_doesnt_make_the_next_slip_usual_and_is_not_hidden():
     earlier = history(*[320.0] * 6, 3200.0, *[320.0] * 3)
-    assert usual.said(bill(150.0), earlier, TODAY)["line"] == "$150.00. The last nine were all $320.00, but for one of $3,200.00."
+    assert usual.said(bill(150.0), earlier, TODAY)["line"] == "$150.00. Nine of the last ten were $320.00; the other was $3,200.00."
 
 
 def test_a_new_level_is_said_and_then_is_usual():

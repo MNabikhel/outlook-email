@@ -40,6 +40,8 @@ A_YEAR = 330  # days
 NEW_START = 90  # days with no bill, and three times as long as they usually are apart: what comes after is a new start
 MANY = 12
 MANY_BUT_ONE = 8  # that one bill far off can be left out of
+HARDLY = 1.5  # the highest over the lowest, of a vendor whose bills hardly differ
+SO_MANY_MORE = 2.75  # times: a steady vendor's bill for so many more hours or seats is said, though it says how many
 SMALL = 75  # a difference of less than this is nobody's question
 SAME_BILL = 20  # days within which a second bill with the same number, or the same words, is the first again
 MOST_READ = 60  # of one vendor's latest emails
@@ -54,16 +56,17 @@ _NOTES = memo.LRU(4_000)
 
 # Words by which a bill says that it is another sort than the vendor's usual one, or why it is another amount. A sort
 # counts only when the earlier bills don't have it: "a late fee of 1.5% applies" at every bill's foot says nothing.
+_MONTH = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
 _SORTS = {
-    "deposit": when_used(r"\b(?:deposit|down[ -]?payment|retainer|mobili[sz]ation|advance(?:\s+payment)?|up[ -]?front|prepa(?:id|yment))\b", re.I),
-    "rest": when_used(r"\b(?:final|remaining|balance\s+(?:of|after|on|for|payment|invoice|due\s+(?:on|after|upon))|close[ -]?out|completion|progress\s+(?:bill(?:ing)?|payment|invoice)|draw|milestone|retainage|retention)\b", re.I),
-    "credit": when_used(r"\b(?:credit(?:ed|s)?(?!\s+card)|refund(?:ed)?|adjust(?:ed|ment|ments)|true[ -]?up|reconcil\w+|rebate|discount(?:ed)?|corrected|revised|replaces|supersedes)\b", re.I),
-    "yearly": when_used(r"\b(?:annual(?:ly)?|yearly|per\s+year|(?:12|twelve)[ -]months?|one[ -]year|full\s+year|renewals?|premium|semi[ -]?annual(?:ly)?|six[ -]months?|half[ -]year(?:ly)?)\b", re.I),
-    "quarterly": when_used(r"\b(?:quarter(?:ly)?|(?:three|3)[ -]months?|q[1-4])\b", re.I),
-    "part": when_used(r"\b(?:part(?:ial)?|instal?lments?|pro[ -]?rat(?:ed?|a|ion)|first\s+month|last\s+month)\b", re.I),
-    "several": when_used(r"\b(?:(?:two|2|both|double|several|four|4|five|5)[ -](?:months?|weeks?|periods?|bills?|invoices?)|catch(?:es|ing)?[ -]?up|back[ -]?bill\w*|arrears|(?:previous|prior|past[ -]due|unpaid|outstanding)\s+(?:balance|amount|charges)|missed|combined|covers\s+both)\b", re.I),
+    "deposit": when_used(r"\b(?:deposit|down[ -]?payment|retainer|mobili[sz]ation|advance(?:\s+payment)?|up[ -]?front|prepa(?:id|yment)|anzahlung|vorauszahlung|acompte)\b", re.I),
+    "rest": when_used(r"\b(?:final|remaining|balance\s+(?:of|after|on|for|payment|invoice|due\s+(?:on|after|upon))|close[ -]?out|completion|progress\s+(?:bill(?:ing)?|payment|invoice)|draw|milestone|retainage|retention|schluss-?rechnung|abschlags\w*|solde)\b", re.I),
+    "credit": when_used(r"\b(?:credit(?:ed|s)?(?!\s+card)|refund(?:ed)?|adjust(?:ed|ment|ments)|true[ -]?up|reconcil\w+|rebate|discount(?:ed)?|corrected|revised|replaces|supersedes|gutschrift|nachzahlung|r[eé]gularisation|avoir)\b", re.I),
+    "yearly": when_used(r"\b(?:annual(?:ly)?|yearly|per\s+year|(?:12|twelve)[ -]months?|one[ -]year|full\s+year|renewals?|premium|semi[ -]?annual(?:ly)?|six[ -]months?|half[ -]year(?:ly)?|year[ -]?end|common\s+area|cam|jahres\w{3,30}|steuererkl\w{2,12}|annuel(?:le)?s?|cotisation)\b", re.I),
+    "quarterly": when_used(r"\b(?:quarter(?:ly)?|(?:three|3)[ -]months?|q[1-4]|quartal\w{0,12}|trimestr\w{1,8})\b", re.I),
+    "part": when_used(r"\b(?:part(?:ial)?|instal?lments?|pro[ -]?rat(?:ed?|a|ion)|first\s+month|last\s+month|closed|less\s+(?:\w+\s+)?(?:payments?|paid|deposits?)|already\s+paid)\b", re.I),
+    "several": when_used(r"\b(?:(?:two|2|both|double|several|four|4|five|5)[ -](?:months?|weeks?|periods?|bills?|invoices?)|catch(?:es|ing)?[ -]?up|back[ -]?bill\w*|arrears|(?:previous|prior|past[ -]due|unpaid|outstanding)\s+(?:balance|amount|charges)|missed|combined|covers\s+both|[2-9]-days?|" + _MONTH + r"\s{1,3}(?:and|&|\+|und|et)\s{1,3}" + _MONTH + r")\b", re.I),
     "late": when_used(r"\b(?:late\s+(?:fee|charge|payment)|finance\s+charge|penalty|interest\s+charge)\b", re.I),
-    "extra": when_used(r"\b(?:install(?:ation|ed)|set[ -]?up|one[ -]?(?:time|off)|repairs?|additional|extra|emergency|call[ -]?out|overages?|special|replacement|project|event|upgrad\w+|expan\w+|added|change\s+order|equipment|onboarding|migration|training|audit)\b", re.I),
+    "extra": when_used(r"\b(?:sonder\w{3,30}|install(?:ation|ed)|set[ -]?up|one[ -]?(?:time|off)|repairs?|additional|extra|emergency|call[ -]?out|overages?|special|replacement|project|event|upgrad\w+|expan\w+|added|change\s+order|equipment|onboarding|migration|training|audit)\b", re.I),
     "price": when_used(r"\b(?:(?:price|rate|rent|fee)s?\s+(?:increase|change|adjustment)|(?:new|updated|revised)\s+(?:plan|rates?|pricing|prices?|contract|lease|tier|agreement)|increas(?:e|ed)|chang(?:e|ed)\s+(?:to|of|in)\s+(?:your\s+)?(?:plan|rate|service)|downgrad\w+|reduced|no\s+longer)\b", re.I),
 }
 
@@ -86,6 +89,8 @@ class Charge:
     sorts: frozenset[str] = frozenset()  # of ``_SORTS``
     words: frozenset[str] = frozenset()  # that say what it is for (``words_of``)
     parts: frozenset[float] = frozenset()  # the sums it names beside its own (``parts_of``)
+    numbers: frozenset[float] = frozenset()  # the plain numbers in it, how many of a thing among them
+    counts: frozenset[int] = frozenset()  # "2 private offices", "a 3-day shoot"
     said: str = ""  # its words, or its file, to tell the same bill again
     replaces: frozenset[str] = frozenset()  # the numbers it says it takes the place of
     usual: bool = True  # it can stand for what is usual
@@ -102,9 +107,16 @@ def sorts_of(text: str) -> frozenset[str]:
 _WORD = when_used(r"[^\W\d_]{4,24}")
 _NO_WORDS = frozenset(
     "january february march april june july august september october november december sept monday tuesday wednesday thursday friday saturday sunday"
-    " hello dear good morning afternoon thanks thank regards sincerely kind best please find attached your from this that with will have been here team invoice bill number".split()
+    " hello dear good morning afternoon thanks thank regards sincerely kind best please find attached your from this that with will have been here team invoice bill number"
+    " payment payments paid received previous balance amount total subtotal date terms remit account customer customers client clients valued reminder friendly holiday holidays season wishes happy year"
+    " questions question contact call email phone reply reference sincerely appreciate business would like know any feel free also hope well below above rechnung danke betrag freundlichen facture merci".split()
 )
 _BEFORE = when_used(r"\b(?:previous|prior|last|paid|payments?|received|balance\s+forward|brought)\b", re.I)
+
+
+_ROUND_SUM = when_used(r"[$\u20ac\u00a3]\s?(\d{1,3}(?:,\d{3}){1,3}|\d{1,7})(?![\d.,]*\d)")
+_NUMBER = when_used(r"(?<![\w.,$\u20ac\u00a3/-])\d{1,3}(?:,\d{3}){1,2}(?![\d,.]*\d)|(?<![\w.,$\u20ac\u00a3/-])\d{1,6}(?:\.\d{1,2})?(?![\d/]|[.,]\d)")
+_SO_MANY = when_used(r"(?<![\w.,$\u20ac\u00a3/-])([2-9]|1[0-2])(?:-day\b|\s(?!(?:days?|weeks?|months?|years?|hours?|minutes?|business|calendar|working|of|to|and|or|p\.?m|a\.?m|" + _MONTH + r")\b)[^\W\d_]{3,})", re.I)
 
 
 def words_of(text: str) -> frozenset[str]:
@@ -117,8 +129,16 @@ def parts_of(text: str, amount: float) -> frozenset[float]:
     found = set()
     for line in re.split(r"\n|(?<=[.!?])\s", text[:MOST_TEXT]):
         if not _BEFORE.search(line):
-            found |= {float(sum_) for said in bills._CENTS.findall(line) if (sum_ := parse_amount(said)) is not None and 0 < sum_ < amount}
+            found |= {float(sum_) for said in [*bills._CENTS.findall(line), *_ROUND_SUM.findall(line)] if (sum_ := parse_amount(said)) is not None and 0 < sum_ < amount}
     return frozenset(found)
+
+
+def numbers_of(text: str) -> frozenset[float]:
+    return frozenset(float(one.replace(",", "")) for one in _NUMBER.findall(text[:MOST_TEXT])[:400])
+
+
+def counts_of(text: str) -> frozenset[int]:
+    return frozenset(int(one) for one in _SO_MANY.findall(text[:MOST_TEXT]))
 
 
 # The rule ----------------------------------------------------------------------------------------------------------
@@ -176,14 +196,38 @@ def compared(bill: Charge, every: Iterable[Charge]) -> list[Charge]:
     if _says_why(bill, earlier):
         return []
     if _is_far(bill, earlier):
-        return earlier
-    # One earlier bill that was itself far off (a slip, once) doesn't make another one usual, unless it was about this much.
+        return [] if _more_of_the_same(bill, earlier) else earlier
+    # One earlier bill of a steady vendor that was itself far off (a slip, once) doesn't make another one usual, unless
+    # it was about this much.
     if len(earlier) >= MANY_BUT_ONE:
         for one in (max(earlier, key=lambda one: one.amount), min(earlier, key=lambda one: one.amount)):
             rest = [other for other in earlier if other is not one]
-            if not 1 / STEADY < one.amount / bill.amount < STEADY and _is_far(one, rest) and _is_far(bill, rest):
-                return rest
+            if not 1 / STEADY < one.amount / bill.amount < STEADY and _differ(rest) <= HARDLY and _is_far(one, rest) and _is_far(bill, rest):
+                return [] if _more_of_the_same(bill, rest) else rest
     return []
+
+
+def _differ(earlier: list[Charge]) -> float:
+    amounts = [one.amount for one in earlier]
+    return max(amounts) / min(amounts)
+
+
+def _more_of_the_same(bill: Charge, earlier: list[Charge]) -> bool:
+    """Whether a bill says that it is for more, or fewer, of the usual thing: "9 permits at $110.00" at the price of the
+    bills before, or "2 private offices" for twice the usual. Not for very many more from a vendor whose bills hardly
+    differ: three times the hours is a thing to ask about."""
+    middle = sorted(one.amount for one in earlier)[len(earlier) // 2]
+    if any(abs(bill.amount - count * middle) <= 0.02 * bill.amount and sum(count in one.counts for one in earlier) * 2 < len(earlier) for count in bill.counts):
+        return True
+    if sum(bill.amount in one.parts for one in earlier) * 2 >= len(earlier):
+        return True  # one of them
+    if _differ(earlier) <= HARDLY and bill.amount >= SO_MANY_MORE * max(one.amount for one in earlier):
+        return False
+    whole = [bill.amount, *(part for part in bill.parts if part >= bill.amount / 1.3)]  # before tax, or shipping
+    return any(
+        sum(price in one.parts or price == one.amount for one in earlier) * 2 >= len(earlier) and any(abs(price * number - total) <= 0.005 * total for number in bill.numbers for total in whole if price != total)
+        for price in bill.parts
+    )
 
 
 def _says_why(bill: Charge, earlier: list[Charge]) -> bool:
@@ -191,14 +235,18 @@ def _says_why(bill: Charge, earlier: list[Charge]) -> bool:
     the usual amount is one of the sums that make it up, or it is for something they never named."""
     if any(sum(sort in one.sorts for one in earlier) * 2 < len(earlier) for sort in bill.sorts):
         return True
-    if any(abs(part - one.amount) <= one.amount * 0.02 for one in earlier for part in bill.parts):
-        return True
+    # The usual sum, and another that with it comes to the total: "Monthly service $95.00, wasp nest removal $140.00".
+    for part in bill.parts:
+        rest = [bill.amount - part, bill.amount / 1.3 - part]
+        if any(abs(part - one.amount) <= one.amount * 0.02 for one in earlier) and any(rest[1] <= other <= rest[0] * 1.005 for other in (*(bill.parts - {part}), sum(bill.parts) - part)):
+            return True
     new = _new_words(bill, earlier)
-    if new < NEW_WORDS:
-        return False
-    # A vendor that words each bill anew says nothing by that.
     each = sorted(_new_words(one, [other for other in earlier if other is not one]) for one in earlier[:7])
-    return new > 2 * each[len(each) // 2]
+    typical = each[len(each) // 2]
+    if typical == 0:
+        return new >= NEW_WORDS - 1
+    # A vendor that words each bill anew says nothing by that; but one with few bills, each for another job, has no usual.
+    return new >= NEW_WORDS and new > 2 * typical or new >= NEW_WORDS - 1 and len(earlier) < MANY_BUT_ONE and _differ(earlier) > HARDLY
 
 
 def _new_words(bill: Charge, others: list[Charge]) -> int:
@@ -241,7 +289,7 @@ def _read(store: Store, settings: Settings, email: EmailRecord, near: Any, ours:
         out.append((bill["vendor_key"], Charge(
             id=email.id, key=one.key, day=came, received_at=email.received_at or "", amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"], number=one.number,
             prints=vendors.plain(bill["prints"]), customer=bill["_for"], account=one.account or (account.pop() if len(account) == 1 else ""),
-            sorts=sorts_of(text[:MOST_TEXT]), words=words_of(text), parts=parts_of(text, one.amount), said=bill["_sha256"] or bill["_said"], replaces=bill["_replaces"],
+            sorts=sorts_of(text[:MOST_TEXT]), words=words_of(text), parts=parts_of(text, one.amount), numbers=numbers_of(text), counts=counts_of(text), said=bill["_sha256"] or bill["_said"], replaces=bill["_replaces"],
             usual=bill["counted"] and one.amount > 0 and not (bill["pay_app"] or bill["_part"] or bill["via"] or bill["caution"] or bill["check"] or bill["_asks"] or bill["_statement"] or _UNSURE.search(bill["note"])),
         )))
     return tuple(out)
@@ -312,13 +360,17 @@ def said(bill: Charge, every: list[Charge], today: date) -> dict[str, Any] | Non
     since = [one for one in before(bill, every)[:MOST] if one.day >= earlier[-1].day]
     left_out = [one for one in since if one not in earlier]
     # Another customer's, another account's: not compared, so not to be counted by the reader either.
-    others = any(one.currency == bill.currency and not _alike(bill, one) and earlier[-1].day <= one.day <= bill.day for one in every if one.id != bill.id)
-    count = _COUNTS[len(earlier)] if len(earlier) < len(_COUNTS) else str(len(earlier))
+    others = any(not _alike(bill, one) and earlier[-1].day <= one.day <= bill.day for one in every if one.id != bill.id)
+    say = lambda count: _COUNTS[count] if count < len(_COUNTS) else str(count)  # noqa: E731
     like = " like it" if others else ""
-    one_off = f", but for one of {left_out[0].amount_label}" if left_out else ""
+    if left_out:
+        many = f"{say(len(earlier)).capitalize()} of the last {say(len(since))}{like}"
+        rest, many_before = f"; the other was {left_out[0].amount_label}", f"Of the {len(since)} bills{like} before it, {len(earlier)}"
+    else:
+        many, rest, many_before = f"The last {say(len(earlier))}{like}", "", f"The {len(earlier)} bills{like} before it"
     return {
-        "line": f"{bill.amount_label}. The last {count}{like} were {f'all {low}' if low == high else f'between {low} and {high}'}{one_off}.",
-        "before": f"The {len(earlier)} bills{like} before it were {f'all {low}' if low == high else f'{low} to {high}'}{one_off}",
+        "line": f"{bill.amount_label}. {many} were {f'all {low}' if low == high and not left_out else low if low == high else f'between {low} and {high}'}{rest}.",
+        "before": f"{many_before} were {f'all {low}' if low == high and not left_out else low if low == high else f'{low} to {high}'}{rest}",
         "above": bill.amount > max(amounts),
         "earlier": [_drawn(one, today) for one in since[:SHOWN]],
         "more": max(0, len(since) - SHOWN),
