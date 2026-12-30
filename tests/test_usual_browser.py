@@ -114,6 +114,7 @@ def test_at_200_percent_the_note_on_the_classic_list_has_room(box, page):
     page.click(".bill-usual summary")
     assert page.eval_on_selector(".bill-usual", "one => one.getBoundingClientRect().width") >= 120
     assert whole(page, ".bill-usual, .bill-usual li, .bill-usual li > *") and fits(page)
+    assert whole(page, "td.num"), "nor does the bill's own amount run into the next column"
     # No amount is broken in the middle.
     assert page.eval_on_selector_all(".bill-usual li > *", "all => all.every(one => one.getClientRects().length === 1 && one.getBoundingClientRect().height < 30)")
 
