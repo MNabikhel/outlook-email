@@ -692,7 +692,7 @@ HELP_TEXT = (
     "- **Classic Outlook on Windows:** Settings → Sync inbox → **Connect to Outlook**, and CloseDesk copies your mail "
     "by itself. It only reads Outlook.\n"
     "- **Local model (optional):** the line at the top of this chat says how it stands, and has a button when "
-    "it needs something from you; so does Settings → **Local model**.\n"
+    "it needs something from you. Settings shows the status too, under **Local model**.\n"
     "- **No model?** Everything still works: mail is sorted, summarized, and the digest is written.\n"
     "- **Inbox type:** Settings → *What kind of inbox is this?* (General or Finance).\n"
     "- **Backup:** Settings → Backups → **Back up now**.\n"

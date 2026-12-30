@@ -53,6 +53,7 @@ class Later:
             return await self._model(method, receive, send)
         if path == "/api/setup/model":
             self.asks += 1
+            return await _json(send, 404, {"detail": "Not Found"})
         if path == "/chat/waiting/stop":
             token = json.loads(await _body(receive))["id"]
             gone = [question for question, each in self.waiting.items() if each["id"] == token]

@@ -1685,7 +1685,7 @@
   /* The line at the top says whether a model answers, as the page was loaded: an answer ("mode") that knows better (LM
      Studio's server was started or stopped since) has it written again. */
   async function modelLine(mode) {
-    if (theModel.now()) return theModel.look(); // the line says more than yes or no
+    if (theModel.now()) theModel.look(); // that line says more than yes or no; this one, out of sight, is kept true too
     const line = $("[data-chat-model]");
     if (!line || !["model", "lookup"].includes(mode) || (mode === "model") === line.hasAttribute("data-active")) return;
     const response = await fetch("/api/state", { headers: JSON_HEADERS }).catch(() => null);
