@@ -515,7 +515,7 @@ def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: 
         if kept is not None and all((domain in sent) == was for domain, was in kept[0].items()):
             return _as_asked(kept[1], bare)
     asked = _Asked(sent)
-    bill = pickle.dumps(_work_out_bill(email, invoice, received, today, settings, ours, asked, bare=bare), pickle.HIGHEST_PROTOCOL)
+    bill = pickle.dumps(_work_out_bill(email, invoice, received, today, settings, ours, asked, bare), pickle.HIGHEST_PROTOCOL)
     _ONE_BILL.put((key, "bare") if bare else key, (asked.answers, bill))
     return _as_asked(bill, bare)
 
@@ -540,7 +540,7 @@ class _Asked:
         return found
 
 
-def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str], *, bare: bool = False) -> dict[str, Any]:
+def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str], bare: bool = False) -> dict[str, Any]:
     try:
         day = date.fromisoformat(invoice.due)
     except ValueError:

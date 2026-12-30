@@ -2125,6 +2125,8 @@ class Store:
 
     def done_as(self, email_ids: list[str]) -> dict[str, str]:
         """Those of these emails that are marked done: "copy" for one closed as another copy of a bill, else "done"."""
+        if not email_ids:
+            return {}
         with self.connect() as conn:
             rows = _in_chunks(conn, f"SELECT id, {_CLOSED_COPY} AS copy FROM emails WHERE COALESCE(done_at, '') != '' AND id IN ({{}})", email_ids)
         return {row["id"]: "copy" if row["copy"] else "done" for row in rows}
