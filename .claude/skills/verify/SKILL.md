@@ -32,7 +32,7 @@ To drive it by hand, on the sample mailbox:
 
 ```bash
 export PYTHONPATH=$PWD/src; cd "$(mktemp -d)"     # away from any .env and data folder
-export CONTROLLER_INBOX_DATA_DIR=$PWD/data CONTROLLER_INBOX_INBOX_DIR=$PWD/inbox/incoming
+export CONTROLLER_INBOX_DATA_DIR=$PWD/data CONTROLLER_INBOX_INBOX_DIR=$PWD/inbox  # mail is dropped into inbox/incoming
 export CONTROLLER_INBOX_LLM=false CONTROLLER_INBOX_UPDATE_CHECK=false
 python -m controller_inbox demo && python -m controller_inbox serve --port 8791
 ```
