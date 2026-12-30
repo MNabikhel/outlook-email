@@ -314,6 +314,14 @@ _MEETING_WITH = when_used(
     rf"(?P<name>(?:St\b\.?\s+|(?:Van|Von|De|Del|Da|Di)\s+(?:(?:der|den|de|la)\s+)?)?{_A_NAME}(?:\s+{_A_NAME})?)")
 
 
+# What may follow a name typed without its capital, and is no part of it: "with northwind tomorrow".
+_NO_SURNAME = frozenset(
+    "today tomorrow tonight this next last coming upcoming soon later now again yet left booked scheduled planned before after about around from until till "
+    "during between over and for the any please are was were have has had can could week weekend month year quarter morning afternoon evening "
+    "monday tuesday wednesday thursday friday saturday sunday mon tue tues wed thu thur thurs fri sat sun "
+    "january february march april may june july august september october november december jan feb mar apr jun jul aug sep sept oct nov dec "
+    "team people folks guys staff group rep reps office company here there too also instead regarding zoom teams".split()
+)
 # A name typed without its capital ("any meetings with northwind"): believed only when a meeting has it. "With the bank",
 # "with my team" and "with anyone tomorrow" name nobody.
 _MEETING_WITH_SMALL = when_used(
@@ -333,9 +341,12 @@ def _meeting_with(question: str, rows: list[str]) -> str:
         return found["name"]
     if found := _MEETING_WITH_SMALL.search(question):
         words = re.sub(r"['\u2019]s\b", "", found["name"])
-        for name in dict.fromkeys((words, words.split()[0])):
-            if any(_names(row, name) for row in rows):
-                return " ".join(word.capitalize() for word in name.split())
+        first, *more = words.split()
+        if more and more[0] in _NO_SURNAME:
+            words = first
+        # Of "john smith", John alone in a meeting says that it is a name, and not that the meeting is with him.
+        if any(_names(row, words) or _names(row, first) for row in rows):
+            return " ".join(word.capitalize() for word in words.split())
     return ""
 
 
@@ -4959,7 +4970,7 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     if not text:
         typed = instructions.strip()
         other = bool(typed) and not _JUST_YES.fullmatch(typed)  # something else than yes is in the box
-        text = template_reply(email, careful=careful, other=other)
+        text = template_reply(email, careful=careful, other=other, copy=_known_copy(store, email))
         mode = "template"
         if other:
             missing = "what you asked for isn't in it: add it yourself."
@@ -5094,9 +5105,25 @@ def _asks_no_answer(email: EmailRecord) -> bool:
     return False
 
 
-def template_reply(email: EmailRecord, *, careful: bool = False, other: bool = False) -> str:
+def _known_copy(store: Store | None, email: EmailRecord) -> bool | None:
+    """Whether a possible duplicate is one, as far as it is known here: True once you said it is the same bill, False when
+    no other email holds the bill (this is the file they were asked to send, or the others were closed as copies of this
+    one), None when it is still to ask."""
+    from controller_inbox.pipeline import repeats
+
+    if store is None or "duplicate_invoice" not in email.flags:
+        return None
+    closed = store.closed_copies()
+    if email.id in closed:
+        return True
+    others = [other for other in store.get_emails(repeats(store, email)).values() if other.id not in closed]
+    return None if any("missing_attachment" not in other.flags for other in others) else False
+
+
+def template_reply(email: EmailRecord, *, careful: bool = False, other: bool = False, copy: bool | None = None) -> str:
     """A plain reply for this kind of email; ``careful``: one that confirms nothing. ``other``: the person typed
-    something that isn't a plain yes, so the reply neither approves nor accepts."""
+    something that isn't a plain yes, so the reply neither approves nor accepts. ``copy``: what is known of a possible
+    duplicate (``_known_copy``)."""
     first = _first_name(email.sender_name, email.sender_email)
     invoice = email.extracted.primary_invoice
     middle = {
@@ -5115,11 +5142,9 @@ def template_reply(email: EmailRecord, *, careful: bool = False, other: bool = F
         middle = "Thanks for sending this over. [Your answer here]"
     if "missing_attachment" in email.flags:
         middle = "Thanks for your email. It mentions an attachment, but no file came with it. Could you send it again?"
-    elif email.category == DocumentType.AP_INVOICE and "duplicate_invoice" in email.flags:
-        middle = (
-            f"Thanks for your email. We already have one with {('invoice number ' + invoice) if invoice else 'the same invoice number'}. "
-            "Is this another copy of the same bill, or a new one?"
-        )
+    elif email.category == DocumentType.AP_INVOICE and "duplicate_invoice" in email.flags and copy is not False:
+        already = f"Thanks for your email. We already have one with {('invoice number ' + invoice) if invoice else 'the same invoice number'}"
+        middle = f"{already}, and took this as another copy of it." if copy else f"{already}. Is this another copy of the same bill, or a new one?"
     if careful:
         middle = "Thanks. We have your email and will come back to you."
     return f"Hi {first},\n\n{middle}\n\nBest,\n[Your name]"
