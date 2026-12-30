@@ -52,7 +52,9 @@ def answer(asked_: Asked) -> Told | None:
         return None
     if asked_.files:
         return _small_talk(asked_)
-    for one in (_small_talk, _drafted, _no_new_bank_details, _held_open, _counted, _add_mail, _to_skip, _who_waits, _nobody_answered,
+    from controller_inbox.quick_lists import ANSWERS
+
+    for one in (_small_talk, ANSWERS[0], _drafted, _no_new_bank_details, _held_open, *ANSWERS[1:], _counted, _add_mail, _to_skip, _who_waits, _nobody_answered,
                 _to_approve, _without_file, _close_day, _due_first, _bills_in, _to_accrue, _not_so_far_back, _matches_po, _approve_it, _is_it_real, _ready_to_send, _fact, _paper, _not_here):
         if (told := one(asked_)) is not None:
             return told
@@ -95,7 +97,11 @@ def spelled(store: Store, question: str) -> str:
         near = [real for real in _ASKING_WORDS if _one_slip(word, real)]
         return near[0] if len(near) == 1 and not store.search_ranked([word], limit=1) else word
 
-    return re.sub(r"(?<![\w@.’'-])[a-z]{4,}(?![\w@’'-]|\.\w)", right, question) if len(question) <= 300 else question
+    if len(question) > 300:
+        return question
+    from controller_inbox.quick_lists import reworded
+
+    return reworded(re.sub(r"(?<![\w@.’'-])[a-z]{4,}(?![\w@’'-]|\.\w)", right, question))
 
 
 # What an email says ---------------------------------------------------------------------------------------------------
@@ -330,7 +336,7 @@ def _drafted(it: Asked) -> Told | None:
     elif not emails and whom and (stands_on := _which(Asked(it.store, it.settings, it.day, "it", it.opened, before))):
         emails, outsider = stands_on[:1], whom  # "a note to our tax guy about it"
     if not emails and (unknown := [word for word in _person_words(whom) if not _said_somewhere(it, word)]):
-        return Told(f"No email here is from or about “{' '.join(unknown)}”, so there is nothing to answer. Open the email it is about, or name who sent it: *draft a reply to Maya*.")
+        return Told(f"No email here has “{' '.join(unknown)}” in it, so I can't tell which one to answer. Open the email it is about, or name who sent it: *draft a reply to Maya*.")
     if not emails:
         return Told("Which email should it answer? Open it, or name who sent it: *draft a reply to Maya*.") if not _words(rest) and not whom else None
     if len(emails) > 1:
@@ -557,6 +563,32 @@ def _held_open(it: Asked) -> Told | None:
     return None
 
 
+# What the reading marks on an email for its own use: nothing to be careful of.
+_PLAIN_FLAGS = {"asks_you", "payment_approval", "approval", "audit", "tax", "deadline", "month_end", "payroll", "reconcile", "needs_model", "for_information", "worth_a_look"}
+_NOTED = {
+    "duplicate_invoice": "It may be another copy of an invoice that came before: pay it only once.",
+    "missing_attachment": "It says a file is attached, and none came.",
+    "payment_caution": "It has a payment caution.",
+    "call_first": "Call the sender before paying.",
+}
+
+
+def notes_on(it: Asked, email: EmailRecord) -> str | None:
+    """Everything the pages note on an email, a line each: its flags, what the fraud check noticed, and what Bills to
+    pay says of its bills. "" when there is nothing of any kind; None when it has a mark this has no words for."""
+    if set(email.flags) - _PLAIN_FLAGS - _NOTED.keys():
+        return None
+    said = [_NOTED[flag] for flag in email.flags if flag in _NOTED]
+    noticed = [signal["label"] for signal in (it.store.fraud_check(email.id) or {}).get("signals", []) if signal.get("label")]
+    if noticed:
+        said.append(f"The fraud check noticed: {'; '.join(noticed)}.")
+    for group in bills.board(it.store, it.settings, it.day)["groups"]:
+        for bill in group["bills"]:
+            if bill["id"] == email.id:
+                said += [f"{one.rstrip('.')}." for one in (bill["note"], bill["check"], *(part["line"] for part in (bill["hold"], bill["credit"]) if part)) if one]
+    return "".join(f"\n- {one}" for one in dict.fromkeys(said))
+
+
 _REAL = when_used(
     r"\b(?:legit(?:imate)?|genuine|a\s+scam|phishing|suspicious|fake|fraudulent|for\s+real|trustworthy)\b|\b(?:is|are|was)\b[^?.!]{1,60}\b(?:real|safe\s+to\s+pay|safe|a?\s*fraud)\b|"
     r"\b(?:did|does|has)\b[^?.!]{1,60}\b(?:really|actually)\s+(?:send|sent|write|wrote|ask|request|come|from)\b|\b(?:can|should)\s+(?:i|we)\s+trust\b|\breally\s+from\b", _I)
@@ -584,12 +616,18 @@ def _is_it_real(it: Asked) -> Told | None:
     if len(emails) != 1:
         return None
     email = emails[0]
+    notes = notes_on(it, email)
     if doubted(email):
+        notes = "".join(f"\n{line}" for line in (notes or "").split("\n") if line and line not in {f"- {_NOTED['payment_caution']}", f"- {_NOTED['call_first']}"})
         lead = "**Check before you pay:** it has a payment caution, but it isn't held as possible fraud. Call the sender on a number you already have."
+    elif notes is None:
+        return None
+    elif notes:
+        lead = "**It isn't held as possible fraud, but look at what is noted on it.** If it asks for money or new bank details, call the sender on a number you already have."
     else:
         lead = "**Nothing in it was flagged**, which is no proof. If it asks for money or new bank details, call the sender on a number you already have."
     amount = f" It is for {fmt_money(email.extracted.amounts[0])}." if len(email.extracted.amounts) == 1 else ""
-    return Told(f"{lead}\n{_about(email)}, sent from {email.sender_email}.{amount}", [email])
+    return Told(f"{lead}\n{_about(email)}, sent from {email.sender_email}.{amount}{notes or ''}", [email])
 
 
 # Counts and lists, as the pages have them ------------------------------------------------------------------------------
@@ -669,6 +707,8 @@ _WAITS = _whole(
     r"(?:who|whom)\s+(?:(?:all|else)\s+)?(?:needs?|wants?|is\s+(?:still\s+)?(?:waiting|expecting)|(?:am|are)\s+(?:i|we)\s+keeping)\s+(?:(?:on|for|an?|my|me|to\s+hear|waiting)\s+)*(?:answer|reply|response|me|us|hear)?(?:\s+(?:back|from|by|on|for))*(?:\s+(?:me|us|my\s+(?:answer|reply)|an?\s+(?:answer|reply|response)))*(?:\s+from\s+(?:me|us))?",
     r"who(?:['’]?s|\s+is)\s+(?:still\s+)?waiting\s+(?:on|for)\s+(?:me|us|(?:an?|my)\s+(?:answer|reply|response))(?:\s+from\s+me)?",
     r"(?:who|whom)\s+(?:do|should|must)\s+(?:i|we)\s+(?:still\s+)?(?:have\s+to\s+|need\s+to\s+)?(?:owe\s+(?:an?\s+)?(?:answer|reply|response)(?:\s+to)?|answer|reply\s+to|respond\s+to|get\s+back\s+to|write\s+back(?:\s+to)?)",
+    r"(?:who|whom)\s+(?:(?:do|am|are)\s+)?(?:i|we)\s+(?:(?:still|all|currently)\s+)*ow(?:e|ing)\s+(?:(?:an?|my|some)\s+)?(?:answers?|repl(?:y|ies)|responses?|e-?mails?)(?:\s+to)?",
+    r"(?:what|which)\s+(?:repl(?:y|ies)|answers?|responses?)\s+(?:do\s+)?(?:i|we)\s+(?:still\s+)?(?:owe|need\s+to\s+(?:send|write|give))(?:\s+(?:people|anyone|someone))?", r"who\s+(?:still\s+)?needs?\s+(?:an?|my)\s+(?:answer|reply|response)(?:\s+from\s+me)?",
     r"who\s+(?:am|are)\s+(?:i|we)\s+(?:keeping|leaving)\s+(?:waiting|hanging)",
     r"(?:which|what)\s+(?:people|person|co-?workers?|colleagues?|emails?|messages?)\s+(?:(?:is|are)\s+(?:still\s+)?waiting\s+(?:on|for)|(?:still\s+)?needs?)\s+(?:me|(?:(?:an?|my)\s+)?(?:answer|reply|response)(?:\s+from\s+me)?)",
     r"who\s+have(?:\s*n['’]?t|\s+not)?\s+(?:i|we)\s+(?:not\s+)?(?:answered|replied\s+to|responded\s+to|gotten\s+back\s+to)(?:\s+yet)?")
@@ -954,7 +994,7 @@ _DUE_WORDS = when_used(r"\b(?:due|need|needs|needed|want|wants|answer|respond|re
 _ASKS_MUCH = when_used(r"\bhow\s+much\b|\b(?:the|what|total|proposed)\s+amount\b|\bamount\b|\bfor\s+how\s+much\b|\bgross\b|\bnet\s+pay\b|\bwhat\s+did\b[^?.!]*\bpay\b|\bbalance\b|\btotal\b", _I)
 _ASKS_NUMBER = when_used(r"\b(?:invoice|inv|bill|po|report|reference|ref)\s*(?:number|no\b\.?|num\b|#)", _I)
 _ASKS_FILE = when_used(r"\bwhere(?:['’]?s|\s+is|\s+are)\b[^?.!]*\b(?:attachments?|files?|pdf|invoice|spreadsheet)\b|\b(?:is|was|are|were)\s+(?:there|the|an?|any(?:thing)?|something)\b[^?.!]*\b(?:attach\w*|files?)\b|\bdid\b[^?.!]*\battach\b|\b(?:can['’]?t|cannot|don['’]?t)\s+(?:find|see|open)\s+(?:the|an?|any)\s+(?:attachment|file|pdf)", _I)
-_ASKS_INSIDE = when_used(r"\bwhat(?:['’]?s|\s+is|\s+does)\b[^?.!]*\b(?:attachment|attached\s+file|file|spreadsheet|csv|pdf)\b(?:\s+(?:say|show|have\s+in\s+it|contain))?\W*$|\b(?:open|show(?:\s+me)?|read)\s+(?:me\s+)?the\s+(?:attachment|file)\W*$", _I)
+_ASKS_INSIDE = when_used(r"\bwhat(?:['’]?s|\s+is|\s+does)\b[^?.!]*\b(?:attachment|attached\s+file|file|spreadsheet|csv|pdf)\b(?:\s+(?:say|show|have\s+in\s+it|contain))?\W*$|\b(?:open|show(?:\s+me)?|read)\s+(?:me\s+)?the\s+(?:attachment|file)\W*$|\b(?:is|are)\s+(?:that|this|it|they|those|these)\b[^?.!]{0,30}\bin\s+the\s+(?:attachment|file|spreadsheet)\b", _I)
 _ASKS_WANT = when_used(r"\bwhat\s+(?:does|do|did|is|are|was|were)\b[^?.!]*\b(?:want|wants|need|needs|asking|ask|asked|after|request\w*|expect\w*|require\w*|looking\s+for)\b|\bwhat\s+(?:has|have)\b[^?.!]*\b(?:asked|requested)\b|\bwhat(?:['’]?s|\s+is)\b[^?.!]*\b(?:asking|after|want|need)\b", _I)
 _ASKS_ANSWERED = when_used(r"\b(?:has|have|did|was|were|is)\b[^?.!]*\b(?:been\s+(?:answered|replied|approved)|(?:i|we|anyone|anybody|someone|you)\s+(?:ever\s+|already\s+)?(?:answer|answered|reply|replied|respond|responded|get\s+back|got\s+back|gotten\s+back|write\s+back|written\s+back|approve|approved)|(?:get|gotten|got|had)\s+(?:an?\s+)?(?:answer|reply|response))\b", _I)
 _ASKS_PERIOD = when_used(r"\b(?:what|which)\s+(?:period|dates?|days|months?|time|timeframe)\b[^?.!]*\b(?:cover|covers|for|statement|include|span|on)\b|\bstatement\s+(?:period|dates)\b|\bperiod\b[^?.!]*\bcover", _I)
@@ -1071,12 +1111,31 @@ def _said_want(it: Asked, emails: list[EmailRecord]) -> Told | None:
     if not tasks or email.category == DocumentType.MEETING:
         return None
     lead = f"{_name(email)} needs: "
-    titles = list(dict.fromkeys(task.title.removeprefix(lead) for task in tasks))
+    titles = list(dict.fromkeys(task.title.removeprefix(lead).rstrip(".") for task in tasks))
     day = _due(email)
     by = f", by **{clock.day_words(day, it.day)}**" if day else ""
+    amount = fmt_money(email.extracted.amounts[0]) if len(email.extracted.amounts) == 1 else ""
+    figure = f", {amount}" if amount and amount not in f"{email.titled} {' '.join(titles)}" else ""
     if len(titles) == 1:
-        return Told(f"{_quote(titles[0])}{by}. {_about(email)}.", emails)
-    return Told("\n".join([f"{_about(email)}{by}:", *(f"- {title}" for title in titles[:8])]), emails)
+        text = " ".join(f"{email.subject}. {email.body_text}".lower().split())
+        # In quotation marks only when the email has the words: a task's title may be CloseDesk's own.
+        return Told(f"{_quote(titles[0]) if titles[0].lower() in text else titles[0]}{by}. {_about(email)}{figure}.{_not_theirs(it, email)}", emails)
+    return Told("\n".join([f"{_about(email)}{figure}{by}:", *(f"- {title}" for title in titles[:8])]) + _not_theirs(it, email), emails)
+
+
+def _not_theirs(it: Asked, email: EmailRecord) -> str:
+    """Said when the question names somebody the email is about and not from."""
+    from controller_inbox.assistant import _as_typed, _has_term, _spaced
+
+    if it.opened is not None:
+        return ""
+    who = [word for word in _words(it.question) if not _has_term(_spaced(f"{email.sender_name} {email.sender_email}"), word) and _has_term(_spaced(email.subject), word) and _is_a_name(email, word)]
+    return f" {_name(email)} ({email.sender_email}) sent it, not {' '.join(_as_typed(word, it.question).capitalize() for word in who)}." if who and not any(pattern.search(it.question) for pattern, _kind in _KINDS) else ""
+
+
+def _is_a_name(email: EmailRecord, word: str) -> bool:
+    """Whether the text of the email writes a word as a name: "to Lakeside Tooling", with a capital inside a sentence."""
+    return re.search(rf"[a-z,]\s+(?:[A-Z][\w&-]+\s+)?{re.escape(word.capitalize())}\b", email.body_text or "") is not None
 
 
 def _said_answered(it: Asked, emails: list[EmailRecord]) -> Told | None:
@@ -1111,6 +1170,8 @@ def _said_much(it: Asked, emails: list[EmailRecord]) -> Told | None:
     email = emails[0]
     if re.search(r"\bow(?:e|es|ed|ing)\b", it.question, _I):
         return None  # Bills to pay, or an aging that lists them
+    if it.opened is None and not it.before and set(_words(it.question)) <= {"net", "gross"}:
+        return None  # names no email: any with "Net 30" would do
     if email.category in _BILL_KINDS and email.id in {bill["id"] for bill in _rows(it)}:
         return _said_bill(it, email)
     from controller_inbox.assistant import _has_term, _spaced
@@ -1179,7 +1240,6 @@ def _said_when(it: Asked, emails: list[EmailRecord]) -> Told | None:
 _FIND = when_used(_START + _CAN_YOU + r"(?:(?:find|get|show|pull\s+up|open|locate|look\s+for|search\s+for|dig\s+up)\s+(?:me\s+)?|where(?:['’]?s|\s+is|\s+are)\s+|do\s+(?:i|we)\s+have\s+|have\s+(?:i|we)\s+got\s+|(?:is|are)\s+there\s+)(?:an?|the|our|my|any|that)?\s*(?P<what>\w.*)$", _I)
 _AT = when_used(r"\b(?:at|from|with|by)\s+(?!the\b|my\b|our\b|a\b|an\b|this\b|that\b|last\b|next\b|(?:month|week|quarter|year|end|close|noon|once|least|most|risk|work|home)\b|today|yesterday|me\b|us\b|(?:mon|tues|wednes|thurs|fri|satur|sun)day)(?P<who>[a-z&'’.-]+(?:\s+[a-z&'’.-]+){0,2})\W*$", _I)
 _WHEN_TAIL = when_used(r"(?:\s+(?:(?:this|last|next|past)\s+\w+|today|yesterday|lately|recently|already|yet|so\s+far|before|again|please|(?:on\s+|in\s+)?(?:\w+day|january|february|march|april|may|june|july|august|september|october|november|december))){1,3}\W*$", _I)
-_DOCUMENT = when_used(r"\b(?:lease|agreement|contract|w-?9|certificate|policy|warranty|permit|licen[cs]e|quote|proposal|receipt|report|statement|letter|memo|schedule|budget|forecast|resume|passport|deed|will|minutes|plan|form|nda|spreadsheet|file|document)s?\b", _I)
 
 
 def _said_somewhere(it: Asked, word: str) -> bool:
@@ -1189,20 +1249,51 @@ def _said_somewhere(it: Asked, word: str) -> bool:
     return any(_is_about(email, [word]) for email in it.store.search_ranked([word], limit=20))
 
 
+# Papers known by one word, with the words that would mean the same one.
+_KNOWN_PAPERS = [
+    (when_used(r"\bleases?\b", _I), ("lease", "rental"), ()),
+    (when_used(r"\b(?:contracts?|agreements?)\b", _I), ("contract", "agreement"), (DocumentType.CONTRACT,)),
+    (when_used(r"\bw-?9s?\b", _I), ("w-9", "w9"), ()),
+    (when_used(r"\b(?:insurance|coi)\b", _I), ("insurance", "coi", "liability", "policy"), (DocumentType.INSURANCE,)),
+    (when_used(r"\bwarrant(?:y|ies)\b", _I), ("warranty",), ()),
+    (when_used(r"\bpermits?\b", _I), ("permit",), ()),
+    (when_used(r"\bndas?\b", _I), ("nda", "disclosure", "confidentiality"), ()),
+    (when_used(r"\bbudgets?\b", _I), ("budget", "forecast"), ()),
+]
+# Words after "from" or "at" that name nobody. A name typed small can't be told from other words like these, so nothing
+# is said to be missing unless the search has nothing for the rest of the question either.
+_NOBODY = frozenset("""
+    customer customers client clients vendor vendors supplier suppliers employee employees candidate candidates contractor contractors people person someone somebody anyone anybody everyone everybody
+    team staff boss manager management office accounting finance payroll legal bank banks auditor auditors lawyer attorney landlord tenant present hand large first last once moment start beginning end close all home work
+    invoice invoices email emails phone card check cash wire mail inbox outlook aging report statement file attachment
+""".split())
+
+
 def _not_here(it: Asked) -> Told | None:
-    """A paper or a company that nothing in the mail names: said, not answered with the nearest other thing."""
+    """A paper or a company that nothing in the mail names. Said only when it is certain: a kind of paper known by its
+    word, with nothing filed as one and none of the words for it anywhere, or a name no email has while the rest of the
+    question finds nothing either. Whatever else isn't found is left to the search."""
     if it.opened is not None:
         return None
     from controller_inbox.assistant import _as_typed, keywords
+    from controller_inbox.quick_lists import _IS_IT_THERE
 
-    text, words = it.question, []
+    text, missing = it.question, []
     if re.search(r"\b(?:meetings?|calendar|calls?|appointments?)\b", text, _I):
         return None
-    if (found := _FIND.match(text)) and (paper := _DOCUMENT.search(found["what"])):
-        words = [word for word in keywords(found["what"])[:4] if word in keywords(f"{found['what'][:paper.end()]}")]
-    elif (at := _AT.search(_WHEN_TAIL.sub("", text))) and re.search(r"\b(?:what\w*|how\s+much|is|any\w*|did|do|have|show|find|got)\b", text, _I) and asked.named_day(at["who"], it.day) is None:
+    if _FIND.match(text) or _IS_IT_THERE.match(text):
+        for pattern, same, filed in _KNOWN_PAPERS:
+            if (paper := pattern.search(text)) and not any(_said_somewhere(it, word) for word in same) and not any(it.store.count_emails(category=kind.value) for kind in filed):
+                missing = [paper[0]]
+                break
+    at = None if missing else _AT.search(_WHEN_TAIL.sub("", text))
+    if at is not None and re.search(r"\b(?:what\w*|how\s+much|is|any\w*|did|do|have|show|find|got)\b", text, _I) and asked.named_day(at["who"], it.day) is None:
         words = keywords(at["who"])
-    missing = [word for word in words if not _said_somewhere(it, word)]
+        balance = re.search(r"\bbalance\b", text, _I) is not None and re.search(r"\bat\b", text, _I) is not None
+        gone = [word for word in words if word.rstrip("s") not in _NOBODY and word not in _NOBODY and not _said_somewhere(it, word)]
+        rest = [word for word in keywords(text) if word not in words and word not in _SAYS_WHICH]
+        if gone and (balance or not any(word in _NOBODY for word in words) and not any(it.store.search_ranked([word], limit=1) for word in rest)):
+            missing = gone
     if not missing:
         return None
     lead = f"It isn't in the mail: no email or file here has {' or '.join(f'“{_as_typed(word, text)}”' for word in missing)}."
@@ -1220,7 +1311,7 @@ _PAPERS = [
     (when_used(r"\b(?:p\.?o\.?s?|purchase\s+orders?)\b", _I), DocumentType.PURCHASE_ORDER),
     (when_used(r"\bbank\s+statements?\b", _I), DocumentType.BANK_STATEMENT),
     (when_used(r"\bremittances?(?:\s+advices?)?\b", _I), DocumentType.REMITTANCE_ADVICE),
-    (when_used(r"\bpay\s?roll(?:\s+(?:register|report))?\b", _I), DocumentType.PAYROLL),
+    (when_used(r"\bpay\s?roll(?:\s+(?:register|report|journal(?:\s+entry)?|je|entry))?\b", _I), DocumentType.PAYROLL),
     (when_used(r"\bexpense\s+(?:reports?|claims?)\b", _I), DocumentType.EXPENSE_REPORT),
 ]
 _FIND_IT = when_used(_START + _CAN_YOU + r"(?:find|get|show|pull\s+up|open|locate|look\s+for|where(?:['’]?s|\s+is)|do\s+(?:i|we)\s+have|have\s+(?:i|we)\s+got|is\s+there|did\s+(?:i|we)\s+get)\b(?!.*\b(?:over|under|above|below|last|this|before|after|between)\b)", _I)
@@ -1242,8 +1333,13 @@ def _paper(it: Asked) -> Told | None:
         lines = []
         for n, email in enumerate(found, start=1):
             amount = fmt_money(email.extracted.payable or email.extracted.amounts[0]) if len(email.extracted.amounts) == 1 else ""
+            figure = amount or next(iter(re.findall(r"[$€£][\d,]+\.\d\d", email.summary)), "")
+            amount = figure
             files = f" File: {', '.join(att.filename for att in email.attachments[:3])}." if email.attachments else " No file came with it."
             lines.append(f"{f'**{_po_number(email)}**: ' if kind == DocumentType.PURCHASE_ORDER else ''}{_about(email, n)}{f', {amount}' if amount and amount not in email.titled else ''}.{files}")
+        if len(found) == 1 and (tasks := _open_tasks(found[0])):
+            lines += ["Still to do:", *(f"- {task.title.rstrip('.')}" for task in tasks[:5])]
+            return Told("\n".join(lines), found)
         return Told("\n".join(lines if len(lines) == 1 else [f"- {line}" for line in lines]), found)
     return None
 
