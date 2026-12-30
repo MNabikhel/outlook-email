@@ -60,9 +60,9 @@ def discounts_soon(store: Store, settings: Settings, as_of: date) -> dict[str, A
     }
 
 
-def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]) -> dict[str, Any]:
+def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any], *, files_waiting: int = 0) -> dict[str, Any]:
     """The day's line and bar, what comes next once it is done, and the line on what came in. ``payload``: the digest as
-    of ``as_of``, whole (``services.digest_now``)."""
+    of ``as_of``, whole (``services.digest_now``). ``files_waiting``: how many dropped files wait to be read."""
     rows = payload["focus"]
     left = [row for row in rows if row["for_today"]]
     ids = [row["email_id"] for row in left]
@@ -93,6 +93,7 @@ def board(store: Store, settings: Settings, as_of: date, payload: dict[str, Any]
         "next": following if finished else [],
         "discounts": discounts_soon(store, settings, as_of),
         "came_in": came_in(store, payload),
+        "files_waiting": f"{_count(files_waiting, 'file')} {_are(files_waiting)} waiting to be read." if files_waiting else "",
         "undo": len(store.done_ids() & set(record["filed"])) if record["filed"] else 0,
     }
 

@@ -332,6 +332,7 @@ def register_workspace(
         # Whether to sort the mail an older version read again, asked once after an update.
         sorting = services.sort_offer(store, snapshot)
         not_read = services.not_read(store, settings)
+        files_waiting = services.files_waiting(store, settings, snapshot)
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -348,6 +349,8 @@ def register_workspace(
             "model_tip": tip,
             "sort_again": sorting,
             "not_read": not_read,
+            # Dropped files the next run has to read: only how many.
+            "files_waiting": files_waiting,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
@@ -368,7 +371,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, files_waiting], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -394,7 +397,7 @@ def register_workspace(
         return JSONResponse({
             "headline": payload["headline"],
             # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
-            "today": today_page.board(store, settings, today, payload),
+            "today": today_page.board(store, settings, today, payload, files_waiting=services.files_waiting(store, settings, job.snapshot())),
             "date_long": payload["date_long"],
             "since_label": payload["window"]["since_label"],
             "kpis": payload["kpis"],

@@ -208,7 +208,9 @@ export const fraudCheckLink = (data) =>
 export function cameIn(data, actions) {
   const n = data.today.undo;
   const line = cameLine(data.today.came_in, actions);
-  return n ? h("div", null, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
+  const waiting = data.today.files_waiting ? h("p", { class: "files-waiting" }, data.today.files_waiting) : null;
+  if (waiting && !n) return h("div", null, waiting, line);
+  return n ? h("div", null, waiting, line, h("button", { type: "button", class: "btn btn-sm came-undo", onclick: (event) => actions.undoFiled(event.currentTarget) }, `Undo (${n} marked done)`)) : line;
 }
 
 function cameLine(came, actions) {

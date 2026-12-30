@@ -289,10 +289,19 @@ def _say_which_to_check(store: Store, payload: dict) -> None:
             item["caution"] = fraud.doubted(emails[email_id])
 
 
+def files_waiting(store: Store, settings: Settings, job: dict) -> int:
+    """How many dropped files wait to be read; none while a run is reading them."""
+    from controller_inbox.folder_mail import waiting_files
+
+    return 0 if job["state"] == "running" else waiting_files(store, settings)
+
+
 def mail_mark(store: Store, settings: Settings) -> str:
-    """Changes with the mail, what was done with it and its cost codes: a classic list left open asks whether it is still
+    """Changes with the mail, what was done with it, its cost codes and what waits in the drop folder: a classic list left open asks whether it is still
     as it was written (static/app.js: followDay)."""
-    return hashlib.sha256(repr([store.marker(), coding_counts(store, settings)]).encode()).hexdigest()[:12]
+    from controller_inbox.folder_mail import waiting_files
+
+    return hashlib.sha256(repr([store.marker(), coding_counts(store, settings), waiting_files(store, settings)]).encode()).hexdigest()[:12]
 
 
 def coding_counts(store: Store, settings: Settings) -> dict:
