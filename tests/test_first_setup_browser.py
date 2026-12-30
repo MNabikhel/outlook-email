@@ -91,7 +91,7 @@ def test_three_yeses_and_today_opens_by_itself(page, there, url, store, settings
     page.get_by_role("progressbar", name="Getting Small One.").wait_for()
     page.get_by_text("Today opens by itself").wait_for()
     # Agreeing to the mail never agrees to the calendar with it.
-    assert there.sent == [("outlook", {"do": "connect", "calendar": False}), ("outlook", {"do": "calendar_on"}), ("model", {"do": "download"})]
+    assert there.sent == [("outlook", {"do": "connect", "calendar": False}), ("outlook", {"do": "calendar_on"}), ("model", {"do": "download", "name": "Small One"})]
     assert first_setup.state(store)["calendar"] == "yes"  # said once: never listed as left
     _drop(settings)
     run_overnight(store, settings)
@@ -263,6 +263,32 @@ def test_a_drop_the_page_has_taken_isnt_added_twice(page, url):  # noqa: F811
     page.evaluate(DROP, [["one.eml", MAIL]])
     page.wait_for_timeout(800)
     assert sent == []
+
+
+def test_getting_lm_studio_first_isnt_an_answer_yet(page, there, url, store):  # noqa: F811
+    there.outlook.update(state="not_windows", action=None)
+    there.model.update(state="not_installed", said="LM Studio isn't here.", action={"id": "get", "label": "Get LM Studio"}, suggested=None)
+    page.goto(url + "/app/setup")
+    page.locator(".su-ways input[type=file]").first.wait_for(state="attached")
+    _choose(page, ("dana.eml", MAIL))
+    page.get_by_role("button", name="Get LM Studio").click()
+    page.wait_for_timeout(500)
+    assert there.sent == [("model", {"do": "get"})]
+    assert first_setup.state(store)["model"] == ""  # still on Today's quiet line until it is there, or put off
+
+
+def test_a_paused_download_asks_and_doesnt_say_it_goes_on(page, there, url, store, settings):  # noqa: F811
+    _drop(settings)
+    run_overnight(store, settings)
+    there.outlook.update(state="not_windows", action=None)
+    there.model.update(state="downloading", said="The download is paused at 40%.", percent=40, action={"id": "download", "label": "Go on with it"})
+    page.goto(url + "/app/setup")
+    step = _step(page, "model")
+    step.get_by_role("button", name="Go on with it").wait_for()
+    assert step.get_by_role("button", name="Not now").is_visible() and "by itself" not in step.inner_text()
+    step.get_by_role("button", name="Go on with it").click()
+    page.wait_for_timeout(300)
+    assert there.sent == [("model", {"do": "download", "name": "Small One"})]
 
 
 def test_not_now_goes_on_and_is_not_asked_again(page, there, url):  # noqa: F811

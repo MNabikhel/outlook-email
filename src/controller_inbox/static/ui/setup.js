@@ -31,7 +31,8 @@ export function stepsOf({ setup, outlook, model }, again = "") {
   if (on || canConnect(outlook))
     steps.push({ id: "calendar", state: outlook.calendar.on ? "done" : setup.answers.calendar === "later" && again !== "calendar" ? "later" : "open" });
   if (model.state !== "off")
-    steps.push({ id: "model", state: ["ready", "elsewhere"].includes(model.state) ? "done" : MODEL_BUSY.includes(model.state) ? "busy" : setup.answers.model === "later" && again !== "model" ? "later" : "open" });
+    // (A download with a button to go on with it is paused: a question again.)
+    steps.push({ id: "model", state: ["ready", "elsewhere"].includes(model.state) ? "done" : MODEL_BUSY.includes(model.state) && !(model.action && model.action.id === "download") ? "busy" : setup.answers.model === "later" && again !== "model" ? "later" : "open" });
   return steps;
 }
 
@@ -207,8 +208,11 @@ export function createSetup(ctx) {
 
   const modelAction = (action) =>
     press("model", action.id, async () => {
-      if (now.setup.answers.model !== "yes") await postJSON("/api/setup", { step: "model", answer: "yes" });
-      await send("model", { do: action.id });
+      // Getting LM Studio itself, or stopping a download, isn't a yes to a model yet.
+      if (!["get", "stop_download"].includes(action.id) && now.setup.answers.model !== "yes") await postJSON("/api/setup", { step: "model", answer: "yes" });
+      // The yes is to the model that was shown, by its name, and to no other.
+      const { suggested } = now.model;
+      await send("model", action.id === "download" && suggested ? { do: "download", name: suggested.name } : { do: action.id });
       again = "";
     });
 
