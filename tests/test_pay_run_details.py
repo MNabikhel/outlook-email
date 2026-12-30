@@ -164,6 +164,7 @@ def test_long_words_are_read_at_once():
 
 @pytest.mark.parametrize("words", [
     "Invoice INV-2026-10051 from Acme Paper", "Invoice 2026-10051", "Invoice no. 2026/10051 of 09/21/2026", "Your bill #AP-26-10051", "INV2026-10051.pdf", "Invoice INV-2026-09-10051", "Re: invoice: inv-0042-10051, $1,250.00",
+    "INV/2026/10051", "Invoice INV/2026/10051 from Acme Paper", "Invoice INV.2026.10051", "Invoice #: ACP-2026-10051", "Invoice No.: ACP-2026-10051", "Invoices 2026-10051, INV-2026-10052", "Bills: 2026-10051",
     "Approved to pay INV-2026-10051, not INV-2026-10052",
 ])
 def test_an_invoice_number_that_ends_in_the_bills_own_stays_whole(words):
@@ -174,6 +175,7 @@ def test_an_invoice_number_that_ends_in_the_bills_own_stays_whole(words):
 @pytest.mark.parametrize("words, secret", [
     ("Invoice INV-2026-60214433", "60214433"), ("Order 2026-10051", "2026"), ("account 6021-10051", "6021"), ("Invoice 60214433-10051", "60214433"), ("Invoice 6021-4433-10051", "4433"), ("Invoice 2026-10051-4433", "4433"),
     ("Invoice 10051, HSBC 20-45-77 60214433", "60214433"), ("Invoice INV-2026-10051 60214433", "60214433"), ("Invoice paid to account 6021-10051", "6021"), ("Invoice INV-2026-99999", "99999"),
+    ("INV/60214433/10051", "60214433"), ("INV/6021.4433.10051", "4433"), ("Invoice 20.45.77.10051", "20.45"), ("Invoices: account 6021-10051", "6021"),
 ])
 def test_no_other_number_passes_for_the_bills_own(words, secret):
     assert secret not in pay_run.no_bank(words, ("10051",))

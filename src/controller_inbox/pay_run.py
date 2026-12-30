@@ -227,10 +227,10 @@ def _after_bank(before: str) -> bool:
     return last is not None and bool(_ITS_NUMBER.match(before, last.end()) or _ITS_BANK.match(before, last.end()))
 
 
-# "INV-2026-10051", "Bill 2026/10051", "INV-2026-09-10051": what may stand before a number of a bill where an invoice is
+# "INV-2026-10051", "INV/2026/10051", "Bill 2026/10051", "INV-2026-09-10051": what may stand before a number of a bill where an invoice is
 # named. A year with its month, or up to four figures: more could be an account's.
 _WHOLE_NUMBER = when_used(
-    r"(?i)(?<![A-Z0-9])(?:invoice|inv|bill)(?:\s{1,2}(?:number|num|nr|no)\b\.?)?[\s:#_-]{0,3}(?:[A-Z]{1,6}[-_]?)?(?:(?:19|20)\d{2}[-/](?:0[1-9]|1[0-2])|\d{1,4})[-/](\d{1,12})(?![A-Z0-9]|[-/.]\d)"
+    r"(?i)(?<![A-Z0-9])(?:invoices?|inv|bills?)(?:\s{1,2}(?:number|num|nr|no)\b\.?)?[\s:#_/.-]{0,4}(?:[A-Z]{1,6}[-_/.]?)?(?:(?:19|20)\d{2}[-/.](?:0[1-9]|1[0-2])|\d{1,4})[-/.](\d{1,12})(?![A-Z0-9]|[-/.]\d)"
 )
 
 
