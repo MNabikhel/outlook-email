@@ -19,8 +19,10 @@ from controller_inbox import links, outlook_desktop, outlook_found, outlook_pace
 from controller_inbox.outlook_desktop import FolderInfo, OutlookError, OutlookSession, Seen
 from controller_inbox.outlook_pace import Pace
 from controller_inbox.store import Store
+from controller_inbox.demo import make_pdf
 from helpers import PAGE
-from outlook_standin import NOW, Mailbox, a_month_of_mail
+from msgfactory import PDF
+from outlook_standin import NOW, Mailbox, a_month_of_mail, bill
 from test_outlook_desktop import ComError, Folder, Namespace, Row, Table
 from test_outlook_desktop import Store as OutlookStore
 
@@ -652,3 +654,66 @@ def test_the_newest_come_first_with_their_conversations():
     lot = order[: outlook_sync.AT_ONCE + 3]
     assert {"n0", "n1", "first", "again", "answer"} <= set(lot) and lot.index("first") < lot.index("again") < lot.index("answer")
     assert order.index("n59") > order.index("n30") > order.index("n0"), "the oldest last"
+
+
+def _cut_off_after_a_lookalikes_bill(store, settings) -> str:
+    """The first reading brought a bill from a lookalike of a vendor's address, and CloseDesk was closed before the
+    vendor's own older mail was in order with it: so far the bill is only odd. Returns its subject."""
+    outlook = Mailbox()
+    changed = make_pdf([["Northwind Supply", "Invoice INV-9001", "Total due $4,000.00", "Please note our bank details have changed.",
+                         "Routing 021000021 Account 99887766"]])
+    outlook.mail("odd", "Invoice INV-9001", "Please pay the attached invoice INV-9001 today.", days=0.5, sender="ap@northwlnd.com",
+                 attachments=[("INV-9001.pdf", changed, PDF)])
+    for n in range(30):
+        outlook.mail(f"news{n}", f"Newsletter {n}", "This week in accounting.", days=1 + n / 10, sender="news@ledgerweekly.com")
+    for n in range(6):
+        outlook.mail(f"bill{n}", f"Invoice INV-77{n}1", "Invoice attached. Remit to routing 111000025 account 12345670.", days=10 + n,
+                     sender="ap@northwind.com", attachments=[bill(f"INV-77{n}1", "4,210.00")])
+    copy, copied = outlook.save_copy, []
+
+    def save_copy(*args):
+        if len(copied) == 36:
+            raise KeyboardInterrupt
+        copied.append(1)
+        copy(*args)
+
+    outlook.save_copy = save_copy
+    with pytest.raises(KeyboardInterrupt):
+        sync(store, settings, outlook)
+    return "Invoice INV-9001"
+
+
+@pytest.mark.parametrize("then", ["drop folder", "disconnected", "ordering fails"])
+def test_no_model_reads_a_cut_off_reading_before_its_fraud_checks_are_done(store, settings, monkeypatch, then):
+    subject = _cut_off_after_a_lookalikes_bill(store, settings)
+    given: list[str] = []
+    in_turn = overnight._in_turn
+    monkeypatch.setattr(overnight, "_in_turn", lambda *a: [given.append(e.subject) or e for e in in_turn(*a)])
+    if then == "disconnected":
+        outlook_sync.disconnect(store)
+    scans: list[int] = []
+    if then == "ordering fails":
+        monkeypatch.setattr(overnight, "read_waiting", lambda *_, **__: scans.append(1) or overnight.Result())
+        monkeypatch.setattr(sort_again, "put_in_order", lambda *_, **__: (_ for _ in ()).throw(OSError("disk")))
+    result = overnight.run_overnight(store, settings, now=NOW, sync_graph=False, sync_outlook=None if then == "disconnected" else False)
+    if then == "ordering fails":
+        assert given == [] and "checked for payment fraud" in str(result) and scans == []
+        return
+    assert given and subject not in given
+    (odd,) = [email for email in store.list_emails(limit=-1) if email.subject == subject]
+    assert "do_not_process" in odd.flags and store.fraud_check(odd.id)["level"]
+
+
+def test_a_message_with_no_id_of_its_own_isnt_taken_for_deleted_when_it_moved(store, settings, outlook):
+    outlook.add("e1", "Scan from the copier", message_id="")
+    sync(store, settings, outlook)
+    outlook.messages["e1-new"] = {**outlook.messages.pop("e1"), "folder": "Archive"}
+    assert sync(store, settings, outlook, now=NOW + timedelta(minutes=15))["removed"] == 0
+    assert [email.subject for email in store.list_emails()] == ["Scan from the copier"]
+
+
+def test_checking_outlook_keeps_nothing_when_disconnected_meanwhile(store, outlook):
+    listed = outlook.folders
+    outlook.folders = lambda: outlook_sync.disconnect(store) or listed()
+    outlook_sync.remember_folders(store, outlook)
+    assert outlook_sync.folder_list(store) == [] and not store.get_state(outlook_sync.ACCOUNT_KEY)

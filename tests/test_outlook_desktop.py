@@ -32,7 +32,7 @@ COM_CALLS = {
 # Python's own methods on Python values (strings, dates, lists, sets, this file's own), each on what it is called on:
 # a Python method's name on an Outlook object ("item.replace()", "items.get()") would reach whatever Outlook has by it.
 PYTHON_CALLS_ON = {
-    "absolute": {"Path(dest)"}, "append": {"binned", "declined", "found", "seen", "stores"}, "astimezone": {"aware_utc(value)", "naive"},
+    "absolute": {"Path(dest)"}, "append": {"binned", "declined", "found", "seen", "self._skipped", "skipped", "stores", "withheld"}, "astimezone": {"aware_utc(value)", "naive"},
     "date": {"value", "here + timedelta(hours=12)"},
     "get": {"_BUSY", "_IMPORTANCE", "_SAID_OFFLINE", "self._by_path"}, "group": {"m"}, "isoformat": {"ends", "first", "last", "starts"},
     "lower": {"str(folder.Name)"}, "mkdir": {"dest.parent"}, "now": {"datetime"}, "pop": {"meeting"}, "replace": {"message_id", "utc", "value"},
@@ -41,17 +41,18 @@ PYTHON_CALLS_ON = {
     "add": {"bins", "codes", "names", "trash"}, "sort": {"stores"}, "_item": {"self"}, "_scan": {"self"}, "_calendar_folder": {"self"}, "folders": {"self"}, "__init__": {"super()"},
 }
 PYTHON_CALLS = set(PYTHON_CALLS_ON)
+FILLED = {name for call in ("append", "add", "sort", "pop") for name in PYTHON_CALLS_ON[call]} - {"meeting"}
 # What Outlook's objects are read for (and the methods above): any other name is something new of Outlook's.
 COM_NAMES = set(COM_CALLS) | {
-    "AllDayEvent", "BusyStatus", "Columns", "Count", "DefaultItemType", "End", "EndInEndTimeZone", "EndOfTable", "EndUTC", "EntryID", "Folders",
+    "AllDayEvent", "BusyStatus", "Columns", "Count", "DefaultItemType", "DownloadState", "End", "EndInEndTimeZone", "EndOfTable", "EndUTC", "EntryID", "Folders",
     "GlobalAppointmentID", "IncludeRecurrences", "IsRecurring", "Items", "Location", "MeetingStatus", "Name", "OptionalAttendees",
     "Organizer", "Parent", "RequiredAttendees", "ResponseStatus", "Sensitivity", "Start", "StartInStartTimeZone", "StartUTC", "StoreID",
     "Stores", "Subject",
 }
 # Python's own attributes read in the file (of datetimes, exceptions, modules and this file's classes).
 PYTHON_NAMES = PYTHON_CALLS | set(PYTHON_CALLS_ON) | {
-    "__name__", "_by_path", "_folders", "_left_out", "args", "client", "cut_short", "declined", "entry_id", "hour", "kind", "mailbox", "minute", "ns", "parent", "path", "platform",
-    "running", "store_id", "unreadable", "utc", "year",
+    "__name__", "_by_path", "_folders", "_left_out", "_skipped", "args", "client", "cut_short", "declined", "entry_id", "hour", "kind", "mailbox", "minute", "ns", "parent", "path", "platform",
+    "running", "store_id", "unread", "unreadable", "utc", "year",
 }
 READ_BY_NAME = {"ExchangeStoreType", "ExchangeConnectionMode",  # how the account is connected: read-only in Outlook
                 "kind", "DisplayName", "hresult", "excepinfo", "args"}  # getattr(obj, "...", default)
@@ -128,6 +129,14 @@ def _not_read_only(source: str) -> list[str]:
                 call = item.context_expr
                 if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in own):
                     found.append(f"line {line}: with {ast.unparse(call)}")
+        # The lists and sets of this file's own that are added to or sorted: named like one, an Outlook collection would
+        # take the same call ("names = folder.Folders", then "names.add(x)").
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and not (
+            isinstance(node.value, (ast.List, ast.Set, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp, ast.Constant, ast.Compare))
+            or (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "set")
+        ):
+            found += [f"line {line}: {target.id} = {ast.unparse(node.value)}" for target in _targets(node)
+                      if isinstance(target, ast.Name) and target.id in FILLED and node.value is not None]
         for target in _targets(node):
             # The one property set: the calendar's list of items is told to list each occurrence of a repeating
             # meeting. It is a setting of the list CloseDesk asked for, not of anything kept in Outlook.
@@ -175,6 +184,7 @@ def test_the_read_only_check_catches_what_isnt_a_read():
         "with item:\n        pass", "from pythoncom import CoCreateInstance\n    CoCreateInstance(name)",
         "from win32com.client import CastTo\n    CastTo(item, 'MailItem')", "from datetime import datetime as Delete",
         "item.replace('a', 'b')", "items.get(1)", "folder.Items.sort()",
+        "names = folder.Folders\n    names.add('New')", "stores = folder.Items\n    stores.sort('[Start]')", "found = item.Attachments",
     ):
         assert _not_read_only(f"def f(item, app, folder, namespace, explorer, name):\n    {bad}\n"), bad
     assert _not_read_only("def f(self):\n    self._folders = []\n    self._by_path['x'] = 1\n    for self.path in []:\n        pass\n") == []
@@ -786,3 +796,42 @@ def test_another_mailboxs_calendar_is_read_by_its_name(outlook):
     for mailbox in ("AP Team", "Closed since"):
         with pytest.raises(OutlookError, match=f"The calendar of {mailbox} isn't open in Outlook"):
             session.calendar(*WINDOW, mailbox=mailbox)
+
+
+def test_a_folder_outlook_wont_list_just_now_leaves_a_message_not_found_in_doubt():
+    """Its folder's subfolders weren't listed, and a message moved into one, given a new id, was taken for deleted."""
+    class Refused:
+        @property
+        def Count(self):
+            raise ComError(-2147467259, "Unspecified error", None, None)
+
+    inbox, archive = Folder("Inbox", "IN"), Folder("Archive", "AR")
+    object.__setattr__(archive, "Folders", Refused())
+    bins = {3: Folder("Deleted Items", "DEL"), 23: Folder("Junk Email", "JUNK")}
+    session = OutlookSession(Namespace([Store("S1", "Maya", Folder("root", "R", children=[inbox, archive]))], {6: inbox, **bins}, {}))
+    assert [info.path for info in session.folders()] == ["Inbox", "Archive"] and not session.left_out
+    with pytest.raises(OutlookError, match="isn't known yet"):
+        session.find_message("<a@b>")
+
+
+def test_a_message_outlook_has_only_the_start_of_is_not_copied_yet(tmp_path):
+    """Online with headers first, Outlook has the subject and sender of new mail before its text and files: copied then,
+    it was kept without them for good."""
+    item = Item(Folder("Inbox", "IN"))
+    object.__setattr__(item, "DownloadState", 0)
+    session = OutlookSession(Namespace([], {}, {"m1": item}))
+    with pytest.raises(OutlookError, match="only the start"):
+        session.save_copy("m1", "S1", tmp_path / "m1.msg")
+    assert item.saved == []
+    object.__setattr__(item, "DownloadState", 1)
+    session.save_copy("m1", "S1", tmp_path / "m1.msg")
+    assert len(item.saved) == 1
+
+
+def test_a_meeting_outlook_wont_hand_over_is_named(outlook):
+    session, _items = outlook
+    guarded = _Guarded("Board call", local(2026, 10, 7, 9), local(2026, 10, 7, 10), gid="G-board")
+    fine = Appointment("AP standup", local(2026, 10, 6, 9), local(2026, 10, 6, 9, 15), gid="G-standup")
+    object.__setattr__(session.ns, "_defaults", {**session.ns._defaults, 9: CalendarFolder(CalendarItems([fine, guarded]))})
+    found = session.calendar(datetime(2026, 10, 5, tzinfo=timezone.utc), datetime(2026, 11, 30, tzinfo=timezone.utc))
+    assert (found.unreadable, found.unread) == (1, ["G-board"])

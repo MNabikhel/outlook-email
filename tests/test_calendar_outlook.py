@@ -346,3 +346,43 @@ def test_a_dropped_calendars_private_meetings_reach_no_search_or_answer(store, s
     assert [name for name, *_ in listed(store, settings)] == ["Close call", "Private meeting"]
     invitation = body.replace(b"METHOD:PUBLISH", b"METHOD:REQUEST")
     assert cal.without_private(invitation) == invitation, "an invitation is mail: it stays as it was sent"
+
+
+def test_a_meeting_outlook_wont_hand_over_stays_and_the_deleted_ones_still_go(on, settings):
+    """One such meeting kept every meeting deleted in Outlook on the calendar for good."""
+    board = meeting("Board", "09-25 14:00")
+    outlook = Outlook(meeting("Close call", "09-24 14:00"), board, meeting("Old", "09-26 14:00"))
+    outlook_sync.sync_calendar(on, outlook, now=NOW)
+    outlook.meetings = [meeting("Close call", "09-24 14:00")]
+    read = outlook.calendar
+
+    def calendar(*args, **kwargs):
+        found = read(*args, **kwargs)
+        found.unreadable, found.unread = 1, [board["uid"]]
+        return found
+
+    outlook.calendar = calendar
+    outlook_sync.sync_calendar(on, outlook, now=NOW + timedelta(minutes=61))
+    assert [name for name, *_ in listed(on, settings)] == ["Close call", "Board"]
+    assert not outlook_sync.calendar_read(on).whole, "what is said of a free day knows that one wasn't read"
+    before = len(outlook.reads)
+    outlook_sync.sync_calendar(on, outlook, now=NOW + timedelta(minutes=75), near=True)
+    assert len(outlook.reads) == before + 1, "and the whole isn't read each time for it"
+    assert [name for name, *_ in listed(on, settings)] == ["Close call", "Board"]
+
+
+@pytest.mark.parametrize("stop", ["disconnect", "untick"])
+def test_no_other_calendar_is_read_once_it_is_turned_off_half_way(on, stop):
+    outlook_sync.set_shared_calendars(on, ["AP Team", "Payroll"])
+    outlook = Outlook(**{"AP Team": [], "Payroll": []})
+    read = outlook.calendar
+
+    def calendar(start, end, mailbox=""):
+        found = read(start, end, mailbox)
+        if mailbox == "AP Team":
+            outlook_sync.disconnect(on) if stop == "disconnect" else outlook_sync.set_shared_calendars(on, ["AP Team"])
+        return found
+
+    outlook.calendar = calendar
+    outlook_sync.sync_calendar(on, outlook, now=NOW)
+    assert [mailbox for mailbox, _days in outlook.reads] == ["", "AP Team"]

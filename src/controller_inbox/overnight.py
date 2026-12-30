@@ -153,6 +153,12 @@ def read_queue(
     perhaps before the reading began: no model is loaded or asked for anything more."""
     now = now or datetime.now(timezone.utc)
     result = {"read_ids": [], "model": "", "note": "", "stats": None, "load": None}
+    # Mail a cut-off reading of Outlook left out of its order may be payment fraud not told yet: the model reads nothing
+    # until it is in order, whichever run this is.
+    if not _in_order(store, settings, now, on_progress):
+        result["note"] = "Your newest mail isn't all checked for payment fraud yet, so the model reads it later. CloseDesk tries again by itself."
+        result["unchecked"] = True
+        return result
     batch = limit if limit is not None else settings.overnight_batch
     # 0 means read none (SQLite would read everything for a negative LIMIT).
     # Held mail is never read by the model, its text no more than its files (waiting_for_reading leaves it out).
@@ -375,9 +381,24 @@ def _statements_and_holds(store: Store, settings: Settings, on_progress: Progres
     on_hold.refresh(store, settings)
 
 
+def _in_order(store: Store, settings: Settings, now: datetime | None, on_progress: Progress | None) -> bool:
+    """Finish a reading of Outlook that was cut off (``outlook_sync.put_in_order``), its checks for payment fraud with it:
+    also when Outlook isn't synced any more. Whether it is done."""
+    from controller_inbox import outlook_sync
+
+    try:
+        outlook_sync.put_in_order(store, settings, now=now, on_progress=on_progress)
+        return True
+    except Exception:
+        log.warning("Putting the mail in order stopped; the next run carries on", exc_info=True)
+        return False
+
+
 def checked_again(store: Store, settings: Settings, now: datetime | None = None, on_progress: Progress | None = None) -> None:
     """Finish checking a sender's or domain's mail for fraud again after a verdict on them, when CloseDesk was closed
-    before it was done. A failure here stops nothing: what is left is tried again at the next run."""
+    before it was done, and those of a reading of Outlook that was cut off. A failure here stops nothing: what is left is
+    tried again at the next run."""
+    _in_order(store, settings, now, on_progress)
     try:
         if rechecks_waiting(store):
             finish_rechecks(store, settings, now=now, on_progress=(lambda i, n, whose: on_progress("rechecking", i, n, whose)) if on_progress else None)
@@ -437,6 +458,7 @@ def _sync_outlook(
         note = trouble.said(exc, settings.data_dir) or ""
         if not note:
             note, kind = outlook_desktop.trouble("Outlook couldn't be read this time", exc), outlook_desktop.kind_of(exc)
+    _in_order(store, settings, now, on_progress)  # before a model reads what did come in
     # Settings → Sync inbox says so until a sync works again; unless the user disconnected while it ran (connecting
     # again starts afresh).
     if outlook_sync.config(store)["consent"]:
@@ -544,7 +566,7 @@ def _run_overnight(
     stats = reading["stats"]
     # The model or its server gave up: nothing more is asked of it. One whose replies about the emails couldn't be used
     # still answers, and a file or a scan may go better.
-    server_failed = bool(stats and stats.stopped_reason and not stats.unusable)
+    server_failed = bool(stats and stats.stopped_reason and not stats.unusable) or bool(reading.get("unchecked"))
     stopped = bool(reading.get("stopped")) or asked()  # Stop before or while the model read the mail: no more model work this run
     # Scans first, so the summaries below are written from the pages as read both ways.
     looked = Result()
@@ -577,7 +599,7 @@ def _run_overnight(
         cut_short = bool(stopped_notes) or stop.done
     # Runs whenever an embedding model answers, even with no chat model loaded.
     said = (lambda i, n, _name: on_progress("indexing", i, n, "")) if on_progress else None
-    indexed = 0 if stopped or asked() else index_mail(store, settings, on_progress=said)
+    indexed = 0 if stopped or reading.get("unchecked") or asked() else index_mail(store, settings, on_progress=said)
     if indexed < 0:
         stopped_notes.append(f"Search by meaning isn't up to date: its model in {server_called(settings)} stopped answering. The next run carries on.")
         indexed = 0

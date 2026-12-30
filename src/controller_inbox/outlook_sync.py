@@ -330,6 +330,8 @@ def remember_folders(store: Store, session) -> list[FolderInfo]:
     it, marked ``away``: all of them while a mailbox is offline, else those of a mailbox with a folder picked, so saving
     Settings meanwhile doesn't drop the pick."""
     infos = session.folders()
+    if not _connected(store):
+        return infos  # disconnected meanwhile: nothing is kept
     rows = [{"path": f.path, "depth": f.depth, "inbox": f.inbox, "trash": f.trash, "mailbox": f.mailbox} for f in infos]
     here = {row["path"] for row in rows}
     before = {row["path"]: row for row in _folder_rows(store)}
@@ -761,6 +763,8 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             ask_again.add(row["entry_id"])  # Outlook couldn't say: ask again next sync, however old it is by then
             continue
         ask_again.discard(row["entry_id"])
+        if where is None and not row["message_id"]:
+            continue  # nothing to find it by where it may have been moved to: not known to be deleted, so the copy stays
         if where is None:
             # Gone under this id. A message moved to another folder can get a new id (Exchange, or another mailbox or
             # data file, such as an archive): found by its Message-ID, it was moved, not deleted.
@@ -893,14 +897,16 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None, near: b
     if near:
         start, end = now - timedelta(days=1), now + CALENDAR_NEAR
         # Read a day further than what is replaced: an all-day meeting is kept by its date, which may begin after ``end``.
-        meetings, declined, partly = _calendar_meetings(session.calendar(start - timedelta(days=1), end + timedelta(days=1)))
+        found = session.calendar(start - timedelta(days=1), end + timedelta(days=1))
+        meetings, declined, partly = _calendar_meetings(found)
+        unread = _unread_meetings(found)
         window = {"start": _stamp(start), "end": _stamp(end)}
-        if not partly and not store.meetings_kept("outlook", **window) <= {meeting.id for meeting in meetings}:
+        if not partly and not store.meetings_kept("outlook", **window, spare=unread) <= {meeting.id for meeting in meetings}:
             return sync_calendar(store, session, now=now, failed=failed)
         with store.transaction() as conn:
             if not calendar_on(store, conn):
                 return 0
-            kept = store.replace_meetings("outlook", meetings, **(window | ({"end": ""} if partly else {})), declined=declined, conn=conn)
+            kept = store.replace_meetings("outlook", meetings, **(window | ({"end": ""} if partly else {})), declined=declined, spare=unread, conn=conn)
             store.set_state(CALENDAR_NEAR_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
         return kept
 
@@ -908,7 +914,7 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None, near: b
     found = session.calendar(start, end)
     meetings, declined, _partly = _calendar_meetings(found)
     upto = _removed_upto(found, meetings, end)
-    whole = upto == end.isoformat()
+    whole = upto == end.isoformat() and not getattr(found, "unreadable", 0)
     was = calendar_read(store)
     # The days before this window stay as they were read, when that read reached this one's.
     reached = CalendarRead(was.start if was and was.start <= start <= was.end else start,
@@ -919,11 +925,13 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None, near: b
     with store.transaction() as conn:
         if not calendar_on(store, conn):
             return 0
-        kept = store.replace_meetings("outlook", meetings, start=since, end=upto, declined=declined, conn=conn)
+        kept = store.replace_meetings("outlook", meetings, start=since, end=upto, declined=declined, spare=_unread_meetings(found), conn=conn)
         store.set_state(CALENDAR_LAST_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
         said = {key: getattr(reached, key).astimezone(timezone.utc).isoformat() for key in ("start", "end", "at")}
         store.set_state(CALENDAR_READ_KEY, json.dumps(said | {"whole": whole}), conn=conn)
     for name in shared_calendars(store):
+        if name not in shared_calendars(store):
+            continue  # disconnected, or turned off, while the others were read: not read any more
         try:
             found = session.calendar(start, end, mailbox=name)
         except Exception as exc:  # that mailbox is offline, or shared no more: the others are still read
@@ -941,7 +949,7 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None, near: b
         with store.transaction() as conn:
             if name not in shared_calendars(store, conn):
                 continue  # turned off while it was read
-            kept += store.replace_meetings("outlook", theirs, start=since, end=_removed_upto(found, theirs, end), calendar=name, conn=conn)
+            kept += store.replace_meetings("outlook", theirs, start=since, end=_removed_upto(found, theirs, end), calendar=name, spare=_unread_meetings(found), conn=conn)
             _note_shared(store, name, conn, at=now.astimezone(timezone.utc).isoformat())
     return kept
 
@@ -960,14 +968,26 @@ def _calendar_meetings(found, calendar: str = "") -> tuple[list, list[str], bool
         for item in found
     ]
     declined = [calendar_events.series_uid(uid) for uid in getattr(found, "declined", ())]
-    return meetings, declined, bool(getattr(found, "unreadable", 0) or getattr(found, "cut_short", False))
+    return meetings, declined, bool(_some_unknown(found) or getattr(found, "cut_short", False))
+
+
+def _unread_meetings(found) -> list[str]:
+    """The ids of the meetings Outlook wouldn't hand over, but named: they stay as they were."""
+    from controller_inbox import calendar_events
+
+    return [calendar_events.series_uid(uid) for uid in getattr(found, "unread", ())]
+
+
+def _some_unknown(found) -> bool:
+    """Whether Outlook wouldn't even say which meeting one was that it wouldn't hand over: any not read may be it."""
+    return getattr(found, "unreadable", 0) > len(getattr(found, "unread", ()))
 
 
 def _removed_upto(found, meetings: list, end: datetime) -> str:
-    """Up to when a kept meeting that wasn't read is taken for deleted. What wasn't read is kept as it was: meetings
-    Outlook wouldn't hand over (``unreadable``), and those past where a read of a very busy calendar stopped at
+    """Up to when a kept meeting that wasn't read is taken for deleted. What wasn't read is kept as it was: all of them
+    when Outlook wouldn't say which one it didn't hand over (one it named is spared by ``_unread_meetings``), and those past where a read of a very busy calendar stopped at
     Outlook's limit (``cut_short``; the meetings it read and left out, ended before the window, count to its limit)."""
-    if getattr(found, "unreadable", 0):
+    if _some_unknown(found):
         return ""  # none removed
     if not getattr(found, "cut_short", False):
         return end.isoformat()

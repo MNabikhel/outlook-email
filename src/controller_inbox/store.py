@@ -1211,26 +1211,28 @@ class Store:
         with self.connect() as conn:
             conn.execute("UPDATE meetings SET expanded = ? WHERE email_id = ? AND source = 'invite'", (stamp, email_id))
 
-    def meetings_kept(self, source: str, *, start: str, end: str, calendar: str = "") -> set[str]:
-        """The ids (``Meeting.id``) of ``source``'s meetings that start between ``start`` and ``end``."""
+    def meetings_kept(self, source: str, *, start: str, end: str, calendar: str = "", spare: Iterable[str] = ()) -> set[str]:
+        """The ids (``Meeting.id``) of ``source``'s meetings that start between ``start`` and ``end``, but for those whose
+        ``uid`` is in ``spare``."""
         with self.connect() as conn:
-            return {row[0] for row in conn.execute("SELECT id FROM meetings WHERE source = ? AND calendar = ? AND start >= ? AND start <= ?",
-                                                   (source, calendar, start, end))}
+            return {row[0] for row in conn.execute("SELECT id FROM meetings WHERE source = ? AND calendar = ? AND start >= ? AND start <= ?"
+                                                   " AND uid NOT IN (SELECT value FROM json_each(?))", (source, calendar, start, end, json.dumps(list(spare))))}
 
     def replace_meetings(
         self, source: str, meetings: list, *, start: str, end: str, calendar: str = "", declined: Iterable[str] = (),
-        conn: sqlite3.Connection | None = None,
+        spare: Iterable[str] = (), conn: sqlite3.Connection | None = None,
     ) -> int:
         """Keep ``meetings`` as ``source``'s between ``start`` and ``end`` (ISO, UTC), dropping that source's others in
         the window: a meeting deleted in Outlook goes. Returns how many are kept. ``calendar``: the shared calendar
         they are on, "" for the user's own; the others' meetings stay. ``declined``: the ids of meetings the user
-        declined, whose invitations are shown no more. With ``conn``, inside that
+        declined, whose invitations are shown no more. ``spare``: the ids of meetings Outlook has but wouldn't hand
+        over: they stay as they were. With ``conn``, inside that
         transaction (outlook_sync checks the user still wants the calendar read in the same one)."""
         if conn is None:
             with self.transaction() as own:
-                return self.replace_meetings(source, meetings, start=start, end=end, calendar=calendar, declined=declined, conn=own)
-        window = (source, calendar, start, end)
-        where = "source = ? AND calendar = ? AND start >= ? AND start <= ?"
+                return self.replace_meetings(source, meetings, start=start, end=end, calendar=calendar, declined=declined, spare=spare, conn=own)
+        window = (source, calendar, start, end, json.dumps(list(spare)))
+        where = "source = ? AND calendar = ? AND start >= ? AND start <= ? AND uid NOT IN (SELECT value FROM json_each(?))"
         before = {row[0] for row in conn.execute(f"SELECT DISTINCT uid FROM meetings WHERE {where}", window)}
         conn.execute(f"DELETE FROM meetings WHERE {where}", window)
         # A meeting that doesn't repeat is at one time: read at this one, it was moved from any other it was kept at.

@@ -38,6 +38,7 @@ _BUSY = {0: "free", 1: "tentative", 2: "busy", 3: "away", 4: "working elsewhere"
 _CANCELLED = {5, 7}  # olMeetingCanceled, olMeetingReceivedAndCanceled
 _OPEN = {0, 1}  # olNormal, olPersonal: any other sensitivity is private (2) or confidential (3)
 _DECLINED = 4  # olResponseDeclined
+_HEADER_ONLY = 0  # olHeaderOnly: the text and files are still on the mail server
 MAX_CALENDAR_ITEMS = 3000  # read at most, however the window's filter was understood
 _MAIL_FOLDER = 0  # Folder.DefaultItemType for mail
 _PUBLIC_FOLDERS = 2  # Store.ExchangeStoreType for Exchange Public Folders
@@ -135,13 +136,15 @@ class Seen:
 class CalendarRead(list):
     """The meetings ``OutlookSession.calendar`` read, and whether it stopped at ``MAX_CALENDAR_ITEMS`` with more
     left (``cut_short``): the meetings past the last one read weren't looked at, so they aren't gone from Outlook.
-    ``unreadable``: how many meetings Outlook wouldn't hand over (they aren't gone from Outlook either).
+    ``unreadable``: how many meetings Outlook wouldn't hand over (they aren't gone from Outlook either), and ``unread``:
+    the ids of those it did name.
     ``declined``: the ids of the meetings the user declined and Outlook still lists: they aren't among the meetings."""
 
-    def __init__(self, meetings=(), *, cut_short: bool = False, unreadable: int = 0, declined: list[str] | None = None) -> None:
+    def __init__(self, meetings=(), *, cut_short: bool = False, unreadable: int = 0, unread: list[str] | None = None, declined: list[str] | None = None) -> None:
         super().__init__(meetings)
         self.cut_short = cut_short
         self.unreadable = unreadable
+        self.unread = unread or []
         self.declined = declined or []
 
 
@@ -207,6 +210,7 @@ class OutlookSession:
         self._folders: list[FolderInfo] | None = None
         self._by_path: dict[str, object] = {}
         self._left_out = False  # a mailbox couldn't be opened, so the folder list isn't all of Outlook's
+        self._skipped: list[str] = []  # where folders of an open mailbox wouldn't be listed: mail may be in them
 
     @property
     def left_out(self) -> bool:
@@ -283,7 +287,7 @@ class OutlookSession:
                     prefix, number = f"{name} ({number})", number + 1
                 names.add(prefix)
             binned: list[str] = []
-            for folder, path, depth in _walk(root, prefix, 0):
+            for folder, path, depth in _walk(root, prefix, 0, self._skipped):
                 try:
                     if folder.DefaultItemType != _MAIL_FOLDER:
                         continue
@@ -291,6 +295,7 @@ class OutlookSession:
                     english_bin = depth == 1 and str(folder.Name).lower() in ("deleted items", "junk email", "junk e-mail")
                 except Exception as exc:
                     _stop_if_gone(exc)
+                    self._skipped.append(path)
                     continue
                 in_bin = entry in bins or (bool(prefix) and english_bin) or any(path.startswith(b + "/") for b in binned)
                 if in_bin and not any(path.startswith(b + "/") for b in binned):
@@ -311,7 +316,7 @@ class OutlookSession:
         where = f'@SQL="{_MESSAGE_ID}" = \'{quoted}\''
         found: list[Seen] = []
         infos = self.folders()
-        missed = self._left_out
+        missed = self._left_out or bool(self._skipped)
         for info in infos:
             folder = self._by_path.get(info.path)
             try:
@@ -413,6 +418,7 @@ class OutlookSession:
         low, high = aware_utc(start), aware_utc(end)
         found: list[dict] = []
         declined: list[str] = []
+        withheld: list[str] = []
         cut_short = False
         unreadable = 0
         try:
@@ -425,6 +431,8 @@ class OutlookSession:
                 except Exception:  # Outlook wouldn't hand over its details (its access prompt refused, or busy)
                     unreadable += 1
                     meeting = None
+                    if named := _named(item):
+                        withheld.append(named)
                 if meeting is not None:
                     begins = meeting.pop("_starts")
                     if begins > high:
@@ -444,11 +452,13 @@ class OutlookSession:
                 f"Outlook didn't let CloseDesk read {f'the calendar of {mailbox}' if mailbox else 'your calendar'}. If Outlook asked whether to allow access, choose Allow; "
                 "the calendar is read again with the next sync."
             )
-        return CalendarRead(found, cut_short=cut_short, unreadable=unreadable, declined=declined)
+        return CalendarRead(found, cut_short=cut_short, unreadable=unreadable, unread=withheld, declined=declined)
 
     def save_copy(self, entry_id: str, store_id: str, dest: Path) -> None:
         """Save a copy of the message as a .msg file. The message in Outlook is not changed."""
         item = self._item(entry_id, store_id)
+        if _header_only(item):
+            raise OutlookError("Outlook has only the start of this message so far. It is copied once Outlook has all of it.")
         # Outlook writes the file itself, from its own folder: a relative path ("data/...", CloseDesk's folder unless
         # set) would point there, and every copy failed with "The operation failed."
         dest = Path(dest).absolute()
@@ -482,14 +492,23 @@ class OutlookSession:
             raise _error("Outlook couldn't find a message just now", exc) from None
 
 
-def _walk(folder, path: str, depth: int):
+def _header_only(item) -> bool:
+    """Whether Outlook has downloaded only who sent it and the subject: a copy would lack its text and files."""
+    try:
+        return item.DownloadState == _HEADER_ONLY
+    except Exception:  # a kind of message that doesn't say
+        return False
+
+
+def _walk(folder, path: str, depth: int, skipped: list[str]):
     """Every folder under ``folder``. A folder whose subfolders Outlook won't list (no permission, offline) is still
-    yielded; its subfolders are left out."""
+    yielded; its subfolders are left out, and its path is added to ``skipped``."""
     try:
         children = folder.Folders
         count = children.Count
     except Exception as exc:
         _stop_if_gone(exc)
+        skipped.append(path)
         return
     for i in range(1, count + 1):
         try:
@@ -497,9 +516,10 @@ def _walk(folder, path: str, depth: int):
             child_path = f"{path}/{child.Name}" if path else str(child.Name)
         except Exception as exc:
             _stop_if_gone(exc)
+            skipped.append(path)
             continue
         yield child, child_path, depth + 1
-        yield from _walk(child, child_path, depth + 1)
+        yield from _walk(child, child_path, depth + 1, skipped)
 
 
 def _meeting(item) -> dict | None:
@@ -544,6 +564,14 @@ def _meeting(item) -> dict | None:
         "organizer": str(item.Organizer or "")[:200],
         "attendees": people[:60],
     }
+
+
+def _named(item) -> str:
+    """The id of a calendar item whose details Outlook wouldn't hand over, "" when it won't say that either."""
+    try:
+        return str(item.GlobalAppointmentID or "")
+    except Exception:
+        return ""
 
 
 def _utc_time(value) -> datetime | None:
