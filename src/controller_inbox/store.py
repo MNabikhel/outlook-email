@@ -2581,6 +2581,16 @@ class Store:
             else:
                 conn.execute("DELETE FROM month_marks WHERE month = ? AND kind = ? AND email_id = ? AND bill = ?", (month, kind, email_id, bill))
 
+    def done_bills_since(self, since: str, limit: int) -> list[tuple[str, str]]:
+        """The emails to enter in AP marked done since then (a time in UTC), the last first, with when. None held as
+        possible payment fraud, and none closed as another copy."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') >= ? AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND NOT ({_CLOSED_COPY})"
+                " ORDER BY done_at DESC, received_at DESC LIMIT ?", (since, limit)
+            ).fetchall()
+        return [(row[0], row[1]) for row in rows]
+
     def done_bill_senders(self) -> list[tuple[str, str]]:
         """The emails to enter in AP that are marked done, and who each came from, newest first."""
         with self.connect() as conn:
