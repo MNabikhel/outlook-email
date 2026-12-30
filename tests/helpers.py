@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import cProfile
-import functools
 import json
 import sys
 import time
@@ -50,35 +49,15 @@ def in_time(work, size: int, limit: float) -> None:
 LONG = 12
 
 
-@functools.cache
-def _windows_clock():
-    """This thread's own working time, from the processor's steps that Windows counts for it."""
-    import ctypes
-
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.GetCurrentThread.restype = ctypes.c_void_p
-    kernel.QueryThreadCycleTime.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulonglong)]
-    thread, count = kernel.GetCurrentThread(), ctypes.c_ulonglong()
-
-    def steps() -> int:
-        if not kernel.QueryThreadCycleTime(thread, count):
-            raise ctypes.WinError(ctypes.get_last_error())
-        return count.value
-
-    a_second = 0.0  # as many as there are in one: the most seen, as another program may get part of any moment
-    for _ in range(10):
-        began, before = time.perf_counter(), steps()
-        while time.perf_counter() - began < 0.005:
-            pass
-        a_second = max(a_second, (steps() - before) / (time.perf_counter() - began))
-    return lambda: steps() / a_second
-
-
 def fine_clock():
-    """The clock for places that take thousandths of a second: this program's own working time, not what other programs
-    got. Python's moves 64 times a second on Windows (and says it is finer), so a short reading took nothing or a whole
-    step there: nearly every wording looked as if it ran away, and was read in full for minutes."""
-    return _windows_clock() if sys.platform == "win32" else time.process_time
+    """The clock for places that take thousandths of a second: this program's own working time. On Windows that one moves
+    64 times a second (and says it is finer), so a short reading took nothing or a whole step: nearly every wording
+    looked as if it ran away, and was read in full for minutes. There it is the time of day to the millionth: what other
+    programs got counts too, but only ever adds (see ``least``).
+
+    It has to be one of Python's own clocks. One written in Python lets another thread have its turn while it is asked,
+    the profiler counts that thread too, and Python crashed for it."""
+    return time.perf_counter if sys.platform == "win32" else time.process_time
 
 
 def time_by_place(read, words: str) -> dict:

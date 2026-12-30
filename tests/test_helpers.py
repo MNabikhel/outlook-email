@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import types
 
 import pytest
 
@@ -50,6 +51,13 @@ def test_what_runs_away_with_the_length_or_is_far_too_slow_fails(computer, secon
     work, _ = computer(seconds, remembers=remembers)
     with pytest.raises(AssertionError):
         in_time(work, 200_000, 2)
+
+
+@pytest.mark.parametrize("system", ["win32", "darwin", "linux"])
+def test_the_clock_for_short_readings_is_one_of_pythons_own(monkeypatch, system):
+    # One written in Python gives other threads their turn in the middle of the profiler's work, and Python crashed.
+    monkeypatch.setattr(helpers.sys, "platform", system)
+    assert isinstance(fine_clock(), types.BuiltinFunctionType)
 
 
 def test_the_clock_for_short_readings_moves_in_steps_far_shorter_than_one():
