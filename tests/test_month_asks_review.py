@@ -302,3 +302,108 @@ def test_a_credit_is_said_and_not_taken_off(mailbox, store, settings):
         body_preview="", has_attachments=False, attachments=[], internet_message_id="<credit@box.example>", conversation_id="c-credit", threading={"to": [box.ME]}), store, settings, now=at)
     told = month_asks.answer(store, settings, "how much did delta paper bill us in december?", JAN5)
     assert "DP-1 $500.00" in told.text and "A credit from them came Dec 15 [2]" in told.text and [one.id for one in told.emails] == ["DP-1", "credit"], told.text
+
+
+# What a fourth reader found ----------------------------------------------------------------------------------------
+
+DEC31 = date(2026, 12, 31)
+
+
+def test_a_bill_that_was_replaced_stays_so_when_both_are_done(mailbox, store):
+    orion = ("Orion Supply", "ar@orionsupply.example")
+    said = mailbox(JAN5, [("2026-12-20", "OR-1", "$1,000.00", orion, "Tape"), ("2026-12-22", "OR-1 ", "$900.00", orion, "CORRECTED INVOICE. This replaces the invoice sent before. Tape")])
+    for item in store.list_actions()[0]:
+        store.set_action_status(item.id, "done")
+    told = said("has orion billed us for december?")
+    assert "$900.00" in told and "$1,000.00" not in told, told
+
+
+def test_last_months_bill_is_the_one_for_it(mailbox):
+    said = mailbox(DEC31, [(f"2026-{month:02}-03", f"BC-{month}", "$1,210.00", BRIGHT, f"Service period: {month - 1:02}/01/2026 - {month - 1:02}/{28 if month - 1 != 2 else 28}/2026") for month in (9, 10, 11, 12)])
+    for told in (said("has the cleaning bill come for last month?"), said("has brightline sent last month's bill?"), said("and last month's bill?", ["has the cleaning bill come for december?"])):
+        assert "BC-12" in told and "BC-11" not in told, told
+
+
+def test_a_bill_dated_in_another_month_is_no_plain_yes(mailbox, store, settings):
+    crates = ("Eastern Crating", "ar@easterncrating.example")
+    said = mailbox(JAN5, [])
+    process_message(RawMessage(
+        id="EC1", subject="Invoice EC1", sender_name=crates[0], sender_email=crates[1], received_at=datetime(2026, 12, 1, 15, tzinfo=timezone.utc), body_text=box._bill("EC1", "2026-11-30", "$510.00", "2026-12-30", "Crates"),
+        body_preview="", has_attachments=False, attachments=[], internet_message_id="<ec1@box.example>", conversation_id="c-ec1", threading={"to": [box.ME]}), store, settings, now=datetime(2027, 1, 5, 20, tzinfo=timezone.utc))
+    told = said("has the eastern crating bill come for december?")
+    assert "Yes" not in told and "can't tell whether it is for December" in told and "dated Nov 30" in told, told
+    assert said("has the eastern crating bill come for november?").startswith("Yes. ")
+
+
+@pytest.mark.parametrize("who, what, service", [
+    (("Power Washing Pros", "ar@powerwash.example"), "Washing the lot", "electric"), (("Blue Water Rentals", "ar@bluewater.example"), "Pump hire", "water"), (("Maple Property Insurance", "ar@mapleins.example"), "Policy renewal", "rent"),
+    (("Acme Freight", "ar@acmefreight.example"), "Freight. Fuel surcharge. Insurance premium included.", "insurance"), (("Granite Rentals", "ar@graniterentals.example"), "Forklift, monthly rent", "rent"),
+])
+def test_a_word_in_a_name_or_on_a_bill_makes_no_utility(mailbox, who, what, service):
+    said = mailbox(JAN5, [("2026-11-10", "ZZ-1", "$700.00", who, what), ("2026-12-10", "ZZ-2", "$700.00", who, what)])
+    assert said(f"has the {service} bill come for december?") == ""
+
+
+def test_the_rent_sent_ahead_is_here(mailbox):
+    said = mailbox(JAN5, [(f"2026-{month:02}-29", f"MP-{month}", "$6,500.00", MAPLE, f"Office rent for {name}") for month, name in ((9, "October 2026"), (10, "November 2026"), (11, "December 2026"), (12, "January 2027"))])
+    for question in ("has the rent bill come?", "has this month's rent bill come?", "has the rent bill come this month?"):
+        told = said(question)
+        assert told.partition("Yes. ")[2] and "MP-12" in told and "MP-11" not in told, told
+
+
+@pytest.mark.parametrize("question", ["what did lakeside bill us since q1 2027?", "what's missing for q1 2027?", "what did lakeside bill us in q1 2027?"])
+def test_a_quarter_that_has_not_begun_is_no_other_month(mailbox, question):
+    assert mailbox(DEC31, monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"))(question) == ""
+
+
+@pytest.mark.parametrize("question, earlier, months", [
+    ("what's missing for last january?", None, ["2026-01"]), ("what's missing for december and january?", None, ["2026-12", "2027-01"]), ("and the month before?", ["has the rent bill come for january?"], ["2026-12"]),
+])
+def test_january_at_the_end_of_december(read, question, earlier, months):  # noqa: F811
+    asked = read(question, box.DEC29, earlier or [])
+    assert [f"{month:%Y-%m}" for one in asked for month in one.months] == months and not (question.startswith("what's missing for last") and asked[0].ahead)
+
+
+def test_months_across_the_new_year(ask):  # noqa: F811
+    said, _ids = ask("what's missing for december and january?", box.DEC29)
+    assert "Month-end: December 2026" in said and "January 2027 hasn't started yet" in said and "January 2026**" not in said, said
+
+
+def test_a_question_about_a_credit_is_no_credit(mailbox, store, settings):
+    delta = ("Delta Paper", "ar@deltapaper.example")
+    said = mailbox(JAN5, [("2026-12-08", "DP-1", "$500.00", delta, "Paper")])
+    process_message(RawMessage(
+        id="about", subject="Question about your credit memo request", sender_name=delta[0], sender_email=delta[1], received_at=datetime(2026, 12, 15, 15, tzinfo=timezone.utc), body_text="We cannot issue a credit memo for this order.",
+        body_preview="", has_attachments=False, attachments=[], internet_message_id="<about@box.example>", conversation_id="c-about", threading={"to": [box.ME]}), store, settings, now=datetime(2027, 1, 5, 20, tzinfo=timezone.utc))
+    assert "credit" not in said("what did delta paper bill us in december?").lower()
+
+
+# Said in other words -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("question, kind, months", [
+    ("any holes in decembers invoices", "missing", ["2026-12"]), ("who neglected to bill us in december", "missing", ["2026-12"]), ("which regulars are no shows for december", "missing", ["2026-12"]), ("which vendors have gone quiet this month", "missing", ["2027-01"]),
+    ("who should I email about december bills?", "missing", ["2026-12"]), ("which standing bills havent landed", "missing", []), ("did everyone bill us in november, or is somebody missing?", "missing", ["2026-11"]),
+    ("acme freight dec??", "came", ["2026-12"]), ("lakeside december bill, got it?", "came", ["2026-12"]), ("cant find the electric bill for november", "came", ["2026-11"]), ("make sure we have the rent invoice for december", "came", ["2026-12"]),
+    ("has lakeside sent december?", "came", ["2026-12"]), ("did lakeside bill us for december already?", "came", ["2026-12"]), ("brightline december invoice received y/n", "came", ["2026-12"]),
+    ("late invoices for december", "late", ["2026-12"]), ("which january bills are for the prior period?", "late", ["2026-12"]), ("what came in january thats really december", "late", ["2026-12"]),
+    ("can we close the year?", "close", ["2026-12"]), ("whats left for year end", "close", ["2026-12"]), ("december wrapup, whats remaining", "close", ["2026-12"]), ("will we be able to close december on time?", "close", ["2026-12"]),
+    ("electric bills oct thru dec, how much each", "billed", ["2026-12", "2026-11", "2026-10"]), ("summary of where december stands for my boss", "note", ["2026-12"]),
+])
+def test_the_same_in_other_words(read, question, kind, months):  # noqa: F811
+    assert of(read(question)) == [(kind, months)]
+
+
+@pytest.mark.parametrize("question", [
+    "who forgot to send me the december report", "who's gone quiet on the acme project", "gaps in the december bank rec", "year end party invite", "when is year end?", "what's due before year end?", "bills due before year end", "missing w9s for year end",
+    "late fees in december", "late payments for december", "overdue invoices for december", "which of our invoices are late for december?", "email acme about the missing bill", "find the email about december bills", "need to email lakeside for the december bill",
+    "make sure acme got the december payment", "confirm acme got our december invoice", "sign off on the acme invoice", "are we on track for december sales?", "2026 budget close?", "bank statement for december in?", "is it the same amount as november?",
+    "who have we not billed for december?", "emails from acme in december", "did we pay the december rent already?",
+])
+def test_ordinary_ones_near_them_go_on(read, question):  # noqa: F811
+    assert of(read(question)) == []
+
+
+def test_closing_the_year_says_it_is_only_the_last_month(ask):  # noqa: F811
+    said, _ids = ask("can we close the year?")
+    assert "Month-end: December 2026" in said and "more to it than its last month" in said and "yours to say" in said, said
