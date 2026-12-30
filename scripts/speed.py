@@ -500,11 +500,12 @@ def time_it(folder: Path, src: Path, *, times: int, only: str, draw: bool, out: 
                 mail = some_mail(desk)
                 if only != "mail":
                     desk.settle()
-                    time_pages(desk, mail, times, say, found)
-                    if draw:
+                    if only != "draw":
+                        time_pages(desk, mail, times, say, found)
+                    if draw or only == "draw":
                         for name, value in drawn(desk, mail, times).items():
                             say(name, value, "ms")
-                if only != "pages":
+                if only in ("", "mail"):
                     time_mail(desk, folder, mail, say, found)
         say("disk: the database", sum(file.stat().st_size for file in (place / "data").glob("closedesk.db*")) / 1048576, "MB")
     if out:
@@ -515,16 +516,17 @@ def drawn(desk: Desk, mail: dict[str, str], times: int) -> dict[str, float]:
     """How long from asking for a page until it stands in the browser: its last request answered and what it shows drawn."""
     from playwright.sync_api import sync_playwright
 
+    bill = quote(mail["bill"])
     wanted = {
-        "Today": ("/app", "#list .row, #reader h1"), "All mail": ("/app/all", "#list .row"), "Bills to pay": ("/app/bills", "#list .row"),
-        "Month-end": ("/app/month-end", "#reader h1, #reader h2"), "Search": ("/app/all?q=statement", "#list .row"), "an email": (f"/app/mail/{quote(mail['bill'])}?in=all", "#reader .mail-body, #reader article"),
+        "workspace": {"Today": "/app", "All mail": "/app/all", "Bills to pay": "/app/bills", "Month-end": "/app/month-end", "Search": "/app/all?q=statement", "an email": f"/app/mail/{bill}?in=all"},
+        "classic": {"Today": "/", "All mail": "/inbox", "Bills to pay": "/bills", "Month-end": "/month-end", "an email": f"/inbox/{bill}"},
     }
     found = {}
     path = os.environ.get("CLOSEDESK_CHROMIUM")
     with sync_playwright() as p:
         browser = p.chromium.launch(**({"executable_path": path} if path else {}))
-        for view, names in (("workspace", wanted), ("classic", {"Today": ("/", "main"), "All mail": ("/inbox", "main"), "Bills to pay": ("/bills", "main"), "Month-end": ("/month-end", "main"), "an email": (f"/inbox/{quote(mail['bill'])}", "main")})):
-            for name, (url, _shows) in names.items():
+        for view, names in wanted.items():
+            for name, url in names.items():
                 taken = []
                 for _ in range(times + 1):
                     page = browser.new_page(viewport={"width": 1440, "height": 900})
@@ -673,7 +675,7 @@ def main() -> int:
     parser.add_argument("--times", type=int, default=5, help="how many times each is taken")
     parser.add_argument("--src", type=Path, default=SRC, help="the version of the code to time")
     parser.add_argument("--other", type=Path, help="the version to compare with")
-    parser.add_argument("--only", choices=["start", "pages", "mail"], default="", help="one part of the timing")
+    parser.add_argument("--only", choices=["start", "pages", "draw", "mail"], default="", help="one part of the timing")
     parser.add_argument("--draw", action="store_true", help="also time pages in a browser")
     parser.add_argument("--out", type=Path, help="also write the numbers to this file (JSON)")
     args = parser.parse_args()
