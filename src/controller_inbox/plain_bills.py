@@ -29,8 +29,9 @@ _MARK = r"(?:USD\s?\$?|US\$|\$)\s?"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}(?:\.\d\d)?"
 # Rupees, lakhs and all ("Rs. 1,20,000"), and rand and ringgit with their cents ("R 4,500.00"): the mark is read with the
 # figure, so that no part of one is taken for the sum.
+# Sums in thousandths ("KWD 10.125") as ``money.with_thousandths`` writes them.
 _MARKED = (
-    r"(?:(?-i:(?<![A-Za-z])Rs\.?|₹)\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|" + _NUMBER + r")|"
+    r"(?:(?:(?-i:" + "|".join(money.THREE_DECIMALS) + r")\s?)?\d{1,15}" + money.POINT + r"\d{3}|(?-i:(?<![A-Za-z])Rs\.?|₹)\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|" + _NUMBER + r")|"
     r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
     r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
 )
@@ -120,6 +121,8 @@ _OF_AN_ORDER = when_used(r"\border\s+total\b|\bpro[\s-]?forma\s+(?:is\s+)?(?:att
 
 
 def _value(raw: str) -> float:
+    if money.POINT in raw:
+        return round(float(money.parse_amount(raw) or 0), 3)
     return round(float(re.sub(r"[^\d.]", "", re.sub(r"^\D+", "", raw))), 2)  # the point of "Rs." is no decimal point
 
 
@@ -239,6 +242,14 @@ def _with_its_fee(text: str, called: set[float], ask: float) -> bool:
     return round(ask - owed, 2) in {_value(found.group("sum")) for found in _EVERY_SUM.finditer(text)}
 
 
+# "The remaining balance on your $1,000.00 invoice is $600.00": the first sum only says which invoice it is.
+THAT_INVOICE = when_used(
+    r"\b(balance)\s+(?:on|of|for|from|against)\s+(?:your|the|our|this)\s+(?:original\s+)?"
+    r"(?:(?P<a>[$\u20ac\u00a3]\s?\d[\d,.]{0,14})\s+(?:invoice|bill)|(?:invoice|bill)\s+(?:of|for)\s+(?P<b>[$\u20ac\u00a3]\s?\d[\d,.]{0,14}))(?=\s+(?:is|comes\s+to|stands\s+at)\s+(?:now\s+|still\s+)?[$\u20ac\u00a3]\s?\d)",
+    re.IGNORECASE,
+)
+
+
 def amount_owed(text: str) -> float | None:
     """What a text says is owed: the sum it calls so, else its total, else the only sum in it. None when two could be meant."""
     return amount_said(text)[0]
@@ -246,7 +257,7 @@ def amount_owed(text: str) -> float | None:
 
 def amount_said(text: str) -> tuple[float | None, str]:
     """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is)."""
-    whole = money.with_commas(_straight(text)[:MOST])
+    whole = THAT_INVOICE.sub(r"\1", money.with_commas(_straight(text)[:MOST]))
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
     def some(*patterns: re.Pattern[str]) -> list[float]:

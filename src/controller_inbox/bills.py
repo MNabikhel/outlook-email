@@ -34,7 +34,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, money, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, vendors, who_owes
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
@@ -43,7 +43,7 @@ from controller_inbox.documents import read_in_part
 from controller_inbox.extract import on_show, parse_due_date, reads_day_first
 from controller_inbox.later import day_label
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord
-from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.money import fmt_money, in_figures, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.reading import names_not_read
 from controller_inbox.store import Store, invoice_key
@@ -215,6 +215,9 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     every = payapp.known(store, settings, near=near)
     done = _mark_copies(store, bills, dealt, ours)
     _mark_alike(store, settings, bills, dealt, today, ours)
+    # What later mail says of a bill, asked for once and only if a bill wants it.
+    spoken = cache(lambda: store.emails_speaking_of((*cancelled.WORDS, "received", "thank you for your payment"), subject=True))
+    _mark_rests_with_no_number(store, settings, bills, today, spoken)
     _mark_pay_apps(bills, every, done={one.email_id for one in every if store.is_done(one.email_id)} | {bill["id"] for bill in dealt})
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
     gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
@@ -233,8 +236,6 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
         if bill["hold"]:
             bill["group"] = "hold"
         bill["no_ok"] = said["any_ok"] and not bill["hold"] and not bill["ok"] and is_owed(bill)
-    # What later mail says of a bill, asked for once and only if a bill wants it.
-    spoken = cache(lambda: store.emails_speaking_of((*cancelled.WORDS, "received", "thank you for your payment"), subject=True))
     _say_cancelled(store, settings, bills, today, spoken)
     _say_received(store, settings, bills, today, spoken)
     leaves = _leaving(store, bills)
@@ -692,6 +693,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         "_kin": (email.id, invoice.key),
         "_beside": None,
         "_gone": False,
+        "_doubted": bool(_DOUBTED & set(email.flags)),
         # What it says was paid already: with what it asks, it may make up an earlier bill's amount (``_pays_part``).
         "_paid": () if locked or app else _paid_figures(email, invoice),
     }
@@ -877,7 +879,7 @@ def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]],
         return
     spoken = [(email_id, text) for email_id, text in spoken_of() if _GOT_PAYMENT.search(text)]
     for bill in wanted:
-        figure = f"{bill['amount']:.2f}"
+        figure = in_figures(bill["amount"], bill["currency"])
         ids = [email_id for email_id, text in spoken if figure in text.replace(",", "") and email_id != bill["id"]]
         if not ids:
             continue
@@ -950,7 +952,7 @@ def _made_from(number: str, older: str) -> bool:
 def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     """Whether an invoice says that it takes the place of one sent before: at its top, in its file's name, in the
     subject, or in what its sender wrote (``own``: not in a colleague's words, who passed it on)."""
-    if {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"} & set(email.flags):
+    if _DOUBTED & set(email.flags):
         return False  # a mail that is doubted takes no bill off the total
     paper = invoice.text[:600].splitlines() if invoice.file is not None else []
     said = [invoice.file_name.replace("_", " "), *(line for line in paper if len(line) <= 80)]
@@ -980,9 +982,13 @@ def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozense
     return frozenset(found)
 
 
+# A mail that is doubted, or has a held one's words in it, takes no bill off the total.
+_DOUBTED = {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"}
+
+
 def _paid_figures(email: EmailRecord, invoice: invoices.Invoice) -> tuple[Decimal, ...]:
     """The amounts an invoice, or what its sender wrote, says have come in. None from a mail that is doubted."""
-    if {"payment_caution", "bank_change_caution", "carries_held_mail", "quotes_held_mail"} & set(email.flags):
+    if _DOUBTED & set(email.flags):
         return ()
     found = []
     for text in (on_show(invoice.text), own_words(email.body_text or "")):
@@ -1331,14 +1337,19 @@ _A_CLIENT = when_used(r"\b((?:[A-Z][\w&'.-]*\s+){1,4}(?:LLC|Inc|Ltd|Corp|LP|LLP|
 _FOR_A_CLIENT = when_used(r"\b[Ff]or\s+(?:[A-Z][\w&'.-]*\s+){1,4}(?:LLC|Inc|Ltd|Corp|LP|LLP|Co)\b")
 
 
-def _states_as_the_balance(bill: dict[str, Any]) -> bool:
+def _states_as_the_balance(bill: dict[str, Any], *, new_charges: bool = False) -> bool:
     """Whether the words give this very sum as what is left: "the balance is $8,000.00", "$400.00 is still outstanding". Not
-    a footer's "pay your balance online", nor "balance forward: $0.00" beside a new charge."""
-    words = bill["_words"]
-    if _A_NEW_CHARGE.search(words):
+    a footer's "pay your balance online", nor "balance forward: $0.00" beside a new charge. ``new_charges``: also where
+    the words may speak of a new charge."""
+    words = plain_bills.THAT_INVOICE.sub(r"\1", bill["_words"])
+    if not new_charges and _A_NEW_CHARGE.search(words):
         return False
-    whole, cents = f"{bill['amount']:,.2f}".split(".")
-    figure = r"(?:US)?[$€£]?\s?" + whole.replace(",", ",?") + (r"(?:\.00)?" if cents == "00" else rf"\.{cents}") + r"(?![\d,.]*\d)"
+    if bill["currency"] in money.THREE_DECIMALS:
+        words = money.with_thousandths(words)
+        figure = rf"(?:{bill['currency']}\s?)?" + in_figures(bill["amount"], bill["currency"]).replace(".", money.POINT) + rf"(?:\s?{bill['currency']})?"
+    else:
+        whole, cents = f"{bill['amount']:,.2f}".split(".")
+        figure = r"(?:US)?[$€£]?\s?" + whole.replace(",", ",?") + (r"(?:\.00)?" if cents == "00" else rf"\.{cents}") + r"(?![\d,.]*\d)"
     return bool(
         re.search(_NOT_ITS_BALANCE + r"\bbalance\b(?!\s+(?:forward|carried|of\s+(?:your|the)\s+order))[^.!?\n$€£]{0,45}?" + figure, words, re.I)
         or re.search(r"(?<![\d,.])" + figure + r"\s+(?:is\s+|are\s+)?(?:still\s+)?(?:outstanding|remaining|remains|unpaid|left|still\s+(?:due|owed|open))\b", words, re.I)
@@ -1353,17 +1364,25 @@ def _gives_a_lower_balance(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
         filed["_sha256"] and not bill["_sha256"] and not bill["_corrects"] and bill["amount"] and _states_as_the_balance(bill)
         and bill["_from"] and bill["_from"] == filed["_from"] and bill["received_at"] > filed["received_at"] and bill["currency"] == filed["currency"]
         and None not in (bill["amount"], filed["amount"]) and 0 < bill["amount"] < filed["amount"]
-        and not invoices.other_customer(bill["_for"], filed["_for"]) and not _pays_part(bill, filed, ())
+        and not _for_another_client(bill, filed) and not _pays_part(bill, filed, ())
+    )
+
+
+def _for_another_client(bill: dict[str, Any], filed: dict[str, Any]) -> bool:
+    """Whether a later mail is about another client's bill than this one."""
+    return bool(
+        invoices.other_customer(bill["_for"], filed["_for"])
         # "Reminder for Maple Court LLC": a client named in the words only.
-        and not any(invoices.other_customer(one or two, filed["_for"]) for one, two in _A_CLIENT.findall(bill["_words"]))
-        and not (not filed["_for"] and _FOR_A_CLIENT.search(bill["_words"]))
+        or any(invoices.other_customer(one or two, filed["_for"]) for one, two in _A_CLIENT.findall(bill["_words"]))
+        or not filed["_for"] and _FOR_A_CLIENT.search(bill["_words"])
     )
 
 
 def _say_the_balance(bill: dict[str, Any], filed: dict[str, Any]) -> None:
     said = f"They give {fmt_money(bill['amount'], symbol=symbol_for(bill['currency']))} as the balance: check which holds"
     # Both are added up: which holds is for you to say, and a sum too many is seen where one too few isn't.
-    bill["note"] = said
+    if said not in bill["note"]:
+        bill["note"] = said if bill["note"] == DIFFERENT_AMOUNT or not bill["note"] else f"{bill['note']}. {said}"
     if said not in filed["note"]:
         filed["note"] = ". ".join(part for part in (filed["note"], said) if part)
 
@@ -1384,6 +1403,88 @@ def _mark_balances_that_only_mention(store: Store, bills: list[dict[str, Any]]) 
         ]
         if len(named) == 1 and named[0]["id"] not in store.different_bills(bill["id"]) and _gives_a_lower_balance(bill, named[0]):
             _say_the_balance(bill, named[0])
+
+
+_BALANCE_WORD = when_used(r"\b(?:balance|remain\w{0,5}|outstanding|unpaid|left|still\s+(?:due|owed|open))\b", re.I)
+# A sum in a sentence about money that came in: "$400", "$400.00", "\u20ac1.400,00", "KWD 10.125" (as with_thousandths writes it).
+_CAME_SUM = when_used(
+    r"(?<![\d.,])(?:[$€£]\s?(?:\d{1,3}(?:[,.]\d{3}){1,4}(?:[.,]\d\d)?|\d{1,9}(?:[.,]\d\d)?)|\d{1,3}(?:,\d{3}){1,4}\.\d\d|\d{1,3}(?:\.\d{3}){1,4},\d\d|\d{1,9}[.,]\d\d|\d{1,12}" + money.POINT + r"\d{3})(?![.,]?\d)"
+)
+# What a balance is said to be of or for: "for the kitchen job", "on the Maple Street project".
+_IS_ABOUT = when_used(r"\b(?:for|on|of|from)\s+(?:the|your|our|this|that|a)\s+([^.,;:!?\n$€£]{3,60})", re.I)
+# "Job 2231", "PO #4471", "order no. 88120": what a number is given for.
+_NUMBERED_THING = when_used(r"(?:\#[ \t]?|\b(?:job|project|order|po|quote|estimate|contract|invoice|bill|account|unit|lot|site|no\.?|number)[ \t:]{1,3}(?:(?:no\.?|number|\#)[ \t]{0,2})?)((?=[\w-]{0,30}\d)[\w-]{2,31})", re.I)
+# Words that name no work or goods: they say nothing of which bill is meant.
+_SAYS_NOTHING = frozenset(
+    "account accounting accounts amount attached attention balance bill billing bills business cheque check checks company continued cooperation cordially customer date dear "
+    "deposit down due email final follow following friendly from full gentle hello help inbox invoice invoices kindly last left letter mail message month note notice open original outstanding "
+    "overdue owed paid part partial past patience payable payment payments please prompt question quick receipt received record records reminder remainder remaining "
+    "remains remittance reply rest second settle soon statement status still sum support thank thanks their this today total transfer unpaid update vendor week wire with year your".split()
+)
+_LONG_WORD = when_used(r"[^\W\d_]{4,30}")
+
+
+def _only_one_bill(store: Store, rest: dict[str, Any], theirs: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The one bill that a mail with no invoice number asks for the rest of, when its words leave no doubt: they call the
+    sum a balance, what they say was paid makes up the difference to the cent (or they say "the balance on your $1,000.00 invoice"),
+    that fits one bill alone, and they speak of no other work, month or client. Else None."""
+    if rest["_doubted"] or not _states_as_the_balance(rest):
+        return None
+    words = money.with_thousandths(rest["_words"])
+    left, paid = Decimal(str(rest["amount"])), set()
+    for sentence in re.split(r"(?<=[.!?])\s+|\n", words[:4000]):
+        if _CAME_IN.search(sentence) and not _NOT_IN.search(sentence):
+            paid |= {money.parse_amount(found[0]) for found in _CAME_SUM.finditer(sentence)}
+    wholes = {money.parse_amount((found["a"] or found["b"]).rstrip(".,")) for found in plain_bills.THAT_INVOICE.finditer(words[:4000])}
+    fits = [one for one in theirs if (whole := Decimal(str(one["amount"]))) - left in paid or whole in wholes]
+    # Another bill of theirs for just this sum may be the one that is meant.
+    if len(fits) != 1 or any(one["amount"] == rest["amount"] for one in theirs) or (fits[0]["group"] != "old" and rest["group"] == "old"):
+        return None
+    bill = fits[0]
+    if bill["amount"] <= rest["amount"] or _months_of(rest["_words"]) - _months_of(bill["_words"]):
+        return None
+    email = store.get_email(bill["id"])
+    if email is None:
+        return None
+    text_of_it = "\n".join([bill["vendor"], rest["vendor"], rest["sender"], email.subject or "", *((text or "")[:MOST_FOR_NAME] for text in (email.body_text, *(file.extracted_text for file in email.attachments)))]).lower()
+    if any(number.lower() not in text_of_it for number in _NUMBERED_THING.findall(rest["_words"][:4000])):
+        return None
+    known = set(_LONG_WORD.findall(text_of_it))
+    about = [rest["subject"], *(found[1] for found in _IS_ABOUT.finditer(rest["_words"].partition("\n")[2][:4000]))]
+    named = {word.lower() for text in about for word in _LONG_WORD.findall(text)} - _SAYS_NOTHING
+    return None if named - known else bill
+
+
+def _mark_rests_with_no_number(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
+    """"Thank you for your payment of $400.00. The remaining balance is $600.00", with no invoice number: what is left of
+    the $1,000.00 bill from the same sender is counted once, on the later mail. When it isn't certain which bill is meant,
+    or that one is, both stay in the total and say to check: a bill too many is seen where one too few isn't."""
+    def asks_for_a_rest(one: dict[str, Any]) -> bool:
+        return bool(one["amount"] and one["_from"] and not (one["invoice"] or one["_sha256"] or one["_statement"] or one["pay_app"] or one["_part"] or one["locked"]))
+
+    rests = [bill for bill in bills if bill["counted"] and asks_for_a_rest(bill)]
+    places = {bill["_from"] for bill in bills if bill["counted"] and bill["_from"]}
+    # One you marked done still stands for the bill it was the rest of.
+    here = {bill["id"] for bill in bills}
+    said = [email_id for email_id, text in spoken_of() if email_id not in here and _BALANCE_WORD.search(text)] if places else []
+    if said:
+        times = store.done_times(said)
+        rests += [bill for bill in _marked_done(store, settings, list(times)[:_MOST_DONE], today) if asks_for_a_rest(bill) and bill["_from"] in places]
+    for rest in sorted(rests, key=lambda one: one["received_at"] or ""):
+        apart = store.different_bills(rest["id"])
+        theirs = [
+            one for one in bills
+            if one["counted"] and one["id"] != rest["id"] and one["id"] not in apart and one["_from"] == rest["_from"] and one["received_at"] < rest["received_at"]
+            and one["amount"] is not None and one["amount"] >= rest["amount"] and one["currency"] == rest["currency"] and not (one["pay_app"] or one["_part"])
+            # One address may send the bills of many vendors.
+            and (one["vendor_key"] == rest["vendor_key"] or invoices.same_name(one["vendor"], rest["vendor"])) and not _for_another_client(rest, one)
+        ]
+        if not theirs or not (rest["_gone"] or rest["counted"]):
+            continue
+        if bill := _only_one_bill(store, rest, theirs):
+            _mark_part_paid(bill, rest, ", which you marked done" if rest["_gone"] else "")
+        elif not rest["_gone"] and (larger := [one for one in theirs if one["amount"] > rest["amount"]]) and _states_as_the_balance(rest, new_charges=True):
+            _say_the_balance(rest, larger[0] if len(larger) == 1 else rest)
 
 
 def _printed_weeks_apart(bill: dict[str, Any], other: dict[str, Any]) -> bool:
@@ -1764,6 +1865,11 @@ def _mark_kin(store: Store, bills: list[dict[str, Any]], every: list[payapp.PayA
                 if payapp.same_contract(one, theirs):
                     join(bill, other)
             by_app[one.n].append((bill, one))
+    # What is left of a bill, asked for with no number (``_mark_rests_with_no_number``).
+    for bill in bills:
+        for other in bills if bill["rest_on"] else ():
+            if other["id"] == bill["rest_on"] and not other["invoice"]:
+                join(bill, other)
     # One sent in another's place under a new number is that bill too: what was written about the old one is about it.
     for bill in bills:
         if not (bill["_corrects"] and bill["_from"]):
@@ -1936,7 +2042,7 @@ def as_csv(found: dict[str, Any]) -> str:
             cell = fraud._cell
             writer.writerow([
                 bill["due"], label, cell(bill["vendor"]), cell(bill["vendor_email"]), cell(bill["invoice"]), cell(bill["po"]),
-                "" if bill["amount"] is None else f"{bill['amount']:.2f}", bill["currency"] or "USD", "yes" if is_owed(bill) else "no",
+                "" if bill["amount"] is None else in_figures(bill["amount"], bill["currency"]), bill["currency"] or "USD", "yes" if is_owed(bill) else "no",
                 "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill["who"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "", fraud.CHECK_FIRST if bill["caution"] else "") if part)), cell(bill["subject"]),
                 bill["received_on"] if bill["received_at"] else "", bill["id"], bill["pay_app"], bill["retainage_label"],
                 *((cell(bill["discount"]["line"]), bill["discount"]["day"], cell(bill["discount"]["quote"])) if bill["discount"] else ("", "", "")),

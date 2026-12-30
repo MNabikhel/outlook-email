@@ -1054,13 +1054,13 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
     unread = len(every) - len(numbers)
     name = f"Credit{'' if len(every) == 1 else 's'} {' and '.join([*numbers, *([f'{unread} with no number read'] if unread and numbers else [])])}".strip()
     plain = sure and all(credit["amount"] and credit["currency"] == bill["currency"] and len(credit["named"]) == 1 for credit in every)
-    total = round(sum(credit["amount"] or 0 for credit in every), 2)
+    total = round(sum(credit["amount"] or 0 for credit in every), 3)
     last = max(every, key=lambda credit: credit["at"])
     after = hold is not None and last["day"].isoformat() > hold["day"]
     arrived = f", arrived {_day(last['day'], today)}" + (", after this hold" if after else "")
     if plain and bill["amount"] is not None and total <= bill["amount"]:
         mark = symbol_for(bill["currency"])
-        left = fmt_money(round(bill["amount"] - total, 2), symbol=mark)
+        left = fmt_money(round(bill["amount"] - total, 3), symbol=mark)
         line = f"{name}, {fmt_money(total, symbol=mark)}{' together' if len(every) > 1 else ''}{arrived}: {left} would be left"
         return {"numbers": numbers, "amount_label": fmt_money(total, symbol=mark), "left_label": left, "after_hold": after, "email_id": last["email_id"], "line": line}
     line = f"{name} name{'s' if len(every) == 1 else ''} this invoice{arrived}"

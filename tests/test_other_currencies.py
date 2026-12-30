@@ -138,3 +138,46 @@ def test_yen_and_the_sign_it_shares_are_held_against_each_other():
     assert limit.compares("¥") and limit.compares("JPY") and not limit.compares("CNY") and not limit.compares("")
     sign = asked.amount("bills over ¥100,000")
     assert sign.compares("JPY") and sign.compares("CNY") and not sign.compares("DKK")
+
+
+# Currencies counted in thousandths: "KWD 10.125" was read as ten thousand, or not at all.
+@pytest.mark.parametrize("written, amount, currency", [
+    *((f"{code} 10.125", 10.125, code) for code in ("KWD", "BHD", "OMR", "JOD", "TND", "LYD", "IQD")), ("10.125 KWD", 10.125, "KWD"), ("10.125 TND", 10.125, "TND"),
+    ("KWD 1,250.500", 1250.5, "KWD"), ("KWD 1250.500", 1250.5, "KWD"), ("1 250,500 KWD", 1250.5, "KWD"), ("KWD 1.250,500", 1250.5, "KWD"), ("KWD 0.750", 0.75, "KWD"),
+    ("KWD 85.50", 85.5, "KWD"), ("KWD 10,125", 10125, "KWD"), ("Kuwaiti dinars 10.125", 10.125, "KWD"),
+])
+def test_a_currency_with_three_decimals_is_read_to_the_thousandth(written, amount, currency):
+    found = extract_fields(f"Invoice number: A-1\nAmount due: {written}\nDue date: January 20, 2027\n", as_of=TODAY)
+    assert found.amounts == [amount] and found.currency_of(amount) == currency
+
+
+@pytest.mark.parametrize("written, amount", [
+    ("€1.234", 1234), ("1.234 EUR", 1234), ("€1.234,56", 1234.56), ("$1,234.00", 1234), ("$10.12", 10.12), ("£1,234.56", 1234.56), ("QAR 1,234.50", 1234.5), ("DKK 4.500,00", 4500),
+])
+def test_other_currencies_are_read_as_before_also_beside_dinars(written, amount):
+    said = f"Invoice number: A-1\nAmount due: {written}\n"
+    assert extract_fields(said, as_of=TODAY).amounts == [amount]
+    assert set(extract_fields(f"{said}Paid earlier: KWD 500.000\n", as_of=TODAY).amounts) == {amount, 500}
+
+
+def test_dinars_keep_their_thousandths_on_the_board_and_in_the_csv(store, settings):
+    _mailbox(store, settings, [("Elm", "KWD 10.125"), ("Fir", "KWD 1,250.500"), ("Ash", "$1,000.00")])
+    page = bills.board(store, settings, TODAY)
+    assert sorted(page["totals"]) == ["$1,000.00", "KWD 1,260.625"]
+    assert sorted(bill["amount_label"] for group in page["groups"] for bill in group["bills"]) == ["$1,000.00", "KWD 1,250.500", "KWD 10.125"]
+    assert sorted(row["amount"] for row in csv.DictReader(io.StringIO(bills.as_csv(page)))) == ["10.125", "1000.00", "1250.500"]
+
+
+def test_a_dinar_bill_with_nothing_due_is_not_added_up(store, settings):
+    _mailbox(store, settings, [("Elm", "KWD 0.000\nInvoice total: KWD 100.500\nPaid: KWD 100.500\nBalance due: KWD 0.000")])
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+def test_dinars_stored_as_thousands_are_read_again(store, settings):
+    from controller_inbox import teach
+
+    _mailbox(store, settings, [("Elm", "KWD 10.125")])
+    email = store.get_email("C0")
+    email.extracted.amounts, email.extracted.currencies = [10125.0], {"10125.00": "KWD"}
+    assert teach.bill_read_again(store, settings, email).extracted.amounts == [10.125]
+    assert int(teach.FIGURES_VERSION) >= 12  # so that every stored bill is

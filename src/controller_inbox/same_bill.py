@@ -34,8 +34,8 @@ def _differs(email: EmailRecord, mine: dict, other: EmailRecord, theirs: dict) -
         said.append("CloseDesk couldn't read the amount on " + ("either" if a is None and b is None else "this one" if a is None else "that one"))
     elif mine["currency"] != theirs["currency"]:
         said.append(f"{mine['amount_label']} here, {theirs['amount_label']} on that one")
-    elif round(a - b, 2):
-        said.append(f"{fmt_money(abs(round(a - b, 2)), symbol=symbol_for(mine['currency']))} {'more' if a > b else 'less'} on this one")
+    elif round(a - b, 3):
+        said.append(f"{fmt_money(abs(round(a - b, 3)), symbol=symbol_for(mine['currency']))} {'more' if a > b else 'less'} on this one")
     if mine.get("due") and theirs.get("due") and mine["due"] != theirs["due"]:
         said.append(f"due {day_words(mine['due'])} here, {day_words(theirs['due'])} on that one")
     here, there = (email.sender_email or "").lower(), (other.sender_email or "").lower()

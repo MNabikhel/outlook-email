@@ -32,6 +32,7 @@ from controller_inbox.actions import received_day
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.models import DocumentType
+from controller_inbox.money import in_figures
 from controller_inbox.monthly_bills import Bill
 from controller_inbox.patterns import when_used
 from controller_inbox.services import Invalid
@@ -635,7 +636,7 @@ def as_csv(page: dict[str, Any]) -> str:
     for section, row in rows_of(page):
         earlier = "; ".join(f"{one['date']} {one['label']}" if one["label"] != one["day"] else one["date"] for one in row["earlier"])
         writer.writerow([
-            page["month"], section, cell(row["vendor"]), cell(row["number"]), "" if row["amount"] is None else f"{row['amount']:.2f}", (row["currency"] or "USD") if row["amount"] is not None else "",
+            page["month"], section, cell(row["vendor"]), cell(row["number"]), "" if row["amount"] is None else in_figures(row["amount"], row["currency"]), (row["currency"] or "USD") if row["amount"] is not None else "",
             row["day"], row["due"], cell(earlier), cell(". ".join(part for part in (row["why"], row["changed"], HELD_NAMES if row["held_names"] else "") if part)), "yes" if row["ticked"] else "no", row["ticked_at"], cell(row["note"]), row["email_id"],
         ])
     return buf.getvalue()

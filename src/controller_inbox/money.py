@@ -16,8 +16,10 @@ from controller_inbox.patterns import when_used
 # The other currencies an amount can name by its code. Codes that are also words on an invoice (PEN, ALL, TOP) are left out.
 MORE_CODES = (
     "HKD|SGD|JPY|CNY|RMB|INR|DKK|SEK|NOK|ISK|PLN|CZK|HUF|RON|BGN|UAH|RUB|TRY|ZAR|NGN|KES|GHS|EGP|BRL|ARS|CLP|COP|UYU|DOP|GTQ|CRC|JMD|TTD|BSD|"
-    "KRW|TWD|THB|PHP|VND|IDR|MYR|PKR|LKR|BDT|ILS|AED|SAR|QAR|KWD|BHD|OMR|JOD|FJD|XAF|XOF"
+    "KRW|TWD|THB|PHP|VND|IDR|MYR|PKR|LKR|BDT|ILS|AED|SAR|QAR|KWD|BHD|OMR|JOD|TND|LYD|IQD|FJD|XAF|XOF"
 )
+# Those of them counted in thousandths, and so printed with three decimals: "KWD 10.125" is ten dinars and a bit.
+THREE_DECIMALS = ("KWD", "BHD", "OMR", "JOD", "TND", "LYD", "IQD")
 # Signs that say their currency, written before the figure, and the two after it.
 SIGNS_OF = {
     "HK$": "HKD", "SG$": "SGD", "S$": "SGD", "NT$": "TWD", "R$": "BRL", "JP¥": "JPY", "CN¥": "CNY", "₹": "INR", "₩": "KRW", "₪": "ILS",
@@ -35,7 +37,7 @@ _SIGNS = r"\-\u2212"
 # What may stand round the figure: brackets, signs, a currency mark; then "CR" or "DR".
 _SHAPE = when_used(
     r"(?i)^\s*(?P<lead>(?:[(+" + _SIGNS + r"\s]|" + _CURRENCY + r")*?)"
-    r"(?P<figure>[.,]?\d(?:[\d.,]*\d)?)"
+    r"(?P<figure>[.,]?\d(?:[\d.,\u2396]*\d)?)"
     r"(?P<tail>(?:[)" + _SIGNS + r"\s]|" + _CURRENCY + r")*?)"
     r"(?:(?P<side>CR|DR)\.?)?\s*$"
 )
@@ -72,9 +74,61 @@ _NAMED_SPACED = when_used(
 )
 
 
+# The decimal mark of an amount with three decimals, once ``with_thousandths`` has read it: a sign no mail prints, so that
+# "10.125" is never taken for ten thousand further on.
+POINT = "\N{DECIMAL SEPARATOR KEY SYMBOL}"
+_COUNTED = "|".join(THREE_DECIMALS)
+_NAMES_ONE = when_used(r"(?<![A-Za-z])(?:" + _COUNTED + r")(?![A-Za-z])|(?i:\b(?:dinars?|omani\s+rials?)\b)")
+_IN_FULL = when_used(r"(?i)\b(kuwaiti|bahraini|jordanian|tunisian|libyan|iraqi|omani)\s+(?:dinars?|rials?)\b")
+_CODE_OF = {"kuwaiti": "KWD", "bahraini": "BHD", "omani": "OMR", "jordanian": "JOD", "tunisian": "TND", "libyan": "LYD", "iraqi": "IQD"}
+# "1,250.500", "1.250,500", "1 250,500", "1250.500"; "2 125.500" is a count and a sum beside it. One comma and three figures ("10,125") may be thousands, and is left so.
+_THOUSANDTHS = (
+    r"(?<![\w.,/$€£-])(?P<whole>[0-9]{1,3}(?:,[0-9]{3}){1,4}(?=\.)|[0-9]{1,3}(?:\.[0-9]{3}){1,4}(?=,)|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,4}(?=,)|"
+    r"[0-9]{4,12}(?=[.,])|[0-9]{1,3}(?=\.))[.,](?P<part>[0-9]{3})(?![\w/-]|[.,][0-9]|\s?%)"
+)
+_AFTER_ITS_CODE = when_used(
+    r"(?P<code>(?<![A-Za-z])(?:" + _COUNTED + r")\)?[ \t\u00a0]{0,3}[:|=]?[ \t\u00a0]{0,3}[(\-\u2212]?[ \t]?)" + _THOUSANDTHS.removeprefix(r"(?<![\w.,/$€£-])")
+)
+# "EUR 1.234 KWD 500.000": there the code goes with the figure after it.
+_BEFORE_ITS_CODE = when_used(_THOUSANDTHS.replace(r"(?![\w/-]", r"(?![\d/-]") + r"(?=\)?[ \t\u00a0]{0,3}\(?(?:" + _COUNTED + r")(?![A-Za-z]|[ \t\u00a0]{0,3}[0-9]))")
+_ANY_THOUSANDTHS = when_used(_THOUSANDTHS)
+# The code says what the sums are in: beside a figure, in brackets over a column, or in a sentence of its own.
+_SAYS_CURRENCY = when_used(
+    r"(?<![A-Za-z])(?:" + _COUNTED + r")\)?[\s:|=(-]{0,4}[0-9]|[0-9]\)?\s{0,3}\(?(?:" + _COUNTED + r")(?![A-Za-z])|\((?:" + _COUNTED + r")\)|(?i:\b(?:in|currency)\b)[\s:|-]{1,4}(?:" + _COUNTED + r")(?![A-Za-z])"
+)
+_ANOTHER_CURRENCY = when_used(
+    r"[$€£¥￥₹₩₪₺₱₫฿₦₽円]|(?<![A-Za-z])(?:USD|EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF|" + "|".join(code for code in MORE_CODES.split("|") if code not in THREE_DECIMALS) + r")(?![A-Za-z])"
+)
+
+
+def with_thousandths(text: str) -> str:
+    """The text with the sums that have three decimals written with ``POINT``, where their currency is one counted in
+    thousandths: beside its code, and everywhere in a text that names no other currency."""
+    if not _NAMES_ONE.search(text):
+        return text
+    text = _IN_FULL.sub(lambda named: _CODE_OF[named.group(1).lower()], text)
+
+    def written(sum_: re.Match[str]) -> str:
+        return f"{sum_.groupdict().get('code') or ''}{re.sub('[^0-9]', '', sum_.group('whole'))}{POINT}{sum_.group('part')}"
+
+    text = _BEFORE_ITS_CODE.sub(written, _AFTER_ITS_CODE.sub(written, text))
+    return _ANY_THOUSANDTHS.sub(written, text) if _SAYS_CURRENCY.search(text) and not _ANOTHER_CURRENCY.search(text) else text
+
+
+_WRITTEN = when_used(r"(?:(?:" + _COUNTED + r")[ \t\u00a0]?)?([0-9]{1,15})" + POINT + r"([0-9]{2})[0-9](?:[ \t\u00a0]?(?:" + _COUNTED + r")(?![A-Za-z]))?")
+
+
+def to_the_cent(text: str) -> str:
+    """The text with its sums in thousandths cut to two decimals and without their code ("Balance due: 0.00"), for what
+    only looks at whether a sum is nothing, or money taken off."""
+    text = with_thousandths(text)
+    return _WRITTEN.sub(lambda sum_: f"{int(sum_.group(1)):,}.{sum_.group(2)}", text) if POINT in text else text
+
+
 def with_commas(text: str) -> str:
     """The text with a sum's apostrophes or spaces written as commas, where it is one sum for certain: "12'480.00" is
-    12,480.00, not 480.00, and "Total $3 200 due" is 3,200, not 3."""
+    12,480.00, not 480.00, and "Total $3 200 due" is 3,200, not 3. Sums in thousandths are written as such too."""
+    text = with_thousandths(text)
     text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
     return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), _FRANCS.sub("CHF ", text))
 
@@ -89,7 +143,9 @@ def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | N
     if not shape:
         return None
     lead, figure, tail = shape.group("lead"), shape.group("figure"), shape.group("tail")
-    if decimal is not None:
+    if POINT in figure:
+        figure = figure.replace(",", "").replace(POINT, ".")
+    elif decimal is not None:
         grouping = "," if decimal == "." else "."
         figure = figure.replace(grouping, "")
         if figure.count(decimal) > 1:
@@ -135,11 +191,17 @@ def symbol_for(currency: str) -> str:
 # Money with no smaller part in use: yen, won, dong, Chilean pesos, Icelandic kronur. "¥" may be yuan, so a figure with
 # cents keeps them.
 _NO_CENTS = {"¥", "JPY ", "KRW ", "VND ", "CLP ", "ISK "}
+_IN_THOUSANDTHS = {f"{code} " for code in THREE_DECIMALS}
 
 
 def fmt_money(value: float | Decimal | int | None, *, symbol: str = "$") -> str:
     """An amount as the page and messages show it: "$4,210.00", a credit "-$450.00"; nothing for no amount."""
     if value is None:
         return ""
-    places = 0 if symbol in _NO_CENTS and value == int(value) else 2
+    places = 0 if symbol in _NO_CENTS and value == int(value) else 3 if symbol in _IN_THOUSANDTHS else 2
     return f"-{symbol}{-value:,.{places}f}" if value < 0 else f"{symbol}{value:,.{places}f}"
+
+
+def in_figures(value: float | Decimal, currency: str = "") -> str:
+    """An amount as a spreadsheet takes it, with no mark: "4210.00", and "10.125" in a currency counted in thousandths."""
+    return f"{value:.{3 if currency in THREE_DECIMALS else 2}f}"

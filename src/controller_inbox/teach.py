@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING
 
 from controller_inbox.actions import tasks_before
 from controller_inbox.extract import names_the_amount_due, own_due_days, own_numbers, parse_due_date, says_left_to_pay
-from controller_inbox.money import fmt_money, parse_amount
+from controller_inbox.money import POINT, THREE_DECIMALS, fmt_money, parse_amount, with_thousandths
 from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, DocumentType, ExtractedFields
 from controller_inbox.patterns import when_used
 
@@ -63,10 +63,10 @@ _HINTS = {
 }
 # An amount, written 1,234.56 or 1.234,56 (group 4 is the thousands mark), with its currency when printed. Not a
 # figure that is part of a longer one, a date ("11/30/2026") or a percentage ("20%").
-_CURRENCY = r"(?:[$€£]|\b(?:USD|CAD|EUR|GBP)\b)"
+_CURRENCY = r"(?:[$€£]|\b(?:USD|CAD|EUR|GBP|" + "|".join(THREE_DECIMALS) + r")\b)"
 _MONEY = when_used(
     r"(?<![\w.,/-])\(?-?\s*(" + _CURRENCY + r"\s*)?-?\s*"
-    r"(\d{1,3}(?:([.,])\d{3})+(?:(?!\3)[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+    r"(\d{1,15}" + POINT + r"\d{3}|\d{1,3}(?:([.,])\d{3})+(?:(?!\3)[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
     r"\)?(?![\w/-]|\s*%|[.,]\d)"
 )
 _MONTH = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?"
@@ -91,7 +91,7 @@ def _amounts(text: str) -> list[tuple[float, bool]]:
     """The amounts in ``text``, in order: (amount, printed as money: with a currency or a thousands mark or cents).
     A credit is negative: written in brackets ("(450.00)"), with a minus, or followed by "CR"."""
     out = []
-    text = _DATE.sub(" ", text)
+    text = with_thousandths(_DATE.sub(" ", text))
     for found in _MONEY.finditer(text):
         figure, thousands = found.group(2), found.group(3)
         # The match holds its brackets and minus; a "CR" is the next word.
@@ -99,7 +99,7 @@ def _amounts(text: str) -> list[tuple[float, bool]]:
         amount = parse_amount(found.group(0) + (" CR" if credit else ""))
         if amount is None or amount == 0:
             continue
-        out.append((float(amount), bool(found.group(1) or thousands or re.search(r"[.,]\d{1,2}$", figure))))
+        out.append((float(amount), bool(found.group(1) or thousands or POINT in figure or re.search(r"[.,]\d{1,2}$", figure))))
     return out
 
 
@@ -891,7 +891,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "11"
+FIGURES_VERSION = "12"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
