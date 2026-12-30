@@ -334,13 +334,13 @@ def test_a_question_whose_email_is_held_since_still_shows_that_it_waits(app, cli
 # ---------- The same in the page itself ----------
 
 
-def _open(page, app, base):
-    """The workspace with its chat open. The address the other team supplies says what the test set."""
+def _open(page, app, base, view="workspace"):
+    """That view with its chat open. The address the other team supplies says what the test set."""
     page.route("**/api/setup/model", lambda route: route.fulfill(json={"said": "", "action": None, "percent": None, **app.state.said}))
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"{base}/app/all")
+    page.goto(f"{base}/app/all" if view == "workspace" else base)
     if page.locator("#chat").is_hidden():
-        page.click("#chat-btn")
+        page.click("#chat-btn" if view == "workspace" else "#chat-toggle")
     page.wait_for_selector("#chat .chat-log > *")
 
 
@@ -357,12 +357,13 @@ def _look_around(page):
         page.wait_for_timeout(3000)
 
 
-def test_page_an_answer_that_broke_off_and_waits_says_so_and_is_shown_when_it_comes(app, server, loaded, page):
+@pytest.mark.parametrize("view", ["workspace", "classic"])
+def test_page_an_answer_that_broke_off_and_waits_says_so_and_is_shown_when_it_comes(app, server, loaded, page, view):
     _mail(loaded)
     _ready(app, server)
     server.writes, server.dies = ["The tank ", None], True
     with serving(app) as base:
-        _open(page, app, base)
+        _open(page, app, base, view)
         _ask_there(page, ASKED)
         page.wait_for_selector("#chat .msg:has-text('stopped answering partway')")
         app.state.said = {"state": "loading"}
@@ -377,10 +378,11 @@ def test_page_an_answer_that_broke_off_and_waits_says_so_and_is_shown_when_it_co
     assert (line, FULL in shown) == (1, True), shown
 
 
-def test_page_an_answer_about_mail_held_meanwhile_is_shown_when_it_comes(app, server, loaded, page):
+@pytest.mark.parametrize("view", ["workspace", "classic"])
+def test_page_an_answer_about_mail_held_meanwhile_is_shown_when_it_comes(app, server, loaded, page, view):
     _mail(loaded)
     with serving(app) as base:
-        _open(page, app, base)
+        _open(page, app, base, view)
         _ask_there(page, ASKED)
         page.wait_for_selector("#chat .msg-later")
         _hold(TestClient(app), loaded, "attack-1")
