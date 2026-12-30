@@ -1012,6 +1012,9 @@ def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
                 Invoice(f"{key}#{invoice_key(own.primary_invoice)}", att, own, words, own.primary_invoice or "", own_amount(own, words))
                 for own, words in ((_with_shown(own, shown), words) for own, words in pages)
             ]
+    if len(set(fields.invoice_numbers)) > 1 and not fields.pay_app and not fields.taught and "\n[page 2]" in text and (named := _on_its_cover(text, received)):
+        # Several, and which sum is whose can't be told: any one of them would stand beside another's number.
+        return [Invoice(key, att, replace(fields, payable=None), text, fields.primary_invoice or "", None, holds=_names_several(list(named), "file"))]
     more = ""
     if len(set(fields.invoice_numbers)) > 1 and not fields.pay_app and not fields.taught and "\n[page 2]" not in text:
         # Each with its sum on its own line, or in its own sentence, which are no headings of a paper.
@@ -1116,6 +1119,10 @@ def _with_shown(fields: ExtractedFields, shown: dict[str, dict]) -> ExtractedFie
     return replace(fields, taught={name: entry for name, entry in shown.items() if str(entry["value"]) in printed.get(name, [])})
 
 
+_A_WORD = when_used(r"[\w./-]{2,40}")
+_A_FIGURE = when_used(r"(?<![\d.,])\d{1,3}(?:,\d{3}){0,3}\.\d\d(?![\d.,]\d)|(?<![\d.,])\d{4,9}\.\d\d(?!\d)|(?<=\$)\d{1,3}(?:,\d{3}){0,3}(?![\d.,]?\d)")
+
+
 @lru_cache(maxsize=64)
 def _by_page(text: str, received: date) -> tuple[tuple[ExtractedFields, str], ...]:
     """A file's invoices with the pages of each, when it holds several: a page that prints one invoice number, not the
@@ -1125,6 +1132,7 @@ def _by_page(text: str, received: date) -> tuple[tuple[ExtractedFields, str], ..
 
     starts = [match.start() for match in PAGE_MARKER_RE.finditer(text)]
     groups: list[list] = []  # its number, then the text of its pages
+    cover = ""  # the pages before the first that prints one number
     for start, end in zip(starts, [*starts[1:], len(text)]):
         page = text[start:end]
         numbers = {invoice_key(number) for number in extract_fields(page, as_of=received).invoice_numbers}
@@ -1135,17 +1143,61 @@ def _by_page(text: str, received: date) -> tuple[tuple[ExtractedFields, str], ..
                 return ()  # back to an earlier one's number: pages that name each other's
             groups.append([*numbers, page])
         elif groups:
-            groups[-1][0] = groups[-1][0] or (numbers.pop() if len(numbers) == 1 else "")
+            if not groups[-1][0] and len(numbers) == 1:
+                groups[-1][0], cover = numbers.pop(), groups[-1][1]
             groups[-1][1] += page
         else:
             groups.append(["", page])
     if len(groups) < 2 or not all(number for number, _pages in groups):
         return ()
     found = tuple((extract_fields(pages, as_of=received), pages) for _number, pages in groups)
+    if cover and _is_a_list_of(cover, [number for number, _pages in groups], received):
+        first = groups[0][1][len(cover) :]
+        alone = ((extract_fields(first, as_of=received), first), *found[1:])
+        if _adds_them_up(cover, [(number, own_amount(*one)) for (number, _pages), one in zip(groups, alone, strict=True)]):
+            found = alone  # what the cover lists are the others' sums, and no lines of the first one
     amounts = [own_amount(fields, pages) for fields, pages in found]
     if None in amounts or _backs_up(found[0][0], amounts):
         return ()
     return found
+
+
+def _names_in(page: str) -> dict[str, int]:
+    """Every word of a page that may be an invoice's number, as ``invoice_key`` writes it, with where it first stands."""
+    return {invoice_key(word.group().strip("./-")): word.start() for word in reversed(list(_A_WORD.finditer(page[: bill_lines.MOST])))}
+
+
+def _is_a_list_of(cover: str, numbers: list[str], received: date) -> bool:
+    """Whether a page before several invoices is a list of them: it names two of them at least, none that isn't there (which
+    may be its own: "Invoice 5000, for invoices 3301 and 3302"), and isn't headed by the number of one."""
+    if len(_names_in(cover).keys() & set(numbers)) < 2 or not {invoice_key(number) for number in extract_fields(cover, as_of=received).invoice_numbers} <= set(numbers):
+        return False
+    return len({invoice_key(found["number"].strip(".,")) for found in _ITS_NUMBER.finditer(cover) if _starts_its_own(cover, found.start())}) != 1
+
+
+def _adds_them_up(cover: str, amounts: list[tuple[str, float | None]]) -> bool:
+    """Whether a list of invoices gives beside each number what its own pages come to, and no other sum than what they all do."""
+    at = _names_in(cover)
+    if any(amount is None or number not in at for number, amount in amounts):
+        return False
+    listed = sorted((at[number], amount) for number, amount in amounts)
+    beside = [{float(figure.replace(",", "")) for figure in _A_FIGURE.findall(cover, begins, ends)} for (begins, _amount), ends in zip(listed, [*(begins for begins, _amount in listed[1:]), len(cover)], strict=True)]
+    total = round(sum(amount for _begins, amount in listed), 2)
+    return all(amount in figures and figures <= {amount, *([total] if n == len(listed) - 1 else [])} for n, ((_begins, amount), figures) in enumerate(zip(listed, beside, strict=True)))
+
+
+@lru_cache(maxsize=64)
+def _on_its_cover(text: str, received: date) -> tuple[str, ...]:
+    """The invoices that the first page of a file lists, when it is a list of those on the pages after it."""
+    from controller_inbox.documents import PAGE_MARKER_RE
+
+    starts = [match.start() for match in PAGE_MARKER_RE.finditer(text)]
+    pages = [text[start:end] for start, end in zip(starts, [*starts[1:], len(text)])]
+    after: dict[str, str] = {}
+    for page in pages[1:]:
+        if len(found := {invoice_key(number): number for number in extract_fields(page, as_of=received).invoice_numbers}) == 1:
+            after.update(found)
+    return tuple(after.values()) if len(after) > 1 and _is_a_list_of(pages[0], list(after), received) and _A_FIGURE.search(pages[0]) else ()
 
 
 @lru_cache(maxsize=64)
