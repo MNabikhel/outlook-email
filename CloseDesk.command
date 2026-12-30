@@ -235,6 +235,7 @@ while [ "$tries" -lt 3 ]; do
       exec bash "$PWD/CloseDesk.command" ${args[@]+"${args[@]}"}
       ;;
     77) finish "$code" ;;                                   # launch.py: an update runs in this folder now (said above)
+    79) echo; echo "CloseDesk stopped. The message above says what to do."; finish 1 ;;  # launch.py: an update wouldn't help
     *)
       echo
       echo "CloseDesk stopped. The message above says why."

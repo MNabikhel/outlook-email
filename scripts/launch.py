@@ -6,6 +6,8 @@ On a start it checks, in order:
 - that every package pyproject.toml asks for is installed and new enough (an update can add or raise one);
 - that the environment runs this folder's code, not that of a folder it was copied or moved from;
 - the optional add-ons (the OCR reader, the second table reader), tried once per Python and kept where they install.
+  One whose download was stopped (no internet, say) is fetched again beside CloseDesk, at the next start and then once a
+  day at most, and put in from the disk at the start after that (``_add_on_again``): no start waits for a download.
 Before that, an update that was stopped half way is undone (``undo_stopped_update``), and a start while another window
 sets the folder up waits for that one (``only_one_sets_up``).
 
@@ -16,7 +18,9 @@ it offers that button only then. Before the launcher removes a ``.venv`` whose P
 person of this computer set up, in a folder both can write in, is left as it is (``OTHERS_ENVIRONMENT``).
 
 A third, ``UPDATE_UNDER_WAY``, says an update runs in the folder now, which was
-said, and nothing was started: the launcher's window stays open on it, with nothing more. (The launcher's update after
+said, and nothing was started: the launcher's window stays open on it, with nothing more. A fourth, ``SAID_WHAT_TO_DO``:
+this has said what stands in the way and the one thing to do about it (a folder that can't be written, no internet, a full
+disk): the launcher doesn't suggest CloseDesk-Update as well, which wouldn't help. (The launcher's update after
 Update now waits for that one instead, and CloseDesk opens again once it is done; when that one left CloseDesk as it
 was, the update asked for runs then.)
 
@@ -40,6 +44,7 @@ compiled parts load only as that kind (``run_as_set_up``).
     launch.py --check         set up if needed, then say what is and isn't in order (no dashboard)
     launch.py --update        fetch the newest CloseDesk, keeping mail and settings, then check it
     launch.py --whose-environment  say so, and end with OTHERS_ENVIRONMENT, when .venv is another person's
+    launch.py --fetch-add-on  started by launch.py itself, beside CloseDesk: download an add-on, and only that
     launch.py --command NAME  set up if needed, then run that command (``overnight`` for the scheduler)
 """
 
@@ -86,6 +91,7 @@ REBUILD = 76
 UPDATE = 75
 UPDATE_UNDER_WAY = 77
 OTHERS_ENVIRONMENT = 78
+SAID_WHAT_TO_DO = 79
 CANT_WRITE_HERE = -1  # ``ensure_packages``'s own, never an exit code: CloseDesk's folder takes no new files, as said
 
 WINDOWS = os.name == "nt"
@@ -105,8 +111,8 @@ SETUP_LOCK = ".closedesk-setup.lock"
 SETUP_EVERY = 0.5
 SETTING_UP_ELSEWHERE = "CloseDesk is being set up in another window just now. This one goes on by itself once that is done."
 CANT_WRITE = (
-    "CloseDesk can't write in its folder ({folder}). Move the whole CloseDesk folder to one of your own, such as "
-    "Documents or your home folder, and open it again from there."
+    "CloseDesk can't write in its folder ({folder}). Move the whole CloseDesk folder to your own user folder ({home}), "
+    "and open it again from there."
 )
 SEPARATOR_SHOWN = {":": "a slash (/)" if sys.platform == "darwin" else "a colon (:)", ";": "a semicolon (;)"}
 SEPARATOR_IN_NAME = (
@@ -148,6 +154,11 @@ FIRST_TIME = (
     "This is done once, and takes a minute or two (longer on a slow connection). Leave this window open: CloseDesk opens "
     "by itself."
 )
+# CloseDesk's environment is made again, once: the first one couldn't be finished (``REBUILD``).
+STARTING_OVER = (
+    "The set-up couldn't be finished as it was, so CloseDesk starts it over, once. Leave this window open: CloseDesk opens "
+    "by itself."
+)
 ADD_ONS = {"ocr": "a reader for scanned pages and pictures", "tables": "a second reader for tables in PDFs", "window": "CloseDesk's own window"}
 # How often a long step's line is written again in the window, and how often a line is added where it goes to a file.
 SIGN_EVERY = 1.0
@@ -172,6 +183,7 @@ IN_ONEDRIVE = (
     "database. Better: close this window, move the whole CloseDesk folder to your own user folder ({home}), and open "
     "CloseDesk there."
 )
+ONEDRIVE_ANYWAY = "To set CloseDesk up here all the same, type Y and press Enter. To close, just press Enter."
 # Windows makes no file whose whole name passes about 260 characters, and what is installed goes some 150 deeper.
 DEEPEST_FOLDER = 110
 PATH_TOO_LONG = (
@@ -255,6 +267,12 @@ UPDATED_UNDER = (
 WINDOW_AGAIN = 24 * 3600
 WINDOW_AGAIN_LONGEST = 60
 WINDOW_TRIED_KEY = "window_tried"
+# An add-on whose download was stopped: in STATE, when it was last tried (0: at the first start, so the next one tries).
+# It is downloaded beside CloseDesk into this folder in .venv, once in so long, for so long at most.
+AGAIN_KEY = "again"
+ADD_ON_AGAIN = 24 * 3600
+ADD_ON_LONGEST = 20 * 60
+FETCHED = "closedesk-add-ons"
 # The longest a download of the update may take, and how slow it may be for how long: a connection that stays open
 # and sends nothing (a proxy holding it) ends instead of keeping the update, and the window, waiting.
 DOWNLOAD_LONGEST = 15 * 60
@@ -772,7 +790,11 @@ REFUSED_IN_WORDS = re.compile(
     r"problem confirming the ssl certificate", re.IGNORECASE)
 OUT_OF_REACH_IN_WORDS = re.compile(
     r"Failed to establish a new connection|NameResolutionError|ConnectTimeout|dns error|tcp connect error|"
-    r"tunnel error: failed to create underlying connection|error sending request for url", re.IGNORECASE)
+    r"tunnel error: failed to create underlying connection|error sending request for url|"
+    # Lost half way, or a proxy that answers nothing.
+    r"Max retries exceeded with url|Cannot connect to proxy|Read timed out|ReadTimeout|Connection broken|IncompleteRead|"
+    r"ConnectionResetError|Connection aborted|RemoteDisconnected|connection closed before message completed|"
+    r"error decoding response body|request or response body error|operation timed out", re.IGNORECASE)
 # Whether a command of the last ``install`` met a full disk, a file it was kept from, a proxy that refused it, or no
 # internet (``_run``).
 _met_full_disk = False
@@ -792,11 +814,22 @@ def _installing_met_a_full_disk() -> bool:
         return False
 
 
+# Whether what stands in the way was said with the one thing to do about it, which no update would change (``start``).
+_said_what_to_do = False
+
+
+def _nothing_an_update_changes() -> None:
+    global _said_what_to_do
+    _said_what_to_do = True
+
+
 def _why_install_failed() -> str:
     if _met_held_file:
         return HELD_FILE
     if _met_refusal:
         return REFUSED_DOWNLOAD
+    if _met_no_internet:
+        return NO_DOWNLOAD
     if WINDOWS and len(str(ROOT)) > DEEPEST_FOLDER:
         return PATH_TOO_LONG.format(length=len(str(ROOT)))
     return NO_DOWNLOAD
@@ -943,7 +976,8 @@ def ensure_packages() -> int:
         here = point_at_this_folder()
     if (wrong or not here) and cant_write():
         # Nothing installs there: said as it is, not as the internet's doing, and the environment is left alone.
-        (tell if app_mode() else say)(CANT_WRITE.format(folder=ROOT))
+        (tell if app_mode() else say)(CANT_WRITE.format(folder=ROOT, home=Path.home()))
+        _nothing_an_update_changes()
         return CANT_WRITE_HERE
     if wrong or not here:
         installed = True
@@ -967,11 +1001,14 @@ def ensure_packages() -> int:
             say("CloseDesk couldn't install what it needs.")
             if full:
                 say(NO_ROOM)
+                _nothing_an_update_changes()
                 return 1
             why = _why_install_failed()
             say(why)
+            if why != NO_DOWNLOAD or _met_no_internet:  # known, not only likely
+                _nothing_an_update_changes()
             say(f"(For whoever helps you, the details are in {LOG})")
-            if why == NO_DOWNLOAD and sys.version_info[:2] > (3, 12):
+            if why == NO_DOWNLOAD and not _met_no_internet and sys.version_info[:2] > (3, 12):
                 say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
             return 1
         _step_done()
@@ -981,9 +1018,15 @@ def ensure_packages() -> int:
         window_tried = float(state.get(WINDOW_TRIED_KEY) or 0)
     except (TypeError, ValueError):
         window_tried = 0.0
-    adding = [extra for extra in check_deps.LAUNCHER_EXTRAS if _applies(extras.get(extra, []))]
-    if first and installed and adding:
-        *others, last = [ADD_ONS[extra] for extra in adding]
+    kept = state.get(AGAIN_KEY)
+    # Set up by an older CloseDesk, which didn't keep why an add-on isn't there: each is tried once more.
+    stopped = dict(kept) if isinstance(kept, dict) else dict.fromkeys(tried, 0)
+    again: dict[str, float] = {}
+    fetch: dict[str, list[str]] = {}
+    listed = {extra: extras.get(extra, []) for extra in check_deps.LAUNCHER_EXTRAS}
+    adding = [ADD_ONS[extra] for extra, wanted in listed.items() if _applies(wanted) and not check_deps.extra_installed(wanted)]
+    if first and adding:
+        *others, last = adding
         _step(3, f"adding {', '.join(others)}{' and ' if others else ''}{last}.")
     for extra in check_deps.LAUNCHER_EXTRAS:
         wanted = _applies(extras.get(extra, []))
@@ -997,29 +1040,134 @@ def ensure_packages() -> int:
             # Optional: installed where it can be, tried once where it can't (an older Mac has no build of it). The
             # window's is tried again from the app, once a day, until it installs: without it the app is the browser.
             new = tried.get(extra) != key
-            again = extra == "window" and app_mode() and not 0 <= time.time() - window_tried < WINDOW_AGAIN
-            if new or again:
+            window_again = extra == "window" and app_mode() and not 0 <= time.time() - window_tried < WINDOW_AGAIN
+            if new or window_again:
                 if app_mode() and not _after_update and not noticed:
                     notice(INSTALLING)
                     noticed = True
-                if new:
-                    if not install(*wanted) and first and installed:
-                        say(f"  Not added: {ADD_ONS[extra]}. CloseDesk works without it.")
-                else:
-                    install(*wanted, longest=WINDOW_AGAIN_LONGEST)
+                there = install(*wanted) if new else install(*wanted, longest=WINDOW_AGAIN_LONGEST)
+                if not there and _download_was_stopped():
+                    again[extra] = 0 if new else time.time()
+                if new and first and not there:
+                    say(f"  Not added{' yet' if extra in again else ''}: {ADD_ONS[extra]}. CloseDesk works without it"
+                        f"{', and gets it by itself one of the next times you open it' if extra in again else ''}.")
                 if extra == "window" and app_mode():
                     window_tried = time.time()
+            elif extra in stopped:
+                last_tried = _add_on_again(extra, key, wanted, stopped[extra], fetch)
+                if last_tried is not None:
+                    again[extra] = last_tried
         tried[extra] = key
     write_state({
         "extras": tried,
+        AGAIN_KEY: again,
         **({WINDOW_TRIED_KEY: window_tried} if window_tried else {}),
         "python": ".".join(map(str, sys.version_info[:3])),
         # As it was set up, kept: a start as the other kind (CloseDesk.app from the Dock) runs as this (run_as_set_up).
         MACHINE_KEY: set_up_for() or platform.machine(),
     })
-    if first and installed:
+    if not again:
+        shutil.rmtree(VENV / FETCHED, ignore_errors=True)
+    if fetch and read_state().get(AGAIN_KEY) == again:  # kept: a folder that can't be written would fetch at every start
+        _fetch_beside(fetch)
+    if first and (installed or adding):
         _step_done()
         say("Setup finished.")
+    return 0
+
+
+# Add-ons whose download was stopped ----------------------------------------------------------------------
+
+
+def _download_was_stopped() -> bool:
+    """Whether the last ``install`` failed for something that passes (no internet, a proxy that refused, a full disk, a
+    file held by an antivirus): not because there is no such part for this computer."""
+    return _met_no_internet or _met_refusal or _met_held_file or _installing_met_a_full_disk()
+
+
+def _add_on_again(extra: str, key: str, wanted: list[str], last_tried: object, fetch: dict[str, list[str]]) -> float | None:
+    """An add-on whose download was stopped. Fetched since, beside CloseDesk: put in now, from the disk. Not fetched: put
+    into ``fetch`` when it is time to try again. Returns when it was last tried; None: there is nothing more to try."""
+    folder = VENV / FETCHED / extra
+    try:
+        last = float(last_tried)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        last = 0.0
+    try:
+        found = json.loads((folder / "fetched.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        found = None
+    if isinstance(found, dict) and found.get("key") == key:
+        there = False
+        if found.get("ok"):
+            text = f"CloseDesk adds {ADD_ONS[extra]}, downloaded since the last time. It opens by itself in a moment."
+            (notice if app_mode() and not _after_update else say)(text)
+            there = install("--no-index", "--find-links", str(folder), *wanted)
+        never = bool(found.get("never")) or (bool(found.get("ok")) and not there and not _download_was_stopped())
+        shutil.rmtree(folder, ignore_errors=True)
+        if there or never:
+            return None
+        return last
+    if 0 <= time.time() - last < ADD_ON_AGAIN:
+        return last
+    fetch[extra] = [key, *wanted]
+    return time.time()
+
+
+def _fetch_beside(fetch: dict[str, list[str]]) -> None:
+    """Start the download of add-ons in a program of its own, which nothing waits for: it goes on beside CloseDesk, and
+    after it. It runs on the Python the environment was made with, not the environment's own, and outside CloseDesk's
+    folder: on Windows a program holds both, and the folder couldn't be moved meanwhile."""
+    pip = importlib.util.find_spec("pip")
+    if pip is None or not pip.origin:
+        return
+    python = getattr(sys, "_base_executable", "") or sys.executable
+    path = Path(python)
+    if path.name.lower() == "pythonw.exe" and path.with_name("python.exe").exists():
+        python = str(path.with_name("python.exe"))
+    cmd = _as_set_up([python, str(Path(__file__).resolve()), "--fetch-add-on", str(Path(pip.origin).parent), json.dumps(fetch)])
+    env = {name: value for name, value in os.environ.items() if name not in (APP_LOG_ENV, "__PYVENV_LAUNCHER__")}
+    try:
+        subprocess.Popen(
+            cmd, cwd=tempfile.gettempdir(), env={**env, **_pip_env()}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, **({"creationflags": NO_WINDOW} if WINDOWS else {"start_new_session": True}),
+        )
+    except (OSError, ValueError):
+        pass  # tried again another day
+
+
+def fetch_add_ons(pip: str, asked: str) -> int:
+    """``--fetch-add-on``: download each add-on ({name: [key, requirement, ...]}) into a folder of its own in .venv,
+    with the environment's pip (its folder). The environment itself isn't touched, since CloseDesk runs from it now: the
+    next start puts in what came (``_add_on_again``). What is kept beside it says whether it came, or that there is none
+    for this computer."""
+    until = time.monotonic() + ADD_ON_LONGEST
+    for extra, (key, *wanted) in json.loads(asked).items():
+        if extra not in ADD_ONS or not VENV.is_dir():
+            continue
+        folder, coming = VENV / FETCHED / extra, VENV / FETCHED / f"{extra}.coming"
+        shutil.rmtree(coming, ignore_errors=True)
+        try:
+            coming.mkdir(parents=True)
+            done = subprocess.run(
+                [sys.executable, pip, "download", "--disable-pip-version-check", "--no-input", "--only-binary", ":all:",
+                 "--dest", str(coming), *wanted],
+                cwd=tempfile.gettempdir(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                creationflags=NO_WINDOW, timeout=max(1.0, until - time.monotonic()),
+            )
+            said = done.stdout.decode("utf-8", "replace")
+            ok = done.returncode == 0
+            if not ok and VENV.is_dir():
+                _note(f"\nDownloading {extra} beside CloseDesk:\n{said[-2000:]}")
+            passes = any(words.search(said) for words in (OUT_OF_REACH_IN_WORDS, REFUSED_IN_WORDS, FULL_IN_WORDS, HELD_IN_WORDS))
+            never = not ok and not passes and "No matching distribution found" in said
+            if ok or never:
+                (coming / "fetched.json").write_text(json.dumps({"key": key, "ok": ok, "never": never}), encoding="utf-8")
+                shutil.rmtree(folder, ignore_errors=True)
+                os.replace(coming, folder)
+        except (OSError, subprocess.SubprocessError):
+            pass  # tried again another day
+        shutil.rmtree(coming, ignore_errors=True)
     return 0
 
 
@@ -1160,6 +1308,20 @@ def _in_onedrive() -> bool:
     return False
 
 
+def _here_all_the_same() -> bool:
+    """CloseDesk's folder is in OneDrive: said, and asked in the launcher's window before anything is put there. With no
+    window to answer in, the set-up goes on, as said."""
+    say(IN_ONEDRIVE.format(home=Path.home()))
+    try:
+        if app_mode() or not sys.stdin.isatty():
+            return True
+        say()
+        say(ONEDRIVE_ANYWAY)
+        return sys.stdin.readline().strip().lower() in ("y", "yes")
+    except (AttributeError, OSError, ValueError):
+        return True
+
+
 def create_environment(args: list[str]) -> int:
     """Running on a Python outside ``.venv`` (the computer's): make the environment with it, then carry on inside it."""
     version = sys.version_info[:2]
@@ -1170,22 +1332,26 @@ def create_environment(args: list[str]) -> int:
     elif WINDOWS and any(IN_A_ZIP.match(part) for part in ROOT.parts):
         why = OPENED_IN_A_ZIP
     elif cant_write():
-        why = CANT_WRITE.format(folder=ROOT)
+        why = CANT_WRITE.format(folder=ROOT, home=Path.home())
     if why:
         (tell if app_mode() else say)(why)
+        _nothing_an_update_changes()
         return 1
     if _made_just_now():
         return _hand_over(here)
     if another_persons_environment():
         (tell if app_mode() else say)(OTHERS_SET_UP)
+        _nothing_an_update_changes()
         return 1
-    if os.environ.get("CLOSEDESK_AGAIN"):
+    if os.environ.get("CLOSEDESK_REBUILT"):
+        say(STARTING_OVER)
+    elif os.environ.get("CLOSEDESK_AGAIN"):
         say("Setting CloseDesk up again: the Python it was set up with is gone or was changed.")
     else:
         say(f"First run: setting up CloseDesk with Python {version[0]}.{version[1]}.")
+        if _in_onedrive() and not _here_all_the_same():
+            return 130  # closed, as asked: the launchers end without a word more
         say(FIRST_TIME)
-        if _in_onedrive():
-            say(IN_ONEDRIVE.format(home=Path.home()))
     if store_python():
         say(STORE_PYTHON)
     # An environment without its pyvenv.cfg still starts its Python (a link to the computer's), and the launcher used
@@ -1211,6 +1377,7 @@ def create_environment(args: list[str]) -> int:
             say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
         else:
             say("Install Python 3.12 from https://www.python.org/downloads/release/python-31210/, then open CloseDesk again.")
+        _nothing_an_update_changes()
         return 1
     _step_done()
     return _hand_over(here)
@@ -1521,6 +1688,7 @@ def undo_stopped_update(argv: list[str]) -> int | None:
         words = NOT_ALL_BACK.format(names=", ".join(_held(exc) or f"{name} ({exc})" for name, exc in failed.items()))
         if {"src", "scripts", "pyproject.toml"} & set(failed) or "--update" in argv:
             (tell if app_mode() else say)(words)
+            _nothing_an_update_changes()
             return 1
         say(words)
         return None
@@ -1589,7 +1757,7 @@ def update(stopped: str = "") -> int:
         say(UPDATED_UNDER)
         return 0
     if cant_write():
-        say(CANT_WRITE.format(folder=ROOT))
+        say(CANT_WRITE.format(folder=ROOT, home=Path.home()))
         return 1
     url = os.environ.get("CLOSEDESK_UPDATE_URL") or f"https://github.com/{REPO}/archive/refs/heads/{BRANCH}.zip"
     say("Looking for the newest CloseDesk...")
@@ -1917,6 +2085,13 @@ def _open_window(args: list[str]) -> int:
     return _hand_over([str(app_python()), *window])
 
 
+def start(argv: list[str]) -> int:
+    """``main``, and what the launcher's window adds to it: with ``SAID_WHAT_TO_DO`` nothing. (Only for an ordinary start:
+    the launchers suggest an update after no other.)"""
+    code = main(argv)
+    return SAID_WHAT_TO_DO if code == 1 and _said_what_to_do and not argv else code
+
+
 def main(argv: list[str]) -> int:
     args = list(argv)
     if args[:1] == ["--whose-environment"]:  # asked by a launcher, before it removes .venv: nothing else is done
@@ -1925,6 +2100,8 @@ def main(argv: list[str]) -> int:
         say()
         say(OTHERS_SET_UP)
         return OTHERS_ENVIRONMENT
+    if args[:1] == ["--fetch-add-on"]:
+        return fetch_add_ons(*args[1:]) if len(args) == 3 else 1
     # Only this launch.py's own set-up says the environment is new, never what started it.
     os.environ.pop(NEW_ENVIRONMENT_ENV, None)
     global _new_environment
@@ -2006,7 +2183,7 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     try:
-        sys.exit(main(sys.argv[1:]))
+        sys.exit(start(sys.argv[1:]))
     except KeyboardInterrupt:  # Ctrl+C while it sets up or updates: the next start does what is left
         say("\nStopped.")
         sys.exit(130)
