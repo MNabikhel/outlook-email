@@ -18,6 +18,24 @@ export const SLOW = "CloseDesk hasn't opened again yet. Its window says what it 
 export const OTHER_HERE =
   "Another CloseDesk opened at this address while this one was updating (another CloseDesk folder's, or another person's on this computer), so this one opens again at another address, in a new tab of its own. You can close this one.";
 
+// This window's own note of Not now, for the start of CloseDesk it was said to: a page loaded again at once can ask
+// before that answer has reached the server, and would put the same question again.
+const SAID = "closedesk-update-not-now";
+const saidNotNow = (run) => {
+  try {
+    return Boolean(run) && sessionStorage.getItem(SAID) === run;
+  } catch (error) {
+    return false; // no storage in this browser: the server's answer alone counts
+  }
+};
+const keepNotNow = (run) => {
+  try {
+    if (run) sessionStorage.setItem(SAID, run);
+  } catch (error) {
+    // as above
+  }
+};
+
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 /** Whether /health's answer is this CloseDesk (``whose``: its folder's and its person's fingerprints), not another
@@ -78,7 +96,7 @@ export async function askOnOpening({ updating = null } = {}) {
     if (!view.checking) break;
     await pause(AGAIN_MS);
   }
-  if (view && view.ask && !view.checking && !$("#update-ask")) show(view, updating);
+  if (view && view.ask && !view.checking && !saidNotNow(view.run) && !$("#update-ask")) show(view, updating);
 }
 
 function show(view, updating) {
@@ -117,7 +135,10 @@ function show(view, updating) {
   });
   dialog.addEventListener("close", () => {
     if (staying()) return dialog.showModal();
-    if (state === "asking") postJSON("/api/update/question", { answer: "not-now" }, { keepalive: true }).catch(() => {});
+    if (state === "asking") {
+      keepNotNow(view.run);
+      postJSON("/api/update/question", { answer: "not-now" }, { keepalive: true }).catch(() => {});
+    }
     dialog.remove();
   });
 

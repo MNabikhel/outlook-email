@@ -342,7 +342,8 @@ def _runs_away(name: str, body: str, read) -> None:
     spent = _cpu_seconds(lambda: read(body))
     if spent < 2.5:
         return
-    half, said = body[: len(body) // 2], []
+    # Without the spaces at their ends: a body and its file that differ by one are read apart, and take twice as long.
+    half, body, said = body[: len(body) // 2].strip(), body.strip(), []
     for _ in range(3):
         before, spent = _cpu_seconds(lambda: read(half)), _cpu_seconds(lambda: read(body))
         if spent < 6 and spent < 3 * before:
@@ -383,6 +384,8 @@ def test_a_wording_whose_time_runs_away_is_still_caught(monkeypatch):
     with pytest.raises(AssertionError, match="half of it"):
         _runs_away("squares", "x" * 2000, lambda words: (len(words) / 1000) ** 2)
     _runs_away("evenly", "x" * 2000, lambda words: len(words) / 500)
+    # A space at the end of the whole and none at the half's: read apart from its file, it took twice as long for that alone.
+    _runs_away("a space at the end", "ab " * 1000, lambda words: len(words) / (500 if words.endswith(" ") else 1000))
     waits = iter([4.0, 1.0, 4.0, 1.5, 3.0])  # slow once, while something else ran
     _runs_away("slow once", "x" * 2000, lambda words: next(waits))
 

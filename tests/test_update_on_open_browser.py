@@ -238,6 +238,24 @@ def test_update_waits_for_a_backup_and_is_offered_once_it_is_made(download, sett
 
 
 @pytest.mark.parametrize("first", ["/", "/app"])
+def test_not_now_isnt_asked_again_by_a_page_loaded_before_the_answer_arrived(download, settings, loaded, page, monkeypatch, first):
+    # Not now, then the page loaded again at once: the new page asked CloseDesk before that answer had reached it, and
+    # put the same question again, over what the person had gone on to.
+    app = opened(settings, loaded, monkeypatch)
+    monkeypatch.setattr(app.state.update_question, "answer", lambda: None)  # still on its way
+    with serving(app) as base:
+        page.goto(base + first)
+        page.wait_for_selector(DIALOG)
+        page.click("#update-ask button:has-text('Not now')")
+        assert answered(page, base + first)["ask"] is True, "CloseDesk hasn't had the answer yet"
+        page.wait_for_timeout(300)
+        assert page.query_selector("#update-ask") is None
+        app.state.run = "opened-again"  # the next time CloseDesk opens, in the same tab
+        page.reload()
+        page.wait_for_selector(DIALOG)
+
+
+@pytest.mark.parametrize("first", ["/", "/app"])
 def test_offline_nothing_is_asked_and_nothing_is_in_the_way(download, settings, loaded, page, monkeypatch, first):
     with serving(opened(settings, loaded, monkeypatch, offline)) as base:
         assert answered(page, base + first)["ask"] is False

@@ -41,27 +41,100 @@ def test_the_parts_take_about_as_long_as_each_other():
     assert min(took) > 0.8 * max(took)
 
 
+def _job(text: str, name: str) -> str:
+    return re.search(rf"^  {name}:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)[1]
+
+
 def test_the_workflow_runs_every_part_on_every_system_and_python():
     text = WORKFLOW.read_text(encoding="utf-8")
     runs = workflow_parts(text)
     systems = {("ubuntu-latest", "3.11"), ("ubuntu-latest", "3.12"), ("ubuntu-latest", "3.13"), ("ubuntu-latest", "3.14"),
-               ("windows-latest", "3.12"), ("macos-latest", "3.12")}
+               ("windows-latest", "3.12")}
     found = {tuple(re.findall(r'(?:os|python): *"?([\w.-]+)', where)) for job, where in runs if job == "pytest"}
     assert found == systems
-    assert [job for job, _ in runs if job != "pytest"] == ["browser"]
+    # The Macs have a job of their own, and run the tests on 3.12 (the Python set up last before them).
+    assert [job for job, _ in runs if job != "pytest"] == ["browser", "mac"]
+    assert "runs-on: macos-latest" in _job(text, "mac") and text.count("runs-on: macos-latest") == 1
+    assert re.findall(r"python-version: (.*)", _job(text, "mac").split("- name: Test\n")[0])[-1] == '"3.12"'
     for where, parts in runs.items():
         count = len(parts)
         assert parts == [f"{number}/{count}" for number in range(1, count + 1)], where
     # Each job with parts hands its own to pytest, and nothing after pytest can turn its failure into a pass.
-    for job, asked in (("pytest", '-m "not browser"'), ("browser", "-m browser")):
-        steps = re.search(rf"^  {job}:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)[1]
+    for job, asked in (("pytest", '-m "not browser"'), ("mac", '-m "not browser"'), ("browser", "-m browser")):
+        steps = _job(text, job)
         [command] = re.findall(r"^ +run: (pytest .*)$", steps, re.M)
         assert asked in command and "--part=${{ matrix.part }}" in command
         assert not re.search(r"[|;&]|continue-on-error", command) and "continue-on-error" not in steps
-        assert not re.search(r"\bif:", steps), "a step that is left out is green too"
+        assert job == "mac" or not re.search(r"\bif:", steps), "a step that is left out is green too"
     # What only shows when the database is really closed after each question (conftest.py) is looked for on Linux as well.
     real = [where for _, where in runs if 'opens_for_real: "1"' in where]
     assert len(real) == 1 and "ubuntu" in real[0] and text.count("CLOSEDESK_TESTS_OPEN_FOR_REAL:") == 2
+
+
+def test_no_check_is_left_out_and_no_failure_is_passed_over():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    # On every pull request, and on main.
+    asked = re.sub(r"^ *#.*\n", "", re.search(r"^on:\n(.*?)(?=^\S)", text, re.M | re.S)[1], flags=re.M)
+    assert asked.split() == ["push:", "branches:", "[main]", "pull_request:"]
+    # A job that is left out counts as passed, and so does one that may fail.
+    assert not re.search(r"^    if:", text, re.M) and "continue-on-error" not in text
+    assert set(re.findall(r"\bif: (.*)", text)) == {"always()", "${{ !cancelled() }}"}
+    assert not re.search(r"launcher_smoke\.py.*[|;&]", text)
+
+
+@pytest.mark.parametrize("job", ["mac", "linux"])
+def test_a_job_of_several_checks_runs_each_whatever_the_others_said(job):
+    steps = _job(WORKFLOW.read_text(encoding="utf-8"), job).split("\n      - ")[1:]
+    assert steps[0].startswith("uses: actions/checkout")
+    # The first set-up of a Python has nothing before it that could fail but the checkout.
+    assert steps[1].startswith("uses: actions/setup-python") and "if:" not in steps[1]
+    for step in steps[2:]:
+        assert re.findall(r"^        if: (.*)$", step, re.M) == ["always()" if "upload-artifact" in step else "${{ !cancelled() }}"], step
+        assert "continue-on-error" not in step and not re.search(r"^        run: .*(?:[|;]|&&)", step, re.M), step
+        assert "uses:" in step or step.startswith("name: ")
+        if "launcher_smoke.py" in step:
+            assert "timeout-minutes:" in step, "one that hangs leaves the others no time"
+
+
+def test_the_launcher_and_the_window_run_on_every_system_with_every_python():
+    """Each check the workflow runs with launcher_smoke.py, as (system, Python, whether CloseDesk downloads its own)."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    launcher, window = [], []
+    # Two jobs of a check on each computer: Windows.
+    listed = _job(text, "launcher")
+    assert "os: [windows-latest]" in listed and 'own_python: ["", "1"]' in listed and "run: python tests/launcher_smoke.py\n" in listed
+    launcher += [("windows", "3.12", own) for own in (False, True)]
+    listed = _job(text, "window")
+    assert "os: [windows-latest]" in listed and 'python: ["3.12"]' in listed and 'own_python: ["", "1"]' in listed
+    assert "run: python tests/launcher_smoke.py --window\n" in listed
+    window += [("windows", "3.12", own) for own in (False, True)]
+    window += [(*found, bool(own)) for *found, own in
+               re.findall(r'- os: (\w+)-latest\n +python: "([\d.]+)"\n +own_python: "(1?)"', listed)]
+    # The jobs of several: a Mac's say what each of the two runs, step by step.
+    for system, legs in (("macos", re.findall(r'- part: \S+\n +python: "(.*)"\n +this_python: "(.*)"\n +own_python: "(.*)"', _job(text, "mac"))),
+                         ("ubuntu", [("", "", "")])):
+        for python, this_python, own_python in legs:
+            now, downloaded = "", False
+            for step in _job(text, "mac" if system == "macos" else "linux").split("\n      - ")[1:]:
+                for name, value in (("python", python), ("this_python", this_python), ("own_python", own_python)):
+                    step = step.replace(f"run: python tests/launcher_smoke.py ${{{{ matrix.{name} }}}}", f"run: python tests/launcher_smoke.py {value}")
+                    step = step.replace(f"python-version: ${{{{ matrix.{name} }}}}", f'python-version: "{value}"')
+                if version := re.search(r'python-version: "(.*)"', step):
+                    now = version[1]
+                    continue
+                if not (ran := re.search(r"run: python tests/launcher_smoke\.py *(\S*)", step)):
+                    continue
+                own = 'CLOSEDESK_OWN_PYTHON: "1"' in step
+                assert not downloaded, "after --get-python the computer isn't as it was: that check comes last, once"
+                downloaded = own
+                # The launcher finds 3.12 first: another one has to be named to it.
+                assert ("CLOSEDESK_PYTHON: ${{ steps.python.outputs.python-path }}" in step) == (now != "3.12"), step
+                (window if ran[1] == "--window" else launcher).append((system, now, own))
+    systems = ("macos", "ubuntu", "windows")
+    assert sorted(launcher) == sorted((system, "3.12", own) for system in systems for own in (False, True))
+    assert sorted(window) == sorted([("ubuntu", "3.12", False)] + [
+        (system, python, own) for system in ("macos", "windows")
+        for python, own in (("3.11", False), ("3.12", False), ("3.12", True), ("3.14", False))])
 
 
 SMALL = {
