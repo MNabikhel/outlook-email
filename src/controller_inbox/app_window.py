@@ -1413,9 +1413,10 @@ class App:
             # The other UI too, so that its own scripts run in the real window's engine: the workspace after "/" (the
             # check's folder has no mail, so that is a classic page), and a classic page after the page shown again
             # after an update (the workspace, where the check pressed Update now).
+            workspace = not self.ready_path.startswith("/app")
             self.ready.clear()
-            self.window.load_url(self.url if self.ready_path.startswith("/app") else self.url + "app")
-            shown = self._check_shows()
+            self.window.load_url(self.url + "app" if workspace else self.url)
+            shown = self._check_shows(workspace)
         if shown:
             self.code = 0
             if self.platform == "win32":
@@ -1435,9 +1436,15 @@ class App:
             self.code = 1
         self.close_on_purpose()
 
-    def _check_shows(self) -> bool:
-        """In the window's check: whether the page loaded in it says it loaded, in time."""
-        if self.ready.wait(self.smoke):
+    def _check_shows(self, workspace: bool | None = None) -> bool:
+        """In the window's check: whether the page loaded in it says it loaded, in time. ``workspace`` says which UI was
+        asked for: the page before may still say it loaded (Today loads itself again once new mail is read), and that is
+        not the answer."""
+        until = time.monotonic() + self.smoke
+        while self.ready.wait(max(0.0, until - time.monotonic())):
+            self.ready.clear()  # before the path is read: a page that says so from here on is not missed
+            if workspace is not None and self.ready_path.startswith("/app") != workspace:
+                continue
             port = f" (port {self.ready_port})" if self.ready_port else ""
             print(f"The CloseDesk window showed {self.ready_path}{port}", flush=True)
             return True
