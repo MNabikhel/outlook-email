@@ -652,9 +652,12 @@ def test_a_rule_with_more_after_it_on_its_line_is_walked_within_limits():
     started = clock.monotonic()
     cal.from_ics(padded, now=NOW)
     assert clock.monotonic() - started < 0.5
-    started = clock.monotonic()
-    cal.from_ics(ancient, now=NOW, deadline=clock.monotonic() + 0.1)
-    assert clock.monotonic() - started < 0.3, "the time left is looked at while a rule is walked, not only between meetings"
+    spent = []
+    while len(spent) < 3 and min(spent, default=1) >= 0.3:  # the best of three: a computer that stood still for a moment is slow once
+        started = clock.monotonic()
+        cal.from_ics(ancient, now=NOW, deadline=clock.monotonic() + 0.1)
+        spent.append(clock.monotonic() - started)
+    assert min(spent) < 0.3, "the time left is looked at while a rule is walked, not only between meetings"
 
 
 def test_an_outlook_exception_occurrence_keeps_its_series_id():

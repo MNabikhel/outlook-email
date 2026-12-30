@@ -23,6 +23,8 @@ from controller_inbox.store import Store
 from controller_inbox.web import create_app
 from helpers import PAGE
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 DAY = datetime(2026, 9, 22, 8, 30)
 
 

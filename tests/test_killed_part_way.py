@@ -22,6 +22,8 @@ from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import finish_filing
 from controller_inbox.store import Store
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 
 class Killed(BaseException):
     """Nothing catches it, as nothing runs after a kill."""

@@ -12,6 +12,8 @@ import pytest
 from controller_inbox.models import DocumentType
 from controller_inbox.store import Store, _invoice_key
 
+pytestmark = pytest.mark.opens_for_real  # about the database's files, or how it is opened (conftest.py)
+
 NEW_INDEXES = {
     "idx_att_email",
     "idx_actions_email",

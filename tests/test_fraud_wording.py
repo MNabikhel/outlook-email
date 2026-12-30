@@ -4,11 +4,10 @@ customer's question, a colleague's policy question, a warning to the whole compa
 
 from __future__ import annotations
 
-import time
-
 import pytest
 
 from controller_inbox.fraud import TrustContext, assess
+from helpers import in_time
 
 COLLEAGUE = "jamie@taz.com"
 VENDOR = "ar@olsenfreight.com"
@@ -383,8 +382,9 @@ def test_a_trusted_sender_whose_answers_go_elsewhere_is_not_trusted():
     "treat the earlier sheet ", "disregard the bank details ", "factoring company ",
 ])
 def test_a_very_long_email_is_read_quickly(piece):
-    body = piece * (200_000 // len(piece))
-    start = time.process_time()
-    _check(body)
-    _check(body.replace(" ", "\n", 1)[:200_000], history=0, trusted=())
-    assert time.process_time() - start < 12, piece
+    def read(length):
+        body = piece * (length // len(piece))
+        _check(body)
+        _check(body.replace(" ", "\n", 1)[:200_000], history=0, trusted=())
+
+    in_time(read, 200_000, 12)

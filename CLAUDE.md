@@ -33,8 +33,8 @@ terminal, so set-up, updates and error messages have to work without one.
 
 ```bash
 pip install -e ".[dev,ocr,tables]"     # or: uv pip install ...
-pytest -m "not browser"                 # the main suite (about 7 minutes)
-pytest -m browser                       # the pages in a real Chromium (needs the browser extra)
+pytest -m "not browser" -n 4 --dist loadfile   # the main suite (about 7 minutes on four cores)
+pytest -m browser -n 2 --dist loadfile  # the pages in a real Chromium (about 23 minutes; needs the browser extra)
 ruff check src tests scripts
 python tests/launcher_smoke.py          # after touching the launchers or scripts/launch.py
 ```

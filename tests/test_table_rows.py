@@ -6,6 +6,7 @@ import io
 
 from controller_inbox.table_lookup import lookup, tables_in, verify
 from controller_inbox.table_query import Tables
+from helpers import in_time
 
 AGING = """[page 1]
 [heading]
@@ -201,12 +202,11 @@ def test_a_small_misread_in_a_long_table_still_shows():
 
 
 def test_a_long_table_reads_quickly():
-    import time
+    def read(length):
+        rows = [f"Date: 10/{i % 28 + 1:02d}/2026 | Name: Vendor {i} | Debit: {(i * 37) % 9000 + 100:,}.00 | Balance: {i * 31 % 99999:,}.00" for i in range(length)]
+        tables_in("[page 1]\n[table]\nDate | Name | Debit | Balance\n" + "\n".join(rows))
 
-    rows = [f"Date: 10/{i % 28 + 1:02d}/2026 | Name: Vendor {i} | Debit: {(i * 37) % 9000 + 100:,}.00 | Balance: {i * 31 % 99999:,}.00" for i in range(3000)]
-    started = time.monotonic()
-    tables_in("[page 1]\n[table]\nDate | Name | Debit | Balance\n" + "\n".join(rows))
-    assert time.monotonic() - started < 2.0
+    in_time(read, 3000, 2)
 
 
 def test_a_minus_printed_last_is_a_negative():

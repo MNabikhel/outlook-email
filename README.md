@@ -640,6 +640,7 @@ scripts/check_deps.py               The package checks launch.py uses
 scripts/install.sh                  The one-line install for a Mac's Terminal
 scripts/overnight.bat / .sh         For Task Scheduler / cron
 tests/                              pytest suite (conftest.py holds the shared fixtures, helpers.py the helpers)
+tests/parts.py                      Splits the tests over several computers for CI (--part=2/3); seconds.json: how long each file took
 tests/launcher_smoke.py             The launchers run as a person runs them (CI); --window opens the real CloseDesk window
 tests/stand_in_window/              A stand-in for pywebview, for the window's check on Linux, where no window opens
 ```
@@ -651,7 +652,8 @@ Data lives in `data/closedesk.db` (gitignored). Tokens live in `data/msal_token_
 ```bash
 pip install -e ".[dev,ocr,tables]"   # the dev extra brings pytest and the .msg builder the tests use
 pytest                                # everything; tests that need what isn't installed are skipped
-pytest -m "not browser"               # all but the browser tests (what CI's main jobs run)
+pytest -m "not browser"               # all but the browser tests (what CI's main jobs run, in parts)
+pytest -m "not browser" -n 4 --dist loadfile   # the same on four cores
 ruff check src tests scripts          # lint (pyflakes and syntax errors), as CI runs it
 ```
 

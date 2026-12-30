@@ -1412,6 +1412,100 @@ def test_the_shortcut_sheet_lines_up_on_a_phone_and_a_failed_sync_leaves_one_mes
         assert len(texts) == 1 and "couldn't find a message" in texts[0], texts
 
 
+@pytest.mark.parametrize(("press", "said"), [
+    ("sync", "couldn't find a message"), ("connect", "couldn't find a message"), ("process", "Processing stopped: The drop folder is gone."),
+])
+def test_a_run_that_is_over_before_its_start_is_answered_says_what_went_wrong(loaded, settings, page, monkeypatch, press, said):
+    """A run that fails at once (Outlook closed) can be over by the time the answer to its button is written. The answer
+    then carried the end, the page took it as known, and why it failed was never said: "Syncing Outlook…" stayed up."""
+    from contextlib import contextmanager
+
+    from liveserver import serving
+
+    from controller_inbox import outlook_desktop, outlook_sync, overnight
+
+    @contextmanager
+    def offline(**_options):
+        raise outlook_desktop.OutlookError("Outlook couldn't find a message just now (The server is busy.).")
+        yield
+
+    def gone(*_args, **_kw):
+        raise RuntimeError("The drop folder is gone")
+
+    begin = web.ProcessJob.start
+
+    def over_at_once(job, *args, **kw):
+        started = begin(job, *args, **kw)
+        while job.snapshot()["state"] == "running":
+            time.sleep(0.01)
+        return started
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", offline)
+    monkeypatch.setattr(overnight, "run_overnight", gone)
+    monkeypatch.setattr(web.ProcessJob, "start", over_at_once)
+    if press != "connect":
+        outlook_sync.connect(loaded, calendar=False)
+    with serving(web.create_app(settings, loaded)) as base:
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(f"{base}/app/settings#set-outlook")
+        page.wait_for_selector("body.ready")
+        if press == "connect":
+            page.click("#set-outlook-connect")
+            page.click("dialog.consent button:has-text('Connect')")
+        else:
+            page.click({"sync": "#set-outlook-sync", "process": "#process-btn"}[press])
+        page.wait_for_selector(".toast.error", timeout=8000)
+        page.wait_for_timeout(2500)  # the next status check has the same end: it isn't said again
+        texts = page.locator("#toasts .toast:not(.leaving)").all_inner_texts()
+        assert len(texts) == 1 and said in texts[0], texts
+
+
+def test_a_sync_seen_to_end_before_its_start_is_answered_is_said_once(loaded, settings, page, monkeypatch):
+    """The other order: a status check (the tab shown again) sees the failed sync's end while the answer to Sync now is
+    still on its way. That answer then put up "Syncing Outlook…" after the end, and the failure was said a second time."""
+    from contextlib import contextmanager
+
+    from liveserver import serving
+
+    from controller_inbox import outlook_desktop, outlook_sync
+
+    @contextmanager
+    def offline(**_options):
+        raise outlook_desktop.OutlookError("Outlook couldn't find a message just now (The server is busy.).")
+        yield
+
+    begun = {}
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", offline)
+    outlook_sync.connect(loaded, calendar=False)
+
+    def held(route):
+        """The answer as it was written while the sync still ran, given to the page after the check has seen the end."""
+        reply = route.fetch()
+        body = reply.json()
+        body["job"].update(state="running", stage="starting", result=None, error="", finished_at="")
+        begun["reply"] = (route, reply, body)
+
+    with serving(web.create_app(settings, loaded)) as base:
+        page.set_viewport_size({"width": 1280, "height": 900})
+        page.goto(f"{base}/app/settings#set-outlook")
+        page.wait_for_selector("body.ready")
+        page.route("**/api/outlook/sync", held)
+        page.click("#set-outlook-sync")
+        for _ in range(100):
+            if "reply" in begun and page.evaluate("async () => (await (await fetch('/api/state', { headers: { 'X-CloseDesk': '1' } })).json()).job.state") != "running":
+                break
+            page.wait_for_timeout(50)
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_selector(".toast.error", timeout=8000)
+        route, reply, body = begun["reply"]
+        route.fulfill(response=reply, json=body)
+        page.wait_for_timeout(2500)
+        texts = page.locator("#toasts .toast:not(.leaving)").all_inner_texts()
+        assert len(texts) == 1 and "couldn't find a message" in texts[0], texts
+
+
 def test_sync_now_says_when_the_model_couldn_t_be_loaded(loaded, settings, page, monkeypatch):
     """Sync now loads the model before it reads the new mail. When that failed, the toast said only "Outlook
     synced: 2 new." in green: never that the mail was filed without a model, or why."""
