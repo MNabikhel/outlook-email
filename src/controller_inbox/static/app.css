@@ -177,7 +177,9 @@ table.mail th { text-align: left; font-size: calc(12.5px * var(--size)); font-we
 table.mail td { padding: 12px 10px; border-bottom: 1px solid #eee6d8; vertical-align: top; }
 table.mail tbody tr:last-child td { border-bottom: 0; }
 /* Sums and counts line up on their last figure, under a heading at the same side. */
-table.mail .num, table.counted td[data-label] { text-align: right; font-variant-numeric: tabular-nums; }
+table.mail .num, table.mail td[data-label="Files"], table.counted td[data-label] { text-align: right; font-variant-numeric: tabular-nums; }
+/* No files: the 0 is there to read out and to copy, but a column of them says nothing to the eye. */
+table.mail td.empty[data-label="Files"] { color: transparent; }
 /* The small button of a row is level with the row's first line. */
 table.mail td:has(> form > button.tiny, > .review-warning) { padding-top: 7px; padding-bottom: 7px; }
 table.mail td form { margin: 0; }

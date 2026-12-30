@@ -1074,6 +1074,22 @@ def test_a_printed_list_has_its_amounts(desk, page):
         assert "$48,500.00" in text and "FILES" in text.upper() and "Search all mail" not in text, paper
 
 
+def test_a_window_at_200_percent_has_each_row_whole(desk, page):
+    """A laptop's window at 200% is 720 wide: no list is wider than its box there, and no name is squeezed to a few letters."""
+    page.set_viewport_size({"width": 720, "height": 800})
+    for path in ("/inbox", "/folder/important", "/actions", "/attachments", "/coding?status=all", "/bills"):
+        page.goto(desk.url + path)
+        hidden, narrowest = page.evaluate("""() => {
+          const rows = [...document.querySelectorAll("table.mail tbody tr")].filter((row) => row.offsetWidth);
+          const boxes = rows.map((row) => row.closest("table").parentElement);
+          const names = rows.flatMap((row) => [...row.querySelectorAll("td strong, td .subj")]).filter((name) => name.offsetWidth);
+          const squeezed = names.map((name) => name.closest("td").clientWidth - (name.textContent.trim().length > 12 ? 0 : 1000));
+          return [Math.max(...boxes.map((box) => box.scrollWidth - box.clientWidth)), Math.min(...squeezed.filter((w) => w > 0), 1000)];
+        }""")
+        assert hidden <= 1, (path, hidden)
+        assert narrowest >= 90, (path, narrowest)
+
+
 def test_sums_on_paper_can_be_searched_and_line_up(desk, page):
     """The figures of even width come out of the PDF of some fonts as marks no search finds."""
     import io
