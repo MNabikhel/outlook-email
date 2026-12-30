@@ -314,7 +314,7 @@ def test_check_again_comes_back_with_a_chat_model_chosen_and_not_loaded_yet(site
     page.goto(f"{site}/app/settings")
     page.wait_for_selector("#set-chat")
     page.select_option("#set-chat", "gemma")
-    button = page.locator("#set-model .set-banner-row button")
+    button = page.locator("#set-model-recheck")
     button.click()
     page.wait_for_selector('#set-model [data-status="model"].ok')
     assert button.is_enabled() and "Check again" in button.inner_text()
