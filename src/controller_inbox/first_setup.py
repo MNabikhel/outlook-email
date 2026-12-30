@@ -16,29 +16,20 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from pathlib import Path
 
-from controller_inbox import connections, outlook_desktop, outlook_sync
+from controller_inbox import connections, outlook_state, outlook_sync
 from controller_inbox.config import Settings
-from controller_inbox.folder_mail import MAX_NAME_BYTES, MAX_NAME_CHARS, MESSAGE_SUFFIXES, SKIP_NAMES, safe_filename, stuck_files
+from controller_inbox.folder_mail import collect_batches, stuck_files
 from controller_inbox.local_llm import check_model
 from controller_inbox.store import Store
 
 KEY = "first_setup"
 STEPS = ("mail", "calendar", "model")
 ANSWERS = ("", "later", "yes")  # not answered yet; "Not now"; the person said to get it ready
-# Mail dropped on the page: one message at a time, and none larger than this (Outlook itself sends 20 to 150 MB at most).
-MAX_MESSAGE_BYTES = 150_000_000
-NOT_MAIL = (
-    "{name} isn't an email, so it wasn't added. Drop the email itself: a .msg or .eml file. Its attachments come with it."
-)
-TOO_LARGE = "{name} is over 150 MB, so it wasn't added here. Put it in the drop folder instead."
 READING = "CloseDesk is still reading your first mail. More comes onto this page by itself until it is done."
 # The runs that bring mail in or read what came (``about``'s kind; "" is Process new mail): their first mail comes in with
 # one of them. Any other (a scan read again, the search's index) brings nothing.
 BRINGS_MAIL = ("", "startup", "outlook")
-CALENDAR_NOT_READ = "CloseDesk hasn't read your calendar yet. Your meetings come with the next reading of Outlook."
-EMPTY = "{name} is empty: nothing was saved in it. Save it from Outlook again, then add the new copy."
 
 
 # Two windows can answer at the same moment: each answer is put with the others, not over them.
@@ -122,7 +113,7 @@ def left(store: Store, settings: Settings, *, model_ready: bool | None = None) -
     kept = state(store)
     own = store.real_mail_count()
     found = [] if own else ["mail"]
-    if not kept["calendar"] and not outlook_desktop.available() and (outlook_sync.config(store)["consent"] or not own):
+    if not kept["calendar"] and not outlook_state.cant_connect(store)[0] and (outlook_sync.config(store)["consent"] or not own):
         found.append("calendar")
     if not kept["model"] and settings.llm_mode != "off" and not model_ready:
         found.append("model")
@@ -155,82 +146,30 @@ def reminder(store: Store, settings: Settings, *, model_ready: bool, working: bo
 
 
 def waiting(store: Store, settings: Settings) -> tuple[int, str]:
-    """How many emails lie in the drop folder, not read yet, and a mark that changes when one comes, goes or grows: the
-    page has them read once it stands still, not while one is still being copied in. One that was read and couldn't be moved away isn't
-    counted, as on Today (folder_mail.waiting_files)."""
-    found = []
+    """How many files the next run has to read (as Today counts them, folder_mail.waiting_files), and a mark that changes
+    when one comes, goes or grows: the page has them read once it stands still, not while one is still being copied in."""
+    found, count = [], 0
     stuck = stuck_files(store)
     try:
-        for path in settings.inbox_incoming.iterdir():
-            if path.suffix.lower() in MESSAGE_SUFFIXES and path.name.lower() not in SKIP_NAMES and not stuck(path):
-                stat = path.stat()
-                found.append((path.name, stat.st_size, stat.st_mtime_ns))
+        for path, beside in collect_batches(settings):
+            if stuck(path):
+                continue
+            count += 1
+            for file in (path, *beside):
+                stat = file.stat()
+                found.append((str(file), stat.st_size, stat.st_mtime_ns))
     except OSError:
         pass  # one went while they were counted: the next look counts again
-    return len(found), hashlib.sha256(repr(sorted(found)).encode()).hexdigest()[:12]
+    return count, hashlib.sha256(repr(sorted(found)).encode()).hexdigest()[:12]
 
 
-def add_mail(settings: Settings, name: str, data: bytes | bytearray) -> Path:
-    """Put an email dropped on the page into the drop folder, as if it had been dragged there: read, filed and named in
-    the same way, and never over another file. ValueError, in words, for what isn't an email."""
-    shown = (name or "file").replace("\\", "/").rsplit("/", 1)[-1]
-    if Path(shown).suffix.lower() not in MESSAGE_SUFFIXES:
-        raise ValueError(NOT_MAIL.format(name=shown))
-    if len(data) > MAX_MESSAGE_BYTES:
-        raise ValueError(TOO_LARGE.format(name=shown))
-    if not data:
-        raise ValueError(EMPTY.format(name=shown))
-    settings.inbox_incoming.mkdir(parents=True, exist_ok=True)
-    # Outlook names a file after its subject, so long ones are common: cut before the ending, with room for " (2)".
-    suffix = Path(shown).suffix
-    stem = Path(shown).stem[: MAX_NAME_CHARS - len(suffix) - 7].encode("utf-8", "ignore")[: MAX_NAME_BYTES - len(suffix) - 7]
-    wanted = Path(safe_filename(stem.decode("utf-8", "ignore").rstrip(" .") + suffix))
-    for number in range(1, 10_000):
-        path = settings.inbox_incoming / (wanted.name if number == 1 else f"{wanted.stem} ({number}){wanted.suffix}")
-        try:
-            with path.open("xb") as file:
-                file.write(data)
-            return path
-        except FileExistsError:
-            continue
-        except OSError:
-            path.unlink(missing_ok=True)  # half an email would be read as a damaged one
-            raise
-    raise ValueError(f"{shown} wasn't added: the drop folder holds too many files of that name.")
-
-
-def outlook_now(store: Store, settings: Settings, *, running: dict | None = None) -> dict:
-    """Outlook as the set-up shows it, from what the sync already keeps. What went wrong, and how Microsoft 365 stands,
-    is said in the words of the side bar (connections.py)."""
-    why = outlook_desktop.available()
-    cfg = outlook_sync.config(store)
-    read = len(store.outlook_items())
-    on = outlook_sync.calendar_on(store)
-    read_already = outlook_sync.calendar_read(store) is not None
-    # Why the last look at the calendar failed, until one works; else that none has been taken yet.
-    not_read = outlook_sync.calendar_failure(store).get("error", "") or ("" if read_already else CALENDAR_NOT_READ)
-    shown = {
-        "state": "needs_yes",
-        "said": "",
-        "action": {"id": "connect", "label": "Connect to Outlook"},
-        "percent": None,
-        "mail": {"on": cfg["consent"], "read": read},
-        "calendar": {"on": on, "read": read_already, "said": not_read if on else ""},
-        "mailboxes": [],
-    }
-    if settings.graph_configured and not cfg["consent"]:
-        return {**shown, "state": "microsoft_365", "said": connections.mail(store, settings)["said"], "action": None}
-    if why:
-        return {**shown, "state": "not_windows" if "works on Windows" in why else "failed", "said": why, "action": None}
-    if not cfg["consent"]:
-        return shown
-    if running and running.get("stage") == "outlook":
-        total = running.get("total") or 0
-        return {**shown, "state": "reading", "said": "Copying your mail from Outlook.", "action": None,
-                "percent": round(100 * running.get("done", 0) / total) if total else None}
-    if outlook_sync.last_failure(store):
-        return {**shown, "state": "failed", "said": connections.mail(store, settings)["said"], "action": {"id": "again", "label": "Try again"}}
-    return {**shown, "state": "connected", "said": "Outlook is connected.", "action": None}
+def outlook_now(store: Store, settings: Settings, job: dict) -> dict:
+    """Outlook as the set-up shows it: as Settings and the side bar have it (outlook_state.py), or the state
+    "microsoft_365" where the mail comes from there, said in the side bar's words. ``job``: the run in progress."""
+    outlook = outlook_state.now(store, settings, job)
+    if settings.graph_configured and not outlook["mail"]["on"]:
+        return {**outlook, "state": "microsoft_365", "said": connections.mail(store, settings, outlook)["said"], "action": None}
+    return outlook
 
 
 def copies(store: Store) -> str:

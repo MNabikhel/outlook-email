@@ -9,12 +9,12 @@
 
 import { h, icon, plural, replace } from "./dom.js";
 import { getJSON, postJSON } from "./api.js";
+import { A_FOLDER, SAVE_FIRST, readable, setUpTakes } from "./drop_mail.js";
 
 const LOOK_MS = 1500; // while something is under way
 const QUIET_MS = 3000;
 const HIDDEN_MS = 15000;
-const MAIL_FILE = /\.(msg|eml)$/i;
-const MAX_BYTES = 150_000_000; // as first_setup.MAX_MESSAGE_BYTES
+const MAX_BYTES = 200e6; // as mail_drop.MAX_ONE
 const GOING_MS = 2000; // how long "Opening Today" shows, so that the page doesn't change under a hand
 const MODEL_BUSY = ["starting", "downloading", "loading"];
 // The stages of a run that bring mail in; after them it is read more closely, and Today has it already.
@@ -25,11 +25,12 @@ const BRINGS_MAIL = ["starting", "updating", "waiting", "outlook", "importing"];
 export function stepsOf({ setup, outlook, model }, again = "") {
   const steps = [];
   const running = setup.job.state === "running";
-  const broken = ["blocked", "failed"].includes(outlook.state);
+  // (No classic Outlook here any more, say: mail comes in as files, and the ways to add them are shown.)
+  const broken = ["blocked", "failed"].includes(outlook.state) || Boolean(outlook.action && outlook.action.id === "drop");
   const on = outlook.mail.on;
   steps.push({ id: "mail", state: setup.own ? (running && BRINGS_MAIL.includes(setup.job.stage) ? "busy" : "done") : on && !broken ? "busy" : "open" });
   // Someone who adds saved emails instead of connecting Outlook isn't asked for its calendar.
-  if (on || (canConnect(outlook) && !setup.own))
+  if ((on && !(outlook.action && outlook.action.id === "drop")) || (canConnect(outlook) && !setup.own))
     steps.push({ id: "calendar", state: outlook.calendar.on ? (outlook.calendar.read === false ? "agreed" : "done") : setup.answers.calendar === "later" && again !== "calendar" ? "later" : "open" });
   if (model.state !== "off")
     // (A download with a button to go on with it is paused: a question again.)
@@ -73,6 +74,7 @@ export function createSetup(ctx) {
   let adding = null; // files being added: { done, total }
   let late = false; // emails were added while others were being read: theirs is the next reading
   let lot = []; // those files
+  let letGo = () => {}; // of the files dropped on the page
   let leaving = 0; // since when all is answered: Today opens after a moment
   const absent = new Set(); // addresses this CloseDesk doesn't have
   const said = {}; // by step: { text, tone }, what the last press came to
@@ -247,8 +249,8 @@ export function createSetup(ctx) {
       if (!now.setup.waiting) said.mail = { text: "No emails are in the folder yet. Put some in: they are read by themselves.", tone: "" };
     });
 
-  /** Emails dropped on the page or chosen: each goes into the drop folder, then they are read together. */
-  async function add(files) {
+  /** Files dropped anywhere on the page (drop_mail.js) or chosen: each goes into the drop folder, then they are read together. */
+  async function add(files, folders = 0) {
     finished = false;
     if (adding) {
       lot.push(...files); // dropped while others are on their way: after them
@@ -256,10 +258,10 @@ export function createSetup(ctx) {
       return draw();
     }
     if (!files.length) {
-      said.mail = { text: "That brought no file with it. Save the emails to a folder first, then choose them here.", tone: "error" };
+      said.mail = { text: folders ? A_FOLDER : SAVE_FIRST, tone: "error" };
       return draw();
     }
-    const refused = [];
+    const refused = folders ? [A_FOLDER] : [];
     delete said.mail;
     lot = [...files];
     adding = { done: 0, total: lot.length };
@@ -267,8 +269,8 @@ export function createSetup(ctx) {
     for (const file of lot) {
       draw();
       try {
-        if (!MAIL_FILE.test(file.name)) throw new Error(`${file.name} isn't an email, so it wasn't added. Drop the email itself: a .msg or .eml file. Its attachments come with it.`);
-        if (file.size > MAX_BYTES) throw new Error(`${file.name} is over 150 MB, so it wasn't added here. Put it in the drop folder instead.`);
+        if (file.size > MAX_BYTES) throw new Error(`${file.name} wasn't added: it is over 200 MB.`);
+        if (!(await readable(file))) throw new Error(`${file.name} couldn't be read from where it is. Save it on this computer first, then add it.`);
         await addOne(file);
         went += 1;
       } catch (error) {
@@ -299,22 +301,6 @@ export function createSetup(ctx) {
     throw new Error((why && typeof why.detail === "string" && why.detail) || `${file.name} wasn't added (CloseDesk had error ${answer.status}).`);
   }
 
-  // A file let go anywhere on the page counts: beside the box, a browser would open the email instead of this page.
-  // (One that the page has taken already is left to it: it isn't added twice.)
-  const carriesFiles = (event) => !event.defaultPrevented && node.isConnected && event.dataTransfer && [...event.dataTransfer.types].includes("Files") && !(event.target.closest && event.target.closest("#chat"));
-  function over(event) {
-    if (!carriesFiles(event)) return;
-    event.preventDefault();
-    node.classList.toggle("over", event.type === "dragover");
-  }
-  function dropped(event) {
-    if (!carriesFiles(event)) return;
-    event.preventDefault();
-    node.classList.remove("over");
-    add([...event.dataTransfer.files]);
-  }
-  const away = () => node.classList.remove("over");
-
   /* ---------- Drawing ---------- */
 
   const button = (name, label, onclick, { main = false, busy = "" } = {}) =>
@@ -334,10 +320,17 @@ export function createSetup(ctx) {
   function reading() {
     const { job } = now.setup;
     if (adding) return bar("Adding your emails", (100 * adding.done) / adding.total, `${adding.done} of ${adding.total}.`);
+    const { outlook, setup } = now;
+    // Outlook doesn't answer: what is wrong is said in place of a bar that stands still.
+    if (outlook.mail.on && outlook.state === "failed" && job.stage === "outlook") return null;
+    // How far Outlook's mail is, in the words of Settings and the side bar (outlook_state.py).
+    if (outlook.state === "reading" && !(outlook.action && job.state !== "running") && (job.state !== "running" || ["starting", "outlook"].includes(job.stage))) {
+      const counted = job.state === "running" && job.total > 1;
+      if (!counted || !from || from.stage !== job.stage || job.done < from.done) from = { stage: job.stage, done: job.done, at: Date.now() };
+      return bar(outlook.said, outlook.percent, counted ? timeLeft(from, job.done, job.total, Date.now()) : outlook.mail.read ? `${plural(outlook.mail.read, "email")} so far.` : "This can take a few minutes.");
+    }
     if (job.state !== "running") {
       from = null;
-      const { outlook, setup } = now;
-      if (outlook.state === "reading") return bar(outlook.said || "Copying your mail from Outlook.", outlook.percent, outlook.mail.read ? `${plural(outlook.mail.read, "email")} so far.` : "This can take a few minutes.");
       if (outlook.mail.on && setup.waiting && !setup.own) return bar("Reading your mail", null);
       return null;
     }
@@ -353,8 +346,9 @@ export function createSetup(ctx) {
     const none = setup.emails ? "" : "No mail yet. ";
     if (state !== "open") {
       const nothing = outlook.mail.on && !setup.own && !progress && outlook.state === "connected";
+      const toRead = outlook.mail.on && !progress && outlook.state === "reading" && outlook.action; // only when it is pressed
       // Connected, and something is in the way (Outlook is closed, say): what, and what to press.
-      const stands = outlook.mail.on && !progress && !["connected", "reading"].includes(outlook.state) && outlook.said;
+      const stands = outlook.mail.on && !progress && (toRead || !["connected", "reading"].includes(outlook.state)) && outlook.said;
       return [
         stands ? h("p", null, outlook.said) : null,
         stands && outlook.action && outlook.action.id !== "drop" ? buttons(button(outlook.action.id, outlook.action.label, () => outlookAction(outlook.action))) : null,
@@ -398,12 +392,12 @@ export function createSetup(ctx) {
 
   /** Emails brought in by hand: dropped here, chosen, or put into the drop folder. */
   function ways(main = false) {
-    const pick = h("input", { type: "file", multiple: true, accept: ".msg,.eml", hidden: true, onchange: () => add([...pick.files]) });
+    const pick = h("input", { type: "file", multiple: true, hidden: true, onchange: () => add([...pick.files]) });
     return h("div", { class: "su-ways" },
       h("div", { class: "su-drop" },
-        h("p", null, h("b", null, "Drop saved emails here"), ", or choose them. From classic Outlook they can be dragged straight here."),
+        h("p", null, h("b", null, "Drop saved emails here"), ", or anywhere on the page. From classic Outlook they can be dragged straight here. Calendar files, zips and documents can be added too."),
         pick,
-        buttons(button("choose", "Choose emails…", () => pick.click(), { main })),
+        buttons(button("choose", "Add mail files", () => pick.click(), { main })),
         h("p", { class: "su-quiet" }, "To save one in the new Outlook, right-click it and choose Save as. In Outlook on the web, right-click it and choose Download.")),
       h("details", { class: "su-folder", open: true },
         h("summary", { dataset: { su: "fold-folder" } }, "Or use the drop folder"),
@@ -412,11 +406,13 @@ export function createSetup(ctx) {
   }
 
   const more = (name, label, body) => h("details", { class: "su-more", dataset: { fold: name } }, h("summary", { dataset: { su: `fold-${name}` } }, label), body);
+  // The classic page's button again, where that page was sent without one: Outlook's mail was on its way then.
+  const sampleForm = () => h("form", { method: "post", action: "/demo/reload" }, h("button", { class: "su-btn", type: "submit", dataset: { loading: "Loading the sample…" } }, "Load sample mailbox"));
   const sample = () =>
     now.setup.emails
       ? h("p", { class: "su-quiet" }, "What you see now is sample mail. It goes as soon as your own comes in.")
       : h("div", { class: "su-sample" }, h("p", null, h("b", null, "Only looking?"), " Try it with invented mail. It goes as soon as your own comes in."),
-          ctx.sampleForm || buttons(h("button", { type: "button", class: "su-btn", dataset: { su: "sample" }, onclick: (event) => ctx.sample(event.currentTarget) }, "Load sample mailbox")));
+          ctx.sampleForm || (ctx.sample ? null : sampleForm()) || buttons(h("button", { type: "button", class: "su-btn", dataset: { su: "sample" }, onclick: (event) => ctx.sample(event.currentTarget) }, "Load sample mailbox")));
 
   function calendarBody(state) {
     const { outlook } = now;
@@ -529,18 +525,14 @@ export function createSetup(ctx) {
     if (live) return;
     live = true;
     finished = null;
-    window.addEventListener("dragover", over);
-    window.addEventListener("drop", dropped);
-    window.addEventListener("dragleave", away);
+    letGo = setUpTakes((files, folders) => node.isConnected && (add(files, folders), true));
     document.addEventListener("visibilitychange", shownAgain);
     look();
   }
   function stop() {
     live = false;
     clearTimeout(timer);
-    window.removeEventListener("dragover", over);
-    window.removeEventListener("drop", dropped);
-    window.removeEventListener("dragleave", away);
+    letGo();
     document.removeEventListener("visibilitychange", shownAgain);
   }
   return { node, start, stop };

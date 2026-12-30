@@ -82,17 +82,19 @@ def process_message(
     *,
     as_of=None,
     now: datetime | None = None,
+    came: datetime | None = None,
 ) -> EmailRecord:
-    """Read a message and store it, or what another copy of it adds."""
+    """Read a message and store it, or what another copy of it adds. ``came``: when it counts as stored, for mail that
+    isn't read in the order it came (a first reading of Outlook, the newest first); ``now`` when not given."""
     with long_scans.mail_coming_in():
         while True:
             try:
-                return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
+                return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc), came=came)
             except Changed:  # you showed a value on one of its files while another copy was read: read with that
                 continue
 
 
-def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime) -> EmailRecord:
+def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime, came: datetime | None = None) -> EmailRecord:
     existing = store.get_email(raw.id)
     if existing is not None and existing.model_status in KEEP_READINGS and not raw.attachments:
         return existing
@@ -323,7 +325,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         conversation_id=raw.conversation_id,
         internet_message_id=raw.internet_message_id,
         writeback_status=writeback_status,
-        created_at=now.isoformat(),
+        created_at=(came or now).isoformat(),
         reply_to=raw.reply_to,
         attachments=att_records,
         actions=actions,
@@ -1605,7 +1607,7 @@ def score_again(
         conversation=conversation,
         holders=holders,
         copies=numbers.earlier(email, holders) if numbers else None,
-        read_at=email.created_at,
+        read_at=numbers.read_at(email) if numbers else email.created_at,
         record=email,
         owed=owed,
         me=me,

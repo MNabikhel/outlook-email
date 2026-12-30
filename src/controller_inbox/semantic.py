@@ -25,7 +25,7 @@ import httpx
 
 from controller_inbox import documents, memo, pay_accounts
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, subject_for_model
+from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, model_waits, subject_for_model
 from controller_inbox.local_llm import auth_headers, http_method, lm_studio_root
 from controller_inbox.models import AttachmentRecord, EmailRecord
 from controller_inbox.patterns import module_when_used
@@ -231,7 +231,7 @@ def index_mail(
     """Store vectors for emails and file sections that don't have one for their current text (all mail, or
     ``emails``). Returns how many were added, or -1 when the embedding model stopped answering. A text the model
     won't take isn't added, and is tried again the next time."""
-    if not embedding_model(settings):
+    if not embedding_model(settings) or model_waits(store):  # mail not checked for payment fraud yet: at a later run
         return 0
     if emails is not None:
         return _index(store, settings, emails, on_progress)
@@ -315,7 +315,7 @@ def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progr
             on_progress(start, len(todo), "")
         if not batch:
             continue
-        vectors = _each(settings, [text for _key_, _id, text in batch], held=lambda: set(store.held_ids()) != held)
+        vectors = _each(settings, [text for _key_, _id, text in batch], held=lambda: model_waits(store) or set(store.held_ids()) != held)
         if vectors is None:
             return -1
         as_held_now()  # and what the model was given just before isn't kept

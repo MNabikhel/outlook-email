@@ -48,6 +48,8 @@ CANNOT_RELEASE = {
     "/bills/old/done", "/api/bills/old/done", "/month-end/mark", "/api/month-end/mark",
     # the first set-up: its answers, and an email put into the drop folder (read as any other there)
     "/api/setup", "/api/setup/mail", "/setup/close",
+    # a payment run marks bills done or puts them back, and held mail can't be in one
+    "/api/pay-runs", "/api/pay-runs/{n}/{act}",
     # reading and sorting mail again
     "/sort-again", "/api/sort-again", "/process", "/api/process", "/process/stop", "/api/process/stop", "/folder/ingest",
     "/api/outlook/sync", "/demo/reload", "/api/settings/sample", "/digest/rebuild", "/api/digest/rebuild",
@@ -67,7 +69,9 @@ CANNOT_RELEASE = {
     "/settings/shortcut", "/api/settings/shortcut", "/settings/colors", "/api/settings/colors", "/settings/text-size",
     "/api/settings/text-size", "/settings/profile", "/api/settings/profile", "/api/settings/outlook",
     "/api/settings/outlook/connect", "/api/settings/outlook/disconnect", "/api/settings/outlook/calendar",
-    "/api/settings/outlook/check",
+    "/api/settings/outlook/check", "/api/setup/outlook",
+    # files dropped on the page: put in the drop folder, and read as that folder is
+    "/api/mail/drop",
 }
 
 

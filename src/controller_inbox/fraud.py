@@ -1260,6 +1260,16 @@ LOCKED_COPY_GONE = LOCKED_COPY.replace(_GONE, _GONE_NOW)
 LOCKED_COPY_ORIGINAL_GONE = LOCKED_COPY_ORIGINAL.replace(_GONE, _GONE_NOW)
 
 
+# While much mail is read from Outlook the newest first, and for the short while after it that puts it in order.
+STILL_CHECKING = "CloseDesk is still reading your mail and checking it for payment fraud"
+LOCKED_FILES_UNCHECKED = f"{STILL_CHECKING}, so this email's files don't open yet. They open by themselves once it is done. If Outlook is closed, open it: the rest of your mail is read from it."
+LOCKED_ORIGINAL_UNCHECKED = f"{STILL_CHECKING}, so this email doesn't open in your mail app or download yet. It does once that is done."
+# The same in the fraud check of an email the finished checks may still hold, and over the ones flagged so far.
+NOTHING_FOUND_YET = f"{STILL_CHECKING}. What it finds about this email shows here by itself once that is done."
+NOT_ALL_CHECKED = f"{STILL_CHECKING}: what is flagged so far may not be all."
+MODEL_WAITS = f"{STILL_CHECKING}, so the local model isn't asked anything until it is done. If Outlook is closed, open it: the rest of your mail is read from it."
+
+
 def attachments_locked(email: "EmailRecord") -> bool:
     """Files on a suspected-fraud email are not opened or given to the model until the user clears it."""
     from controller_inbox.models import DocumentType
@@ -1267,6 +1277,33 @@ def attachments_locked(email: "EmailRecord") -> bool:
     if "fraud_cleared" in email.flags:
         return False
     return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+
+
+def not_checked_yet(store: "Store", email: "EmailRecord") -> bool:
+    """Whether the email came with a reading of Outlook whose checks for payment fraud aren't finished
+    (``outlook_sync.unsorted_since``). It isn't held, but may be once they are: its files stay shut until then."""
+    from controller_inbox.outlook_sync import unsorted_since
+
+    if email.source == "chat" or "fraud_cleared" in email.flags:  # a file you added yourself, or mail you checked
+        return False
+    since = unsorted_since(store)
+    return bool(since) and (email.created_at or "") >= since
+
+
+def unchecked_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
+    """Which of these emails aren't checked for payment fraud yet (``not_checked_yet``), and aren't held as they are."""
+    if not model_waits(store):
+        return set()
+    found = store.get_emails(list(dict.fromkeys(email_ids)), brief=True)
+    return {email.id for email in found.values() if not attachments_locked(email) and not_checked_yet(store, email)}
+
+
+def model_waits(store: "Store") -> bool:
+    """Whether the local model is asked nothing just now: mail that may turn out to be payment fraud is here, and any
+    question may look at it."""
+    from controller_inbox.outlook_sync import unsorted_since
+
+    return bool(unsorted_since(store))
 
 
 def doubted(email: "EmailRecord") -> bool:
@@ -1499,7 +1536,8 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
             out.files |= {att.id for att in email.attachments if att.sha256 == digest}
     for att in email.attachments:
         inner = att.extracted_text or ""
-        if not inner.startswith(ATTACHED_MAIL):
+        # One attached too deep to be read as an email is kept as the file it came in.
+        if not inner.startswith(ATTACHED_MAIL) and not att.filename.lower().endswith(".eml"):
             continue
         inside = {text.id for text in carried(inner, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
         named = _held_named(inner[:2_000], held)
@@ -1648,14 +1686,20 @@ def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = 
 def hide_held_copies(store: "Store", rows: list[dict]) -> None:
     """Take the excerpt off the rows of the Attachments page (``Store.attachment_previews``) whose file is a held
     email's that another email passes on, as on the held email itself. Only an email with a file that may be one is
-    read whole: the same file as a held email's, or a file of an email attached to it."""
+    read whole: the same file as a held email's, or a file of an email attached to it. So goes the excerpt of mail
+    whose checks aren't finished (``unchecked``)."""
+    if model_waits(store):
+        waiting = {email.id for email in store.get_emails(list({row["email_id"] for row in rows})).values() if not_checked_yet(store, email)}
+        for row in rows:
+            if row["email_id"] in waiting and not row["held"]:
+                row.update(unchecked=True, extracted_text=None)
     if not store.held_ids():
         return
     hashes = store.held_file_hashes()
     locked: dict[str, set[str]] = {}
     for row in rows:
         inside = " › " in row["filename"] or (row["extracted_text"] or "").startswith(ATTACHED_MAIL)
-        if row["held"] or not (inside or row["sha256"] in hashes):
+        if row["held"] or row.get("unchecked") or not (inside or row["sha256"] in hashes):
             continue
         if row["email_id"] not in locked:
             email = store.get_email(row["email_id"])
@@ -1686,6 +1730,8 @@ def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):
         return LOCKED_FILES_MARKED if _marked(email) else LOCKED_FILES
+    if not_checked_yet(store, email):
+        return LOCKED_FILES_UNCHECKED
     held = _held_in(store, email)
     return (LOCKED_COPY_GONE if held.gone else LOCKED_COPY) if att.id in held.files else ""
 
@@ -1695,6 +1741,8 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
     files in it, which would open from there."""
     if attachments_locked(email):
         return LOCKED_ORIGINAL_MARKED if _marked(email) else LOCKED_ORIGINAL
+    if not_checked_yet(store, email):
+        return LOCKED_ORIGINAL_UNCHECKED
     held = _held_in(store, email)
     return (LOCKED_COPY_ORIGINAL_GONE if held.gone else LOCKED_COPY_ORIGINAL) if held.files else ""
 

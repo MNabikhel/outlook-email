@@ -32,35 +32,40 @@ COM_CALLS = {
 # Python's own methods on Python values (strings, dates, lists, sets, this file's own), each on what it is called on:
 # a Python method's name on an Outlook object ("item.replace()", "items.get()") would reach whatever Outlook has by it.
 PYTHON_CALLS_ON = {
-    "absolute": {"Path(dest)"}, "append": {"binned", "found", "seen", "stores"}, "astimezone": {"aware_utc(value)", "naive"}, "date": {"item.End", "item.Start"},
-    "get": {"_BUSY", "_IMPORTANCE", "self._by_path"}, "group": {"m"}, "isoformat": {"ends", "item.End.date()", "item.Start.date()", "starts"},
-    "lower": {"str(folder.Name)"}, "mkdir": {"dest.parent"}, "now": {"datetime"}, "pop": {"meeting"}, "replace": {"message_id", "value"},
+    "absolute": {"Path(dest)"}, "append": {"binned", "declined", "found", "seen", "self._skipped", "skipped", "stores", "withheld"}, "astimezone": {"aware_utc(value)", "naive"},
+    "date": {"value", "here + timedelta(hours=12)"},
+    "get": {"_BUSY", "_IMPORTANCE", "_SAID_OFFLINE", "self._by_path"}, "group": {"m"}, "isoformat": {"ends", "first", "last", "starts"},
+    "lower": {"str(folder.Name)"}, "mkdir": {"dest.parent"}, "now": {"datetime"}, "pop": {"meeting"}, "replace": {"message_id", "utc", "value"},
     "split": {"str(field or '')[:50000]"}, "startswith": {"path", "str(message_class or '')"}, "strftime": {"local"},
     "strip": {"args[1]", "p", "str(info[2])", "str(message_id or '')", "str(mid or '')"}, "sub": {"re"},
-    "add": {"bins", "codes", "names", "trash"}, "sort": {"stores"}, "_item": {"self"}, "_scan": {"self"}, "folders": {"self"}, "__init__": {"super()"},
+    "add": {"bins", "codes", "names", "trash"}, "sort": {"stores"}, "_item": {"self"}, "_scan": {"self"}, "_calendar_folder": {"self"}, "folders": {"self"}, "__init__": {"super()"},
 }
 PYTHON_CALLS = set(PYTHON_CALLS_ON)
+FILLED = {name for call in ("append", "add", "sort", "pop") for name in PYTHON_CALLS_ON[call]} - {"meeting"}
 # What Outlook's objects are read for (and the methods above): any other name is something new of Outlook's.
 COM_NAMES = set(COM_CALLS) | {
-    "AllDayEvent", "BusyStatus", "Columns", "Count", "DefaultItemType", "End", "EndOfTable", "EntryID", "Folders",
+    "AllDayEvent", "BusyStatus", "Columns", "Count", "DefaultItemType", "DownloadState", "End", "EndInEndTimeZone", "EndOfTable", "EndUTC", "EntryID", "Folders",
     "GlobalAppointmentID", "IncludeRecurrences", "IsRecurring", "Items", "Location", "MeetingStatus", "Name", "OptionalAttendees",
-    "Organizer", "Parent", "RequiredAttendees", "Start", "StoreID", "Stores", "Subject",
+    "Organizer", "Parent", "RequiredAttendees", "ResponseStatus", "Sensitivity", "Start", "StartInStartTimeZone", "StartUTC", "StoreID",
+    "Stores", "Subject",
 }
 # Python's own attributes read in the file (of datetimes, exceptions, modules and this file's classes).
 PYTHON_NAMES = PYTHON_CALLS | set(PYTHON_CALLS_ON) | {
-    "__name__", "_by_path", "_folders", "_left_out", "args", "client", "cut_short", "entry_id", "ns", "parent", "path", "platform",
-    "store_id", "unreadable", "utc", "year",
+    "__name__", "_by_path", "_folders", "_left_out", "_skipped", "args", "client", "cut_short", "declined", "entry_id", "hour", "kind", "mailbox", "minute", "ns", "parent", "path", "platform",
+    "running", "store_id", "unread", "unreadable", "utc", "year",
 }
-READ_BY_NAME = {"ExchangeStoreType", "DisplayName", "hresult", "excepinfo", "args"}  # getattr(obj, "...", default)
+READ_BY_NAME = {"ExchangeStoreType", "ExchangeConnectionMode",  # how the account is connected: read-only in Outlook
+                "kind", "DisplayName", "hresult", "excepinfo", "args"}  # getattr(obj, "...", default)
 # Python's own functions it calls, besides its own, and the names it imports (none from pythoncom or win32com.client,
 # whose CastTo or CoCreateInstance reach Outlook past these lists).
-BUILTINS = {"any", "bool", "getattr", "isinstance", "len", "range", "set", "str", "super", "type"}
-IMPORTED = {"annotations", "contextmanager", "dataclass", "datetime", "timedelta", "timezone", "Path", "Iterator", "aware_utc"}
+BUILTINS = {"any", "bool", "getattr", "isinstance", "len", "max", "range", "set", "str", "super", "type"}
+IMPORTED = {"annotations", "contextmanager", "dataclass", "date", "datetime", "timedelta", "timezone", "Path", "Iterator", "aware_utc", "look"}
 DECORATORS = {"contextmanager", "dataclass", "property", "staticmethod"}
 # The modules it may import: none that reach a method by a name made up at run time (operator.methodcaller,
 # functools.partial, importlib).
 IMPORTS = {"__future__", "contextlib", "controller_inbox.clock", "dataclasses", "datetime", "pathlib", "pythoncom", "re", "sys", "typing",
-           "win32api", "win32com.client"}
+           # Whether Outlook runs, asked of Windows' list of programs: nothing of Outlook's is touched there.
+           "controller_inbox.outlook_found", "win32api", "win32com.client"}
 # Outlook's methods that change, send, open or close something: none may be on the lists above, in any case.
 WRITES = {
     "Save", "Delete", "Move", "MoveTo", "Copy", "CopyTo", "Display", "Send", "Close", "Reply", "ReplyAll", "Forward", "Quit",
@@ -124,6 +129,14 @@ def _not_read_only(source: str) -> list[str]:
                 call = item.context_expr
                 if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id in own):
                     found.append(f"line {line}: with {ast.unparse(call)}")
+        # The lists and sets of this file's own that are added to or sorted: named like one, an Outlook collection would
+        # take the same call ("names = folder.Folders", then "names.add(x)").
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and not (
+            isinstance(node.value, (ast.List, ast.Set, ast.Dict, ast.ListComp, ast.SetComp, ast.DictComp, ast.Constant, ast.Compare))
+            or (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name) and node.value.func.id == "set")
+        ):
+            found += [f"line {line}: {target.id} = {ast.unparse(node.value)}" for target in _targets(node)
+                      if isinstance(target, ast.Name) and target.id in FILLED and node.value is not None]
         for target in _targets(node):
             # The one property set: the calendar's list of items is told to list each occurrence of a repeating
             # meeting. It is a setting of the list CloseDesk asked for, not of anything kept in Outlook.
@@ -171,6 +184,7 @@ def test_the_read_only_check_catches_what_isnt_a_read():
         "with item:\n        pass", "from pythoncom import CoCreateInstance\n    CoCreateInstance(name)",
         "from win32com.client import CastTo\n    CastTo(item, 'MailItem')", "from datetime import datetime as Delete",
         "item.replace('a', 'b')", "items.get(1)", "folder.Items.sort()",
+        "names = folder.Folders\n    names.add('New')", "stores = folder.Items\n    stores.sort('[Start]')", "found = item.Attachments",
     ):
         assert _not_read_only(f"def f(item, app, folder, namespace, explorer, name):\n    {bad}\n"), bad
     assert _not_read_only("def f(self):\n    self._folders = []\n    self._by_path['x'] = 1\n    for self.path in []:\n        pass\n") == []
@@ -196,7 +210,7 @@ def test_only_the_reader_talks_to_outlook():
 
 # OutlookSession's own handles on Outlook's objects: reached from another file, a write there
 # ("session.ns.GetItemFromID(...).UnRead = False") would escape the checks above, which read only outlook_desktop.py.
-COM_HANDLES = {"ns", "_by_path", "_item", "_scan", "_folders"}
+COM_HANDLES = {"ns", "_by_path", "_item", "_scan", "_folders", "_calendar_folder"}
 
 
 def _reaches_outlook_objects(source: str) -> list[str]:
@@ -300,7 +314,8 @@ class Table(ReadOnly):
         row = self._rows[self._at]
         object.__setattr__(self, "_at", self._at + 1)
         assert list(self.Columns.names) == list(outlook_desktop._COLUMNS)
-        return Row((*row, "")[: len(outlook_desktop._COLUMNS)])  # a row written without its subject has none
+        # A row written without its subject has none; without its time in UTC, only the computer's clock reading.
+        return Row((*row, *("", None)[len(row) - 7 :]))
 
 
 class Item(ReadOnly):
@@ -554,7 +569,14 @@ def test_the_automatic_sync_never_starts_outlook(monkeypatch):
 
 
 class Appointment(ReadOnly):
-    def __init__(self, subject, start, end, *, all_day=False, recurring=False, status=1, gid="G1", busy=2):
+    """An AppointmentItem: its times on this computer's clock (Start), in UTC (StartUTC) and in the time zone it was
+    set up in (StartInStartTimeZone), all as pywin32 hands them over, labelled UTC."""
+
+    def __init__(self, subject, start, end, *, all_day=False, recurring=False, status=1, gid="G1", busy=2, sensitivity=0, response=3,
+                 utc=None, there=None):
+        self.StartUTC, self.EndUTC = utc or [value.replace(tzinfo=None).astimezone(timezone.utc) for value in (start, end)]
+        self.StartInStartTimeZone, self.EndInEndTimeZone = there or (start, end)
+        self.Sensitivity, self.ResponseStatus = sensitivity, response
         self.Subject, self.Start, self.End, self.AllDayEvent = subject, start, end, all_day
         self.Location, self.Organizer = "Board room", "Maya Chen"
         self.RequiredAttendees, self.OptionalAttendees = "Maya Chen; Priya Raman", ""
@@ -709,3 +731,107 @@ def test_an_error_while_the_calendar_is_listed_is_outlooks_error(outlook):
     with pytest.raises(OutlookError) as caught:
         session.calendar(datetime(2026, 10, 5, tzinfo=timezone.utc), datetime(2026, 11, 30, tzinfo=timezone.utc))
     assert str(caught.value) == outlook_desktop.BUSY
+
+
+class _Private(Appointment):
+    """A private meeting: asking for what it is about fails the test."""
+
+    def __getattribute__(self, name):
+        if name in ("Subject", "Location", "Organizer", "RequiredAttendees", "OptionalAttendees") and object.__getattribute__(self, "_frozen"):
+            raise AssertionError(f"CloseDesk read the {name} of a private meeting")
+        return object.__getattribute__(self, name)
+
+
+WINDOW = (datetime(2026, 10, 5, tzinfo=timezone.utc), datetime(2026, 11, 30, tzinfo=timezone.utc))
+
+
+def _calendar_of(session, *appointments):
+    object.__setattr__(session.ns, "_defaults", {**session.ns._defaults, 9: CalendarFolder(CalendarItems(list(appointments)))})
+    return session.calendar(*WINDOW)
+
+
+@pytest.mark.parametrize("sensitivity", [2, 3])
+def test_of_a_private_meeting_only_its_time_is_read(outlook, sensitivity):
+    session, _items = outlook
+    found = _calendar_of(session, _Private("Severance talk", local(2026, 10, 6, 9), local(2026, 10, 6, 10), sensitivity=sensitivity, gid=""),
+                         Appointment("Dentist", local(2026, 10, 7, 9), local(2026, 10, 7, 10), sensitivity=1))
+    assert found.unreadable == 0 and [(m["private"], m.get("subject")) for m in found] == [(True, None), (False, "Dentist")]
+    assert not {"subject", "location", "organizer", "attendees"} & set(found[0]) and "Severance" not in str(found)
+
+
+def test_a_meeting_is_at_the_time_outlook_gives_in_utc(outlook):
+    # 1:30am comes twice on the night the clocks go back: this computer's clock alone doesn't say which.
+    session, _items = outlook
+    second = (local(2026, 11, 1, 6, 30), local(2026, 11, 1, 7))
+    [found] = _calendar_of(session, Appointment("Cutover", local(2026, 11, 1, 1, 30), local(2026, 11, 1, 2), utc=second))
+    assert (found["start"], found["end"]) == ("2026-11-01T06:30:00+00:00", "2026-11-01T07:00:00+00:00")
+
+
+def test_an_all_day_meeting_set_up_in_another_time_zone_is_its_own_days(outlook):
+    # A New York conference read in Los Angeles starts at 9pm the evening before on this computer's clock.
+    session, _items = outlook
+    there = (local(2026, 10, 7, 0), local(2026, 10, 9, 0))
+    abroad = Appointment("Conference", local(2026, 10, 6, 21), local(2026, 10, 8, 21), all_day=True, there=there)
+    # At midnight here is that day, whatever a time zone written wrongly on it says.
+    here = Appointment("Close day", local(2026, 10, 12, 0), local(2026, 10, 13, 0), all_day=True, gid="G2", there=(local(2026, 10, 11, 22), local(2026, 10, 12, 22)))
+    assert [(m["start"], m["end"]) for m in _calendar_of(session, abroad, here)] == [("2026-10-07", "2026-10-09"), ("2026-10-12", "2026-10-13")]
+
+
+def test_a_declined_meeting_outlook_still_lists_is_left_out(outlook):
+    session, _items = outlook
+    found = _calendar_of(session, Appointment("Vendor pitch", local(2026, 10, 6, 9), local(2026, 10, 6, 10), response=4, gid="G-no"),
+                         Appointment("AP standup", local(2026, 10, 6, 11), local(2026, 10, 6, 12), response=1, gid="G-yes"))
+    assert [m["subject"] for m in found] == ["AP standup"] and found.declined == ["G-no"]
+
+
+def test_another_mailboxs_calendar_is_read_by_its_name(outlook):
+    session, _items = outlook
+    theirs = CalendarFolder(CalendarItems([Appointment("Payment run", local(2026, 10, 6, 9), local(2026, 10, 6, 10))]))
+    ap_team = next(store for store in session.ns.Stores._items if store.DisplayName == "AP Team")
+    with pytest.raises(OutlookError, match="The calendar of AP Team couldn't be read"):
+        session.calendar(*WINDOW, mailbox="AP Team")  # a data file without a calendar
+    object.__setattr__(ap_team, "_bins", {9: theirs})
+    assert [m["subject"] for m in session.calendar(*WINDOW, mailbox="AP Team")] == ["Payment run"]
+    object.__setattr__(ap_team, "_bins", {9: None})
+    for mailbox in ("AP Team", "Closed since"):
+        with pytest.raises(OutlookError, match=f"The calendar of {mailbox} isn't open in Outlook"):
+            session.calendar(*WINDOW, mailbox=mailbox)
+
+
+def test_a_folder_outlook_wont_list_just_now_leaves_a_message_not_found_in_doubt():
+    """Its folder's subfolders weren't listed, and a message moved into one, given a new id, was taken for deleted."""
+    class Refused:
+        @property
+        def Count(self):
+            raise ComError(-2147467259, "Unspecified error", None, None)
+
+    inbox, archive = Folder("Inbox", "IN"), Folder("Archive", "AR")
+    object.__setattr__(archive, "Folders", Refused())
+    bins = {3: Folder("Deleted Items", "DEL"), 23: Folder("Junk Email", "JUNK")}
+    session = OutlookSession(Namespace([Store("S1", "Maya", Folder("root", "R", children=[inbox, archive]))], {6: inbox, **bins}, {}))
+    assert [info.path for info in session.folders()] == ["Inbox", "Archive"] and not session.left_out
+    with pytest.raises(OutlookError, match="isn't known yet"):
+        session.find_message("<a@b>")
+
+
+def test_a_message_outlook_has_only_the_start_of_is_not_copied_yet(tmp_path):
+    """Online with headers first, Outlook has the subject and sender of new mail before its text and files: copied then,
+    it was kept without them for good."""
+    item = Item(Folder("Inbox", "IN"))
+    object.__setattr__(item, "DownloadState", 0)
+    session = OutlookSession(Namespace([], {}, {"m1": item}))
+    with pytest.raises(OutlookError, match="only the start"):
+        session.save_copy("m1", "S1", tmp_path / "m1.msg")
+    assert item.saved == []
+    object.__setattr__(item, "DownloadState", 1)
+    session.save_copy("m1", "S1", tmp_path / "m1.msg")
+    assert len(item.saved) == 1
+
+
+def test_a_meeting_outlook_wont_hand_over_is_named(outlook):
+    session, _items = outlook
+    guarded = _Guarded("Board call", local(2026, 10, 7, 9), local(2026, 10, 7, 10), gid="G-board")
+    fine = Appointment("AP standup", local(2026, 10, 6, 9), local(2026, 10, 6, 9, 15), gid="G-standup")
+    object.__setattr__(session.ns, "_defaults", {**session.ns._defaults, 9: CalendarFolder(CalendarItems([fine, guarded]))})
+    found = session.calendar(datetime(2026, 10, 5, tzinfo=timezone.utc), datetime(2026, 11, 30, tzinfo=timezone.utc))
+    assert (found.unreadable, found.unread) == (1, ["G-board"])

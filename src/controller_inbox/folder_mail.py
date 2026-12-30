@@ -47,6 +47,8 @@ MESSAGE_SUFFIXES = {".msg", ".eml"}
 # Compared in lower case. Windows writes desktop.ini and Thumbs.db into folders; Office's "~$" lock files are
 # skipped by their prefix (``_files``).
 SKIP_NAMES = {".gitkeep", ".ds_store", "desktop.ini", "thumbs.db"}
+# What browsers call a file while they save it into the folder: left alone until it has its own name.
+HALF_SAVED = {".crdownload", ".part", ".partial", ".download", ".opdownload"}
 
 
 def ingest_folder(
@@ -63,30 +65,35 @@ def ingest_folder(
     ``report`` (when given) is filled with ``read``, ``already_read`` (same mail
     dropped again; only files it brings that aren't stored yet are added), ``failed`` rows, and ``waiting``
     (names of files left for a later run: still being copied in, or waiting for their message), which ``left``
-    says in words for the pages (``left_said``).
+    says in words for the pages (``left_said``). ``calendar`` says what a calendar file dropped in brought.
     A file that cannot be read moves to ``inbox/failed`` with a note, so it is
     not retried on every run. ``should_stop``: asked before each file, and before each page of a scan; the files left
     stay where they are for the next run.
     """
     settings.ensure_data_dir()
     report = report if report is not None else {}
-    report.update({"read": 0, "already_read": 0, "failed": [], "waiting": [], "left": ""})
+    report.update({"read": 0, "already_read": 0, "failed": [], "waiting": [], "left": "", "calendar": ""})
+    from controller_inbox import mail_zip
     from controller_inbox.pipeline import finish_filing
 
     finish_filing(store, settings, now=now)
     records = []
     seen: set[str] = set()
-    batches = collect_batches(settings, report["waiting"])
+    blocked: list[str] = []  # why CloseDesk couldn't keep a message's files, one for each message
+    stuck_read: list[str] = []  # read, and still in the drop folder: the move didn't happen
+    in_use = _half_saved(settings.inbox_incoming)  # being downloaded, or a zip still being copied in
+    dealt_with: list[Path] = []  # read, or named as unreadable: no longer waiting, wherever they are
+    whole = _take_zips_apart(store, settings, report, should_stop, in_use=in_use, blocked=blocked, stuck=stuck_read, dealt_with=dealt_with)
+    batches = [batch for batch in collect_batches(settings, report["waiting"]) if batch[0] not in whole]
     alone = list(report["waiting"])  # waiting for their message; what is added below is still in use
+    report["waiting"] += in_use
     reading = _BeingRead(store, settings)
     batches.sort(key=reading.last)  # what may take long comes after the rest, which stays in its order
     busy = _still_copying([file for path, sidecars in batches for file in (path, *sidecars)])
     sample_checked = False
     stopped = ""
-    blocked: list[str] = []  # why CloseDesk couldn't keep a message's files, one for each message
-    stuck_read: list[str] = []  # read, and still in the drop folder: the move didn't happen
+    calendars: list[tuple[str, int]] = []  # each calendar file dropped in by itself, and how many meetings it put there
     stuck_unread: list[str] = []  # the same, for files that couldn't be read
-    dealt_with: list[Path] = []  # read, or named as unreadable: no longer waiting, wherever they are
     for index, (path, sidecars) in enumerate(batches, start=1):
         if should_stop and should_stop():
             stopped = _stopped_said(len(batches) - index + 1, "You clicked Stop.")
@@ -121,6 +128,7 @@ def ingest_folder(
                 _file_away(store, settings, path, owned, raw.id if unplaced else "")
                 stuck_read += _still_in_place(owned)
                 dealt_with += owned
+                _note_calendar(store, path, existing.id if existing is not None else raw.id, calendars, now)
                 continue
             if raw.id in seen:
                 records = [item for item in records if item.id != raw.id]
@@ -174,12 +182,15 @@ def ingest_folder(
         if archived:
             record.source_path = str(archived)
         records.append(record)
+        _note_calendar(store, path, record.id, calendars, now)
         if existing is None:
             report["read"] += 1
         else:
             report["already_read"] += 1
     reading.end(whole=not stopped)
     _keep_stayed(store, dealt_with)
+    mail_zip.tidy(settings.inbox_incoming)
+    report["calendar"] = calendar_said(calendars, now)
     kept_out = _stopped_said(len(blocked), blocked[0]) if blocked else ""
     stuck = stuck_said(settings, stuck_read, stuck_unread)
     report["left"] = " ".join(filter(None, [kept_out, stopped, stuck, left_said(alone, report["waiting"][len(alone):])]))
@@ -188,6 +199,93 @@ def ingest_folder(
         # Not ``last_sync_at``: that is the Graph cursor, and a folder import must not move it.
         store.set_state("last_folder_ingest", stamp)
     return records
+
+
+def _take_zips_apart(
+    store: Store, settings: Settings, report: dict, should_stop: Callable[[], bool] | None, *, in_use: list[str], blocked: list[str], stuck: list[str],
+    dealt_with: list[Path],
+) -> set[Path]:
+    """Zips of saved emails become those emails (mail_zip.py). Returns the zips this run leaves where they are, each
+    named in one of the lists: still in use, kept out by the computer's own trouble, or taken apart and not moved (those
+    are ``dealt_with``: they don't wait to be read)."""
+    from controller_inbox import mail_zip
+
+    batches = collect_batches(settings)
+    zips = [path for path, beside in batches if path.suffix.lower() == ".zip" and not beside and path.is_relative_to(settings.inbox_incoming)]
+    if not zips:
+        return set()
+    taken = {path.stem.casefold() for path, _beside in batches if path.suffix.lower() in MESSAGE_SUFFIXES}
+    whole = _still_copying(zips)
+    in_use += sorted(path.name for path in whole)
+    for path in zips:
+        if path in whole:
+            continue
+        try:
+            left = mail_zip.unpack(path, settings.inbox_incoming, taken, should_stop)
+        except mail_zip.Stopped:
+            break  # the run stops at its first file, and says what is left
+        except OSError as exc:
+            log.warning("Couldn't take %s apart", path.name, exc_info=True)
+            whole.add(path)
+            if exc.filename == str(path) and isinstance(exc, PermissionError):
+                in_use.append(path.name)
+            else:
+                blocked.append(trouble.said(exc, settings.data_dir) or trouble.not_allowed(exc) or "Its emails couldn't be saved in the drop folder.")
+            continue
+        if left is None:
+            continue
+        if not left:
+            _archive(settings, [path])
+        else:
+            said = unread_files.NotForReading(mail_zip.left_said(left))
+            unread_files.note(store, path.name, said, _quarantine(settings, [path], said))
+            report["failed"].append({"file": path.name, "error": str(said)[:300], "moved": not path.exists()})
+        if path.exists():
+            whole.add(path)  # taken apart: not read as one file as well
+            dealt_with.append(path)
+            if not left:
+                stuck.append(path.name)
+    return whole
+
+
+def _half_saved(folder: Path) -> list[str]:
+    return [path.name for path in folder.glob("*") if path.suffix.lower() in HALF_SAVED and not path.name.startswith(".")]
+
+
+def _calendar_days(now: datetime | None) -> tuple[datetime, datetime]:
+    from controller_inbox import calendar_events
+
+    today = now or datetime.now(timezone.utc)
+    return today - calendar_events.WINDOW_BACK, today + calendar_events.WINDOW_AHEAD
+
+
+def _note_calendar(store: Store, path: Path, email_id: str, calendars: list[tuple[str, int]], now: datetime | None) -> None:
+    """How many meetings a calendar file has in the days around today: a repeating one counts once."""
+    from controller_inbox.fraud import attachments_locked
+
+    if path.suffix.lower() not in (".ics", ".vcs"):
+        return
+    try:
+        email = store.get_email(email_id)
+        if email is not None and not attachments_locked(email):
+            first, last = (f"{day:%Y-%m-%d}" for day in _calendar_days(now))
+            shown = {meeting.uid for meeting in store.email_meetings(email_id) if not meeting.cancelled and first <= meeting.start[:10] <= last}
+            calendars.append((path.name, len(shown)))
+    except sqlite3.Error:  # the calendar itself is read; only this line about it is missing
+        log.warning("Couldn't count the meetings of %s", path.name, exc_info=True)
+
+
+def calendar_said(calendars: list[tuple[str, int]], now: datetime | None = None) -> str:
+    """What the calendar files dropped in brought: "12 meetings from calendar.ics are on your calendar." """
+    said = []
+    if count := sum(found for _name, found in calendars):
+        said.append(f"{count:,} meeting{'' if count == 1 else 's'} from {_named_few([name for name, found in calendars if found])} "
+                    f"{'is' if count == 1 else 'are'} on your calendar.")
+    if none := [name for name, found in calendars if not found]:
+        first, last = _calendar_days(now)
+        said.append(f"{_named_few(none)} {'has' if len(none) == 1 else 'have'} no meeting from {first:%B} {first.day}, {first.year} to "
+                    f"{last:%B} {last.day}, {last.year}, so your calendar shows nothing new for those days.")
+    return " ".join(said)
 
 
 def _closedesks_own(exc: PermissionError, settings: Settings) -> bool:
@@ -1331,10 +1429,12 @@ def _standalone(path: Path) -> RawMessage:
         from controller_inbox import calendar_events
 
         try:
-            meetings = calendar_events.from_ics(data[:calendar_events.MAX_ICS_BYTES])
+            meetings = calendar_events.from_ics(data)
         except Exception:
             meetings = []
-        subject = next((meeting.subject for meeting in meetings if meeting.subject), "") or calendar_events.title_of(data) or subject
+        # A whole calendar, saved or exported, is titled by its own name.
+        whole = next((meeting.calendar for meeting in meetings if meeting.calendar), "") if len({meeting.uid for meeting in meetings}) > 1 else ""
+        subject = whole or next((meeting.subject for meeting in meetings if meeting.subject and not meeting.private), "") or calendar_events.title_of(data) or subject
     return RawMessage(
         id=file_id(data),
         subject=subject,
@@ -1393,9 +1493,17 @@ def _files(folder: Path) -> list[Path]:
         return []
     found = []
     for path in folder.rglob("*"):
-        if path.is_file() and path.name.lower() not in SKIP_NAMES and not path.name.startswith((".", "~$")):
+        if path.is_file() and path.name.lower() not in SKIP_NAMES and not path.name.startswith((".", "~$")) and not _being_saved(path, folder):
             found.append(path)
     return sorted(found)
+
+
+def _being_saved(path: Path, folder: Path) -> bool:
+    """Whether a browser is still saving this file. Firefox keeps an empty file of its name beside "<name>.part", and
+    Safari a folder "<name>.download" with the file in it."""
+    if any(Path(part).suffix.lower() in HALF_SAVED for part in path.relative_to(folder).parts):
+        return True
+    return path.with_name(path.name + ".part").exists()
 
 
 def _split_address(raw: str) -> tuple[str, str]:

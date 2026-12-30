@@ -95,6 +95,11 @@ export async function postJSON(path, body = {}, { signal, keepalive } = {}) {
   }
 }
 
+/** Files, sent as a form sends them (``body`` is a FormData, whose type the browser writes itself). */
+export async function postFiles(path, body) {
+  return handle(await send(path, { method: "POST", headers: PAGE, body, credentials: "same-origin" }));
+}
+
 /** A streamed POST: calls onEvent for each line of newline-delimited JSON. */
 export async function postStream(path, body, onEvent, { signal } = {}) {
   const response = await send(path, {

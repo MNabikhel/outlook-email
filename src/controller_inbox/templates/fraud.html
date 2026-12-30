@@ -24,8 +24,9 @@
     {% with shown = flagged | length, part = "#flagged" %}{% include "_pages.html" %}{% endwith %}
   </div>
   {% else %}
-  <p class="muted">Nothing is flagged right now.</p>
+  <p class="muted">Nothing is flagged {{ 'so far' if checking else 'right now' }}.</p>
   {% endif %}
+  {% if checking %}<p class="warn-box">{{ checking }}</p>{% endif %}
   <p class="lede">Before you pay or change anything, phone the sender on a number you already have. Until you answer the fraud check of a held email, nothing on it is processed and its files stay locked.</p>
   <details class="coding-how">
   <summary>Why an email is held, or marked Caution</summary>

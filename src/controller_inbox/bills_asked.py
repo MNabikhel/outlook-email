@@ -533,6 +533,8 @@ def _those_noted(store: Store, settings: Settings, rows: list[dict[str, Any]], v
         out.lines.append(f"{others} more {'is' if others == 1 else 'are'}, at another time: {all_of} {'it' if others == 1 else 'them'}.")
     if not fits:
         out.lines.append(f"It says so only where at least {usual._COUNTS[usual.ENOUGH]} earlier bills of the same vendor are in the mail, and not of a bill that says itself why (a deposit, a yearly fee) or that a colleague passed on. This isn't a check for fraud.")
+    if fraud.model_waits(store):
+        out.lines.append(f"{fraud.STILL_CHECKING}: a bill isn't compared with mail that isn't checked yet, so this may still change.")
     out.rows = fits
     for row in fits:
         every = usual.charged(store, settings, row["vendor_key"], row["id"])
@@ -598,6 +600,8 @@ def _each_compared(store: Store, settings: Settings, rows: list[dict[str, Any]],
             out.lines += [_with_line(row, line) for row, line in some]
     if len(shown) > MOST:
         out.lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
+    if fraud.model_waits(store):
+        out.lines.append(f"{fraud.STILL_CHECKING}: a bill isn't compared with mail that isn't checked yet, so this may still change.")
     out.lines.append("Only the sum is compared: this isn't a check for fraud.")
 
 
@@ -1398,7 +1402,7 @@ def owes_answer(note: str, listed, sources: list[EmailRecord], numbers: dict[str
 
 def beside(store: Store, settings: Settings, emails: list[EmailRecord], today: date) -> dict[str, list[dict[str, Any]]]:
     """How the bills of the emails an answer uses stand, by email: those on hold, with an OK, with figures that don't
-    match, or named by a held email, payable in parts, with a credit, or not added up (replaced, another copy)."""
+    match, or named by a held email, payable in parts, with a credit, in a payment run, or not added up (replaced, another copy)."""
     from controller_inbox.fraud import attachments_locked
 
     ids = store.bringing_invoices([email.id for email in emails if email.source not in ("chat", "calendar") and not attachments_locked(email)])
@@ -1418,7 +1422,7 @@ def beside(store: Store, settings: Settings, emails: list[EmailRecord], today: d
         if theirs and row is theirs[0]:
             each = ", ".join(f"{one['amount_label']} due {day_words(one['due'], date.fromisoformat(one['due']))}" for one in sorted(theirs, key=lambda one: one["due"]))
             row = {**row, "in_parts": each}
-        if row["hold"] or row["ok"] or row["check"] or row["warned"] or row.get("in_parts") or row["credit"] or not row["counted"] and row["note"]:
+        if row["hold"] or row["ok"] or row["check"] or row["warned"] or row.get("in_parts") or row["credit"] or row.get("in_run") or not row["counted"] and row["note"]:
             out.setdefault(row["id"], []).append(row)
     return out
 
@@ -1456,7 +1460,7 @@ def said_of(rows: list[dict[str, Any]]) -> str:
     """How the bills of one email stand, in the page's words: "SE-2201: On hold: you, Dec 21: short shipped"."""
     out = []
     for row in rows:
-        said = [f"payable in parts: {row['in_parts']}" if row.get("in_parts") else "", row["check"], "" if row["counted"] else row["note"], bills.WARNED if row["warned"] else "",
+        said = [f"payable in parts: {row['in_parts']}" if row.get("in_parts") else "", row["check"], "" if row["counted"] else row["note"], bills.WARNED if row["warned"] else "", bills.run_said(row.get("in_run", 0)),
                 *(one["line"].rstrip(".") for one in (row["hold"], row["ok"], row["credit"]) if one)]
         name = row["invoice"] or row["pay_app"]
         out.append((f"{name}: " if name else "") + "; ".join(part for part in said if part))

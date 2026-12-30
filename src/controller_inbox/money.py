@@ -283,15 +283,15 @@ def symbol_for(currency: str) -> str:
 
 # Money with no smaller part in use: yen, won, dong, Chilean pesos, Icelandic kronur, Iraqi dinars. "¥" may be yuan, so a figure with
 # cents keeps them.
-_NO_CENTS = {"¥", "JPY ", "KRW ", "VND ", "CLP ", "ISK ", "IQD "}
-_IN_THOUSANDTHS = {f"{code} " for code in THREE_DECIMALS}
+NO_CENTS = {"¥", "JPY ", "KRW ", "VND ", "CLP ", "ISK ", "IQD "}
+IN_THOUSANDTHS = {f"{code} " for code in THREE_DECIMALS}
 
 
 def fmt_money(value: float | Decimal | int | None, *, symbol: str = "$") -> str:
     """An amount as the page and messages show it: "$4,210.00", a credit "-$450.00"; nothing for no amount."""
     if value is None:
         return ""
-    places = 0 if symbol in _NO_CENTS and value == int(value) else 3 if symbol in _IN_THOUSANDTHS else 2
+    places = 0 if symbol in NO_CENTS and value == int(value) else 3 if symbol in IN_THOUSANDTHS else 2
     return f"-{symbol}{-value:,.{places}f}" if value < 0 else f"{symbol}{value:,.{places}f}"
 
 

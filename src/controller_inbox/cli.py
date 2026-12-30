@@ -834,6 +834,8 @@ def _print_overnight(result: dict) -> None:
         print(f"Could not read {row['file']}: {row['error']}{moved}")
     if result.get("files_left"):
         print(result["files_left"])
+    if result.get("calendar_note"):
+        print(result["calendar_note"])
     if result.get("model_note"):
         print(result["model_note"])
     if result["waiting_on_bionic"]:
@@ -998,6 +1000,8 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
         job.start(lambda progress: startup(progress, lambda: job.stopping), about={"kind": "startup", "auto": True})
     # Automatic Outlook sync while the dashboard is open (Settings → Sync inbox).
     app.state.start_outlook_sync()
+    # Files put into the drop folder while CloseDesk is open are read by themselves (drop_watch.py).
+    app.state.drop_watch.start()
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     # Beside a start's reading, only once that is past what both of them do.

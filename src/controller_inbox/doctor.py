@@ -315,7 +315,7 @@ def _python() -> Check:
 def _optional(settings, *, database: bool = True) -> list[Check]:
     import importlib.util
 
-    from controller_inbox import ocr, outlook_desktop, vision
+    from controller_inbox import ocr, outlook_desktop, outlook_found, vision
 
     found = []
     engine = ocr.engine_name()
@@ -338,7 +338,10 @@ def _optional(settings, *, database: bool = True) -> list[Check]:
     if importlib.util.find_spec("camelot") is None:
         found.append(Check(NOTE, "PDF tables: read by the built-in reader only (the second reader, Camelot, isn't installed)"))
     if sys.platform == "win32":
+        here = outlook_found.look()  # looked up in Windows: Outlook isn't opened
         why = outlook_desktop.available()
+        if here.windows and (not here.classic or here.blocked or here.set_up is False):
+            why = " ".join(filter(None, outlook_found.say(here)))
         if why or database:  # when it was last synced is read from the database
             found.append(Check(NOTE, f"Classic Outlook: {why}") if why else _outlook_sync(settings))
     try:
@@ -373,12 +376,15 @@ def _outlook_sync(settings) -> Check:
         apply_saved_timezone(settings, store)  # the time zone chosen in Setup, as the app shows times
         cfg = outlook_sync.config(store)
         last = store.get_state(outlook_sync.LAST_SYNC_KEY) or ""
-        calendar = store.get_state(outlook_sync.CALENDAR_LAST_KEY) or ""
+        seen = outlook_sync.calendar_seen(store)
+        calendar = seen.isoformat() if seen else ""
         failed = outlook_sync.last_failure(store)
     except Exception:
         return Check(OK, "Classic Outlook: can be read on this computer")
     if not cfg["consent"]:
         return Check(OK, "Classic Outlook: can be read on this computer; not connected (Settings, Sync inbox)")
+    if failed and failed["kind"] == "offline":  # the sync did work; Outlook itself gets no new mail
+        return Check(NOTE, f"Classic Outlook: connected, last synced {format_when(last, settings.tz)}. {failed['error']}")
     if failed:
         # As Settings, Sync inbox says it: the syncs keep not working, and the time given is of the last that did.
         worked = f"last worked {format_when(last, settings.tz)}" if last else "no sync has worked yet"

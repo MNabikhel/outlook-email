@@ -64,6 +64,7 @@
       {% endif %}
     </p>
   </div>
+  <button type="button" class="ghost" data-action="add-mail-files" data-icon="plus" title="Or drop them anywhere on the page">Add mail files</button>
   <form method="post" action="/process">
     <button type="submit" data-icon="refresh" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
   </form>

@@ -68,6 +68,7 @@ _CHECKS = memo.LRU(1_000)
 _WORKING = threading.RLock()
 _MARKING = threading.Lock()
 HELD_NAMES = "A held email names them"
+CHECKING = f"{fraud.STILL_CHECKING}: what is missing, late or open here may still change."
 
 
 def opens_on(today: date) -> date:
@@ -120,8 +121,23 @@ def board(store: Store, settings: Settings, today: date, month: date | None = No
                 if word:
                     _PAGES.put(key, kept)
     page = pickle.loads(kept)
+    _as_they_stand(store, page)
     _with_marks(store, page)
     return page
+
+
+def _as_they_stand(store: Store, page: dict[str, Any]) -> None:
+    """What no change of the mail or of a mark tells, looked up each time the page is asked for: ``stands`` of a bill or an
+    email that isn't checked for payment fraud yet, or is in an open payment run, and the same of the bills only counted."""
+    runs, only_to_pay = bills.in_runs(store), page.pop("only_to_pay")
+    rows = [row for _section, row in rows_of(page) if row["kind"] in ("late", "open")]
+    unchecked = bills.said_unchecked(store, {*(row["email_id"] for row in rows), *(email_id for email_id, _bill in only_to_pay)})
+    for row in rows:
+        in_run = runs.get((row["email_id"], row["bill"]), 0) if row["bill"] else 0
+        row["stands"] = ". ".join(part for part in (bills.run_said(in_run), unchecked.get(row["email_id"], "")) if part)
+    page["to_pay_in_run"] = sum(1 for one in only_to_pay if one in runs)
+    page["to_pay_unchecked"] = sum(1 for email_id, _bill in only_to_pay if email_id in unchecked)
+    page["checking"] = CHECKING if fraud.model_waits(store) else ""
 
 
 def ready(store: Store, settings: Settings, today: date) -> None:
@@ -142,7 +158,8 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date, word
     page, sent = pickle.loads(kept(store, _FROM_MAIL, goes_by, word, make))
     if not page["empty"]:
         end = billing_period.month_last(month)
-        page["open"], page["to_pay"], page["to_pay_said"] = _open(store, settings, month, end, today, sent, bills.held_near(store), mail, word)
+        page["open"], page["only_to_pay"], page["to_pay_said"] = _open(store, settings, month, end, today, sent, bills.held_near(store), mail, word)
+        page["to_pay"] = len(page["only_to_pay"])
     return page
 
 
@@ -170,7 +187,7 @@ def _from_mail(store: Store, settings: Settings, today: date, month: date, ours:
         "after": f"{_next(month):%Y-%m}" if month < now else "", "after_label": f"{_next(month):%B}" if month < now else "",
         "empty": not days, "read_to": "", "held": 0, "too_little": "", "stops": "", "not_yet": "", "unread": [],
         "expected": [], "waiting": [], "unsure": [], "statements": [], "late": [],
-        "open": [], "to_pay": 0, "to_pay_said": 0, "off": [], "later": f"{_short(end + timedelta(days=1))}",
+        "open": [], "only_to_pay": [], "to_pay": 0, "to_pay_said": 0, "off": [], "later": f"{_short(end + timedelta(days=1))}",
     }
     if not days:
         return page, []
@@ -334,7 +351,7 @@ def _expected_row(found: monthly_bills.Expected, today: date) -> dict[str, Any]:
 def _row(kind: str, email_id: str, bill: str, vendor: str, **more: Any) -> dict[str, Any]:
     return {
         "kind": kind, "email_id": email_id, "bill": bill, "vendor": vendor, "number": "", "amount": None, "amount_label": "", "currency": "", "day": "", "came": "", "why": "", "usual": "", "due": "",
-        "earlier": [], "refs": [], "names": [], "told_by": [], "held_names": False, "ticked": False, "ticked_at": "", "note": "", "changed": "", **more,
+        "earlier": [], "refs": [], "names": [], "told_by": [], "held_names": False, "stands": "", "ticked": False, "ticked_at": "", "note": "", "changed": "", **more,
     }
 
 
@@ -410,11 +427,12 @@ def _for_month(one: Bill, month: date, end: date) -> tuple[int, str]:
 # Still open ------------------------------------------------------------------------------------------------------
 
 
-def _open(store: Store, settings: Settings, month: date, end: date, today: date, sent: list[str], near: Any, mail: str, word: str) -> tuple[list[dict[str, Any]], int, int]:
-    """The groups of what still waits, and how many bills of the month only wait to be paid, and of how many of those
+def _open(store: Store, settings: Settings, month: date, end: date, today: date, sent: list[str], near: Any, mail: str, word: str) -> tuple[list[dict[str, Any]], list[tuple[str, str]], int]:
+    """The groups of what still waits, and which bills of the month only wait to be paid, and of how many of those
     something was written that may mean they are paid, credited, cancelled or replaced. ``mail`` and ``word`` as in
     ``_worked_out``."""
-    to_pay = written = 0
+    to_pay: list[tuple[str, str]] = []
+    written = 0
     groups: dict[str, list[dict[str, Any]]] = {key: [] for key, _label in OPEN_GROUPS}
     shown: set[str] = set()
     for group in bills.board(store, settings, today)["groups"]:
@@ -433,7 +451,7 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
                 where = "hold" if bill["hold"] else "no_amount" if bill["amount"] is None else "no_due"
                 groups[where].append(_bill_row(bill, ". ".join([*([bill["hold"]["line"]] if bill["hold"] else []), *missing])))
             else:
-                to_pay += 1
+                to_pay.append((bill["id"], bill["key"]))
                 written += bool(bill["credit"] or bill["wrote"] or bill.get("cancelled") or bill.get("paid_word") or bills.REPLACES in bill["note"])
     waiting = [task for task in store.statement_tasks()]
     mine = {task["email_id"] for task in waiting}
@@ -648,7 +666,7 @@ def _mark(store: Store, settings: Settings, today: date, month: str, which: str,
 def view(page: dict[str, Any]) -> dict[str, Any]:
     """The page as both views show it: its lines, and its sections with their rows and what is folded under them."""
     name = page["name"]
-    top = [page["stops"]] if page["stops"] else []
+    top = [said for said in (page["checking"], page["stops"]) if said]
     unread = [{"email_id": one["email_id"], "label": one["label"], "day": one["day"]} for one in page["unread"]]
     expected = {
         "key": "expected", "title": "Expected but not here", "rows": _shown(page["expected"]),
@@ -669,6 +687,10 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
     to_pay = f"{n} bill{'' if n == 1 else 's'} that came in {name} only {'waits' if n == 1 else 'wait'} to be paid, and {'is' if n == 1 else 'are'} not listed here." if n else ""
     if said := page["to_pay_said"]:
         to_pay += f" Mail about {said} of them speaks of paying, a credit, a cancellation or a replacement: check {'it' if said == 1 else 'those'} first."
+    if some := page["to_pay_in_run"]:
+        to_pay += f" {some} of them {'is' if some == 1 else 'are'} in a payment run that isn't marked paid."
+    if some := page["to_pay_unchecked"]:
+        to_pay += f" {some} of them {'is' if some == 1 else 'are'} not checked for payment fraud against all your mail: Bills to pay says which."
     still = {
         "key": "open", "title": "Still open", "rows": [], "about": f"What came in {name} and waits." if page["open"] else "", "empty": f"Nothing {'else ' if n else ''}from {name} is still open.", "unread": [], "to_pay": to_pay,
         "folds": [{**_fold(group["key"], group["label"], "", group["rows"]), "open": not group["fold"]} for group in page["open"]],
@@ -696,7 +718,7 @@ def _shown(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         facts = [row["number"], f"came {row['came']}" if row["came"] else "", row["usual"]]
         name = " ".join(part for part in (row["vendor"], row["number"]) if part)
         out.append({
-            "item": row["item"], "place": place(row["item"]), "vendor": row["vendor"], "email_id": row["email_id"] if one else "", "facts": " \u00b7 ".join(part for part in facts if part), "amount": row["amount_label"], "why": row["why"], "changed": row["changed"],
+            "item": row["item"], "place": place(row["item"]), "vendor": row["vendor"], "email_id": row["email_id"] if one else "", "facts": " \u00b7 ".join(part for part in facts if part), "amount": row["amount_label"], "why": row["why"], "stands": row["stands"], "changed": row["changed"],
             "held_names": HELD_NAMES if row["held_names"] else "", "earlier": row["earlier"], "earlier_said": {3: "Last three", 4: "Last four"}.get(len(row["earlier"]), "Last ones") + (" came" if row["kind"] == "statement" else ""),
             "ticked": row["ticked"], "note": row["note"], "said": f"{name}, {row['why'][:1].lower() + row['why'][1:]}" if one and row["why"] else f"{name}, not here" if not one else name,
         })
@@ -716,6 +738,6 @@ def as_csv(page: dict[str, Any]) -> str:
         earlier = "; ".join(f"{one['date']} {one['label']}" if one["label"] != one["day"] else one["date"] for one in row["earlier"])
         writer.writerow([
             page["month"], section, cell(row["vendor"]), cell(row["number"]), "" if row["amount"] is None else in_figures(row["amount"], row["currency"]), (row["currency"] or "USD") if row["amount"] is not None else "",
-            row["day"], row["due"], cell(earlier), cell(". ".join(part for part in (row["why"], row["changed"], HELD_NAMES if row["held_names"] else "") if part)), "yes" if row["ticked"] else "no", row["ticked_at"], cell(row["note"]), row["email_id"],
+            row["day"], row["due"], cell(earlier), cell(". ".join(part for part in (row["why"], row["stands"], row["changed"], HELD_NAMES if row["held_names"] else "") if part)), "yes" if row["ticked"] else "no", row["ticked_at"], cell(row["note"]), row["email_id"],
         ])
     return buf.getvalue()

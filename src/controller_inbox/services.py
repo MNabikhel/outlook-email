@@ -13,7 +13,10 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable
 from datetime import date, datetime
+from functools import wraps
+from typing import Any, TypeVar
 
 from controller_inbox import cost_codes, fraud, memo, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
@@ -80,6 +83,11 @@ def meetings_on(store: Store, settings: Settings, first: date, last: date) -> li
     # have written some after they were cleared.
     meetings = calendar_events.with_cautions(store, store.meetings_between(start, end, outlook=outlook_sync.calendar_on(store)))
     return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if _meeting_overlaps(meeting, first, last)]
+
+
+def own_meetings(meetings: list[dict]) -> list[dict]:
+    """Those (as ``meetings_on`` gives them) that are the user's: not on a calendar shared with them."""
+    return [meeting for meeting in meetings if not (meeting.get("source") == "outlook" and meeting.get("calendar"))]
 
 
 def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
@@ -301,7 +309,7 @@ def mail_mark(store: Store, settings: Settings) -> str:
     as it was written (static/app.js: followDay)."""
     from controller_inbox.folder_mail import waiting_files
 
-    return hashlib.sha256(repr([store.marker(), coding_counts(store, settings), waiting_files(store, settings)]).encode()).hexdigest()[:12]
+    return hashlib.sha256(repr([store.marker(), fraud.model_waits(store), coding_counts(store, settings), waiting_files(store, settings)]).encode()).hexdigest()[:12]
 
 
 def coding_counts(store: Store, settings: Settings) -> dict:
@@ -350,6 +358,23 @@ def mark_done(store: Store, email_id: str, done: bool) -> int:
     return store.set_done(email_id, done)
 
 
+T = TypeVar("T")
+
+# What is said about a bill is worked out from the others of its email, or of its payment run, and then written: one
+# change at a time, or two windows miss what the other just did.
+BILLS_LOCK = threading.RLock()
+
+
+def one_at_a_time(change: Callable[..., T]) -> Callable[..., T]:
+    @wraps(change)
+    def alone(*args: Any, **named: Any) -> T:
+        with BILLS_LOCK:
+            return change(*args, **named)
+
+    return alone
+
+
+@one_at_a_time
 def keep_to_pay(store: Store, email_id: str) -> list[str]:
     """An email marked done brings a bill that is entered and not paid: it isn't done any more, so its bill is to pay
     again, and the tasks closed with it stay done, as when they are ticked one by one. Which tasks those are."""
@@ -368,6 +393,7 @@ def keep_to_pay(store: Store, email_id: str) -> list[str]:
     return closed
 
 
+@one_at_a_time
 def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: str, today: date) -> dict:
     """One bill of Bills to pay marked "done" or "not_bill" (a receipt, a quote, an invoice of our own), or put back
     (""). ``bill`` is which of the email's (its ``key``; "" when it has one).
@@ -388,8 +414,8 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     found = {one.key: one for one in bills.of_email(store, settings, email, today)}
     bill = bill or (next(iter(found)) if len(found) == 1 else "")
 
-    def close(key: str, how: str) -> int:
-        return store.mark_bill(email_id, key, how, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
+    def close(key: str, how: str, at: str = "") -> int:
+        return store.mark_bill(email_id, key, how, at=at, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
 
     marks = store.bill_marks([email_id]).get(email_id, {})
     if WHOLE_EMAIL in marks and WHOLE_EMAIL not in found:  # marked before its files were read as invoices
@@ -404,12 +430,12 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     others = [key for key in found if key != bill]
     if not mark:
         tasks = 0
-        if store.is_done(email_id):
+        if at := store.done_day(email_id):
             tasks = store.set_done(email_id, False)
             email = store.get_email(email_id) or email
             for key in others:
                 if key not in marks:
-                    close(key, "done")  # marked done with the email: only this one is to pay again
+                    close(key, "done", at)  # marked done with the email: only this one is to pay again
         tasks += store.unmark_bill(email_id, bill)
         _settle_pay_app(store, settings, email_id)
         return {"mark": "", "email_done": False, "tasks": tasks, "left": 0}
@@ -451,6 +477,7 @@ def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
         payapp.settle(store, settings, email)
 
 
+@one_at_a_time
 def mark_paying(
     store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
     *, who: str = "", day: str = "", reason: str = "", note_id: str = "",
@@ -546,24 +573,31 @@ OLD_CLEARED = "old_bills_cleared"
 
 
 def old_bills_cleared(store: Store, today: date) -> list[dict[str, str]]:
-    """Those of them that are still done: one you have put back or marked otherwise since is left as it is."""
+    """Those of them that are still done as they were marked then: one you have put back or marked otherwise since is left
+    as it is, also when it was marked done again, by hand or by a payment run."""
     try:
         kept = json.loads(store.get_state(OLD_CLEARED) or "{}")
     except ValueError:
         return []
     if kept.get("day") != today.isoformat():
         return []
-    marks = store.bill_marks([one["id"] for one in kept["bills"]])
+    since = _done_since(store, kept["bills"])
+    return [one for one, at in zip(kept["bills"], since) if at and one.get("at", at) == at]
 
-    def done(one: dict) -> bool:
-        mark = marks.get(one["id"], {}).get(one["bill"], {}).get("mark")
-        return mark == "done" or mark is None and store.is_done(one["id"])
 
-    return [one for one in kept["bills"] if done(one)]
+def _done_since(store: Store, marked: list[dict[str, str]]) -> list[str]:
+    """When each of these bills was marked done, by itself or with its email; "" for one that isn't."""
+    marks = store.bill_marks([one["id"] for one in marked])
+    out = []
+    for one in marked:
+        mark = marks.get(one["id"], {}).get(one["bill"])
+        out.append(store.done_day(one["id"]) if mark is None else mark["at"] if mark["mark"] == "done" else "")
+    return out
 
 
 def keep_old_bills(store: Store, marked: list[dict[str, str]], today: date) -> None:
-    before = [one for one in old_bills_cleared(store, today) if one not in marked]
+    marked = [{**one, "at": at} for one, at in zip(marked, _done_since(store, marked)) if at]
+    before = [one for one in old_bills_cleared(store, today) if (one["id"], one["bill"]) not in {(new["id"], new["bill"]) for new in marked}]
     store.set_state(OLD_CLEARED, json.dumps({"day": today.isoformat(), "bills": [*before, *marked]}))
 
 

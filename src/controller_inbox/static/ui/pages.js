@@ -325,8 +325,8 @@ export function meetingsCard(meetings) {
 }
 
 /* The same two numbers as the side bar (held) and the emails' own notes (caution): mail the user cleared is neither. */
-function flaggedSaid({ held, caution }) {
-  if (!held && !caution) return "Nothing is flagged right now.";
+function flaggedSaid({ held, caution }, checking) {
+  if (!held && !caution) return checking ? "Nothing is flagged so far." : "Nothing is flagged right now.";
   if (!held) return `${plural(caution, "email")} to double-check before paying.`;
   return `${plural(held, "email")} held right now${caution ? `, ${caution} more to double-check` : ""}.`;
 }
@@ -340,7 +340,8 @@ export function fraudView(data) {
     h(
       "div",
       { class: "page-inner" },
-      h("h1", { class: "page-title" }, flaggedSaid(data.counts)),
+      h("h1", { class: "page-title" }, flaggedSaid(data.counts, data.checking)),
+      data.checking ? h("p", { class: "note" }, data.checking) : null,
       data.counts.all > data.flagged.length ? h("p", { class: "muted small" }, `The list shows the first ${data.flagged.length} of ${data.counts.all}.`) : null,
       h("p", { class: "lede" }, "Before you pay or change anything, phone the sender on a number you already have. Until you answer the fraud check of a held email, nothing on it is processed and its files stay locked."),
       h(
@@ -585,6 +586,9 @@ function retainageHeld(data) {
   );
 }
 
+/** The way to choose bills to pay together, and to the runs made before (pay_run.js). */
+const payRunLink = () => h("p", { class: "row-actions bills-run" }, h("a", { class: "btn btn-sm", href: "/app/pay-run", dataset: { nav: "" } }, "Make a payment run"));
+
 /** Just after a start, with very many bills: the notes on unusual amounts come once the earlier bills are read. */
 const stillComparing = (data) =>
   data.compared === false ? h("p", { class: "muted small bills-comparing" }, "CloseDesk is still comparing these bills with what each vendor billed before. A note then shows on any that is not the usual amount.") : null;
@@ -592,7 +596,7 @@ const stillComparing = (data) =>
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), stillComparing(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), stillComparing(data), askWhich(data, pay), billWeeks(data, show), payRunLink(), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -618,6 +622,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
       h("h1", { class: "page-title" }, billsTotal(data)),
       holdSaid(data),
       billWeeks(data, show),
+      payRunLink(),
       notes,
       discountsSaid(data),
       stillComparing(data),

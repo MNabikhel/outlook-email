@@ -65,7 +65,13 @@ GROUPS = (
 
 APART = ("hold", "old")  # not in the total owed: each has its own sum
 
+# Its email came with a reading of Outlook that isn't through (``fraud.not_checked_yet``): it may be held by the end of it.
+UNCHECKED = f"Not checked for payment fraud yet: {fraud.STILL_CHECKING}. Don't pay it before that is done"
+# Or with one you ended by disconnecting: nothing more is coming to compare it with.
+PART_READ = "Compared only with the mail that was here when you disconnected Outlook: check a vendor you don't know by phone"
 WARNED = "A held email names this invoice: don't use bank details from it"
+# A colleague's copy of an email held as possible payment fraud: what it asks to be paid is what the held one asks.
+PASSES_HELD = "It passes on an email held as possible payment fraud: not added up"
 # A vendor's "when is this paid?" about an invoice that isn't here: what they say is owed is not lost.
 ONLY_ASKED = "They ask when it is paid, and this email doesn't bring the invoice"
 DIFFERENT_AMOUNT = "Same invoice number as another bill, with a different amount"
@@ -120,6 +126,8 @@ _REPLACES = when_used(
     r"(?:(?:invoice|bill)\s+)?(?:(?:number\b|\#)\s{0,3})?((?<![\w-])[a-z]{0,8}-?\d[\w-]{1,30})",
     re.I,
 )
+# A sentence that may say so of any number, however short: enough for a warning, not to take a bill off the total.
+_IN_PLACE_OF = when_used(r"\b(?:replac(?:es?|ed|ing|ement)|supersed(?:es?|ed|ing)|in\s+(?:place|lieu)\s+of|instead\s+of|correct(?:s|ed|ion|ing))\b", re.I)
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
 LATELY_DAYS = 14  # how far back the bills marked done are listed, to put one back
 MOST_LATELY = 20
@@ -144,7 +152,39 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     settings or the day. The caller's own to change."""
     found = _kept(store, settings, today, also, only)
     del found["apart"], found["from"], found["leaving"]
+    _as_it_stands(store, [*(bill for group in found["groups"] for bill in group["bills"]), *found["extra"]])
     return found
+
+
+def _as_it_stands(store: Store, bills: list[dict[str, Any]]) -> None:
+    """What of a bill no change of the mail or of a mark tells, looked up for each page: ``unchecked``, and ``in_run``, the
+    open payment run it is in, or 0 (pay_run.py)."""
+    unchecked, runs = said_unchecked(store, {bill["id"] for bill in bills}), in_runs(store) if bills else {}
+    for bill in bills:
+        bill["unchecked"], bill["in_run"] = unchecked.get(bill["id"], ""), runs.get((bill["id"], bill["key"]), 0)
+
+
+def in_runs(store: Store) -> dict[tuple[str, str], int]:
+    """The open payment run each bill is in, by its email and which bill of it."""
+    return {(one["email_id"], one["bill"]): run["n"] for run in store.pay_runs("open") for one in run["bills"]}
+
+
+def said_unchecked(store: Store, ids: Collection[str]) -> dict[str, str]:
+    """What to say of a bill whose email isn't checked for payment fraud against all your mail, for those of ``ids`` that
+    aren't. Never kept: it goes by how far the reading of Outlook is, not by the mail that is here."""
+    from controller_inbox import outlook_sync
+
+    if not ids or not store.get_state(outlook_sync.READING_KEY):
+        return {}
+    waiting = fraud.unchecked_among(store, ids)
+    since = "" if waiting else outlook_sync.part_read_since(store)
+    part = {one for one, email in store.get_emails(list(ids), brief=True).items() if (email.created_at or "") >= since and "fraud_cleared" not in email.flags and email.source != "chat"} if since else ()
+    return {**dict.fromkeys(part, PART_READ), **dict.fromkeys(waiting, UNCHECKED)}
+
+
+def run_said(n: int) -> str:
+    """Of a bill in an open payment run, wherever it is shown; "" for one in none."""
+    return f"In payment run {n}, not paid yet" if n else ""
 
 
 def leaving(store: Store, settings: Settings, email_id: str, today: date) -> int:
@@ -277,15 +317,16 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     # Whose each is, said only when two customers are billed: a company's own bills all name the company.
     named = {bill["_for"] for bill in (*bills, *dealt, *aside, *extra) if bill["_for"]}
     several = any(invoices.other_customer(one, two) for one in named for two in named)
+    scams = [*warnings, *put_aside, *locked]
+    doubted = {number for email in scams for number in ([email.extracted.primary_invoice] + (email.extracted.invoice_numbers if email.extracted.several else [])) if number}
+    keys, named = {invoice_key(number) for number in doubted} - {""}, [cancelled.pattern(number) for number in doubted if len(number) >= 3]
+    for bill in bills:
+        bill["warned"] = _names_doubted(bill, keys, named)
     for bill in [*bills, *dealt, *aside, *held, *extra]:
         bill["billed_to"] = bill.get("_for", "") if several else ""
         for name in [name for name in bill if name.startswith("_")]:
             bill.pop(name)  # only to tell copies by, and what is written about it
     _say_which([*bills, *dealt, *aside], settings, today)
-    scams = [*warnings, *put_aside, *locked]
-    doubted = {invoice_key(number) for email in scams for number in ([email.extracted.primary_invoice] + (email.extracted.invoice_numbers if email.extracted.several else [])) if number}
-    for bill in bills:
-        bill["warned"] = bool(bill["invoice"]) and invoice_key(bill["invoice"]) in doubted
     _no_hurry(store, [*bills, *dealt, *aside, *held, *extra], [*open_held, *done_held, *locked])
     groups = []
     for key, label in GROUPS:
@@ -394,6 +435,17 @@ def _mark_asked_of_held(bills: list[dict[str, Any]], held: list[EmailRecord]) ->
             bill["note"] = "The invoice it asks about is held as possible fraud: not added up"
 
 
+def _names_doubted(bill: dict[str, Any], doubted: set[str], named: list[re.Pattern[str]]) -> bool:
+    """Whether a bill is about an invoice that a held email names (``doubted``, as ``invoice_key`` writes them): it has
+    its number, or that number with an ending ("BAD-1A"), says it takes its place, or has no number of its own and names
+    it ("Re: Invoice BAD-1")."""
+    number = invoice_key(bill["invoice"]) if bill["invoice"] else ""
+    if number in doubted or bill["_replaces"] & doubted or number and any(len(one) >= 3 and _made_from(number, one) for one in doubted):
+        return True
+    words = [bill["_words"]] if not number else [one for one in re.split(r"(?<=[.!?])\s+|\n", bill["_words"]) if _IN_PLACE_OF.search(one)] if named else []
+    return any(one.search(said) for said in words for one in named)
+
+
 def _brought(store: Store, email: EmailRecord, received: date, *, near=None) -> tuple[EmailRecord, list[invoices.Invoice]]:
     """The invoices an email brings to pay, and the email as they were read from. A held email's invoice that a
     colleague forwards is still the held email's: only their own is to pay."""
@@ -458,6 +510,32 @@ def as_shown(store: Store, tz: tzinfo, emails: list[EmailRecord]) -> list[EmailR
     """The emails with the summary ``left_to_pay`` gives, as copies: only to show, never to save."""
     left = left_to_pay(store, tz, emails)
     return [replace(email, summary=left[email.id]["summary"]) if email.id in left else email for email in emails]
+
+
+def as_asked(store: Store, tz: tzinfo, emails: list[EmailRecord], question: str) -> list[EmailRecord]:
+    """The emails that bring several invoices, of which ``question`` names some by their number, with those first in the
+    summary: the sum and day of each, and whether it is marked done. As copies: only to show, never to save. ``emails``: as they are shown."""
+    from controller_inbox.actions import received_day
+
+    asked = {invoice_key(word.strip("/-")) for word in _NUMBERED_WORD.findall(question)} - {None, ""}
+    several = [email for email in emails if email.extracted.several and not fraud.attachments_locked(email)] if asked else []
+    if not several:
+        return emails
+    marks, done, said = store.bill_marks([email.id for email in several]), store.done_ids(), {}
+    for email in several:
+        found = _brought(store, email, received_day(email.received_at, tz, fallback=date.today()), near=held_near(store))[1]
+        named = [one for one in found if one.number and invoice_key(one.number) in asked]
+        if not named or len(found) < 2:
+            continue
+        lines = []
+        for one in named:
+            marked = marks.get(email.id, {})
+            mark = "" if email.id in done else (marked.get(one.key) or marked.get(invoices.WHOLE_EMAIL) or {}).get("mark", "")
+            state = {"done": "marked done: no longer on Bills to pay", "not_bill": "marked as not a bill"}.get(mark, "")
+            lines.append(" · ".join(part for part in (f"Invoice {one.number}", "" if one.unclear else one.amount_text, f"due {day_words(one.due)}" if one.due else "", state) if part))
+        whole = f". The whole email: {email.summary}" if len(named) < len(found) else ""
+        said[email.id] = "; ".join(lines[:6]) + whole
+    return [replace(email, summary=said[email.id]) if email.id in said else email for email in emails]
 
 
 def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *, near=None) -> list[dict[str, Any]]:
@@ -591,6 +669,9 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         if not vendor_key or vendor_key.startswith(f"{vendors.PAPER}~"):
             vendor_key = vendors.of_paper(email, ours, ("", ""), shown)
     notes = ["It says nothing is due"] if settled else []
+    passes_held = not locked and "carries_held_mail" in email.flags
+    if passes_held:
+        notes.append(PASSES_HELD)
     if pictured:
         notes.append(pictured)
     if not (settled or credited or voided) and _BY_DEBIT.search(invoice.text):
@@ -707,10 +788,11 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         "codes": [],
         # "suggested" until the code is confirmed in AP coding.
         "codes_status": "",
+        "passes_held": passes_held,  # it passes on mail held as possible payment fraud
         # Another email about this invoice is held as possible payment fraud (new bank details, say).
         "warned": False,
         # Whether it is in the totals, and why not (or what to look at) in a few words.
-        "counted": not settled and not credited and not voided and not invoice.came_with and not scam and not paying.maybe,
+        "counted": not settled and not credited and not voided and not invoice.came_with and not scam and not paying.maybe and not passes_held,
         "note": ". ".join(notes),
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
         "done_copy": None,  # the one marked done (its email and key) that keeps this copy of it out of the total
@@ -719,6 +801,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         "cancelled": "",  # that its sender wrote later it is cancelled
         "paid_word": "",  # that its sender wrote later they received the money
         "replaced": "",  # by which corrected invoice
+        "replaced_by": None,  # and its email and which it is there
         "rest_on": "",  # part paid: the email whose bill asks for what is left
         "to_check": bool(scam),
         "_statement": not locked and invoice.file is None and not invoice.number and bool(_CALLS_ITSELF_STATEMENT.search(f"{email.subject}\n{own_words(email.body_text or '')}")),
@@ -1759,6 +1842,7 @@ def _replaces(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str
 def _mark_replaced(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> None:
     came = date.fromisoformat(by["received_on"])
     bill["counted"], bill["replaced"] = False, f"replaced by the corrected one of {came:%b} {came.day}{done}"
+    bill["replaced_by"] = by["id"], by["key"]
     bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
 
 
@@ -2122,6 +2206,7 @@ def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, d
         if (newer := payapp.replaced_by(one, every)) is not None:
             came = f" of {date.fromisoformat(newer.day):%b} {date.fromisoformat(newer.day).day}" if newer.day else ""
             bill["counted"], bill["note"] = False, f"Replaced by the {payapp.label(newer.app)}{came}: not added up"
+            bill["replaced_by"] = newer.email_id, newer.key
             continue
         failed = next((check for check in payapp.checks(one, every) if check["level"] == "wrong"), None)
         bill["check"] = ". ".join(part for part in (failed["short"][:1].upper() + failed["short"][1:] if failed else "", bill["check"]) if part)
@@ -2295,7 +2380,7 @@ def as_csv(found: dict[str, Any]) -> str:
     """The page as a spreadsheet: one row a bill, the held ones last."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["due", "when", "vendor", "vendor_email", "invoice", "po", "amount", "currency", "in_total", "cost_codes", "cost_code_status", "ok_from", "ok_on", "ok_how", "hold", "credit", "note", "subject", "received", "email_id", "pay_app", "retainage_held", "discount", "discount_until", "discount_as_the_bill_says", "billed_to"])
+    writer.writerow(["due", "when", "vendor", "vendor_email", "invoice", "po", "amount", "currency", "in_total", "cost_codes", "cost_code_status", "ok_from", "ok_on", "ok_how", "hold", "credit", "note", "subject", "received", "email_id", "pay_app", "retainage_held", "discount", "discount_until", "discount_as_the_bill_says", "billed_to", "payment_run"])
     held = [{**bill, "counted": False, "note": fraud.MARKED_NOTE if bill.get("said_fraud") else fraud.HELD_NOTE} for bill in found["held"]]
     for label, bills in [*((group["label"], group["bills"]) for group in found["groups"]), ("Held", held)]:
         for bill in bills:
@@ -2303,9 +2388,9 @@ def as_csv(found: dict[str, Any]) -> str:
             writer.writerow([
                 bill["due"], label, cell(bill["vendor"]), cell(bill["vendor_email"]), cell(bill["invoice"]), cell(bill["po"]),
                 "" if bill["amount"] is None else in_figures(bill["amount"], bill["currency"]), bill["currency"] or "USD", "yes" if is_owed(bill) else "no",
-                "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill["who"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "", fraud.CHECK_FIRST if bill["caution"] else "") if part)), cell(bill["subject"]),
+                "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill.get("unchecked", ""), bill["who"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "", fraud.CHECK_FIRST if bill["caution"] else "") if part)), cell(bill["subject"]),
                 bill["received_on"] if bill["received_at"] else "", bill["id"], bill["pay_app"], bill["retainage_label"],
                 *((cell(bill["discount"]["line"]), bill["discount"]["day"], cell(bill["discount"]["quote"])) if bill["discount"] else ("", "", "")),
-                cell(bill["billed_to"]),
+                cell(bill["billed_to"]), bill.get("in_run") or "",
             ])
     return buf.getvalue()

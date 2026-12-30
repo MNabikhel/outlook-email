@@ -49,7 +49,6 @@
 .su-said .ic { flex: none; margin-top: 3px; }
 .su-ways, .su-drop, .su-sample { display: flex; flex-direction: column; gap: 10px; }
 .su-drop { border: 1.5px dashed var(--su-edge); border-radius: 10px; padding: 14px; background: var(--su-soft); }
-.setup.over .su-drop { border-color: var(--su-main); border-style: solid; }
 .su-sample { border-top: 1px solid var(--su-line); padding-top: 12px; }
 .setup summary { cursor: pointer; width: fit-content; color: var(--su-main); font-weight: 550; }
 .setup details[open] > summary { margin-bottom: 10px; }

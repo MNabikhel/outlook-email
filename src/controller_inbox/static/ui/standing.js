@@ -1,6 +1,7 @@
 /* What is connected (mail, calendar, local model), one line each: the side bar's rows and the top of Settings. The
-   lines come with the state of the workspace (connections.py). Where CloseDesk can also say more about the model or
-   Outlook as it happens (/api/setup/model, /api/setup/outlook), what it says there takes the line's place. */
+   lines come with the state of the workspace (connections.py), those of Outlook in the words of its own state
+   (outlook_state.py). Where CloseDesk can also say more about the model as it happens (/api/setup/model), what it says
+   there takes the line's place. */
 
 import { h, icon } from "./dom.js";
 
@@ -13,10 +14,6 @@ const MODEL = {
   starting: ["busy", "Starting…"], downloading: ["busy", "Downloading…"], loading: ["busy", "Loading…"],
   ready: ["on", "On"], elsewhere: ["on", "On"], blocked: ["trouble", "Needs a look"], failed: ["trouble", "Needs a look"],
 };
-const OUTLOOK = {
-  connected: ["on", "Connected"], reading: ["busy", "Reading…"], closed: ["off", "Outlook is closed"],
-  blocked: ["trouble", "Needs a look"], failed: ["trouble", "Needs a look"],
-};
 
 /** ``line`` with what ``now`` (an answer of /api/setup/...) says in its place; ``states`` names the ones it knows. */
 function told(line, now, states) {
@@ -26,18 +23,9 @@ function told(line, now, states) {
   return { ...line, state, word: percent ? word.replace("…", percent) : word, said: now.said || line.said, action: now.action ? { id: "show", label: now.action.label } : null };
 }
 
-/** The lines as they stand. ``more``: { model, outlook }, the answers of /api/setup/... that there are. */
+/** The lines as they stand. ``more``: { model }, the answers of /api/setup/... that there are. */
 export function standing(lines, more = {}) {
-  const { model, outlook } = more;
-  return (lines || []).map((line) => {
-    if (line.id === "model") return told(line, model, MODEL);
-    if (!outlook) return line;
-    if (line.id === "mail") return told(line, outlook, OUTLOOK);
-    const calendar = outlook.calendar;
-    // A calendar that couldn't be read says so until it is: that it is turned on is no answer to that.
-    if (!calendar || !calendar.said || line.state === "trouble") return line;
-    return { ...line, said: calendar.said, ...(calendar.on ? { state: "on", word: "Connected", action: null } : {}) };
-  });
+  return (lines || []).map((line) => (line.id === "model" ? told(line, more.model, MODEL) : line));
 }
 
 /** Whether something is on its way (a model loading, mail being read), so that it is worth asking again soon. */

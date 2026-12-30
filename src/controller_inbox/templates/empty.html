@@ -9,6 +9,11 @@
    until they run, this is how to begin. #}
 <div id="first-setup">
 <article class="panel hero">
+  {% if outlook_reading %}
+  <h2>Your mail comes from Outlook</h2>
+  <p>CloseDesk is connected to Outlook. Your mail shows here by itself, the newest first: there is nothing to save or add.</p>
+  <p>{{ outlook_reading }} <a data-full href="/app/settings#set-outlook">Settings, Sync inbox</a></p>
+  {% else %}
   <h2>No mail yet</h2>
   {% if job.state == 'running' %}<p role="status"><b>{{ 'Loading a model in LM Studio' if job.stage == 'model' else 'Reading your mail' }}.</b> {{ job.note }}</p>{% endif %}
   {% include "_export_help.html" %}
@@ -22,6 +27,7 @@
   <form method="post" action="/demo/reload">
     <button class="su-btn" type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
   </form>
+  {% endif %}
 </article>
 </div>
 {% endblock %}
@@ -54,7 +60,7 @@
       if (unread !== null && seen !== unread) replace(document.getElementById("not-read"), now.not_read.map(notRead));
       unread = seen;
     },
-    // This page's own button, which says "Loading the sample…" and keeps the keys as every classic button does.
+    // This page's own button (none while Outlook's mail is on its way), which says "Loading the sample…" and keeps the keys as every classic button does.
     sampleForm: place.querySelector('form[action="/demo/reload"]'),
   });
   place.replaceChildren(setup.node);

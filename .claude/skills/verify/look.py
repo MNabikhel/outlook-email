@@ -23,7 +23,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 
 CLASSIC = ("/", "/inbox", "/folder/important", "/later", "/actions", "/attachments", "/bills", "/month-end", "/coding", "/fraud", "/digest",
            "/digests", "/settings", "/chat/window")
-WORKSPACE = ("/app", "/app/all", "/app/folder/important", "/app/tasks", "/app/later", "/app/bills", "/app/month-end", "/app/fraud", "/app/coding",
+WORKSPACE = ("/app", "/app/all", "/app/folder/important", "/app/tasks", "/app/later", "/app/bills", "/app/pay-run", "/app/month-end", "/app/fraud", "/app/coding",
              "/app/digest", "/app/calendar", "/app/settings", "/app/setup")
 SIZES = {"desktop": (1440, 900), "small": (900, 700)}
 

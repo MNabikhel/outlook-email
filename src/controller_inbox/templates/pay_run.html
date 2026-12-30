@@ -1,0 +1,91 @@
+{# A payment run on one page, to print or save for whoever approves it (pay_run.py). It stands on its own: no menu, and
+   nothing on it is said by a colour alone, as most of these are printed in black and white. #}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment run {{ run.n }}, {{ run.made }}</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font: 14px/1.4 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color: #111; background: #fff; margin: 0 auto; padding: 24px; max-width: 1080px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 24px 0 4px; }
+  p { margin: 4px 0; }
+  .how { color: #444; }
+  .total { font-size: 18px; font-weight: 700; margin: 10px 0 2px; font-variant-numeric: tabular-nums; }
+  .file { border: 2px solid #111; padding: 6px 10px; margin: 10px 0; font-weight: 600; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { text-align: left; vertical-align: top; padding: 6px 8px 6px 0; border-bottom: 1px solid #999; overflow-wrap: anywhere; }
+  td:nth-child(2) { min-width: 7em; }
+  th { overflow-wrap: normal;  border-bottom: 2px solid #111; font-size: 12px; }
+  .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-right: 12px; }
+  .when { white-space: nowrap; }
+  .when small { white-space: normal; max-width: 11em; }
+  small { display: block; font-size: 12px; color: #333; }
+  .check { font-weight: 600; color: #111; }
+  .check::before { content: "Check: "; }
+  .approve { margin-top: 16px; break-inside: avoid; }
+  .again { display: none; }
+  .sign { display: flex; flex-wrap: wrap; gap: 28px 40px; margin-top: 44px; }
+  .sign div { flex: 1 1 180px; border-top: 1px solid #111; padding-top: 4px; }
+  @media screen and (max-width: 700px) { body { padding: 16px; } table { min-width: 640px; } }
+  @media print {
+    @page { margin: 14mm; }
+    body { padding: 0; max-width: none; font-size: 11pt; }
+    .screen { display: none; }
+    .scroll { overflow: visible; }
+    thead { display: table-header-group; }
+    .again { display: table-row; } /* which run it is, on each sheet */
+    tr { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<p class="how screen">To print this page or save it as a PDF: Ctrl+P, or Cmd+P on a Mac.</p>
+<h1>Payment run {{ run.n }}</h1>
+<p>Made {{ run.made }}. {% if run.state == 'paid' %}Marked paid {{ run.paid_on }}.{% elif run.state == 'aside' %}Set aside.{% else %}Not paid yet. As it stood {{ run.today }}.{% endif %}</p>
+{% set sum = (run.totals | join(' + ') or 'No amounts read') ~ ' in ' ~ run.count ~ ' bill' ~ ('' if run.count == 1 else 's') if run.count else 'No bill was marked paid' if run.state == 'paid' else 'Nothing in this run can be paid now' %}
+<p class="total">{{ sum }}</p>
+{% if run.totals | length > 1 %}<p>Each currency is added up on its own.</p>{% endif %}
+{% if run.no_amount %}<p><b>{{ run.no_amount }} of them {{ 'has' if run.no_amount == 1 else 'have' }} no amount and {{ "isn't" if run.no_amount == 1 else "aren't" }} in the total.</b></p>{% endif %}
+{% if run.state == 'aside' %}<p class="file">Set aside: do not pay from this page.</p>{% elif run.count %}<p class="file">{{ run.use_file }}</p>{% endif %}
+{% if run.bills %}
+<div class="scroll" tabindex="0" role="region" aria-label="Bills">
+<table>
+  <thead><tr class="again"><th colspan="5">Payment run {{ run.n }}, made {{ run.made }}</th></tr><tr><th>Vendor</th><th>Invoice</th><th>What it is for</th><th>Due</th><th class="num">Amount</th></tr></thead>
+  <tbody>
+  {% for row in run.bills %}
+  <tr>
+    <td><b>{{ row.vendor }}</b>{% if row.who %}<small>{{ row.who }}</small>{% endif %}{% if row.billed_to %}<small>Billed to {{ row.billed_to }}</small>{% endif %}</td>
+    <td>{{ row.invoice or 'No number' }}</td>
+    <td>{{ row.what | join(' · ') }}{% if row.subject %}<small>Email: {{ row.subject }}</small>{% endif %}<small>{{ [row.address, row.received_label] | select | join(', ') }}</small>{% if row.ok or row.no_ok %}<small>{{ row.ok or row.no_ok }}</small>{% endif %}{% if row.saving %}<small>{{ row.saving }}</small>{% endif %}{% for check in row.checks %}<small class="check">{{ check }}</small>{% endfor %}</td>
+    <td class="when">{{ row.due_label or 'No due date' }}{% if row.due and row.due_note %}<small>{{ row.due_note }}</small>{% endif %}</td>
+    <td class="num">{{ row.amount_label or '________' }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if run.bills | selectattr('saving') | list %}<p>A saving for paying early isn't taken off the amounts or the total.</p>{% endif %}
+{% endif %}
+{% if run.out %}
+<h2>{{ 'Not marked paid with this run' if run.state == 'paid' else 'Do not pay from this page' }}: not in the total</h2>
+<div class="scroll" tabindex="0" role="region" aria-label="Bills">
+<table>
+  <thead><tr><th>Vendor</th><th>Invoice</th><th>Why</th></tr></thead>
+  <tbody>{% for row in run.out %}<tr><td>{{ row.vendor }}</td><td>{{ row.invoice or 'No number' }}</td><td>{{ row.why }}</td></tr>{% endfor %}</tbody>
+</table>
+</div>
+{% endif %}
+{# Above the signatures: below them it could be all there is on a last sheet. #}
+<p class="how">{{ run.about }} Amounts and days are as CloseDesk read them in your mail: check them against the bills.</p>
+{% if run.count and run.state != 'aside' %}
+<div class="approve">
+<p><b>Payment run {{ run.n }}: {{ sum }}</b></p>
+<div class="sign"><div>Approved by (name)</div><div>Signature</div><div>Date</div></div>
+</div>
+{% endif %}
+</body>
+</html>

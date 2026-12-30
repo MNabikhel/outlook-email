@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import io
 import threading
 import time
+import zipfile
 from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import first_setup, folder_mail, outlook_desktop, outlook_sync, web
+from controller_inbox import first_setup, folder_mail, mail_drop, outlook_desktop, outlook_found, outlook_sync, web
 from controller_inbox.cli import load_sample
 from controller_inbox.overnight import run_overnight
 from helpers import PAGE
@@ -39,7 +41,7 @@ def a_model_could(monkeypatch, settings):
 def test_a_new_person_is_asked_for_mail_and_what_this_computer_can_do(api, a_model_could):
     now = api.get("/api/setup").json()
     assert now["whose"] == "new" and now["left"] == ["mail", "model"]  # no classic Outlook here: no calendar step
-    assert now["outlook"]["state"] == "not_windows" and now["outlook"]["action"] is None
+    assert now["outlook"]["state"] == "not_windows" and now["outlook"]["action"]["id"] == "drop"
     assert now["model"]["state"] == "closed"
 
 
@@ -152,6 +154,18 @@ def test_an_email_dropped_on_the_page_is_read_like_one_in_the_folder(api, store,
     assert now["own"] == 1 and now["waiting"] == 0
 
 
+def test_the_set_up_takes_and_counts_what_add_mail_files_does(api, store, settings):
+    """A zip of saved emails went into the drop folder and wasn't counted: with a run under way, nothing read it after."""
+    packed = io.BytesIO()
+    with zipfile.ZipFile(packed, "w") as file:
+        file.writestr("June accrual.eml", MAIL)
+    assert api.post("/api/setup/mail", params={"name": "mail.zip"}, content=packed.getvalue()).status_code == 200
+    now, state = api.get("/api/setup").json(), api.get("/api/state").json()
+    assert now["waiting"] == 1 == state["files_waiting"] and store.real_mail_count() == 0
+    run_overnight(store, settings)
+    assert api.get("/api/setup").json()["waiting"] == 0 and store.real_mail_count() == 1
+
+
 def test_two_emails_of_one_name_are_both_kept(api, settings):
     for text in ("one", "two"):
         api.post("/api/setup/mail", params={"name": "Invoice.eml"}, content=text.encode())
@@ -164,8 +178,8 @@ def test_a_dropped_email_goes_nowhere_but_the_drop_folder(api, settings, name):
     assert (settings.inbox_incoming / kept).is_file() and kept == "outside.eml"
 
 
-@pytest.mark.parametrize("name, data, said", [("budget.xlsx", b"x", "isn't an email"), ("", b"x", "isn't an email"), ("a.msg", b"", "is empty")])
-def test_what_isnt_an_email_is_refused_in_words(api, settings, name, data, said):
+@pytest.mark.parametrize("name, data, said", [("Old mail.pst", b"x", "wasn't added"), ("invoice.url", b"x", "only a link"), ("a.msg", b"", "is empty")])
+def test_what_brings_no_mail_is_refused_in_words(api, settings, name, data, said):
     reply = api.post("/api/setup/mail", params={"name": name}, content=data)
     assert reply.status_code == 400 and said in reply.json()["detail"]
     assert not [path for path in settings.inbox_incoming.iterdir() if path.name != ".gitkeep"]
@@ -204,7 +218,7 @@ def test_a_file_that_grows_in_the_drop_folder_is_told_apart(api, settings):
 
 
 def test_an_email_too_large_is_refused(api, settings, monkeypatch):
-    monkeypatch.setattr(first_setup, "MAX_MESSAGE_BYTES", 10)
+    monkeypatch.setattr(mail_drop, "MAX_ONE", 10)
     assert api.post("/api/setup/mail", params={"name": "a.eml"}, content=b"x" * 11).status_code == 400
 
 
@@ -299,10 +313,49 @@ def test_a_yes_to_the_calendar_during_a_run_is_read_after_it(store, settings, mo
     assert app.state.job.start(lambda progress: over.wait(20) and None)
     assert api.post("/api/settings/outlook/calendar", json={"on": True, "now": True}).status_code == 200
     shown = api.get("/api/setup").json()["outlook"]["calendar"]
-    assert shown["on"] and not shown["read"] and "next reading" in shown["said"] and outlook.reads == 0
+    assert shown["on"] and shown["read"] is False and shown["said"] == "Your calendar is read with the next mail." and outlook.reads == 0
     over.set()
     assert _until(lambda: api.get("/api/setup").json()["outlook"]["calendar"]["read"])
-    assert outlook.reads == 1 and api.get("/api/setup").json()["outlook"]["calendar"]["said"] == ""
+    assert outlook.reads == 1 and api.get("/api/setup").json()["outlook"]["calendar"]["said"].startswith("Your calendar was read ")
+
+
+def test_a_yes_to_the_calendar_from_the_steps_own_address_is_read_after_the_run_too(store, settings, monkeypatch):
+    """The set-up's steps press /api/setup/outlook: during a run its yes started nothing, and nothing came after it."""
+    settings.ensure_data_dir()
+    app = web.create_app(settings, store)
+    api = TestClient(app, headers=PAGE)
+    outlook = _outlook(monkeypatch)
+    outlook_sync.connect(store, calendar=False)
+    over = threading.Event()
+    assert app.state.job.start(lambda progress: over.wait(20) and None)
+    said = api.post("/api/setup/outlook", json={"do": "calendar_on"}).json()["calendar"]
+    assert said["on"] and said["read"] is False and outlook.reads == 0
+    over.set()
+    assert _until(lambda: api.get("/api/setup/outlook").json()["calendar"]["read"] is True)
+    assert outlook.reads == 1
+    assert api.post("/api/setup/outlook", json={"do": "calendar_off"}).json()["calendar"]["read"] is False
+
+
+def test_connect_with_the_calendar_during_a_run_reads_both_after_it(store, settings, monkeypatch):
+    settings.ensure_data_dir()
+    app = web.create_app(settings, store)
+    api = TestClient(app, headers=PAGE)
+    outlook = _outlook(monkeypatch)
+    over = threading.Event()
+    assert app.state.job.start(lambda progress: over.wait(20) and None)
+    assert api.post("/api/setup/outlook", json={"do": "connect", "calendar": True}).json()["calendar"]["read"] is False
+    over.set()
+    assert _until(lambda: api.get("/api/setup/outlook").json()["calendar"]["read"] is True) and outlook.reads == 1
+
+
+def test_the_calendar_isnt_left_to_do_where_classic_outlook_isnt_here(store, settings, monkeypatch):
+    """Only the new Outlook is on the computer: the set-up has no step for the calendar, so Today can't ask for it."""
+    _outlook(monkeypatch)
+    here = {"windows": True, "classic": False, "new": True, "uses_new": True, "running": False, "set_up": None, "blocked": ""}
+    monkeypatch.setattr(outlook_found, "look", lambda: outlook_found.Found(**here))
+    assert first_setup.left(store, settings, model_ready=True) == ["mail"]
+    here["classic"] = True
+    assert first_setup.left(store, settings, model_ready=True) == ["mail", "calendar"]
 
 
 def test_the_calendar_is_read_for_nobody_who_didnt_connect_outlook(store, settings, monkeypatch):

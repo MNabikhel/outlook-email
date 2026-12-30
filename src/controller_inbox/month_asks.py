@@ -799,7 +799,7 @@ def _row(row: dict[str, Any], cited: _Cited) -> str:
         last = row["earlier"][-1]
         what = f"{last['label']}, {last['day']}" if last["label"] != last["day"] else last["day"]
         line += f". The last one came: {_put(what)}{cited(last['email_id'])}"
-    for more in (row["why"], row["changed"], row["held_names"], f"Your note: {row['note']}" if row["note"] else ""):
+    for more in (row["why"], row["stands"], row["changed"], row["held_names"], f"Your note: {row['note']}" if row["note"] else ""):
         if more:
             line += f". {_put(more).rstrip('.')}"
     return f"{line}{' (ticked)' if row['ticked'] else ''}"

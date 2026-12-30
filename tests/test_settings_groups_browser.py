@@ -126,11 +126,11 @@ def test_the_calendars_card_says_what_was_just_chosen(settings, store, page, out
         _open(page, base)
         _calendar_says(page, "Not connected. Only meetings from invitations", "#set-calendar-on")
         page.click("#set-calendar-on")
-        _calendar_says(page, "Connected to Outlook.", "#set-calendar-off")
+        _calendar_says(page, "Your calendar is read with the next mail.", "#set-calendar-off")
         page.click("#set-calendar-off")
         _calendar_says(page, "Not connected. Only meetings from invitations", "#set-calendar-on")
         page.click("#set-calendar-on")
-        _calendar_says(page, "Connected to Outlook.", "#set-calendar-off")
+        _calendar_says(page, "Your calendar is read with the next mail.", "#set-calendar-off")
         page.click("#set-outlook-disconnect")
         _calendar_says(page, "Not connected. Your calendar comes from Outlook", "#set-calendar-connect")
 
@@ -145,30 +145,36 @@ def test_a_calendar_turned_off_in_another_window_shows_here(settings, store, pag
         _calendar_says(page, "Not connected. Only meetings from invitations", "#set-calendar-on")
 
 
-def test_what_outlook_says_as_it_happens_follows_a_change_and_hides_no_trouble(settings, store, page, outlook):  # noqa: F811
+def test_how_outlook_stands_is_said_once_and_hides_no_trouble(settings, store, page, outlook):  # noqa: F811
     outlook_sync.connect(store, calendar=True)
+    store.set_state(outlook_sync.LAST_SYNC_KEY, "2026-10-20T15:00:00+00:00")
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base)
+        said = page.evaluate("async () => (await (await fetch('/api/setup/outlook', { headers: { 'X-CloseDesk': '1' } })).json())")
+        assert page.get_attribute("#rail-stand [data-stand=mail]", "title") == said["said"]
+        assert page.get_attribute("#rail-stand [data-stand=calendar]", "title") == said["calendar"]["said"]
+        store.set_state(outlook_sync.CALENDAR_ERROR_KEY, '{"at": "2026-10-20T15:00:00+00:00", "error": "The calendar is damaged."}')
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_selector("#set-standing .trouble[data-stand=calendar]:has-text('The calendar is damaged.')")
+        page.wait_for_selector("#set-calendar:has-text('The calendar is damaged.')")
+        page.wait_for_selector("#rail-stand .trouble[data-stand=calendar]")
+
+
+def test_a_first_reading_moves_along_on_top_without_drawing_the_page_again(settings, store, page, outlook, monkeypatch):  # noqa: F811
+    outlook_sync.connect(store, calendar=False)
     app = web.create_app(settings, store)
-
-    def state(route):
-        reply = route.fetch()
-        route.fulfill(response=reply, json={**reply.json(), "setup_parts": ["outlook"]})
-
-    def now(route):
-        on = outlook_sync.config(store)["calendar"]
-        route.fulfill(json={"state": "connected", "said": "Outlook is open.", "action": None, "calendar": {"on": on, "said": "Meetings are read." if on else "No meetings are read."}})
-
-    page.route("**/api/state", state)
-    page.route("**/api/setup/outlook", now)
+    job = {**app.state.job.snapshot(), "state": "running", "stage": "outlook", "total": 40, "done": 11, "about": {"kind": "outlook"}, "note": "Copying from Inbox"}
+    monkeypatch.setattr(app.state.job, "snapshot", lambda: dict(job))
     with serving(app) as base:
         _open(page, base)
-        page.wait_for_selector("#rail-stand [data-stand=calendar][title='Meetings are read.']")
-        page.click("#set-calendar-off")
-        page.wait_for_selector("#rail-stand [data-stand=calendar].off[title='No meetings are read.']", timeout=5000)
-        outlook_sync.connect(store, calendar=True)
-        store.set_state(outlook_sync.CALENDAR_ERROR_KEY, '{"at": "2026-10-20T15:00:00+00:00", "error": "The calendar is damaged."}')
-        _open(page, base)
-        page.wait_for_timeout(1000)
-        assert "The calendar is damaged." in page.inner_text("#set-standing .trouble[data-stand=calendar]")
+        page.wait_for_selector("#rail-stand .busy[data-stand=mail]:has-text('Reading 0%')")
+        page.evaluate("document.querySelector('#set-outlook').dataset.same = '1'")
+        for at in range(10):
+            store.save_outlook_item({"entry_id": f"e{at}", "store_id": "s", "email_id": f"m{at}", "folder": "Inbox", "message_id": "", "unread": False, "flagged": False, "received_at": "2026-10-20T15:00:00+00:00", "owned": True})
+        page.wait_for_selector("#rail-stand .busy[data-stand=mail]:has-text('Reading 25%')", timeout=8000)
+        page.wait_for_selector("#set-standing .busy[data-stand=mail]:has-text('10 of 40')")
+        page.wait_for_selector("#set-outlook-now:has-text('10 of 40')")
+        assert page.locator("#set-outlook[data-same]").count() == 1, "how far it is was the only change"
 
 
 def test_microsoft_365_on_top_asks_for_the_code(settings, store, page, monkeypatch):
@@ -194,6 +200,7 @@ def test_microsoft_365_on_top_asks_for_the_code(settings, store, page, monkeypat
 
 def test_the_side_bar_says_it_on_every_page_and_leads_there(settings, store, page, outlook):  # noqa: F811
     outlook_sync.connect(store, calendar=False)
+    store.set_state(outlook_sync.LAST_SYNC_KEY, "2026-10-20T15:00:00+00:00")
     with serving(web.create_app(settings, store)) as base:
         for address in ("/app", "/app/bills", "/app/calendar"):
             page.goto(base + address)

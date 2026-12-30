@@ -15,7 +15,8 @@ nothing wrong. A note on an ordinary bill teaches people to stop reading it, so 
 - Each bill counts once. A letter that asks for the rest of one, or for it with a late fee, is not another bill.
 
 Mail held as possible payment fraud is neither compared nor compared with, nor is mail that passes it on. A bill whose
-number such mail names is no ground to call another one usual, whoever sent it."""
+number such mail names is no ground to call another one usual, whoever sent it. Nor is one whose email isn't checked for
+payment fraud yet, while your mail is still being read from Outlook, or was only checked against a part of it."""
 
 from __future__ import annotations
 
@@ -160,6 +161,7 @@ class Charge:
     usual: bool = True  # it can stand for what is usual
     passed: bool = False  # it would, but a colleague passed it on: who sent it isn't known
     doubted: bool = False  # held mail names its number: it is compared, but no other bill with it
+    unchecked: bool = False  # so too while its email isn't checked for payment fraud against all your mail
 
     @property
     def ref(self) -> tuple[str, str]:
@@ -308,7 +310,7 @@ def _again(one: Charge, first: Charge) -> bool:
 
 def _alike(bill: Charge, other: Charge) -> bool:
     return (
-        other.usual and not other.doubted and other.currency == bill.currency and other.prints == bill.prints and not (bill.account and other.account and bill.account != other.account)
+        other.usual and not (other.doubted or other.unchecked) and other.currency == bill.currency and other.prints == bill.prints and not (bill.account and other.account and bill.account != other.account)
         and not invoices.other_customer(other.customer, bill.customer)
     )
 
@@ -540,7 +542,9 @@ def _of_vendors(store: Store, settings: Settings, wanted: dict[str, Collection[s
         found[key] = kept
     marks = store.bill_marks([one.id for some in found.values() for one in some])
     off = {(email_id, bill) for email_id, marked in marks.items() for bill, mark in marked.items() if mark["mark"] == "not_bill"}
-    return {key: [one for one in some if not {one.ref, (one.id, invoices.WHOLE_EMAIL)} & off] for key, some in found.items()}
+    # Not among what is kept: how far the reading of Outlook is changes neither the mail nor its word.
+    waits = bills.said_unchecked(store, {one.id for some in found.values() for one in some})
+    return {key: [replace(one, unchecked=True) if one.id in waits else one for one in some if not {one.ref, (one.id, invoices.WHOLE_EMAIL)} & off] for key, some in found.items()}
 
 
 def attach(store: Store, settings: Settings, rows: Collection[dict[str, Any]], today: date, *, wait: float | None = None, beside: bool = False) -> bool:
@@ -668,9 +672,9 @@ def _drawn(one: Charge, today: date) -> dict[str, Any]:
 def picture(store: Store, settings: Settings, key: str, today: date) -> dict[str, Any] | None:
     """What a vendor billed over time, for its page: the bills, the first first, of the currency of the latest. None when there
     are fewer than three to see. One that held mail names isn't drawn as if it were theirs for certain, nor one a colleague
-    passed on: the line says so."""
+    passed on, or one not checked for payment fraud yet: the line says so."""
     all_of = [one for one in charged(store, settings, key) if one.day <= today]
-    every = _bills_only(one for one in all_of if one.usual and not one.doubted)
+    every = _bills_only(one for one in all_of if one.usual and not (one.doubted or one.unchecked))
     every.sort(key=lambda one: (one.day, one.received_at, one.key), reverse=True)
     once: list[Charge] = []
     for one in every:
@@ -684,11 +688,12 @@ def picture(store: Store, settings: Settings, key: str, today: date) -> dict[str
     low = min(one.amount for one in shown)
     apart: list[Charge] = []
     for one in all_of:
-        if (one.passed or one.unread or one.usual and one.doubted) and one.day >= shown[0].day and not any(_again(one, other) or _again(other, one) for other in (*once, *apart)):
+        if (one.passed or one.unread or one.usual and (one.doubted or one.unchecked)) and one.day >= shown[0].day and not any(_again(one, other) or _again(other, one) for other in (*once, *apart)):
             apart.append(one)
     why = " or ".join(part for part, some in (("held mail names it" if len(apart) == 1 else "held mail names them", any(one.doubted for one in apart)),
-                                              ("its sum couldn't be read" if len(apart) == 1 else "their sum couldn't be read", any(one.unread and not one.doubted for one in apart)),
-                                              ("a colleague passed it on" if len(apart) == 1 else "a colleague passed them on", any(one.passed and not one.doubted for one in apart))) if some)
+                                              ("it isn't checked for payment fraud against all your mail" if len(apart) == 1 else "they aren't checked for payment fraud against all your mail", any(one.unchecked and not one.doubted for one in apart)),
+                                              ("its sum couldn't be read" if len(apart) == 1 else "their sum couldn't be read", any(one.unread and not (one.doubted or one.unchecked) for one in apart)),
+                                              ("a colleague passed it on" if len(apart) == 1 else "a colleague passed them on", any(one.passed and not (one.doubted or one.unchecked) for one in apart))) if some)
     left = f" {_say(len(apart)).capitalize()} more {'is' if len(apart) == 1 else 'are'} not drawn: {why}." if apart else ""
     money = lambda amount: fmt_money(amount, symbol=symbol_for(shown[0].currency))  # noqa: E731
     span = f"all {money(top)}" if low == top else f"from {money(low)} to {money(top)}"

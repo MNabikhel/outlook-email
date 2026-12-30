@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from controller_inbox import first_setup, outlook_desktop, web
+from controller_inbox import first_setup, outlook_desktop, outlook_state, web
 from controller_inbox.cli import load_sample
 from controller_inbox.overnight import run_overnight
 from liveserver import chromium_path, serving
@@ -141,11 +141,11 @@ def test_an_email_dropped_beside_the_box_counts(page, url, store):  # noqa: F811
     page.get_by_text("June accrual").first.wait_for()
 
 
-def test_a_workbook_chosen_is_refused_in_words(page, url, settings):  # noqa: F811
+def test_an_archive_chosen_is_refused_in_words(page, url, settings):  # noqa: F811
     page.goto(url + "/app")
-    _choose(page, ("budget.xlsx", "x"))
-    page.get_by_text("budget.xlsx isn't an email").wait_for()
-    assert not list(settings.inbox_incoming.glob("*.xlsx"))
+    _choose(page, ("Old mail.pst", "x"))
+    page.get_by_text("Old mail.pst wasn't added").wait_for()
+    assert not list(settings.inbox_incoming.glob("*.pst"))
 
 
 def test_emails_put_in_the_drop_folder_are_noticed(page, url, store, settings):  # noqa: F811
@@ -213,10 +213,10 @@ def test_today_waits_for_an_email_added_while_others_were_read(page, url, store,
 def test_what_wasnt_added_stays_to_be_read(page, url, store):  # noqa: F811
     page.goto(url + "/app")
     page.locator(".su-drop").wait_for()
-    _choose(page, ("dana.eml", MAIL), ("budget.xlsx", "x"))
+    _choose(page, ("dana.eml", MAIL), ("Old mail.pst", "x"))
     page.get_by_text("1 email is in.").wait_for()
     page.wait_for_timeout(3500)
-    assert page.get_by_text("budget.xlsx isn't an email").is_visible()
+    assert page.get_by_text("Old mail.pst wasn't added").is_visible()
     page.get_by_role("link", name="Open Today").click()
     page.locator(".today-overview").wait_for()
 
@@ -261,7 +261,7 @@ def test_where_outlook_cant_be_connected_mail_comes_in_as_files(page, there, url
     there.outlook.update(state=state, said="Why it can't be.", action={"id": "drop", "label": "Add mail files"})
     page.goto(url + "/app")
     page.get_by_text("Why it can't be.").wait_for()
-    assert page.locator(".su-main").all_inner_texts() == ["Choose emails…"]
+    assert page.locator(".su-main").all_inner_texts() == ["Add mail files"]
     with page.expect_file_chooser():
         page.locator(".su-main").click()
     assert there.sent == []
@@ -440,9 +440,9 @@ def test_with_saved_emails_the_calendar_waits_for_outlook_and_outlook_can_still_
 
 
 def test_a_calendar_not_read_yet_isnt_said_to_be_there(page, there, url):  # noqa: F811
-    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 3}, calendar={"on": True, "read": False, "said": first_setup.CALENDAR_NOT_READ})
+    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 3}, calendar={"on": True, "read": False, "said": "Your calendar is read with the next mail."})
     page.goto(url + "/app/setup")
-    page.get_by_text("next reading of Outlook").wait_for()
+    page.get_by_text("read with the next mail").wait_for()
     said = _step(page, "calendar").inner_text()
     assert "Agreed" in said and "Done" not in said and "meetings show" not in said
     there.outlook["calendar"] = {"on": True, "read": True, "said": ""}
@@ -475,10 +475,10 @@ def test_the_classic_page_keeps_saying_what_wasnt_added_when_another_file_cant_b
     there.outlook.update(state="not_windows", action=None)  # so the model is still to be answered
     page.goto(url + "/")
     page.locator(".su-drop").wait_for()
-    _choose(page, ("bad.msg", "not a message"), ("budget.xlsx", "x"), *files)
+    _choose(page, ("bad.msg", "not a message"), ("Old mail.pst", "x"), *files)
     page.locator("#not-read .not-read", has_text="bad.msg").wait_for()
     page.wait_for_timeout(2500)
-    assert page.get_by_text("budget.xlsx isn't an email").is_visible() and page.locator(".setup").count() == 1
+    assert page.get_by_text("Old mail.pst wasn't added").is_visible() and page.locator(".setup").count() == 1
     page.locator("#not-read").get_by_role("button", name="Take off Today").click()
     page.locator(".not-read").wait_for(state="detached")
 
@@ -510,12 +510,15 @@ def test_the_side_bar_marks_today_on_the_first_page(page, there, url):  # noqa: 
     assert page.locator(".setup").count() == 1 and marked.all_inner_texts()[0].startswith("Today")
 
 
-def test_the_side_bar_says_what_the_set_up_says(page, there, url, store):  # noqa: F811
+def test_the_side_bar_says_what_the_set_up_says(page, there, url, monkeypatch):  # noqa: F811
     """Side bar and set-up stand beside each other: one said "Not connected" until the next look, a minute later."""
+    page.unroute("**/api/setup/outlook")  # CloseDesk's own answer: both are made from outlook_state.py
+    stands = dict(there.outlook)
+    monkeypatch.setattr(outlook_state, "now", lambda *a, **k: dict(stands))
     page.goto(url + "/app")
     page.get_by_role("button", name="Connect to Outlook").wait_for()
     mail, model = page.locator('[data-stand="mail"]'), page.locator('[data-stand="model"]')
-    there.outlook.update(state="blocked", said="Outlook asks for a password.", action=None, mail={"on": True, "read": 0})
+    stands.update(state="blocked", said="Outlook asks for a password.", action=None, mail={"on": True, "read": 0})
     there.model.update(state="downloading", said="Getting Small One.", percent=40, action=None)
     mail.filter(has_text="Needs a look").wait_for(timeout=8000)
     model.filter(has_text="Downloading 40%").wait_for(timeout=8000)

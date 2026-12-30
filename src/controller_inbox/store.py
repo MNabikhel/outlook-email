@@ -154,6 +154,31 @@ CREATE TABLE IF NOT EXISTS month_marks (
     PRIMARY KEY (month, kind, email_id, bill)
 );
 
+-- The payment runs (pay_run.py): bills chosen to be paid together, listed for whoever approves. ``state``: 'open' until
+-- it is marked paid ('paid', on the day ``paid_on``) or set aside ('aside').
+CREATE TABLE IF NOT EXISTS pay_runs (
+    n INTEGER PRIMARY KEY AUTOINCREMENT,
+    state TEXT NOT NULL DEFAULT 'open',
+    made_at TEXT NOT NULL DEFAULT '',
+    made_on TEXT NOT NULL DEFAULT '',
+    changed_at TEXT NOT NULL DEFAULT '',
+    paid_on TEXT NOT NULL DEFAULT ''
+);
+
+-- The bills of each: ``bill`` is as in ``bill_marks``, ``said`` the bill as it was when it was chosen (JSON). ``marked``
+-- is the stamp of the mark the run gave it when it was marked paid, so its Undo puts back that one and no later one;
+-- ``left_out`` why it wasn't marked then.
+CREATE TABLE IF NOT EXISTS pay_run_bills (
+    run INTEGER NOT NULL,
+    email_id TEXT NOT NULL,
+    bill TEXT NOT NULL DEFAULT '',
+    place INTEGER NOT NULL DEFAULT 0,
+    said TEXT NOT NULL DEFAULT '{}',
+    marked TEXT NOT NULL DEFAULT '',
+    left_out TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (run, email_id, bill)
+);
+
 CREATE TABLE IF NOT EXISTS digests (
     period_date TEXT PRIMARY KEY,
     generated_at TEXT,
@@ -397,7 +422,9 @@ CREATE TABLE IF NOT EXISTS ai_link_checks (
 -- came by mail (email_id), or the sample's. Times in UTC; an all-day meeting's start and end are dates. An update to
 -- one occurrence of a repeating meeting names the start it replaces (occurrence); expanded is when an invitation's
 -- repeats were worked out (they are again overnight, calendar_events.refresh_invites). Source 'held': only the
--- meeting an invitation on held mail named (its uid), nothing of what it says.
+-- meeting an invitation on held mail named (its uid), nothing of what it says. A private one keeps its time, not its
+-- title, place or people. calendar: whose it is when it isn't the user's own (another mailbox open in Outlook, or the
+-- name a dropped calendar file gives itself).
 CREATE TABLE IF NOT EXISTS meetings (
     id TEXT PRIMARY KEY,
     uid TEXT NOT NULL,
@@ -418,7 +445,9 @@ CREATE TABLE IF NOT EXISTS meetings (
     received TEXT DEFAULT '',
     first_seen TEXT DEFAULT '',
     occurrence TEXT DEFAULT '',
-    expanded TEXT DEFAULT ''
+    expanded TEXT DEFAULT '',
+    private INTEGER DEFAULT 0,
+    calendar TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_meetings_start ON meetings(start);
 CREATE INDEX IF NOT EXISTS idx_meetings_uid ON meetings(uid);
@@ -570,6 +599,7 @@ EMAIL_ROWS = (
     ("bill_marks", "email_id"),
     ("pay_marks", "email_id"),
     ("month_marks", "email_id"),
+    ("pay_run_bills", "email_id"),
     ("copy_answers", "email_id"),
     ("copy_answers", "other_id"),
     ("outlook_items", "email_id"),
@@ -579,9 +609,10 @@ EMAIL_ROWS = (
 )
 # Kept when an email is deleted in Outlook: what the user taught (corrections, and what they showed or put right on its
 # files' pages: page_fixes), the fraud log, and the meetings its invitation named (Outlook deletes a meeting request
-# once it is answered; the meeting is still on), and the ticks and notes of a month's end (month_marks). A cost code they
+# once it is answered; the meeting is still on), the ticks and notes of a month's end (month_marks), and what was in a
+# payment run (pay_run_bills). A cost code they
 # confirmed for it is kept too (``delete_emails``).
-HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone", "month_marks"})
+HISTORY_TABLES = frozenset({"corrections", "page_fixes", "fraud_log", "meetings", "requests_gone", "month_marks", "pay_run_bills"})
 _CLOSED_COPY = "COALESCE(done_at, '') != '' AND id IN (SELECT email_id FROM copy_answers WHERE answer = 'same')"
 # The calendar's meetings for a window (meetings_between): those starting from ``LONGEST_MEETING`` before it, read by
 # their start; and the few begun before that which end in the window, read by their end.
@@ -811,6 +842,8 @@ class Store:
             conn.execute("DELETE FROM held_gone")
             conn.execute("DELETE FROM requests_gone")
             conn.execute("DELETE FROM month_marks")
+            conn.execute("DELETE FROM pay_run_bills")
+            conn.execute("DELETE FROM pay_runs")
             keep = ", ".join("?" for _ in SETTING_KEYS)
             # Codes confirmed on mail deleted in Outlook stay, and so does which message each of those was.
             conn.execute(f"DELETE FROM sync_state WHERE key NOT IN ({keep}) AND key NOT LIKE 'was:%'", sorted(SETTING_KEYS))
@@ -996,6 +1029,7 @@ class Store:
                     action.bill,
                 ),
             )
+        self._follow_numbers(conn, email)
         self._close_marked(conn, email.id)
         if away:
             self._quiet(conn, email.id)
@@ -1234,19 +1268,37 @@ class Store:
         with self.connect() as conn:
             conn.execute("UPDATE meetings SET expanded = ? WHERE email_id = ? AND source = 'invite'", (stamp, email_id))
 
-    def replace_meetings(self, source: str, meetings: list, *, start: str, end: str, conn: sqlite3.Connection | None = None) -> int:
+    def meetings_kept(self, source: str, *, start: str, end: str, calendar: str = "", spare: Iterable[str] = ()) -> set[str]:
+        """The ids (``Meeting.id``) of ``source``'s meetings that start between ``start`` and ``end``, but for those whose
+        ``uid`` is in ``spare``."""
+        with self.connect() as conn:
+            return {row[0] for row in conn.execute("SELECT id FROM meetings WHERE source = ? AND calendar = ? AND start >= ? AND start <= ?"
+                                                   " AND uid NOT IN (SELECT value FROM json_each(?))", (source, calendar, start, end, json.dumps(list(spare))))}
+
+    def replace_meetings(
+        self, source: str, meetings: list, *, start: str, end: str, calendar: str = "", declined: Iterable[str] = (),
+        spare: Iterable[str] = (), conn: sqlite3.Connection | None = None,
+    ) -> int:
         """Keep ``meetings`` as ``source``'s between ``start`` and ``end`` (ISO, UTC), dropping that source's others in
-        the window: a meeting deleted in Outlook goes. Returns how many are kept. With ``conn``, inside that
+        the window: a meeting deleted in Outlook goes. Returns how many are kept. ``calendar``: the shared calendar
+        they are on, "" for the user's own; the others' meetings stay. ``declined``: the ids of meetings the user
+        declined, whose invitations are shown no more. ``spare``: the ids of meetings Outlook has but wouldn't hand
+        over: they stay as they were. With ``conn``, inside that
         transaction (outlook_sync checks the user still wants the calendar read in the same one)."""
         if conn is None:
             with self.transaction() as own:
-                return self.replace_meetings(source, meetings, start=start, end=end, conn=own)
-        window = (source, start, end)
-        before = {row[0] for row in conn.execute("SELECT DISTINCT uid FROM meetings WHERE source = ? AND start >= ? AND start <= ?", window)}
-        conn.execute('DELETE FROM meetings WHERE source = ? AND start >= ? AND start <= ?', window)
+                return self.replace_meetings(source, meetings, start=start, end=end, calendar=calendar, declined=declined, spare=spare, conn=own)
+        window = (source, calendar, start, end, json.dumps(list(spare)))
+        where = "source = ? AND calendar = ? AND start >= ? AND start <= ? AND uid NOT IN (SELECT value FROM json_each(?))"
+        before = {row[0] for row in conn.execute(f"SELECT DISTINCT uid FROM meetings WHERE {where}", window)}
+        conn.execute(f"DELETE FROM meetings WHERE {where}", window)
+        # A meeting that doesn't repeat is at one time: read at this one, it was moved from any other it was kept at. Two
+        # single dates of somebody's weekly meeting share its id, and are told apart by the day each is for (occurrence).
+        conn.executemany("DELETE FROM meetings WHERE uid = ? AND source = ? AND calendar = ? AND recurring = 0 AND occurrence = ?",
+                         [(meeting.uid, source, calendar, meeting.occurrence) for meeting in meetings if not meeting.recurring])
         for meeting in meetings:
             self._put_meeting(conn, meeting)
-        if source == "outlook":
+        if source == "outlook" and not calendar:
             # A meeting Outlook had in the window and has no more was declined or deleted there: its invitation
             # (kept when Outlook deletes the request it answered) doesn't bring it back.
             now_on = sorted({meeting.uid for meeting in meetings})
@@ -1260,22 +1312,26 @@ class Store:
                        SELECT 1 FROM meetings other JOIN emails e ON e.id = other.email_id WHERE other.uid = m.uid AND other.source = 'invite')""",
                 (start, end),
             )
-            conn.executemany("INSERT OR IGNORE INTO outlook_dropped (uid) VALUES (?)", [(uid,) for uid in before - set(now_on)])
+            conn.executemany("INSERT OR IGNORE INTO outlook_dropped (uid) VALUES (?)", [(uid,) for uid in (before | set(declined)) - set(now_on)])
             conn.executemany("DELETE FROM outlook_dropped WHERE uid = ?", [(uid,) for uid in now_on])
         return len(meetings)
 
     def _put_meeting(
         self, conn: sqlite3.Connection, meeting, *, sender: str = "", received: str = "", first_seen: str = "", expanded: str = ""
     ) -> None:
+        private = meeting.private
+        # Of a private one, only when it is. An invitation's organizer stays: which of two emails is about the same
+        # meeting is told by it (``_meeting_of``). It isn't shown (``calendar_events.shown``).
+        organizer = "" if private and meeting.source != "invite" else meeting.organizer
         conn.execute(
             """
             INSERT OR REPLACE INTO meetings (id, uid, source, start, "end", all_day, subject, location, organizer,
-                attendees, cancelled, recurring, busy, email_id, sequence, sender, received, first_seen, occurrence, expanded)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                attendees, cancelled, recurring, busy, email_id, sequence, sender, received, first_seen, occurrence, expanded, private, calendar)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (meeting.id, meeting.uid, meeting.source, meeting.start, meeting.end, int(meeting.all_day), meeting.subject,
-             meeting.location, meeting.organizer, _dumps(meeting.attendees), int(meeting.cancelled), int(meeting.recurring),
-             meeting.busy, meeting.email_id, meeting.sequence, sender, received, first_seen, meeting.occurrence, expanded),
+            (meeting.id, meeting.uid, meeting.source, meeting.start, meeting.end, int(meeting.all_day), "" if private else meeting.subject,
+             "" if private else meeting.location, organizer, _dumps([] if private else meeting.attendees), int(meeting.cancelled), int(meeting.recurring),
+             meeting.busy, meeting.email_id, meeting.sequence, sender, received, first_seen, meeting.occurrence, expanded, int(private), meeting.calendar),
         )
 
     def meetings_between(self, start: str, end: str, *, limit: int = 2000, outlook: bool = True, uid: str = "") -> list[dict]:
@@ -1296,7 +1352,7 @@ class Store:
             one, its = (" AND m.uid = ?", (uid,)) if uid else ("", ())
             rows = conn.execute(MEETINGS_NEAR + one, (low, end, start, start, end, *its)).fetchall()
             rows += conn.execute(MEETINGS_LONG + one, (start, low, *its)).fetchall()
-            rows.sort(key=lambda row: (row["start"], row["source"] != "outlook"))
+            rows.sort(key=lambda row: (row["start"], row["source"] != "outlook", row["calendar"]))
             shown = _shown_meetings(conn, rows, outlook=outlook)
         seen: set[tuple[str, str, str]] = set()
         out = []
@@ -1344,6 +1400,11 @@ class Store:
                 (start, end, limit),
             ).fetchall()
         return [(row[0], row[1] or "", row[2] or "") for row in rows]
+
+    def forget_shared_meetings(self, *, keep: Iterable[str], conn: sqlite3.Connection) -> None:
+        """The meetings read from other mailboxes' calendars than ``keep`` go."""
+        marks = [name for name in keep if name]
+        conn.execute(f"DELETE FROM meetings WHERE source = 'outlook' AND calendar != '' AND calendar NOT IN ({', '.join('?' * len(marks))})", marks)
 
     def forget_meetings(self, source: str) -> None:
         with self.connect() as conn:
@@ -1785,7 +1846,8 @@ class Store:
         mail = self._until_changed(_counted, ("marker",), self._mail_marker)
         with self.connect() as conn:  # not among what gives another word (``_NOT_FOR_BILLS``)
             month = conn.execute("SELECT COUNT(*), total(rowid * length(ticked_at || note)) FROM month_marks").fetchone()
-        return repr([*mail, tuple(month)])
+            runs = conn.execute("SELECT COUNT(*), MAX(changed_at) FROM pay_runs").fetchone()
+        return repr([*mail, tuple(month), tuple(runs)])
 
     def _mail_marker(self) -> tuple:
         with self.connect() as conn:
@@ -2276,6 +2338,11 @@ class Store:
                 "SELECT COUNT(*), total(rowid), MAX(at) FROM bill_marks",
             )])
 
+    def came_since(self, stamp: str) -> list[str]:
+        """The emails stored at ``stamp`` or later, in the order they count as stored in."""
+        with self.connect() as conn:
+            return [row["id"] for row in conn.execute("SELECT id FROM emails WHERE created_at >= ? ORDER BY created_at, rowid", (stamp,))]
+
     def stored_order(self) -> dict[str, int]:
         """The order the emails were stored in, by id."""
         with self.connect() as conn:
@@ -2413,8 +2480,9 @@ class Store:
             conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) SELECT id, ?, 'done', ?, done_at FROM emails"
                          " WHERE id = ? AND COALESCE(done_at, '') != ''", (bill, json.dumps(tasks), email_id))
 
-    def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str]) -> int:
-        """Remember one bill of an email as done or not a bill, and close its own ``tasks``. How many were open."""
+    def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str], at: str = "") -> int:
+        """Remember one bill of an email as done or not a bill, and close its own ``tasks``. ``at``: when it was marked,
+        if before now (with its email). How many were open."""
         with self.transaction() as conn:
             closed = [
                 task for task in tasks
@@ -2425,7 +2493,7 @@ class Store:
             kept = list(dict.fromkeys([*(_ids(before["tasks"]) if before else []), *closed]))
             conn.execute(
                 "INSERT OR REPLACE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
-                (email_id, bill, mark, json.dumps(kept), datetime.now(timezone.utc).isoformat(timespec="microseconds")),
+                (email_id, bill, mark, json.dumps(kept), at or datetime.now(timezone.utc).isoformat(timespec="microseconds")),
             )
         return len(closed)
 
@@ -2447,6 +2515,28 @@ class Store:
             "UPDATE action_items SET status = 'snoozed' WHERE email_id = ? AND status = 'open' AND EXISTS ("
             "SELECT 1 FROM emails e WHERE e.id = action_items.email_id AND COALESCE(e.later_until, '') != '')", (email_id,)
         )
+
+    @staticmethod
+    def _follow_numbers(conn: sqlite3.Connection, email: EmailRecord) -> None:
+        """An email read again whose invoices go by other keys now (the same message saved again, this time with its files):
+        what you said of invoice 3301, and the payment run it is in, are that of whichever has that number now."""
+        tables = ("bill_marks", "pay_marks", "month_marks", "pay_run_bills")
+        said = {row["bill"] for table in tables
+                for row in conn.execute(f"SELECT bill FROM {table} WHERE email_id = ? AND bill LIKE '%#%'", (email.id,))}
+        if not said:
+            return
+        from controller_inbox import invoices
+        from controller_inbox.clock import parse_stamp
+
+        found = invoices.of_email(email, (parse_stamp(email.received_at) or datetime.now(timezone.utc)).date())
+        by_number: dict[str, list[str]] = {}
+        for one in found:
+            if number := invoice_key(one.number):
+                by_number.setdefault(number, []).append(one.key)
+        for old in said - {one.key for one in found}:
+            if len(new := by_number.get(old.split("#", 1)[1], ())) == 1:
+                for table in tables:  # one that has a mark of its own keeps it
+                    conn.execute(f"UPDATE OR IGNORE {table} SET bill = ? WHERE email_id = ? AND bill = ?", (new[0], email.id, old))
 
     @staticmethod
     def _close_marked(conn: sqlite3.Connection, email_id: str) -> None:
@@ -2703,6 +2793,68 @@ class Store:
                 " ORDER BY done_at DESC, received_at DESC LIMIT ?", (since, limit)
             ).fetchall()
         return [(row[0], row[1]) for row in rows]
+
+    # Payment runs (pay_run.py) ---------------------------------------------------------------------------------
+
+    def pay_runs(self, state: str = "") -> list[dict[str, Any]]:
+        """The payment runs, the newest first, each with its ``bills`` in their order; only those in one ``state``."""
+        with self.connect() as conn:
+            runs = {row["n"]: {**dict(row), "bills": []} for row in conn.execute("SELECT * FROM pay_runs WHERE ? IN ('', state) ORDER BY n DESC", (state,))}
+            for row in conn.execute("SELECT * FROM pay_run_bills ORDER BY run, place, email_id, bill"):
+                if row["run"] in runs:
+                    runs[row["run"]]["bills"].append({**dict(row), "said": _loads(row["said"], {}) or {}})
+        return list(runs.values())
+
+    def pay_run(self, n: int) -> dict[str, Any] | None:
+        return next((run for run in self.pay_runs() if run["n"] == n), None)
+
+    def save_pay_run(self, n: int | None, bills: list[tuple[str, str, dict[str, Any]]], *, made_on: str) -> tuple[int | None, tuple[str, str] | None]:
+        """Keep the bills (email, which, as it is now) of a new run, or in place of those of the open run ``n``. The run's
+        number; None when ``n`` isn't open any more, or, with the bill, when one of them is in another open run."""
+        stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+        with self.transaction() as conn:
+            taken = self._in_open_run(conn, [(email_id, bill) for email_id, bill, _said in bills], n or 0)
+            if taken:
+                return None, taken
+            if n is None:
+                n = conn.execute("INSERT INTO pay_runs (state, made_at, made_on, changed_at) VALUES ('open', ?, ?, ?)", (stamp, made_on, stamp)).lastrowid
+            elif not conn.execute("UPDATE pay_runs SET changed_at = ? WHERE n = ? AND state = 'open'", (stamp, n)).rowcount:
+                return None, None
+            conn.execute("DELETE FROM pay_run_bills WHERE run = ?", (n,))
+            conn.executemany("INSERT INTO pay_run_bills (run, email_id, bill, place, said) VALUES (?, ?, ?, ?, ?)",
+                             [(n, email_id, bill, place, _dumps(said)) for place, (email_id, bill, said) in enumerate(bills)])
+        return n, None
+
+    @staticmethod
+    def _in_open_run(conn: sqlite3.Connection, bills: list[tuple[str, str]], n: int) -> tuple[str, str] | None:
+        """The first of these bills that is in an open run other than ``n``."""
+        there = {(row["email_id"], row["bill"]) for row in conn.execute(
+            "SELECT b.email_id, b.bill FROM pay_run_bills b JOIN pay_runs r ON r.n = b.run WHERE r.state = 'open' AND r.n != ?", (n,))}
+        return next((one for one in bills if one in there), None)
+
+    def move_pay_run(self, n: int, was: str, state: str, *, paid_on: str = "") -> tuple[bool, tuple[str, str] | None]:
+        """Take a run from one state to another, in one step, so two windows can't both do it. Whether it was in ``was``;
+        with a bill when it can't be open again, as that one is in another open run."""
+        with self.transaction() as conn:
+            if state == "open":
+                mine = [(row["email_id"], row["bill"]) for row in conn.execute("SELECT email_id, bill FROM pay_run_bills WHERE run = ?", (n,))]
+                if taken := self._in_open_run(conn, mine, n):
+                    return False, taken
+            moved = conn.execute("UPDATE pay_runs SET state = ?, paid_on = ?, changed_at = ? WHERE n = ? AND state = ?",
+                                 (state, paid_on, datetime.now(timezone.utc).isoformat(timespec="microseconds"), n, was)).rowcount
+        return bool(moved), None
+
+    def set_run_marks(self, n: int, marks: dict[tuple[str, str], tuple[str, str, dict[str, Any]]]) -> None:
+        """What marking a run paid did with each bill (its email, which): the mark's stamp, or why it was left out, and
+        the bill as it is kept."""
+        with self.connect() as conn:
+            conn.executemany("UPDATE pay_run_bills SET marked = ?, left_out = ?, said = ? WHERE run = ? AND email_id = ? AND bill = ?",
+                             [(marked, why, _dumps(said), n, email_id, bill) for (email_id, bill), (marked, why, said) in marks.items()])
+
+    def settle_run_mark(self, n: int, email_id: str, bill: str, marked: str) -> None:
+        """What became of a bill whose marking was cut short ("?"), unless that was noted meanwhile."""
+        with self.connect() as conn:
+            conn.execute("UPDATE pay_run_bills SET marked = ? WHERE run = ? AND email_id = ? AND bill = ? AND marked = '?'", (marked, n, email_id, bill))
 
     def done_bill_senders(self) -> list[tuple[str, str]]:
         """The emails to enter in AP that are marked done, and who each came from, newest first."""
@@ -3044,6 +3196,8 @@ class Store:
                 return 0
             _delete_email_rows(conn, sample)
             conn.execute("DELETE FROM month_marks WHERE email_id IN (SELECT id FROM emails WHERE source = 'demo')")
+            conn.execute("DELETE FROM pay_run_bills WHERE email_id IN (SELECT id FROM emails WHERE source = 'demo')")
+            conn.execute("DELETE FROM pay_runs WHERE n NOT IN (SELECT run FROM pay_run_bills)")
             conn.execute("DELETE FROM emails WHERE source = 'demo'")
             conn.execute("DELETE FROM meetings WHERE source = 'demo'")
             if not conn.execute("SELECT COUNT(*) AS n FROM emails").fetchone()["n"]:
@@ -3088,6 +3242,7 @@ class Store:
                 self.get_state(f"dealt:{email_id}", conn=conn)
                 or conn.execute("SELECT 1 FROM cost_codings WHERE email_id = ?", (email_id,)).fetchone()
                 or conn.execute("SELECT 1 FROM corrections WHERE email_id = ?", (email_id,)).fetchone()
+                or conn.execute("SELECT 1 FROM pay_run_bills WHERE email_id = ?", (email_id,)).fetchone()
             )
             if row and kept:
                 was = {"subject": subject_key(untagged(row["subject"])), "sender": row["sender_email"] or "", "sent": row["received_at"]}
@@ -4436,7 +4591,7 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
     on_outlook: set[str] = set()
     held: dict[tuple[str, str], set[str]] = {}
     if outlook:
-        sql = "SELECT DISTINCT uid FROM meetings WHERE source = 'outlook' AND uid IN ({})"
+        sql = "SELECT DISTINCT uid FROM meetings WHERE source = 'outlook' AND calendar = '' AND uid IN ({})"
         on_outlook = {row["uid"] for row in _in_chunks(conn, sql, invited)}
         # Declined or deleted in Outlook: not on its calendar, so not on this one.
         on_outlook |= {row["uid"] for row in _in_chunks(conn, "SELECT uid FROM outlook_dropped WHERE uid IN ({})", invited)}
@@ -4456,9 +4611,17 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
                     # Outlook expands a repeating request itself, with no end, and further on than the weeks the
                     # invitation was read for: every week of it is its copy.
                     held.setdefault((row["uid"], ""), set()).update(who)
+    # One meeting on a shared calendar and on the user's own (or in an invitation sent to them) shows once, as theirs.
+    shared = [row["uid"] for row in rows if row["source"] == "outlook" and row["calendar"]] if outlook else []
+    sql = "SELECT uid, start, recurring FROM meetings WHERE source = 'outlook' AND calendar = '' AND uid IN ({})"
+    own = {(row["uid"], row["start"] if row["recurring"] else "") for row in _in_chunks(conn, sql, shared)}
+    own |= {(row["uid"], "") for row in rows if shared and row["source"] == "invite" and not _held_invite(row) and row["uid"] not in on_outlook and word.counts(row)}
+    replaced = _older_files(conn, rows)
     out = []
     for row in rows:
-        if row["source"] == "held":
+        if row["source"] == "held" or (row["source"] == "invite" and row["id"] in replaced):
+            continue
+        if row["source"] == "outlook" and row["calendar"] and {(row["uid"], ""), (row["uid"], row["start"])} & own:
             continue
         if row["source"] == "outlook" and (not outlook or _held_copy(row, held)):
             continue
@@ -4466,6 +4629,74 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
             continue
         out.append(row)
     return out
+
+
+_CLIP = when_used(r"(?im)^X-CLIP(START|END):(\d{8})(?:T(\d{6}))?")
+_CALENDAR_ID = when_used(r"(?im)^X-WR-RELCALID:\s*(\S+)")
+
+
+def _older_files(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> set[str]:
+    """The ids of the meetings, of ``rows``, from a calendar file that a later file of the same calendar replaces
+    (Outlook's Save Calendar, Google's export): saved again next month, its meetings are listed as that one has them,
+    and one deleted since is gone. The same calendar is one with the same id in the file (X-WR-RELCALID), or, in files
+    that give none, the same name and a meeting in both; and from the same sender. Outlook says which days a file is
+    for (X-CLIPSTART, X-CLIPEND: ``_clip_days``): on the days a later one leaves out, the earlier one still counts."""
+    ours = [row for row in rows if row["source"] == "invite" and row["calendar"]]
+    if not ours:
+        return set()
+    names = sorted({row["calendar"] for row in ours})
+    files = [dict(row) for row in _in_chunks(conn, """
+        SELECT m.email_id, m.calendar, MAX(m.sender) AS sender, MAX(m.received) AS received, MIN(m.first_seen) AS first_seen, 'invite' AS source,
+               e.flags AS email_flags, e.category AS email_category
+        FROM meetings m JOIN emails e ON e.id = m.email_id WHERE m.source = 'invite' AND m.calendar IN ({})
+        GROUP BY m.email_id, m.calendar""", names)]
+    if len(files) < 2:
+        return set()
+    heads: dict[str, str] = {}
+    for row in _in_chunks(conn, "SELECT email_id, substr(extracted_text, 1, 4000) AS head FROM attachments WHERE email_id IN ({})", [one["email_id"] for one in files]):
+        if "VCALENDAR" in (row["head"] or ""):
+            heads[row["email_id"]] = row["head"]
+    for one in files:
+        head = heads.get(one["email_id"], "")
+        one["days"] = _clip_days(_CLIP.findall(head))
+        one["cal_id"] = found.group(1) if (found := _CALENDAR_ID.search(head)) else ""
+
+    def same(a: dict, b: dict) -> bool:
+        if a["calendar"] != b["calendar"] or a["sender"] != b["sender"]:
+            return False
+        if a["cal_id"] and b["cal_id"]:
+            return a["cal_id"] == b["cal_id"]
+        return conn.execute("""SELECT 1 FROM meetings x JOIN meetings y ON y.uid = x.uid AND y.source = 'invite' AND y.email_id = ?
+                               WHERE x.source = 'invite' AND x.email_id = ? LIMIT 1""", (a["email_id"], b["email_id"])).fetchone() is not None
+
+    later: dict[str, list[dict]] = {}
+    for one in files:
+        later[one["email_id"]] = [other for other in files if other is not one and not _held_invite(other)
+                                  and (other["received"], other["first_seen"]) > (one["received"], one["first_seen"]) and same(one, other)]
+    return {row["id"] for row in ours for other in later.get(row["email_id"], ()) if _in_clip(row["start"], other["days"])}
+
+
+def _clip_days(found: list[tuple[str, str, str]]) -> dict[str, tuple[str, str]]:
+    """The time a calendar file begins and ends at (``START``, ``END``), each in UTC and as the day that begins there:
+    Outlook writes the midnight of the calendar's own time zone, so "20261001T040000Z" is the end of September 30 in
+    New York, and "20260930T150000Z" is it in Tokyo. A file that gives only days has its last day in it."""
+    out = {}
+    for side, day, clock in found:
+        try:
+            at = datetime.strptime(day + (clock or "000000"), "%Y%m%d%H%M%S")
+        except ValueError:
+            continue
+        if not clock and side.upper() == "END":
+            at += timedelta(days=1)
+        out[side.upper()] = (at.isoformat(), (at + timedelta(hours=12)).date().isoformat())
+    return out
+
+
+def _in_clip(start: str, days: dict[str, tuple[str, str]]) -> bool:
+    """Whether a meeting that starts at ``start`` (UTC; a date, for a whole day) is in the time a file is for."""
+    whole_day = len(start) <= 10
+    begins, ends = days.get("START", ("", ""))[whole_day], days.get("END", ("9999", "9999"))[whole_day]
+    return begins <= start[:19] < ends
 
 
 @dataclass
@@ -4763,7 +4994,7 @@ def _held_flags(flags_text: str, category: str | None) -> bool:
 
 def _meeting_row(row: sqlite3.Row) -> dict[str, Any]:
     out = {key: row[key] for key in row.keys() if key not in {"email_flags", "email_category"}}
-    out.update(attendees=_loads(row["attendees"], []), all_day=bool(row["all_day"]), cancelled=bool(row["cancelled"]), recurring=bool(row["recurring"]))
+    out.update(attendees=_loads(row["attendees"], []), all_day=bool(row["all_day"]), private=bool(row["private"]), cancelled=bool(row["cancelled"]), recurring=bool(row["recurring"]))
     return out
 
 
@@ -5333,6 +5564,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name, definition in _schema_columns("meetings"):
         if name not in meeting_cols:
             _add_column(conn, f"ALTER TABLE meetings ADD COLUMN {definition}")
+    if "private" not in meeting_cols and conn.execute("SELECT 1 FROM meetings WHERE source = 'outlook' LIMIT 1").fetchone():
+        # Read by a version that kept the titles of private meetings: read again with the next sync, not within the hour.
+        conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('outlook_calendar_again', '1')")
     if not conn.execute("SELECT 1 FROM sync_state WHERE key = 'link_keys_version'").fetchone() and not conn.execute("SELECT 1 FROM emails LIMIT 1").fetchone():
         # A new, empty store files every email under this version's keys as it is read: nothing to file again.
         from controller_inbox.links import KEYS_VERSION
@@ -5390,7 +5624,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
 # worked out once too often is only slow, and one kept for too long is wrong.
 _NOT_FOR_BILLS = frozenset({
     "bills_word", "digests", "embeddings", "file_summaries", "chats", "chat_turns", "chat_files", "findings", "ai_links", "ai_link_checks", "meetings",
-    "outlook_items", "outlook_dropped", "requests_gone", "month_marks",
+    "outlook_items", "outlook_dropped", "requests_gone", "month_marks", "pay_runs", "pay_run_bills",
 })
 # And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
 _NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest", "cost_codes_none_in", "first_setup")

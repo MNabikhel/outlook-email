@@ -43,8 +43,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, first_setup, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, pages_first, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, usual, vendor_page, version, vision,
+    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, drop_watch, first_setup, fraud, graph_sign_in, later, learn, links, local_llm, mail_drop, model_choice, model_fit, model_roles, month_end, ocr,
+    on_hold, outlook_state, outlook_sync, pay_run, pay_word, payapp, open_email, pages_first, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, usual, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -74,7 +74,7 @@ from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
-from controller_inbox.web_api import register_workspace, ui_import_map, written_at
+from controller_inbox.web_api import page_only, register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
     EMPTY,
     DOWNLOADABLE,
@@ -510,7 +510,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     store = store or Store(settings.db_path)
     apply_saved_timezone(settings, store)
     vision.apply_saved_mode(settings, store)
+    outlook_sync.keep_to_no(store)  # a database put back by hand has the yes of the day it was copied in it
     local_llm.remember_learned(store)
+    pay_run.settle_all(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
     if saved_context and saved_context.isdigit():
         set_min_context(settings, int(saved_context), starting=True)
@@ -529,6 +531,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app.state.graph_sign_in = graph_sign_in.SignIn()  # the Microsoft 365 sign-in asked for in Settings
     # What requests have under way (an answer, a file, a backup), which closing CloseDesk would cut off.
     work = app.state.work = under_way.Work()
+    # Mail dropped on a page, and files put into the drop folder while CloseDesk is open (started by cli._serve).
+    app.state.drop_watch = drop_watch.DropWatch(store, settings, job, closing=lambda: bool(getattr(app.state, "update_asked", False)))
+    mail_drop.add_routes(app, settings, work, [Depends(page_only)], app.state.drop_watch.read_now)
     # This start of CloseDesk (/health says it): a page waiting for CloseDesk to start again after Update now knows a
     # start that came back as the same version (the update didn't finish) from this one, however quick it was.
     app.state.run = secrets.token_hex(8)
@@ -582,7 +587,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": model,
-            "standing": connections.lines(store, settings, model),
+            "standing": connections.lines(store, settings, model, job.snapshot()),
             "job": base_job,
             "inbox_incoming": str(settings.inbox_incoming),
             "inbox_attachments": str(settings.inbox_attachments),
@@ -688,7 +693,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, all: int = 0):
         if not store.list_emails(limit=1):
-            return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
+            return render(request, "empty.html", page="home", outlook_reading=outlook_state.first_read(store, settings, job.snapshot()), not_read=services.not_read(store, settings))
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True, wait=False)
         return render(
@@ -878,7 +883,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         if not email:
             raise HTTPException(status_code=404, detail="Message not found")
         cost_codes.refresh(store, settings, email_ids=[email.id])
-        paying, codebook = bills.paying(store, settings, email, board_date()), cost_codes.load(settings)
+        paying, codebook = pay_run.with_runs(store, bills.paying(store, settings, email, board_date())), cost_codes.load(settings)
         usual.attach(store, settings, paying, board_date())
         return render(
             request,
@@ -925,7 +930,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         verdict = "safe" if "fraud_cleared" in email.flags else "fraud" if "fraud_confirmed" in email.flags else ""
         # Held by what you taught about its sender: the check may have found nothing, and the panel says so.
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
-        return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
+        return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught,
+                "not_checked": fraud.NOTHING_FOUND_YET if not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email) else ""}
 
     def drawn(email, att) -> str:
         """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or
@@ -940,7 +946,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def file_cards(email) -> list[dict]:
         cards = []
         states = semantic.file_states(store, settings, email)
-        locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
+        unchecked = not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email)
+        locked = {att.id for att in email.attachments} if unchecked or fraud.attachments_locked(email) else fraud.held_files(store, email)
         dated = len(store.email_meetings(email.id)) if any(agent.is_invitation(att) for att in email.attachments) else 0
         for index, att in enumerate(email.attachments, start=1):
             text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
@@ -962,6 +969,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
                     "locked": att.id in locked,
+                    "unchecked": unchecked,
                     # What a calendar file too long to put on the calendar whole left out.
                     "left_out": calendar_events.left_out(att, dated) if att.id not in locked else "",
                 }
@@ -1003,6 +1011,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             marked=marked,
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
+            waits=bool(locked) and not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email),
             downloadable=Path(seen).suffix.lower() in DOWNLOADABLE and kept,
             viewable=not locked and Path(seen).suffix.lower() in agent.VIEWABLE and kept and not empty,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
@@ -1128,6 +1137,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             ],
             flagged=fraud.flagged(store, limit=pages["page_size"], offset=pages["offset"]),
             flagged_counts=flagged_counts,
+            checking=fraud.NOT_ALL_CHECKED if fraud.model_waits(store) else "",
             **pages,
             log=store.fraud_log(limit=60),
             high_at=fraud.HIGH_AT,
@@ -1221,7 +1231,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/drop-folder/open")
     def drop_folder_open(request: Request):
         """Open the drop folder on the computer running CloseDesk, to drag mail into."""
-        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. Drag your mail into it, then click Process new mail.")
+        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. What you put into it is read within a minute, or at once when you click Process new mail.")
 
     @app.post("/files-not-read/open")
     def files_not_read_open(request: Request):
@@ -1606,7 +1616,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         today = board_date()
         found = bills.board(store, settings, today)
         compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], today)
-        return render(request, "bills.html", page="bills", found=found, compared=compared, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED,
+        return render(request, "bills.html", page="bills", found=found, compared=compared, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED, in_runs=pay_run.in_runs(store),
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")
@@ -1656,6 +1666,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             content="\ufeff" + bills.as_csv(bills.board(store, settings, board_date())),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-bills.csv"},
+        )
+
+    def run_shown(n: int) -> dict:
+        try:
+            return pay_run.view(store, settings, board_date(), n)
+        except services.Missing:
+            raise HTTPException(status_code=404, detail="That payment run isn't here.") from None
+
+    @app.get("/pay-run/{n}", response_class=HTMLResponse)
+    def pay_run_print(request: Request, n: int):
+        """A payment run on one page, to print or save for whoever approves it (pay_run.py)."""
+        return templates.TemplateResponse(request, "pay_run.html", {"run": run_shown(n)}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/pay-run/{n}/list.csv")
+    def pay_run_csv(n: int):
+        return Response(
+            content="\ufeff" + pay_run.as_csv(run_shown(n)),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=closedesk-payment-run-{n}.csv"},
         )
 
     @app.get("/month-end", response_class=HTMLResponse)
@@ -1762,7 +1791,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         for row in rows:
             att = SimpleNamespace(**{**row, "extracted_text": row["extracted_text"] or ""})
             row["kind"] = agent.file_kind(att)
-            if not row["held"]:  # what its own page says in place of the text of a file that has none
+            if not row["held"] and not row.get("unchecked"):  # what its own page says in place of the text of a file that has none
                 row["said"] = "" if att.extracted_text.strip() and not why_unreadable(att) else no_text_said(att)
                 row["empty"] = why_unreadable(att) == EMPTY
         return render(
