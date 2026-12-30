@@ -2419,7 +2419,7 @@ def _settled_statement(text: str) -> bool:
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
 # "Total TTC" (with all taxes), "Net à payer" and "Gesamtbetrag" say which language it is on their own.
-_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|factuur|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b)", re.IGNORECASE)
+_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|factuur|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b|zahlbetrag\b|zu\s+zahlende[rn]?\s)", re.IGNORECASE)
 _NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _NOT_IN_FULL = when_used(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
 _NO_DISCOUNT = when_used(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)

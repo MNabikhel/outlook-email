@@ -529,6 +529,8 @@ src/controller_inbox/
   second_reading.py A total or due day the paper or its email gives another reading of: said in the bill's note
   bill_lines.py     What a bill's lines say by where they stand: where another invoice starts, what a last figure adds up to,
                     which of several payments is next
+  bills_in_blocks.py  Several invoices written out under each other in one email or on one page: each with its own sum and day,
+                    or a word on the page that there are several
   payapp.py         A subcontractor's pay application: its lines read and added up again, compared with the one before
                     it, the task to check one that doesn't match, and the retainage held
   discounts.py      What a bill says you may take off for paying early, and by when

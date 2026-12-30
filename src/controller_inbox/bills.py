@@ -583,6 +583,8 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         notes.append(why)
     if invoice.unclear:
         notes.append(invoice.unclear)
+    if invoice.more and not (settled or credited or voided or scam or locked):
+        notes.append(invoice.more)
     # Another reading of the total or the day, on the same paper or in the email.
     if not (app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
         # The file's own words: the invoice's text has the email's after them.
