@@ -873,7 +873,7 @@ def only_mentions_an_invoice(subject: str, body: str, *, colleague: bool = False
     own = in_english(f"{subject}\n{own_words(body)}")
     number = INVOICE_RE.search(own) or INVOICE_BARE_RE.search(own) or _NAMED_INVOICE_RE.search(own)
     amount = prints_a_sum(own)
-    billed = _BILLS_RE.search(own) or mail_words.charge_failed(subject, own) or mail_words.SUM_DUE.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
+    billed = _BILLS_RE.search(own) or mail_words.charge_failed(subject, own) or mail_words.SUM_DUE.search(own) or mail_words.SUM_TO_PAY.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
     if AUTO_REPLY_RE.search(subject):
         return True
     if NEWSLETTER_RE.search(f"{subject}\n{body}") and not mail_words.owes_by_a_day(own) and not (number and (amount or billed)):
@@ -930,7 +930,7 @@ RULES: tuple[Rule, ...] = (
         keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", "fee note", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
         # "Total due $480.00": the landlord's bill, which never says "invoice".
-        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE),
+        regexes=(mail_words.SUM_DUE, mail_words.SUM_TO_PAY, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE),
                  # A scan that runs the two words together, and a pay request's own last line.
                  when_used(r"\bcharge\s?invoice\b|\bnet\s+due\s+this\s+(?:request|application|draw)\b", re.IGNORECASE)),
         reason="Vendor invoice language",
