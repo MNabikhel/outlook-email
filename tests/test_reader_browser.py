@@ -227,6 +227,19 @@ def test_ticking_a_task_leaves_a_correction_codes_and_note_as_they_were(coded, p
     assert not page.is_visible("textarea[aria-label='Why was this wrong?']")
 
 
+@pytest.mark.parametrize("fold", [".file-more", ".code-revise", "#rd-fraud", "details:has(> summary:has-text('Wrong category?'))"])
+def test_a_part_opened_just_as_the_email_is_drawn_again_stays_open(coded, page, fold):
+    """The browser says a part was opened a moment after it was. The email drawn again in that moment closed it."""
+    page.goto(f"{coded}/app/mail/{INVOICE}")
+    page.wait_for_selector(fold)
+    # Its word of it comes too late here, always.
+    page.evaluate("window.addEventListener('toggle', (event) => event.isTrusted && event.stopImmediatePropagation(), true)")
+    page.locator(f"{fold} > summary").first.click()
+    page.click(".rd-tasks .task-check[aria-checked='false']")
+    page.wait_for_selector(".rd-tasks .task-check[aria-checked='true']")
+    assert page.locator(fold).first.evaluate("(one) => one.open")
+
+
 # The email and the list beside it say the same -----------------------------------------------------------------------
 
 

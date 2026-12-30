@@ -66,7 +66,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       { class: "chat-tools" },
       historyBtn,
       h("button", { type: "button", class: "icon-btn", title: "New conversation", "aria-label": "New conversation", onclick: () => newChat() }, icon("plus")),
-      h("button", { type: "button", class: "icon-btn", title: "Close (Esc)", "aria-label": "Close Ask CloseDesk", onclick: () => close() }, icon("x"))
+      h("button", { type: "button", class: "icon-btn", title: "Close (Esc)", "aria-label": "Close Ask CloseDesk", onclick: () => { close(); document.getElementById("chat-btn").focus(); } }, icon("x"))
     )
   );
   const log = h("div", { class: "chat-log", role: "log", "aria-live": "polite" });

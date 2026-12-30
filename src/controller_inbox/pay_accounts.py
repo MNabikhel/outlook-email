@@ -43,7 +43,13 @@ _MOVED = when_used(
     r"we\s+(?:have\s+)?(?:sent|paid|deposited|transferred)|withdrawal|deposited\s+(?:in)?to|transfer(?:red)?\s+from|(?:payment|remittance)\s+advice)\b",
     re.IGNORECASE,
 )
+# "Please email remittance advice to ...", on a form that asks for the money.
+_SEND_ADVICE = when_used(r"\b(?:e-?mail|send|fax|forward)\s+(?:(?:us|a|an|the|all|any|your|copies\s+of)\s+){0,3}(?:payment|remittance)\s+advices?\b", re.IGNORECASE)
 _NEAR = 160  # characters
+
+
+def _tells_of_payment(text: str) -> bool:
+    return bool(_MOVED.search(_SEND_ADVICE.sub(" ", text)))
 
 
 def endings(text: str) -> list[str]:
@@ -63,7 +69,7 @@ def endings(text: str) -> list[str]:
         high = text.find("\n", end)
         high = text.find("\n", high + 1) if high >= 0 else -1
         around = text[low : min(end + _NEAR, high if high >= 0 else len(text))]
-        if _MOVED.search(around):
+        if _tells_of_payment(around):
             continue
         if match["iban"] or _ROUTING.search(around):
             beside[match["last4"]] = True
@@ -79,12 +85,15 @@ def given(email: EmailRecord, own: str, *, leave_out: Iterable[str] = ()) -> lis
     from controller_inbox.fraud import ATTACHED_MAIL
     from controller_inbox.models import DocumentType
 
-    not_asking = {DocumentType.BANK_STATEMENT, DocumentType.BANK_RECONCILIATION, DocumentType.REMITTANCE_ADVICE, DocumentType.PAYROLL,
+    not_asking = {DocumentType.BANK_STATEMENT, DocumentType.BANK_RECONCILIATION, DocumentType.PAYROLL,
                   DocumentType.EXPENSE_REPORT, DocumentType.TAX_DOCUMENT, DocumentType.WORKPAPER, DocumentType.SPREADSHEET}
     left_out = set(leave_out)
     found = []
     for att in email.attachments:
         if att.id in left_out or att.document_type in not_asking or (att.extracted_text or "").startswith(ATTACHED_MAIL):
+            continue
+        # A "new remittance form" is filed as a remittance advice. An advice tells of money paid; a form asks for it.
+        if att.document_type == DocumentType.REMITTANCE_ADVICE and _tells_of_payment(att.extracted_text or ""):
             continue
         if got := endings(att.extracted_text):
             found.append(got)
@@ -231,6 +240,29 @@ def _heard(store: Store, address: str, email: EmailRecord) -> str:
     return "bills" if store.bills_before(before, **who) >= 2 else ""
 
 
+# A bare number given as another account to pay, with no word of a bank: "kindly note the new account for your payment:
+# 4410029981". The number has to follow those words, in a sentence about paying. Not the reader's own number with the
+# sender ("your new account number is"), and not "payable to", which every biller says beside a customer's number.
+_PAYING = when_used(r"\b(?:pay(?:ments?(?!\s+terms)|able)?|send|wire|transfer|remit\w{0,6})\b", re.IGNORECASE)
+_GIVEN_AS_NEW = when_used(
+    r"(?:\b(?:new|different|another)\s+(?:bank\s+)?(?:account|acct)|\b(?:the|our|an)\s+updated\s+(?:bank\s+)?(?:account|acct)|"
+    r"\binstead,?\s+(?:to\s+)?(?:bank\s+)?(?:account|acct))"
+    r"(?:\s+(?:number|no\.?|is|for\s+(?:[\w'-]{1,20}\s+){0,2}?(?:this\s+)?payments?)){0,3}\s*[:#-]?\s*$",
+    re.IGNORECASE,
+)
+# The number itself, shown whole or hidden but for its last digits.
+_THE_NUMBER = when_used(r"(?:[*xX•]{2,12}[\s-]?)?\d{2,17}$")
+_YOURS = when_used(r"\byour\s+(?:[\w'-]+\s+){0,3}?(?:account|acct)\b", re.IGNORECASE)
+# A thank-you, a payment that is missing, one not to send, or a number only to be quoted asks for nothing to be paid there.
+_NO_ASK = when_used(r"\b(?:thank(?:s|\s+you)\s+(?:(?:very|so)\s+much\s+)?for|received|find\s+your|not\s+due|do\s+not|don'?t|quot(?:e|ing)|reference|billed|payments\s+continue|portal|(?:sign|log)(?:ged)?\s+in)\b", re.IGNORECASE)
+
+
+def _to_pay_elsewhere(upto: str, sentence: str) -> bool:
+    """``upto``: the sentence as far as the end of the number; ``sentence``: all of it."""
+    before = _THE_NUMBER.sub("", upto[-120:])
+    return bool(_GIVEN_AS_NEW.search(before) and _PAYING.search(sentence) and not _YOURS.search(sentence) and not _NO_ASK.search(sentence))
+
+
 _UNSEEN = "Gives an account ending {} to pay, which no earlier email has."
 
 
@@ -273,13 +305,14 @@ def unseen(store: Store, email: EmailRecord, own: str, everything: str, *, colle
                 continue
             routed = any(map(_routing_number, beside))
             says_new = bool(asked and _IS_NEW.search(after))
-            banked = routed or says_new or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
+            elsewhere = text is own and _to_pay_elsewhere(sentence + match.group(0), sentence + match.group(0) + re.split(r"[.!?](?:\s|$)|\n", after)[0]) and bool(heard())
+            banked = routed or says_new or elsewhere or _PAY_INTO.search(before[-160:]) or _ROUTING.search(before[-_NEAR:] + match.group(0) + after)
             if not banked or (_BOOKS.search(before[-_NEAR:]) and not routed) or _MOVED.search(sentence + after) or _ASKS_WHETHER.search(sentence):
                 continue
             if colleague and _OPENED.search(sentence) and not re.search(_PAY, before + after, re.IGNORECASE):
                 continue
             # A vendor whose account is known is ``changed``'s, but not a number typed bare, which that doesn't read.
-            if not (says_new or _ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after))
+            if not (says_new or elsewhere or _ANOTHER.search(before + match.group(0)) or _ANOTHER.search(after) or (asked and _ASKS_TO_PAY.search(before + after))
                     or (text is own and (first() or (whole and routed and heard()))) or (text is not own and passed_on())):
                 continue
             read.add((last4, whole))

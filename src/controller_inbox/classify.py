@@ -404,6 +404,15 @@ _ELSEWHERE = (
     r"(?:make|send|direct)\b[^.\n]{0,30}?\bpayments?\s+to\b[^.\n]{0,60}?\binstead\s+of\s+(?:to\s+)?us\b"
 )
 
+# A new account's number, with its account or IBAN word right before it. Not the reader's own or a customer's.
+_NEW_NUMBER = r"(?:[a-z]{2}\d{2}(?:\s?[a-z0-9]{4}){2}|" + _NUMBER + r")"
+_AFTER_ACCOUNT_WORD = (
+    r"(?<!your )(?<!customer )\b(?:account|acct|a/c|iban)(?:\s+(?:number|no\b\.?))?(?:\s+is)?\s{0,4}[:#=-]?\s{0,4}" + _NEW_NUMBER
+)
+
+# The sentence itself says that nothing changes: "into account 44100299, as before". For the wordings below only.
+_AS_IT_WAS = r"(?![^.!?\n]{0,160}?\b(?:as\s+(?:before|usual|always)|same\s+as|unchanged|nothing\s+changes)\b)"
+
 # Someone's own pay sent to another account: the payroll version of the same fraud. "My" only: "your direct deposit
 # information has been updated" and "employees who want to change their direct deposit" are payroll's own notices, and
 # "the direct deposit schedule" is no account.
@@ -426,6 +435,12 @@ _PAYROLL = (
     r"\b(?:go|goes|going|sent|deposited|paid|put)\s+(?:in(?:to)?\s+)?there\b|"
     r"\b(?:to|into)\b[^.\n]{0,40}?\b(?:(?:a|the|my)\s+(?:new|different|other|attached)\s+(?:bank|account|one)|another\s+account|the\s+account\s+"
     r"(?:on|in|below))\b)|"
+    # "Could you put my pay in this account: 4410029981". The account has to be given: "pay my wages into this account
+    # as usual" and "did you put my salary into this account?" give none, or ask about the one that was used.
+    r"(?:(?<!did you )(?:put|send|pay|deposit)\s+my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?))\s+(?:in|into|to)|"
+    r"my\s+(?:pay|salary|wages|pay\s?(?:checks?|cheques?))\s+(?:paid|sent|deposited|put)\s+(?:in(?:to)?|to))"
+    r"\s+(?:this|the\s+following)\s+(?:bank\s+)?account\b" + _AS_IT_WAS +
+    r"(?=(?:[^.!?\n]{0,40}?[:#,(-])?\s{0,4}" + _NEW_NUMBER + r"|[\s\S]{0,150}?" + _AFTER_ACCOUNT_WORD + r")|"
     # "I closed my old bank account. Where should I send the new one for payroll?"
     r"my\s+(?:old|previous|current)\s+bank\s+account\b[^\n]{0,100}?\bpayroll\b"
 )
@@ -437,6 +452,40 @@ _THIS_ONE_INSTEAD = (
     r"(?:send|mail|direct|put|get|drop)\b[^.\n]{0,30}?\b(?:to|into)\s+(?:our|my|a|the)\s+(?:new|different|other)\s+account\b" + _ITS_NUMBERS + r"|"
     r"(?:pay|send|remit|wire|transfer|deposit)\b[^.\n]{0,60}?\b(?:to|into)\s+(?:this|the\s+following|the)\s+(?:bank\s+)?account\s+instead\b" + _ITS_NUMBERS + r"|"
     r"use\s+(?:this|the)\s+(?:following\s+)?(?:bank\s+)?account\s+(?:(?:below|here)\s+)?(?:for\s+this\s+(?:one|time)|this\s+time|instead)\b" + _ITS_NUMBERS
+)
+
+# A number that is a bank's: hidden already, or eight digits or more. Seven may be a ledger account.
+_LONG_NUMBER = r"(?:[*xX•]{2,12}[\s-]?\d{3,6}|\d{8,17})"
+# "Our account number is now 4410029981", "updated our account to ...", "the account for payments is now ...".
+_NUMBER_NOW = (
+    r"(?:(?<!gl )(?<!ledger )(?<!expense )(?<!your )(?<!customer )(?:account|acct)\s+for\s+(?:[\w&'.-]+\s+){0,3}?payments?\s+is\s+now\s+"
+    r"|updated?\s+our\s+account\s+(?:number\s+)?to\s+|our\s+account\s+number\s+is\s+now\s+)" + _LONG_NUMBER
+)
+_BANK_WORD = r"(?:\bsort[\s-]?code\b|\brouting\b(?=\s{0,4}(?:number|no\b|code|[#:*•\d]|x{2}))|\biban\b)"
+# The account on file said to be another now, without "bank details have changed".
+_NOW_ANOTHER = (
+    # "Our remittance details are different now". Not "are different for wires than for ACH".
+    r"(?<!if )our\s+(?:remittance|remit[- ]to|bank(?:ing)?|payment|ach|wire)\s+(?:account\s+)?(?:details|information|info|instructions|account)\s+"
+    r"(?:is|are)\s+(?:now\s+different|different\s+now)\b|"
+    # "Switched our receivables to a new bank". The words after it say it is a bank or an account that is meant, not a
+    # new account manager, account portal, account code or bank holiday calendar.
+    r"(?:switch|mov|transferr)(?:ed|ing)\s+our\s+(?:receivables|accounts\s+receivable|collections|deposits|remittances|ach|payments)\s+"
+    r"(?:over\s+)?to\s+(?:a\s+|an\s+)?(?:new|different|another)\s+"
+    r"(?:bank(?:ing\s+partner)?|financial\s+institution|lender|lock\s?box|(?:bank\s+)?account)"
+    r"(?=\s*(?:[.;:!,(\n–—]|-\s|$)|\s+(?:at|with|effective|as\s+of|from|starting|ending|number|no\b|today\b|and\s+(?:the\s+)?(?:new\s+)?details\b|"
+    r"(?:this|last|next)\s+(?:week|month|quarter|year)\b|[#*•\d]|[x]{2}))|"
+    r"(?:no\s+longer\s+(?:use|bank\s+(?:with|at))|stopped\s+(?:using|banking\s+with))\s+" + _BANK_NAME + r"\b"
+    r"(?=[\s\S]{0,200}?\b(?:remit|pay|send|wire|transfer|deposit)\b[^\n]{0,60}?\b(?:account|acct|routing|iban)\b[^\n\d*]{0,12}" + _NUMBER + r")|"
+    # "Amend the account you pay us into", only with the new account in the same sentence: a portal tip says the same.
+    r"(?<!how to )(?<!no need to )(?<!n't need to )(?<!not need to )(?<!n't have to )(?:amend|change|update|switch|replace)\s+the\s+(?:bank\s+)?account\s+(?:that\s+)?you\s+(?:currently\s+)?"
+    r"(?:pay\s+us\s+(?:in)?to|(?:send|remit)\s+(?:our\s+(?:money|payments?)|payments?\s+to\s+us)\s+to)\b"
+    + _AS_IT_WAS + r"(?=[^.!?\n]{0,100}?" + _AFTER_ACCOUNT_WORD + r")|"
+    r"our\s+(?:bank\s+account\s+number\s+is\s+now\s+" + _LONG_NUMBER + r"|account\s+number\s+is\s+now\s+[a-z]{2}\d{2}(?:\s?[a-z0-9]{4}){2})|"
+    # A customer's own number is said these ways too, so a sort code, routing number or IBAN has to stand in the sentence.
+    + _NUMBER_NOW + r"(?=[^.!?\n]{0,100}?" + _BANK_WORD + r")|"
+    + _BANK_WORD + r"[^.!?\n]{0,100}?" + _NUMBER_NOW + r"|"
+    r"(?:bank(?:ing)?|remittance)\s+(?:account|details|information|info)\s+(?:printed\s+|shown\s+)?(?:on|in)\s+(?:the|our|that|this)\s+"
+    r"(?:invoice|bill|pdf)\s+(?:is|are)\s+(?:old|out\s+of\s+date|outdated|wrong|incorrect)\b"
 )
 
 # Every phrasing starts a word, so the leading "\b(?=[a-z])" lets the many alternatives be tried only there:
@@ -538,7 +587,7 @@ PAYMENT_CHANGE_RE = when_used(
     r"(?:dados|conta|informacoes)\s+bancari[oa]s?\s+(?:(?:foram|foi)\s+)?"
     r"(?:alterad[oa]s?|atualizad[oa]s?|modificad[oa]s?|mudaram|mudou)\b|"
     r"nov[oa]s?\s+(?:dados|conta|informacoes)\s+bancari[oa]s?\b|"
-    r"(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _THIS_ONE_INSTEAD + r"|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _PAYROLL + r")"
+    r"(?:alteracao|mudanca|troca)\s+(?:de|dos|nos|da)\s+(?:dados|conta)\s+bancari|" + _THIS_ONE_INSTEAD + r"|" + _REDIRECT + r"|" + _ELSEWHERE + r"|" + _NOW_ANOTHER + r"|" + _PAYROLL + r")"
 )
 
 # A change the sentence says is not happening: "there is no change to our bank details", "we have not made any
@@ -805,12 +854,12 @@ _INVOICE_WORDS_RE = when_used(r"\b(?:invoices?|rechnung|factur[ea]|factuur|fattu
 def brings_an_invoice(subject: str, body: str) -> bool:
     """Whether an email's own words bring an invoice, beside words of another kind (a contract's "Net 30 terms", a
     purchase order's "Invoice to:"): they number it, say it is here, or give an amount and when it is due."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, INVOICE_BARE_RE, INVOICE_RE, in_english
+    from controller_inbox.extract import INVOICE_BARE_RE, INVOICE_RE, in_english, prints_a_sum
 
     own = _NO_INVOICE_YET_RE.sub(" ", in_english(f"{normalize_text(subject)}\n{own_words(normalize_text(body))}"))
     if INVOICE_RE.search(own) or INVOICE_BARE_RE.search(own) or _NAMED_INVOICE_RE.search(own) or _SENDS_INVOICE_RE.search(own):
         return True
-    return bool(_BILLS_RE.search(own) and (AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own)))
+    return bool(_BILLS_RE.search(own) and prints_a_sum(own))
 
 
 def only_mentions_an_invoice(subject: str, body: str, *, colleague: bool = False, own_file: bool = False) -> bool:
@@ -818,12 +867,12 @@ def only_mentions_an_invoice(subject: str, body: str, *, colleague: bool = False
     for a payment, a colleague writing about one ("can you hold invoice 88213?"), or a note that names no number, no
     amount and nothing due ("all invoices must be entered by December 29"). ``colleague``: it came from the user's own
     company, and isn't a forward. ``own_file``: it has files, which say for themselves what they are."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, ATTACHMENT_MENTION_RE, INVOICE_BARE_RE, INVOICE_RE, in_english
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE, INVOICE_BARE_RE, INVOICE_RE, in_english, prints_a_sum
 
     subject, body = normalize_text(subject), normalize_text(body)
     own = in_english(f"{subject}\n{own_words(body)}")
     number = INVOICE_RE.search(own) or INVOICE_BARE_RE.search(own) or _NAMED_INVOICE_RE.search(own)
-    amount = AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own)
+    amount = prints_a_sum(own)
     billed = _BILLS_RE.search(own) or mail_words.charge_failed(subject, own) or mail_words.SUM_DUE.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
     if AUTO_REPLY_RE.search(subject):
         return True
@@ -1499,13 +1548,13 @@ _PAYING = when_used(r"\b(?:pay|payable|payment|remit|due\s+(?:date|by|on|upon)|c
 def _names_no_bill(subject: str, own: str) -> bool:
     """Whether an outsider's email that uses an invoice's words names no invoice, no sum but a price for one of something,
     nothing owed, and doesn't say that one is here either."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, INVOICE_BARE_RE, INVOICE_RE
+    from controller_inbox.extract import INVOICE_BARE_RE, INVOICE_RE, prints_a_sum
 
     said = _A_RATE.sub(" ", f"{subject}\n{own}")
     if INVOICE_RE.search(said) or INVOICE_BARE_RE.search(said) or _NAMED_INVOICE_RE.search(said) or _OWED_WORDS.search(said) or _BILL_IS.search(said):
         return False
     naming = [part for part in mail_words.sentences(said)[:400] if _BILL_WORD.search(part)]
-    if AMOUNT_RE.search(said) or AMOUNT_AFTER_RE.search(said):
+    if prints_a_sum(said):
         # An accountant's questions, with sums in them: "I need the invoices" is all it says of any.
         return bool(naming) and all(_NEEDS_INVOICES.search(part) for part in naming) and not _PAYING.search(said)
     return not any(_HERE_OR_OWED.search(part) for part in naming)
@@ -1515,7 +1564,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
     """What an email is when its words use an invoice's (or a statement's, a tax form's) without bringing one: a thank-you,
     a customer about an invoice of ours, a quote, a receipt, a bill that pays itself, a parcel's notice, a vendor asking
     when it is paid. ``scores`` are of its words alone; a file that is an invoice speaks for itself."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, ATTACHMENT_MENTION_RE
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE, prints_a_sum
 
     kinds = {item.document_type for item in attachments}
     says = {reason for item in attachments for reason in item.reasons}
@@ -1531,7 +1580,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "A thank-you that asks for nothing")
     if colleague and mail_words.wants_money_back(own) and not kinds & {DocumentType.EXPENSE_REPORT}:
         scores[DocumentType.EXPENSE_REPORT] = (86, [BACK_PAY], [])
-        if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or re.search(r"(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)", own):
+        if prints_a_sum(own) or re.search(r"(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)", own):
             scores[DocumentType.AP_INVOICE] = (87, [BACK_PAY], [])
         return
     if not colleague and DocumentType.AP_INVOICE not in scores and (mail_words.charges_you(subject, own) or mail_words.says_what_to_pay(own) or mail_words.sends_a_bill(own) or (
@@ -1612,7 +1661,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
             return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")
         if DocumentType.AP_INVOICE not in kinds and mail_words.pays_itself(own):
             return only(DocumentType.NOTIFICATION, "It pays itself")
-        bare = not (AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or _BILLS_RE.search(own) or ATTACHMENT_MENTION_RE.search(own))
+        bare = not (prints_a_sum(own) or _BILLS_RE.search(own) or ATTACHMENT_MENTION_RE.search(own))
         if not attachments and bare and mail_words.tracks_a_parcel(own):
             return only(DocumentType.NOTIFICATION, "A parcel on its way")
         if not attachments and bare and not re.search(r"\d", f"{subject} {own}") and mail_words.leans_on_you(subject, own):
@@ -2158,9 +2207,9 @@ _INVOICE_SENT = when_used(r"(?i)\b(?:sent|sending|send|enclosed|here\s+is|here['
 
 def _has_a_figure(text: str) -> bool:
     """Whether a text names an invoice number or a sum."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, AMOUNT_WORDS_RE, INVOICE_BARE_RE, INVOICE_RE
+    from controller_inbox.extract import AMOUNT_WORDS_RE, INVOICE_BARE_RE, INVOICE_RE, prints_a_sum
 
-    return any(found.search(text) for found in (INVOICE_RE, INVOICE_BARE_RE, AMOUNT_RE, AMOUNT_AFTER_RE, AMOUNT_WORDS_RE))
+    return prints_a_sum(text) or any(found.search(text) for found in (INVOICE_RE, INVOICE_BARE_RE, AMOUNT_WORDS_RE))
 
 
 def _sent_with_a_meeting(filename: str, text: str) -> bool:

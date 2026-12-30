@@ -301,6 +301,19 @@ def _listed_days(row: str) -> tuple[str, str]:
     return (match.group(1), match.group(2) or match.group(1)) if match else (row[:10], row[:10])
 
 
+# "Any meetings with Sara?": who is asked about, by a name written as one ("with the bank" names nobody, nor does a day or
+# a month; "Mary" is no month). A title is stepped over ("Mr. Patel"); "St. Mary" and "Van der Berg" are kept whole.
+_NO_NAME = (
+    r"(?:Mr|Mrs|Ms|Mx|Dr|Prof|St|The|My|Our|A|An|Any|Me|Us|Them|Mon(?:day)?|Tue(?:s(?:day)?)?|Wed(?:nesday)?|Thu(?:r(?:s(?:day)?)?)?|"
+    r"Fri(?:day)?|Sat(?:urday)?|Sun(?:day)?|Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|"
+    r"Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b"
+)
+_A_NAME = rf"(?!{_NO_NAME})(?:O['\u2019])?[A-Z][a-z-]+\b"
+_MEETING_WITH = when_used(
+    r"\b(?i:meetings?|calls?|calendar|anything|something|booked|scheduled)\b[^?.!]{0,30}?\b(?i:with)\s+(?:(?:Mr|Mrs|Ms|Mx|Dr|Prof)\b\.?\s*)?"
+    rf"(?P<name>(?:St\b\.?\s+|(?:Van|Von|De|Del|Da|Di)\s+(?:(?:der|den|de|la)\s+)?)?{_A_NAME}(?:\s+{_A_NAME})?)")
+
+
 def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: tuple[date | None, date | None] = (None, None)) -> str:
     """The answer to "am I free Friday?" without a model: how many meetings there are on the days a question names
     (``asked.days``), or in the next seven days, then the calendar's lines for them. A meeting over several days is on
@@ -343,6 +356,13 @@ def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: 
     elif clear:
         lines.append(f"Nothing on your calendar {asked.said_together(clear, 'or')}{ref}.")
     lines += [f"- {_readable_day(row)}" for row in chosen]
+    if chosen and (asked_with := _MEETING_WITH.search(question)):
+        # Every meeting of the days asked stays listed: one can hold a person its line has no room to name.
+        name = asked_with.group("name")
+        written = re.escape(name.replace(".", "")).replace("St\\ ", "St\\.?\\ ")  # "St. Mary" or "St Mary"
+        named = sum(1 for row in chosen if re.search(rf"\b{written}\b", row, re.I))
+        which = f"{named} of them" if named else "none of these"
+        lines.insert(1 if len(lines) > len(chosen) else 0, f"{name} is named on {which}.")
     if unknown:
         lines.append(f"{_not_read(unknown, read)}{'' if lines else ref}.")
     return "\n".join(lines) if chosen else " ".join(lines)
@@ -1985,9 +2005,12 @@ class CameIn:
     files: bool = False  # it asks for the files that came: each email's are named
     day_not_said: bool = False  # "what did I miss?": answered for yesterday
     waiting: int = 0  # "what did I miss?": how many have a task still to do, which are listed first
+    paid_asked: bool = False  # bills, and whether they were paid: the mail can't say
 
     def lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
         said = self._lines(note, numbers, tz, for_model=for_model)
+        if self.paid_asked:
+            said = f"{said}\n{morning_asks.PAID}"
         return f"{said}\nFor other days, name them: *what did I miss since Monday?*" if self.day_not_said else said
 
     def _lines(self, note: str, numbers: dict, tz=None, *, for_model: bool = False) -> str:
@@ -2131,7 +2154,8 @@ def _came_in(store: Store, settings: Settings, question: str, today: str, among:
         what += f" from {words}" if sent and (theirs or (not found and _distinctive(terms[0], question))) else f"{' and' if what else ' with'} “{words}”"
     return CameIn(when, [by_id[email.id] for email in rows[:MAX_DUE] if email.id in by_id], len(rows) if total is None else total, what=what,
                   every=0 if rows else sum(store.count_emails(**window) for window in windows), among=len(among) if among is not None else 0, limit=limit, order=order,
-                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files, waiting=len(waiting))
+                  unread=re.search(r"\bunread\b", question, re.I) is not None, files=with_files, waiting=len(waiting),
+                  paid_asked=DocumentType.AP_INVOICE in kinds and bills_asked.asks_if_paid(question))
 
 
 def _list_of(store: Store, settings: Settings, question: str, searched: dict[str, Any], today: str) -> Listed | None:
@@ -3203,6 +3227,17 @@ def answer_stream(
     if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
+    asked_so_far = [one for one, _ids in earlier or []]
+    if day and uploads is None and not email_id and not llm_active(settings) and (currency := bills_asked.currency_asked(question, asked_so_far)) is not None:
+        said, named = bills_asked.in_currency(store, settings, currency, day)
+        emails = store.get_emails(named)
+        cards = source_cards([emails[one] for one in named if one in emails], settings)
+        for card in cards:
+            said = said.replace(f"{{{card['id']}}}", str(card["n"]))
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None}
+        yield {"type": "delta", "text": said}
+        yield {"type": "done"}
+        return
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
     held_out = talk_on.held_left_out(store, settings, question, day) if day and uploads is None and not llm_active(settings) and not talk_on.two_asked(question) else None
     if held_out is None and plain_talk and (coming := _deadlines(question, earlier or [])):
@@ -3749,8 +3784,8 @@ def _applied(question: str, today: str, searched: dict[str, Any], came, stands, 
         applied.append("today")
     if today and morning_asks.whole(question, date.fromisoformat(today)) != question:
         applied.append(question)  # a morning question read whole, as the one the page answers
-    if calendar and (days := asked.period(question, date.fromisoformat(today)) if today else None):
-        applied.append(days[1])
+    if calendar and (days := asked.days(question, date.fromisoformat(today)) if today else None):
+        applied += [said for _first, _last, said in days.parts]
     if follows and listed is None and came is None and stands is None:
         applied += limits.applied_by(due_window(question, today), amount_window(question))
         if _some_of(question, follows)[1]:

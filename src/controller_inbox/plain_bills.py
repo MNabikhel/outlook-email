@@ -27,9 +27,18 @@ MOST = 12_000  # characters read of an email or a file: a bill says what it is l
 
 _MARK = r"(?:USD\s?\$?|US\$|\$)\s?"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}(?:\.\d\d)?"
+# Rupees, lakhs and all ("Rs. 1,20,000"), and rand and ringgit with their cents ("R 4,500.00"): the mark is read with the
+# figure, so that no part of one is taken for the sum.
+_MARKED = (
+    r"(?:(?-i:(?<![A-Za-z])Rs\.?|₹)\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|" + _NUMBER + r")|"
+    r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
+    r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
+)
+# A sum never starts inside a longer figure: not after "1," of "1,20,000".
+_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])"
 # With a dollar sign, cents or a thousands mark; or (after a word that says it is money) any whole number of dollars.
-_SUM = r"(?P<sum>" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
-_ANY_SUM = r"(?P<sum>(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
+_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
+_ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
 # Between a word and its sum: a colon, dots, a word or two of its own.
 _THEN = r"(?:[ \t]*\([^()\n]{1,20}\))?[ \t]*(?:(?:is|was|are|of|now|just|only|still|at|to|for|comes|came|the|you|a|total|today)\b[ \t]*){0,4}[:=|.\u2013\u2014_\t -]*"
 _BY_A_DAY = r"[ \t]*(?:(?:by|on|before)\b[ \t:]*)?[^$\n]{3,24}?"
@@ -69,12 +78,21 @@ _EVERY_SUM = when_used(r"(?<![\w.,/-])" + _SUM, re.IGNORECASE)
 _LAST_ON_LINE = when_used(r"(?:^|[ \t.:=|])(?:" + _MARK + r")?(?P<sum>" + _NUMBER + r")(?:[ \t]*\([^()\n]{1,60}\))?[ \t|]*$")
 # A price for one of something, a rate, a sum off or paid, a fee for being late: none is what is owed.
 _RATE_BEFORE = when_used(
-    r"(?:@|\bat|\bx|\bless|\bminus|\bper\s+\w+|\b(?:instead\s+of|rather\s+than)(?:\s+the)?)\s*$|\bcontract(?:\s+(?:price|sum|amount))?\b[^.,$\n]{0,24}$|-\s*$|\b(?:deposit|payments?|paid|received|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
+    r"(?:@|\bat|\bx|\bless|\bminus|\bper\s+\w+|\b(?:instead\s+of|rather\s+than)(?:\s+the)?)\s*$|\bcontract(?:\s+(?:price|sum|amount))?\b[^.,$\n]{0,24}$|"
+    # A dash on the sum, or after figures, takes it off. Between words see _SET_APART.
+    r"-$|(?<![A-Za-z)!]\s)-\s+$|"
+    # Or a deduction named right on it: "Adjustment - $50".
+    r"\b(?:adjustment|allowance|rebate|write[- ]?off|less)\s+-\s+$|\b(?:deposit|payments?|paid|received|credits?|discount|sub-?total|retainage\s+held|late\s+(?:fee|charge)|service\s+charge|limit|previous\s+balance|prior\s+balance|opening\s+balance|"
     r"balance\s+forward|deductible|reserve|budget|minimum(?:\s+(?:payment|amount))?(?:\s+due)?|over|under|up\s+to|more\s+than|less\s+than|save|refund\w*|was\s+for)\b"
     # "You paid the deposit, the balance of X": X is what is left, not what was paid.
     r"(?:(?![,;]\s{0,3}(?:(?:and|so)\s+)?the\s+(?:balance|rest|remainder|remaining)\b)[^.$\n]){0,24}$",
     re.IGNORECASE,
 )
+# A dash between words only sets the sum apart when no other sum came before it: "Gutters cleaned - $225". After one it takes
+# it off: "Lawn mowed $500. Coupon - $50".
+_SET_APART = when_used(r"[A-Za-z)!]\s-\s+$")
+# "Latte - $4. Pay at the counter", "your coupon - $10. Send it to a friend": a price or an offer.
+_AN_OFFER = when_used(r"\bcoupons?\b|\bis\s+on\s+us\b|\bto\s+a\s+friend\b|\bat\s+the\s+(?:counter|register|till|door)\b", re.IGNORECASE)
 _RATE_AFTER = when_used(
     r"^\s*(?:(?:/|per\b|each\b|apiece\b|ea\b|an?\s+(?:head|person|hour|day|week|month|year|yard|foot|ton|load|unit|piece|sheet|gallon|mile|lot|visit)\b|an?\s+(?:push|cut|mow|trip|drop|pull|plate|guest|night|bag|box|case|door|window|room|page|copy|seat|class|session|pallet|roll|bundle|square)\b|x\s?\d|late\s+(?:fee|charge)|(?:service|finance)\s+charge|deposit\b|retainer\b|credit\b|discount\b|off\b|deductible\b|limit\b|/hr)|"
     r"(?:was\s+)?(?:paid|received|credited|refunded|collected)\b)",
@@ -83,7 +101,7 @@ _RATE_AFTER = when_used(
 
 
 # "We have not received your dues of $650.00", "please arrange payment of my fee of $390": that sum didn't come.
-_NOT_IN = when_used(r"\bpayment\s+of\s+(?:my|our)\s+(?=fee|bill|invoice|balance|premium)|\b(?:not|never|(?:has|have)n't)\s+(?:yet\s+)?(?:been\s+)?(?:received|paid)\b", re.IGNORECASE)
+_NOT_IN = when_used(r"\bpayment\s+of\s+(?:my|our)\s+(?=fee|bill|invoice|balance|premium)|\bunless\s+(?:we\s+are\s+paid|(?:we\s+(?:receive|get)\s+)?(?:(?:your|the|a|full)\s+)?payment\s+of)\b|\b(?:not|never|(?:has|have)n't)\s+(?:yet\s+)?(?:been\s+)?(?:received|paid)\b", re.IGNORECASE)
 
 _BEFORE_THIS = when_used(r"\b(?:previous|prior|opening|beginning)\s+$", re.IGNORECASE)  # the "balance" of last month
 _AFTER_THIS = when_used(r"\bafter\s+(?:(?:this\s+)?payment|this\s+instal+ment)\b", re.IGNORECASE)  # "Remaining policy balance after payment": what comes later
@@ -102,14 +120,26 @@ _OF_AN_ORDER = when_used(r"\border\s+total\b|\bpro[\s-]?forma\s+(?:is\s+)?(?:att
 
 
 def _value(raw: str) -> float:
-    return round(float(re.sub(r"[^\d.]", "", raw)), 2)
+    return round(float(re.sub(r"[^\d.]", "", re.sub(r"^\D+", "", raw))), 2)  # the point of "Rs." is no decimal point
+
+
+# "R" and "RM" are also a letter before a reference: with no thousands mark, only a total or amount label makes it money.
+_LONE_RAND = when_used(r"RM?[ \u00a0]?\d+\.\d\d")
 
 
 def _found(pattern: re.Pattern[str], text: str) -> list[float]:
     out = []
+    labelled: set[int] | None = None
     for match in pattern.finditer(text):
         name = "sum" if match.group("sum") else "sum2"
         at, end = match.span(name)
+        if _LONE_RAND.fullmatch(match.group(name)):
+            if labelled is None:
+                from controller_inbox.extract import labelled_figures
+
+                labelled = labelled_figures(text)
+            if at not in labelled:
+                continue
         before = text[max(0, at - 60) : at].rpartition("\n")[2]
         owed = pattern in (_OWED, _TOTAL)
         lead = text[max(0, match.start() - 30) : match.start()].rpartition("\n")[2] if owed else before
@@ -120,9 +150,13 @@ def _found(pattern: re.Pattern[str], text: str) -> list[float]:
         # "You paid a deposit, so the balance due is X": what paid says nothing about the balance after "the".
         if pattern is _OWED and match.group(0).lower().startswith(("balance", "remaining")) and re.search(r"[,;]\s{0,3}(?:(?:and|so)\s+)?the\s+$", lead, re.IGNORECASE):
             lead = ""
+        # "Half was paid as deposit, so $2,655 is left": the sum after "so" is what remains.
+        if pattern is _OWED_AFTER and re.search(r"(?:left|due|owed|owing)$", match.group(0), re.IGNORECASE) and re.search(r"[,;]\s{0,3}(?:and\s+)?so\s+$", lead, re.IGNORECASE):
+            lead = ""
         # "The first payment of $900 is due": said to be owed, though a payment's sum mostly is one that was made.
         part = pattern is _OWED_AFTER and re.search(r"\bpayments?\s+(?:of|for)\s+$", lead, re.IGNORECASE)
-        if value and (part or not _RATE_BEFORE.search(lead)) and not _RATE_AFTER.match(text[end : end + 40]):
+        taken_off = _RATE_BEFORE.search(lead) or (_SET_APART.search(lead) and (_EVERY_SUM.search(text, 0, at) or _AN_OFFER.search(text)))
+        if value and (part or not taken_off) and not _RATE_AFTER.match(text[end : end + 40]):
             out.append(value)
     return out
 
@@ -284,6 +318,16 @@ def _deposit(text: str) -> float | None:
 # Nothing but "as usual" or "please" may follow the day: "By Friday please send the report" is about the report.
 _JUST_THAT = r"[ ,]{0,3}(?:(?:the\s+)?(?:same\s+)?(?:as|like)\s+(?:always|usual)(?:[ ,]{1,3}please)?|please(?:[ ,]{1,3}(?:same\s+)?as\s+(?:always|usual))?)[ \t]{0,3}(?=[.!\n]|$)"
 _DAY = mail_words._DAY_SAID
+# "Unless we receive $300", "unless payment of $40 is received": what stops it is the money not coming. Payment, a sum or
+# the reader's own check; not a cancellation, a grant, an insurer's check or payment instructions.
+_UNLESS_PAID = (
+    r"\bunless\s+(?:we\s+(?:are\s+paid\b|(?:receive|get)\s+(?:"
+    r"(?:(?:your|the|a|full)\s+)?payment\b(?!\s+(?:instructions?|information|info|details)\b|\s+from\s+(?!you\b))|"
+    r"your\s+(?:\w+\s+)?(?:check|cheque)\b|"
+    r"the\s+(?=\$[\d,.]{1,14}\s+(?:owed|due|balance|payment)\b)|"
+    r"(?=\$\s?\d)(?!\$[\d,. ]{1,14}(?:(?:in|worth\s+of)\s+(?:(?:signed|new|approved|written)\s+)?(?:change\s+orders|orders|pledges|sales|bookings|donations|commitments|grants)\b|(?:grants?|from\s+(?!you\b))\b))"
+    r"))|(?:(?:your|the|a|full)\s+)?payment\b(?!\s+(?:instructions?|information|info|details)\b)(?=(?:[^.\n]|\.(?=\d)){0,60}?\b(?:received|made)\b))"
+)
 _PAY_ME = when_used(
     r"\b(?:please|kindly|pls)\s+(?:(?:just|also)\s+)?(?:pay|remit|settle|mail|send\s+(?:(?:me|us|in|along)\s+)?(?:(?:the|a|your|my|our)\s+)?(?:\w+\s+)?(?:checks?|cheques?|payment|balance|remaining|remainder|rest|\$)|include\s+(?:the\s+)?(?:account|unit|lot|invoice|policy|permit|suite))\b|"
     r"\b(?:mail|send|drop\s+off|leave|bring|cut|write|get)\s+(?:(?:me|us|him|her)\s+)?(?:a|the|your|my)\s+(?:check|cheque|payment)\b|\b(?:mail|send|drop)\s+(?:it|that|payment|checks?)\s+(?:off\s+)?(?:to|at|by|over)\b|"
@@ -297,13 +341,15 @@ _PAY_ME = when_used(
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + _JUST_THAT + r"|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
-    r"\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
+    r"(?:^|[.!]\s+)due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)(?=[ \t]*(?:[.!\n]|$))|\b(?:rent|payment|balance|fee|dues|premium)\s+(?:is\s+)?due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)\b|\bpayable\s+with\s+(?:the|your)?\s*(?:[\w']+\s+){0,2}?(?:rent|payment|check)\b|\bplease\s+(?:include|add|put)\s+(?:it|this|that)\s+(?:with|in|on|to)\s+(?:the|your)\s+(?:[\w']+\s+){0,3}?(?:rent|payment|check)\b(?!\s+(?:records?|reminders?|calendar|files?|receipts?|paperwork|roll)\b)|"
+    r"\bplease\s+have\s+(?:a|the|your)\s+(?:check|cheque|payment)\s+(?:(?:for|of)\s+\$(?:[^.?!\n]|\.(?=\d)){0,40}?\bready\b|ready\s+(?:for\s+\$|(?:at|on|upon)\s+(?:delivery|pickup|arrival)\b))|"
+    + _UNLESS_PAID + r"|\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"
     r"\b(?:within|in|terms?:?)\s+(?:\d\d|ten|fifteen|twenty|thirty|forty-?five|sixty)\s+days\b|^[^\w\n]*(?:\d\d|thirty|fifteen|ten)\s+days\W*$|[,;]\s*(?:thirty|fifteen|ten|30|15|10)\s+days\b",
     re.IGNORECASE | re.MULTILINE,
 )
 _OWED_NOW = when_used(r"\b(?:owed|owing|you\s+(?:still\s+)?owe|payable|(?:now|still)\s+(?:due|open|unpaid|outstanding)|(?:open|outstanding|remaining|unpaid|past[- ]due|overdue)\s+balance|balance\s+(?:due|remaining|outstanding))\b", re.IGNORECASE)
-_HOW_TO_PAY = when_used(r"(?:check|cash|card|venmo|zelle)\b.*\bor\b|payments?\s+terms|(?:checks?\s+)?payable\s+to|(?:checks?|cheques?|them|it)\s+(?:out\s+)?(?:payable\s+)?to", re.IGNORECASE)
+_HOW_TO_PAY = when_used(r"(?:check|cash|card|venmo|zelle)\b.*\bor\b|(?:venmo|zelle)\b|payments?\s+terms|(?:checks?\s+)?payable\s+to|(?:checks?|cheques?|them|it)\s+(?:out\s+)?(?:payable\s+)?to", re.IGNORECASE)
 _OTHER_THINGS_DUE = when_used(r"\b(?:notices?|returns?|forms?|bonds?|bids?|reports?|submittals?|responses?|applications?|certificates?|waivers?|documents?|drawings?|plans|comments|answers?|renewals?)\s+(?:is|are|was|were)\s+(?:now\s+|still\s+)?(?:past\s+)?(?:due|overdue)\b[^.\n]{0,40}", re.IGNORECASE)
 _MEANS = when_used(r"\b(?:checks?|cheques?|cash|zelle|venmo|paypal|by\s+card|a\s+card|pay|paying)\b", re.IGNORECASE)
 _WORK_DONE = when_used(r"(?:^|[.!]\s|\n)\W{0,4}(?:\w+\W{1,3})?(?!need|attach|enclos)[a-z]{2,}ed\b|\b(?:i|we)(?:'ve|\s+have)?\s+(?:just\s+)?(?:did|put|ran|cut|[a-z]{2,}ed)\b|\b(?:is|are|was|were|all)\s+(?:\w+\s+)?(?:done|finished|complete|installed|fixed|in\b|up\b|look\w*)", re.IGNORECASE)
@@ -375,6 +421,7 @@ _FINE = when_used(
     r"\b(?:attaching|attached|enclosed|enclosing|sending)\s+(?:is\s+)?(?:our|my)\s+(?:\w+\s+){0,3}?waiver\b[^.\n]{0,60}|"
     # What it says of another job, or of the next one.
     r"\bif\s+you(?:'d|\s+would)?\s+(?:like|want)\s+(?:(?:the\s+)?same|us\s+back|to\s+(?:come|join|attend|see|talk|discuss)|a\s+copy|copies)\b[^.\n]{0,60}|\bplease\s+(?:quote|include)\b[^.\n]{0,40}|\b(?:quote|estimate|proposal|price)\b[^.\n]{0,40}\b(?:separate\w*|seperate\w*|next\s+week|to\s+follow|will\s+(?:come|follow))\b|"
+    r"\b(?:half|part|a\s+third|\d\d\s?%)\s+(?:of\s+it\s+)?(?:was|has\s+been|is)\s+paid\s+(?:as|for)\s+(?:a\s+|the\s+|your\s+)?deposit\b|"
     r"\bdeposit\s+(?:you\s+)?(?:already\s+)?(?:was\s+|has\s+been\s+)?paid\b|\bafter\s+(?:the\s+|your\s+)?deposit\b|"
     r"\b(?:last|previous|prior|earlier|august|july|june|may|september)\s+(?:month's\s+)?(?:one|bill|invoice|payment|balance|rent)\s+(?:was|is|has\s+been)\s+paid\b[^.\n]{0,40}|"
     r"\b(?:as|per|same\s+as|matches|under|on|to|from|than|within)\s+(?:the\s+|our\s+|my\s+|your\s+)?(?:\w+\s+){0,2}?(?:quote|estimate|proposal|bid)\b[^.\n]{0,20}|\bof\s+(?:the|our)\s+\$[\d,.]{1,14}\s+(?:quote|estimate|proposal|bid)\b|\b(?:as|we|i|had|originally)\s+(?:quoted|estimated|bid)\b|\bthan\s+(?:(?:we|i|was|were|had|first|originally|been)\s+){0,3}(?:estimated|quoted|budgeted)\b|\b(?:quoted|estimated)\s+(?:you|price|at|earlier)\b|\b(?:real\s+estate\s+)?tax\s+estimate\b|\bcam\s+estimate\b|\bestimated\s+(?:annual\s+)?premium\b|"
@@ -446,16 +493,39 @@ def lists_several(text: str) -> bool:
     return bool(_STATEMENT.search(text)) and _open_items(_straight(text)[:MOST]) > 1
 
 
+# "We raised $500! Venmo @pta to join": money collected, not a bill. A handle under it is then no way of asking.
+_COLLECTED = when_used(r"\bwe(?:'ve|\s+have)?\s+raised\s+\$|\b(?:everyone|we\s+all)\s+chipped\s+in\b", re.IGNORECASE)
+_HANDLE = when_used(r"\b(?:venmo|zelle)\b(?:\s+(?:to|me\s+at))?[ :]{0,3}(?=@\w|\(?\d{3}\)?[-. ]\d{3}[-. ]?\d|\d{3}-\d{4}\b)", re.IGNORECASE)
+
+
+_ASKING_WORD = when_used(r"\b(?:please|pls|kindly|send|pay)\b|\b(?:venmo|zelle)\s+(?:me|us|to)\b", re.IGNORECASE)
+# "Leaves $500. Please send it when you can.": "it" is the sum just named, and nothing after names something else.
+_SEND_THE_SUM = when_used(
+    r"\$\s?\d[\d,]{0,12}(?:\.\d\d)?(?:[ \t]+(?:left|due|total|in\s+all|even))?[ \t]{0,2}[.,;!-]{0,2}\s{1,4}please\s+send\s+(?:it|that)\s+"
+    r"(?:when|whenever)\s+(?:you\s+(?:can|get\s+a\s+chance)|convenient)\b(?=[ \t]*(?:[.!]|,?\s*thank|\n|$))",
+    re.IGNORECASE,
+)
+
+
+def _handle_asks(part: str) -> bool:
+    """A Venmo or Zelle handle asks for money beside the sum or an asking word, not as a line under a name."""
+    return bool(_HANDLE.search(part) and (_EVERY_SUM.search(part) or _ASKING_WORD.search(part)))
+
+
 def _wants_paying(text: str, how: str = "") -> bool:
     """Whether a text asks for the money. A sum it calls owed asks by itself ("Total owed $753.60"), but not
     on a statement, which only tells. Of a sum with no name at all ("$1,900, cash or check") a way to pay it says only what it costs."""
     if how == "owed" and not _STATEMENT.search(text) and any(_OWED_NOW.search(part) and not part.rstrip().endswith("?") for part in _pieces(text)):
         return True
     text = _OTHER_THINGS_DUE.sub(" ", text)
+    if _COLLECTED.search(text):
+        text = _HANDLE.sub(" ", text)
     done = bool(_WORK_DONE.search(text) or _WORKED_OUT.search(text) or worked_out(text) is not None)
     if done and how == "total" and _MEANS.search(text) and "?" not in text:
         return True  # "Rail is up and painted, total 690. Zelle or a check by mail."
     only_how = how == "only" and not done
+    if _SEND_THE_SUM.search(unwrap(text)) or (not only_how and any(_handle_asks(part) for part in _pieces(text))):
+        return True
     return any(
         any(not (only_how and _HOW_TO_PAY.match(found.group(0))) for found in _PAY_ME.finditer(part)) and not (part.rstrip().endswith("?") and not _ASKS_FOR_MONEY.search(part))
         for part in _pieces(text)
@@ -663,6 +733,17 @@ def _said_by_itself(own: str, as_of: date) -> str | None:
     return days.pop() if len(days) == 1 else None
 
 
+_MONTH_DAY = r"(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?\b"
+def _stops_on(text: str, as_of: date) -> set[str]:
+    """The days on which something stops unless it is paid by then."""
+    from controller_inbox.extract import _ANY_DATE, parse_due_date
+
+    day = "(?:" + _ANY_DATE + "|" + _MONTH_DAY + ")"
+    before = r"\b(?:on|by|before|effective)\s+(?P<day>" + day + r")\s+" + _UNLESS_PAID
+    after = _UNLESS_PAID + r"(?:(?!\bnot\b|n't\b)(?:[^.]|\.(?=\d))){0,60}?\b(?:by|before)\s+(?P<day>" + day + ")"
+    return {parse_due_date(match.group("day"), as_of=as_of) for pattern in (before, after) for match in re.finditer(pattern, text, re.IGNORECASE)} - {None}
+
+
 def day_to_pay(own: str, *, as_of: date) -> str | None:
     """The one day a bill in plain words wants its money by, or None when it names none, or several."""
     from controller_inbox.extract import _ANY_DATE, parse_due_date, within_days
@@ -682,6 +763,8 @@ def day_to_pay(own: str, *, as_of: date) -> str | None:
     days = [(one.weight, one.day) for one in days_said(own, as_of=as_of) if _FOR_PAYING.search(one.sentence) and (one.weight > 1 or _PAY_WORD.search(one.sentence))
             and not re.search(r"(?i)\bdue\s+(?:for|to\s+be)\s+(?:collect|deliver|install|inspect|servic)", one.sentence)]
     top = {day for weight, day in days if weight == max(days)[0]}
+    if not top:  # "Cancelled on October 24 unless we receive it": the day it stops is the last day to pay
+        top = _stops_on(" ".join(_straight(own)[:MOST].split()), as_of)
     return top.pop() if len(top) == 1 else None
 
 

@@ -669,10 +669,12 @@ function renderItems() {
     chip.setAttribute("aria-pressed", String(chip.dataset.filter === S.filter));
     $(".fcount", chip).textContent = n ? ` ${n}` : "";
     // Only a filter with something in it is offered, and the one chosen.
-    chip.hidden = f.id === "all" || (!n && f.id !== S.filter);
+    if (f.id !== "all") chip.hidden = !n && f.id !== S.filter;
   }
+  // "All" is offered beside them. Set once, never hidden and shown again: a button hidden under the keys loses them.
   const offered = [...listPane.querySelectorAll("button.fchip[data-filter]")];
-  if (S.filter !== "all" || offered.some((chip) => !chip.hidden)) for (const chip of offered) if (chip.dataset.filter === "all") chip.hidden = false;
+  const narrowed = S.filter !== "all" || offered.some((chip) => chip.dataset.filter !== "all" && !chip.hidden);
+  for (const chip of offered) if (chip.dataset.filter === "all") chip.hidden = !narrowed;
   const count = $(".list-count", listPane);
   // What the words typed keep is of the rows here; what a quick filter keeps, of them all.
   const kept = keptCount(shown);
@@ -683,7 +685,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, { processMail, loadSample })] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, todayActions)] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -713,6 +715,8 @@ function renderItems() {
           ? "Nothing left on the list."
           : also
           ? "Nothing new needs you."
+          : spec.folder && S.meta && !S.meta.counts.emails
+          ? "No mail yet. Process new mail to fill it."
           : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
           ? "No tasks yet. They show here once your mail is in."
           : spec.empty
@@ -974,7 +978,7 @@ function closeEmail() {
   if (S.route.view === "vendor" && openedFrom()) return history.back(); // to the email, bill or answer it was opened from
   if (["vendor", "calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
     // The back arrow on a page of its own: to the list left open behind it.
-    return navigate(S.list ? S.list.spec.url : "/app");
+    return backToList();
   }
   if (S.route.emailId) {
     // Opened from the daily digest: back to it, where it was being read.
@@ -987,6 +991,23 @@ function closeEmail() {
     focusList();
   }
 }
+
+/** To the list left open behind a page, with the keys on it: the button pressed to get there goes from the screen. */
+function backToList() {
+  navigate(S.list ? S.list.spec.url : "/app");
+  keysToList();
+}
+
+/** The keys on the list, now or once its rows are here. */
+function keysToList() {
+  if (!listPane.offsetParent) return;
+  if ($(".items", listPane)) return focusList();
+  S.toList = true;
+  listPane.focus({ preventScroll: true });
+}
+
+/** The way on from a page about something that isn't here: trying again would only find the same. */
+const listButton = () => h("button", { type: "button", class: "btn btn-sm", onclick: backToList }, icon("back", 14), "Back to the list");
 
 /* Keys go to the email just opened from a link in the reading pane (a Related row, a meeting's mail): its
    heading, or back from its whole matter, the link that opened it. */
@@ -1093,6 +1114,8 @@ function showOverview() {
   else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
   else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
+  // With no mail at all there is none to choose: how to bring it in.
+  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, todayActions), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 
@@ -1222,7 +1245,20 @@ function visionDone(result) {
   });
 }
 
+// The part of the open email just opened or closed by its heading. The browser says so ("toggle") a moment later, and an
+// email drawn again in that moment would have it as it was.
+let folding = null;
+reader.addEventListener("click", (event) => {
+  const heading = event.target.closest && event.target.closest("summary");
+  if (heading) folding = heading.parentElement;
+});
+reader.addEventListener("toggle", (event) => {
+  if (event.target === folding) folding = null;
+}, true);
+
 function drawEmail({ keepScroll = false } = {}) {
+  if (folding && reader.contains(folding)) folding.dispatchEvent(new Event("toggle"));
+  folding = null;
   // Changed under the reader (a task ticked, a run read it): where it was being read, with the cursor where it was.
   // A reply being written is one box, moved into the new view as that is built: where the keys and the cursor were is
   // noted before. Lost, what is typed next would be the list's keys (e is Done).
@@ -1233,8 +1269,8 @@ function drawEmail({ keepScroll = false } = {}) {
 
 /** In the place of an email that isn't here any more (the sample making way for your own mail, one deleted in
     Outlook), with what was typed about it and not saved, so none of it goes without a word. */
-function goneView(id, retry = null) {
-  const view = errorView("That email isn't here any more.", retry);
+function goneView(id) {
+  const view = errorView("That email isn't here any more.", null, listButton());
   const typed = typedAbout(id);
   if (typed.length) view.append(h("p", null, "What you typed about it wasn't saved. Copy anything you still need:"));
   for (const [what, words] of typed) view.append(h("label", { class: "gone-typed" }, what, h("textarea", { class: "draft-text", rows: "4", readonly: true }, words)));
@@ -1266,7 +1302,7 @@ async function showEmail(id, file, tab) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
         const again = () => showEmail(id, file, tab);
-        setReader(error.status === 404 ? goneView(id, again) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
+        setReader(error.status === 404 ? goneView(id) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
       }
       return null;
     }
@@ -1381,7 +1417,10 @@ function showDigest(date) {
       if (wanted()) setReader(digestView(data, { rebuild: rebuildDigest }), key);
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message, () => showDigest(date)), "error");
+      if (!wanted()) return;
+      // No digest was saved for the day asked for, and none will be now: the latest one is the way on.
+      const latest = date && error.status === 404 ? h("button", { type: "button", class: "btn btn-sm", onclick: () => navigate("/app/digest") }, "Show the latest digest") : null;
+      setReader(errorView(error.message, latest ? null : () => showDigest(date), latest), "error");
     });
 }
 
@@ -1474,6 +1513,9 @@ const settings = createSettings({
   },
 });
 
+/** A page that couldn't be drawn: Try again, but for one about something that isn't here, the way back to the list. */
+const missingView = (error, retry) => (error.status === 404 ? errorView(error.message, null, listButton()) : errorView(error.message, retry));
+
 function showTrace(id) {
   const key = `trace:${id}`;
   if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
@@ -1487,7 +1529,7 @@ function showTrace(id) {
       setReader(traceView(data), key);
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message, () => showTrace(id)), "error");
+      if (wanted()) setReader(missingView(error, () => showTrace(id)), "error");
     });
 }
 
@@ -1511,7 +1553,7 @@ function showVendor(vendor, { again = false, quiet = false } = {}) {
       if (!drawn && !S.back && !isTyping(document.activeElement)) $(".rd-subject", reader).focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted() && !quiet) setReader(errorView(error.message), "error");
+      if (wanted() && !quiet) setReader(missingView(error, () => showVendor(vendor)), "error");
     });
 }
 
@@ -1542,8 +1584,9 @@ function showCalendar(route) {
   getJSON(`/api/calendar?${new URLSearchParams(span)}`)
     .then((data) => {
       if (!wanted()) return;
-      if (!route.date && (data.today < span.start || data.today > span.end)) {
-        // The board's day (its time zone, or the sample's date) isn't in this browser's week: show the board's.
+      if (!route.date && rangeOf(route.calView, data.today).map((day) => day.toISOString().slice(0, 10)).join() !== `${span.start},${span.end}`) {
+        // The days asked for, by this browser's UTC day, aren't those of the board's day (its time zone, or the sample's
+        // date): the board's are asked for. A month's six weeks hold the day either side, so they are compared whole.
         return navigate(`/app/calendar?${new URLSearchParams({ view: route.calView, date: data.today })}`, { replace: true });
       }
       calendarPage = calendarView(data, route, {
@@ -1601,9 +1644,11 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
       if (!wanted()) return;
       // A note or tick on its way: asked again, so an answer from before it isn't drawn over it.
       if (quiet && (saves !== monthSaves || sending.size)) return void setTimeout(() => wanted() && showMonthEnd(route, { again, quiet }), 1000);
-      if (quiet && JSON.stringify(data) === drawnFrom) return;
-      drawnFrom = JSON.stringify(data);
-      if (data.empty) return setReader(getStarted(S.meta, { processMail, openDropFolder, loadSample }), key);
+      // With no mail the page is Get started, which also names the files that couldn't be read: one taken off changes it.
+      const drawn = JSON.stringify(data.empty ? [data, S.meta && S.meta.not_read] : data);
+      if (quiet && drawn === drawnFrom) return;
+      drawnFrom = drawn;
+      if (data.empty) return setReader(getStarted(S.meta, todayActions), key);
       document.title = `Month-end: ${data.label} · CloseDesk`;
       S.monthShown = data.month;
       // Drawn again under your hands (a new day): the keys stay where they were, in a note at the same letter.
@@ -1636,7 +1681,7 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
       } else if (row && !row.contains(document.activeElement)) row.querySelector("input").focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted() && !quiet) setReader(errorView(error.message), "error");
+      if (wanted() && !quiet) setReader(missingView(error, () => showMonthEnd(route)), "error");
     });
 }
 
@@ -2954,13 +2999,7 @@ document.addEventListener("keydown", (event) => {
       const nowhere = document.activeElement === document.body;
       navigate(GO[key]);
       // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
-      if (nowhere && !ws.classList.contains("doc") && listPane.offsetParent) {
-        if ($(".items", listPane)) focusList();
-        else {
-          S.toList = true;
-          listPane.focus({ preventScroll: true });
-        }
-      }
+      if (nowhere && !ws.classList.contains("doc")) keysToList();
     }
     return;
   }

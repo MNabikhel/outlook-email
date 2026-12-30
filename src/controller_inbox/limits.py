@@ -37,6 +37,8 @@ def _used(way: str | None, day: str, applied: str) -> bool:
     if way:
         way = way.lower()
         words = r"\b(?:by|through|until|to)\b" if way in ("until", "till") else r"\bbefore\b" if way == "prior to" else rf"\b{way}\b"
+        if way in ("before", "prior to") and re.search(r"\bend\b|-end\b", day, re.I):
+            words = r"\b(?:before|by)\b"  # "before year end" takes in the last day of the year (``asked.due``)
         if not re.search(words, applied):
             return False
     day = day.lower()
