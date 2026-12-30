@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from controller_inbox import assistant, bills, services
+from controller_inbox import assistant, bills, chats, services
 from test_pay_word import _bill, _mail, _page
 from test_pay_word import TODAY as WORD_DAY
 from test_payapp import THREE, TODAY, form, pdf, send
@@ -154,3 +154,32 @@ def test_no_ok_says_what_a_colleague_did_write(store, settings):
     for question in ("did Mike OK anything?", "which bills have an OK?"):
         said, _ = ask(store, settings, question)
         assert "No bill has an OK" in said and "Mike Reyes wrote about this" in said and "checked out" in said, (question, said)
+
+
+@pytest.mark.parametrize(("question", "before"), [
+    ("what do they come to", ["bill-SE-2201", "bill-SE-2203"]), ("is it paid?", ["bill-SE-2203"]), ("how much do we owe in dollars", None),
+    ("which bills are over $500", None),
+])
+def test_an_answer_from_bills_to_pay_keeps_the_email_it_quotes_with_it(three, settings, question, before):
+    """ "Mike Reyes said OK in an email": held later as possible fraud, that email takes the answer with it."""
+    said, events = ask(three, settings, question, before=before)
+    assert "said OK in an email" in said, said
+    sources = next(e for e in events if e["type"] == "sources")
+    assert "fine" in {one["id"] for one in sources["sources"]} | set(sources.get("drew_on") or []), sources
+
+
+def test_an_answer_that_quoted_an_email_held_since_is_neither_shown_nor_given_to_the_model(store, settings):
+    _bill(store, settings, "SE-2203", "900.00")
+    _mail(store, settings, "fine", "SE-2203", "OK to pay SE-2203.")
+    chat = chats.new_id()
+    question = "which bills are over $500"
+    said, events = ask(store, settings, question)
+    sources = next(e for e in events if e["type"] == "sources")
+    store.create_chat(chat, question)
+    store.add_chat_turn(chat, "user", question)
+    store.add_chat_turn(chat, "assistant", said, {key: value for key, value in sources.items() if key != "type"})
+    given = lambda: str(chats.history_for_model(store, store.chat_turns(chat)))  # noqa: E731
+    shown = lambda: str([turn["text"] for turn in chats.shown_turns(store, chat)])  # noqa: E731
+    assert "said OK in an email" in given() and "said OK in an email" in shown()
+    services.fraud_verdict(store, settings, "fine", "fraud")
+    assert "said OK in an email" not in given() and "said OK in an email" not in shown()
