@@ -90,7 +90,7 @@ export function chooseView(data, { draft, keep, save, undoable, again }) {
   }
   function tick(row, on) {
     if (on) {
-      ticks.set(keyOf(row), [row.amount_label, [row.vendor, row.invoice, row.amount_label].filter(Boolean).join(" ")]);
+      ticks.set(keyOf(row), [row.amount_label, [row.vendor, row.invoice].filter(Boolean).join(" ")]);
       lost.delete(keyOf(row));
     } else ticks.delete(keyOf(row));
     boxes.get(keyOf(row)).checked = on;
@@ -183,7 +183,7 @@ export function chooseView(data, { draft, keep, save, undoable, again }) {
       h("h1", { class: "page-title", tabindex: "-1" }, data.n ? `Payment run ${data.n}: change its bills` : "Make a payment run"),
       h("p", { class: "lede" }, `Tick the bills to pay together. You get one page to print or save for whoever approves. ${data.about}`),
       data.held ? h("p", { class: "pr-note" }, icon("fraud", 14), ` ${plural(data.held, "bill")} held as possible payment fraud ${data.held === 1 ? "isn't" : "aren't"} listed here. `, nav("/app/fraud", "Open Fraud check")) : null,
-      gone.length ? h("p", { class: "pr-note", role: "status" }, icon("info", 14), ` No longer ticked, as ${gone.length === 1 ? "it isn't as it was" : "they aren't as they were"} when you chose ${gone.length === 1 ? "it" : "them"}: ${gone.join("; ")}. Look again below.`) : null,
+      gone.length ? h("p", { class: "pr-note", role: "status" }, icon("info", 14), ` No longer ticked, as ${gone.length === 1 ? "it isn't as it was" : "they aren't as they were"} when you chose ${gone.length === 1 ? "it" : "them"}: ${gone.join("; ")}. Look again.`) : null,
       can.length ? byDay : null,
       status,
       rows.length ? lists : h("p", null, "No bills to pay."),

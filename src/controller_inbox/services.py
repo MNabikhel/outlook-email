@@ -13,7 +13,10 @@ import json
 import logging
 import re
 import threading
+from collections.abc import Callable
 from datetime import date, datetime
+from functools import wraps
+from typing import Any, TypeVar
 
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
@@ -342,6 +345,23 @@ def mark_done(store: Store, email_id: str, done: bool) -> int:
     return store.set_done(email_id, done)
 
 
+T = TypeVar("T")
+
+# What is said about a bill is worked out from the others of its email, or of its payment run, and then written: one
+# change at a time, or two windows miss what the other just did.
+_BILLS = threading.RLock()
+
+
+def one_at_a_time(change: Callable[..., T]) -> Callable[..., T]:
+    @wraps(change)
+    def alone(*args: Any, **named: Any) -> T:
+        with _BILLS:
+            return change(*args, **named)
+
+    return alone
+
+
+@one_at_a_time
 def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: str, today: date) -> dict:
     """One bill of Bills to pay marked "done" or "not_bill" (a receipt, a quote, an invoice of our own), or put back
     (""). ``bill`` is which of the email's (its ``key``; "" when it has one).
@@ -407,6 +427,7 @@ def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
         payapp.settle(store, settings, email)
 
 
+@one_at_a_time
 def mark_paying(
     store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
     *, who: str = "", day: str = "", reason: str = "", note_id: str = "",

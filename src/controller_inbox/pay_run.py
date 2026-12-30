@@ -20,10 +20,8 @@ import hashlib
 import io
 import json
 import re
-import threading
 from collections.abc import Collection
 from datetime import date
-from functools import wraps
 from typing import Any
 
 from controller_inbox import bills, fraud
@@ -32,7 +30,7 @@ from controller_inbox.config import Settings
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.money import NO_CENTS, symbol_for
 from controller_inbox.patterns import when_used
-from controller_inbox.services import Invalid, Missing, mark_bill
+from controller_inbox.services import Invalid, Missing, mark_bill, one_at_a_time
 from controller_inbox.store import Store, invoice_key
 
 ABOUT = "It is a list on your computer: CloseDesk pays nothing and sends nothing."
@@ -49,23 +47,10 @@ STATES = {"open": "Not paid yet", "paid": "Paid", "aside": "Set aside"}
 _KEPT = ("vendor", "who", "address", "invoice", "what", "billed_to", "due", "due_label", "amount", "currency", "amount_label", "saving", "subject", "received", "ok", "checks")
 
 
-# A run is worked out and then changed, bill by bill: one change at a time, or an undo from another window finds it half done.
-_CHANGING = threading.RLock()
-
-
-def _one_at_a_time(change: Any) -> Any:
-    @wraps(change)
-    def alone(*args: Any, **named: Any) -> Any:
-        with _CHANGING:
-            return change(*args, **named)
-
-    return alone
-
-
 # --- Words from the mail, with no bank details -------------------------------------------------------------------
 
 # What may stand between the digits of one number, invisible characters too.
-_GAP = r"(?: ?[-.,/_\u2010-\u2015] ?|[ \u00a0\u00ad\u200b-\u200d\u2060\u202f]{1,2})"
+_GAP = r"(?: ?[-.,:/_\u2010-\u2015] ?|[ \u00a0\u00ad\u200b-\u200d\u2060\u202f]{1,2})"
 # How long an IBAN is, by its country.
 _IBAN_LONG = {
     "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BR": 29, "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22,
@@ -79,32 +64,51 @@ _OTHER_BANKS = dict.fromkeys(("US", "CA", "AU", "NZ", "JP", "CN", "HK", "SG", "I
 _IBAN = when_used(rf"(?i)(?<![A-Z0-9])[A-Z]{{2}}\d{{2}}(?:{_GAP}?[A-Z0-9]){{11,30}}")
 _IBAN_SAID = when_used(rf"(?i)((?<![A-Z])IBAN(?![A-Z])[^A-Z0-9\n]{{0,5}}(?:(?:is|no|number|code)\b[^A-Z0-9\n]{{0,5}}){{0,2}})[A-Z]{{2}}\d{{2}}(?:{_GAP}?(?=[A-Z]*\d)[A-Z0-9]+)*")
 _BANK = when_used(
-    r"(?i)(?<![A-Z])(?:routing|aba|rtn|sort|s/c|swift|bic|iban|accounts?|acc|accts?|a/c|konto(?:nummer|nr)?|compte|cuenta|bsb|clabe|card|ach|beneficiary|pay\s+(?:in)?to"
-    r"|bank(?:s|ing)?(?!\s+(?:street|st|road|rd|lane|avenue|ave)\b)|wire(?=\s+(?:to|transfer|details|instructions|payment)))(?![A-Z])"
+    r"(?i)(?<![A-Z])(?:routing|aba|rtn|sort|s/c|swift|bic|iban|accounts?|acc|accts?|acnt|a/c|a\.c\.|konto(?:nummer|nr)?|kto|blz|ifsc|compte|cuenta|conto|rekening|giro|bsb|clabe|card|visa|mastercard|amex|ach|beneficiary"
+    r"|(?:pay|deposit|transfer|remit)(?:\s+(?:in)?to(?![A-Z])|(?=\s+\d))"
+    r"|bank(?:s|ing)?(?!\s+(?:street|st|road|rd|lane|avenue|ave)\b)|wire(?=\s+(?:to|transfer|details|instructions|payment|\d)))(?![A-Z])"
 )
 _SWIFT = when_used(
     r"(?i)((?<![A-Z])(?:swift|bic)(?:\s*/\s*(?:swift|bic))?(?:\s*[:#=]\s*|\s+(?=(?:code|is|no|number)\b))(?:(?:code|is|no|number)\b[^A-Z0-9\n]{0,4}){0,3})"
     r"[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Z0-9])"
 )
 _SWIFT_CODE = when_used(r"(?<![A-Za-z0-9])[A-Z]{4}([A-Z]{2})[A-Z0-9]{2}(?:[A-Z0-9]{3})?(?![A-Za-z0-9])")
-_MASKED = when_used(r"(?i)(?:[*\u2022]{1,}|(?<![A-Z0-9])x+|\.{2,}|\u2026|(?<![A-Z])ending(?:\s+(?:in|with))?)[\s-]{0,3}\d{2,6}(?!\d)")
-_MASKED_BY_ITSELF = when_used(r"(?i)(?:[*\u2022]{2,}|(?<![A-Z0-9])x{2,})[\s-]{0,3}\d{4}(?!\d)")
+_BANK_CODE = when_used(r"((?<![A-Za-z])(?i:swift|bic|bank)[^A-Za-z0-9\n]{1,5})([A-Z]{4}([A-Z]{2})[A-Z0-9]{2}(?:[A-Z0-9]{3})?)(?![A-Za-z0-9])")
+# Words that would pass for one after "SWIFT", which is a name too.
+_NO_CODE = {"HOLDINGS", "MACHINES", "COURIERS", "CARRIERS", "SUPPLIES", "ELECTRIC", "TRUCKING"}
+_IFSC = when_used(r"(?<![A-Za-z0-9])[A-Z]{4}0[A-Z0-9]{6}(?![A-Za-z0-9])")
+_MASKED = when_used(r"(?i)(?:(?<![*\u2022])[*\u2022]+|(?<![A-Z0-9])x+|(?<!\.)\.{2,}|\u2026|(?<![A-Z])ending(?:\s+(?:in|with))?)[\s-]{0,3}\d{2,6}(?!\d)")
+_MASKED_BY_ITSELF = when_used(r"(?i)(?:(?<![*\u2022])[*\u2022]{2,}|(?<![A-Z0-9])x{2,})[\s-]{0,3}\d{4}(?!\d)")
 _SORT = when_used(rf"(?i)((?<![A-Z])(?:sort(?:[\s_-]*code)?|s/c)[^A-Z0-9\n]{{0,4}})\d\d{_GAP}\d\d{_GAP}\d\d(?!\d)")  # "12/10/26" too, which looks like a day
 _CARD = when_used(rf"\d{{4}}(?:{_GAP}\d{{4}}){{3}}")
 # Numbers that are what they look like: money, days, years, and a number that says what it is of ("INV-20431").
 _PLAIN = (
-    r"[$\u20ac\u00a3\u00a5]\s?\d[\d,]*(?:\.\d{1,2})?(?![\d]|[-./_]\d)"
+    r"[$\u20ac\u00a3\u00a5]\s?(?:\d{1,3}(?:[.,]\d{3})+|\d{1,6}|\d+(?=\.\d\d))(?:[.,]\d{1,2})?(?![\d]|[-.,/_]\d)"
+    r"|(?<![\d])(?<!\d[-./_: ])\d{1,7}(?:\.\d{1,2})?\s?(?:USD|EUR|GBP|CAD|AUD|CHF|JPY)(?![A-Za-z])"
+    r"|(?<![A-Za-z])(?i:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]{0,6}\.?\s\d{1,2},?\s(?:19|20)\d{2}(?![\d]|[-./_ ]\d)"
+    r"|(?<![\d])(?<!\d[-./_: ])(?:0?[1-9]|1[0-2])/(?:19|20)\d{2}(?![\d]|[-./_ ]\d)"
+    r"|(?<![\d])(?<!\d[-./_: ])(?:19|20)\d{2}[-/]\d{2}(?![\d]|[-./_ ]\d)"
+    r"|(?<![\d])(?<!\d[-./_: ])(?:[01]?\d|2[0-3]):[0-5]\d(?![\d]|[-.:/_ ]\d)"
     r"|(?<![\d])(?<!\d[-./_])\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?(?![\d]|[-./_,]\d)"
     r"|(?<![\d])(?<!\d[-./_])\d+\.\d{2}(?![\d]|[-./_]\d)"
     r"|(?<![\d])(?<!\d[-./_])(?:19|20)\d{2}([-./])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])(?![\d]|[-./_]\d)"
     r"|(?<![\d])(?<!\d[-./_])(?:0?[1-9]|[12]\d|3[01])([-./])(?:0?[1-9]|[12]\d|3[01])\2(?:19|20)\d{2}(?![\d]|[-./_]\d)"
     r"|(?<![\d])(?<!\d[-./_ ])(?:0?[1-9]|1[0-2])/(?:0?[1-9]|[12]\d|3[01])/\d{2}(?![\d]|[-./_]\d)"
     r"|(?<![\d])(?<!\d[-./_ ])(?:19|20)\d{2}(?![\d]|[-./_ ]\d)"
-    r"|(?<![A-Za-z])(?:(?i:inv|invoices?|p\.?o|bill|job|project|order|quote|estimate|contract|lot|unit|suite|phase))[ #:._-]{0,3}(?:(?i:no|number)[ #:._-]{0,3})?\d[\d-]{0,12}(?![\d]|[-./_ ]\d)"
-    r"|(?<![A-Za-z0-9])(?!(?:AC|ACC|ACCT|RTN|ABA|BSB|IBAN|SC|BIC|BANK|CARD)-)[A-Z]{2,5}-\d{1,6}(?![\d]|[-./_ ]\d)"
+    r"|(?P<named>(?<![A-Za-z])(?:(?i:inv|invoices?|p\.?o|bill|job|project|order|quote|estimate|contract|lot|unit|suite|phase))[ #:._-]{0,3}(?:(?i:no|number)[ #:._-]{0,3})?\d[\d-]{0,12}(?![\d]|[-./_ ]\d)"
+    r"|(?<![A-Za-z0-9])(?!(?:AC|ACC|ACCT|RTN|ABA|BSB|IBAN|SC|BIC|BANK|CARD)-)[A-Z]{2,5}-\d{1,6}(?![\d]|[-./_ ]\d))"
 )
 _FIGURE = rf"(?P<figure>\d(?:{_GAP}?\d)*)"
 _NUMBERS = when_used(rf"{_PLAIN}|{_FIGURE}")
+
+
+# What may stand between "account" and its number, and what comes before a telephone's.
+_ITS_NUMBER = when_used(r"(?i)[^A-Z0-9\n]*(?:(?:no|nr|number|num|is|code|ending|in|with|last|four|digits|the|our|new|to|at|now)[^A-Z0-9\n]+)*$")
+_PHONE = when_used(r"(?i)(?<![A-Z])(?:tel|telephone|phone|call|fax|mobile|cell)[^A-Z0-9\n]{0,4}$")
+
+
+def _is_routing(digits: str) -> bool:
+    return len(digits) == 9 and digits.isascii() and digits != "0" * 9 and sum(int(one) * by for one, by in zip(digits, (3, 7, 1) * 3)) % 10 == 0
 
 
 def _iban(match: re.Match[str]) -> str:
@@ -121,12 +125,21 @@ def _iban(match: re.Match[str]) -> str:
     return raw
 
 
+def _after_bank(before: str) -> bool:
+    """Whether a number comes straight after "account", "routing" and the like."""
+    last = None
+    for last in _BANK.finditer(before):
+        pass
+    return last is not None and bool(_ITS_NUMBER.match(before, last.end()))
+
+
 def no_bank(text: str, keep: Collection[str] = ()) -> str:
     """Words from an email without any account, routing or card number in them, not even its last four digits. ``keep``:
     the numbers of the bill itself (its invoice and PO), which may be as long. Money, days and years stay as they are."""
     left_out = f"[{LEFT_OUT}]"
     text = _SORT.sub(rf"\1{left_out}", _IBAN.sub(_iban, _IBAN_SAID.sub(rf"\1{left_out}", text or "")))
-    text = _SWIFT.sub(rf"\1{left_out}", redact_financial_secrets(text))
+    text = _IFSC.sub(left_out, _SWIFT.sub(rf"\1{left_out}", redact_financial_secrets(text)))
+    text = _BANK_CODE.sub(lambda match: match.group(1) + left_out if match.group(3) in _IBAN_LONG | _OTHER_BANKS and match.group(2) not in _NO_CODE else match.group(), text)
     near = bool(_BANK.search(text.replace(LEFT_OUT, "")))
     if near:
         text = _SWIFT_CODE.sub(lambda match: left_out if match.group(1) in _IBAN_LONG | _OTHER_BANKS and re.search(r"\d", match.group()) else match.group(), text)
@@ -134,12 +147,18 @@ def no_bank(text: str, keep: Collection[str] = ()) -> str:
     mine = sorted({" ".join(one.split()) for one in keep if one and re.search(r"\d", one)}, key=len, reverse=True)
 
     def figure(match: re.Match[str]) -> str:
-        raw = match.groupdict().get("figure")
+        raw, named = match.group("figure"), match.group("named")
+        before = match.string[max(0, match.start() - 60) : match.start()]
+        if named is not None:  # "PO 12345678" is an order, "account PO 12345678" isn't
+            digits = re.sub(r"\D", "", named)
+            return left_out if len(digits) >= 5 and _after_bank(before) else named
         if raw is None:
             return match.group()
-        digits = len(re.sub(r"\D", "", raw))
-        by_itself = digits >= 9 and not re.search(r"[^\d\s\u00ad\u200b-\u200d\u2060]", raw)
-        return left_out if (near and digits >= 4) or by_itself or _CARD.search(raw) else raw
+        digits = re.sub(r"\D", "", raw)
+        if near and (len(digits) >= 6 or (len(digits) >= 4 and _after_bank(before))):
+            return left_out
+        by_itself = len(digits) >= 9 and not re.search(r"[^\d\s\u00ad\u200b-\u200d\u2060]", raw) and not _PHONE.search(before)
+        return left_out if by_itself or _is_routing(digits) or _CARD.search(raw) else raw
 
     if not mine:
         return _NUMBERS.sub(figure, text)
@@ -150,12 +169,16 @@ def no_bank(text: str, keep: Collection[str] = ()) -> str:
 # --- What a bill says on a run ------------------------------------------------------------------------------------
 
 
+_LONGEST = 400  # letters of one line on the page
+
+
 def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str) -> dict[str, Any]:
     """A bill of Bills to pay as a run has it."""
     mine = (bill["invoice"], bill["po"], bill["po_label"], *bill["codes"])
 
     def said(text: str) -> str:
-        return no_bank(" ".join(str(text or "").split()), mine)
+        line = no_bank(" ".join(str(text or "")[:4 * _LONGEST].split()), mine)
+        return line if len(line) <= _LONGEST else line[:_LONGEST].rstrip() + "\u2026"
 
     codes = ", ".join(" ".join(part for part in (code.get("code", ""), code.get("description", "")) if part) for code in coding.get("codes", []))
     if codes and bill["codes_status"] == "suggested":
@@ -180,7 +203,7 @@ def _cant(bill: dict[str, Any]) -> str:
     if bill["locked"]:
         return HELD
     if bill["hold"] or bill["group"] == "hold":
-        return no_bank(bill["hold"]["line"]) if bill["hold"] else "On hold"
+        return no_bank(bill["hold"]["line"], (bill["invoice"], bill["po"])) if bill["hold"] else "On hold"
     if not bill["counted"] or bill["copy_of"]:
         return no_bank(bill["note"], (bill["invoice"], bill["po"])) or "Bills to pay doesn't add it up"
     if bill["amount"] is not None and bill["amount"] <= 0:
@@ -188,12 +211,10 @@ def _cant(bill: dict[str, Any]) -> str:
     return ""
 
 
-def _look(bill: dict[str, Any], paid_before: str) -> bool:
-    """Whether a bill is to be ticked by hand only, never with "due by": something says to look at it before it is paid."""
-    return bool(
-        bill["caution"] or bill["warned"] or bill["wrote"] or bill["cancelled"] or bill["paid_word"] or bill["credit"] or paid_before or bill["amount"] is None
-        or bill["later"] or bill["group"] == "old" or bill["note"]
-    )
+def _look(bill: dict[str, Any], row: dict[str, Any]) -> bool:
+    """Whether a bill is to be ticked by hand only, never with "due by": its ``row`` says to check something before it is
+    paid, or it is long past due or put away until later."""
+    return bool(row["checks"] or bill["cancelled"] or bill["paid_word"] or bill["later"] or bill["group"] == "old")
 
 
 class _Now:
@@ -208,15 +229,22 @@ class _Now:
         self.codings = store.cost_codings_for(list({email_id for email_id, _key in self.open}))
         # The bills of paid runs, by number: asked for again, perhaps by an email that came since.
         self.paid: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
+        self.paid_itself: dict[tuple[str, str], dict[str, Any]] = {}  # and by which bill it is, with a number or without
         for run in self.runs:
+            _settle(store, run)
             for one in run["bills"] if run["state"] == "paid" else ():
+                if one["marked"]:
+                    self.paid_itself.setdefault((one["email_id"], one["bill"]), run)
                 if one["marked"] and (number := invoice_key(one["said"].get("invoice") or "")):
                     self.paid.setdefault(number, []).append((run, one))
 
+    def held(self, email_id: str) -> bool:
+        return _is_held(self.store, email_id)
+
     def paid_before(self, bill: dict[str, Any]) -> str:
+        if run := self.paid_itself.get((bill["id"], bill["key"])):
+            return f"It was marked paid in payment run {run['n']} on {day_words(run['paid_on'])}, and put back since: {bills.CHECK_PAID}"
         for run, one in self.paid.get(invoice_key(bill["invoice"]) or "", ()) if bill["invoice"] else ():
-            if (one["email_id"], one["bill"]) == (bill["id"], bill["key"]):
-                return f"It was marked paid in payment run {run['n']} on {day_words(run['paid_on'])}, and put back since: {bills.CHECK_PAID}"
             if one["said"].get("amount") == bill["amount"] and one["said"].get("currency") == bill["currency"]:
                 return f"An invoice with this number and amount was marked paid in payment run {run['n']} on {day_words(run['paid_on'])}: {bills.CHECK_PAID}"
         return ""
@@ -246,9 +274,10 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
         for bill in group["bills"]:
             which = bill["id"], bill["key"]
             cant = _cant(bill) or (f"In payment run {elsewhere[which]}, not paid yet" if which in elsewhere else "")
+            row = now.row(bill)
             rows.append({
-                **now.row(bill), "id": bill["id"], "bill": bill["key"], "symbol": symbol_for(bill["currency"]), "no_cents": symbol_for(bill["currency"]) in NO_CENTS, "due_in": bill["due_in"], "which": bill.get("which", ""),
-                "cant": cant, "look": not cant and _look(bill, now.paid_before(bill)), "chosen": not cant and which in mine, "later": bill["later"],
+                **row, "id": bill["id"], "bill": bill["key"], "symbol": symbol_for(bill["currency"]), "no_cents": symbol_for(bill["currency"]) in NO_CENTS, "due_in": bill["due_in"], "which": no_bank(bill.get("which", ""), (bill["invoice"], bill["po"])),
+                "cant": cant, "look": not cant and _look(bill, row), "chosen": not cant and which in mine, "later": bill["later"],
             })
         if rows:
             groups.append({"key": group["key"], "label": group["label"], "bills": rows})
@@ -256,7 +285,7 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
     friday = date.fromordinal(today.toordinal() + (4 - today.weekday()) % 7)
     return {
         "n": n, "groups": groups, "held": len(now.board["held"]), "today": today.isoformat(), "due_by": friday.isoformat(),
-        "gone": [{"key": "#".join(which), "name": _said_name(one["said"])} for one in (run["bills"] if run else ()) if (which := (one["email_id"], one["bill"])) not in still],
+        "gone": [{"key": "#".join(which), "name": _said_name(one["said"]) + (f" ({HELD[0].lower()}{HELD[1:]})" if now.held(one["email_id"]) else "")} for one in (run["bills"] if run else ()) if (which := (one["email_id"], one["bill"])) not in still],
         "made_of": _made_of(run), "runs": [_head(one, now) for one in now.runs], "about": ABOUT, "use_file": USE_FILE,
     }
 
@@ -266,7 +295,7 @@ def _made_of(run: dict[str, Any] | None) -> str:
     return hashlib.sha256(json.dumps(sorted([one["email_id"], one["bill"]] for one in run["bills"])).encode()).hexdigest()[:20] if run else ""
 
 
-@_one_at_a_time
+@one_at_a_time
 def save(store: Store, settings: Settings, today: date, chosen: Any, n: int | None = None, was: str | None = None) -> int:
     """Make a run of these bills, or give them to the open run ``n``. Each is ``{"id": its email, "bill": which,
     "amount_label": as the page showed it}``. ``was``: which bills the run had when the page was opened (``made_of``). Nothing is saved when one of them can't be in a run, or reads otherwise now."""
@@ -309,12 +338,13 @@ def _text(value: Any) -> str:
 
 
 def _said_name(said: dict[str, Any]) -> str:
-    return " ".join(part for part in (said.get("vendor"), said.get("invoice"), said.get("amount_label")) if part)
+    return " ".join(part for part in (said.get("vendor"), said.get("invoice")) if part)
 
 
 def _is_held(store: Store, email_id: str) -> bool:
+    """Held as possible payment fraud, or held when it was deleted in Outlook."""
     email = store.get_email(email_id)
-    return email is not None and fraud.attachments_locked(email)
+    return fraud.attachments_locked(email) if email is not None else bool(store.held_gone([email_id]))
 
 
 def _name(bill: dict[str, Any]) -> str:
@@ -358,12 +388,13 @@ def _view(run: dict[str, Any], now: _Now) -> dict[str, Any]:
 
 def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
     emails = now.store.get_emails([one["email_id"] for one in run["bills"]])
+    held_gone = now.store.held_gone([one["email_id"] for one in run["bills"] if one["email_id"] not in emails])
     rows = []
     for one in run["bills"]:
         which = one["email_id"], one["bill"]
         said = {"checks": [], "what": [], **one["said"]}
         email, bill = emails.get(which[0]), now.open.get(which)
-        held = email is not None and fraud.attachments_locked(email)
+        held = fraud.attachments_locked(email) if email is not None else which[0] in held_gone  # deleted since, it is no safer
         said.update(due_label=day_words(said.get("due") or "", now.today), received_label=day_words(said.get("received") or "", now.today))
         row = {**said, "id": which[0], "bill": which[1], "here": email is not None, "held": held, "counted": False, "why": ""}
         if run["state"] == "paid":
@@ -420,7 +451,17 @@ def _stamp(store: Store, email_id: str, bill: str) -> str:
     return store.done_day(email_id)
 
 
-@_one_at_a_time
+_ON_ITS_WAY = "?"
+
+
+def _settle(store: Store, run: dict[str, Any]) -> None:
+    """A run read while CloseDesk was closed between marking a bill and noting it on the run: whether it was marked."""
+    for one in run["bills"]:
+        if one["marked"] == _ON_ITS_WAY:
+            one["marked"] = _stamp(store, one["email_id"], one["bill"])
+
+
+@one_at_a_time
 def mark_paid(store: Store, settings: Settings, today: date, n: int, seen: str) -> dict[str, Any]:
     """Mark the bills of an open run done, those in its sum and no other. ``seen``: the run as the page showed it
     (``view``); refused when it is otherwise now, so nothing is marked that the person hasn't looked at."""
@@ -444,6 +485,7 @@ def mark_paid(store: Store, settings: Settings, today: date, n: int, seen: str) 
             if on := _stamp(store, row["id"], row["bill"]):  # from another page, since the run was worked out
                 stamp, why = "", f"Already marked done{_on(on)}: {bills.CHECK_PAID}"
             else:
+                store.set_run_marks(n, {(row["id"], row["bill"]): (_ON_ITS_WAY, "", {name: row[name] for name in _KEPT})})
                 mark_bill(store, settings, row["id"], row["bill"], "done", today)
                 stamp, why = _stamp(store, row["id"], row["bill"]), ""
         except (Missing, Invalid):
@@ -460,14 +502,18 @@ def _as_kept(run: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     return next(one["said"] for one in run["bills"] if (one["email_id"], one["bill"]) == (row["id"], row["bill"]))
 
 
-@_one_at_a_time
+@one_at_a_time
 def undo_paid(store: Store, settings: Settings, today: date, n: int) -> dict[str, Any]:
     """The bills a run marked done are to pay again, and the run is open. One that was put back or marked again since, or
     whose email is gone, stays as it is."""
     run = store.pay_run(n)
     if run is None:
         raise Missing(str(n))
-    _reopen(store, run, "paid", "This run isn't marked paid any more.")
+    if run["state"] != "paid":
+        raise Invalid("This run isn't marked paid any more.")
+    _settle(store, run)
+    _none_elsewhere(store, run)
+    # Open again last: closed half-way, the run is still paid and the rest can be undone.
     back = left = 0
     for one in reversed(run["bills"]):
         if not one["marked"]:
@@ -480,11 +526,13 @@ def undo_paid(store: Store, settings: Settings, today: date, n: int) -> dict[str
             back += 1
         except (Missing, Invalid):
             left += 1
+        store.set_run_marks(n, {which: ("", "", one["said"])})
     store.set_run_marks(n, {(one["email_id"], one["bill"]): ("", "", one["said"]) for one in run["bills"]})
+    _reopen(store, run, "paid", "This run isn't marked paid any more.")
     return {"back": back, "left": left}
 
 
-@_one_at_a_time
+@one_at_a_time
 def set_aside(store: Store, n: int, undo: bool = False) -> None:
     """Put away an open run that won't be paid as it is: its bills stay to pay and can be chosen for another. Or take it up again."""
     run = store.pay_run(n)
@@ -496,11 +544,18 @@ def set_aside(store: Store, n: int, undo: bool = False) -> None:
         raise Invalid("This run isn't open any more.")
 
 
+def _none_elsewhere(store: Store, run: dict[str, Any]) -> None:
+    """A run can't be open again while one of its bills is in another that is."""
+    there = {(one["email_id"], one["bill"]) for other in store.pay_runs("open") if other["n"] != run["n"] for one in other["bills"]}
+    for one in run["bills"]:
+        if (one["email_id"], one["bill"]) in there:
+            raise Invalid(f"{_said_name(one['said'])} is in another payment run that isn't paid yet. Take it out there, or set that run aside, first.")
+
+
 def _reopen(store: Store, run: dict[str, Any], was: str, not_so: str) -> None:
     moved, taken = store.move_pay_run(run["n"], was, "open")
     if taken:
-        said = next(one["said"] for one in run["bills"] if (one["email_id"], one["bill"]) == taken)
-        raise Invalid(f"{_said_name(said)} is in another payment run that isn't paid yet. Take it out there, or set that run aside, first.")
+        _none_elsewhere(store, run)
     if not moved:
         raise Invalid(not_so)
 

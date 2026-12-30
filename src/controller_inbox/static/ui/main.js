@@ -1712,7 +1712,7 @@ function draftOf(data) {
     runDrafts.set(data.n, {
       was: data.made_of,
       day: runDrafts.get(data.n)?.day || "",
-      ticks: new Map(chosen.map((row) => [`${row.id}#${row.bill}`, [row.amount_label, [row.vendor, row.invoice, row.amount_label].filter(Boolean).join(" ")]])),
+      ticks: new Map(chosen.map((row) => [`${row.id}#${row.bill}`, [row.amount_label, [row.vendor, row.invoice].filter(Boolean).join(" ")]])),
       lost: new Map(data.gone.map((one) => [one.key, one.name])),
     });
   }
@@ -1774,15 +1774,18 @@ function showPayRun(route, { again = false, quiet = false } = {}) {
 }
 
 async function savePayRun(route, bills, was) {
+  // They may have gone on to something else while it was saved: that stays on the screen.
+  const here = () => S.route.view === "pay-run" && S.route.run === route.run && S.route.change === route.change;
   try {
     const { n } = await onItsWay(postJSON("/api/pay-runs", { run: route.run, bills, was }));
     keepDraft(route.run, null);
     billsChanged();
-    navigate(`/app/pay-run?run=${n}`, { replace: Boolean(route.run) });
+    if (here()) navigate(`/app/pay-run?run=${n}`, { replace: Boolean(route.run) });
+    else toast(`Payment run ${n} is saved. Open it from Bills to pay, Make a payment run.`, { ms: 6000 });
     return true;
   } catch (error) {
     toast(error.message, { tone: "error", ms: 8000 });
-    if (error.status === 400) showPayRun(route, { again: true });
+    if (error.status === 400 && here()) showPayRun(route, { again: true });
     return false;
   }
 }

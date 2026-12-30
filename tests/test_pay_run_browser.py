@@ -254,7 +254,7 @@ def test_a_bill_no_longer_ticked_is_named_until_it_is_ticked_again(page, url, fi
     _new_mail(page, filled, settings, "NEW-1", "$7.00", 30)
     _new_mail(page, filled, settings, "NEW-2", "$7.00", 31)
     note = page.locator(".pr-note", has_text="No longer ticked")
-    assert "Harbor Packaging HP-2 $200.20" in note.inner_text()
+    assert "Harbor Packaging HP-2" in note.inner_text()
     page.get_by_role("checkbox", name="HP-2").first.check()
     _new_mail(page, filled, settings, "NEW-3", "$7.00", 32)
     assert note.count() == 0
@@ -309,3 +309,22 @@ def test_on_a_phone_the_keys_are_never_behind_the_sum_and_the_page_to_print_can_
     _run_of(page, 100)
     page.goto(url + "/pay-run/1")
     assert page.locator("tbody td b").first.bounding_box()["height"] < 45 and not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
+
+
+@pytest.mark.parametrize("answer", ["saved", "refused"])
+def test_a_slow_save_does_not_take_over_the_page_opened_meanwhile(page, url, answer):
+    _choose(page, url)
+    _by(page, 2)
+    waiting = []
+    page.route("**/api/pay-runs", lambda route: waiting.append(route) if route.request.method == "POST" else route.continue_())
+    page.get_by_role("button", name="Make the page to approve").click()
+    page.wait_for_function("document.querySelector('.pr-tick input').disabled")
+    page.locator(".pr-row a", has_text="Thames Paper").click()
+    page.wait_for_selector(".rd[data-email]")
+    if answer == "saved":
+        waiting[0].continue_()
+    else:
+        waiting[0].fulfill(status=400, json={"detail": "Look again."})
+    page.locator("#toasts .toast", has_text="Payment run 1 is saved" if answer == "saved" else "Look again").wait_for()
+    page.wait_for_timeout(300)
+    assert page.locator(".rd[data-email]").count() == 1 and "/mail/" in page.url

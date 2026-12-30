@@ -3052,6 +3052,7 @@ class Store:
                 self.get_state(f"dealt:{email_id}", conn=conn)
                 or conn.execute("SELECT 1 FROM cost_codings WHERE email_id = ?", (email_id,)).fetchone()
                 or conn.execute("SELECT 1 FROM corrections WHERE email_id = ?", (email_id,)).fetchone()
+                or conn.execute("SELECT 1 FROM pay_run_bills WHERE email_id = ?", (email_id,)).fetchone()
             )
             if row and kept:
                 was = {"subject": subject_key(untagged(row["subject"])), "sender": row["sender_email"] or "", "sent": row["received_at"]}

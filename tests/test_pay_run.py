@@ -6,6 +6,7 @@ from __future__ import annotations
 import csv
 import io
 import threading
+import time
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -14,6 +15,7 @@ from fastapi.testclient import TestClient
 from controller_inbox import bills, pay_run, services
 from controller_inbox.demo import make_pdf
 from controller_inbox.extract import extract_fields
+from controller_inbox.mail_identity import find_existing
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.web import create_app
@@ -341,6 +343,11 @@ def test_bank_details_reach_no_page_and_no_file(store, settings, bill, subject, 
     ("routing_021000021_acct_12345678.pdf", "021000021"), ("Bank: First, 021000021, 7", "021000021"), ("account ...4417", "4417"), ("card 4111-1111-1111-1111, now", "1111"),
     ("4111.1111.1111.1111", "1111"), ("acc no.12345678", "12345678"), ("Kontonummer 1234567", "1234567"), ("S/C 12-34-56", "34-56"), ("sort code: 12\u201334\u201356", "56"),
     ("bank: DEUTDEFF500", "DEUTDEFF"), ("account 1234.5678.9012", "9012"), ("account 1234/5678", "5678"), ("acct12345678", "12345678"), ("sort code 12/10/26", "12/10"),
+    ("SWIFT DEUTDEFF", "DEUT"), ("BIC NWBKGBKL", "NWBK"), ("SWIFT (DEUTDEFF)", "DEUT"), ("SWIFT - DEUTDEFF", "DEUT"), ("bank NWBKGBKL", "NWBK"), ("ABA 021000021 account PO 12345678", "12345678"),
+    ("account order 12345678", "12345678"), ("account AB-123456", "123456"), ("account INV-12345678", "12345678"), ("routing lot 021000021", "021000021"), ("wire 12345678 First", "12345678"),
+    ("transfer to 12345678", "12345678"), ("Kto 12345678 BLZ 37040044", "12345678"), ("Kto 12345678 BLZ 37040044", "37040044"), ("sort code 12:34:56 acct 12:34:56:78", ":"),
+    ("visa ending in 4417", "4417"), ("IFSC HDFC0001234", "0001234"), ("acct: $12345678", "12345678"), ("021-000-021", "021"), ("amex 3782.822463.10005", "10005"), ("deposit to 12345678", "12345678"),
+    ("remit 12345678", "12345678"), ("giro 12345678", "12345678"), ("acnt 12345678", "12345678"), ("a.c. 12345678", "12345678"),
     ("account 1234\u200b5678", "5678"), ("swift: deutdeff", "deutdeff"), ("GB82 WEST 1234 5698 7654 32", "5698"), ("account \uff11\uff12\uff13\uff14\uff15\uff16", "\uff13"),
 ])
 def test_bank_details_in_odd_spacing_are_left_out_too(words, secret):
@@ -352,6 +359,8 @@ def test_bank_details_in_odd_spacing_are_left_out_too(words, secret):
     "Invoices HP-1 and 10045679", "Bank Street project, 2026", "Job 2024-0118-03", "Statement of account 09/21/2026: $12,850.00", "Riverbank Supplies 4400",
     "Invoice INV-20431 for account services", "INVOICE FOR BUILDING SUPPLIES, BANK STREET",
     "SWIFT TRUCKING INC", "2% off by 09/21/26, wire to follow", "Call 555-123-4567",
+    "SWIFT ELECTRIC SUPPLIES", "Account statement Sep 21 2026", "Account summary 09/2026", "Bank fee 2025-26", "bank 1500 EUR", "\u20ac1.250,00 bank", "Accounts dept, 4500 Main St", "Bank Building 4500 LLC",
+    "card stock 1500 sheets", "Tel 5551234567", "Bank holiday, call at 10:30", "PO 45001234 on your account",
 ])
 def test_ordinary_dates_numbers_and_names_stay(words):
     assert pay_run.no_bank(words) == words
@@ -447,7 +456,7 @@ def test_changing_a_run_names_the_bills_that_cannot_stay(store, settings, bill):
     gone = bill("HP-2")
     n = _make(store, settings, "HP-1", "HP-2")
     services.mark_bill(store, settings, gone.id, "", "done", TODAY)
-    assert [one["name"] for one in pay_run.choices(store, settings, TODAY, n)["gone"]] == ["Harbor Packaging HP-2 $100.00"]
+    assert [one["name"] for one in pay_run.choices(store, settings, TODAY, n)["gone"]] == ["Harbor Packaging HP-2"]
 
 
 def test_a_bill_marked_in_another_window_meanwhile_is_not_the_runs(store, settings, bill, monkeypatch):
@@ -468,3 +477,194 @@ def test_a_bill_marked_in_another_window_meanwhile_is_not_the_runs(store, settin
     assert pay_run.mark_paid(store, settings, TODAY, n, seen) == {"marked": 1, "left": 1}
     assert "Already marked done" in _view(store, settings, n)["out"][0]["why"]
     assert pay_run.undo_paid(store, settings, TODAY, n) == {"back": 1, "left": 0} and len(_to_pay(store, settings)) == 1
+
+
+def test_whatever_says_check_is_never_ticked_by_a_day(store, settings, bill, monkeypatch):
+    """A scan read two ways says so on its row: "due by" leaves it to the person."""
+    bill("HP-1")
+    bill("HP-2")
+    real = bills.board
+
+    def board(*args, **named):
+        found = real(*args, **named)
+        for group in found["groups"]:
+            for one in group["bills"]:
+                if one["invoice"] == "HP-2":
+                    one["check"] = "This scan was read two ways: check the total"
+        return found
+
+    monkeypatch.setattr(bills, "board", board)
+    rows = _all(store, settings)
+    assert not rows["HP-1"]["look"] and rows["HP-2"]["look"]
+    assert all(bool(row["look"]) >= bool(row["checks"]) for row in rows.values())
+
+
+def test_a_bill_with_no_number_paid_in_a_run_and_put_back_says_so(store, settings, bill):
+    email = bill("", "$900.00", subject="Two trees down and hauled")
+    row = next(iter(_all(store, settings).values()))
+    n = pay_run.save(store, settings, TODAY, [row])
+    _pay(store, settings, n)
+    services.mark_bill(store, settings, email.id, "", "", TODAY)
+    again = next(iter(_all(store, settings).values()))
+    assert again["look"] and any(f"payment run {n}" in check for check in again["checks"])
+
+
+def test_what_tells_two_copies_apart_has_no_bank_details(store, settings, bill):
+    bill("HP-1", subject="HP-1, pay to First Bank 12345678")
+    bill("HP-1", days=2)
+    page = TestClient(create_app(settings, store), headers=PAGE).get("/api/pay-runs").text
+    assert "which" in page and "12345678" not in page
+
+
+def test_changing_a_run_says_which_bill_is_held_and_not_its_amount(store, settings, bill):
+    email = bill("ZZ-9", "$9,000.00")
+    bill("HP-1")
+    n = _make(store, settings, "HP-1", "ZZ-9")
+    store.change_email(email.id, lambda one: one.flags.append("fraud_risk"))
+    (gone,) = pay_run.choices(store, settings, TODAY, n)["gone"]
+    assert "ZZ-9" in gone["name"] and "held as possible payment fraud: don't pay it" in gone["name"] and "9,000" not in gone["name"]
+
+
+@pytest.mark.parametrize("paid", [False, True])
+def test_a_held_bill_deleted_in_outlook_is_still_a_warning(store, settings, bill, paid):
+    email = bill("ZZ-9", "$9,000.00")
+    n = _make(store, settings, "ZZ-9")
+    if paid:
+        _pay(store, settings, n)
+    store.change_email(email.id, lambda one: one.flags.append("fraud_risk"))
+    store.delete_emails([email.id])
+    found = _view(store, settings, n)
+    if paid:
+        assert "check this payment by phone" in found["bills"][0]["checks"][0]
+    else:
+        assert found["out"][0]["why"] == pay_run.HELD and "9,000" not in str(found["out"])
+
+
+def test_another_message_does_not_take_a_deleted_ones_place_in_a_run(store, settings, bill):
+    email = bill("HP-1")
+    n = _make(store, settings, "HP-1")
+    store.delete_emails([email.id])
+    raw = RawMessage(
+        id=email.id, subject="Your order", sender_name="Harbor Packaging", sender_email="pay@elsewhere.example", received_at=NOW,
+        body_text="Invoice number: HP-1\nAmount due: $100.00\nDue date: 09/25/2026", body_preview="", has_attachments=False,
+        internet_message_id=email.internet_message_id)
+    assert find_existing(store, raw) is None  # as the drop folder and the Outlook sync file mail
+    process_message(raw, store, settings, now=NOW)
+    found = _view(store, settings, n)
+    assert found["count"] == 0 and found["out"][0]["why"] == pay_run.GONE
+
+
+class _Closed(BaseException):
+    """CloseDesk was closed at this moment."""
+
+
+def test_an_undo_cut_short_can_be_finished(store, settings, bill, monkeypatch):
+    names = [f"HP-{i}" for i in range(4)]
+    for name in names:
+        bill(name)
+    n = _make(store, settings, *names)
+    _pay(store, settings, n)
+    real, done = pay_run.mark_bill, []
+
+    def mark(*args):
+        if len(done) == 2:
+            raise _Closed
+        done.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(pay_run, "mark_bill", mark)
+    with pytest.raises(_Closed):
+        pay_run.undo_paid(store, settings, TODAY, n)
+    monkeypatch.setattr(pay_run, "mark_bill", real)
+    assert pay_run.undo_paid(store, settings, TODAY, n) == {"back": 2, "left": 0}
+    assert _view(store, settings, n)["state"] == "open" and _to_pay(store, settings) == set(names)
+
+
+@pytest.mark.parametrize("marked", [True, False])
+def test_marking_cut_short_knows_what_it_marked(store, settings, bill, monkeypatch, marked):
+    names = ["HP-1", "HP-2", "HP-3"]
+    for name in names:
+        bill(name)
+    n = _make(store, settings, *names)
+    real, done = pay_run.mark_bill, []
+
+    def mark(*args):
+        if len(done) == 1:
+            if marked:
+                real(*args)
+            raise _Closed
+        done.append(1)
+        return real(*args)
+
+    monkeypatch.setattr(pay_run, "mark_bill", mark)
+    with pytest.raises(_Closed):
+        _pay(store, settings, n)
+    monkeypatch.setattr(pay_run, "mark_bill", real)
+    found = _view(store, settings, n)
+    assert found["count"] == 1 + marked == 3 - len(_to_pay(store, settings)) and found["state"] == "paid"
+    assert pay_run.undo_paid(store, settings, TODAY, n) == {"back": 1 + marked, "left": 0}
+    assert _to_pay(store, settings) == set(names)
+
+
+def test_a_very_long_subject_is_cut_and_read_at_once(store, settings, bill):
+    bill("HP-1", subject="Invoice HP-1 bank " + "." * 30_000)
+    started = time.perf_counter()
+    row = _all(store, settings)["HP-1"]
+    for words in ("bank " + "." * 30_000, "bank " + "*" * 30_000, "bank " + "1 " * 15_000, "x" * 30_000 + " account"):
+        pay_run.no_bank(words)
+    assert len(row["subject"]) < 450 and time.perf_counter() - started < 3
+
+
+def test_a_hold_keeps_the_bills_own_number(store, settings, bill):
+    email = bill("20431")
+    services.mark_paying(store, settings, email.id, "", "hold", TODAY, reason="bank asked about invoice total 20431")
+    assert "total 20431" in _all(store, settings)["20431"]["cant"]
+
+
+@pytest.mark.parametrize("what", ["not_bill", "hold"])
+def test_what_another_window_says_waits_for_the_run(store, settings, bill, monkeypatch, what):
+    """Said while the run is being marked: it comes after, about a bill that is done by then, and isn't lost."""
+    bill("HP-1")
+    other = bill("HP-2")
+    n = _make(store, settings, "HP-1", "HP-2")
+    seen, real, saying = _view(store, settings, n)["seen"], pay_run.mark_bill, []
+
+    def say():
+        if what == "hold":
+            services.mark_paying(store, settings, other.id, "", "hold", TODAY)
+        else:
+            services.mark_bill(store, settings, other.id, "", "not_bill", TODAY)
+
+    def mark(*args):
+        if not saying:
+            saying.append(threading.Thread(target=say))
+            saying[0].start()
+            saying[0].join(0.3)
+            assert saying[0].is_alive()
+        return real(*args)
+
+    monkeypatch.setattr(pay_run, "mark_bill", mark)
+    assert pay_run.mark_paid(store, settings, TODAY, n, seen)["marked"] == 2
+    saying[0].join(10)
+    assert not saying[0].is_alive()
+    if what == "not_bill":
+        assert [mark["mark"] for mark in store.bill_marks([other.id])[other.id].values()] == ["not_bill"]
+
+
+def test_two_bills_of_one_email_marked_at_once_finish_the_email(store, settings, bill):
+    for _ in range(4):
+        _two(bill)
+        (email,) = [one for one in store.list_emails() if one.subject == "Two invoices"]
+        keys = [row["bill"] for row in _all(store, settings).values()]
+        go = threading.Barrier(2)
+
+        def run(key, go=go, email=email):
+            go.wait()
+            services.mark_bill(store, settings, email.id, key, "done", TODAY)
+
+        both = [threading.Thread(target=run, args=(key,)) for key in keys]
+        [one.start() for one in both]
+        [one.join() for one in both]
+        assert store.is_done(email.id)
+        store.delete_emails([email.id])
+        store.set_state(f"dealt:{email.id}", "")
