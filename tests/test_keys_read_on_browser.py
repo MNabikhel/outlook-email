@@ -118,3 +118,33 @@ def test_the_skip_link_says_what_it_skips_to(site, page):
     page.locator(".skip").focus()
     page.keyboard.press("Enter")
     assert page.evaluate("document.activeElement.id") == "reader"
+
+
+# ---------- Back from a file ----------
+
+FILE_URL = "**/app/mail/demo-inv-10482/file/1*"
+BACK = {"the bar's link": ".file-view .rd-bar a", "the subject": ".file-view .rd-from a", "the arrow": ".top-back"}
+
+
+@pytest.mark.parametrize("way", BACK)
+def test_back_from_a_file_goes_to_where_the_email_was_being_read(site, page, way):
+    page.set_viewport_size({"width": 1366, "height": 500})
+    _ready(page, f"{site}/app/mail/demo-inv-10482?in=today")
+    page.locator("a.file-thumb").first.scroll_into_view_if_needed()
+    was = page.evaluate(TOPS)[0]
+    assert was > 100
+    page.locator("a.file-thumb").first.click()
+    page.wait_for_url(FILE_URL)
+    page.locator(BACK[way]).first.click()
+    page.wait_for_selector("#rd-tasks, .rd-tasks")
+    page.wait_for_function("was => Math.abs(document.querySelector('#reader').scrollTop - was) < 3", arg=was, timeout=5000)
+    assert "/file/" not in page.url
+
+
+@pytest.mark.parametrize("way", BACK)
+def test_back_from_a_file_opened_by_its_address_shows_its_email(site, page, way):
+    page.goto(f"{site}/app/mail/demo-inv-10482/file/1?tab=text")
+    page.wait_for_selector(".file-view .text-view")
+    page.locator(BACK[way]).first.click()
+    page.wait_for_url(lambda url: "/app/mail/demo-inv-10482" in url and "/file/" not in url)
+    page.wait_for_selector(".rd-tasks")
