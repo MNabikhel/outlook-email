@@ -248,8 +248,10 @@ def _entering(store: Store, settings: Settings, listed: list[dict[str, Any]], to
     for bill in listed:
         by_email.setdefault(bill["id"], {})[bill["key"]] = says(bill)
     tasks = {}
-    for email in store.get_emails(list(by_email)).values():
-        invoices = bills.of_email(store, settings, email, today)
+    known = bills.of_the_mail(store, settings, today).setdefault("invoices", {}) if by_email else {}
+    known.update({email_id: bills.of_email(store, settings, email, today) for email_id, email in store.get_emails([one for one in by_email if one not in known]).items()})
+    for email in store.get_emails(list(by_email), brief=True).values():
+        invoices = known.get(email.id, [])
         for invoice in invoices:
             if line := by_email[email.id].get(invoice.key):
                 tasks.update(dict.fromkeys(_tasks_to_enter(email, invoice, alone=len(invoices) == 1), line))

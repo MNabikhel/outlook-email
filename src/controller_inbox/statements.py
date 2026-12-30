@@ -16,7 +16,7 @@ import logging
 import re
 import threading
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
@@ -60,6 +60,15 @@ _MAY_BE = {DocumentType.OTHER, DocumentType.IMAGE_SCAN}
 _READABLE = when_used(r"\.(?:pdf|tiff?|docx?)$", re.I)
 
 
+@dataclass(frozen=True)
+class _Facts:
+    """What tells whether an email has anything to say of a statement, without reading it again."""
+
+    held: bool
+    numbers: frozenset[str]  # of a held email the keys of its invoices, of any other each run of digits in it
+    unread: int  # its files that couldn't be read
+
+
 @dataclass
 class _Mail:
     """What every check looks things up in, worked out once for a run over several statements."""
@@ -68,6 +77,11 @@ class _Mail:
     settings: Settings
     # Emails already read, kept for the next statement: for a run that only looks. None: read each time.
     kept: dict[str, EmailRecord] | None = None
+    # What was found in each email before, by any check since the mail last changed (``_facts``).
+    facts: dict[str, _Facts] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.facts = bills.of_the_mail(self.store, self.settings, board_day(self.store, self.settings)).setdefault("facts", {})
 
     def emails(self, ids: list[str]) -> dict[str, EmailRecord]:
         if self.kept is None:
@@ -251,6 +265,19 @@ def _short_of_letters(one: str, other: str) -> bool:
     return None not in pair and pair[0][2] == pair[1][2] and bool(pair[0][1]) != bool(pair[1][1])
 
 
+def _facts(email: EmailRecord) -> _Facts:
+    files = email.attachments
+    if fraud.attachments_locked(email):
+        return _Facts(True, frozenset(key_of(number) for fields in (email.extracted, *(att.extracted_fields for att in files)) for number in fields.invoice_numbers), 0)
+    unread = sum(1 for att in files if _READABLE.search(att.filename or "") and att.document_type != _STATEMENT
+                 and (extraction_failed(att.extracted_text) or not_read(att.extracted_text) or not (att.extracted_text or "").strip()))
+    # The digits of the numbers it has: most mail has none of a statement's, and that is quick to tell.
+    texts = [email.subject or "", email.body_text or "", *email.extracted.invoice_numbers]
+    for att in files:
+        texts += [att.filename or "", att.extracted_text or "", *att.extracted_fields.invoice_numbers]
+    return _Facts(False, frozenset(run.lstrip("0") for text in texts for run in re.findall(r"\d+", text)), unread)
+
+
 class _Finder:
     """Looks each invoice of a statement up in the mail, one email at a time, and keeps the best find of each: the same
     amount, then another, then a file to look at, then an email that names it. Among equals, the first received."""
@@ -277,26 +304,27 @@ class _Finder:
         ids = sorted(when, key=lambda email_id: (when[email_id], email_id))
         for at in range(0, len(ids), 200):
             chunk = ids[at : at + 200]
-            done, marks = store.done_times(chunk), store.bill_marks(chunk)
-            emails = self.mail.emails(chunk)
-            for email_id in chunk:
+            facts = self.mail.facts
+            new = self.mail.emails([email_id for email_id in chunk if email_id not in facts])
+            facts.update({email_id: _facts(email) for email_id, email in new.items()})
+            self.unread += sum(facts[email_id].unread for email_id in chunk if email_id in facts and email_id in self.own)
+            named = [email_id for email_id in chunk if email_id in facts and self._names_one(facts[email_id])]
+            if not named:
+                continue
+            done, marks = store.done_times(named), store.bill_marks(named)
+            emails = {**new, **self.mail.emails([email_id for email_id in named if email_id not in new])}
+            for email_id in named:
                 if email_id in emails:
-                    self._in(emails[email_id], done.get(email_id, ""), marks.get(email_id, {}))
+                    self._in(emails[email_id], facts[email_id].numbers, done.get(email_id, ""), marks.get(email_id, {}))
 
-    def _in(self, other: EmailRecord, done: str, marks: dict[str, dict[str, str]]) -> None:
+    def _names_one(self, facts: _Facts) -> bool:
+        return not facts.numbers.isdisjoint(self.wanted if facts.held else self.runs)
+
+    def _in(self, other: EmailRecord, runs: Collection[str], done: str, marks: dict[str, dict[str, str]]) -> None:
         theirs = other.id in self.own
         if fraud.attachments_locked(other):
             self._in_held(other)
             return
-        files = other.attachments
-        if theirs:
-            self.unread += sum(1 for att in files if _READABLE.search(att.filename or "") and att.document_type != _STATEMENT
-                               and (extraction_failed(att.extracted_text) or not_read(att.extracted_text) or not (att.extracted_text or "").strip()))
-        # The digits of the numbers it has first: most mail has none of them, and that is quick to tell.
-        texts = [other.subject or "", other.body_text or "", *other.extracted.invoice_numbers]
-        for att in files:
-            texts += [att.filename or "", att.extracted_text or "", *att.extracted_fields.invoice_numbers]
-        runs = {run.lstrip("0") for text in texts for run in re.findall(r"\d+", text)}
         keys = [key for run, keys in self.runs.items() if run in runs for key in keys]
         if not keys:
             return
