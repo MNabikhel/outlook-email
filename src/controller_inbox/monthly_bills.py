@@ -199,7 +199,7 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
     asks = bool(found) and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments) and only_asks_when_paid(email)
     out = []
     for one in found:
-        bill = bills._bill(own, one, came, today, settings, ours)
+        bill = bills._bill(own, one, came, today, settings, ours, bare=True)
         text = one.text if one.file is not None else own_words(own.body_text or "")
         dated = invoices.invoice_date(text, came, one.number)
         # A file dropped in the folder on its own came when it was dropped: its own date says more.

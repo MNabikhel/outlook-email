@@ -111,3 +111,22 @@ def test_every_column_label_starts_with_a_letter_that_is_looked_for():
 ])
 def test_an_offer_is_still_seen(said, offered):
     assert discounts.could_offer(said, date(2026, 12, 15)) is offered
+
+
+def test_month_ends_bills_leave_out_what_it_never_shows_and_no_one_else_gets_those(store, settings, monkeypatch):
+    """Whichever comes first, Month-end's bill has no note and no discount, and the page's has both."""
+    email = _bill(store, settings, "TCC-1", "1,000.00", due="December 23, 2026\n2% discount if paid within 10 days\nTotal Due: $1,250.00")
+    invoice = bills.of_email(store, settings, email, TODAY)[0]
+    day = date(2026, 12, 16)
+
+    def its(**more):
+        return bills._bill(email, invoice, day, TODAY, settings, **more)
+
+    bills._ONE_BILL.clear()
+    bare, whole = its(bare=True), its()
+    assert whole["discount"] and "note" in whole
+    assert bare == its(bare=True) == {name: value for name, value in whole.items() if name not in ("note", "discount")}
+    bills._ONE_BILL.clear()
+    assert its() == whole
+    monkeypatch.setattr(bills, "_work_out_bill", None)  # the whole one is here: nothing is worked out for the bare one
+    assert its(bare=True) == bare

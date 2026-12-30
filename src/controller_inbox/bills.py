@@ -503,19 +503,30 @@ def _two_days(invoice: invoices.Invoice, received: date) -> str:
     return f"It gives two due days, {said[0]} and {said[1]}: check which is right" if len(days) == 2 else "It gives several due days: check which is right"
 
 
-def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = (), sent: Collection[str] = ()) -> dict[str, Any]:
+def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = (), sent: Collection[str] = (), *, bare: bool = False) -> dict[str, Any]:
     """``_work_out_bill``, kept: reading new mail lists every bill again, and nearly all of them are as they were. The key
-    is everything it is worked out from, the whole email included, and each caller gets a copy of its own."""
+    is everything it is worked out from, the whole email included, and each caller gets a copy of its own. ``bare``: without
+    its ``_SHOWN_ONLY``, for a caller that shows neither; kept apart, so nobody who shows them is given one without."""
     given = (email, invoice, received, today, settings.model_dump_json(), ours)
     key = hashlib.sha256(pickle.dumps(given, pickle.HIGHEST_PROTOCOL)).digest()
-    kept = _ONE_BILL.get(key)
-    # Of the domains that write here (``sent``), a bill goes by the few it asked about: a new one elsewhere changes nothing.
-    if kept is not None and all((domain in sent) == was for domain, was in kept[0].items()):
-        return pickle.loads(kept[1])
+    for its in (key, (key, "bare")) if bare else (key,):
+        kept = _ONE_BILL.get(its)
+        # Of the domains that write here (``sent``), a bill goes by the few it asked about: a new one elsewhere changes nothing.
+        if kept is not None and all((domain in sent) == was for domain, was in kept[0].items()):
+            return _as_asked(kept[1], bare)
     asked = _Asked(sent)
-    bill = pickle.dumps(_work_out_bill(email, invoice, received, today, settings, ours, asked), pickle.HIGHEST_PROTOCOL)
-    _ONE_BILL.put(key, (asked.answers, bill))
-    return pickle.loads(bill)
+    bill = pickle.dumps(_work_out_bill(email, invoice, received, today, settings, ours, asked, bare=bare), pickle.HIGHEST_PROTOCOL)
+    _ONE_BILL.put((key, "bare") if bare else key, (asked.answers, bill))
+    return _as_asked(bill, bare)
+
+
+# What takes longest to work out of a bill and is only for showing it.
+_SHOWN_ONLY = ("note", "discount")
+
+
+def _as_asked(kept: bytes, bare: bool) -> dict[str, Any]:
+    bill = pickle.loads(kept)
+    return {name: value for name, value in bill.items() if name not in _SHOWN_ONLY} if bare else bill
 
 
 class _Asked:
@@ -529,7 +540,7 @@ class _Asked:
         return found
 
 
-def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str]) -> dict[str, Any]:
+def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str], *, bare: bool = False) -> dict[str, Any]:
     try:
         day = date.fromisoformat(invoice.due)
     except ValueError:
@@ -610,7 +621,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
     if invoice.unclear:
         notes.append(invoice.unclear)
     # Another reading of the total or the day, on the same paper or in the email.
-    if not (app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
+    if not (bare or app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
         # The file's own words: the invoice's text has the email's after them.
         said, printed_on_it = own_words(email.body_text or ""), on_show(invoice.file.extracted_text or "")
         if said and len(invoices.of_email(email, today)) > 1:
@@ -689,7 +700,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         "note": ". ".join(notes),
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
         # What comes off for paying early (discounts.py), when it can still be had.
-        "discount": None if locked or app or settled or credited or voided or scam or paying.maybe else _discount(invoice, email.body_text or "", received, today),
+        "discount": None if bare or locked or app or settled or credited or voided or scam or paying.maybe else _discount(invoice, email.body_text or "", received, today),
         "cancelled": "",  # that its sender wrote later it is cancelled
         "paid_word": "",  # that its sender wrote later they received the money
         "replaced": "",  # by which corrected invoice
