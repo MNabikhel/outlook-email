@@ -69,6 +69,8 @@ class Invoice:
     unclear: str = ""
     # That its file seems to hold several invoices that couldn't be told apart: it has no amount then.
     holds: str = ""
+    # Its words couldn't be gone through again (bills.py: ``as_it_came``): it is known by what was read of it when it came.
+    not_again: bool = False
 
     @property
     def pay_app(self) -> dict:
@@ -937,36 +939,72 @@ _ANOTHERS = {"previous", "prior", "original", "last", "old", "related", "replace
             "your", "our", "parent", "master", "deposit", "credit", "paid", "earlier", "against", "for", "of", "on", "to", "from", "with", "per", "see", "and"}
 
 
+# A day of an invoice's own, which each of several has and one that is only named seldom does.
+_ITS_DAY = when_used(r"(?i)(?<![\w-])(?P<label>(?:invoice\s|inv\s|issue\s|due\s)?date|due|dated)\s?[:|]?\s?(?=" + _ANY_DATE + ")")
+# A line over a number that says it is another's: what is taken off, was paid, or is still open from before.
+_TAKEN_OFF = when_used(
+    r"(?i)\b(?:less|credit\w*|payments?|paid|deposits?|retain\w*|retention|appl(?:y|ied)|prior|previous\w*|earlier|past|open|outstanding|unpaid|balances?|history|statement|account|activity|"
+    r"references?|related|original|replac\w*|supersed\w*|correct\w*|cancel\w*|void\w*|refund\w*|adjust\w*|already|received|last|carried|brought|backup|supplier\w*)\b")
+
+
+def _starts_its_own(page: str, at: int) -> bool:
+    """Whether the label of an invoice's number starts an invoice: nothing stands before it on its line or in its cell, and the
+    line above is no "Less credit memo:"."""
+    starts = page.rfind("\n", 0, at) + 1
+    if page[starts:at].rpartition("|")[2].strip():
+        return False
+    above = page[max(0, starts - 400) : starts].rstrip().rpartition("\n")[2]
+    return len(above) > 80 or not _TAKEN_OFF.search(above)
+
+
 @lru_cache(maxsize=256)
 def _side_by_side(text: str, numbers: tuple[str, ...]) -> tuple[str, ...]:
     """The numbers of the invoices one page holds, when they couldn't be told apart (beside each other, or slips the PDF
     reader takes for one table). Only when that is certain: each number has the label of an invoice's number, written the
-    same way, one and the same label of a total has a different sum for each of them, and no sum is what the others come
-    to. The numbers stand on one line, or each has its total before the next number: an invoice that only names another
-    ("credit from invoice # 7650") has them otherwise."""
+    same way, starts an invoice of its own and has a day of its own, one and the same label of a total has a different sum
+    for each of them, and no sum is what the others come to. The numbers stand on one line, or each has its total before the
+    next number, and no other has a total the others don't: an invoice that only names another ("credit from invoice # 7650")
+    has them otherwise."""
     from controller_inbox.documents import PAGE_MARKER_RE
 
+    # One number written two ways ("INV-07701", "INV07701") is one invoice.
+    numbers = tuple({invoice_key(number): number for number in reversed(numbers)}.values())[::-1]
+    if len(numbers) < 2:
+        return ()
     for page in PAGE_MARKER_RE.split(text[: bill_lines.MOST]):
         page = page or ""
         # Where each number first stands, by how its label is written.
         labelled: dict[str, dict[str, int]] = {}
         for found in _ITS_NUMBER.finditer(page):
-            if (found["before"] or "").strip().lower() not in _ANOTHERS:
+            if (found["before"] or "").strip().lower() not in _ANOTHERS and _starts_its_own(page, found.start()):
                 written = " ".join(found["label"].strip(" :|").split())
                 labelled.setdefault(written, {}).setdefault(invoice_key(found["number"].strip(".,")), found.start("label"))
         at = next((sorted(of[invoice_key(number)] for number in numbers) for of in labelled.values() if all(invoice_key(number) in of for number in numbers)), [])
         if not 2 <= len(at) <= 20:
             continue
         one_line = "\n" not in page[at[0] : at[-1]]
+
+        def for_each(places: list[int]) -> set[int]:
+            """How many of these each invoice has: on one line, as many as each gets when they are shared out evenly."""
+            if one_line:
+                return {len(places) // len(numbers) if len(places) % len(numbers) == 0 else 0}
+            return {sum(first < place < then for place in places) for first, then in zip(at, [*at[1:], len(page)])}
+
+        days: dict[str, list[int]] = {}
+        for found in _ITS_DAY.finditer(page):
+            days.setdefault(" ".join(found["label"].lower().split()), []).append(found.start())
+        if not any(0 not in for_each(places) for places in days.values()):
+            continue
         sums: dict[str, list[tuple[int, float]]] = {}
         for found in _ITS_TOTAL.finditer(page):
             sums.setdefault(" ".join(found["label"].lower().split()), []).append((found.start(), float(found["sum"].replace(",", ""))))
+        if any(0 in for_each([place for place, _figure in places]) for places in sums.values()):
+            continue
         for places in sums.values():
             its = {figure for _place, figure in places}
             if len(its) != len(numbers) or 0 in its or (len(its) > 2 and round(2 * max(its), 2) == round(sum(its), 2)):
                 continue
-            if one_line or all(any(first < place < then for place, _figure in places) for first, then in zip(at, at[1:])):
-                return numbers
+            return numbers
     return ()
 
 

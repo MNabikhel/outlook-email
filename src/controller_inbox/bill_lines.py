@@ -71,6 +71,10 @@ def _same(line: str) -> str:
     return re.sub(r"[\W_]+", "", _PAGE_WORDS.sub(" ", line.split("|")[0]).lower())
 
 
+# "Less credit memo:" on the line over a number: the invoice named under it is what is taken off, and starts no bill.
+_TAKEN_OFF = when_used(r"\s*(?:less|credits?|deposits?|prior|previous|earlier|applied)\b[^|:\d$]{0,60}:\s*", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Piece:
     number: str
@@ -82,14 +86,18 @@ class Piece:
 @lru_cache(maxsize=128)
 def split(text: str) -> tuple[Piece, ...]:
     """The invoices of a text by their headings, each with its own lines; empty when it has one, or none. Also when a number
-    comes back after another's: those are pages that name each other's."""
+    comes back after another's: those are pages that name each other's. "INV-07701" and "INV07701" are one number."""
+    from controller_inbox.store import invoice_key
+
     if len(text) > MOST or text.lower().count("inv") + text.lower().count("bill") < 2:
         return ()
     lines = text.split("\n")
     starts: list[tuple[int, str]] = []
     for n, line in enumerate(lines):
-        if (number := title(line)) and (not starts or starts[-1][1] != number):
-            if any(number == other for _at, other in starts):
+        if (number := title(line)) and (not starts or invoice_key(starts[-1][1]) != invoice_key(number)):
+            if starts and _TAKEN_OFF.fullmatch(next((above for above in reversed(lines[max(0, n - 3) : n]) if above.strip()), "")):
+                continue
+            if any(invoice_key(number) == invoice_key(other) for _at, other in starts):
                 return ()
             starts.append((n, number))
     if not 2 <= len(starts) <= 20:

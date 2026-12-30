@@ -7,7 +7,7 @@ from email.message import EmailMessage
 
 import pytest
 
-from controller_inbox import bills, invoices
+from controller_inbox import bills, invoices, teach
 from controller_inbox.config import Settings
 from controller_inbox.documents import extract_document
 from controller_inbox.extract import extract_fields
@@ -85,6 +85,13 @@ def test_two_columns_of_labels_and_figures_say_so_too():
     "Invoice number: HS-7701\nThank you for your payment of invoice # HS-7650.\nLabor total: $500.00\nMaterial total: $750.00\nTotal due: $1,250.00",
     "Invoice No. HS-7701\nDeposit invoice no. HS-7650\nContract total: $5,000.00\nPhase total: $2,000.00\nAmount due: $1,250.00",
     "Invoice # HS-7701\nTotal: $1,350.00\nLess credit against Invoice # HS-7650\nTotal: $1,250.00\nAmount due: $1,250.00",
+    # Its own number written two ways.
+    "Invoice number: HS-7701 Total: $1,350.00\nInvoice number: HS7701 Total: $1,250.00\nTotal due: $1,250.00",
+    "Invoice number: HS-7701\nInvoice date: 12/01/2026\nTotal due: $1,250.00\nInvoice number: HS7701\nInvoice date: 12/01/2026\nTotal due: $1,250.00",
+    # Another one taken off, named in the middle of a line or under one.
+    "Invoice # HS-7701\nTotal: $1,350.00\nLess credit memo, Invoice # HS-7650\nTotal: $1,250.00\nTotal due: $1,250.00",
+    "Invoice # HS-7701\nInvoice total: $1,350.00\nLess payment Invoice # HS-7650\nInvoice total: $1,250.00\nPlease pay $1,250.00",
+    "Invoice # HS-7701\nInvoice date: 12/01/2026\nTotal: $1,350.00\nLess credit memo:\nInvoice # HS-7650\nInvoice date: 11/02/2026\nTotal: $100.00\nAmount due: $1,250.00",
     "INVOICE # HS-7701\nLINKED TO SERVICE INVOICE # HS-7650\nSub total: $1,150.00\nTotal: $1,250.00",
 ])
 def test_an_invoice_that_names_another_keeps_its_amount(store: Store, settings: Settings, text: str):
@@ -108,3 +115,63 @@ def test_an_invoice_that_names_another_keeps_its_amount(store: Store, settings: 
 ])
 def test_it_is_said_only_when_certain(text: str):
     assert not invoices._side_by_side(text, tuple(extract_fields(text, as_of=TODAY).invoice_numbers) or ("HS-7701", "HS-7702"))
+
+
+def test_a_bill_stored_with_a_guessed_total_is_read_again(store: Store, settings: Settings):
+    """The version before took one of the three totals: once CloseDesk is updated, the bills already here say so too."""
+    _put(settings, "three", "Invoices attached", "Please see the attached.", files=(("invoices.pdf", ("application", "pdf"), _beside()),))
+    [email] = ingest_folder(store, settings, now=NOW)
+
+    def as_before(one) -> bool:
+        one.extracted.payable, one.extracted.payable_in_file, one.extracted.amount_unsure = 1250.0, True, False
+        return True
+
+    store.change_email(email.id, as_before)
+    store.set_state("figures_read", "11:all")  # as the version before left it
+    assert store.get_email(email.id).extracted.payable == 1250.0
+    teach.bills_read_again(store, settings)
+    assert store.get_email(email.id).extracted.payable is None
+
+
+# What an ordinary invoice says of others, or of itself again, between its lines and its total. {n} is its own number, {o} another's.
+MENTIONS = [
+    ("", "Credit memo CM-{o} applied to invoice # {o}: $80.00"),
+    ("", "Less credit memo, Invoice # {o}\nCredit: -$80.00"),
+    ("Invoice total: $1,330.00\n", "Less credit memo, Invoice # {o}\nInvoice total: $80.00"),
+    ("Invoice total: $1,330.00\n", "Less payment Invoice # {o}\nInvoice total: $80.00"),
+    ("Total: $1,330.00\n", "Less deposit, Invoice # {o}\nTotal: $80.00"),
+    ("Total: $1,330.00\n", "Less deposit:\nInvoice # {o}\nInvoice date: 11/02/2026\nTotal: $80.00"),
+    ("", "Deposit invoice no. {o} paid 11/14/2026: $400.00"),
+    ("Total: $1,400.00\n", "Less retainage billed on Invoice # {o}\nTotal: $150.00"),
+    ("", "Retainage 10% will be billed on invoice number: {o}"),
+    ("", "Previous invoice number: {o}\nPrevious balance: $900.00\nPayment received: $900.00"),
+    ("", "Balance forward from invoice # {o}: $0.00"),
+    ("", "Past due: invoice # {o}, 11/02/2026, $310.00 (sent on its own)"),
+    ("", "Account activity\nInvoice # {o} | 11/02/2026 | $310.00 | paid"),
+    ("", "Statement of account\nInvoice | Date | Amount | Status\n{o} | 11/02/2026 | $310.00 | Paid\n{n} | 12/01/2026 | $1,250.00 | This invoice"),
+    ("", "This invoice replaces invoice number: {o}"),
+    ("", "See also invoice # {o} for the first delivery"),
+    ("", "Thank you for your payment of invoice # {o} ($310.00)."),
+    ("", "Please write invoice number: {n} on your check"),
+    ("", "Customer copy\nInvoice number: {n}\nInvoice date: 12/01/2026"),
+    ("", "Remittance slip\nInvoice number: {flat}\nDue date: 12/28/2026"),
+]
+LAYOUTS = {
+    "labels on lines of their own": "Harbor Steel Supply\nINVOICE\nInvoice number: {n}\nInvoice date: 12/01/2026\nDue date: 12/28/2026\nSteel plate: $1,000.00\nFreight: $250.00\n{first}{more}\nTotal due: $1,250.00",
+    "a row of cells": "[page 1]\nHarbor Steel Supply | INVOICE\nInvoice # {n} | Invoice date: 12/01/2026 | Due date: 12/28/2026\nDescription | Amount\nSteel plate | $1,000.00\nFreight | $250.00\n{first}{more}\nAmount due: $1,250.00",
+    "a heading and the total first": "INVOICE NO. {n}\nDate: 12/01/2026\nTotal due: $1,250.00 by 12/28/2026\nSteel plate $1,000.00\nFreight $250.00\n{first}{more}\nHarbor Steel Supply, Baltimore",
+}
+
+
+def test_sixty_ordinary_invoices_that_name_others_keep_their_amount(store: Store, settings: Settings):
+    texts = {}
+    for n, ((first, more), layout) in enumerate((mention, layout) for mention in MENTIONS for layout in LAYOUTS.values()):
+        number, other = f"HS-{71000 + n}", f"HS-{52000 + n}"
+        texts[number] = layout.format(n=number, first=first, more=more.format(n=number, o=other, flat=number.replace("-", "")))
+        _put(settings, number, f"Invoice {number}", "Please see the attached.", files=((f"{number}.txt", ("text", "plain"), texts[number].encode()),))
+    assert len(texts) == 60 == len(ingest_folder(store, settings, now=NOW))
+    shown = {}
+    for bill in _shown(store, settings):
+        shown.setdefault(bill["subject"].removeprefix("Invoice "), []).append((bill["invoice"], bill["amount"], bill["counted"], "seems to hold" in bill["note"]))
+    wrong = {number: (shown.get(number), text) for number, text in texts.items() if shown.get(number) != [(number, 1250.0, True, False)]}
+    assert not wrong, "\n\n".join(f"{was}\n{text}" for was, text in wrong.values())
