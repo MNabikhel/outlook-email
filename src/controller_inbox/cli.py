@@ -14,6 +14,7 @@ import threading
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from controller_inbox.actions import local_today
@@ -182,11 +183,30 @@ def main(argv: list[str] | None = None) -> int:
             for warning in shared_folder.warnings(found):
                 print(f"WARNING: {warning}\n", flush=True)
         mark = shared_folder.Mark(found.data_dir).start()
+    # In the launcher's window a person reads CloseDesk's own sentences: the error lines behind them go to a file.
+    kept = _details_in_a_file(found) if found is not None and args.cmd == "run" and sys.stderr.isatty() else None
     try:
         return _command(args, mark)
     finally:
+        if kept is not None:
+            log.removeHandler(kept)
+            kept.close()
         if mark is not None:
             mark.stop()
+
+
+# What the launcher's window leaves out, in the data folder: at most two files of this size.
+DETAILS_NAME, DETAILS_MOST = "problems.log", 1_000_000
+
+
+def _details_in_a_file(settings: Settings) -> logging.Handler:
+    """Keep CloseDesk's warnings, with their error lines, in a file. With a handler of its own, Python no longer prints
+    them in the window."""
+    handler = RotatingFileHandler(settings.data_dir / DETAILS_NAME, maxBytes=DETAILS_MOST, backupCount=1, encoding="utf-8", delay=True)
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.handleError = lambda record: None  # the disk is full, say: the window has said so
+    log.addHandler(handler)
+    return handler
 
 
 # Commands whose output another program reads: nothing is added to it.
@@ -201,7 +221,9 @@ def _stopped(exc: Exception, settings: Settings) -> int:
         kept.write_text(traceback.format_exc(), encoding="utf-8")
     except OSError:
         kept = None
-    said = trouble.said(exc, settings.data_dir)
+    said = trouble.said(exc, settings.data_dir) or trouble.folder_blocked(exc)
+    if not said and (refused := trouble.not_allowed(exc)):
+        said = f"{refused} Open CloseDesk again once that is put right."
     print(f"\n{said}" if said else "\nSomething went wrong and CloseDesk had to stop. Your mail is safe. Open CloseDesk again.")
     if kept is not None:
         print(f"(For whoever helps you, the details are in {kept.resolve()})")
@@ -354,7 +376,8 @@ def _command(args, mark) -> int:
         if report.get("already_read"):
             print(f"{report['already_read']} were already filed earlier and were left as they were.")
         for row in report.get("failed", []):
-            print(f"Could not read {row['file']}: {row['error']} (moved to {settings.inbox_failed})")
+            moved = f" (moved to {settings.inbox_failed})" if row.get("moved") else ""  # else "left" says why
+            print(f"Could not read {row['file']}: {row['error']}{moved}")
         if report.get("left"):
             print(report["left"])
         if not records:
@@ -489,7 +512,7 @@ def _command(args, mark) -> int:
             print(exc)
             return 0
         except (sqlite3.Error, OSError) as exc:
-            said = trouble.said(exc, settings.data_dir)
+            said = trouble.said(exc, settings.data_dir) or trouble.folder_blocked(exc) or trouble.not_allowed(exc)
             if not said:
                 raise
             print(said)
@@ -794,7 +817,8 @@ def _print_overnight(result: dict) -> None:
     if result.get("sample_note"):
         print(result["sample_note"])
     for row in result.get("failed_files", []):
-        print(f"Could not read {row['file']}: {row['error']} (moved to inbox/failed)")
+        moved = " (moved to inbox/failed)" if row.get("moved") else ""  # else files_left says why
+        print(f"Could not read {row['file']}: {row['error']}{moved}")
     if result.get("files_left"):
         print(result["files_left"])
     if result.get("model_note"):

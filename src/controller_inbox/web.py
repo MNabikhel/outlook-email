@@ -476,7 +476,7 @@ class ProcessJob:
             with local_llm.stop_slot(self._slot):
                 result, state, error = target(self.progress), "done", ""
         except Exception as exc:  # the page shows the error instead of a dead spinner
-            result, state, error = None, "error", trouble.said(exc) or trouble.folder_blocked(exc)
+            result, state, error = None, "error", trouble.said(exc) or trouble.folder_blocked(exc) or trouble.not_allowed(exc)
             if not error:
                 error = str(exc)
                 if self.about is None:  # Process new mail: the computer's known troubles say what to do, this one doesn't
@@ -639,7 +639,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     async def computer_trouble(request: Request, exc: Exception):
         """The disk is full, another program holds the database, or it is damaged: said in words (trouble.py), not as a bare 500."""
-        said = trouble.said(exc, settings.data_dir)
+        said = trouble.said(exc, settings.data_dir) or trouble.not_allowed(exc)
         if not said:
             raise exc
         backups.note_damage(settings, exc)

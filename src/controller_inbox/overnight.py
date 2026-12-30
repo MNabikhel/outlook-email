@@ -684,7 +684,9 @@ def _log(summary: dict, *, store: Store) -> str:
         "",
         f"- Drop folder messages read: {summary['ingested']}",
         f"- Already filed earlier (skipped): {summary['already_read']}",
-        f"- Files that could not be read (moved to inbox/failed): {len(summary['failed_files'])}",
+        "- Files that could not be read"
+        + (" (moved to inbox/failed)" if all(row.get("moved") for row in summary["failed_files"]) else "")
+        + f": {len(summary['failed_files'])}",
         f"- Outlook messages pulled: {summary['graph_synced']}",
         f"- Read by the local model this run: {summary['read_by_bionic']}"
         + (f" (about {summary['avg_seconds']}s each)" if summary["avg_seconds"] else ""),
