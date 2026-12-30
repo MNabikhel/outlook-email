@@ -2084,7 +2084,7 @@ dialog.update-ask progress { width: 100%; }
   }
   html, body { height: auto; overflow: visible; background: #fff; }
   .rail, .top, .chat, .toasts, .overlay, .skip,
-  .list-search, .list-search-wrap, .segs, .fchip, .item-done, .item-off, .rd-bar, .keys, .btn, .icon-btn { display: none !important; }
+  .list-search, .list-search-wrap, .segs, .fchip, .item-done, .item-off, .rd-bar, .keys, .btn, .icon-btn, #reader input:placeholder-shown { display: none !important; }
   .ws:not(.reading) :is(.list-brief, .list-foot) { display: none; } /* a narrow window's copy of the overview, which is printed too */
   /* Paper has no filled labels (browsers leave backgrounds out), so white words on one would be gone. */
   .tag, .chip, .pill, .pill.imp-high, .pill.imp-low, .rail-count { background: none; color: var(--text); box-shadow: inset 0 0 0 1px var(--border-strong); }
