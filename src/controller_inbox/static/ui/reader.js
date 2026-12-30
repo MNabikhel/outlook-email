@@ -86,7 +86,7 @@ function toolbar(d, ctx) {
   );
 }
 
-function header(d) {
+function header(d, ctx) {
   const differentReply = d.reply_to && d.reply_to.toLowerCase() !== (d.sender_email || "").toLowerCase();
   return h(
     "header",
@@ -98,7 +98,7 @@ function header(d) {
       h("span", { class: "rd-tag" }, d.category_label),
       d.folder ? h("span", { class: "rd-tag" }, d.folder.charAt(0).toUpperCase() + d.folder.slice(1)) : null,
       d.done ? h("span", { class: "rd-tag ok" }, icon("check", 12), "Done") : null,
-      d.later ? h("span", { class: "rd-tag" }, icon("later", 12), `Back ${d.later}`) : null,
+      d.later ? h("button", { type: "button", class: "rd-tag", title: "Pick another day (l)", "aria-haspopup": "dialog", dataset: { keep: "back" }, onclick: () => ctx.later(d) }, icon("later", 12), `Back ${d.later}`) : null,
       d.model_status === "bionic" ? h("span", { class: "rd-tag" }, "Read by local model") : d.model_status === "corrected" ? h("span", { class: "rd-tag" }, d.corrected_by_you ? "Corrected by you" : "Filed as you taught") : null
     ),
     h("h1", { class: "rd-subject" }, d.subject),
@@ -1319,7 +1319,7 @@ export function emailView(d, ctx) {
       h(
         "div",
         { class: "rd-inner" },
-        header(d),
+        header(d, ctx),
         replyBox(d),
         alertBox(d),
         copyBox(d, ctx),
