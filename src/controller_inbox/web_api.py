@@ -1758,8 +1758,8 @@ def register_workspace(
             "setup": setup,
             "intervals": list(outlook_sync.INTERVALS),
             "day_choices": list(outlook_sync.DAYS),
-            "folder_list": outlook_sync.folder_list(store),
-            "account": store.get_state(outlook_sync.ACCOUNT_KEY) or "",
+            "folder_list": outlook_sync.folder_list(store) if cfg["consent"] else [],
+            "account": (store.get_state(outlook_sync.ACCOUNT_KEY) or "") if cfg["consent"] else "",
             "last_sync": format_when(store.get_state(outlook_sync.LAST_SYNC_KEY) or "", settings.tz),
             "last_result": outlook_sync.describe(last) if last else "",
             "last_error": failed.get("error", ""),
@@ -1875,6 +1875,8 @@ def register_workspace(
                 folders=[str(path)[:400] for path in folders][:200] if isinstance(folders, list) else [],
                 subfolders=_yes(data.get("subfolders", True)),
             )
+        except OverflowError:
+            raise HTTPException(status_code=400, detail="Choose from the lists.") from None
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc) or "Choose from the lists.") from None
         auto = outlook_sync.config(store)["auto"]

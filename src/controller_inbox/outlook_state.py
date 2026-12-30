@@ -39,11 +39,14 @@ def cant_connect(store: Store, found: outlook_found.Found | None = None) -> tupl
     why = outlook_desktop.available()
     if not found.windows:  # no Windows to look at: whether the reader works says it
         return ("not_windows", _both(outlook_found.say(found))) if why else ("", "")
-    if store.get_state(outlook_sync.LAST_SYNC_KEY) and not outlook_sync.last_failure(store) and not why:
+    read_before = bool(store.get_state(outlook_sync.LAST_SYNC_KEY)) and not why
+    if read_before and not outlook_sync.last_failure(store):
         return "", ""
     said = _both(outlook_found.say(found))
     if not found.classic:
         return ("new_outlook_only" if found.new else "no_outlook"), said
+    if read_before:  # it let itself be read once: what is in the way now is what the last sync ran into
+        return "", ""
     if found.blocked:
         return "blocked", said
     if found.set_up is False:
@@ -84,11 +87,13 @@ def now(store: Store, settings: Settings, job: dict, found: outlook_found.Found 
     trouble = outlook_sync.last_failure(store)
     first = outlook_sync.first_reading(store)
     if syncing and (first or trouble):
-        done, total = int(job.get("done") or 0), int(job.get("total") or 0)
-        if copying and total:
-            return is_("reading", f"Reading your mail, the newest first: {done:,} of {total:,}.", percent=min(100, done * 100 // total))
+        # ``done`` is the message being copied now. Those copied before a reading that was cut off count too, so what
+        # is said never goes back.
+        here, left = answer["mail"]["read"], int(job.get("total") or 0) - int(job.get("done") or 0) + 1
+        if copying and job.get("total"):
+            return is_("reading", f"Reading your mail, the newest first: {here:,} of {here + left:,}.", percent=here * 100 // (here + left))
         return is_("reading", "Reading Outlook's folders.")
-    since = f" The last mail came in {format_when(last, settings.tz)}." if last else ""
+    since = f" Outlook was last read {format_when(last, settings.tz)}." if last else ""
     if not syncing and found.windows and not found.running:
         return is_("closed", f"Outlook is closed, so no new mail comes in.{since} Open Outlook, and CloseDesk goes on by itself.", OPEN)
     if trouble and trouble.get("kind") == "closed" and found.running:

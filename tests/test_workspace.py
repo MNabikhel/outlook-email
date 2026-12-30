@@ -1001,7 +1001,7 @@ def test_connecting_outlook_asks_first_and_cancel_reads_nothing(loaded, settings
         page.wait_for_selector("dialog.consent", state="detached")
         assert not outlook_sync.config(loaded)["consent"], "cancelled: nothing agreed, nothing read"
         page.click("#set-outlook button:has-text('Connect to Outlook')")
-        page.uncheck("#consent-calendar")
+        assert not page.is_checked("#consent-calendar"), "the calendar is a yes of its own"
         page.click("dialog.consent button:has-text('Connect')")
         page.wait_for_selector("#set-outlook .src-card.on")
         cfg = outlook_sync.config(loaded)

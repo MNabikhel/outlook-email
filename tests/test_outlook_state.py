@@ -139,13 +139,18 @@ def test_connect_pressed_twice_keeps_the_calendars_yes(store, settings, computer
     assert client.post("/api/setup/outlook", headers=PAGE, json={"do": "calendar_off"}).json()["calendar"]["on"] is False
 
 
-def test_the_first_reading_says_how_far_it_is(store, settings, computer):
+def test_the_first_reading_says_how_far_it_is(store, settings, computer, monkeypatch):
     outlook_sync.connect(store, calendar=True)
     running = {**IDLE, "state": "running", "stage": "outlook", "about": {"kind": "outlook"}}
     answer = state(store, settings, running)
     assert answer["state"] == "reading" and answer["percent"] is None
-    answer = state(store, settings, {**running, "done": 50, "total": 200})
+    monkeypatch.setattr(store, "outlook_items", lambda: dict.fromkeys(range(50)))
+    answer = state(store, settings, {**running, "done": 51, "total": 200})
     assert answer["state"] == "reading" and answer["percent"] == 25 and "50 of 200" in answer["said"]
+    # Cut off and begun again, it counts on from there; and it is never whole before the last one is in.
+    assert state(store, settings, {**running, "done": 1, "total": 150})["percent"] == 25
+    monkeypatch.setattr(store, "outlook_items", lambda: dict.fromkeys(range(199)))
+    assert state(store, settings, {**running, "done": 200, "total": 200})["percent"] == 99
     # Another run first (mail dropped in, the model): said, with nothing to press.
     answer = state(store, settings, {**IDLE, "state": "running", "stage": "model", "about": {"kind": "mail"}})
     assert answer["state"] == "reading" and answer["percent"] is None and answer["action"] is None
@@ -160,7 +165,7 @@ def test_outlook_closed_says_since_when_and_what_to_do(store, settings, computer
     store.set_state(outlook_sync.LAST_SYNC_KEY, last.isoformat())
     computer["running"] = False
     answer = state(store, settings)
-    assert answer["state"] == "closed" and "The last mail came in" in answer["said"] and answer["action"]["id"] == "again"
+    assert answer["state"] == "closed" and "Outlook was last read" in answer["said"] and answer["action"]["id"] == "again"
     # Open again: said at once, before the next sync.
     outlook_sync.note_failure(store, "Outlook isn't open.")
     failed = json.loads(store.get_state(outlook_sync.LAST_ERROR_KEY))
@@ -185,3 +190,27 @@ def test_outlook_that_was_just_read_is_here_whatever_the_look_says(store, settin
     assert state(store, settings)["state"] == "connected"
     outlook_sync.note_failure(store, "Outlook couldn't be read this time.")
     assert state(store, settings)["state"] == "no_outlook", "taken off since: said as that"
+
+
+def test_a_rule_found_on_the_computer_isnt_blamed_once_outlook_was_read(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    store.set_state(outlook_sync.LAST_SYNC_KEY, datetime.now(timezone.utc).isoformat())
+    outlook_sync.note_failure(store, "Outlook isn't open.")
+    computer.update({"blocked": "Blocked.", "running": False})
+    assert state(store, settings)["state"] == "closed"
+
+
+def test_after_disconnecting_no_name_from_outlook_is_given_out(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    outlook_sync.remember_folders(store, FakeOutlook())
+    outlook_sync.disconnect(store)
+    client = TestClient(web.create_app(settings, store))
+    shown = client.get("/api/settings", headers=PAGE).text + client.get("/api/setup/outlook", headers=PAGE).text
+    assert "maya@taz.com" not in shown and "Inbox/Vendors" not in shown
+
+
+def test_a_number_no_clock_has_is_refused_in_words(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    client = TestClient(web.create_app(settings, store))
+    reply = client.post("/api/settings/outlook", headers={**PAGE, "Content-Type": "application/json"}, content='{"interval": 1e999}')
+    assert reply.status_code == 400

@@ -1239,7 +1239,7 @@ export function createSettings(ctx) {
   // The prompt before CloseDesk first reads Outlook: what it will do, that it only reads, and the calendar as its
   // own choice. Nothing is read until Connect.
   function askToConnect(opener) {
-    const calendar = h("input", { type: "checkbox", id: "consent-calendar", checked: true });
+    const calendar = h("input", { type: "checkbox", id: "consent-calendar" }); // its own yes: never ticked for them
     const dialog = h(
       "dialog",
       { class: "consent", "aria-labelledby": "consent-title" },
