@@ -45,6 +45,12 @@ def test_the_help_names_the_page_both_views_have(settings, loaded):
     assert "Setup" not in assistant.HELP_TEXT and "Settings" in assistant.HELP_TEXT
 
 
+def test_the_help_says_of_the_model_what_settings_says():
+    """CloseDesk opens LM Studio, starts its server and loads the model: nobody is sent to do it by hand."""
+    assert "Developer tab" not in assistant.HELP_TEXT and "load a small" not in assistant.HELP_TEXT
+    assert "Settings → Local model" in assistant.HELP_TEXT
+
+
 @pytest.mark.parametrize(
     "question",
     [
