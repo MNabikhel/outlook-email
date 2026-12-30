@@ -54,6 +54,7 @@ if sys.version_info < (3, 11):  # before anything newer is imported
 import errno
 import filecmp
 import hashlib
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -141,7 +142,36 @@ STORE_PYTHON = (
     "CloseDesk's folder and double-click CloseDesk.bat again."
 )
 SETUP_FAILED = "CloseDesk couldn't install what it needs. {why} What went wrong is written in {log}."
+# The first start's steps, numbered in the launcher's window. (The last one adds what ADD_ONS names.)
+STEPS = 3
+FIRST_TIME = (
+    "This is done once, and takes a minute or two (longer on a slow connection). Leave this window open: CloseDesk opens "
+    "by itself."
+)
+ADD_ONS = {"ocr": "a reader for scanned pages and pictures", "tables": "a second reader for tables in PDFs", "window": "CloseDesk's own window"}
+# How often a long step's line is written again in the window, and how often a line is added where it goes to a file.
+SIGN_EVERY = 1.0
+PLAIN_SIGN_EVERY = 30.0
 NO_DOWNLOAD = "Most often the internet connection (or a company proxy) stopped a download: try again when it is back."
+# The internet is there, and what is between refuses: a company proxy that wants a name and password or keeps a list of
+# sites, or one whose certificate Python doesn't know. Trying again later doesn't help.
+REFUSED_DOWNLOAD = (
+    "Something between this computer and the internet, most often the company's proxy or security program, refused the "
+    "download. Ask your IT team to let this computer download from pypi.org and files.pythonhosted.org, or open CloseDesk "
+    "once from another network, such as at home: it needs the download only once."
+)
+# Opened inside a ZIP by a program that unpacks it all to a folder it deletes afterwards (WinRAR, 7-Zip; File Explorer
+# takes out only the launcher, which says so itself).
+IN_A_ZIP = re.compile(r"Rar\$|7z[OE][0-9A-F]{6}|Temp\d+_.*\.zip")
+OPENED_IN_A_ZIP = (
+    "CloseDesk was opened inside the ZIP it was downloaded in, from a folder that is deleted afterwards, your mail with "
+    "it. Right-click the ZIP, choose Extract All, then open CloseDesk from the extracted folder."
+)
+IN_ONEDRIVE = (
+    "This folder is in OneDrive, which copies what is in it to the cloud, your mail too, and can damage CloseDesk's "
+    "database. Better: close this window, move the whole CloseDesk folder to your own user folder ({home}), and open "
+    "CloseDesk there."
+)
 # Windows makes no file whose whole name passes about 260 characters, and what is installed goes some 150 deeper.
 DEEPEST_FOLDER = 110
 PATH_TOO_LONG = (
@@ -598,26 +628,118 @@ def _note(text: str) -> None:
         pass
 
 
-def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None) -> bool:
-    """Run a set-up command. Its output goes to the set-up log (shown when a step fails), not the window. ``until``
-    (time.monotonic): stopped then, as one that failed."""
-    global _met_full_disk, _met_held_file
+def _lasted(seconds: float) -> str:
+    minutes, seconds = divmod(int(seconds), 60)
+    return f"{minutes} min {seconds} s" if minutes else f"{seconds} s"
+
+
+# When the step under way began (``_step``); None outside the first start's steps.
+_step_began: float | None = None
+
+
+def _step(number: int, text: str) -> None:
+    global _step_began
+    _step_began = time.monotonic()
+    say(f"Step {number} of {STEPS}: {text}")
+
+
+def _step_done() -> None:
+    global _step_began
+    if _step_began is not None:
+        say(f"  Done in {_lasted(time.monotonic() - _step_began)}.")
+    _step_began = None
+
+
+def _how_far(said: str) -> str:
+    """How far an install is, in the words for the window, from what uv or pip has said so far (the set-up log)."""
+    placing = re.search(r"^Installing collected packages: (.+)$", said, re.MULTILINE)
+    if placing:
+        return f"Putting {placing[1].count(',') + 1} parts in place"
+    prepared = re.search(r"^Prepared (\d+) package", said, re.MULTILINE)
+    if prepared:
+        return f"Putting {prepared[1]} parts in place"
+    resolved = re.search(r"^Resolved (\d+) package", said, re.MULTILINE)
+    if resolved:  # uv names only the big ones as it fetches them
+        return f"Downloading: {resolved[1]} parts in all"
+    found = len(set(re.findall(r"^Collecting ([\w.-]+)", said, re.MULTILINE)))
+    # (A part's description, .metadata, is fetched to find what it needs; the part itself comes later.)
+    fetched = re.findall(r"^\s*(?:Downloading|Using cached) (\S+\.(?:whl|tar\.gz|zip))(?= |$)", said, re.MULTILINE)
+    if any(name.endswith(".whl") for name in fetched):
+        return f"Downloading: {min(len(set(fetched)), found)} of the {found} parts found so far"
+    return f"Finding the parts: {found} so far" if found else "Working"
+
+
+class _SignOfLife:
+    """While a set-up command runs, the launcher's window says how far it is and how long it has taken: one line, written
+    over itself in a window, or a plain line now and then where the output goes to a file. In the app, nothing."""
+
+    def __init__(self, begins: int) -> None:
+        self.begins = begins  # where this command's words begin in the set-up log
+        self.done = threading.Event()
+        self.thread = None if app_mode() else threading.Thread(target=self._show, daemon=True)
+
+    def __enter__(self) -> None:
+        if self.thread is not None:
+            self.thread.start()
+
+    def __exit__(self, *_exc) -> None:
+        self.done.set()
+        if self.thread is not None:
+            self.thread.join()
+
+    def _show(self) -> None:
+        began = _step_began if _step_began is not None else time.monotonic()
+        out, width = sys.stdout, 0
+        try:
+            window = out.isatty()
+            while not self.done.wait(SIGN_EVERY if window else PLAIN_SIGN_EVERY):
+                line = f"  {self._far()} ({_lasted(time.monotonic() - began)})"
+                if window:
+                    # Back to the line's start, and over what was there: every window does that, Windows' old one too.
+                    out.write("\r" + line.ljust(width))
+                    width = len(line)
+                else:
+                    out.write(line + "\n")
+                out.flush()
+            if width:
+                out.write("\r" + " " * width + "\r")
+                out.flush()
+        except (AttributeError, OSError, ValueError):  # no window, or it was closed: the command goes on without
+            pass
+
+    def _far(self) -> str:
+        try:
+            with LOG.open("rb") as log:
+                log.seek(self.begins)
+                return _how_far(log.read().decode("utf-8", "replace").replace("\r\n", "\n"))
+        except OSError:
+            return "Working"
+
+
+def _run(cmd: list[str], *, quiet: bool = True, until: float | None = None, env: dict | None = None) -> bool:
+    """Run a set-up command. Its output goes to the set-up log (shown when a step fails), not the window, which shows
+    that it goes on (``_SignOfLife``). ``until`` (time.monotonic): stopped then, as one that failed. ``env``: set for it,
+    beside what is set already."""
+    global _met_full_disk, _met_held_file, _met_refusal, _met_no_internet
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
         with LOG.open("a", encoding="utf-8", errors="replace") as log:
             log.write(f"\n$ {' '.join(cmd)}\n")
             log.flush()
             begins = log.tell()
-            done = subprocess.run(
-                cmd, cwd=ROOT, stdout=log if quiet else None, stderr=subprocess.STDOUT if quiet else None, **_quiet(),
-                timeout=None if until is None else max(1.0, until - time.monotonic()),
-            )
+            with _SignOfLife(begins):
+                done = subprocess.run(
+                    cmd, cwd=ROOT, stdout=log if quiet else None, stderr=subprocess.STDOUT if quiet else None, **_quiet(),
+                    timeout=None if until is None else max(1.0, until - time.monotonic()), env={**os.environ, **(env or {})},
+                )
         if done.returncode != 0:
             with LOG.open("rb") as log:
                 log.seek(begins)
                 said = log.read().decode("utf-8", "replace")
             _met_full_disk |= bool(FULL_IN_WORDS.search(said))
             _met_held_file |= WINDOWS and bool(HELD_IN_WORDS.search(said))
+            _met_refusal |= bool(REFUSED_IN_WORDS.search(said))
+            _met_no_internet |= bool(OUT_OF_REACH_IN_WORDS.search(said))
         return done.returncode == 0
     except subprocess.TimeoutExpired:
         say(f"{cmd[0]} took too long: it was stopped.")
@@ -643,9 +765,20 @@ HELD_FILE = (
     "Another program, most often an antivirus, kept CloseDesk from writing one of its files. Restart the computer, then "
     "open CloseDesk again."
 )
-# Whether a command of the last ``install`` met a full disk, or a file it was kept from (``_run``).
+# What uv and pip say when a proxy refuses the download, or its certificate isn't trusted; and when nothing answers at all.
+REFUSED_IN_WORDS = re.compile(
+    r"Tunnel connection failed: 4\d\d|tunnel error: (unsuccessful|proxy authori[sz]ation required)|\b(401|403|407|451) Client Error|"
+    r"HTTP error (401|403|407|451)|client error \((401|403|407|451)|certificate.verify.failed|invalid peer certificate|"
+    r"problem confirming the ssl certificate", re.IGNORECASE)
+OUT_OF_REACH_IN_WORDS = re.compile(
+    r"Failed to establish a new connection|NameResolutionError|ConnectTimeout|dns error|tcp connect error|"
+    r"tunnel error: failed to create underlying connection|error sending request for url", re.IGNORECASE)
+# Whether a command of the last ``install`` met a full disk, a file it was kept from, a proxy that refused it, or no
+# internet (``_run``).
 _met_full_disk = False
 _met_held_file = False
+_met_refusal = False
+_met_no_internet = False
 
 
 def _installing_met_a_full_disk() -> bool:
@@ -662,6 +795,8 @@ def _installing_met_a_full_disk() -> bool:
 def _why_install_failed() -> str:
     if _met_held_file:
         return HELD_FILE
+    if _met_refusal:
+        return REFUSED_DOWNLOAD
     if WINDOWS and len(str(ROOT)) > DEEPEST_FOLDER:
         return PATH_TOO_LONG.format(length=len(str(ROOT)))
     return NO_DOWNLOAD
@@ -677,19 +812,43 @@ def _console_python(executable: str | None = None) -> str:
     return executable
 
 
+def _uv_env() -> dict:
+    """For uv: the computer's own certificates, so a company proxy's is trusted as it is by the browser (its own list
+    otherwise; the second name is an older uv's)."""
+    return {"UV_SYSTEM_CERTS": "1", "UV_NATIVE_TLS": "1"}
+
+
+def _pip_env() -> dict:
+    """For pip: it says what it does (for ``_how_far``) where there is a window to show it in. It leaves compiling Python's
+    files to their first use, as uv does: a third of the set-up went into it, most of it for files never used. And the
+    computer's certificates, as for uv: pip uses them by itself from 24.2 on, and when asked from 23.3 on (Python 3.11
+    comes with 24.0 or older)."""
+    env = {"PIP_COMPILE": "0"}
+    if not app_mode():
+        # One --quiet and one verbose: as neither. (No bars: they aren't plain text.)
+        env.update({"PIP_VERBOSE": "1", "PIP_PROGRESS_BAR": "off"})
+    try:
+        version = tuple(int(part) for part in re.findall(r"\d+", importlib.metadata.version("pip"))[:2])
+    except importlib.metadata.PackageNotFoundError:
+        version = ()
+    if (23, 3) <= version < (24, 2) and "PIP_USE_FEATURE" not in os.environ:
+        env["PIP_USE_FEATURE"] = "truststore"
+    return env
+
+
 def install(*what: str, longest: float | None = None) -> bool:
     """Install into this environment: with ``uv`` when the launcher has it (much faster, and it keeps what it
     downloaded for the next set-up), else with pip. ``longest``: given up on after that many seconds."""
-    global _met_full_disk, _met_held_file
-    _met_full_disk = _met_held_file = False
+    global _met_full_disk, _met_held_file, _met_refusal, _met_no_internet
+    _met_full_disk = _met_held_file = _met_refusal = _met_no_internet = False
     until = None if longest is None else time.monotonic() + longest
     python = _console_python()
     uv = find_uv()
-    if uv and _run([uv, "pip", "install", "--python", python, *what], until=until):
+    if uv and _run([uv, "pip", "install", "--python", python, *what], until=until, env=_uv_env()):
         return True
     if importlib.util.find_spec("pip") is None and not _run([python, "-m", "ensurepip", "--upgrade"], until=until):
         return False
-    return _run([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *what], until=until)
+    return _run([python, "-m", "pip", "install", "--quiet", "--disable-pip-version-check", *what], until=until, env=_pip_env())
 
 
 def runs_this_folder() -> bool:
@@ -794,15 +953,15 @@ def ensure_packages() -> int:
             notice(INSTALLING)
             noticed = True
         if first:
-            say("Installing what CloseDesk needs. This takes a minute or two.")
+            _step(2, "downloading and installing what CloseDesk needs.")
         elif wrong:
             say("Installing what this update needs..." if here else moved)
         if not install("-e", "."):
             # Made again only where a package is missing or too old: something in the environment may be in the way. With
             # all it needs there, a download that failed is no reason to remove it: without the internet, nothing could
-            # take its place. Nor is a full disk.
+            # take its place. Nor is a full disk, or a download that never came: the new one wouldn't get it either.
             full = _installing_met_a_full_disk()
-            if wrong and not full and not os.environ.get("CLOSEDESK_REBUILT") and not another_persons_environment():
+            if wrong and not full and not (_met_refusal or _met_no_internet) and not os.environ.get("CLOSEDESK_REBUILT") and not another_persons_environment():
                 return REBUILD
             say()
             say("CloseDesk couldn't install what it needs.")
@@ -815,12 +974,17 @@ def ensure_packages() -> int:
             if why == NO_DOWNLOAD and sys.version_info[:2] > (3, 12):
                 say(f"If this Python ({sys.version_info[0]}.{sys.version_info[1]}) is very new, a package may not be built for it yet: Python 3.12 is the safe choice.")
             return 1
+        _step_done()
     extras = project["project"].get("optional-dependencies", {})
     tried = dict(state.get("extras") or {})
     try:
         window_tried = float(state.get(WINDOW_TRIED_KEY) or 0)
     except (TypeError, ValueError):
         window_tried = 0.0
+    adding = [extra for extra in check_deps.LAUNCHER_EXTRAS if _applies(extras.get(extra, []))]
+    if first and installed and adding:
+        *others, last = [ADD_ONS[extra] for extra in adding]
+        _step(3, f"adding {', '.join(others)}{' and ' if others else ''}{last}.")
     for extra in check_deps.LAUNCHER_EXTRAS:
         wanted = _applies(extras.get(extra, []))
         if not wanted:
@@ -839,7 +1003,8 @@ def ensure_packages() -> int:
                     notice(INSTALLING)
                     noticed = True
                 if new:
-                    install(*wanted)
+                    if not install(*wanted) and first and installed:
+                        say(f"  Not added: {ADD_ONS[extra]}. CloseDesk works without it.")
                 else:
                     install(*wanted, longest=WINDOW_AGAIN_LONGEST)
                 if extra == "window" and app_mode():
@@ -853,6 +1018,7 @@ def ensure_packages() -> int:
         MACHINE_KEY: set_up_for() or platform.machine(),
     })
     if first and installed:
+        _step_done()
         say("Setup finished.")
     return 0
 
@@ -982,6 +1148,18 @@ def another_persons_environment() -> bool:
         return False
 
 
+def _in_onedrive() -> bool:
+    """Whether CloseDesk's folder is in OneDrive, as OneDrive says itself. (CloseDesk looks closer as it opens, and at
+    the other such services: controller_inbox.shared_folder.)"""
+    for name in ("OneDrive", "OneDriveCommercial", "OneDriveConsumer"):
+        try:
+            if os.environ.get(name) and ROOT.resolve().is_relative_to(Path(os.environ[name]).resolve()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
 def create_environment(args: list[str]) -> int:
     """Running on a Python outside ``.venv`` (the computer's): make the environment with it, then carry on inside it."""
     version = sys.version_info[:2]
@@ -989,6 +1167,8 @@ def create_environment(args: list[str]) -> int:
     why = ""
     if os.pathsep in str(ROOT):  # Python makes no environment there
         why = SEPARATOR_IN_NAME.format(sign=SEPARATOR_SHOWN.get(os.pathsep, os.pathsep), folder=_folder_named_with(os.pathsep))
+    elif WINDOWS and any(IN_A_ZIP.match(part) for part in ROOT.parts):
+        why = OPENED_IN_A_ZIP
     elif cant_write():
         why = CANT_WRITE.format(folder=ROOT)
     if why:
@@ -1003,6 +1183,9 @@ def create_environment(args: list[str]) -> int:
         say("Setting CloseDesk up again: the Python it was set up with is gone or was changed.")
     else:
         say(f"First run: setting up CloseDesk with Python {version[0]}.{version[1]}.")
+        say(FIRST_TIME)
+        if _in_onedrive():
+            say(IN_ONEDRIVE.format(home=Path.home()))
     if store_python():
         say(STORE_PYTHON)
     # An environment without its pyvenv.cfg still starts its Python (a link to the computer's), and the launcher used
@@ -1010,21 +1193,26 @@ def create_environment(args: list[str]) -> int:
     python = sys.executable
     if Path(python).parent.resolve().is_relative_to(VENV.resolve()):
         python = os.path.realpath(python)
+    _step(1, "making room for CloseDesk's parts in its folder.")
     shutil.rmtree(VENV, ignore_errors=True)
     made = subprocess.run([python, "-m", "venv", str(VENV)], cwd=ROOT, capture_output=True, text=True, **_quiet())
     if made.returncode != 0 or not venv_python().exists():
         shutil.rmtree(VENV, ignore_errors=True)
-        say((made.stdout + made.stderr).strip()[-800:])
-        say(f"Python {version[0]}.{version[1]} couldn't make CloseDesk's environment. The lines above say why.")
-        if FULL_IN_WORDS.search(made.stdout + made.stderr):
-            say(NO_ROOM)
-        elif _why_install_failed() != NO_DOWNLOAD:
-            say(_why_install_failed())
+        said = (made.stdout + made.stderr).strip()
+        known = NO_ROOM if FULL_IN_WORDS.search(said) else HELD_FILE if WINDOWS and HELD_IN_WORDS.search(said) else ""
+        if not known and _why_install_failed() != NO_DOWNLOAD:
+            known = _why_install_failed()
+        if not known:
+            say(said[-800:])
+        say(f"Python {version[0]}.{version[1]} couldn't make CloseDesk's environment.{'' if known else ' The lines above say why.'}")
+        if known:
+            say(known)
         elif sys.platform.startswith("linux"):
             say("(On Debian and Ubuntu, Python comes without that part: install the python3-venv package.)")
         else:
             say("Install Python 3.12 from https://www.python.org/downloads/release/python-31210/, then open CloseDesk again.")
         return 1
+    _step_done()
     return _hand_over(here)
 
 
@@ -1811,6 +1999,8 @@ def main(argv: list[str]) -> int:
     # The launcher acts on CloseDesk's UPDATE exit code: CloseDesk offers its Update button only when one started it.
     os.environ["CLOSEDESK_LAUNCHER"] = "1"
     _say_new_environment()
+    if _new_environment:
+        say("Opening CloseDesk. The first time takes a few seconds longer.")
     return _hand_over([*module, "run", *args])
 
 
