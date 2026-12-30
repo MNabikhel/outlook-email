@@ -1568,8 +1568,10 @@ async function vendorSelected() {
 }
 
 let calendarPage = null;
+let calendarMeetings = ""; // those on show, to tell whether a sync changed them
 
-function showCalendar(route) {
+/** ``quiet``: looked at again after a sync, and drawn again only when its meetings changed. */
+function showCalendar(route, { quiet = false } = {}) {
   document.title = "Calendar · CloseDesk";
   if (!["day", "week", "month"].includes(route.calView) || (route.date && !isDay(route.date))) {
     // An address edited by hand ("date=abc", "date=2026-11"): the calendar's own day and view instead.
@@ -1589,6 +1591,10 @@ function showCalendar(route) {
         // date): the board's are asked for. A month's six weeks hold the day either side, so they are compared whole.
         return navigate(`/app/calendar?${new URLSearchParams({ view: route.calView, date: data.today })}`, { replace: true });
       }
+      const meetings = JSON.stringify(data.meetings);
+      if (quiet && meetings === calendarMeetings) return;
+      calendarMeetings = meetings;
+      const at = quiet && calendarPage && calendarPage.contains(document.activeElement) ? document.activeElement.dataset.id : "";
       calendarPage = calendarView(data, route, {
         navigate,
         // A meeting opened here goes into the address without drawing the calendar again.
@@ -1601,10 +1607,11 @@ function showCalendar(route) {
         getJSON,
       });
       setReader(calendarPage, key, { animate: !S.shown.startsWith("calendar:") });
-      if (route.meeting) calendarPage.focusMeeting();
+      if (route.meeting && !quiet) calendarPage.focusMeeting();
+      if (at) calendarPage.querySelector(`.cal-chip[data-id="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message, () => showCalendar(route)), "error");
+      if (wanted() && !quiet) setReader(errorView(error.message, () => showCalendar(route)), "error");
     });
 }
 
@@ -2521,6 +2528,7 @@ function refreshData() {
     keepMonth();
     showMonthEnd(S.route, { again: true, quiet: true });
   } else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
+  else if (S.route?.view === "calendar" && S.shown.startsWith("calendar:")) showCalendar(S.route, { quiet: true });
 }
 
 /** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or

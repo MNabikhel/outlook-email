@@ -154,6 +154,52 @@ def from_ics(
     return out[:limit]
 
 
+_KEPT_OF_PRIVATE = ("DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID", "UID", "CLASS", "STATUS", "SEQUENCE",
+                    "X-MICROSOFT-CDO-ALLDAYEVENT")
+
+
+def without_private(data: bytes) -> bytes:
+    """A calendar file with only the times of its private meetings; an invitation as it is (it is mail sent to the user)."""
+    if not re.search(rb"(?im)^CLASS:\s*(?:PRIVATE|CONFIDENTIAL)\s*$", data):
+        return data
+    method = re.search(rb"(?im)^METHOD:\s*([A-Z]+)", data)
+    if method and method.group(1).upper().decode() in INVITING | NOT_MEETINGS:
+        return data
+
+    out: list[bytes] = []
+    event: list[bytes] | None = None  # the lines of the meeting being read
+    for line in data.splitlines(keepends=True):
+        said = line.strip().upper()
+        if said == b"BEGIN:VEVENT":
+            out += _only_its_time(event) if event else []
+            event = [line]
+        elif event is None:
+            out.append(line)
+        else:
+            event.append(line)
+            if said == b"END:VEVENT":
+                out += _only_its_time(event)
+                event = None
+    return b"".join(out + (_only_its_time(event) if event else []))
+
+
+def _only_its_time(event: list[bytes]) -> list[bytes]:
+    """The lines of one meeting; of a private one, those saying when it is."""
+    if not any(re.match(rb"(?i)CLASS:\s*(?:PRIVATE|CONFIDENTIAL)\s*$", line) for line in event):
+        return event
+    kept, deeper, keeping = [event[0]], 0, False
+    for line in event[1:]:
+        if line[:1] in b" \t":  # the line before goes on
+            kept += [line] if keeping else []
+            continue
+        name = re.split(rb"[:;]", line.strip(), maxsplit=1)[0].decode("ascii", "replace").upper()
+        ends = line.strip().upper() == b"END:VEVENT"
+        deeper += (name == "BEGIN") - (name == "END" and not ends)  # a reminder inside it
+        keeping = ends or (deeper <= 0 and name in _KEPT_OF_PRIVATE)
+        kept += [line] if keeping else []
+    return kept
+
+
 def _most_read(data: bytes | str) -> int:
     """How much of a calendar file is read: more of a whole calendar's (named in its first lines) than of an invitation."""
     head = bytes(data[:4000]).decode("utf-8", "replace") if isinstance(data, (bytes, bytearray)) else data[:4000]

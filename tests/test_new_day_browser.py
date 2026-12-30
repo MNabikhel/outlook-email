@@ -359,3 +359,27 @@ def test_the_month_opened_without_a_date_has_every_meeting_of_it(desk, page, boa
     page.goto(f"{desk.url}/app/calendar?view=month")
     page.locator(".cal-title").filter(has_text=f"{board:%B} {board.year}").wait_for()
     page.locator(".cal-chip:has-text('Budget walk through')").wait_for(timeout=5000)
+
+
+def test_an_open_calendar_shows_what_changed_in_outlook(desk, page):
+    """A meeting moved in Outlook was read with the next sync, and the calendar left open still had it where it was."""
+    def invited(hour):
+        ics = INVITE.format(uid="Budget walk through", start=f"20260922T{hour}0000Z", end=f"20260922T{hour}3000Z")
+        desk.store.save_invites("m9", from_ics(ics, email_id="m9", now=MONDAY), sender="maya@taz.com", received=MONDAY.isoformat())
+
+    invited(14)
+    page.goto(f"{desk.url}/app/calendar?view=day&date=2026-09-22")
+    chip = page.locator(".cal-chip:has-text('Budget walk through')")
+    chip.click()
+    page.wait_for_selector(".cal-panel-title:has-text('Budget walk through')")
+    page.evaluate("document.querySelector('.cal-chip').dataset.same = '1'")
+    look = "window.dispatchEvent(new Event('focus')); document.dispatchEvent(new Event('visibilitychange'))"
+    desk.store.set_state("last_overnight_at", "2026-09-21T13:00:00+00:00")
+    page.evaluate(look)
+    page.wait_for_timeout(1000)
+    assert page.locator(".cal-chip[data-same]").count() == 1, "nothing changed: it isn't drawn again"
+    before = chip.get_attribute("aria-label")
+    invited(18)
+    desk.store.set_state("last_overnight_at", "2026-09-21T14:00:00+00:00")
+    page.evaluate(look)
+    page.locator(f".cal-chip:has-text('Budget walk through'):not([aria-label='{before}'])").wait_for(timeout=6000)

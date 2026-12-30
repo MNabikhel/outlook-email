@@ -81,3 +81,21 @@ def test_the_shortcuts_can_be_read_with_the_keyboard_in_a_short_window(settings,
         assert page.evaluate("document.activeElement.getAttribute('aria-label')") == "Close"
         page.keyboard.press("Escape")
         assert page.locator(".help").count() == 0 or page.locator(".help").is_hidden()
+
+
+def test_a_private_meeting_and_one_on_a_shared_calendar_say_what_they_are(busy, loaded, page):
+    kept = [calendar_events.Meeting(uid="talk", start="2026-12-21T15:00:00+00:00", end="2026-12-21T16:00:00+00:00", subject="Severance", private=True, source="outlook")]
+    theirs = [calendar_events.Meeting(uid="run", start="2026-12-21T17:00:00+00:00", end="2026-12-21T18:00:00+00:00", subject="Payment run", calendar="AP Team", source="outlook")]
+    loaded.replace_meetings("outlook", kept, start="2026-01-01", end="2027-06-01")
+    loaded.replace_meetings("outlook", theirs, start="2026-01-01", end="2027-06-01", calendar="AP Team")
+    with serving(busy) as base:
+        page.goto(f"{base}/app/calendar?view=day&date=2026-12-21")
+        page.click(".cal-chip[aria-label*='Private meeting']")
+        page.wait_for_selector(".cal-related:has-text('marked private: CloseDesk shows only its time')")
+        assert page.locator(".cal-facts dt").all_inner_texts() == ["When", "From"]
+        page.click(".cal-chip[aria-label*='Payment run · on the calendar of AP Team']")
+        page.wait_for_selector(".cal-facts:has-text('The calendar of AP Team, open in your Outlook')")
+        page.goto(f"{base}/app")
+        page.wait_for_selector(".today-overview:has-text('Private meeting')")
+        assert "Payment run" not in page.inner_text(".today-overview"), "Today has the user's own meetings"
+        assert "Severance" not in page.content()

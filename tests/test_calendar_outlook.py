@@ -171,6 +171,27 @@ def test_a_private_meeting_in_somebodys_calendar_file_is_only_its_time():
         assert (found.subject, found.location, found.organizer) == ("Private meeting", "", "") and cal.title_of(text.encode()) == ""
 
 
+def test_an_outlook_request_marked_private_is_a_private_meeting(monkeypatch):
+    import extract_msg
+    from extract_msg.msg_classes import MeetingRequest
+
+    class Request(MeetingRequest):
+        appointmentStartWhole = datetime(2026, 9, 23, 14, tzinfo=timezone.utc)
+        appointmentEndWhole = datetime(2026, 9, 23, 15, tzinfo=timezone.utc)
+        appointmentSubType, subject, location, sender = False, "Severance", "Room 4", "Maya"
+        allAttendeesString, isRecurring, appointmentRecur, sensitivity = "", False, None, 2
+        cleanGlobalObjectID = globalObjectID = b"\x04" * 40
+
+        def __init__(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(extract_msg, "openMsg", lambda *_args, **_options: Request())
+    assert [m.private for m in cal.from_msg("x.msg")] == [True]
+
+
 # The calendars of other mailboxes ------------------------------------------------------------------------------------
 
 
@@ -313,3 +334,15 @@ def test_a_long_calendars_meetings_near_today_are_read_before_its_old_ones():
     assert len(found) == cal.MAX_ROWS and "Close call" in {m.subject for m in found}
     padded = export(("Close call", "20260924T140000Z")).replace(b"BEGIN:VEVENT", b"X-PAD:" + b"x" * 1_500_000 + b"\r\nBEGIN:VEVENT", 1)
     assert [m.subject for m in cal.from_ics(padded, now=NOW)] == ["Close call"], "a whole calendar may be more than a megabyte"
+
+
+def test_a_dropped_calendars_private_meetings_reach_no_search_or_answer(store, settings, drop):
+    body = export(("Close call", "20260924T140000Z"), ("Severance of Sam", "20260925T140000Z")).replace(
+        b"SUMMARY:Severance of Sam", b"CLASS:PRIVATE\r\nSUMMARY:Severance\r\n  of Sam\r\nLOCATION:Room 4\r\nBEGIN:VALARM\r\nDESCRIPTION:Severance\r\nEND:VALARM").replace(b"UID:Severance of Sam", b"UID:p1")
+    [email] = drop(body, 0)
+    [att] = store.get_email(email.id).attachments
+    assert "Severance" not in att.extracted_text and "Room 4" not in att.extracted_text and "SUMMARY:Close call" in att.extracted_text
+    assert email.subject == "Maya Chen", "a whole calendar is titled by its name"
+    assert [name for name, *_ in listed(store, settings)] == ["Close call", "Private meeting"]
+    invitation = body.replace(b"METHOD:PUBLISH", b"METHOD:REQUEST")
+    assert cal.without_private(invitation) == invitation, "an invitation is mail: it stays as it was sent"
