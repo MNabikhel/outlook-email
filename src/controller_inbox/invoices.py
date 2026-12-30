@@ -26,7 +26,7 @@ from itertools import islice
 
 from controller_inbox import bill_lines, bills_in_blocks, memo, money, part_payments, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, ends_in_credit, extract_fields, in_english, on_show, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _WAS_DUE, _one_row_tables, due_days_listed, ends_in_credit, extract_fields, in_english, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
@@ -709,7 +709,7 @@ def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
             sums[-1].pop()  # "..., total $6,755.00": what they come to
         if len({invoice_key(number) for number in numbers}) < len(numbers) or any(len(one) != 1 for one in sums):
             continue
-        days = [[day for raw in _DAYS_IN.findall(piece[due.start() :]) or _DAYS_IN.findall(piece) if (day := parse_due_date(raw, as_of=received, day_first=day_first, past=True))] if (due := _SAID_DUE.search(piece)) else [] for piece in pieces]
+        days = [[day for raw in _DAYS_IN.findall(piece[due.start() :]) or _DAYS_IN.findall(piece) if (day := parse_due_date(raw, as_of=received, day_first=day_first, past=_WAS_DUE.search(piece) is not None))] if (due := _SAID_DUE.search(piece)) else [] for piece in pieces]
         if not any(days[:-1]) and len(days[-1]) in (1, len(numbers)):  # "are due September 28 and October 12", "both due October 1"
             days = [[day] for day in (days[-1] if len(days[-1]) > 1 else days[-1] * len(numbers))]
         if any(len(one) > 1 for one in days):

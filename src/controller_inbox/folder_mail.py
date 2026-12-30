@@ -706,10 +706,28 @@ class _Headers(EmailPolicy):
     (``_address_header``), and the emails an answer refers to are only a line of text to it."""
 
     def header_fetch_parse(self, name: str, value: str):
-        return super().header_fetch_parse(name, value if name.lower() in ("references", "in-reply-to") else value[:MAX_HEADER])
+        if len(value) > MAX_HEADER and name.lower() not in ("references", "in-reply-to"):
+            value = _what_counts(value) if name.lower().startswith("content-") else value[:MAX_HEADER]
+        return super().header_fetch_parse(name, value)
 
 
 MAX_HEADER = 5_000
+_REMARK = when_used(r'("[^"]*")|\([^()"]*\)')
+_SETTING = when_used(r';\s*([\w*-]{1,40})\s*=\s*("[^"]*"|[^;]*)')
+_SETTINGS_READ = re.compile(r"(?i)(?:boundary|charset|name|filename)[\d*]*")
+
+
+def _what_counts(value: str) -> str:
+    """A very long Content-… header without what only makes it long: remarks in brackets, and settings an email is read
+    without. Just cut, it lost where the parts begin or how they are written, and with that the text itself: Outlook
+    still showed it, and the check for payment fraud didn't see it."""
+    value = _REMARK.sub(lambda found: found.group(1) or " ", value).strip()
+    if len(value) <= MAX_HEADER:
+        return value
+    kept = [f"{name}={said.strip()}" for name, said in _SETTING.findall(value) if _SETTINGS_READ.fullmatch(name) and len(said) <= 1_000]
+    return "; ".join([value.partition(";")[0].strip()[:200], *kept[:20]])
+
+
 MAIL_POLICY = _Headers()
 
 

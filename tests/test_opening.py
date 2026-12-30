@@ -40,7 +40,9 @@ def windows_asking(monkeypatch):
 def test_closedesk_goes_on_answering_while_an_open_waits(settings: Settings, store: Store, windows_asking):
     settings.ensure_data_dir()
     began = time.monotonic()
-    with serving(create_app(settings, store)) as site, httpx.Client(base_url=site, headers=PAGE, timeout=20) as client:
+    # The client keeps every connection: closing the spare ones, it now and then closes one another press has just taken.
+    keep = httpx.Limits(max_keepalive_connections=None)
+    with serving(create_app(settings, store)) as site, httpx.Client(base_url=site, headers=PAGE, timeout=20, limits=keep) as client:
         with ThreadPoolExecutor(60) as pool:
             # More presses than the server has threads to answer with.
             presses = [pool.submit(client.post, "/drop-folder/open") for _ in range(60)]

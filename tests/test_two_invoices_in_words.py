@@ -105,3 +105,15 @@ def test_one_with_no_day_is_not_given_the_others(store, us):
     [email] = drop(store, us, eml("Two invoices", "Invoice 3301 ($4,480.00) is due 9/30. Invoice 3309 ($2,275.00) is attached too."))
     assert [task.due_date for task in email.actions if task.source == "invoice"] == ["2026-09-30", None]
     assert sorted(str(bill["due"] or "") for bill in rows(store, us)) == ["", "2026-09-30"]
+
+
+@pytest.mark.parametrize("words, days", [
+    ("Invoice 3301 ($4,480.00) is due 9/30 and 3309 ($2,275.00) is due 10/15.", ["2026-09-30", "2026-10-15"]),
+    ("Invoice 3301 ($4,480.00) is due 9/30 and 3309 ($2,275.00) is due 12/15.", ["2026-09-30", "2026-12-15"]),
+    ("Invoice 3301 ($4,480.00) and 3309 ($2,275.00) are due September 28 and October 12.", ["2026-09-28", "2026-10-12"]),
+    ("Invoice 3301 ($4,480.00) was due 7/30 and 3309 ($2,275.00) is due 10/15.", ["2026-07-30", "2026-10-15"]),
+    ("Invoice 3301 ($4,480.00) and 3309 ($2,275.00) were due December 28.", ["2025-12-28", "2025-12-28"]),
+])
+def test_a_day_more_than_a_month_ahead_is_not_last_years(words, days):
+    """The second bill stood on Bills to pay as nearly a year late."""
+    assert [day for _number, _sum, day in invoices.said_apart(words, date(2026, 9, 1))] == days
