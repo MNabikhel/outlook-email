@@ -606,3 +606,30 @@ def test_today_has_the_line_on_the_set_up_under_the_payment_warnings(page, url, 
         assert page.locator(".card-danger:visible").first.bounding_box()["y"] < line.bounding_box()["y"]
     page.locator("#setup-line:visible").get_by_role("button", name="Don't remind me").click()
     line.wait_for(state="detached")
+
+
+def test_opening_lm_studio_from_the_set_up_stays_for_the_question_that_follows(page, there, url, store, settings):  # noqa: F811
+    """A new LM Studio has no model in it: its download is a question of its own, asked once LM Studio is open. Today
+    opened after two seconds and said the model carried on by itself, and nobody was asked."""
+    there.outlook.update(state="not_windows", action=None)
+    there.model.update(state="never_opened", said="LM Studio hasn't been opened yet.", action={"id": "start", "label": "Open LM Studio"}, suggested=None)
+    first_setup.whose(store, settings)
+    _drop(settings)
+    run_overnight(store, settings)
+
+    def then(name, body):
+        if body["do"] == "start":
+            there.model.update(state="starting", said="LM Studio is opening for the first time.", action=None)
+        if body["do"] == "download":
+            there.model.update(state="downloading", said="Getting Small One.", percent=40, action={"id": "stop_download", "label": "Stop"}, suggested=None)
+
+    there.then = then
+    page.goto(url + "/app/setup")
+    page.get_by_role("button", name="Open LM Studio").click()
+    page.get_by_text("opening for the first time").first.wait_for()
+    page.wait_for_timeout(5000)
+    assert page.url.endswith("/app/setup") and "That is all" not in page.locator(".setup").inner_text()
+    there.model = dict(MODEL)
+    page.get_by_role("button", name="Get the model").click()
+    page.get_by_text("June accrual").first.wait_for()  # that goes on by itself: Today
+    assert there.sent[-1] == ("model", {"do": "download", "name": "Small One"})

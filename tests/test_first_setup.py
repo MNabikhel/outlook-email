@@ -240,6 +240,20 @@ def test_a_step_seen_done_is_never_asked_again(store, settings, outlook_here, a_
     assert first_setup.state(store)["calendar"] == first_setup.state(store)["model"] == "yes"
 
 
+def test_a_yes_that_leads_to_the_question_of_the_download_still_has_it_to_answer(store, settings, a_model_could):
+    """Open LM Studio is a yes too, and LM Studio then has no model in it: Today says so, until it is answered."""
+    first_setup.whose(store, settings)
+    _drop(settings)
+    run_overnight(store, settings)
+    first_setup.answer(store, settings, "model", "yes")
+    asks = {"state": "no_model", "action": {"id": "download", "label": "Download 2.5 GB"}, "suggested": {"name": "Small One", "gb": 2.5}}
+    assert first_setup.reminder(store, settings, model_ready=False, model=asks)["left"] == ["model"]
+    closed = {"state": "closed", "action": {"id": "start", "label": "Start LM Studio"}, "suggested": None}
+    assert first_setup.reminder(store, settings, model_ready=False, model=closed) is None
+    first_setup.answer(store, settings, "model", "later")
+    assert first_setup.reminder(store, settings, model_ready=False, model=asks) is None
+
+
 def test_what_is_seen_done_is_kept_for_no_one_who_used_closedesk_before(store, settings):
     _drop(settings)
     run_overnight(store, settings)

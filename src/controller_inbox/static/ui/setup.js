@@ -74,6 +74,7 @@ export function createSetup(ctx) {
   let adding = null; // files being added: { done, total }
   let late = false; // emails were added while others were being read: theirs is the next reading
   let lot = []; // those files
+  let opening = false; // LM Studio was opened from here: with no model in it, its download is the next question
   let leaving = 0; // since when all is answered: Today opens after a moment
   const absent = new Set(); // addresses this CloseDesk doesn't have
   const said = {}; // by step: { text, tone }, what the last press came to
@@ -140,7 +141,8 @@ export function createSetup(ctx) {
     if (!waiting || mark === seen.read) late = false;
     // Emails still to be read are read first: on Today nothing would do it.
     const unread = waiting && mark !== seen.read && (late || job.state !== "running");
-    const all = Boolean(now.setup.own) && !unread && stepsOf(now, again).every((step) => step.state !== "open");
+    opening = opening && now.model.state === "starting";
+    const all = Boolean(now.setup.own) && !unread && !opening && stepsOf(now, again).every((step) => step.state !== "open");
     if (finished === null) finished = all;
     // What went wrong (an email that wasn't added, say) stays to be read: Open Today is there.
     if (!all || finished || doing || adding || (said.mail && said.mail.tone === "error") || node.querySelector(".su-more[open]")) {
@@ -235,6 +237,7 @@ export function createSetup(ctx) {
       const stands = await send("model", action.id === "download" && suggested ? { do: "download", name: suggested.name } : { do: action.id });
       modelAsked = null;
       if (stands) modelNow = stands;
+      opening = ["start", "again"].includes(action.id);
       again = "";
     });
 
@@ -529,7 +532,7 @@ export function createSetup(ctx) {
 
   function drawEnd(steps, next) {
     const { setup } = now;
-    const text = next ? "" : leaving ? `That is all. Opening Today…${steps.some((step) => step.id === "model" && step.state === "busy") ? " The model carries on by itself." : ""}` : setup.own ? "That is all. Everything here can be changed in Settings." : "That is all. Today opens by itself as soon as your first email is in.";
+    const text = next || opening ? "" : leaving ? `That is all. Opening Today…${steps.some((step) => step.id === "model" && step.state === "busy") ? " The model carries on by itself." : ""}` : setup.own ? "That is all. Everything here can be changed in Settings." : "That is all. Today opens by itself as soon as your first email is in.";
     keep(end, JSON.stringify([text, setup.emails > 0, said.all, Boolean(next)]), () => [
       text ? h("p", { role: "status" }, text) : null,
       words("all"),

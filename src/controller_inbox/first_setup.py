@@ -127,7 +127,9 @@ def left(store: Store, settings: Settings, *, model_ready: bool | None = None, m
     if not kept["calendar"] and not outlook_desktop.available() and (outlook_sync.config(store)["consent"] or not own):
         found.append("calendar")
     under_way = bool(model) and model["state"] in MODEL_UNDER_WAY and (model["action"] or {}).get("id") != "download"
-    if not kept["model"] and settings.llm_mode != "off" and not model_ready and not under_way:
+    # LM Studio opened with a yes can have no model in it: the download is a question of its own, not answered yet.
+    asks = kept["model"] == "yes" and bool(model) and model["state"] == "no_model" and bool(model["suggested"])
+    if (not kept["model"] or asks) and settings.llm_mode != "off" and not model_ready and not under_way:
         found.append("model")
     return found
 
