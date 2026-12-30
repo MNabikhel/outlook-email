@@ -685,15 +685,16 @@ a.fchip:hover { text-decoration: none; }
   min-width: 0;
   container: rd-bar / inline-size;
 }
-/* Where the row is nearly full, Download gives way to its sign, so that "2 of 13" stays on it: still read out, and
+/* Where the row is nearly full, Download gives way to its sign, and then Open in Outlook, so that "2 of 13" stays at the
+   end of it: Next stays under the pointer from one email to the next, whichever buttons they have. Still read out, and
    shown on pointing. In a low window so do the others, for a second row costs a line of the email. */
-@container rd-bar (max-width: 46em) {
+@container rd-bar (max-width: 52em) {
   .rd-bar .hide-narrow { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+@container rd-bar (max-width: 47em) {
+  .rd-outlook > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 @media (max-height: 500px) {
-  @container rd-bar (max-width: 46em) {
-    .rd-outlook > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  }
   @container rd-bar (max-width: 42em) {
     .rd[data-email] .rd-bar > .btn-quiet > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   }

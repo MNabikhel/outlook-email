@@ -217,3 +217,16 @@ def test_the_rows_start_where_they_stay(site, page, held, path):
     after = page.evaluate(top)
     assert after[0] - before[0] <= 24, (before, after)
     assert after[1] - before[1] <= 56, (before, after)
+
+
+@pytest.mark.parametrize(("width", "height"), [(1440, 900), (1280, 720), (1152, 720)])
+def test_next_stays_in_its_place_from_one_email_to_the_next(site, page, width, height):
+    """A held email has fewer buttons than another: the arrows are at the end of the one row for both."""
+    page.set_viewport_size({"width": width, "height": height})
+    spots = []
+    for email in (FRAUD, "demo-inv-10482"):
+        _go(page, f"{site}/app/mail/{email}", ".rd-pos:not([hidden])")
+        page.wait_for_timeout(200)
+        spots.append(page.evaluate("() => { const r = document.querySelector('.rd-pos button:last-of-type').getBoundingClientRect(); return [r.right, r.top]; }"))
+    assert spots[0] == spots[1]
+    assert page.get_by_role("button", name="Open in Outlook").count() == 1
