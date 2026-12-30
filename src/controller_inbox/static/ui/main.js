@@ -2026,11 +2026,11 @@ function setEmailDone(id, done, item = null) {
   const bills = going.filter((x) => x.kind === "bill").length;
   const name = (S.email && S.email.id === id && S.email.subject) || (listed[0] && listed[0].data.subject) || "the email";
   const stays = !going.length && item && item.kind === "mail" ? item : null;
-  // Search keeps what is done in its results: on to the next one that isn't, or the nearest before it.
+  // Search keeps what is done in its results: on to the next one below that isn't. After the last it stays, and e undoes it.
   const results = done && stays && spec.q && S.route.emailId === id && !S.route.file ? visible() : [];
   const at = results.indexOf(stays);
   const toDo = (x) => x !== stays && !x.done && !needsReview(x);
-  const onto = at < 0 ? null : results.slice(at + 1).find(toDo) || results.slice(0, at).reverse().find(toDo) || null;
+  const onto = (at >= 0 && results.slice(at + 1).find(toDo)) || null;
   const goTo = (row) => {
     S.sel = row.key;
     updateSelection();
@@ -2325,6 +2325,16 @@ async function putBillBack(bill, button) {
   if (button) button.setAttribute("aria-disabled", "true");
   try {
     billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+    // Pressed on its list: said, and off again with Undo. Without a button it is an Undo itself.
+    if (button) undoable(`${billName(bill)} is back on Bills to pay.`, async () => {
+      try {
+        billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: bill.mark })).counts);
+        return true;
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+        return notUndone(error);
+      }
+    }, undefined, `${billName(bill)} put back.`);
     // Pressed from the keys, its button goes with it: on to the restored row, where Enter only opens it. Never to the
     // next Put back.
     if (button && button.matches(":focus-visible") && S.list?.spec.kind === "bill") {

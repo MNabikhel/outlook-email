@@ -145,6 +145,36 @@ def test_done_in_search_goes_on_to_the_next_result_not_done_and_undo_comes_back(
     assert loaded.done_ids() >= set(keys)
 
 
+def test_done_on_the_last_result_stays_there_and_e_again_undoes_it(site, page, loaded):
+    _many(loaded, 3)
+    _ready(page, f"{site}/app/all?q=packing+note")
+    keys = [row.get_attribute("data-key") for row in page.locator("#list .item").all()]
+    page.locator(f'#list .item[data-key="{keys[-1]}"]').click()
+    page.wait_for_selector(f'.rd[data-email="{keys[-1]}"]')
+    page.keyboard.press("e")
+    page.get_by_role("button", name="Undo done").wait_for()
+    assert loaded.is_done(keys[-1]) and page.locator(f'.rd[data-email="{keys[-1]}"]').count()
+    page.wait_for_timeout(400)
+    page.keyboard.press("e")
+    page.locator("#reader").get_by_role("button", name="Done", exact=True).wait_for()
+    page.wait_for_timeout(300)
+    assert not {*keys} & loaded.done_ids()
+
+
+def test_a_bill_put_back_is_said_and_undo_takes_it_off_again(site, page, loaded):
+    loaded.set_done("demo-inv-10482", True)
+    page.set_viewport_size({"width": 1366, "height": 768})
+    _ready(page, f"{site}/app/bills")
+    lately = page.locator("#reader .done-lately")
+    lately.locator("summary").click()
+    lately.get_by_role("button", name="Put back").first.click()
+    page.locator(".toast", has_text="is back on Bills to pay").wait_for()
+    assert not loaded.is_done("demo-inv-10482")
+    page.locator(".toast").get_by_role("button", name="Undo", exact=True).click()
+    page.wait_for_timeout(500)
+    assert loaded.is_done("demo-inv-10482")
+
+
 @pytest.mark.parametrize("path", ["/app/all", "/app/all?q=packing+note"])
 def test_a_second_click_where_done_was_does_not_undo_it(site, page, loaded, path):
     _many(loaded, 1)

@@ -53,7 +53,7 @@ export function showPosition(box, ctx) {
 // Where Done was clicked last: Undo done then stands there, and a second click on the same spot isn't meant for it.
 let doneAt = null;
 const again = (event) =>
-  Boolean(doneAt && event.detail && performance.now() - doneAt.when < 1500 && Math.abs(event.clientX - doneAt.x) < 8 && Math.abs(event.clientY - doneAt.y) < 8);
+  Boolean(doneAt && event.detail && performance.now() - doneAt.when < 900 && Math.abs(event.clientX - doneAt.x) < 8 && Math.abs(event.clientY - doneAt.y) < 8);
 
 function doneClicked(d, ctx, event) {
   if (d.done && again(event)) return;
