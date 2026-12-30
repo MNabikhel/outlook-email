@@ -34,7 +34,7 @@ export const folded = (text) =>
 /** What a filter box asks for: each word, and a phrase in quotation marks as one (store.search_words). */
 export const typedWords = (typed) => [...folded(typed).matchAll(/"([^"]+)"|([^\s"]+)/g)].map((m) => (m[1] || m[2]).trim()).filter(Boolean);
 
-const mailText = (d) => folded(`${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.category_label || ""}`);
+const mailText = (d) => folded(`${d.subject} ${d.sender} ${d.sender_email || ""} ${d.summary || ""} ${d.why || ""} ${d.invoice || ""} ${d.amount_label || ""} ${d.due_label || ""} ${d.later || ""} ${d.category_label || ""}`);
 
 /** What to look for when an amount is typed: "8400", "8,400", "$8400.00" and "8,400.00" each find "$8,400.00" and
     "8400". Any other word is looked for as typed (the server's search does the same: store.amount_spellings). */
@@ -112,7 +112,7 @@ export function listSpec(key) {
       ],
       empty: status === "done" ? "No finished tasks yet." : "No open tasks. Everything is done.",
       items: (data) =>
-        data.items.map((d) => ({ key: d.id, emailId: d.email_id, kind: "task", data: d, text: folded(`${d.title} ${d.detail} ${d.subject} ${d.sender}`), done: d.status === "done" })),
+        data.items.map((d) => ({ key: d.id, emailId: d.email_id, kind: "task", data: d, text: folded(`${d.title} ${d.detail} ${d.subject} ${d.sender} ${d.due_label || ""}`), done: d.status === "done" })),
       title: () => "Tasks",
     };
   }
@@ -182,7 +182,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "bill",
           data: d,
-          text: folded(`${d.vendor} ${d.who} ${d.billed_to} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.amount_label} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")}`),
+          text: folded(`${d.vendor} ${d.who} ${d.billed_to} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.po_label || ""} ${d.pay_app || ""} ${d.file || ""} ${d.amount_label} ${d.due_label || ""} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")}`),
         })),
       title: () => "Bills to pay",
     };
@@ -204,7 +204,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "coding",
           data: d,
-          text: folded(`${d.subject} ${d.sender} ${d.invoice} ${d.codes.map((c) => `${c.code} ${c.description}`).join(" ")}`),
+          text: folded(`${d.subject} ${d.sender} ${d.invoice} ${d.amount_label || ""} ${d.codes.map((c) => `${c.code} ${c.description}`).join(" ")}`),
         })),
       title: () => "AP coding",
     };
@@ -223,7 +223,7 @@ export function listSpec(key) {
         emailId: d.email_id,
         kind: "focus",
         data: d,
-        text: folded(`${d.title} ${d.subject} ${d.sender} ${d.summary || ""} ${d.label}`),
+        text: folded(`${d.title} ${d.subject} ${d.sender} ${d.summary || ""} ${d.label} ${d.amount_label || ""}`),
       })),
     title: () => "Today",
   };
