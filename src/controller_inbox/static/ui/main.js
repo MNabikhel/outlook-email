@@ -400,12 +400,16 @@ function applyAppearance(look, { mine = false } = {}) {
   if (mine) S.lookSeq += 1;
   const shown = () => [root.dataset.colors, root.dataset.importanceWords, root.dataset.textSize].join("|");
   const before = shown();
+  // Settings gets longer or shorter with the text: the choice just made stays where it was on the screen.
+  const choice = mine ? $("#set-appearance-text-normal", reader) : null;
+  const was = choice ? choice.getBoundingClientRect().top : 0;
   if (look.colors === "color-blind") root.dataset.colors = "color-blind";
   else delete root.dataset.colors;
   if (look.importance_words) root.dataset.importanceWords = "on";
   else delete root.dataset.importanceWords;
   if (look.text_size) root.dataset.textSize = look.text_size;
   else delete root.dataset.textSize;
+  if (choice) reader.scrollTop += choice.getBoundingClientRect().top - was;
   // Changed elsewhere while Settings is open here: its boxes say so.
   if (!mine && before !== shown() && S.route && S.route.view === "settings") settings.redraw();
 }

@@ -233,3 +233,24 @@ def test_r_and_f_say_why_nothing_happens(site, page):
     page.wait_for_selector("body.ready .rd-subject")
     page.keyboard.press("f")
     _toast(page, "This email has no files.")
+
+
+# ---------- The page stays where it was ----------
+
+
+@pytest.mark.parametrize("width, height", [(683, 384), (1366, 768)])
+def test_changing_the_text_size_keeps_the_choice_in_sight(site, page, width, height):
+    """The rest of Settings grew above it, so another section was on the screen."""
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto(f"{site}/app/settings#set-appearance")
+    page.wait_for_selector("body.ready #set-appearance-text-larger")
+    page.wait_for_timeout(500)
+    top = "id => document.getElementById(id).getBoundingClientRect().top"
+    for size in ("larger", "normal", "large"):
+        button = f"set-appearance-text-{size}"
+        page.locator(f"#{button}").scroll_into_view_if_needed()
+        was = page.evaluate(top, button)
+        page.locator(f"#{button}").click()
+        page.wait_for_selector(f"#{button}[aria-pressed=true]")
+        page.wait_for_timeout(500)
+        assert abs(page.evaluate(top, button) - was) < 40, size
