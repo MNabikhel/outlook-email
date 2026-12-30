@@ -17,6 +17,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from typing import Any
 
+from controller_inbox import cancelled
 from controller_inbox.classify import month_end
 from controller_inbox.clock import aware_utc, day_words, parse_stamp
 from controller_inbox.actions import MARKED_LABEL, marked_fraud
@@ -60,7 +61,8 @@ _PRIORITY_WEIGHT = {"critical": 60, "high": 40, "medium": 10, "low": 0}
 
 ANOTHER_COPY = "Another copy of a bill already here: don't enter it twice"
 # Beside an email whose own task is to check that the invoice is cancelled (actions.py), where it is among those to enter.
-SAYS_CANCELLED = "This email says the invoice is cancelled: check before entering."
+SAYS_CANCELLED = "This email says invoice {} is cancelled: check before entering."
+_CHECK_CANCELLED = "Check cancelled invoice "
 
 
 def digest_window(as_of: date, tz: tzinfo, lookback_days: int = 1) -> tuple[datetime, datetime]:
@@ -217,8 +219,12 @@ def build_digest(
     marks = marks | {email_id: ". ".join(part for part in (ANOTHER_COPY, marks.get(email_id, "").rstrip(".")) if part) + "." for email_id in again}
     for email in invoices:
         tasks = [action for action in email.actions if action.source == "invoice"]
-        if tasks and all(action.title.startswith("Check cancelled invoice") for action in tasks):
-            marks.setdefault(email.id, SAYS_CANCELLED)
+        if tasks and all(action.title.startswith(_CHECK_CANCELLED) for action in tasks):
+            numbers = [action.title.removeprefix(_CHECK_CANCELLED) for action in tasks]
+            text = store.get_email(email.id).body_text  # the list's rows come without the text
+            # Not said when another number is named too: the sum on the row may be that one's, and still to pay.
+            if not cancelled.names_another(numbers, email.subject or "", text or "", email.extracted.invoice_numbers):
+                marks.setdefault(email.id, SAYS_CANCELLED.format(" and ".join(numbers)))
     payload = {
         "date": today,
         "date_long": _long_date(as_of),

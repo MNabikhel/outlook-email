@@ -3,6 +3,7 @@
 import re
 from datetime import date, datetime, timedelta, timezone
 
+import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import fraud, later, services, today
@@ -85,8 +86,31 @@ def test_the_notice_that_an_invoice_is_cancelled_says_so_among_the_invoices_to_e
          NOON, "Acme AR", "ar@acme.com")
     payload = digest(store, settings)
     (row,) = payload["invoices_to_enter"]
-    assert row["mark"] == "This email says the invoice is cancelled: check before entering."
+    assert row["mark"] == "This email says invoice INV-900 is cancelled: check before entering."
     assert "check before entering" in payload["markdown"] and "check before entering" in payload["html"]
+
+
+@pytest.mark.parametrize("body", [
+    "Invoice INV-79 is cancelled. Please pay INV-80 instead, amount due $500.00.",
+    "Please disregard invoice INV-79. The correct amount due is $500.00 on invoice INV-80.",
+    "Please disregard invoice INV-79. Invoices INV-80 and INV-81 are still to be paid.",
+    "Please disregard invoice INV-79. It is replaced by #80, amount due $500.00.",
+    "Please disregard invoice INV-79; please use 4023.",
+])
+def test_no_cancelled_mark_when_the_email_names_another_invoice_to_pay(store, settings, body):
+    mail(store, settings, "c", "Your account", body, NOON, "Acme AR", "ar@acme.com")
+    (row,) = digest(store, settings)["invoices_to_enter"]
+    assert "cancelled" not in row.get("mark", "")
+
+
+@pytest.mark.parametrize("subject, body, number", [
+    ("Cancelled: invoice INV-79", "Please disregard invoice INV-79 for $500.00, order PO 4410. INV-79 was raised in error.", "INV-79"),
+    ("Cancelled: invoice 5521", "Please disregard invoice 5521, it was raised in error on 9/14/2026 and is cancelled.", "5521"),
+])
+def test_the_cancelled_mark_names_the_number(store, settings, subject, body, number):
+    mail(store, settings, "c", subject, body, NOON, "Acme AR", "ar@acme.com")
+    (row,) = digest(store, settings)["invoices_to_enter"]
+    assert row["mark"] == f"This email says invoice {number} is cancelled: check before entering."
 
 
 def test_one_email_the_rules_sorted_is_said_in_the_singular(loaded, settings):
