@@ -71,6 +71,17 @@ def test_the_workflow_runs_every_part_on_every_system_and_python():
     assert len(real) == 1 and "ubuntu" in real[0] and text.count("CLOSEDESK_TESTS_OPEN_FOR_REAL:") == 2
 
 
+def test_no_check_is_left_out_and_no_failure_is_passed_over():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    # On every pull request, and on main.
+    asked = re.sub(r"^ *#.*\n", "", re.search(r"^on:\n(.*?)(?=^\S)", text, re.M | re.S)[1], flags=re.M)
+    assert asked.split() == ["push:", "branches:", "[main]", "pull_request:"]
+    # A job that is left out counts as passed, and so does one that may fail.
+    assert not re.search(r"^    if:", text, re.M) and "continue-on-error" not in text
+    assert set(re.findall(r"\bif: (.*)", text)) == {"always()", "${{ !cancelled() }}"}
+    assert not re.search(r"launcher_smoke\.py.*[|;&]", text)
+
+
 @pytest.mark.parametrize("job", ["mac", "linux"])
 def test_a_job_of_several_checks_runs_each_whatever_the_others_said(job):
     steps = _job(WORKFLOW.read_text(encoding="utf-8"), job).split("\n      - ")[1:]
