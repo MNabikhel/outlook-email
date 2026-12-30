@@ -48,9 +48,16 @@ def in_time(work, size: int, limit: float) -> None:
 LONG = 12
 
 
+def fine_clock():
+    """The clock for places that take thousandths of a second: this program's own working time, not what other programs
+    got. Windows counts that in steps of 16 thousandths, in which a short reading is nothing or a whole step: nearly
+    every wording looked as if it ran away there, and was read in full for minutes. The time of day is exact there."""
+    return time.process_time if time.get_clock_info("process_time").resolution < 0.001 else time.perf_counter
+
+
 def time_by_place(read, words: str) -> dict:
     """The seconds spent in each function, and in each one that a function calls (a pattern's search, say)."""
-    profile = cProfile.Profile(time.process_time)  # not the time given to other programs
+    profile = cProfile.Profile(fine_clock())
     profile.runcall(read, words)
     spent: dict = {}
     for entry in profile.getstats():
