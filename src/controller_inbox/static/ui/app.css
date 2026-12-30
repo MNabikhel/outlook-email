@@ -644,6 +644,17 @@ a.fchip:hover { text-decoration: none; }
   backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border);
   min-width: 0;
+  container: rd-bar / inline-size;
+}
+/* Where the row is nearly full, words give way to their sign, so that "2 of 13" stays on it. They are still read out,
+   and shown on pointing. In a low window that goes for every quiet button: a second row costs a line of the email. */
+@container rd-bar (max-width: 46em) {
+  .rd-outlook > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
+@media (max-height: 500px) {
+  @container rd-bar (max-width: 42em) {
+    .rd[data-email] .rd-bar > .btn-quiet > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  }
 }
 .rd-bar .trunc { max-width: 40ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rd-bar .btn:has(.trunc) { min-width: 0; max-width: 100%; }
@@ -736,6 +747,18 @@ a.rd-h-aside { color: var(--accent); }
 .rd-tasks li:first-child { border-top: 0; padding-top: 0; }
 .rd-tasks li:last-child { padding-bottom: 0; }
 .paying > p:last-child { margin-top: 12px; }
+/* A low window (a laptop at 200%): less air, so that the email itself starts on the first screen. A warning keeps its
+   words and their size. */
+@media (max-height: 500px) {
+  .rd-bar { padding-block: 4px; }
+  .rd-scroll > .rd-inner { padding-top: 8px; gap: 8px; }
+  .rd-head { gap: 2px; }
+  .rd-subject { margin: 0; font-size: calc(17px * var(--size)); line-height: 1.25; }
+  .rd-alert { padding: 8px 12px; }
+  .rd-inner > .rd-sec { padding: 8px 12px 10px; }
+  .rd-inner > .rd-sec > .rd-h { margin-bottom: 4px; }
+  .rd-tasks li { padding-block: 5px; }
+}
 .rd-tasks li > div { display: flex; flex-direction: column; min-width: 0; }
 .rd-tasks small { color: var(--muted); font-size: calc(12.5px * var(--size)); }
 .rd-tasks small.late { color: var(--danger); }
