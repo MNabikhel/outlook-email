@@ -11,7 +11,7 @@ from urllib.parse import unquote
 
 import pytest
 
-from controller_inbox import bills, fraud, pay_word, services
+from controller_inbox import bills, fraud, memo, pay_word, services
 from controller_inbox.demo import make_pdf
 from controller_inbox.models import DocumentType, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
@@ -1288,3 +1288,28 @@ def test_a_note_that_two_bills_are_paid_is_said_on_both(store, settings):
     assert set(_states(store, settings).values()) == {"ok"}
     _mail(store, settings, "paid", "Payment run", "TCC-20418 and TCC-20419 have been paid.", sender=CARLA, days=2)
     assert set(_states(store, settings).values()) == {"wrote"}
+
+
+def test_a_real_ask_to_hold_stands_before_the_emails_that_could_not_be_read(store, settings, monkeypatch):
+    """And those aren't said to ask for a hold, on the page or in the words kept with a bill."""
+    from fastapi.testclient import TestClient
+
+    from controller_inbox import pay_word
+    from controller_inbox.web import create_app
+
+    _bill(store, settings, "55120", "400.00", sender=("Harbor Rental", "ar@harbor.example"))
+    _mail(store, settings, "stop", "Harbor", "Dana, please hold Harbor invoice 55163.")
+    for n in range(4):
+        _mail(store, settings, f"lunch{n}", "Lunch", "Lunch on Friday, by the zebrawood table?", sender=CARLA, days=0.5)
+    real = pay_word.read
+    monkeypatch.setattr(pay_word, "read", lambda subject, body: 1 / 0 if "zebrawood" in body else real(subject, body))
+    memo.clear_all()
+    asks = _page(store, settings)[0]["asks"]
+    assert [ask["unread"] for ask in asks] == [False, True, True, True, True] and asks[0]["id"] == "stop"
+    page = TestClient(create_app(settings, store), headers=PAGE).get("/bills").text
+    asked, unread = (page.split(f'id="{part}"')[1].split("</section>")[0] for part in ("bills-asks", "bills-unread"))
+    assert "please hold Harbor invoice 55163" in asked and "Carla" not in asked and "more after these" not in asked
+    assert "couldn't go through" in unread and "It holds no payment" in unread and "Put on hold" not in unread and "1 more after these" in unread
+    key = _page(store, settings)[1]["55120"]["key"]
+    with pytest.raises(services.Invalid):
+        services.mark_paying(store, settings, "bill-55120", key, "hold", TODAY, note_id="lunch0")

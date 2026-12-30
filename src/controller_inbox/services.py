@@ -18,7 +18,7 @@ from datetime import date, datetime
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
 from controller_inbox.classify import month_end
-from controller_inbox.clock import day_words
+from controller_inbox.clock import day_words, format_when
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, coming_up, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
@@ -93,7 +93,7 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
     """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
     each named so it can be opened there, the dropped files that couldn't be read (until OK), and why Microsoft 365
     couldn't be read. Each goes once it is read."""
-    from controller_inbox import outlook_sync, unread_files
+    from controller_inbox import outlook_sync, pipeline, unread_files
     from controller_inbox.overnight import GRAPH_NOTE_KEY
 
     found = []
@@ -111,6 +111,20 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
         )
     if files := unread_files.view(store, settings):
         found.append(files)
+    rows = pipeline.mailbox_not_read(store) if settings.graph_configured else []
+    if rows:
+        one = len(rows) == 1
+        more = f" The newest {MOST_NOT_READ} are listed." if len(rows) > MOST_NOT_READ else ""
+        # One of which another copy is here may be that email again, or a copier's next scan with a file of its own.
+        here = "It may bring a file that isn't in CloseDesk" if one else "They aren't in CloseDesk, or may bring a file that isn't"
+        gone = here if any(row.get("scan") for row in rows) else f"{'It isn' if one else 'They aren'}'t in CloseDesk"
+        found.append(
+            {
+                "title": "An email in Microsoft 365 couldn't be read" if one else f"{len(rows)} emails in Microsoft 365 couldn't be read",
+                "text": f"{gone}: open {'it' if one else 'them'} in Outlook. CloseDesk tries again a few times.{more}",
+                "items": [{"title": f"\"{row['subject']}\" (received {format_when(row['received'], settings.tz)})", "text": ""} for row in rows[::-1][:MOST_NOT_READ]],
+            }
+        )
     note = store.get_state(GRAPH_NOTE_KEY) if settings.graph_configured else ""
     if note:
         found.append({"title": "Microsoft 365 mail wasn't read", "text": note, "items": []})
@@ -431,7 +445,7 @@ def mark_paying(
         raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
         ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
-        if ask is None or not ask["all"]:
+        if ask is None or not ask["all"] or ask["unread"]:
             raise Invalid(notice="bill-asked")
         for one in ask["all"]:
             store.add_pay_mark(one["id"], one["key"], "hold", who=email.sender_name or email.sender_email, address=email.sender_email.lower(), said_on=ask["day"], reason=ask["words"][:300], note_id=note_id)
@@ -449,7 +463,7 @@ def mark_paying(
     if note_id:
         ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
         note = store.get_email(note_id)
-        if state != "hold" or ask is None or note is None:
+        if state != "hold" or ask is None or ask["unread"] or note is None:  # words that couldn't be read hold nothing
             raise Invalid(notice="bill-asked")
         who, address, reason, said_on = note.sender_name or note.sender_email, note.sender_email.lower(), ask["words"][:300], ask["day"]
     elif state == "ok":

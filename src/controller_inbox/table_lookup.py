@@ -27,7 +27,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from controller_inbox.money import MORE_CODES, SIGNS_OF
 from controller_inbox import memo, tables, totals
 from controller_inbox.documents import HIDDEN_ROW, MARKER_RE
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 MAX_ROWS = 6
 MAX_LISTED = 25
@@ -1271,9 +1271,9 @@ def read_question(question: str) -> Question:
         found_op = plain_op
     conditions: list[Condition] = []
     for match in _NUM_COND.finditer(text):
-        word = (match.group(1) or match.group(2)).lower()
+        word = plain_letters(match.group(1) or match.group(2))
         number = Decimal(match.group(3).replace(",", ""))
-        number *= _SCALE.get((match.group(5) or "").lower(), 1)
+        number *= _SCALE.get(plain_letters(match.group(5) or ""), 1)
         conditions.append(Condition("number", _NUM_OPS.get(word, ">"), number, match.group(0).strip(), match.start()))
     for match in _DATE_COND.finditer(text):
         if match.group(1):
@@ -2518,12 +2518,12 @@ def date_keys(text: str) -> list[str]:
     for match in _ISO.finditer(text or ""):
         keys.append(f"{int(match.group(2))}/{int(match.group(3))}")
     for match in _MONTH_DAY.finditer(text or ""):
-        month = _MONTHS[match.group(1).lower()]
+        month = _MONTHS[plain_letters(match.group(1))]
         first, last = int(match.group(2)), int(match.group(3) or match.group(2))
         if 1 <= first <= last <= 31 and last - first <= 7:
             keys += [f"{month}/{day}" for day in range(first, last + 1)]
     for match in _DAY_MONTH.finditer(text or ""):
-        keys.append(f"{_MONTHS[match.group(2).lower()]}/{int(match.group(1))}")
+        keys.append(f"{_MONTHS[plain_letters(match.group(2))]}/{int(match.group(1))}")
     return keys
 
 
@@ -2705,9 +2705,9 @@ def cell_date(value: str, *, day_first: bool = False) -> When | None:
         elif pattern is _MONTH_DAY:
             if match.group(3):
                 return None
-            month, day, year = _MONTHS[match.group(1).lower()], int(match.group(2)), _year(match.group(4))
+            month, day, year = _MONTHS[plain_letters(match.group(1))], int(match.group(2)), _year(match.group(4))
         else:
-            day, month, year = int(match.group(1)), _MONTHS[match.group(2).lower()], _year(match.group(3))
+            day, month, year = int(match.group(1)), _MONTHS[plain_letters(match.group(2))], _year(match.group(3))
         if 1 <= month <= 12 and 1 <= day <= _DAYS[month - 1]:
             return (year, month, day)
         return None
@@ -2731,7 +2731,7 @@ def _span(text: str) -> tuple[When, When] | None:
         return (year, 1, 1), (year, 12, 31)
     month_only = re.fullmatch(rf"({_MONTH_NAMES})\.?(?:\s+(\d{{4}}))?", text, re.I)
     if month_only:
-        month, year = _MONTHS[month_only.group(1).lower()], _year(month_only.group(2))
+        month, year = _MONTHS[plain_letters(month_only.group(1))], _year(month_only.group(2))
         return (year, month, 1), (year, month, _DAYS[month - 1])
     when = cell_date(text)
     return (when, when) if when else None

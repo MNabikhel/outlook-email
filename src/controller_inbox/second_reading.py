@@ -10,7 +10,7 @@ from itertools import combinations
 from controller_inbox import invoices
 from controller_inbox.clock import day_words
 from controller_inbox.extract import parse_due_date
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 _FIG = r"(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d+)\.\d\d(?![\d%]|[.,]\d)"
 _ANY_FIG = when_used(_FIG)
@@ -74,7 +74,7 @@ def _money(cents: int) -> str:
 
 def _in_digits(words: str) -> int:
     total = group = 0
-    for word in re.findall(r"[a-z]+", words.lower()):
+    for word in re.findall(r"[a-z]+", plain_letters(words)):
         if word == "hundred":
             group = (group or 1) * 100
         elif word in ("thousand", "million"):

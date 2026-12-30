@@ -8,7 +8,7 @@ import re
 from datetime import date, timedelta
 
 from controller_inbox.mail_words import _A_DAY, _DAY_SAID, _straight, asks_approval, leans_on_you, open_question, requests, sentences, states_a_bill, unwrap
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 _REST = r"(?:[^.?!\n]|\.(?=\d))"
 _PAY = r"(?:payments?|check|cheque|ach|wire|eft|transfer|deposit|remittance)"
@@ -520,7 +520,7 @@ def wanted_by(own: str, *, as_of: date) -> str | None:
         if not said and _ELSE.search(part) and _UNLESS_PAID.search(part):
             said = {_day_in(part, as_of)} if len(_A_DAY.findall(part)) == 1 else {one.day for one in days_said(part, as_of=as_of)}
         if not said and (some := _SOME_DAYS.search(part)):
-            days = int(some.group("days") or _SMALL_NUMBERS.get((some.group("word") or "").lower(), 0))
+            days = int(some.group("days") or _SMALL_NUMBERS.get(plain_letters(some.group("word") or ""), 0))
             said = {(as_of + timedelta(days=days)).isoformat()} if days else set()
         if not said and re.search(r"\bpaid\s+before\s+(?:then|that)\b", part, re.IGNORECASE):
             said = {mail_asks.day_for_it(part, as_of=as_of) or ""}

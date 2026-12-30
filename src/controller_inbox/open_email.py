@@ -2,11 +2,59 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
+from typing import Any
 
-from controller_inbox import fraud
+from controller_inbox import fraud, trouble
 from controller_inbox.clock import day_words
-from controller_inbox.models import DOCUMENT_LABELS, DocumentType, EmailRecord
+from controller_inbox.models import DOCUMENT_LABELS, DocumentType, EmailRecord, ExtractedFields
+
+PART_LEFT_OUT = "CloseDesk couldn't go through this email again, so part of what this page shows of it is missing. Its message is below, whole."
+MAY_BE_HELD = (
+    "CloseDesk couldn't tell whether this email passes on one held as possible payment fraud, so it is shown as if it were held "
+    "itself. Verify by phone before paying anything it asks for, and open its files from Outlook once you have."
+)
+
+
+def _with_no_figure(email: EmailRecord) -> EmailRecord:
+    """The email with none of what was read from it when it came."""
+    return replace(email, extracted=ExtractedFields(), summary="", importance_reasons=[], attachments=[replace(att, extracted_fields=ExtractedFields()) for att in email.attachments])
+
+
+class Page:
+    """An email's own page, which opens whatever fails beside the email: Bills to pay says "open it to check" of just that
+    one. ``part`` works out one part of it, and leaves it out when that fails; ``note`` says so on the page. ``email`` is the
+    email as the page has it: as held mail, with none of what was read from it, when it can't be told whether that is a held one's.
+    ``paying``: the bills it brings. When one can't be gone through again the page gives no figure either, as Bills to pay doesn't."""
+
+    def __init__(self, store, settings, email: EmailRecord, today: date):
+        from controller_inbox import bills, cost_codes
+
+        self.email, self.note = email, ""
+        try:
+            fraud.held_files(store, email)
+            if store.fraud_check(email.id) is None:  # stored before checks were
+                fraud.assess_email(store, fraud.trust_context(store, settings), email)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            self.note = MAY_BE_HELD
+            self.email = replace(_with_no_figure(email), flags=[*(flag for flag in email.flags if flag != "fraud_cleared"), "fraud_risk"])
+        self.part(lambda: cost_codes.refresh(store, settings, email_ids=[email.id]))
+        paying = self.part(lambda: bills.paying(store, settings, self.email, today))
+        if paying is None or any(bills.NOT_READ_AGAIN in bill["note"] for bill in paying):
+            self.email, self.note = _with_no_figure(self.email), self.note or PART_LEFT_OUT
+        self.paying: list[dict[str, Any]] = paying or []
+
+    def part(self, work: Callable[[], Any], instead: Any = None) -> Any:
+        try:
+            return work()
+        except Exception as exc:
+            trouble.in_one_email(self.email.id, exc)
+            self.note = self.note or PART_LEFT_OUT
+            return instead
+
 
 # A message of about this many lines or fewer shows whole; of a longer one the first lines show, with Show all.
 MOST_LINES = 18

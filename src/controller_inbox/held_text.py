@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from controller_inbox import memo
+from controller_inbox import memo, trouble
 from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
@@ -105,7 +105,11 @@ def _read(body: str) -> tuple[tuple[str, ...], tuple[Sentence, ...]]:
 
     # The email's own words: a thread it quotes is other people's, who may well say it again. One with next to nothing
     # of its own passes on what it quotes, so of that the sentences that ask for the change count.
-    own = own_words(body)
+    try:
+        own = own_words(body)
+    except Exception as exc:
+        trouble.in_one_email("a held email", exc)
+        own = body  # all of it counts as the held email's then: more is kept back, never less
     bare = len(_WORD.findall(own)) < MIN_WORDS
     text = body if bare else own
     words = tuple(word.lower() for word in _WORD.findall(text))

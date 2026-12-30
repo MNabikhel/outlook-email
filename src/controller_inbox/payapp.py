@@ -24,11 +24,11 @@ from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
-from controller_inbox import company
+from controller_inbox import company, trouble
 from controller_inbox.documents import HIDDEN_TEXT_RE
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields, Importance
 from controller_inbox.money import fmt_money, symbol_for
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -372,7 +372,7 @@ def _period(text: str) -> str:
         if iso_year:
             return date(int(iso_year), int(iso_month), int(iso_day)).isoformat()
         if name:
-            return date(int(name_year), _MONTHS.index(name[:3].lower()) + 1, int(name_day)).isoformat()
+            return date(int(name_year), _MONTHS.index(plain_letters(name[:3])) + 1, int(name_day)).isoformat()
         return date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day)).isoformat()
     except ValueError:
         return ""
@@ -580,9 +580,13 @@ def known(store: Store, settings: Settings, *, near=None) -> list[PayApp]:
     marks = store.bill_marks(list(emails))
     ours = company.ours(store, settings) if emails else ()
     for email in emails.values():
-        if fraud.attachments_locked(email) or _no_bill(email):
-            continue
-        mine = of(email, settings, ours=ours, hidden=fraud.held_files(store, email, near=near))
+        try:
+            if fraud.attachments_locked(email) or _no_bill(email):
+                continue
+            mine = of(email, settings, ours=ours, hidden=fraud.held_files(store, email, near=near))
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            continue  # its files may be a held email's: none of them is taken for a pay app
         out += [one for one in mine if marks.get(email.id, {}).get(one.key, {}).get("mark") != "not_bill"]
     return sorted(out, key=lambda one: one.received_at, reverse=True)
 

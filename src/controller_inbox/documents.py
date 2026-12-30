@@ -939,7 +939,7 @@ def _docx_count(element, default: int) -> int:
     """A column count such as ``w:gridSpan``: the default when it is missing or unreadable, and no more
     columns than a Word table can have."""
     value = (element.get(f"{_W}val") or "") if element is not None else ""
-    return min(int(value), 63) if value.isdigit() else default
+    return min(int(value), 63) if value.isdecimal() else default
 
 
 def _docx_own(paragraph, cell) -> bool:
@@ -1100,7 +1100,7 @@ def _headed(row: SheetRow) -> dict[int, str]:
     ("2,000 | 2,050"), stay figures."""
     if not row.periods:
         return row.cells
-    years = sorted({int(year) for year in row.periods.values() if year.isdigit()})
+    years = sorted({int(year) for year in row.periods.values() if year.isdecimal()})
     if any(later - year > 5 for year, later in zip(years, years[1:])):
         return row.cells
     return {**row.cells, **row.periods}
@@ -1829,14 +1829,14 @@ def markup_table_text(data: bytes, filename: str) -> str:
                     state["rows"].append([])
                 merged_here()
                 # An XML workbook leaves out empty cells and gives the next one's column.
-                if found.get("index", "").isdigit():
+                if found.get("index", "").isdecimal():
                     pad_to(min(int(found["index"]), MAX_COLUMNS) - 1)
                     merged_here()
                 span, across = found.get("colspan", ""), found.get("mergeacross", "")
-                span = int(span) if span.isdigit() else int(across) + 1 if across.isdigit() else 1
+                span = int(span) if span.isdecimal() else int(across) + 1 if across.isdecimal() else 1
                 state["span"] = max(1, min(span, MAX_COLUMNS))
                 down, below = found.get("rowspan", ""), found.get("mergedown", "")
-                down = int(down) - 1 if down.isdigit() and int(down) > 0 else int(below) if below.isdigit() else 0
+                down = int(down) - 1 if down.isdecimal() and int(down) > 0 else int(below) if below.isdecimal() else 0
                 state["down"] = max(0, min(down, MAX_ROWS))
                 state["start"] = len(state["rows"][-1])
                 state["in_cell"] = True
@@ -2933,7 +2933,7 @@ def _find_sheet(book, sheet: str):
     for ws in book.worksheets:
         if ws.title.lower() == name.lower():
             return ws
-    if name.isdigit() and 1 <= int(name) <= len(book.worksheets):
+    if name.isdecimal() and 1 <= int(name) <= len(book.worksheets):
         return book.worksheets[int(name) - 1]
     for ws in book.worksheets:
         if name.lower() in ws.title.lower():

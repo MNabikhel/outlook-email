@@ -18,7 +18,7 @@ from datetime import date, timedelta
 from controller_inbox import mail_words, plain_bills, to_pay, who_owes
 from controller_inbox.extract import _ANY_DATE, _MONTH, parse_due_date
 from controller_inbox.mail_words import _straight
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 MOST = plain_bills.MOST
 
@@ -107,7 +107,7 @@ def day_asked(text: str, *, as_of: date) -> str:
     if within := _DAYS_OF_THIS.search(joined):
         from controller_inbox.invoices import invoice_date
 
-        days = _HOW_MANY.get((within.group("word") or "").lower()) or int(within.group("n"))
+        days = _HOW_MANY.get(plain_letters(within.group("word") or "")) or int(within.group("n"))
         return ((invoice_date(text, as_of) or as_of) + timedelta(days=days)).isoformat()
     return ""
 

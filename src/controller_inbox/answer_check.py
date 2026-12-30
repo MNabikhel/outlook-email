@@ -24,7 +24,7 @@ from typing import Any
 
 from controller_inbox import memo, totals
 from controller_inbox.documents import PAGE_MARKER_RE
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 # "€1.234,56" is European style: dots group the thousands and a comma marks the decimals.
 _EUROPEAN = r"\d{1,3}(?:\.\d{3})+,\d{1,2}(?!\d)"
@@ -292,7 +292,7 @@ def _format_like(value: float, like: Number) -> str:
     digits = _plain_digits(spaced[0] if spaced else re.sub(r"[^\d.,]", "", shown))
     decimals = len(digits.split(".")[1]) if "." in digits else 0
     suffix = re.search(r"(%| ?percent| ?(?:k|K|m|M|bn)| (?:thousand|million|billion)| ?[万萬亿億])$", shown)
-    scale = _SCALE.get(suffix.group(1).strip().lower(), 1.0) if suffix else 1.0
+    scale = _SCALE.get(plain_letters(suffix.group(1)).strip(), 1.0) if suffix else 1.0
     if like.percent and round(value, decimals) != round(value, max(decimals, 1)):
         decimals = max(decimals, 1)
     body = f"{value / scale:,.{decimals}f}" if "," in shown or value / scale >= 10_000 else f"{value / scale:.{decimals}f}"
@@ -410,7 +410,7 @@ def _day_of(match: re.Match) -> tuple[int, int]:
     """The (month, day) of a ``_DAY_MONTH`` match."""
     month = next(match[name] for name in ("m1", "m2", "m3", "m4") if match[name])
     day = next(match[name] for name in ("d1", "d2", "d3", "d4") if match[name])
-    return int(month) if month.isdigit() else _MONTHS[month[:3].lower()], int(day)
+    return int(month) if month.isdigit() else _MONTHS[plain_letters(month[:3])], int(day)
 
 
 # "net 30", "within 14 days", "14 Tage", "30 días": payment terms, from which a day can be worked out. From a week up.

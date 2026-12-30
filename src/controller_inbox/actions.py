@@ -435,7 +435,7 @@ def extract_actions(
             check = bill.reading_note if bill else fields.reading_note
             if bill and not app and (unsure := credit_due_note(on_show(bill.text))):
                 said = f"{said} {unsure}."
-            add(title, f"{what}. {said}{f' {check}.' if check else ''}{f' {bill.unclear}.' if bill and bill.unclear else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
+            add(title, f"{what}. {said}{f' {check}.' if check else ''}{f' {bill.unclear}.' if bill and bill.unclear else ''}{f' {bill.holds}.' if bill and bill.holds else ''}", day or None, _due_priority(day, as_of, importance), "invoice", key)
         for number, applies_to, figure in (one for bill in bills or [] for one in bill.credits):
             add(
                 _named("Enter", "credit memo", number or (f"for invoice {applies_to}" if applies_to else None), subject) + (f" ({figure})" if figure else ""),
