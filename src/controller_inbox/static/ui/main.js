@@ -2369,9 +2369,20 @@ function doneSelected() {
 /** The dot on Ask CloseDesk: filled while a local model runs, a ring when none does, and words on hover. They start
     with what the button does: on a narrow window it shows only its icon. Its name stays "Ask CloseDesk" (app.html). */
 function modelDot(model) {
+  if (chat.modelKnown()) return; // the chat says it, with more than yes or no (modelDotAs)
   const button = $("#chat-btn");
+  button.classList.remove("getting");
   button.classList.toggle("live", model.active);
   button.title = model.active ? "Ask CloseDesk: local model running" : "Ask CloseDesk: no local model running";
+}
+
+/** The same as the line at the top of the chat says (model_state.js): half filled while the model gets ready. */
+function modelDotAs(as) {
+  if (!as) return S.meta && modelDot(S.meta.model);
+  const button = $("#chat-btn");
+  button.classList.toggle("live", as.dot === "live");
+  button.classList.toggle("getting", as.dot === "getting");
+  button.title = as.title;
 }
 
 /** The CloseDesk shortcut was just added, or couldn't be: said once, long enough to read. */
@@ -2420,6 +2431,7 @@ async function poll() {
     updateRail(navId());
     chat.setModel(meta.model);
     modelDot(meta.model);
+    chat.tellAnswered(meta.chat);
     if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) finished(meta.job);
     S.looked = Date.now();
     if (before && before.version !== meta.version) refreshData();
@@ -2430,6 +2442,7 @@ async function poll() {
   } finally {
     S.polling = false;
   }
+  chat.lookAtModel(); // also when CloseDesk didn't answer: the line doesn't go on saying it is ready
   const running = S.meta && S.meta.job.state === "running";
   clearTimeout(S.poll);
   S.poll = setTimeout(poll, S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
@@ -2792,6 +2805,7 @@ const chat = createChat({
   root: $("#chat"),
   visionRead: (emailId, n) => visionRead(emailId, n),
   modelChanged: () => poll(),
+  onModel: modelDotAs,
   onToggle(open) {
     coverPage();
     const button = $("#chat-btn");
@@ -3097,6 +3111,7 @@ async function boot() {
   replace($(".top-back"), icon("back", 17));
   replace($(".chat-icon"), icon("chat", 16));
   replace($(".process-icon"), icon("refresh", 16));
+  chat.lookAtModel();
   shape(parse()); // before CloseDesk answers, so no column is drawn and then taken away
   try {
     S.meta = await getJSON("/api/state");
@@ -3112,6 +3127,7 @@ async function boot() {
   updateRail("");
   chat.setModel(S.meta.model);
   modelDot(S.meta.model);
+  chat.tellAnswered(S.meta.chat);
   await sync();
   // Loaded again by a button pressed on the page before: the keys start at this page's heading, not at nothing.
   if (keysWereAsked() && document.activeElement === document.body) takeKeys($(".rd-subject, .page-title", reader) || reader);

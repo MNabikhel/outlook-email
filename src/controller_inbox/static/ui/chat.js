@@ -1,12 +1,14 @@
 /* Ask CloseDesk, docked beside the reading pane. Answers stream in as newline-delimited JSON events
-   (sources, warning, step, note, delta, revise, check, context, vision, more_time, step_back, reading, mode, error, done) from
+   (sources, warning, step, note, delta, revise, check, context, vision, more_time, step_back, reading, mode, waiting, error, done) from
    POST /chat, the same endpoint and events the classic chat uses. The question is about the open email unless you
-   un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). */
+   un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). A question that
+   needs a model that isn't there yet has what was looked up, and its full answer takes that place later. */
 
-import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim } from "./dom.js";
+import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
-import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
+import { asked, firstToTell, markTold, questionId, stopWriting, tooLong, wasTold, watchAnswer } from "./waiting.js";
+import { modelButton, modelDetails, modelDot, modelLine, notRunning, waitingLine, watchModel } from "./model_state.js";
 import { vendorUrl } from "./vendor.js";
 
 const CHAT_KEY = "closedesk-chat-id";
@@ -36,7 +38,7 @@ const store = {
   },
 };
 
-export function createChat({ root, onToggle, visionRead, modelChanged }) {
+export function createChat({ root, onToggle, visionRead, modelChanged, onModel }) {
   let chatId = store.get(CHAT_KEY);
   let turns = [];
   let loaded = false;
@@ -53,6 +55,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   let scope = null; // { id, subject }
   let scopeOff = false;
   let model = { active: false, name: "" };
+  let waitingAll = 0; // questions waiting for the model, in every conversation
+  const letGo = new Set(); // the waiting questions "Don't wait" was pressed for
 
   const title = h("strong", { class: "chat-name" }, "Ask CloseDesk");
   const status = h("small", { class: "chat-status" });
@@ -81,7 +85,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   const send = h("button", { type: "submit", class: "chat-send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
   const form = h("form", { class: "chat-form" }, input, send);
   const foot = h("div", { class: "chat-foot" }, scopeBox, suggest, filesBox, form, hint);
-  replace(root, head, h("div", { class: "chat-body" }, log, history), foot);
+  const strip = modelStrip();
+  replace(root, head, strip.el, h("div", { class: "chat-body" }, log, history), foot);
 
   /* ---------- Rendering ---------- */
 
@@ -421,6 +426,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       thinkingEl(turn),
       answer,
       waitingEl(turn),
+      laterEl(turn),
       checksEl(turn.checks),
       turn.context ? h("p", { class: "msg-context" }, turn.context, " ", h("a", { href: "/app/settings", dataset: { nav: "" } }, "Settings")) : null,
       visionEl(turn),
@@ -446,6 +452,238 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       turn.pending ? null : sourcesEl(turn)
     );
     return el;
+  }
+
+  /* ---------- The local model, and the answers that wait for it ---------- */
+
+  const theModel = watchModel({
+    open: () => isOpen(),
+    waits: () => waitingAll > 0 || waits(),
+    changed: () => {
+      renderStatus();
+      for (const turn of turns) if (turn.later) drawLater(turn);
+      if (onModel) onModel(theModel.now() && modelDot(theModel.now()));
+    },
+  });
+
+  /** The line under the chat's name: where the model stands, one button, and more when it is opened. Its parts stay
+   * the same elements, so the keys and what was opened stay as they were while it changes. */
+  function modelStrip() {
+    const dot = h("span", { class: "model-dot", "aria-hidden": "true" });
+    const line = h("span", { class: "model-line" });
+    const summary = h("summary", null, dot, line);
+    const more = h("div", { class: "model-said" });
+    const button = h("button", { type: "button", class: "btn btn-sm", hidden: true, onclick: () => theModel.act(button.dataset.do) });
+    const link = h("a", { class: "btn btn-sm", dataset: { nav: "" }, hidden: true });
+    const problem = h("p", { class: "model-problem", role: "alert" });
+    const spoken = h("p", { class: "sr-only", role: "status" });
+    const el = h("div", { class: "chat-model", hidden: true }, h("details", null, summary, more), button, link, problem, spoken);
+    let before = "";
+
+    function draw(now) {
+      el.hidden = !now;
+      if (!now) return;
+      dot.className = `model-dot ${modelDot(now).dot}`;
+      line.textContent = modelLine(now);
+      replace(more, modelDetails(now).map((text) => h("p", null, text)));
+      const next = modelButton(now);
+      const keys = document.activeElement === button || document.activeElement === link;
+      button.hidden = !next || Boolean(next.href);
+      link.hidden = !next || !next.href;
+      if (next) {
+        const shown = next.href ? link : button;
+        shown.textContent = next.label;
+        if (next.href) link.href = next.href;
+        else button.dataset.do = next.id;
+      }
+      if (theModel.doing()) button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
+      if (keys) (!button.hidden ? button : !link.hidden ? link : summary).focus({ preventScroll: true }); // the button may be gone
+      problem.textContent = theModel.problem();
+      const said = modelLine(now, { percent: false });
+      if (before && before !== said) spoken.textContent = said; // not the first time, and not each percent
+      before = said;
+    }
+    return { el, draw };
+  }
+
+  /** A saved turn as it is shown. ``later``: { id, state } while its full answer is still to come. */
+  function fromSaved(turn) {
+    const later = turn.waiting && typeof turn.waiting === "object" && !letGo.has(turn.waiting.id) ? turn.waiting : null;
+    return { ...turn, pending: false, waiting: "", later };
+  }
+
+  /** A full answer is still to come in the conversation shown. */
+  const waits = () => turns.some((turn) => turn.later && turn.later.state !== "over");
+
+  const laterBoxes = new WeakMap();
+
+  /* Under the answer looked up: why there is no more yet, and that it comes by itself. */
+  function laterEl(turn) {
+    if (!turn.later) return null;
+    const box = h("div", { class: "msg-later" });
+    laterBoxes.set(turn, { box, as: "" });
+    drawLater(turn);
+    return box;
+  }
+
+  function drawLater(turn) {
+    const kept = laterBoxes.get(turn);
+    if (!kept) return;
+    const { id, state } = turn.later;
+    const now = theModel.now();
+    const line = waitingLine(state, now);
+    const next = state === "waiting" && notRunning(now) ? modelButton(now) : null;
+    const doing = theModel.doing();
+    const as = JSON.stringify([id, state, line, next, doing]);
+    if (as === kept.as) return; // nothing else to say: what is being read or pressed stays
+    kept.as = as;
+    const held = kept.box.contains(document.activeElement) ? document.activeElement.textContent : "";
+    replace(
+      kept.box,
+      h("p", null, line),
+      h(
+        "div",
+        { class: "later-row" },
+        next && next.href ? h("a", { class: "btn btn-sm", href: next.href, dataset: { nav: "" } }, next.label) : null,
+        next && !next.href ? h("button", { type: "button", class: "btn btn-sm", "aria-disabled": doing ? "true" : null, onclick: () => theModel.act(next.id) }, next.label) : null,
+        state === "over"
+          ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => event.detail > 1 || askLater(turn) }, icon("refresh", 14), h("span", null, "Ask again"))
+          : h("button", { type: "button", class: "btn btn-sm", onclick: (event) => dontWait(turn, event.currentTarget) }, "Don't wait")
+      )
+    );
+    if (held) ([...kept.box.querySelectorAll(".btn")].find((each) => each.textContent === held) || input).focus({ preventScroll: true });
+  }
+
+  /** The question that waited too long, asked again: about the email it was about, when that is known. */
+  function askLater(turn) {
+    const question = turns[turns.indexOf(turn) - 1];
+    if (question) ask(question.text, turn.later.email_id);
+  }
+
+  async function dontWait(turn, button) {
+    if (!claim(button)) return;
+    const id = chatId;
+    const token = turn.later.id;
+    try {
+      const reply = await postJSON("/chat/waiting/stop", { id: token });
+      if (reply && reply.stopped) {
+        letGo.add(token);
+        if (turn.later && turn.later.id === token) {
+          turn.later = null;
+          inPlace(() => repaint(turn));
+        }
+        news(id);
+      }
+    } catch (error) {
+      release(button);
+      return toast(inSentence(error, () => "CloseDesk is still waiting with this question. Try again in a moment."), { tone: "error" });
+    }
+    // Not stopped: its full answer was there already, or it was given up.
+    if (id === chatId && loaded) await look(id);
+    if (button.isConnected) release(button);
+    theModel.soon();
+  }
+
+  /** Change something in the log, and leave what is being read where it is. */
+  function inPlace(change) {
+    const { top, bottom } = log.getBoundingClientRect();
+    const at = (el) => el.getBoundingClientRect();
+    const all = [...log.children];
+    const mark = all.find((el) => at(el).top >= top && at(el).top < bottom) || all.find((el) => at(el).bottom > top);
+    const was = mark && at(mark).top;
+    change();
+    if (mark && mark.isConnected) log.scrollTop += at(mark).top - was;
+  }
+
+  /** The saved turn that answers the same question as the one shown at ``i``: at the same place, or a little before
+   * it when a question shown here never got to CloseDesk. */
+  function savedFor(saved, i) {
+    const now = turns[i];
+    const same = (a, b) => Boolean(a && b) && a.role === "user" && b.role === "user" && a.text.trim() === b.text.trim();
+    if (now.later) {
+      const waiting = saved.turns.find((turn) => turn.waiting && turn.waiting.id === now.later.id);
+      if (waiting) return waiting;
+      for (let j = i; j > 0; j -= 1) if (saved.turns[j] && saved.turns[j].role === "assistant" && same(saved.turns[j - 1], turns[i - 1])) return saved.turns[j];
+      return null;
+    }
+    // Nothing waits here, but it does in the saved one: asked for in another window.
+    const there = saved.turns[i];
+    return there && there.role === "assistant" && (there.waiting || (there.late && !now.late)) && same(saved.turns[i - 1], turns[i - 1]) ? there : null;
+  }
+
+  /** Put what became of the waiting answers in their place, one by one: the rest of the conversation, an answer being
+   * written below included, isn't drawn again. */
+  function takeLater(saved) {
+    turns.forEach((turn, i) => {
+      if (turn.role !== "assistant" || turn.pending) return;
+      const there = savedFor(saved, i);
+      if (!there) return;
+      const next = fromSaved(there);
+      const was = turn.later;
+      if (next.later && was && next.later.id === was.id) {
+        if (next.later.state !== was.state) {
+          turn.later = { ...was, ...next.later };
+          inPlace(() => drawLater(turn));
+        }
+        return;
+      }
+      if (!next.later && !was && !next.late) return;
+      for (const key of Object.keys(turn)) delete turn[key];
+      Object.assign(turn, next);
+      inPlace(() => repaint(turn));
+      if (was && !next.later && isOpen() && !document.hidden) markTold(was.id); // seen here: no window says it came
+    });
+  }
+
+  /** What /api/state says of the waiting questions: a full answer that came where nobody saw it is said, once. */
+  function tellAnswered(chat) {
+    const { waiting = 0, answered = [] } = chat || {};
+    waitingAll = waiting;
+    theModel.soon();
+    if (document.hidden) return; // nobody would see it: said when the page is looked at again
+    for (const item of answered) {
+      if (wasTold(item.id)) continue;
+      if (isOpen() && item.chat_id === chatId) {
+        if (!loaded) return;
+        if (turns.some((turn) => turn.later && turn.later.id === item.id)) return void look(chatId);
+        markTold(item.id);
+        continue;
+      }
+      // One at a time, and never in the place of an Undo: the next look around says it.
+      if (document.querySelector("#toasts .toast-action")) return;
+      firstToTell(item.id).then((first) => {
+        if (!first) return;
+        const question = (item.question || "").replace(/\s+/g, " ").trim();
+        const cut = question.length > 60 ? `${question.slice(0, 59).trimEnd()}…` : question;
+        toast(`Your question has its full answer: ${cut}`, { action: "Show", onAction: () => showAnswer(item), ms: 12000 });
+      });
+      return;
+    }
+  }
+
+  /** Open the chat at a full answer: its question at the top, the keys on the answer. */
+  async function showAnswer(item) {
+    closeHistory();
+    if (item.chat_id !== chatId) load(item.chat_id);
+    open(false);
+    await ready();
+    if (item.chat_id === chatId && turns.some((turn) => turn.later && turn.later.id === item.id)) await look(chatId);
+    if (!isOpen()) return;
+    const asks = (i) => i > 0 && turns[i - 1].text.trim() === (item.question || "").trim();
+    const last = (fits) => turns.reduce((at, turn, i) => (fits(turn, i) ? i : at), -1);
+    let at = -1;
+    if (item.chat_id === chatId) {
+      at = last((turn) => turn.late === item.id);
+      if (at < 0) at = last((turn, i) => turn.late && asks(i));
+      if (at < 0) at = last((turn, i) => turn.role === "assistant" && asks(i));
+    }
+    const el = at < 0 ? null : elements.get(turns[at]);
+    if (!el || !el.isConnected) return input.focus({ preventScroll: true }); // the conversation was deleted since
+    const first = elements.get(turns[at - 1]) || el;
+    log.scrollTop += first.getBoundingClientRect().top - log.getBoundingClientRect().top - 14;
+    el.tabIndex = -1;
+    el.focus({ preventScroll: true });
   }
 
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -574,6 +812,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   }
 
   function renderStatus() {
+    const now = theModel.now();
+    strip.draw(now);
+    status.hidden = Boolean(now); // the line below the name says it
     status.textContent = model.active ? `Answers from ${model.name} ${model.where || "on this computer"}` : "No local model: answers come from looking things up";
   }
 
@@ -669,12 +910,13 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
    * conversation is looked at again until the answer is there. */
   function show(saved) {
     remember(saved.id);
-    turns = saved.turns.map((turn) => ({ ...turn, pending: false }));
+    turns = saved.turns.map(fromSaved);
     files = saved.files || [];
     title.textContent = saved.title || "Ask CloseDesk";
     if (stillAnswering(saved)) turns.push({ role: "assistant", text: "", pending: true, elsewhere: true, progress: { state: "elsewhere" } });
-    if (saved.answering) lookLater(saved.id, LOOK_AGAIN_MS);
-    else if (asked.get() === saved.id) asked.set(null); // the answer this tab asked for, before the page was loaded again
+    if (saved.answering || waits()) lookLater(saved.id, LOOK_AGAIN_MS);
+    if (waits()) theModel.soon();
+    if (!saved.answering && asked.get() === saved.id) asked.set(null); // the answer this tab asked for, before the page was loaded again
   }
 
   /** Stop the answer being written in the conversation shown, asked in another window or before the page was loaded
@@ -699,22 +941,32 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   /** This page writes an answer in the conversation shown, or reloads the model for it: nothing is drawn over it. */
   const atWork = () => busy && (!live || live.turns === turns);
 
-  /** Look at the conversation shown again, and draw it when something was added to it elsewhere. */
+  /** Look at the conversation shown again, and draw it when something was added to it elsewhere. A full answer that
+   * was waited for is put in its place, also while the next one is being written. */
   async function look(id) {
-    if (id !== chatId || atWork()) return;
+    const waited = waits();
+    if (id !== chatId || (atWork() && !waited)) return;
+    if (waited && !isOpen() && !turns.some((turn) => turn.elsewhere)) return; // looked at again when the chat is opened
     const mine = ++loadRound;
     clearTimeout(lookTimer);
     let saved = null;
     try {
       saved = await getJSON(`/chats/${encodeURIComponent(id)}`);
     } catch (error) {
-      if (mine === loadRound && unanswered(error)) lookLater(id, LOOK_AGAIN_MS * 4);
+      if (mine === loadRound && (unanswered(error) || (waited && error.status !== 404))) lookLater(id, LOOK_AGAIN_MS * 4);
       return;
     }
-    if (mine !== loadRound || id !== chatId || atWork()) return;
+    if (mine !== loadRound || id !== chatId) return;
+    if (waited) takeLater(saved);
+    if (atWork()) {
+      if (waits()) lookLater(id, LOOK_AGAIN_MS);
+      return;
+    }
     const own = turns.filter((turn) => !turn.elsewhere).length;
     const same = own === saved.turns.length && files.length === saved.files.length && stillAnswering(saved) === own < turns.length;
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
+    // What waited is in its place already. More here than saved: a question that didn't get there, and says so.
+    if (waited && (same || own > saved.turns.length)) return waits() ? lookLater(id, LOOK_AGAIN_MS) : undefined;
     const top = nearBottom() ? null : log.scrollTop;
     // "Not sent yet: the answer above is still being written": not any more.
     if (!stillAnswering(saved) && turns.some((turn) => turn.elsewhere)) hint.textContent = HINT;
@@ -741,6 +993,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         files = live.files;
         remember(id);
         title.textContent = live.title;
+        if (waits()) lookLater(id, 0);
       } else {
         try {
           const saved = await getJSON(`/chats/${encodeURIComponent(id)}`);
@@ -819,6 +1072,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     turns.push(answer);
     const talk = (live = { id: chatId, title: title.textContent, turns, files });
+    if (waits()) lookLater(chatId, LOOK_AGAIN_MS); // an earlier question's full answer can come meanwhile
     const onScreen = () => talk.turns === turns; // not while another conversation is looked at: the answer goes on
     renderLog();
     let frame = 0;
@@ -914,6 +1168,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
               answer.mode = event.mode;
               answer.note = event.note || "";
               break;
+            case "waiting":
+              answer.later = { id: event.id, state: "waiting", email_id: about };
+              theModel.look();
+              break;
             case "error":
               answer.text = (answer.text ? answer.text + "\n\n" : "") + event.text;
               break;
@@ -952,7 +1210,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       return;
     }
     if (failed && !taken) giveBack(talk.id, question);
-    if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
+    if (!answer.text && !answer.stopped && !answer.later) answer.text = "I didn't get an answer. Try asking another way.";
     news(talk.id);
     if (onScreen()) {
       const pinned = nearBottom();
@@ -963,6 +1221,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     if (missed && chatId) {
       missed = false;
       look(chatId);
+    } else if (waits()) {
+      lookLater(chatId, LOOK_AGAIN_MS);
+      theModel.soon();
     }
   }
 
@@ -1114,6 +1375,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     if (!loaded && !loading) load(chatId);
     if (root.hidden) {
       root.hidden = false;
+      theModel.look();
+      if (loaded && waits()) look(chatId);
       document.documentElement.dataset.chat = "open";
       store.set(OPEN_KEY, "open");
       if (!reducedMotion()) {
@@ -1213,6 +1476,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       model = next || model;
       renderStatus();
     },
+    lookAtModel: () => theModel.look(),
+    modelKnown: () => Boolean(theModel.now()),
+    tellAnswered,
     /** ``text`` goes in front of what is typed already, in place of what was put there before. */
     prefill(text) {
       open();
