@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -30,7 +31,7 @@ from controller_inbox.models import (
 )
 from controller_inbox.pipeline import ingest_demo, process_message
 from controller_inbox.reading import FRAUD_SUMMARY, VERIFY_TITLE, _warns, overlay_reading
-from helpers import PAGE
+from helpers import LONG, PAGE, least, may_be_slow, more_than_its_share, slow_all_the_same
 
 NOW = datetime(2026, 9, 22, 14, 0, tzinfo=timezone.utc)
 BANK_CHANGE = (
@@ -312,26 +313,26 @@ def _cpu_seconds(work) -> float:
 
 
 # Long crafted emails are read in one pass: each of these took from several seconds to minutes.
-CRAFTED_200KB = {
-    "unclosed comments": "<!--" * 50_000,
-    "repeated warnings": "if you receive " * 13_333,
-    "gift card mentions": "gift card " * 20_000,
-    "gift card program mentions": "gift card program " * 11_111,
-    "accounts opened": "opened a new bank account " * 7_692,
-    "invoices sold": "sold our invoices to payments account " * 5_405,
-    "accounts closed": "closed our bank account. pay to the " * 5_555,
+CRAFTED_200KB = {  # the words, and how many times over they fill 200 KB
+    "unclosed comments": ("<!--", 50_000),
+    "repeated warnings": ("if you receive ", 13_333),
+    "gift card mentions": ("gift card ", 20_000),
+    "gift card program mentions": ("gift card program ", 11_111),
+    "accounts opened": ("opened a new bank account ", 7_692),
+    "invoices sold": ("sold our invoices to payments account ", 5_405),
+    "accounts closed": ("closed our bank account. pay to the ", 5_555),
     # The opening words of the wordings for being paid somewhere else, and of the sentences that only speak of it.
-    "payments": "pay " * 50_000,
-    "payments elsewhere": "please send the payment to our " * 6_451,
-    "payments stopped": "do not send any payment to " * 7_407,
-    "pay elsewhere": "my pay to go " * 15_384,
-    "wire details": "wire details " * 15_384,
-    "cards to pay with": "pay by gift cards or " * 9_523,
-    "store cards": "buy apple cards " * 12_500,
-    "vendors in general": "when a vendor asks to change their bank details " * 4_166,
-    "changes in general": "any change of bank details " * 7_407,
-    "changes claimed": "beware of emails saying our bank details have changed " * 3_703,
-    "calls made": "i called and confirmed the new bank details " * 4_545,
+    "payments": ("pay ", 50_000),
+    "payments elsewhere": ("please send the payment to our ", 6_451),
+    "payments stopped": ("do not send any payment to ", 7_407),
+    "pay elsewhere": ("my pay to go ", 15_384),
+    "wire details": ("wire details ", 15_384),
+    "cards to pay with": ("pay by gift cards or ", 9_523),
+    "store cards": ("buy apple cards ", 12_500),
+    "vendors in general": ("when a vendor asks to change their bank details ", 4_166),
+    "changes in general": ("any change of bank details ", 7_407),
+    "changes claimed": ("beware of emails saying our bank details have changed ", 3_703),
+    "calls made": ("i called and confirmed the new bank details ", 4_545),
 }
 
 
@@ -341,7 +342,8 @@ def _runs_away(name: str, body: str, read) -> None:
     spent = _cpu_seconds(lambda: read(body))
     if spent < 2.5:
         return
-    half, said = body[: len(body) // 2], []
+    # Without the spaces at their ends: a body and its file that differ by one are read apart, and take twice as long.
+    half, body, said = body[: len(body) // 2].strip(), body.strip(), []
     for _ in range(3):
         before, spent = _cpu_seconds(lambda: read(half)), _cpu_seconds(lambda: read(body))
         if spent < 6 and spent < 3 * before:
@@ -350,10 +352,30 @@ def _runs_away(name: str, body: str, read) -> None:
     raise AssertionError(f"{name}: {'; '.join(said)}")
 
 
-def test_long_crafted_bodies_are_read_quickly():
-    for name, body in CRAFTED_200KB.items():
-        _runs_away(name, body, lambda words: _check(words, attachments=[("a.txt", words)]))
-        _runs_away(name, body, lambda words: classify_document(subject="Hello", body=words, extracted_text=words))
+_letters = map("".join, itertools.product("abcdefghij", repeat=4))
+
+
+def _new_words(words: str) -> str:
+    """The same words after others each time: the last few texts read are kept, and one read again would seem quick."""
+    return f"{next(_letters)} {words}"
+
+
+READINGS = {
+    "the check": lambda words: _check(words, attachments=[("a.txt", words)]),
+    "the sorting": lambda words: classify_document(subject="Hello", body=words, extracted_text=words),
+}
+
+
+@pytest.mark.parametrize("reading", READINGS)
+def test_long_crafted_bodies_are_read_quickly(reading):
+    """A wording that runs away takes seconds at 200 KB. At a twelfth of that it is lost among all the others, but not in
+    its own time: so each is read at two short lengths, and in full when any place in the program took more than its share."""
+    read = READINGS[reading]
+    for words, _times in CRAFTED_200KB.values():  # what is made ready the first time is no part of the reading
+        read(_new_words(words * 20))
+    for name, (words, times) in CRAFTED_200KB.items():
+        if may_be_slow(name, lambda body: read(_new_words(body)), words, times):
+            _runs_away(name, words * times, lambda body: read(_new_words(body)))
 
 
 def test_a_wording_whose_time_runs_away_is_still_caught(monkeypatch):
@@ -362,8 +384,25 @@ def test_a_wording_whose_time_runs_away_is_still_caught(monkeypatch):
     with pytest.raises(AssertionError, match="half of it"):
         _runs_away("squares", "x" * 2000, lambda words: (len(words) / 1000) ** 2)
     _runs_away("evenly", "x" * 2000, lambda words: len(words) / 500)
+    # A space at the end of the whole and none at the half's: read apart from its file, it took twice as long for that alone.
+    _runs_away("a space at the end", "ab " * 1000, lambda words: len(words) / (500 if words.endswith(" ") else 1000))
     waits = iter([4.0, 1.0, 4.0, 1.5, 3.0])  # slow once, while something else ran
     _runs_away("slow once", "x" * 2000, lambda words: next(waits))
+
+
+def test_a_place_that_runs_away_is_found_at_the_short_lengths():
+    def spent(evenly: float, squared: float, size: int) -> dict:
+        """What a place takes at one part in ``size`` of 200 KB, beside another that grows evenly."""
+        return {"other words": 1.2 / size, "this one": evenly / size + squared / size**2}
+
+    for evenly, squared in ((0, 0.6), (0.3, 0.9), (0.8, 1.7), (0.1, 200)):  # seconds at 200 KB
+        found = more_than_its_share(spent(evenly, squared, LONG * 4), spent(evenly, squared, LONG))
+        assert found == pytest.approx(squared), (evenly, squared)
+    for evenly in (0, 0.3, 2):
+        short, long = spent(evenly, 0, LONG * 4), spent(evenly, 0, LONG)
+        assert not more_than_its_share(short, long) and not slow_all_the_same(long, 4), evenly
+        assert not more_than_its_share(short, least({**long, "this one": 0.5}, long))  # slow once, while something else ran
+    assert slow_all_the_same(spent(5, 0, LONG), 4)
 
 
 def test_long_crafted_html_is_read_quickly():

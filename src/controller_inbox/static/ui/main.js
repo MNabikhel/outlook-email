@@ -1504,11 +1504,7 @@ const settings = createSettings({
     if (reply.appearance) return applyAppearance(reply.appearance, { mine: true });
     // A new time zone shows in every date the workspace writes; a new profile in the top bar and Today.
     if (reply.tz) document.body.dataset.tz = reply.tz;
-    if (reply.job && S.meta) {
-      S.jobSeq += 1;
-      S.meta.job = { ...reply.job, stage_label: reply.job.state === "running" ? STARTED[(reply.job.about || {}).kind] || "Starting" : "" };
-      renderTop();
-    }
+    if (reply.job) jobStarted(reply.job, STARTED[(reply.job.about || {}).kind] || "Starting");
     S.cache.clear();
     S.files.clear();
     // The list left open behind Settings was written with the old zone or profile: ask for it again.
@@ -2665,17 +2661,34 @@ function finished(job) {
   toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }
 
+/** Whether how the run ``job`` ended was said already: a status check saw it end before the answer that it had started
+    arrived, so "Syncing Outlook…" now would come after its end. */
+const saidAlready = (job) => Boolean(S.meta && (S.meta.job.finished_at || "") > ((job && job.finished_at) || ""));
+
+/** The answer to a button that starts a run: shown in the top bar until the next status check. A run can be over by the
+    time the answer is written (Outlook closed, nothing to read). The status checks say only an end they haven't seen,
+    and this answer has it already, so it is said here. */
+function jobStarted(job, label) {
+  if (!S.meta) return;
+  S.jobSeq += 1;
+  if (S.polling) S.askAgain = true; // the check on its way is thrown away: asked again at once, not in 15 seconds
+  if (saidAlready(job)) return;
+  const known = S.meta.job.finished_at || "";
+  const running = job.state === "running";
+  S.meta.job = { ...job, stage_label: running ? label : "" };
+  renderTop();
+  if (!running && job.finished_at && job.finished_at !== known) finished(job);
+}
+
 async function syncOutlook() {
   try {
     const result = await postJSON("/api/outlook/sync");
-    // "Syncing Outlook…" goes when the sync ends, whatever it says then (finished).
-    if (S.syncing) S.syncing();
-    S.syncing = toast(result.message, { ms: result.started ? 120000 : 4000 });
-    if (S.meta && result.started) {
-      S.jobSeq += 1;
-      S.meta.job = { ...result.job, stage_label: "Copying mail from Outlook" };
-      renderTop();
+    if (!saidAlready(result.job)) {
+      // "Syncing Outlook…" goes when the sync ends, whatever it says then (finished).
+      if (S.syncing) S.syncing();
+      S.syncing = toast(result.message, { ms: result.started ? 120000 : 4000 });
     }
+    if (result.started) jobStarted(result.job, "Copying mail from Outlook");
     clearTimeout(S.poll);
     S.poll = setTimeout(poll, 600);
   } catch (error) {
@@ -2750,12 +2763,8 @@ async function sortAgain(answer, button) {
   if (!claim(button)) return;
   try {
     const reply = await postJSON("/api/sort-again", { answer });
-    toast(reply.message, { ms: 7000 });
-    if (S.meta && reply.started) {
-      S.jobSeq += 1;
-      S.meta.job = { ...reply.job, stage_label: "Starting" };
-      renderTop();
-    }
+    if (!reply.started || !saidAlready(reply.job)) toast(reply.message, { ms: 7000 });
+    if (reply.started) jobStarted(reply.job, "Starting");
   } catch (error) {
     release(button);
     toast(error.message, { tone: "error", ms: 9000 });
@@ -2768,18 +2777,16 @@ async function processMail() {
   try {
     const result = await postJSON("/api/process");
     const reading = !result.started && result.job && result.job.about && result.job.about.kind === "vision";
-    toast(
-      result.started
-        ? "Processing new mail. The lists update as it goes."
-        : reading
-          ? "The vision model is reading pages of a scan. Stop it from the bar at the top, or try again when it's done."
-          : "Already processing."
-    );
-    if (S.meta && result.started) {
-      S.jobSeq += 1;
-      S.meta.job = { ...result.job, stage_label: "Starting" };
-      renderTop();
+    if (!result.started || !saidAlready(result.job)) {
+      toast(
+        result.started
+          ? "Processing new mail. The lists update as it goes."
+          : reading
+            ? "The vision model is reading pages of a scan. Stop it from the bar at the top, or try again when it's done."
+            : "Already processing."
+      );
     }
+    if (result.started) jobStarted(result.job, "Starting");
     clearTimeout(S.poll);
     S.poll = setTimeout(poll, 600);
   } catch (error) {

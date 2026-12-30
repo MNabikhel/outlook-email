@@ -9,6 +9,7 @@ from datetime import timedelta
 import httpx
 import pytest
 from test_caution_everywhere import put
+from helpers import may_be_slow
 from test_fraud import NOW
 
 from controller_inbox import assistant, fraud, local_llm, pay_accounts, semantic
@@ -174,6 +175,9 @@ def test_a_very_long_text_is_read_quickly(store, settings, held):
     import time
 
     for piece in ("55 ", "5580 216 640 ", "123456789012345678", "invoice 1, ", "5512346640, ", "GB29 ", "1-", "55.", "5512346640,", "061000104-"):
+        times = 200_000 // len(piece)
+        if not may_be_slow(piece, lambda text: pay_accounts.without_held(settings, text), piece, times, limit=6):
+            continue
         start = time.process_time()
-        pay_accounts.without_held(settings, piece * (200_000 // len(piece)))
+        pay_accounts.without_held(settings, piece * times)
         assert time.process_time() - start < 12, piece  # up to 16,666 numbers take 2 s here; time that grew with the square would take minutes

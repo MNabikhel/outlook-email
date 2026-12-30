@@ -3,12 +3,12 @@ day belongs to it. Each question comes with look-alikes that ask for nothing."""
 
 from __future__ import annotations
 
-import time
 from datetime import date
 
 import pytest
 
 from controller_inbox import for_whom, mail_words, the_day, who_owes
+from helpers import in_time
 from test_mail_kinds import COLLEAGUE, CUSTOMER, VENDOR, bills, drop, pdf, tasks  # noqa: F401
 
 AS_OF = date(2026, 12, 17)  # a Thursday
@@ -297,13 +297,7 @@ def test_a_tax_notice_without_a_day_gets_none(drop):  # noqa: F811
 
 @pytest.mark.parametrize("word", ["your payment ", "Dana to ", "please ", "a, ", "invoice 1 ", "to avoid ", "\n", "Tomas, ", "12/18 ", "$1 ", "need your ", "balance due ", "invoice 1 past due $1 ", "drop a check ", "needs a "])
 def test_a_long_email_takes_no_longer_for_its_words(word):
-    began = time.process_time()  # what this work took, whatever else a busy computer was doing
-    _read_all(word * (100_000 // len(word)))
-    half = time.process_time() - began
-    began = time.process_time()
-    _read_all(word * (200_000 // len(word)))
-    spent = time.process_time() - began
-    assert spent < 6 or spent < 3 * half  # a slow computer is slow at both; words whose time runs away are not
+    in_time(lambda length: _read_all(word * (length // len(word))), 200_000, 6)
 
 
 def _read_all(long):

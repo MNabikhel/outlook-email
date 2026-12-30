@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import io
 import zipfile
+from dataclasses import replace
 from datetime import date
 from email.message import EmailMessage
 
 from pypdf import PdfReader, PdfWriter
 
-from controller_inbox import bills
+from controller_inbox import bills, documents, pdf_layout
 from controller_inbox.folder_mail import ingest_folder
 from pdffactory import Text, build_pdf
 
@@ -36,13 +37,24 @@ def _bills(store, settings, *files):
 
 
 def _long(pages, at):
-    filler = [[f"Section {n} clause {k}: goods are delivered subject to the general terms of sale in this booklet and no other." for k in range(28)] for n in range(pages)]
+    filler = [[f"Section {n} clause {k}: goods are delivered subject to the general terms of sale in this booklet and no other." for k in range(3)] for n in range(pages)]
     filler[at - 1] = LINES
     return build_pdf([_page(lines, size=8) for lines in filler])
 
 
-def test_a_bill_far_into_a_very_long_pdf_is_still_read(store, settings):
+def test_a_bill_far_into_a_very_long_pdf_is_still_read(store, settings, monkeypatch):
+    """Longer than the most CloseDesk keeps of a file. Reading half a million letters one by one off the pages took most of
+    the time, so a page of the booklet has three lines, and the rest of it is ruled once it is read, as a form's is."""
+    page_text = pdf_layout.page_text
+
+    def ruled(*args, **kwargs):
+        page = page_text(*args, **kwargs)
+        return replace(page, text=page.text + ("\n" + "_" * 108) * 25) if "clause" in page.text else page
+
+    monkeypatch.setattr(pdf_layout, "page_text", ruled)
     [bill] = _bills(store, settings, ("booklet.pdf", _long(180, 170)))
+    [email] = store.list_emails()
+    assert documents.STOPPED in email.attachments[0].extracted_text and len(email.attachments[0].extracted_text) > 390_000
     assert (bill["amount"], bill["due"], bill["invoice"]) == (1284.5, "2027-01-15", "NW-4471")
 
 

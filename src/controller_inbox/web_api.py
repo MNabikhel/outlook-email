@@ -1596,8 +1596,10 @@ def register_workspace(
     @api.get("/update/question")
     def update_question():
         """The question the first page shown asks each time CloseDesk opens (updates.Question): whether a newer
-        version is out and can be updated to now, and while GitHub is still being asked, to ask again shortly."""
-        return app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()), waits=updates.waits_for(app.state))
+        version is out and can be updated to now, and while GitHub is still being asked, to ask again shortly. ``run``:
+        this start of CloseDesk, which Not now is for."""
+        found = app.state.update_question.view(store, settings, updates.state_for_update(job.snapshot()), waits=updates.waits_for(app.state))
+        return {**found, "run": app.state.run}
 
     @api.post("/update/question")
     def update_question_answer(data: dict = Depends(json_body)):

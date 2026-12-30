@@ -11,6 +11,7 @@ import pytest
 from controller_inbox import table_lookup, table_query
 from controller_inbox.documents import extract_document
 from controller_inbox.table_query import Tables, _like, parse
+from helpers import in_time
 
 MORE = Path(__file__).parent / "fixtures" / "more_schedules"
 FIRST = Path(__file__).parent / "fixtures" / "excel_schedules"
@@ -559,13 +560,15 @@ def test_query_with_underscore_finds_the_row():
 def test_a_wide_sheet_loads_quickly():
     # 36 month columns over 200 rows took 11 seconds looking for the columns one works out from the others.
     months = [f"{m}-{y}" for y in (24, 25, 26) for m in "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()]
-    text = "\n".join(
-        " | ".join([f"Account: 6{i:03d} Expense line {i}"] + [f"{m}: {(i * 37 + k * 101) % 9900 + 100:,}" for k, m in enumerate(months)])
-        for i in range(200)
-    )
-    started = time.monotonic()
-    Tables([("Budget.xlsx", text)])
-    assert time.monotonic() - started < 3
+
+    def load(columns):
+        text = "\n".join(
+            " | ".join([f"Account: 6{i:03d} Expense line {i}"] + [f"{m}: {(i * 37 + k * 101) % 9900 + 100:,}" for k, m in enumerate(months[:columns])])
+            for i in range(200)
+        )
+        Tables([("Budget.xlsx", text)])
+
+    in_time(load, 36, 3)
 
 
 def test_a_plan_that_works_out_a_missing_column_is_an_answer():

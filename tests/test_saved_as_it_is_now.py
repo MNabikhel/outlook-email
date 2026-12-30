@@ -93,8 +93,9 @@ class World:
             depth[0] += 1
             try:
                 with real(self.store) as conn:
+                    changes = conn.total_changes  # of an earlier opening too, when the connection is used again
                     yield conn
-                    if outermost and conn.total_changes:
+                    if outermost and conn.total_changes > changes:
                         self.saves.append(at)
             finally:
                 depth[0] -= 1

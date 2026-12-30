@@ -14,7 +14,7 @@ the rights to install Python would (CLOSEDESK_OWN_PYTHON=1 makes the first start
 
     python tests/launcher_smoke.py --window
 
-opens the CloseDesk window itself, for real (CI's window job, on Windows and macOS; see window_check): as the shortcut
+opens the CloseDesk window itself, for real (CI's window job on Windows, and its mac job; see window_check): as the shortcut
 starts it, onto a CloseDesk already open, and through the shortcut as a double-click opens it, each time with
 CloseDesk's page loaded in it and CloseDesk stopped with it, then Update now in it; on a Mac the Dock has to call it
 CloseDesk.
@@ -1170,7 +1170,7 @@ def quit_during_update(folder: Path, archive: Path) -> None:
 
 
 def window_check() -> int:
-    """``--window``: the CloseDesk window, opened for real (CI's window job, on Windows and macOS). Set up by the
+    """``--window``: the CloseDesk window, opened for real (CI's window job on Windows, and its mac job). Set up by the
     launcher, the shortcut made with ``--shortcut`` and read back, then the window opened three ways: as the shortcut
     runs it, onto a CloseDesk already open, and through the shortcut itself as a double-click opens it. Each time
     CloseDesk's page has to load in it, the window closes itself, and CloseDesk stops with it. Then Update now in the

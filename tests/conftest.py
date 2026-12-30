@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import copy
 import functools
 import io
 import os
 import shutil
 import socket
 import sqlite3
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,11 +15,14 @@ import pytest
 
 from openpyxl import Workbook
 
+from controller_inbox import cost_codes, store as store_module
 from controller_inbox.config import Settings
 from controller_inbox.demo import make_pdf
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.pipeline import ingest_demo
 from controller_inbox.store import Store
+from parts import pytest_addoption  # noqa: F401  (pytest finds --part and --seconds by it)
+from parts import pytest_configure as split_in_parts
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -62,7 +66,7 @@ def _isolated_env(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def _fresh_model_memory():
     """What a run learned about the loaded model, and the results kept to save time, must not leak between tests."""
-    from controller_inbox import cost_codes, local_llm, memo, semantic, sheet_preview, version
+    from controller_inbox import local_llm, memo, semantic, sheet_preview, version
 
     caches = (
         version._running,  # the version an app made by a test started as
@@ -128,6 +132,15 @@ def _no_table_finder_download(monkeypatch):
     monkeypatch.setattr(table_finder, "_session", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_wait_for_a_file_that_isnt_being_copied(monkeypatch):
+    """A reading of the folder pauses for a quarter of a second when a file is new, and looks at it again: every file a
+    test drops is, and nothing else writes to it. It looks twice all the same, one look right after the other."""
+    from controller_inbox import folder_mail
+
+    monkeypatch.setattr(folder_mail, "SETTLE_PROBE_SECONDS", 0)
+
+
 _connect = socket.create_connection
 
 
@@ -143,6 +156,154 @@ def _no_wait_for_the_model_server_that_isnt_there(monkeypatch):
     port, and a reading run asks before every email, so it is refused here without dialling: CloseDesk sees the same
     refusal it would."""
     monkeypatch.setattr(socket, "create_connection", _refused_at_once)
+
+
+_full_name, _addresses_of, _own_name = socket.getfqdn, socket.getaddrinfo, socket.gethostname()
+
+
+@functools.cache
+def _asked_once(ask, *question):
+    """The answer, or how it was refused: that takes as long."""
+    try:
+        return ask(*question), None
+    except OSError as error:
+        return None, error
+
+
+def _answer(ask, *question):
+    found, refused = _asked_once(ask, *question)
+    if refused is not None:
+        raise refused
+    return found
+
+
+def _full_name_asked_once(name=""):
+    return "localhost" if name in ("127.0.0.1", "localhost", "::1") else _answer(_full_name, name)
+
+
+def _own_addresses_asked_once(host, port, *args, **kwargs):
+    if host == _own_name and not kwargs:
+        return _answer(_addresses_of, host, port, *args)
+    return _addresses_of(host, port, *args, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _this_computers_name_is_looked_up_once(monkeypatch):
+    """GitHub's Macs take half a minute to answer what this computer is called on its network, and again each time: five
+    tests waited 13 minutes for it. It is really asked, but once, and the tests' own small servers, which ask it of
+    127.0.0.1 for nothing, are told at once."""
+    monkeypatch.setattr(socket, "getfqdn", _full_name_asked_once)
+    monkeypatch.setattr(socket, "getaddrinfo", _own_addresses_asked_once)
+
+
+# Opening a test's database reads its whole list of tables, every time: about half of all the tests' work. So what a run
+# or a page does for itself (Store.kept_open) is done for each test: a connection the store is finished with is used
+# again by its next question, and all are closed when the test ends. The mail, the saving and what others see are the
+# same. On Windows every connection is really opened and closed, as in use: there an open file can't be renamed or
+# deleted. GitHub's checks do the same on one Linux Python and for the browser tests: code that goes on using a database
+# it has closed is only caught that way. A file about the opening and closing itself, or about the database's files, says
+# ``pytestmark = pytest.mark.opens_for_real``. CLOSEDESK_TESTS_OPEN_FOR_REAL=1 does it for all.
+_REUSE = os.name != "nt" and not os.environ.get("CLOSEDESK_TESTS_OPEN_FOR_REAL")
+_connect_to_store = Store.connect
+_idle: list[_Idle] = []
+
+
+class _Idle(store_module._Kept):
+    """A store's connections nobody uses right now. They are only used again for the same file, as it was left, and
+    while a test hasn't changed how the store opens one."""
+
+    left: object = None
+
+    def take(self) -> sqlite3.Connection | None:
+        self.store._still_there()  # as before opening one
+        if self._as_it_is() != self.left:
+            self.close()
+            self._over = False
+        return super().take()
+
+    def put(self, conn: sqlite3.Connection) -> bool:
+        if conn.in_transaction:
+            return False
+        self.left = self._as_it_is()
+        return super().put(conn)
+
+    def _as_it_is(self) -> object:
+        try:
+            found = self.store.path.stat()
+        except OSError:
+            return None
+        return found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns, self.store._opened
+
+
+@contextmanager
+def _connect_again(store: Store):
+    kept = store_module._KEPT.get()
+    if not _REUSE or not store._begun or (kept is not None and kept.store is store):
+        with _connect_to_store(store) as conn:
+            yield conn
+        return
+    idle = store.__dict__.get("idle")
+    if idle is None:
+        idle = store.__dict__["idle"] = _Idle(store)
+        _idle.append(idle)
+    with ExitStack() as until_done:
+        token = store_module._KEPT.set(idle)
+        try:
+            conn = until_done.enter_context(_connect_to_store(store))
+        finally:
+            store_module._KEPT.reset(token)
+        yield conn
+
+
+Store.connect = _connect_again
+
+
+@pytest.fixture(autouse=True)
+def _connections_closed_with_the_test(request, monkeypatch):
+    if request.node.get_closest_marker("opens_for_real"):
+        monkeypatch.setitem(globals(), "_REUSE", False)
+        _close_idle()
+    yield
+    _close_idle()
+
+
+def _close_idle() -> None:
+    while _idle:
+        idle = _idle.pop()
+        idle.store.__dict__.pop("idle", None)
+        idle.close()
+
+
+class _BlankWorkbook:
+    """The cost-code workbook a new folder gets is the same each time, and nearly every test has a new folder: making it
+    and reading it back took a sixth of their time. It is really made and read once, by CloseDesk; a test after that
+    gets a copy of the file, and isn't made to read it again while it is still that file, byte for byte."""
+
+    def __init__(self) -> None:
+        self._make, self._read = cost_codes._write_template, cost_codes._read_workbook
+        self.made = b""
+        self.says_nothing = False  # as a workbook without a code in it does
+
+    def make(self, path: Path) -> None:
+        if self.made:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(self.made)
+        else:
+            self._make(path)
+            self.made = path.read_bytes()
+
+    def read(self, path: Path, book, seen, twice) -> None:
+        blank = bool(self.made) and path.stat().st_size == len(self.made) and path.read_bytes() == self.made
+        if blank and self.says_nothing:
+            return
+        before = copy.deepcopy((book, seen, twice))
+        self._read(path, book, seen, twice)
+        if blank:
+            self.says_nothing = before == (book, seen, twice)
+
+
+_blank = _BlankWorkbook()
+cost_codes._write_template, cost_codes._read_workbook = _blank.make, _blank.read
 
 
 AS_OF_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
@@ -356,8 +517,11 @@ def mail(store, settings):
 
 
 def pytest_configure(config):
-    """Under pytest-xdist each worker reads pictures on one core: RapidOCR's own choice is every core for each read,
-    so workers reading at once fought over them and each read took several times as long. It reads the same."""
+    """The part of the test files to run, if one was asked for (parts.py). And under pytest-xdist each worker reads
+    pictures on one core: RapidOCR's own choice is every core for each read, so workers reading at once fought over them
+    and each read took several times as long. It reads the same."""
+    split_in_parts(config)
+    config.addinivalue_line("markers", "opens_for_real: every connection to the database is opened and closed for real")
     if not os.environ.get("PYTEST_XDIST_WORKER"):
         return
     try:

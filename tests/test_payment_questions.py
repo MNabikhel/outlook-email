@@ -16,7 +16,7 @@ from controller_inbox.assistant import draft_reply
 from controller_inbox.digest import build_digest
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import DocumentType
-from helpers import PAGE
+from helpers import PAGE, in_time
 from pdffactory import Text, build_pdf
 
 TODAY = date(2026, 12, 21)
@@ -599,13 +599,16 @@ def test_an_invoice_named_by_its_number_alone_gets_the_box(drop, box, harbor, bo
 
 
 def test_a_long_email_is_read_quickly(store, settings, drop, box):
-    begun = time.perf_counter()
-    mail_words.asks_when_paid("Invoice", "when we can expect the invoice 1 and did we " * 5000)
-    mail_words.asks_when_paid("Invoice", "has the check for vp-2051 been what is the status of 5512 where are we on have 5513 " * 3000)
-    asked_numbers.read("invoices 5512, " * 14_000)
+    def read(times):
+        mail_words.asks_when_paid("Invoice", "when we can expect the invoice 1 and did we " * (times * 5))
+        mail_words.asks_when_paid("Invoice", "has the check for vp-2051 been what is the status of 5512 where are we on have 5513 " * (times * 3))
+        asked_numbers.read("invoices 5512, " * (times * 14))
+
+    in_time(read, 1000, 10)
+    begun = time.process_time()
     email = drop("Invoices", "When will these be paid? invoices " + " and ".join(f"55{n:03}" for n in range(900)))
     assert len(box(email)["lines"]) == payment_questions.MOST_LINES and "more they name" in box(email)["more"]
-    assert time.perf_counter() - begun < 20
+    assert time.process_time() - begun < 20
 
 
 def test_a_chaser_that_asks_to_be_told_is_no_bill_of_its_own(store, settings, drop, harbor):
