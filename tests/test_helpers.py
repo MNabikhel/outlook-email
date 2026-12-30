@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import sys
 import time
 
 import pytest
 
-from helpers import in_time, may_be_slow
+import helpers
+from helpers import fine_clock, in_time, may_be_slow
 
 
 @pytest.fixture
@@ -52,14 +52,21 @@ def test_what_runs_away_with_the_length_or_is_far_too_slow_fails(computer, secon
         in_time(work, 200_000, 2)
 
 
-@pytest.mark.parametrize("system, step", [("linux", 1e-7), ("win32", 1 / 64)])
-def test_only_what_runs_away_is_read_in_full(monkeypatch, system, step):
-    """Windows counts a program's working time in steps of 16 thousandths of a second, longer than a short reading. Each
-    reading here takes exactly as long as it says."""
-    now = [0.0]
-    monkeypatch.setattr(time, "process_time", lambda: now[0] // step * step)
-    monkeypatch.setattr(time, "perf_counter", lambda: now[0])
-    monkeypatch.setattr(sys, "platform", system)
+def test_the_clock_for_short_readings_moves_in_steps_far_shorter_than_one():
+    # Windows' usual one stands still for 16 thousandths of a second, and says it doesn't.
+    clock, steps = fine_clock(), []
+    for _ in range(5):
+        began = clock()
+        while (now := clock()) == began:
+            pass
+        steps.append(now - began)
+    assert 0 < min(steps) < 0.001
+
+
+@pytest.mark.parametrize("size", [120_000, 200_000, 400_000])
+def test_only_what_runs_away_is_read_in_full(monkeypatch, size):
+    now = [0.0]  # each reading takes exactly as long as it says
+    monkeypatch.setattr(helpers, "fine_clock", lambda: lambda: now[0])
 
     def evenly(words):
         now[0] += len(words) * 1e-6
@@ -67,6 +74,5 @@ def test_only_what_runs_away_is_read_in_full(monkeypatch, system, step):
     def runs_away(words):
         now[0] += len(words) * 1e-6 + (len(words) / 200_000) ** 2 * 5
 
-    for size in (120_000, 200_000, 400_000):
-        assert not may_be_slow("evenly", evenly, "x", size)
-        assert may_be_slow("runs away", runs_away, "x", size)
+    assert not may_be_slow("evenly", evenly, "x", size)
+    assert may_be_slow("runs away", runs_away, "x", size)
