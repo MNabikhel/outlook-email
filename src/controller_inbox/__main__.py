@@ -3,6 +3,7 @@ added at the end of the app's log first; and when the window's own start can't e
 a company's policy blocks, say), that is said in a message box, since there is no console to show it (app_log.py)."""
 
 import atexit
+import gc
 import sys
 
 from controller_inbox import app_log
@@ -24,12 +25,15 @@ def _end() -> None:
 if __name__ == "__main__":
     atexit.register(_end)  # before any other, so it comes last: what else is put away as CloseDesk ends still is
     app_log.write_at_end()
+    gc.disable()  # nothing that is loaded is garbage, and Python looked through it for some a hundred times over
     try:
         from controller_inbox.cli import main
     except Exception:
         if sys.argv[1:2] != ["app"]:
             raise
         raise SystemExit(app_log.cant_open()) from None
+    finally:
+        gc.enable()
     try:
         code = main()
     except SystemExit as done:

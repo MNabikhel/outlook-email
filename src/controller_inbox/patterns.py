@@ -1,8 +1,10 @@
 """Text patterns made ready the first time they are used. CloseDesk has more than a thousand, and making them all ready
-took most of the time it needs to open; the first page uses few of them."""
+took most of the time it needs to open; the first page uses few of them. And packages loaded the first time they are used
+(``module_when_used``): each is a hundred files to open, which a virus scanner looks at one by one."""
 
 from __future__ import annotations
 
+import importlib
 import re
 import sys
 import time
@@ -61,3 +63,35 @@ def make_ready(modules: Any = None, *, pause: float = 0.0005) -> int:
 def when_used(pattern: str, flags: int = 0) -> Any:
     """``re.compile``, put off until the pattern is first used: for those a module makes as it is loaded."""
     return _Pattern(pattern, int(flags))
+
+
+class _Module:
+    """Used as the package itself: what is asked of it, and set on it, is asked of and set on the package."""
+
+    __slots__ = ("_name",)
+
+    def __init__(self, name: str) -> None:
+        object.__setattr__(self, "_name", name)
+
+    @property
+    def __dict__(self) -> dict[str, Any]:
+        return vars(importlib.import_module(self._name))
+
+    def __getattr__(self, name: str) -> Any:
+        # Python itself sees to it that two threads asking at once load it once, and that both get it whole.
+        return getattr(importlib.import_module(self._name), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(importlib.import_module(self._name), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(importlib.import_module(self._name), name)
+
+    def __repr__(self) -> str:
+        return f"module_when_used({self._name!r})"
+
+
+def module_when_used(name: str) -> Any:
+    """``import name``, put off until something of it is first used: for a package that opening CloseDesk doesn't need.
+    Not for one a class here is made from, or that ``except`` names where anything else may go wrong first."""
+    return _Module(name)

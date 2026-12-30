@@ -421,7 +421,7 @@ _COLUMN_LABELS = tuple(when_used(label, re.IGNORECASE) for label, _under in _COL
 
 def _value_patterns(before: str) -> tuple[re.Pattern[str], ...]:
     """A value of each column, after ``before``: made once, as every file and email is read with them."""
-    return tuple(re.compile(before + "(" + under + r")(?![\w/]|[.,]\d)", re.IGNORECASE) for _label, under in _COLUMNS)
+    return tuple(when_used(before + "(" + under + r")(?![\w/]|[.,]\d)", re.IGNORECASE) for _label, under in _COLUMNS)
 
 
 _VALUE_NEXT = _value_patterns(r"[\s|]*")

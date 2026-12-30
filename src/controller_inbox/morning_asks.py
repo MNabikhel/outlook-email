@@ -8,13 +8,14 @@ import re
 from datetime import date
 
 from controller_inbox.bills_asked import NOT_COME
+from controller_inbox.patterns import when_used
 
 _START = r"^\W*(?:(?:and|so|ok|okay|hey|hi|morning)\W+)?"
 _END = r"(?:\s+(?:pls|plz|please))?\W*$"
 
 
 def _all_of(pattern: str) -> re.Pattern[str]:
-    return re.compile(_START + pattern + _END, re.IGNORECASE)
+    return when_used(_START + pattern + _END, re.IGNORECASE)
 
 
 _WHEN = r"(?P<when>today|tomorrow|this\s+week|next\s+week|this\s+month)"
