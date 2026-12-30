@@ -141,8 +141,9 @@ def test_the_answer_says_nothing_untrue_about_the_model(client, model, loaded):
 
 
 def test_without_the_address_the_chat_is_as_before(auto, loaded, model):
-    client = TestClient(web.create_app(auto, loaded))
-    _chat, events = _ask(client, "Summarize the Northwind email")
+    app = web.create_app(auto, loaded)
+    app.state.model_ready = None  # what else says how the model stands
+    _chat, events = _ask(TestClient(app), "Summarize the Northwind email")
     assert not _waits(events) and "The local model isn't running" in _text(events)
 
 
@@ -319,3 +320,14 @@ def test_a_note_to_be_written_is_no_vendor_that_bills_to_pay_doesnt_have(setting
 
     assert not bills_asked.none_of_theirs(loaded, settings, "Write a short note to my boss about what we owe", date(2026, 9, 22))
     assert "Bayview" in bills_asked.none_of_theirs(loaded, settings, "What do we owe Bayview?", date(2026, 9, 22))
+
+
+def test_what_gets_the_model_ready_says_how_it_stands(auto, loaded, model):
+    """The address the pages ask and the chat's waiting go by the same word, with nothing more to connect."""
+    from types import SimpleNamespace
+
+    app = web.create_app(auto, loaded)
+    app.state.model_ready = SimpleNamespace(view=lambda: {"state": "loading"})
+    client = TestClient(app)
+    _chat, events = _ask(client, "Summarize the Northwind email")
+    assert _waits(events)
