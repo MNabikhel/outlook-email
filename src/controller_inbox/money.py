@@ -75,8 +75,14 @@ _NAMED_SPACED = when_used(
 def with_commas(text: str) -> str:
     """The text with a sum's apostrophes or spaces written as commas, where it is one sum for certain: "12'480.00" is
     12,480.00, not 480.00, and "Total $3 200 due" is 3,200, not 3."""
-    text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
-    return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), _FRANCS.sub("CHF ", text))
+    # Each only where the sign it needs is there at all: nearly no text has the last two, and every figure is read through here.
+    if "$" in text:
+        text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
+    if "Fr." in text:
+        text = _FRANCS.sub("CHF ", text)
+    if "'" in text or "\u2019" in text:
+        text = _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), text)
+    return text
 
 
 def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | None:
