@@ -122,7 +122,7 @@ def test_a_question_for_the_model_waits_and_is_answered_in_its_place(client, mod
     token = _waits(events)
     assert token and _text(events), "what was looked up is there at once"
     assert events[-1]["type"] == "done"
-    assert _turns(client, chat_id)[1]["waiting"] == {"id": token, "state": "waiting"}
+    assert _turns(client, chat_id)[1]["waiting"] == {"id": token, "state": "waiting", "email_id": email.id}
     assert client.get("/api/state", headers=PAGE).json()["chat"] == {"waiting": 1, "answered": []}
     # Something else is asked meanwhile, in the same conversation.
     _ask(client, "Which bills are due this week?", chat_id)
@@ -180,7 +180,7 @@ def test_several_are_answered_oldest_first(client, model):
     model.state, model.active = "ready", True
     assert _until(lambda: client.get("/api/state", headers=PAGE).json()["chat"]["waiting"] == 0)
     assert [given.split("\n")[0] for given in model.given] == ["Summarize the Northwind email", "Draft a note about the audit", "Explain the retainer"]
-    assert [turn.get("late") for turn in _turns(client, first)] == [None, True, None, True]
+    assert [bool(turn.get("late")) for turn in _turns(client, first)] == [False, True, False, True]
     assert _turns(client, second)[1]["late"]
 
 

@@ -1329,13 +1329,22 @@
   function dayLine(turn) {
     if (turn.role !== "user" || !turn.at) return;
     const last = [...chatLog.querySelectorAll(".msg-day")].pop();
-    if (last && last.dataset.day === dayWord(turn.at)) return;
+    if (last && dayWord(last.dataset.at) === dayWord(turn.at)) return;
     const line = document.createElement("p");
     line.className = "msg-day";
-    line.dataset.day = dayWord(turn.at);
-    line.textContent = `${dayWord(turn.at)}, ${timeWord(turn.at)}`;
+    line.dataset.at = turn.at;
+    line.textContent = daySaid(turn.at);
     chatLog.append(line);
   }
+  const daySaid = (at) => `${dayWord(at)}, ${timeWord(at)}`;
+
+  /* The page is left open over midnight: "Today" above yesterday's question becomes "Yesterday". */
+  function sayDays() {
+    if (!chatLog) return;
+    for (const line of chatLog.querySelectorAll(".msg-day")) if (line.textContent !== daySaid(line.dataset.at)) line.textContent = daySaid(line.dataset.at);
+  }
+  setInterval(sayDays, 60000);
+  document.addEventListener("visibilitychange", sayDays);
 
   function renderTurn(turn, bubble) {
     const el = bubble || document.createElement("div");

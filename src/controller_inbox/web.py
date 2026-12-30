@@ -1492,7 +1492,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         turns = chats.shown_turns(store, chat_id)
         for turn in turns:
             if token := (turn.get("waiting") or {}).get("id"):
-                turn["waiting"] = {"id": token, "state": waiting.state_of(token)}
+                turn["waiting"] = {"id": token, "state": waiting.state_of(token), "email_id": turn["waiting"].get("email_id") or ""}
         return JSONResponse(
             {**found, "turns": turns, "files": chats.file_cards(store, chat_id), "answering": being_answered}
         )

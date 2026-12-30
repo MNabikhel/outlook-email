@@ -2442,6 +2442,7 @@ async function poll() {
   } finally {
     S.polling = false;
   }
+  chat.sayDays();
   chat.lookAtModel(); // also when CloseDesk didn't answer: the line doesn't go on saying it is ready
   const running = S.meta && S.meta.job.state === "running";
   clearTimeout(S.poll);

@@ -715,10 +715,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
         elements.set(turn, el);
         if (turn.role !== "user" || !turn.at || dayWord(turn.at) === day) return [el];
         day = dayWord(turn.at);
-        return [h("p", { class: "msg-day" }, chatWhen(turn.at)), el];
+        return [h("p", { class: "msg-day", dataset: { at: turn.at } }, chatWhen(turn.at)), el];
       })
     );
     log.scrollTop = log.scrollHeight;
+  }
+
+  /** The page is left open over midnight: "Today" above yesterday's question becomes "Yesterday". */
+  function sayDays() {
+    for (const line of log.querySelectorAll(".msg-day")) {
+      const said = chatWhen(line.dataset.at);
+      if (line.textContent !== said) line.textContent = said;
+    }
   }
 
   function renderScope() {
@@ -1479,6 +1487,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     lookAtModel: () => theModel.look(),
     modelKnown: () => Boolean(theModel.now()),
     tellAnswered,
+    sayDays,
     /** ``text`` goes in front of what is typed already, in place of what was put there before. */
     prefill(text) {
       open();

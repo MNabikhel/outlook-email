@@ -171,7 +171,7 @@ class Waiting:
         if model_failed(data) and turn.setdefault("tries", 0) < TRIES and not self.model_there():
             turn["tries"] += 1
             return
-        kept = {**data, "late": True}
+        kept = {**data, "late": token}
         if self._store.change_waiting(token, lambda _text, _data: (text, kept)):
             with self._lock:
                 self._told.append((time.monotonic(), {"id": token, "chat_id": turn["chat_id"], "question": turn["waiting"]["question"]}))
