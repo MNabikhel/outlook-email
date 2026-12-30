@@ -229,7 +229,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
     elif days[-1] < min(today, billing_period.month_last(month) + timedelta(days=monthly_bills.GRACE)) - timedelta(days=3):
         page["stops"] = f"The mail here ends {_short(days[-1])}. Read new mail to see who is missing after that."
     if page["waiting"] and page["over"]:
-        page["not_yet"] = _not_yet(page["waiting"], today)
+        page["not_yet"] = _not_yet(page["waiting"], today, days[-1])
     # A file nobody can place (from the scanner, a colleague, or dropped in) may be any of these bills.
     if page["expected"]:
         since = min(date.fromisoformat(row["due"]) for row in page["expected"]) - timedelta(days=15)
@@ -240,10 +240,15 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
         ][:5]
 
 
-def _not_yet(rows: list[dict[str, Any]], today: date) -> str:
+def _not_yet(rows: list[dict[str, Any]], today: date, read_to: date) -> str:
     """The month is over, and bills that haven't come aren't late enough to be called missing: said, so that nobody
-    reads that none is missing."""
+    reads that none is missing. When it is only that no mail was read since, that is the reason given."""
     one = len(rows) == 1
+    if any(row["late_unread"] for row in rows):
+        return (
+            f"{len(rows)} monthly bill{'' if one else 's'} {'isn' if one else 'aren'}'t in your mail yet: see Not due yet. "
+            f"The mail here ends {_short(read_to)}. Read new mail to see whether {'it' if one else 'they'} came."
+        )
     a_week = all((today - date.fromisoformat(row["due"])).days <= monthly_bills.GRACE for row in rows)
     late = "a week late" if a_week else "late enough to be called missing"  # a vendor often late has longer
     not_yet = "isn't" if one else "aren't"
@@ -290,7 +295,7 @@ def _expected_row(found: monthly_bills.Expected, today: date) -> dict[str, Any]:
         due=found.due.isoformat(), usual=f"usually here around {_short(found.due)}", why=found.why, what=what,
         refs=[one.id for one in found.based_on],
         earlier=[{"email_id": one.id, "label": (one.amount_label or "amount not read") if not found.statement else _short(one.day), "day": _short(one.day), "date": one.day.isoformat(), "number": one.number} for one in found.based_on],
-        names=sorted(found.names),
+        names=sorted(found.names), late_unread=found.unread,
     )
 
 
@@ -589,7 +594,7 @@ def view(page: dict[str, Any]) -> dict[str, Any]:
         "about": "Each sent a bill about once a month, at least three months running, and none was found this time. It may have come by post or on a website." if page["expected"] else "",
         "empty": page["too_little"] or ("" if page["stops"] else page["not_yet"] or "No monthly vendor is missing."), "unread": unread,
         "folds": [
-            _fold("waiting", "Not due yet", "Monthly vendors whose bill isn't late yet.", page["waiting"]),
+            _fold("waiting", "Not due yet", "Monthly vendors whose bill isn't late yet, going by the mail read so far.", page["waiting"]),
             _fold("unsure", "Couldn't tell", "Their bill may be here: each says why.", page["unsure"]),
             _fold("statements", "Statements not here", "Vendors who send a statement every month, and no monthly bill.", page["statements"]),
         ],
