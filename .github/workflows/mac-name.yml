@@ -1,0 +1,28 @@
+name: mac-name
+# Only to time how a Mac looks up its own name; removed again on this branch.
+on:
+  push:
+    branches: [claude/checks-faster]
+    paths: [.github/workflows/mac-name.yml]
+jobs:
+  ask:
+    runs-on: macos-15-intel
+    timeout-minutes: 6
+    steps:
+      - name: Time it
+        run: |
+          cat > ask.py <<'P'
+          import socket, sys, time
+          name = socket.gethostname()
+          def took(what, ask):
+              began = time.monotonic()
+              try: said = ask()
+              except OSError as error: said = repr(error)
+              print(sys.argv[1], what, round(time.monotonic() - began, 1), str(said)[:150], flush=True)
+          took("getfqdn " + name, socket.getfqdn)
+          took("getaddrinfo", lambda: socket.getaddrinfo(name, None))
+          P
+          sudo sh -c 'hostname closedesk-mac; echo "127.0.0.1 closedesk-mac" >> /etc/hosts'
+          python3 ask.py plain-v4
+          sudo sh -c 'echo "::1 closedesk-mac" >> /etc/hosts'
+          python3 ask.py plain-v4-v6
