@@ -10,7 +10,9 @@ nothing wrong. A note on an ordinary bill teaches people to stop reading it, so 
   bills are never alike is never "unusual".
 - A bill that says itself why it is another amount (a deposit, a yearly fee, two months at once) needs no note. Only
   what is said of the bill counts (``_of_the_bill``), not "Our office is closed Monday", and only for as much as it can
-  explain (``_SORTS``): two months are not ten times a month.
+  explain (``_SORTS``): two months are not ten times a month. A sentence of news ("Maria has taken over from Steve") says
+  nothing of what a bill is for (``_what_for``).
+- Each bill counts once. A letter that asks for the rest of one, or for it with a late fee, is not another bill.
 
 Mail held as possible payment fraud is neither compared nor compared with, nor is mail that passes it on. A bill whose
 number such mail names is no ground to call another one usual, whoever sent it."""
@@ -39,7 +41,7 @@ from controller_inbox.store import Store, invoice_key
 log = logging.getLogger(__name__)
 
 ENOUGH = 4  # so many earlier bills say what is usual
-MOST = 24  # that a bill is compared with, the latest
+MOST = 60  # that a bill is compared with, the latest: a year of weekly ones, or it would never be known what a year brings
 LONG_AGO = 400  # days: a year, and the bill of the same month
 ABOUT_THE_SAME = 1.12  # the highest over the lowest, of a vendor that always bills about the same
 STEADY = 1.3  # how far over the highest (or under the lowest) is far, for such a vendor
@@ -52,8 +54,9 @@ MANY_BUT_ONE = 8  # that one bill far off can be left out of
 HARDLY = 1.5  # the highest over the lowest, of a vendor whose bills hardly differ
 SO_MANY_MORE = 2.75  # times: a steady vendor's bill for so many more hours or seats is said, though it says how many
 SMALL = 75  # a difference of less than this is nobody's question
+LATE_FEE = 1.25  # times: what a bill comes to at most with a late fee on it
 SAME_BILL = 20  # days within which a second bill with the same number, or the same words, is the first again
-MOST_READ = 60  # of one vendor's latest emails
+MOST_READ = 90  # of one vendor's latest emails
 MOST_DRAWN = 24
 MOST_TEXT = 20_000  # characters of a bill read
 NEW_WORDS = 3  # that the earlier bills don't have: it is for something else
@@ -103,13 +106,26 @@ _SEASONS = (
 )
 # A sentence that is about the vendor or the reader, not about what is billed: "Our office is closed Monday", "Join us".
 _TALK = when_used(
-    r"\b(?:we\s+hope|hope\s+(?:you|this|all|everyone|to)|hoping|wish(?:es|ing)?|thanks?|thankful|appreciate|enjoy|welcome|proud|sorry|apologi[sz]\w{1,3}|pleased|glad|happy|looking\s+forward|look\s+forward|linkedin|instagram|facebook|twitter|youtube|newsletter|web\s?site|webinar|mailing\s+address"
+    r"\b(?:we\s+hope|hope\s+(?:you|your|this|the|all|everyone|to)|congratulations|hoping|wish(?:es|ing)?|thanks?|thankful|appreciate|enjoy|welcome|proud|sorry|apologi[sz]\w{1,3}|pleased|glad|happy|looking\s+forward|look\s+forward|linkedin|instagram|facebook|twitter|youtube|newsletter|web\s?site|webinar|mailing\s+address"
     r"|(?:account|sales|project|office)\s+(?:manager|rep(?:resentative)?)|did\s+you\s+know|(?:join|follow|call|visit|contact|reach|email|write|tell|find|like|with|for|at|to|from)\s+us"
     r"|our\s+(?:\w{1,20}\s+){0,2}(?:offices?|web|site|team|staff|events?|address|hours|customers|clients|family|company|name|phone|number|page|blog|app|portal|training|courses?|classes|catalog(?:ue)?|store|shop|showroom|holidays?|party|picnic|open\s+house|anniversary|warehouse|system)"
-    r"|offices?\s+(?:is|are|will\s+be|hours)|(?:approved|prepared)\s+by|ship(?:ped)?\s+via|remit(?:tance)?\s+to|sent\s+from\s+my|certified\s+(?:small|woman|women|minority|veteran|by)|licensed\s+(?:and|&)|we\s+(?:value|now|accept|no\s+longer\s+(?:accept|take)|moved|have\s+moved|have\s+a\s+new|are\s+(?:moving|hiring|closed|open)|will\s+be\s+(?:closed|open)|can)|you\s+can"
+    r"|offices?\s+(?:is|are|will\s+be|hours)|(?:approved|prepared)\s+by|ship(?:ped)?\s+via|remit(?:tance)?\s+to|sent\s+from\s+my|certified\s+(?:small|woman|women|minority|veteran|by)|licensed\s+(?:and|&)|we\s+(?:value|now|accept|no\s+longer\s+(?:accept|take)|(?:have\s+)?(?:(?:also|just|now|recently|finally)\s+)?moved|have\s+a\s+new|are\s+(?:moving|hiring|closed|open)|will\s+be\s+(?:closed|open)|can)|you\s+can"
     r"|please\s+(?:\w{2,12}ly\s+)?(?:call|contact|send|remit|visit|update|let|make|mail|e-?mail|see|find|feel|reach|join|do\s+not|don['’]t|reply|respond|use|pay|allow|share|refer|submit|direct|forward|be\s+advised|disregard))\b", re.I)
 _CHARGED = when_used(
     r"[$\u20ac\u00a3]\s?\d|\b(?:invoiced?|bill(?:s|ed|ing)?|charg(?:e|es|ed|ing)|cover(?:s|ed|ing)?|includ(?:e|es|ed|ing)|fees?|rates?|pric(?:e|es|ing)|rent|amounts?|costs?|(?<!direct )deposit|retainer|premium|installed|ordered|change\s+order|(?:two|three|four|five|six|twelve|\d{1,2})\s+months)\b", re.I)
+# What could be bought besides: "Refer a friend and you both get $50 off", "Ask us about our spring plans, from $99".
+_OFFER = when_used(r"\b(?:refer\s+(?:a|your)\s+friends?|(?:ask|call|contact|talk\s+to|e-?mail)\s+(?:us\s+)?(?:about|for)\s+(?:our|a|an)|special\s+offers?|limited[ -]time|save\s+up\s+to|get\s+[$\u20ac\u00a3]?\d{1,5}%?\s+off)\b", re.I)
+# A whole sentence, not a line that names a thing ("Office move and furniture assembly"): it says of someone or something
+# that it is or does something, or tells the reader to.
+_TELLS = when_used(
+    r"\b(?:is|are|am|was|were|has|have|had|will|would|can|could|makes?|says?|ends?|opens?|starts?|went|got|you|we|he|she|they|our|there['\u2019]s|it['\u2019]s|\w{1,20}['\u2019](?:re|ve|ll))\b"
+    r"|(?<!\w)[^\W\d_]{2,20}\s+(?:\w{3,20}ly\s+)?[^\W\d_]{2,20}ed\s+(?:in|on|at|to|the|a|an|us|from|for|with|by|off|out|his|her|their)\b"
+    r"|^\W{0,5}(?:remember|beware|please|safe\s+travels|watch|don['\u2019]t|mark|check|stay|come|look|stop|be|note|see)\b", re.I)
+# What was done for the reader, in a sentence: "We replaced the pump on the roof".
+_WORK = when_used(
+    r"^\W{0,5}[^\W\d_]{2,20}ed\s|\b(?:(?:re|un)?(?:paired|placed|built|wired|painted|sealed|clogged|loaded|stored|tiled|plastered|carpeted|roofed)|installed|fixed|cleaned|delivered|removed|hauled|mowed|trimmed|planted|felled|cut\s+down"
+    r"|tested|inspected|serviced|cleared|jetted|pumped|emptied|patched|drained|treated|sprayed|assembled|supplied|provided|performed|completed|finished|designed|printed|translated|catered|photographed|filmed|edited|drafted|prepared|filed|dug|poured|laid"
+    r"|swapped|handled|hung|put\s+in|(?:took|taken)\s+(?:down|out|apart|away)|drew\s+up|set\s+up|your\s+(?:\w{1,20}\s+){1,4}(?:was|were)\s+\w{2,20}ed|visits?|(?:the|this|extra|your)\s+(?:work|job)|worked)\b", re.I)
 _ONLY_IF = when_used(r"\b(?:if|unless|should\s+you|in\s+case)\b", re.I)
 _CAN_COME = when_used(r"\b(?:may|might|can|will|would|appl(?:y|ies))\b", re.I)
 _WRAPPED = when_used(r"(?<=[a-z,])[ \t]*\r?\n[ \t]*(?=[a-z])")
@@ -140,6 +156,7 @@ class Charge:
     replaces: frozenset[str] = frozenset()  # the numbers it says it takes the place of
     whole: float = 0.0  # what the bill came to before a payment it takes off (``whole_of``); 0: it takes none off
     season: float = 0.0  # how many times over the season alone can explain (``_SEASONS``)
+    unread: bool = False  # it has a number and no sum that could be read: another bill of theirs, which only the words go by
     usual: bool = True  # it can stand for what is usual
     passed: bool = False  # it would, but a colleague passed it on: who sent it isn't known
     doubted: bool = False  # held mail names its number: it is compared, but no other bill with it
@@ -157,7 +174,7 @@ def _of_the_bill(text: str) -> str:
     for one in _SENTENCE.split(_WRAPPED.sub(" ", text[:MOST_TEXT])):
         if condition := _ONLY_IF.search(one):
             one = "" if _CAN_COME.search(one) else one[: condition.start()]
-        if one.strip() and (not _TALK.search(one) or _CHARGED.search(one)):
+        if one.strip() and not _OFFER.search(one) and (not _TALK.search(one) or _CHARGED.search(one)):
             kept.append(one)
     return "\n".join(kept)
 
@@ -169,6 +186,12 @@ def sorts_of(text: str) -> frozenset[str]:
 
 def season_of(text: str) -> float:
     return next((times for words, times in _SEASONS if words.search(text[:MOST_TEXT])), 0.0)
+
+
+def _what_for(text: str) -> str:
+    """The lines and sentences that can name what a bill is for: a sentence only when it speaks of a charge or of work done.
+    "Maria has taken over from Steve on the front desk" is news, however many new words it brings."""
+    return "\n".join(one for one in _of_the_bill(text).split("\n") if len(one.split()) < 4 or _CHARGED.search(one) or _WORK.search(one) or not _TELLS.search(one))
 
 
 _WORD = when_used(r"[^\W\d_]{4,24}")
@@ -188,7 +211,7 @@ _SO_MANY = when_used(r"(?<![\w.,$\u20ac\u00a3/-])([2-9]|1[0-2])(?:-day\b|\s(?!(?
 
 
 def words_of(text: str) -> frozenset[str]:
-    return frozenset(word for word in map(str.casefold, _WORD.findall(_of_the_bill(text))) if word not in _NO_WORDS)
+    return frozenset(word for word in map(str.casefold, _WORD.findall(_what_for(text))) if word not in _NO_WORDS)
 
 
 def parts_of(text: str, amount: float) -> frozenset[float]:
@@ -241,10 +264,38 @@ def far(low: float, high: float, *, year: bool, many: bool) -> float:
     return max(STEADY, min(differ, BEYOND_ANY) if many else differ)
 
 
+_number = lru_cache(maxsize=8_000)(invoice_key)
+
+
+def _asks_for(one: Charge, first: Charge) -> bool:
+    """Whether a later mail only asks for ``first``, of the same number: for what a payment left of it ("Total $1,200.00,
+    paid $700.00, balance due $500.00"), or for it with a late fee. It is no bill of its own, however long after it comes."""
+    if not (one.number and first.number and one.id != first.id and one.currency == first.currency and (one.day, one.received_at) > (first.day, first.received_at) and _number(one.number) == _number(first.number)):
+        return False
+    if one.unread:
+        return True
+    if one.whole:
+        return one.whole in (first.amount, first.whole)
+    if one.amount < first.amount:
+        return "rest" in one.sorts - first.sorts
+    return first.amount < one.amount <= first.amount * LATE_FEE and "late" in one.sorts - first.sorts
+
+
+def _bills_only(every: Iterable[Charge]) -> list[Charge]:
+    """Without the mails that only ask for an earlier bill that is here too: that bill stands for them."""
+    every = list(every)
+    numbered: dict[str | None, list[Charge]] = {}
+    for one in every:
+        if one.number:
+            numbered.setdefault(_number(one.number), []).append(one)
+    return [one for one in every if not one.number or not any(_asks_for(one, other) for other in numbered[_number(one.number)])]
+
+
 def _again(one: Charge, first: Charge) -> bool:
     """Whether a later bill is ``first`` again, or takes its place."""
     if one.number and first.number:
-        return invoice_key(first.number) in one.replaces or invoice_key(one.number) == invoice_key(first.number) and (one.amount == first.amount or (one.day - first.day).days <= SAME_BILL)
+        return (_number(first.number) in one.replaces
+                or _number(one.number) == _number(first.number) and (one.amount == first.amount or (one.day - first.day).days <= SAME_BILL or _asks_for(one, first)))
     return bool(one.said) and one.said == first.said and one.amount == first.amount and (one.day - first.day).days <= SAME_BILL
 
 
@@ -256,15 +307,19 @@ def _alike(bill: Charge, other: Charge) -> bool:
 
 
 def before(bill: Charge, every: Iterable[Charge]) -> list[Charge]:
-    """The earlier bills one is to be compared with, the latest first and each once: a corrected bill stands for the one
-    it corrects. None of the same bill sent before."""
+    """The earlier bills one is to be compared with, the latest first and each once, ``MOST`` at most: a corrected bill
+    stands for the one it corrects, and a bill for the letters that ask for it. None of the same bill sent before. What is
+    left of one that isn't here is not what they billed, unless they take a payment off most of theirs."""
     found: list[Charge] = []
-    for one in sorted(every, key=lambda one: (one.day, one.received_at, one.key), reverse=True):
+    for one in sorted(_bills_only(every), key=lambda one: (one.day, one.received_at, one.key), reverse=True):
         if one.id == bill.id or (one.day, one.received_at) >= (bill.day, bill.received_at) or (bill.day - one.day).days > LONG_AGO:
             continue
         if _alike(bill, one) and not _again(bill, one) and not any(_again(later, one) for later in found):
             found.append(one)
-    return found
+            if len(found) == MOST:
+                break
+    whole = [one for one in found if not one.whole]
+    return found if bill.whole or len(whole) * 2 <= len(found) else whole
 
 
 def compared(bill: Charge, every: Iterable[Charge]) -> list[Charge]:
@@ -274,7 +329,6 @@ def compared(bill: Charge, every: Iterable[Charge]) -> list[Charge]:
     earlier = before(bill, every)
     if len(earlier) < ENOUGH:
         return []
-    earlier = earlier[:MOST]
     apart = sorted((later.day - one.day).days for later, one in zip(earlier, earlier[1:]))
     if (bill.day - earlier[0].day).days > max(NEW_START, 3 * apart[len(apart) // 2]):
         return []
@@ -406,17 +460,19 @@ def _read(store: Store, settings: Settings, email: EmailRecord, near: Any, ours:
     own, found = bills._brought(store, email, came, near=near)
     out = []
     for one in found:
-        if not one.amount:
+        if not one.amount and (one.amount is not None or not one.number):
             continue
         bill = bills._bill(own, one, came, came, settings, ours, sent)
+        if (unread := one.amount is None) and not bill["counted"]:
+            continue
         text = f"{own.subject or ''}\n{one.text}"
-        surely = bill["counted"] and one.amount > 0 and not (bill["pay_app"] or bill["_part"] or bill["caution"] or bill["check"] or bill["_asks"] or bill["_statement"] or _UNSURE.search(bill["note"]))
+        surely = bill["counted"] and (one.amount or 0) > 0 and not (bill["pay_app"] or bill["_part"] or bill["caution"] or bill["check"] or bill["_asks"] or bill["_statement"] or _UNSURE.search(bill["note"]))
         account = monthly_bills._accounts_in(text[:MOST_TEXT].casefold())
         out.append((bill["vendor_key"], Charge(
-            id=email.id, key=one.key, day=came, received_at=email.received_at or "", amount=one.amount, currency=bill["currency"], amount_label=bill["amount_label"], number=one.number,
+            id=email.id, key=one.key, day=came, received_at=email.received_at or "", amount=one.amount or 0.0, currency=bill["currency"], amount_label=bill["amount_label"], number=one.number,
             prints=vendors.plain(bill["prints"]), customer=bill["_for"], account=one.account or (account.pop() if len(account) == 1 else ""),
-            sorts=sorts_of(text[:MOST_TEXT]), words=words_of(text), parts=parts_of(text, one.amount), numbers=numbers_of(text), counts=counts_of(text), said=bill["_sha256"] or bill["_said"], replaces=bill["_replaces"],
-            whole=whole_of(text, one.amount), season=season_of(text), usual=surely and not bill["via"], passed=surely and bool(bill["via"]),
+            sorts=sorts_of(text[:MOST_TEXT]), words=words_of(text), parts=parts_of(text, one.amount or 0.0), numbers=numbers_of(text), counts=counts_of(text), said=bill["_sha256"] or bill["_said"], replaces=bill["_replaces"],
+            whole=whole_of(text, one.amount) if one.amount else 0.0, season=season_of(text), unread=unread, usual=surely and not bill["via"], passed=surely and bool(bill["via"]),
         )))
     return tuple(out)
 
@@ -547,9 +603,9 @@ def _say(count: int) -> str:
 
 def _others(bill: Charge, earlier: list[Charge], every: list[Charge]) -> bool:
     """Whether the vendor sent bills among these that weren't compared: another customer's or account's, one that a
-    colleague passed on. The reader may count them. Not a copy of one that was."""
+    colleague passed on, one whose sum couldn't be read. The reader may count them. Not a copy of one that was."""
     return any(
-        not _alike(bill, one) and earlier[-1].day <= one.day <= bill.day and not any(_again(one, other) or _again(other, one) for other in (*earlier, bill))
+        (one.whole and one not in earlier and (one.day, one.received_at) < (bill.day, bill.received_at) or not _alike(bill, one)) and earlier[-1].day <= one.day <= bill.day and not any(_again(one, other) or _again(other, one) for other in (*earlier, bill))
         for one in every if one.id != bill.id
     )
 
@@ -573,7 +629,7 @@ def said(bill: Charge, every: list[Charge], today: date) -> dict[str, Any] | Non
         return None
     amounts = [one.amount for one in earlier]
     low, high = (fmt_money(amount, symbol=symbol_for(bill.currency)) for amount in (min(amounts), max(amounts)))
-    since = [one for one in before(bill, every)[:MOST] if one.day >= earlier[-1].day]
+    since = [one for one in before(bill, every) if one.day >= earlier[-1].day]
     left_out = [one for one in since if one not in earlier]
     like = " like it" if _others(bill, since, every) else ""
     if left_out:
@@ -601,7 +657,7 @@ def picture(store: Store, settings: Settings, key: str, today: date) -> dict[str
     are fewer than three to see. One that held mail names isn't drawn as if it were theirs for certain, nor one a colleague
     passed on: the line says so."""
     all_of = [one for one in charged(store, settings, key) if one.day <= today]
-    every = [one for one in all_of if one.usual and not one.doubted]
+    every = _bills_only(one for one in all_of if one.usual and not one.doubted)
     every.sort(key=lambda one: (one.day, one.received_at, one.key), reverse=True)
     once: list[Charge] = []
     for one in every:
@@ -615,10 +671,11 @@ def picture(store: Store, settings: Settings, key: str, today: date) -> dict[str
     low = min(one.amount for one in shown)
     apart: list[Charge] = []
     for one in all_of:
-        if (one.passed or one.usual and one.doubted) and one.day >= shown[0].day and not any(_again(one, other) or _again(other, one) for other in (*once, *apart)):
+        if (one.passed or one.unread or one.usual and one.doubted) and one.day >= shown[0].day and not any(_again(one, other) or _again(other, one) for other in (*once, *apart)):
             apart.append(one)
     why = " or ".join(part for part, some in (("held mail names it" if len(apart) == 1 else "held mail names them", any(one.doubted for one in apart)),
-                                              ("a colleague passed it on" if len(apart) == 1 else "a colleague passed them on", any(not one.doubted for one in apart))) if some)
+                                              ("its sum couldn't be read" if len(apart) == 1 else "their sum couldn't be read", any(one.unread and not one.doubted for one in apart)),
+                                              ("a colleague passed it on" if len(apart) == 1 else "a colleague passed them on", any(one.passed and not one.doubted for one in apart))) if some)
     left = f" {_say(len(apart)).capitalize()} more {'is' if len(apart) == 1 else 'are'} not drawn: {why}." if apart else ""
     money = lambda amount: fmt_money(amount, symbol=symbol_for(shown[0].currency))  # noqa: E731
     span = f"all {money(top)}" if low == top else f"from {money(low)} to {money(top)}"

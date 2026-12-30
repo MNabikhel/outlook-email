@@ -109,6 +109,30 @@ def test_an_odd_line_doesnt_hide_ten_times_the_amount():
         assert noted(bill(7800.0, text=f"Monthly office cleaning\n{text}"), monthly(*[780.0] * 8))
 
 
+NEWS = [
+    "Maria has taken over from Steve on the front desk.", "We have also moved to a new building down the road.", "Tom retired in June after 31 years with the company.", "Watch out for ice on the steps this week.",
+    "Parking behind the building is limited while the lot is repaved.", "Our bank asked us to remind everybody to shred old checks.", "P.S. Congratulations on the new baby!", "The crew really enjoyed the donuts!",
+    "Voting for Small Business of the Year ends Friday.", "Beware of scammers pretending to be from this company.",
+    "Refer a friend and you both get $50 off.", "Ask us about our new spring service plans, from $99.",
+]
+
+
+@pytest.mark.parametrize("text", NEWS)
+def test_a_sentence_of_news_says_nothing_of_what_a_bill_is_for(text):
+    plain, some = monthly(*[1290.0] * 10), [bill(1290.0, 30 * n, id=f"e{n}", number=f"A-{n}", text="Monthly office cleaning" + (f"\n\n{NEWS[n % 7]}" if n % 2 else "")) for n in range(1, 11)]
+    for amount in (1920.0, 2900.0, 9000.0):
+        one = bill(amount, text=f"Monthly office cleaning\nTotal due: ${amount:,.2f}\n\n{text}")
+        assert noted(one, plain) and noted(one, some)
+
+
+@pytest.mark.parametrize("text", [
+    "We replaced the water heater and hauled away the old one.", "Emptied the grease trap and jetted the kitchen line.", "Our crew repaired the roof over the loading dock.", "This invoice is for the holiday lights along the canopy.",
+    "New galvanized pipe for the boiler room.", "We took down the old sign and hung the new one.", "Carpets were cleaned on both floors.",
+])
+def test_a_sentence_of_work_done_still_does(text):
+    assert not noted(bill(3100.0, text=text), monthly(*[780.0] * 8))
+
+
 def test_the_first_winter_of_a_gas_bill_is_no_surprise_but_ten_times_it_is():
     summer = monthly(38.5, 39.1, 38.2, 40.0, text="Natural gas service")
     assert not noted(bill(265.0, text="Natural gas service"), summer) and noted(bill(2650.0, text="Natural gas service"), summer)
@@ -190,6 +214,14 @@ def test_a_corrected_bill_and_one_sent_again_count_once():
     wrong = bill(12000.0, 6, id="wrong", number="A-50")
     right = bill(1200.0, 2, number="A-51", replaces=frozenset({usual.invoice_key("A-50")}))
     assert not noted(right, [*history(*[1200.0] * 6), wrong])
+
+
+def test_a_weekly_vendors_bills_go_back_a_year_too():
+    weekly = [640.0 + 37 * n % 90 for n in range(60)]
+    assert usual.said(bill(1980.0), history(*weekly, every=7, last=7), TODAY)["line"] == "$1,980.00. The last 57 were between $642.00 and $729.00."
+    assert not noted(bill(1980.0), history(*weekly[:24], every=7, last=7)), "half a year of them: what the rest brings isn't known"
+    summer = [*[700.0 + n % 9 * 10 for n in range(26)], *[200.0 + n % 5 * 10 for n in range(26)]]
+    assert not noted(bill(700.0), history(*summer, every=7, last=7)), "as much as they billed last summer"
 
 
 # Through the real mail ----------------------------------------------------------------------------------------------
@@ -380,3 +412,53 @@ def test_two_that_ask_at_once_read_a_vendor_once(store, ours, monkeypatch):  # n
     with ThreadPoolExecutor(2) as both:
         assert len({line for line in both.map(lambda _n: notes(store, ours)["SE-2240"], range(2))}) == 1
     assert len(read) == len(set(read)) == 7
+
+
+def letter(store, settings, number, days, left, paid="", whole="1,200.00", subject="", body=""):
+    return mail(store, settings, number, days=days, subject=subject or f"Invoice {number} - remaining balance",
+                body=body or f"Thank you for your part payment.\n\nInvoice {number}\nInvoice total: ${whole}\nPaid: ${paid}\nBalance due: ${left}\n\nThe balance is due by 10/05/2026.")
+
+
+@pytest.mark.parametrize("later", [9, 25])
+def test_a_letter_for_the_rest_of_a_bill_isnt_what_they_billed(store, ours, later):  # noqa: F811
+    months(store, ours, 6)
+    store.set_done(letter(store, ours, "SE-1003", 90 - later, "500.00", "700.00").id, True)
+    mail(store, ours, "SE-2240", "2,400.00")
+    assert notes(store, ours) == {"SE-2240": "$2,400.00. The last six were all $1,200.00."}
+    assert usual.picture(store, ours, SUMMIT, TODAY)["line"].startswith("7 bills") and usual.picture(store, ours, SUMMIT, TODAY)["line"].endswith("from $1,200.00 to $2,400.00.")
+
+
+def test_the_rest_of_a_bill_that_isnt_here_is_left_out_and_not_counted(store, ours):  # noqa: F811
+    months(store, ours, 6)
+    store.set_done(letter(store, ours, "SE-900", 65, "500.00", "700.00").id, True)
+    mail(store, ours, "SE-2240", "2,400.00")
+    assert notes(store, ours) == {"SE-2240": "$2,400.00. The last six like it were all $1,200.00."}
+
+
+def test_a_vendor_that_takes_a_payment_off_every_bill_is_compared_by_what_it_asks():
+    earlier = history(*[800.0] * 6, whole=1000.0)
+    assert usual.said(bill(8000.0), earlier, TODAY)["line"] == "$8,000.00. The last six were all $800.00."
+
+
+def test_a_late_fee_on_a_bill_makes_no_other_bill(store, ours):  # noqa: F811
+    def late(number, days):
+        email = letter(store, ours, number, days, "", subject=f"Past due: invoice {number}", body=f"Invoice {number} is past due and a finance charge of $18.00 was added.\n\nAmount due: $1,218.00\nDue date: 10/05/2026")
+        store.set_done(email.id, True)
+
+    months(store, ours, 3)
+    late("SE-1000", 63)
+    mail(store, ours, "SE-2240", "3,900.00")
+    assert notes(store, ours) == {"SE-2240": None}, "three bills of theirs, one asked for twice"
+    months(store, ours, 4)
+    late("SE-1000", 93)
+    assert notes(store, ours) == {"SE-2240": "$3,900.00. The last four were all $1,200.00."}
+
+
+def test_a_bill_whose_sum_couldnt_be_read_isnt_passed_over_in_silence(store, ours):  # noqa: F811
+    months(store, ours, 5)
+    unread = mail(store, ours, "SE-1900", days=45, body="Invoice SE-1900 is ready. Please log in to the portal to see the amount.")
+    assert bills.of_one(store, ours, unread, TODAY)[0]["amount"] is None
+    store.set_done(unread.id, True)
+    mail(store, ours, "SE-2240", "4,900.00")
+    assert notes(store, ours) == {"SE-2240": "$4,900.00. The last five like it were all $1,200.00."}
+    assert usual.picture(store, ours, SUMMIT, TODAY)["line"].endswith("One more is not drawn: its sum couldn't be read.")

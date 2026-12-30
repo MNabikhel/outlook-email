@@ -536,7 +536,7 @@ def _those_noted(store: Store, settings: Settings, rows: list[dict[str, Any]], v
     out.rows = fits
     for row in fits:
         every = usual.charged(store, settings, row["vendor_key"], row["id"])
-        out.compared += [one.id for mine in every if mine.ref == (row["id"], row["key"]) for one in usual.before(mine, every)[: usual.MOST]]
+        out.compared += [one.id for mine in every if mine.ref == (row["id"], row["key"]) for one in usual.before(mine, every)]
 
 
 def _with_line(row: dict[str, Any], line: str) -> str:
@@ -571,7 +571,7 @@ def _each_compared(store: Store, settings: Settings, rows: list[dict[str, Any]],
             found["not"].append((row, "It compares a vendor's ordinary bills whose sum is sure, each once: not a copy, a credit, a pay application or a reminder."))
             continue
         note = row["unusual"] or usual.said(mine, every, today)  # one marked done or long past due has none on the page
-        earlier = usual.before(mine, every)[: usual.MOST]
+        earlier = usual.before(mine, every)
         out.compared += [one.id for one in earlier]
         if note:
             found["above" if note["above"] else "below"].append((row, note["line"]))
