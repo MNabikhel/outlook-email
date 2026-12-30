@@ -10,8 +10,8 @@
     String(text ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
   /* One line at the bottom of the page, gone after ``ms``. With ``undo`` it has a button that takes back what it says,
-     and one to put it away: it stays while the pointer or the keyboard is on it. */
-  function toast(message, ms = 3500, undo = null) {
+     and one to put it away: it stays while the pointer or the keyboard is on it. With ``show`` that button is Show. */
+  function toast(message, ms = 3500, undo = null, show = null) {
     const box = $("#toast");
     if (!box) return;
     const go = () => (box.hidden = true);
@@ -22,7 +22,8 @@
     const said = document.createElement("span");
     said.textContent = said.title = message;
     box.replaceChildren(said);
-    if (undo) {
+    const acts = undo || show;
+    if (acts) {
       const button = (words, label, act) => {
         const el = document.createElement("button");
         el.type = "button";
@@ -32,16 +33,18 @@
         return el;
       };
       // z presses it too (below), and it says so.
-      const taken = button("Undo ", "", undo);
-      const key = document.createElement("kbd");
-      key.textContent = "z";
-      key.setAttribute("aria-hidden", "true");
-      taken.setAttribute("aria-keyshortcuts", "z");
-      taken.append(key);
+      const taken = button(undo ? "Undo " : "Show", "", acts);
+      if (undo) {
+        const key = document.createElement("kbd");
+        key.textContent = "z";
+        key.setAttribute("aria-hidden", "true");
+        taken.setAttribute("aria-keyshortcuts", "z");
+        taken.append(key);
+      }
       box.append(taken, button("×", "Dismiss", () => {}));
     }
-    box.onpointerenter = box.onfocusin = undo && (() => clearTimeout(toast.timer));
-    box.onpointerleave = box.onfocusout = undo && (() => wait(3000));
+    box.onpointerenter = box.onfocusin = acts && (() => clearTimeout(toast.timer));
+    box.onpointerleave = box.onfocusout = acts && (() => wait(3000));
     box.hidden = false;
     wait(ms);
   }
@@ -1094,6 +1097,7 @@
   let making = null; // that new conversation, on its way
   let missed = false; // something was asked or added in another window while this one was busy: look again after
   let lookTimer = 0;
+  let loadingNow = 0; // the round of the load on its way: a look at the conversation before it would undo it
   const bubbles = new WeakMap(); // each turn's element, so an answer is drawn where it is after coming back to it
   try {
     chatId = localStorage.getItem(CHAT_KEY);
@@ -1235,6 +1239,9 @@
     stopWriting: async () => null,
     tooLong: () => "",
     watchAnswer: () => ({ event() {}, end() {} }),
+    watchModel: () => ({ look: async () => {}, act() {}, soon() {}, now: () => null, doing: () => false, problem: () => "" }),
+    waitingLine: () => "",
+    notRunning: () => false,
   };
   const shared = () => window.CloseDeskShared || WITHOUT;
   const formatAnswer = (text, sources) =>
@@ -1374,6 +1381,7 @@
       if (turn.text) html += `<div class="msg-text">${formatAnswer(turn.text, turn.sources)}</div>`;
       else if (!now && !turn.stopped) html += `<div class="msg-text">${thinking ? "" : `<span class="typing">${escapeHtml(waiting)}</span>`}</div>`;
       if (turn.pending && turn.waiting) html += `<p class="msg-waiting" role="status">${escapeHtml(turn.waiting)}</p>`;
+      if (turn.later) html += '<div class="msg-later"></div>';
       if (turn.elsewhere) html += '<p class="msg-elsewhere"><button type="button" class="ghost" data-action="stop-elsewhere">Stop</button></p>';
       if (turn.checks && turn.checks.length) {
         // A correction has the tick, and a figure to check (a warning) the warning sign and makes the box amber.
@@ -1407,6 +1415,7 @@
       }
       if (turn.stopped) html += '<p class="msg-note">Stopped.</p>';
       el.innerHTML = html;
+      drawLater(turn, el);
       const box = $(".msg-thinking", el);
       if (box) {
         const thought = turn.thinking;
@@ -1473,31 +1482,42 @@
   /* An answer still being written elsewhere has a line saying so, and the conversation is looked at until it is there. */
   function showSaved(saved) {
     rememberChat(saved.id);
-    turns = saved.turns;
+    turns = saved.turns.map(fromSaved);
     if (stillAnswering(saved)) turns = [...turns, { role: "assistant", text: "", pending: true, elsewhere: true, progress: { state: "elsewhere" } }];
     chatFiles = saved.files || [];
     setTitle(saved.title);
-    if (saved.answering) lookLater(saved.id, LOOK_AGAIN_MS);
-    else if (shared().asked.get() === saved.id) shared().asked.set(null); // what was asked on the page before
+    if (saved.answering || waits()) lookLater(saved.id, LOOK_AGAIN_MS);
+    if (waits()) theModel.soon();
+    if (!saved.answering && shared().asked.get() === saved.id) shared().asked.set(null); // what was asked on the page before
   }
 
   /* This page writes an answer in the conversation shown, or reloads the model for it: nothing is drawn over it. */
   const atWork = () => busy && (!live || live.turns === turns);
 
-  /* Look at the conversation shown again, and draw it when something was added to it elsewhere. */
+  /* Look at the conversation shown again, and draw it when something was added to it elsewhere. A full answer that was
+     waited for is put in its place, also while the next one is being written. */
   async function lookAgain(id) {
-    if (id !== chatId || atWork()) return;
+    const waited = waits();
+    if (id !== chatId || loadingNow || (atWork() && !waited)) return;
+    if (waited && !chatOpen() && !turns.some((turn) => turn.elsewhere)) return; // looked at when the chat is opened
     const round = ++chatRound;
     clearTimeout(lookTimer);
     const { saved, why } = await savedChat(id);
-    if (round !== chatRound || id !== chatId || atWork()) return;
+    if (round !== chatRound || id !== chatId || (atWork() && !waited)) return;
     if (!saved) {
       if (why) lookLater(id, LOOK_AGAIN_MS * 4);
+      return;
+    }
+    if (waited) takeLater(saved);
+    if (atWork()) {
+      if (waits()) lookLater(id, LOOK_AGAIN_MS);
       return;
     }
     const own = turns.filter((turn) => !turn.elsewhere).length;
     const same = own === saved.turns.length && chatFiles.length === saved.files.length && stillAnswering(saved) === own < turns.length;
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
+    // What waited is in its place already. More here than saved: a question that didn't get there, and says so.
+    if (waited && (same || own > saved.turns.length)) return waits() ? lookLater(id, LOOK_AGAIN_MS) : undefined;
     const top = nearBottom() ? null : chatLog.scrollTop;
     // "Not sent yet: the answer above is still being written": not any more.
     if (!stillAnswering(saved) && turns.some((turn) => turn.elsewhere)) chatHint.textContent = "";
@@ -1509,7 +1529,7 @@
   /* The conversation an answer is being written in is put back as it stands, the answer still coming; another leaves
      that answer going on behind it. */
   async function loadChat(id) {
-    const round = ++chatRound;
+    const round = (loadingNow = ++chatRound);
     clearTimeout(lookTimer);
     boxFor(id); // at once: what is typed while it loads is this conversation's
     let problem = "";
@@ -1518,6 +1538,7 @@
       turns = live.turns;
       chatFiles = live.files;
       setTitle(live.title);
+      if (waits()) lookLater(id, 0);
     } else {
       const { saved, why } = id ? await savedChat(id) : {};
       if (round !== chatRound) return;
@@ -1532,6 +1553,7 @@
         setTitle("");
       }
     }
+    loadingNow = 0;
     loaded = true;
     chatHint.textContent = "";
     renderChat(problem);
@@ -1557,6 +1579,7 @@
 
   function openChat(focusInput = true) {
     if (!chat) return;
+    const opened = chat.hidden;
     if (chat.hidden) chatOpener = document.activeElement;
     chat.hidden = false;
     if (chatToggle) {
@@ -1564,6 +1587,8 @@
       chatToggle.classList.add("hidden-fab");
     }
     if (!loaded) loadChat(chatId);
+    else if (opened && waits()) lookAgain(chatId);
+    if (opened) theModel.look();
     chatLog.scrollTop = chatLog.scrollHeight;
     if (focusInput) chatInput.focus();
   }
@@ -1586,6 +1611,7 @@
   /* The line at the top says whether a model answers, as the page was loaded: an answer ("mode") that knows better (LM
      Studio's server was started or stopped since) has it written again. */
   async function modelLine(mode) {
+    if (theModel.now()) return theModel.look(); // the line says more than yes or no
     const line = $("[data-chat-model]");
     if (!line || !["model", "lookup"].includes(mode) || (mode === "model") === line.hasAttribute("data-active")) return;
     const response = await fetch("/api/state", { headers: JSON_HEADERS }).catch(() => null);
@@ -1641,6 +1667,7 @@
     const talk = (live = { id: chatId, title: $("[data-chat-title]", chat).textContent, turns, files: chatFiles });
     const onScreen = () => talk.turns === turns; // not while another conversation is looked at: the answer goes on
     const paint = () => onScreen() && renderTurn(answer, bubbles.get(answer));
+    if (waits()) lookLater(chatId, LOOK_AGAIN_MS); // an earlier question's full answer can come meanwhile
     answering = new AbortController();
     questionNo = shared().questionId();
     const watch = shared().watchAnswer(answer, paint);
@@ -1711,6 +1738,10 @@
             answer.readingNow = null;
           }
           paint();
+        } else if (event.type === "waiting") {
+          answer.later = { id: event.id, state: "waiting", email_id: mail };
+          paint();
+          lookAround();
         } else if (event.type === "error") {
           answer.text = (answer.text ? answer.text + "\n\n" : "") + event.text;
           paint();
@@ -1747,14 +1778,260 @@
       return;
     }
     if (failed && !taken) giveBack(talk.id, question, emailId);
-    if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
+    if (!answer.text && !answer.stopped && !answer.later) answer.text = "I didn't get an answer. Try asking another way.";
     paint();
     chatNews(talk.id);
     if (onScreen()) chatInput.focus({ preventScroll: true });
     if (missed && chatId) {
       missed = false;
       lookAgain(chatId);
+    } else if (waits()) {
+      lookLater(chatId, LOOK_AGAIN_MS);
+      theModel.soon();
     }
+  }
+
+  /* ---------- The local model, and the answers that wait for it ---------- */
+
+  /* As in the workspace's chat (ui/chat.js), with the same words (ui/model_state.js, ui/waiting.js). A CloseDesk that
+     can't say where the model stands leaves everything here as it was, and isn't asked again on this page. */
+
+  const AROUND_MS = 15000;
+  const strip = $("#chat .chat-model");
+  const fabDot = $(".dot", chatToggle || document.createElement("i"));
+  const fabWas = fabDot && { dot: fabDot.className, title: chatToggle.title }; // as the page was written
+  const chatOpen = () => Boolean(chat) && !chat.hidden;
+  const waits = () => turns.some((turn) => turn.later && turn.later.state !== "over");
+  const letGo = new Set(); // the waiting questions "Don't wait" was pressed for
+  const laterSaid = new WeakMap(); // each box under an answer that waits, and what it says
+  let waitingAll = 0; // questions waiting for the model, in every conversation
+  let shown = null; // the full answer last said or put in sight here, and when: { id, at }
+  let untold = false; // a full answer came, and another message is in the way of saying so
+  let around = null; // the look around on its way: never two at once
+  let lookOnce = false; // and once more after it
+  let aroundTimer = 0;
+  let stripSaid = "";
+
+  const theModel = shared().watchModel({
+    open: chatOpen,
+    waits: () => waitingAll > 0 || waits(),
+    changed() {
+      drawStrip();
+      for (const turn of turns) if (turn.later && bubbles.get(turn)) drawLater(turn, bubbles.get(turn));
+    },
+  });
+
+  const settingsOr = (next, button, link) => {
+    button.hidden = !next || Boolean(next.href);
+    link.hidden = !next || !next.href;
+    if (!next) return;
+    (next.href ? link : button).textContent = next.label;
+    if (next.href) link.href = next.href;
+    else button.dataset.do = next.id;
+  };
+
+  /* The line at the top, its button and details, and the dot on Ask CloseDesk. Its parts stay the same elements, so the
+     keys and what was opened stay as they were while it changes. */
+  function drawStrip() {
+    const now = theModel.now();
+    const as = now && shared().modelDot(now);
+    if (fabDot) {
+      fabDot.className = as ? `dot ${{ live: "on", getting: "getting" }[as.dot] || "off"}` : fabWas.dot;
+      chatToggle.title = as ? as.title : fabWas.title;
+    }
+    if (!strip) return;
+    strip.hidden = !now;
+    $("[data-chat-model]", chat).hidden = Boolean(now);
+    if (!now) return;
+    const { modelLine: line, modelDetails, modelButton } = shared();
+    const button = $("button", strip);
+    const link = $("a", strip);
+    const keys = [button, link].includes(document.activeElement);
+    $(".model-dot", strip).className = `model-dot ${as.dot}`;
+    $(".model-line", strip).textContent = line(now);
+    $(".model-said", strip).innerHTML = modelDetails(now).map((text) => `<p>${escapeHtml(text)}</p>`).join("");
+    settingsOr(modelButton(now), button, link);
+    if (theModel.doing()) claim(button);
+    else release(button);
+    if (keys) [button, link, $("summary", strip)].find((each) => !each.hidden).focus({ preventScroll: true }); // the button may be gone
+    $(".model-problem", strip).textContent = theModel.problem();
+    const said = line(now, { percent: false });
+    if (stripSaid && stripSaid !== said) $(".unseen", strip).textContent = said; // not the first time, and not each percent
+    stripSaid = said;
+  }
+
+  /* A saved turn as it is shown. ``later``: { id, state } while its full answer is still to come. */
+  function fromSaved(turn) {
+    const later = turn.waiting && turn.waiting.id && !letGo.has(turn.waiting.id) ? turn.waiting : null;
+    return { ...turn, waiting: "", later };
+  }
+
+  /* Under the answer looked up: why there is no more yet, and that it comes by itself. */
+  function drawLater(turn, el) {
+    const box = $(".msg-later", el);
+    if (!box || !turn.later) return;
+    const { id, state } = turn.later;
+    const now = theModel.now();
+    const line = shared().waitingLine(state, now);
+    const next = state === "waiting" && shared().notRunning(now) ? shared().modelButton(now) : null;
+    const said = JSON.stringify([id, state, line, next, theModel.doing()]);
+    if (laterSaid.get(box) === said) return; // nothing else to say: what is being read or pressed stays
+    laterSaid.set(box, said);
+    const held = box.contains(document.activeElement) ? document.activeElement.textContent : "";
+    box.innerHTML =
+      `<p>${escapeHtml(line)}</p><div class="later-row"><button type="button" class="ghost tiny" data-later="model"></button><a class="ghost tiny"></a>` +
+      `<button type="button" class="ghost tiny" data-later="${state === "over" ? "again" : "stop"}">${state === "over" ? "Ask again" : "Don't wait"}</button></div>`;
+    settingsOr(next, $("[data-later='model']", box), $("a", box));
+    if (theModel.doing()) claim($("[data-later='model']", box));
+    $("[data-later='model']", box).onclick = () => theModel.act(next.id);
+    $("[data-later]:last-child", box).onclick = (event) => {
+      if (state !== "over") return dontWait(turn, event.currentTarget);
+      const question = turns[turns.indexOf(turn) - 1];
+      // About the email it was about, or about all mail: not whatever is open now.
+      if (event.detail < 2 && question) ask(question.text, turn.later.email_id || null);
+    };
+    if (held) ($$("button, a", box).find((each) => !each.hidden && each.textContent === held) || chatInput).focus({ preventScroll: true });
+  }
+
+  /* Draw one answer again where it is. What is read stays in its place, and keys on a button that went go to the box. */
+  function redraw(turn) {
+    const el = bubbles.get(turn);
+    if (!el || !el.isConnected) return;
+    const held = el.contains(document.activeElement);
+    shared().keepPlace(chatLog, () => renderTurn(turn, el));
+    if (held && !el.contains(document.activeElement)) chatInput.focus({ preventScroll: true });
+  }
+
+  async function dontWait(turn, button) {
+    if (!claim(button)) return;
+    const id = chatId;
+    const token = turn.later.id;
+    const response = await fetch("/chat/waiting/stop", { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ id: token }) }).catch(() => null);
+    const reply = response && response.ok ? await response.json().catch(() => null) : null;
+    if (!reply) {
+      release(button);
+      return toast(response ? "CloseDesk is still waiting with this question. Try again in a moment." : NOT_ANSWERING, 8000);
+    }
+    if (reply.stopped) {
+      letGo.add(token);
+      if (turn.later && turn.later.id === token) {
+        turn.later = null;
+        redraw(turn);
+      }
+      chatNews(id);
+    }
+    // Not stopped: its full answer was there already, or it was given up.
+    if (id === chatId && loaded) await lookAgain(id);
+    if (button.isConnected) release(button);
+    lookAround();
+  }
+
+  /* Put what became of the waiting answers in their place, one by one: the rest of the conversation, an answer being
+     written below included, isn't drawn again. */
+  function takeLater(saved) {
+    turns.forEach((turn, i) => {
+      if (turn.role !== "assistant" || turn.pending) return;
+      const there = shared().savedFor(saved, turns, i);
+      if (!there) return;
+      const next = fromSaved(there);
+      const was = turn.later;
+      if (next.later && was && next.later.id === was.id) {
+        if (next.later.state === was.state) return;
+        turn.later = { ...was, ...next.later };
+        return shared().keepPlace(chatLog, () => drawLater(turn, bubbles.get(turn)));
+      }
+      if (!next.later && !was && !next.late) return;
+      for (const key of Object.keys(turn)) delete turn[key];
+      Object.assign(turn, next);
+      redraw(turn);
+      if (was && !next.later && chatOpen() && !document.hidden) {
+        shared().markTold(was.id); // seen here: no window says it came
+        shown = { id: was.id, at: Date.now() };
+      }
+    });
+  }
+
+  /* Where the model stands, and which full answers came: as a page is opened or come back to, and every quarter of a
+     minute only while a question waits. A click opens another page here, so the answer mostly comes on a later one. */
+  function lookAround() {
+    if (around) {
+      lookOnce = true; // it may have been asked before what this look is for
+      return around;
+    }
+    clearTimeout(aroundTimer);
+    around = (async () => {
+      await theModel.look();
+      if (!theModel.now()) return;
+      const response = await fetch("/api/state", { headers: JSON_HEADERS, cache: "no-store" }).catch(() => null);
+      const state = response && response.ok ? await response.json().catch(() => null) : null;
+      if (!state) return;
+      // Said to the first page that asks, here or in the workspace (web_api.py).
+      if (state.shortcut_note) toast(state.shortcut_note, 20000);
+      tellAnswered(state.chat || {});
+    })().finally(() => {
+      around = null;
+      theModel.soon();
+      const now = theModel.now();
+      if (lookOnce) {
+        lookOnce = false;
+        return void lookAround();
+      }
+      // "CloseDesk isn't answering" in sight is looked at again too: it may be back.
+      const back = chatOpen() && now && ["unanswered", "unknown"].includes(now.state);
+      if (now && !document.hidden && (waitingAll > 0 || untold || waits() || back)) aroundTimer = setTimeout(lookAround, AROUND_MS);
+    });
+    return around;
+  }
+
+  /* A full answer that came where nobody saw it is said, once in all of CloseDesk's windows. */
+  function tellAnswered({ waiting = 0, answered = [] }) {
+    waitingAll = waiting;
+    untold = false;
+    if (document.hidden) return; // nobody would see it: said when the page is looked at again
+    const { wasTold, markTold, firstToTell, answerCame } = shared();
+    for (const item of answered) {
+      if (wasTold(item.id)) continue;
+      if (chatOpen() && item.chat_id === chatId) {
+        if (!loaded || loadingNow) return void (untold = true);
+        if (turns.some((turn) => turn.later && turn.later.id === item.id)) return void lookAgain(chatId);
+        markTold(item.id);
+        continue;
+      }
+      untold = true; // one at a time, and never in the place of another message: the next look says the rest
+      if (!$("#toast").hidden) return;
+      firstToTell(item.id).then((first) => {
+        if (!first) return;
+        shown = { id: item.id, at: Date.now() };
+        toast(answerCame(item), 12000, null, () => showAnswer(item));
+      });
+      return;
+    }
+  }
+
+  /* Open the chat at a full answer: its question at the top, the keys on the answer. */
+  async function showAnswer(item) {
+    closeHistory();
+    if (item.chat_id !== chatId) await loadChat(item.chat_id);
+    openChat(false);
+    await chatLoaded();
+    if (item.chat_id === chatId && turns.some((turn) => turn.later && turn.later.id === item.id)) await lookAgain(chatId);
+    if (!chatOpen()) return;
+    const at = item.chat_id === chatId ? shared().answerAt(turns, item) : -1;
+    const el = bubbles.get(turns[at]);
+    if (!el || !el.isConnected) return chatInput.focus({ preventScroll: true }); // the conversation was deleted since
+    const first = bubbles.get(turns[at - 1]) || el;
+    chatLog.scrollTop += first.getBoundingClientRect().top - chatLog.getBoundingClientRect().top - 14;
+    el.tabIndex = -1;
+    el.focus({ preventScroll: true });
+  }
+
+  if (chat) {
+    $("button", strip).addEventListener("click", (event) => theModel.act(event.currentTarget.dataset.do));
+    document.addEventListener("visibilitychange", () => document.hidden || lookAround());
+    window.addEventListener("pageshow", (event) => event.persisted && lookAround());
+    // Another page was clicked just as the answer, or the word of it, came: nobody read it, so the next page says it.
+    window.addEventListener("pagehide", () => shown && Date.now() - shown.at < 1500 && shared().forgetTold(shown.id));
+    lookAround();
   }
 
   /* A button that waits is marked busy, not switched off, which would drop the keyboard off the page. False when it is

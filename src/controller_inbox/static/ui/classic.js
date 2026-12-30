@@ -5,12 +5,13 @@
 
 import { calendarHref, clockTime, fileHref, formatAnswer } from "./format.js";
 import { getJSON, postStream } from "./api.js";
-import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
+import * as waiting from "./waiting.js";
+import * as model from "./model_state.js";
 import { confirmAfterKeys, icon, isTyping } from "./dom.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
 
-window.CloseDeskShared = { calendarHref, clockTime, fileHref, formatAnswer, postStream, confirmAfterKeys, isTyping, asked, questionId, stopWriting, tooLong, watchAnswer };
+window.CloseDeskShared = { calendarHref, clockTime, fileHref, formatAnswer, postStream, confirmAfterKeys, isTyping, ...waiting, ...model };
 pageLoaded();
 
 // Share the workspace icons. Navigation stays available if scripts are disabled.
