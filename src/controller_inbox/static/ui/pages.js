@@ -59,19 +59,21 @@ export function getStarted(meta, actions) {
       { class: "page-inner narrow get-started" },
       h("p", { class: "kicker" }, meta.today_long),
       h("h1", { class: "page-title" }, "Get started"),
-      h("p", { class: "lede" }, "No mail yet. Save messages from Outlook into the drop folder, then process them."),
+      h("p", { class: "lede" }, "No mail yet. Save emails from Outlook as files, then drop them anywhere on this page."),
       ...notRead(meta.not_read, actions),
       h(
         "ol",
         { class: "set-steps" },
-        h("li", null, "Drag messages from Outlook into the drop folder: ", h("code", { class: "path" }, meta.drop_folder || "inbox/incoming"), ". Classic Outlook saves ", h("code", null, ".msg"), " files; the new Outlook and Outlook on the web save ", h("code", null, ".eml"), "."),
-        h("li", null, "Click ", h("b", null, "Process new mail"), ". Each message is sorted, summarized and searchable, with or without a local model."),
+        h("li", null, h("b", null, "New Outlook:"), " right-click an email and choose ", h("b", null, "Save as"), ". ", h("b", null, "Outlook on the web:"), " right-click it and choose ", h("b", null, "Download"), ". ", h("b", null, "Classic Outlook, or Outlook for Mac:"), " drag emails from the list to a folder or the desktop."),
+        h("li", null, "Drop the saved files here, or click ", h("b", null, "Add mail files"), ". Each email is sorted, summarized and searchable, with or without a local model."),
+        h("li", null, "Or save them straight into the drop folder, which is read by itself while CloseDesk is open: ", h("code", { class: "path" }, meta.drop_folder || "inbox/incoming"), "."),
         meta.outlook_ready ? h("li", null, "Or let CloseDesk copy your mail from Outlook, read only: ", h("a", { href: "/app/settings#set-outlook", dataset: { nav: "" } }, "Settings → Sync inbox"), ".") : null
       ),
       h(
         "div",
         { class: "row-actions" },
-        h("button", { type: "button", class: "btn btn-primary", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
+        h("button", { type: "button", class: "btn btn-primary", dataset: { action: "add-mail-files" } }, icon("plus", 14), "Add mail files"),
+        h("button", { type: "button", class: "btn", disabled: running, onclick: actions.processMail }, icon("play", 14), running ? "Processing…" : "Process new mail"),
         h("button", { type: "button", class: "btn", "data-once": true, onclick: actions.openDropFolder }, icon("folder", 14), "Open the drop folder"),
         h("button", { type: "button", class: "btn", onclick: actions.loadSample }, "Load sample mailbox")
       ),

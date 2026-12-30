@@ -17,6 +17,11 @@ Where meetings come from:
   ``MAX_ROWS``, ``ICS_SECONDS``): anyone can email one, and one built to take hours must not hold the run.
 - ``demo``: the sample mailbox's.
 
+A meeting marked private or confidential (in Outlook, or by an invitation's CLASS) is its time and "Private meeting",
+nothing else: its title, place and people aren't read from Outlook, nor kept from an invitation (the email itself stays
+as it is). A calendar file someone saved (no METHOD, or PUBLISH) names the calendar it is of (``calendar``), so a later
+one of the same calendar replaces it (``store._older_files``).
+
 Nothing here writes to Outlook or to any calendar: meetings are only read and shown.
 """
 
@@ -40,12 +45,17 @@ MAX_ATTENDEES = 60  # listed per meeting
 MAX_PERSON = 200  # characters of a name or an address
 MAX_STEPS = 50_000  # occurrences of one rule looked at, from its first: a daily meeting from 1890 reaches today
 MAX_ICS_BYTES = 1_000_000  # of an invitation read: Outlook's for a year of a busy meeting is a few hundred kilobytes
+MAX_CALENDAR_BYTES = 5_000_000  # of a whole calendar, saved or exported: ten years of Google's is a few megabytes
 MAX_EVENTS = 2000  # meetings (VEVENTs) read from one file: a year of filing deadlines, or of a busy calendar
+MAX_LISTED = 40_000  # meetings a file may list for the ones near today to be picked from
 MAX_ROWS = 2000  # occurrences built from one email's invitations (store.MAX_INVITE_ROWS keeps as many)
 ICS_SECONDS = 3.0  # spent expanding one file's repeating meetings; those left are kept as their first occurrence
 # Methods whose file holds no meeting of its own: an attendee's answer, a proposed new time and the organizer's
 # answer to it, and a request to be sent the meeting again.
 NOT_MEETINGS = frozenset({"REPLY", "COUNTER", "DECLINECOUNTER", "REFRESH"})
+INVITING = frozenset({"REQUEST", "CANCEL", "ADD"})  # an invitation's; any other file is somebody's calendar
+PRIVATE_CLASSES = frozenset({"PRIVATE", "CONFIDENTIAL"})
+PRIVATE_MEETING = "Private meeting"  # what is said of one, with its time
 
 
 @dataclass
@@ -67,12 +77,16 @@ class Meeting:
     # An update to one occurrence of a repeating meeting: the start it replaces, written as ``start`` is (a date
     # "2026-10-19" from an Outlook .msg, which says only the day). "" for a series and a meeting that doesn't repeat.
     occurrence: str = ""
+    private: bool = False  # only its time is kept and shown
+    # Whose calendar it is on when it isn't the user's own: a mailbox shared with them ("AP Team"), or the name a
+    # calendar file gives itself.
+    calendar: str = ""
 
     @property
     def id(self) -> str:
         """One occurrence: the series and its start (a weekly meeting's weeks share the series' uid). An invitation's
         rows are its email's own, so another email naming the same uid can't overwrite them."""
-        own = f"|{self.email_id}" if self.source == "invite" else ""
+        own = f"|{self.email_id}" if self.source == "invite" else f"|{self.calendar}" if self.calendar else ""
         return "mtg-" + hashlib.sha256(f"{self.source}|{self.uid}|{self.start}{own}".encode()).hexdigest()[:20]
 
     def to_row(self) -> dict:
@@ -91,18 +105,19 @@ def from_ics(
     ``deadline`` (``time.monotonic()``; ``ICS_SECONDS`` from now when not given), those left after it as their first
     occurrence."""
     if isinstance(data, (bytes, bytearray)):
-        text = bytes(data[:MAX_ICS_BYTES]).decode("utf-8", "replace")
+        text = bytes(data[:_most_read(data)]).decode("utf-8", "replace")
     else:
-        text = data[:MAX_ICS_BYTES]
+        text = data[:_most_read(data)]
     lines = _unfolded(text)
     method = next((value.upper() for name, _params, value in lines if name == "METHOD"), "")
     if method in NOT_MEETINGS or limit <= 0:
         return []
     zones = _vtimezones(lines, text)
-    events = _blocks(lines, "VEVENT", limit=MAX_EVENTS)
+    now = now or datetime.now(timezone.utc)
+    events = _near(_blocks(lines, "VEVENT", limit=MAX_LISTED), now)
     for event in events:
         _as_all_day(event, zones)
-    now = now or datetime.now(timezone.utc)
+    named = "" if method in INVITING else next((_text(value)[:MAX_PERSON] for name, _params, value in lines if name == "X-WR-CALNAME"), "")
     deadline = monotonic() + ICS_SECONDS if deadline is None else deadline
     overrides: dict[tuple[str, str], tuple[dict, str]] = {}
     series: list[dict] = []
@@ -132,7 +147,81 @@ def from_ics(
             meeting.occurrence = replaces
             meeting.recurring = True  # one occurrence of a repeating meeting
             out.append(meeting)
+    for meeting in out:
+        meeting.calendar = named
+        if meeting.private and method not in INVITING:  # somebody's calendar: not even for the file's own preview
+            meeting.subject, meeting.location, meeting.organizer, meeting.attendees = PRIVATE_MEETING, "", "", []
     return out[:limit]
+
+
+_KEPT_OF_PRIVATE = ("DTSTART", "DTEND", "DURATION", "RRULE", "RDATE", "EXDATE", "RECURRENCE-ID", "UID", "CLASS", "STATUS", "SEQUENCE",
+                    "X-MICROSOFT-CDO-ALLDAYEVENT")
+
+
+def without_private(data: bytes) -> bytes:
+    """A calendar file with only the times of its private meetings; an invitation as it is (it is mail sent to the user)."""
+    if not re.search(rb"(?im)^CLASS:\s*(?:PRIVATE|CONFIDENTIAL)\s*$", data):
+        return data
+    method = re.search(rb"(?im)^METHOD:\s*([A-Z]+)", data)
+    if method and method.group(1).upper().decode() in INVITING | NOT_MEETINGS:
+        return data
+
+    out: list[bytes] = []
+    event: list[bytes] | None = None  # the lines of the meeting being read
+    for line in data.splitlines(keepends=True):
+        said = line.strip().upper()
+        if said == b"BEGIN:VEVENT":
+            out += _only_its_time(event) if event else []
+            event = [line]
+        elif event is None:
+            out.append(line)
+        else:
+            event.append(line)
+            if said == b"END:VEVENT":
+                out += _only_its_time(event)
+                event = None
+    return b"".join(out + (_only_its_time(event) if event else []))
+
+
+def _only_its_time(event: list[bytes]) -> list[bytes]:
+    """The lines of one meeting; of a private one, those saying when it is."""
+    if not any(re.match(rb"(?i)CLASS:\s*(?:PRIVATE|CONFIDENTIAL)\s*$", line) for line in event):
+        return event
+    kept, deeper, keeping = [event[0]], 0, False
+    for line in event[1:]:
+        if line[:1] in b" \t":  # the line before goes on
+            kept += [line] if keeping else []
+            continue
+        name = re.split(rb"[:;]", line.strip(), maxsplit=1)[0].decode("ascii", "replace").upper()
+        ends = line.strip().upper() == b"END:VEVENT"
+        deeper += (name == "BEGIN") - (name == "END" and not ends)  # a reminder inside it
+        keeping = ends or (deeper <= 0 and name in _KEPT_OF_PRIVATE)
+        kept += [line] if keeping else []
+    return kept
+
+
+def _most_read(data: bytes | str) -> int:
+    """How much of a calendar file is read: more of a whole calendar's (named in its first lines) than of an invitation."""
+    head = bytes(data[:4000]).decode("utf-8", "replace") if isinstance(data, (bytes, bytearray)) else data[:4000]
+    method = re.search(r"(?im)^METHOD:\s*([A-Z]+)", head)
+    whole = re.search(r"(?im)^X-WR-CALNAME[:;]", head) and (method is None or method.group(1).upper() not in INVITING | NOT_MEETINGS)
+    return MAX_CALENDAR_BYTES if whole else MAX_ICS_BYTES
+
+
+def _near(events: list[dict], now: datetime) -> list[dict]:
+    """The ``MAX_EVENTS`` of a file's meetings to read: all of them, or, of a long calendar's (years of it, oldest
+    first), the repeating ones and those in the window around ``now`` before the others, latest first."""
+    if len(events) <= MAX_EVENTS:
+        return events
+    low, high = f"{now - WINDOW_BACK:%Y%m%d}", f"{now + WINDOW_AHEAD:%Y%m%d}"
+
+    def day(event: dict) -> str:
+        return event.get("DTSTART", ("", {}, ""))[2].strip()[:8]
+
+    def later(event: dict) -> tuple[bool, str]:
+        return low <= day(event) <= high or bool({"RRULE", "RDATE", "RECURRENCE-ID"} & set(event)), day(event)
+
+    return sorted(events, key=later, reverse=True)[:MAX_EVENTS]
 
 
 def title_of(data: bytes) -> str:
@@ -143,7 +232,11 @@ def title_of(data: bytes) -> str:
     if any(name == "METHOD" and value.upper() in NOT_MEETINGS for name, _params, value in lines):
         return ""
     events = _blocks(lines, "VEVENT", limit=MAX_EVENTS)
-    return next((title for event in events if (title := _text(event.get("SUMMARY", ("", {}, ""))[2]))), "")
+    return next((title for event in events if not _is_private(event) and (title := _text(event.get("SUMMARY", ("", {}, ""))[2]))), "")
+
+
+def _is_private(event: dict) -> bool:
+    return event.get("CLASS", ("", {}, ""))[2].strip().upper() in PRIVATE_CLASSES
 
 
 _MIDNIGHT = when_used(r"(\d{8})T0000(?:00)?Z?")
@@ -401,6 +494,7 @@ def _meeting(event: dict, zones: dict, method: str, email_id: str) -> Meeting | 
         source="invite",
         email_id=email_id,
         sequence=_int(event.get("SEQUENCE", ("", {}, "0"))[2]),
+        private=_is_private(event),
     )
 
 
@@ -447,7 +541,7 @@ def left_out(att, saved: int) -> str:
     """What a calendar file's card says when one of the limits here kept some of its dates off the calendar; "" for one
     whose dates are all on it. ``saved``: how many dates the email put there."""
     listed = len(re.findall(r"(?im)^BEGIN:VEVENT\s*$", att.extracted_text or ""))
-    if listed > MAX_EVENTS or (listed and att.size_bytes > MAX_ICS_BYTES) or (listed and saved >= MAX_ROWS and saved != listed):
+    if listed > MAX_EVENTS or (listed and att.size_bytes > _most_read(att.extracted_text or "")) or (listed and saved >= MAX_ROWS and saved != listed):
         return "This calendar file is very long: not all of its dates are on the calendar. Open the file to see them all."
     return ""
 
@@ -797,6 +891,7 @@ def from_msg(path, *, email_id: str = "", zone=None) -> list[Meeting]:
                 recurring=bool(getattr(message, "isRecurring", False) or getattr(message, "appointmentRecur", None)),
                 source="invite",
                 email_id=email_id,
+                private=_property(message, "sensitivity") in (2, 3),
                 occurrence=_exception_day(_id_bytes(_property(message, "globalObjectID"))),
             )
         ]
@@ -1212,7 +1307,8 @@ def shown(meeting: dict, tz) -> dict:
     else:
         start_local = datetime.fromisoformat(meeting["start"]).astimezone(tz).strftime("%Y-%m-%dT%H:%M")
         end_local = datetime.fromisoformat(meeting["end"]).astimezone(tz).strftime("%Y-%m-%dT%H:%M")
-    subject = meeting["subject"] or "(no title)"
+    private = bool(meeting.get("private"))
+    subject = PRIVATE_MEETING if private else meeting["subject"] or "(no title)"
     if meeting["cancelled"]:
         # Outlook names a cancellation "Canceled: Weekly review": the Cancelled tag beside it says so already.
         subject = re.sub(r"(?i)^\s*cancell?ed\s*:\s*", "", subject) or subject
@@ -1222,9 +1318,11 @@ def shown(meeting: dict, tz) -> dict:
         "start": start_local,
         "end": end_local,
         "all_day": meeting["all_day"],
-        "location": meeting["location"],
-        "organizer": meeting["organizer"],
-        "attendees": meeting["attendees"],
+        "location": "" if private else meeting["location"],
+        "organizer": "" if private else meeting["organizer"],
+        "attendees": [] if private else meeting["attendees"],
+        "private": private,
+        "calendar": meeting.get("calendar") or "",  # whose it is, when it isn't the user's own
         "cancelled": meeting["cancelled"],
         "recurring": meeting["recurring"],
         "source": meeting["source"],
@@ -1273,6 +1371,9 @@ def related_mail(store, meeting: dict, *, limit: int = 8, own: set[str] | frozen
     distinctive words, then what its organizer and attendees wrote in the two working days before it, newest first.
     ``own``: the user's own addresses, whose mail isn't its people's. Held mail is listed, marked, as anywhere else."""
     found = []
+    if meeting.get("private"):  # what it is about isn't known, or isn't to be put beside it
+        invite = store.get_email(meeting["email_id"]) if meeting.get("email_id") else None
+        return [invite] if invite is not None else []
     if meeting.get("email_id") and (invite := store.get_email(meeting["email_id"])) is not None:
         found.append(invite)
     words = [w for w in _title_words(meeting.get("subject") or "") if w not in _TITLE_NOISE]
@@ -1319,6 +1420,8 @@ def related_mail(store, meeting: dict, *, limit: int = 8, own: set[str] | frozen
 
 # How the chat's lines mark an item Outlook shows as free ("Payday reminder"): not a meeting that keeps the user busy.
 SHOWN_FREE = "shown as free"
+# And one on another mailbox's calendar: not the user's own.
+ON_CALENDAR = "on the calendar of"
 
 
 def _listed_when(meeting: dict) -> str:
@@ -1364,7 +1467,11 @@ def listing(meetings: list[dict]) -> str:
             parts.append("CANCELLED")
         if meeting.get("caution"):
             parts.append(meeting["caution"].replace(CAUTION, CAUTION.upper(), 1))
-        if meeting["source"] == "invite":
+        if meeting["source"] == "outlook" and meeting.get("calendar"):
+            parts.append(f"{ON_CALENDAR} {meeting['calendar']}")
+        elif meeting["source"] == "invite" and meeting.get("calendar") and not meeting.get("sender"):
+            parts.append(f"from the calendar file {meeting['calendar']}")
+        elif meeting["source"] == "invite":
             # Not the user's own calendar: what an emailed invitation says, from whoever sent it.
             parts.append(f"from an invitation emailed by {meeting.get('sender') or 'someone'}"
                          + (", not on the Outlook calendar" if meeting.get("off_calendar") else ""))

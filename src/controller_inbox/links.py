@@ -476,7 +476,8 @@ def _participation(thread: list) -> tuple:
     roots = [record for record in order if record.id not in forged and not (set(parents(record)) & set(owns))] or order
     # The first stored started it. Only among those stored at the same moment does it count which one someone else,
     # from another domain, answered: two emails answering each other, from one sender, prove nothing.
-    tied = [record for record in roots if _arrival(record)[0] == _arrival(roots[0])[0]]
+    # Within one second is one moment: a first reading of Outlook tells its mail apart by less (outlook_sync._Reading).
+    tied = [record for record in roots if _arrival(record)[0][:19] == _arrival(roots[0])[0][:19]]
 
     def answered_by_another(record) -> bool:
         mid = norm_id(record.internet_message_id)

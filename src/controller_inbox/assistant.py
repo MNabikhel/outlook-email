@@ -61,12 +61,12 @@ from controller_inbox.asked import MONTH as _MONTH
 from controller_inbox.asked import WEEKDAY as _WEEKDAY
 from controller_inbox.asked import named_day as _named_day
 from controller_inbox.classify import _INVITATION_REASONS, DATA_FILE_EXTENSIONS, own_words
-from controller_inbox.clock import day_words, parse_stamp
+from controller_inbox.clock import day_words, format_when, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.digest import new_since
 from controller_inbox.extract import extraction_failed
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import CAUTION_FLAGS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_advice, left_out_held, named_for_model, rows_as_model_reads, subject_for_model
+from controller_inbox.fraud import CAUTION_FLAGS, MODEL_WAITS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_advice, left_out_held, model_waits, named_for_model, rows_as_model_reads, subject_for_model
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -76,6 +76,7 @@ from controller_inbox.local_llm import (
     WasThinking,
     ask_again_if_silent,
     HeldSince,
+    NotCheckedYet,
     sending_while_free,
     chat_with_tools,
     chat_load_size,
@@ -340,13 +341,41 @@ def _meeting_with(question: str, rows: list[str]) -> str:
     return ""
 
 
-def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: tuple[date | None, date | None] = (None, None)) -> str:
+# "When is my next meeting?": the one after now, not a week's list. One "with Sara" is looked for in the list.
+_NEXT_MEETING = when_used(r"\bnext\s+(?:meeting|call|appointment)\b(?!\s+with\b)", re.I)
+# "Am I free Thursday afternoon?": the part of the day asked about, as (first hour, the hour it ends).
+_PART_OF_DAY = when_used(rf"\b(?:this|today|tomorrow|{_WEEKDAY}|\d(?:st|nd|rd|th)?|in\s+the)\s+(?P<part>morning|afternoon|evening)\b", re.I)
+_HOURS = {"morning": (0, 12), "afternoon": (12, 18), "evening": (17, 24)}
+_ROW_HOURS = when_used(r"^\d{4}-\d{2}-\d{2} (\d{1,2})(?::(\d{2}))?(am|pm)–(\d{1,2})(?::(\d{2}))?(am|pm)")
+
+
+def _in_part(row: str, part: str) -> bool:
+    """Whether a listed meeting is on in this part of its day; one of whole or several days is."""
+    match = _ROW_HOURS.match(row)
+    if not match:
+        return True
+    hour, minute, half, to_hour, to_minute, to_half = match.groups()
+    start = int(hour) % 12 + 12 * (half == "pm") + int(minute or 0) / 60
+    end = int(to_hour) % 12 + 12 * (to_half == "pm") + int(to_minute or 0) / 60
+    end = 24 if end < start else end  # past midnight
+    first, last = _HOURS[part]
+    return start < last and (end > first or start == end >= first)
+
+
+def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: tuple[date | None, date | None] = (None, None),
+                  *, coming: str | None = None, note: str = "") -> str:
     """The answer to "am I free Friday?" without a model: how many meetings there are on the days a question names
     (``asked.days``), or in the next seven days, then the calendar's lines for them. A meeting over several days is on
     each of them; one cancelled or shown as free isn't counted. ``ref`` cites the calendar ("[1]"). ``read``: the first
-    and last day CloseDesk has of the Outlook calendar; on a day outside them it says it can't tell, not "nothing"."""
-    from controller_inbox.calendar_events import SHOWN_FREE
+    and last day CloseDesk has of the Outlook calendar; on a day outside them it says it can't tell, not "nothing". A
+    meeting on a calendar shared with the user is listed, and doesn't make them busy. ``coming``: the line of the next
+    meeting from now, for a question about that one ("" for none; None for any other question). ``note``: what the
+    calendar is missing, said last."""
+    from controller_inbox.calendar_events import ON_CALENDAR, SHOWN_FREE
 
+    if coming is not None:
+        said = f"Your next meeting{ref}:\n- {_readable_day(coming)}" if coming else f"No meeting on your calendar in the next three weeks{ref}."
+        return f"{said}\n{note}".strip()
     rows = [line for line in listing.splitlines()[1:] if line.strip()]
     try:
         day = date.fromisoformat(today) if today else date.today()
@@ -358,14 +387,21 @@ def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: 
     def on_days(row: str, first: date, last: date) -> bool:
         return _listed_days(row)[0] <= last.isoformat() and _listed_days(row)[1] >= first.isoformat()
 
+    halves = [found.group("part").lower() for found in _PART_OF_DAY.finditer(question)]
+    part = halves[0] if len(halves) == 1 and asked_for and len(parts) == 1 and parts[0][0] == parts[0][1] else ""
+    if part:
+        parts = tuple((first, last, f"{said} in the {part}") for first, last, said in parts)
+        rows = [row for row in rows if _in_part(row, part)]
     chosen = [row for row in rows if any(on_days(row, first, last) for first, last, _said in parts)]
-    cancelled = {row for row in chosen if "CANCELLED" in row}
-    free = {row for row in chosen if row not in cancelled and f" · {SHOWN_FREE}" in row}
-    on = sum(1 for row in chosen if row not in cancelled and row not in free)
+    others = {row for row in chosen if f" · {ON_CALENDAR} " in row}
+    cancelled = {row for row in chosen if row not in others and "CANCELLED" in row}
+    free = {row for row in chosen if row not in cancelled and row not in others and f" · {SHOWN_FREE}" in row}
+    idle = cancelled | free | others
+    on = sum(1 for row in chosen if row not in idle)
     busy, clear, unknown = [], [], []
     for first, last, said in parts:
         edges = _outside(first, last, read)
-        if any(on_days(row, first, last) for row in chosen if row not in cancelled and row not in free):
+        if any(on_days(row, first, last) for row in chosen if row not in idle):
             busy.append(said)
         elif edges != "all":
             clear.append(said + (f" up to {_long_day(read[1], day)}" if edges == "after" else f" from {_long_day(read[0], day)}" if edges == "before" else ""))
@@ -373,11 +409,13 @@ def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: 
             unknown.append((first, last, said, edges))
     lines = []
     if on:
-        also = f" ({len(free)} more shown as free)" if free else ""
+        more = [f"{len(free)} more shown as free" if free else "", f"{len(others)} on calendars shared with you" if others else ""]
+        also = f" ({', '.join(filter(None, more))})" if free or others else ""
         nothing = f", and nothing {asked.said_together(clear, 'or')}" if clear else ""
         lines.append(f"You have {on} meeting{'' if on == 1 else 's'} {asked.said_together(busy)}{ref}{also}{nothing}:")
     elif chosen:
-        why = "cancelled or shown as free" if free and cancelled else "shown as free" if free else "cancelled"
+        whys = [word for word, found in (("cancelled", cancelled), ("shown as free", free), ("on a calendar shared with you", others)) if found]
+        why = f"{', '.join(whys[:-1])} or {whys[-1]}" if len(whys) > 1 else whys[0]
         lines.append(f"Nothing on your calendar {asked.said_together(clear or [said for *_days, said in parts], 'or')}{ref}: what is there is {why}.")
     elif clear:
         lines.append(f"Nothing on your calendar {asked.said_together(clear, 'or')}{ref}.")
@@ -402,6 +440,8 @@ def _meetings_for(question: str, listing: str, today: str, ref: str = "", read: 
         chosen = chosen or after
     if unknown:
         lines.append(f"{_not_read(unknown, read)}{'' if lines else ref}.")
+    if note:
+        lines.append(note)
     return "\n".join(lines) if chosen else " ".join(lines)
 
 
@@ -456,6 +496,43 @@ class CalendarSource(EmailRecord):
     brought_by: list[str] = field(default_factory=list)  # the emails whose invitations they are
     # The first and last day CloseDesk has of the Outlook calendar, when it reads it.
     read: tuple[date | None, date | None] = (None, None)
+    coming: str | None = None  # the next meeting's line, when that is what is asked ("" for none)
+    note: str = ""  # what the calendar is missing (``_calendar_note``)
+
+
+def _that_day(today: str, settings: Settings) -> date:
+    try:
+        return date.fromisoformat(today) if today else datetime.now(settings.tz).date()
+    except ValueError:
+        return datetime.now(settings.tz).date()
+
+
+def _calendar_note(store: Store, settings: Settings, day: date) -> str:
+    """What is missing of the calendar an answer is from: Outlook's isn't read here, or was last read a day or more
+    before now (before ``day``, when that isn't today). "" when it is up to date, and for the sample."""
+    from controller_inbox import outlook_sync
+
+    if not outlook_sync.calendar_on(store):
+        return "" if store.only_sample() else "This is from the invitations and calendar files in your mail: CloseDesk doesn't read your Outlook calendar."
+    seen = outlook_sync.calendar_seen(store)
+    if seen is None:
+        return "Your Outlook calendar hasn't been read yet: this is from the invitations in your mail."
+    now = datetime.now(settings.tz)
+    now = now if now.date() == day else datetime.combine(day, datetime.min.time(), tzinfo=settings.tz)
+    if now - seen < timedelta(days=1):
+        return ""
+    return f"Your Outlook calendar was last read {format_when(seen.isoformat(), settings.tz)}: a change since then isn't here."
+
+
+def _coming(meetings: list[dict], day: date, settings: Settings) -> dict | None:
+    """The user's next meeting from now (from the start of ``day``, when that isn't today): not one cancelled or shown
+    as free, nor on another's calendar; one of whole days only when there is no other."""
+    from controller_inbox.services import own_meetings
+
+    now = datetime.now(settings.tz)
+    after = f"{now:%Y-%m-%dT%H:%M}" if now.date() == day else day.isoformat()
+    ahead = [m for m in own_meetings(meetings) if m["start"] >= after and not m["cancelled"] and m["busy"] != "free"]
+    return min(ahead, key=lambda m: (m["all_day"], m["start"]), default=None)
 
 
 def calendar_source(store: Store, settings: Settings, today: str = "", question: str = "") -> EmailRecord | None:
@@ -464,12 +541,9 @@ def calendar_source(store: Store, settings: Settings, today: str = "", question:
     today to three weeks on. Only those days, so a full calendar can't push the day asked about out of the prompt.
     None when there are no meetings in the calendar's weeks, nor on the days asked about. Days the Outlook calendar
     hasn't been read for are said to be, not to be free."""
-    from controller_inbox import calendar_events
+    from controller_inbox import calendar_events, services
 
-    try:
-        day = date.fromisoformat(today) if today else datetime.now(settings.tz).date()
-    except ValueError:
-        day = datetime.now(settings.tz).date()
+    day = _that_day(today, settings)
     named = asked.days(question, day) if question else None
     if named is not None and not all(day - _LONGEST_ASKED <= first and last <= day + _LONGEST_ASKED for first, last, _said in named.parts):
         named = None
@@ -478,8 +552,7 @@ def calendar_source(store: Store, settings: Settings, today: str = "", question:
     meetings: list[dict] = []
     spans = []
     for first, last, when in parts:
-        found = [calendar_events.shown(meeting, settings.tz)
-                 for meeting in _meetings_between(store, *calendar_events.utc_range(first, last, settings.tz))]
+        found = services.meetings_on(store, settings, first, last)
         have = {meeting["id"] for meeting in meetings}
         meetings += [meeting for meeting in found if meeting["id"] not in have]
         if first == last:
@@ -498,9 +571,17 @@ def calendar_source(store: Store, settings: Settings, today: str = "", question:
     zone = getattr(settings.tz, "key", str(settings.tz))
     lines = "\n".join(_calendar_times(line) for line in calendar_events.listing(meetings).splitlines())
     limit = f" {_not_read(unknown, read)}." if unknown else ""
-    body = f"Meetings {'; '.join(spans)}; today is {day:%A %B} {day.day}. Times are {zone}.{limit}\n" + lines
+    body = f"Meetings {'; '.join(spans)}; today is {day:%A %B} {day.day}. Times are {zone}.{limit}"
+    coming = None
+    if named is None and _NEXT_MEETING.search(question):
+        ahead = _coming(meetings, day, settings)
+        coming = _calendar_times(calendar_events.listing([ahead])) if ahead else ""
+        body += f" The next one from now: {coming or 'none'}."
+    note = _calendar_note(store, settings, day)
+    body += f" {note}" if note else ""
+    body += "\n" + lines
     record = _calendar_record(body, meetings)
-    record.read = read
+    record.read, record.coming, record.note = read, coming, note
     return record
 
 
@@ -517,12 +598,12 @@ def _days_read(store: Store, settings: Settings) -> tuple[date | None, date | No
     return read.start.astimezone(settings.tz).date() + timedelta(days=1), read.end.astimezone(settings.tz).date() - timedelta(days=1)
 
 
-def _calendar_empty(store: Store) -> str:
+def _calendar_empty(store: Store, settings: Settings, today: str) -> str:
     """The answer to a question about a calendar with no meetings in the weeks around today."""
     from controller_inbox import outlook_sync
 
     if outlook_sync.calendar_on(store):
-        return "There are no meetings in your calendar in the weeks around today."
+        return f"There are no meetings in your calendar in the weeks around today. {_calendar_note(store, settings, _that_day(today, settings))}".strip()
     return ("There are no meetings in CloseDesk's calendar. It has only the invitations in your mail until you turn on "
             "your Outlook calendar, in Settings → Sync inbox.")
 
@@ -723,7 +804,7 @@ ANSWER_FROM_READING = (
 
 HELP_TEXT = (
     "Quick help:\n"
-    "- **Add mail:** in Outlook, drag emails into the `inbox/incoming` folder, then click **Process new mail**.\n"
+    "- **Add mail:** save emails from Outlook as files, then drop them anywhere on the page or click **Add mail files**.\n"
     "- **Classic Outlook on Windows:** Settings → Sync inbox → **Connect to Outlook**, and CloseDesk copies your mail "
     "by itself. It only reads Outlook.\n"
     "- **Local model (optional):** open LM Studio, load a small instruct model, and start its server "
@@ -2582,7 +2663,8 @@ def offline_answer(
         note = f"{note} {beside}"  # over the last answer's emails, or the open one
     calendar = next((email for email in sources if email.source == "calendar"), None)
     if calendar is not None:
-        return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]", getattr(calendar, "read", (None, None)))
+        return f"{note} " + _meetings_for(question, calendar.body_text, today, f" [{numbers[calendar.id]}]", getattr(calendar, "read", (None, None)),
+                                          coming=getattr(calendar, "coming", None), note=getattr(calendar, "note", ""))
     if added and current is not None:
         return _added_answer(note, question, current, numbers, today, tz)
     if listed is not None:
@@ -2953,8 +3035,6 @@ def _who(email: EmailRecord) -> str:
 
 
 def _when(email: EmailRecord, tz) -> str:
-    from controller_inbox.clock import format_when
-
     return format_when(email.received_at or "", tz)
 
 
@@ -3260,6 +3340,9 @@ def answer_stream(
         yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     typed = question
+    if waits := model_waits(store):  # mail not checked for payment fraud yet: looked up, with no model
+        waits = llm_active(settings)
+        settings = settings.model_copy(update={"llm": False, "vision_mode": "off"})
     day = date.fromisoformat(today) if today else None
     if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
         question = dated
@@ -3515,7 +3598,7 @@ def answer_stream(
         yield {"type": "done"}
         return
     ask_again_if_silent(settings)
-    use_model = llm_active(settings)
+    use_model = llm_active(settings) and not model_waits(store)
     # Any other answer about a bill says how it stands, too: on hold, with an OK, or with figures that don't match.
     standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
@@ -3569,7 +3652,7 @@ def answer_stream(
         "thread": searched.get("thread"), "meeting": _shown(meeting, settings) if meeting is not None else None, "held": searched.get("held", 0), "marked": all_marked(store),
         "conversation": searched.get("conversation"), "unlinked": searched.get("unlinked", False),
         "listed": searched.get("listed"), "follows": bool(follows), "added": searched.get("added", False),
-        "calendar_empty": _calendar_empty(store) if for_calendar and calendar is None else "",
+        "calendar_empty": _calendar_empty(store, settings, today) if for_calendar and calendar is None else "",
         "count": searched.get("count") if searched.get("listed") is None and calendar is None else None,
         "more": more if about_today else "",
         "stands": stands, "came": came, "owed": owed, "beside": beside_said,
@@ -3577,6 +3660,8 @@ def answer_stream(
         "away": _away_said(store, sources, today),
     }
     if not use_model:
+        if waits:
+            yield {"type": "mode", "mode": "lookup", "note": f"{MODEL_WAITS} This answer comes from looking things up."}
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
         yield {"type": "done"}
         return
@@ -3705,6 +3790,11 @@ def answer_stream(
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
         ws.call["held"] = ws.turned_held
         yield from _own_first(_model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today), state)
+    except NotCheckedYet:  # a reading of Outlook began while the model was answering
+        yield {"type": "mode", "mode": "lookup", "note": f"{MODEL_WAITS} This answer comes from looking things up."}
+        if state["wrote"]:
+            yield {"type": "revise", "text": ""}
+        yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
     except HeldMeanwhile:
         yield {"type": "mode", "mode": "safety", "note": ""}
         yield {"type": "revise" if state["wrote"] else "delta", "text": HELD_MEANWHILE}
@@ -4939,7 +5029,9 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     # One with a caution is told nothing but that it came, until the call is made: not "it's in the queue" or "Approved".
     careful = doubted(email) or "carries_held_mail" in email.flags
     ask_again_if_silent(settings)
-    if llm_active(settings):
+    if store is not None and model_waits(store):
+        note = f"This is a starter template. {MODEL_WAITS}"
+    elif llm_active(settings):
         body = re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()[:2500]
         ask = f"Email from {email.sender_name or email.sender_email}\nSubject: {subject_for_model(email)}\n\n{body}\n\n"
         if instructions.strip():
@@ -5010,6 +5102,8 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     if not instructions:
         return reply(email, plain, "facts", note)
     ask_again_if_silent(settings)
+    if model_waits(store):
+        return reply(email, plain, "facts", f"{note} {MODEL_WAITS} What you asked for isn't in it: add it yourself.")
     if not llm_active(settings):
         return reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
     theirs = f"Subject: {subject_for_model(email)}\n\n{own_words(email.body_text or '')[:2500]}"

@@ -42,7 +42,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
+    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, drop_watch, fraud, graph_sign_in, later, learn, links, local_llm, mail_drop, model_choice, model_fit, model_roles, month_end, ocr,
     on_hold, outlook_sync, pay_run, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
@@ -73,7 +73,7 @@ from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
-from controller_inbox.web_api import register_workspace, ui_import_map, written_at
+from controller_inbox.web_api import page_only, register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
     EMPTY,
     DOWNLOADABLE,
@@ -496,6 +496,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     store = store or Store(settings.db_path)
     apply_saved_timezone(settings, store)
     vision.apply_saved_mode(settings, store)
+    outlook_sync.keep_to_no(store)  # a database put back by hand has the yes of the day it was copied in it
     local_llm.remember_learned(store)
     pay_run.settle_all(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
@@ -516,6 +517,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     app.state.graph_sign_in = graph_sign_in.SignIn()  # the Microsoft 365 sign-in asked for in Settings
     # What requests have under way (an answer, a file, a backup), which closing CloseDesk would cut off.
     work = app.state.work = under_way.Work()
+    # Mail dropped on a page, and files put into the drop folder while CloseDesk is open (started by cli._serve).
+    app.state.drop_watch = drop_watch.DropWatch(store, settings, job, closing=lambda: bool(getattr(app.state, "update_asked", False)))
+    mail_drop.add_routes(app, settings, work, [Depends(page_only)], app.state.drop_watch.read_now)
     # This start of CloseDesk (/health says it): a page waiting for CloseDesk to start again after Update now knows a
     # start that came back as the same version (the update didn't finish) from this one, however quick it was.
     app.state.run = secrets.token_hex(8)
@@ -569,7 +573,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
             "model": model,
-            "standing": connections.lines(store, settings, model),
+            "standing": connections.lines(store, settings, model, job.snapshot()),
             "job": base_job,
             "inbox_incoming": str(settings.inbox_incoming),
             "inbox_attachments": str(settings.inbox_attachments),
@@ -919,7 +923,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def file_cards(email) -> list[dict]:
         cards = []
         states = semantic.file_states(store, settings, email)
-        locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
+        unchecked = not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email)
+        locked = {att.id for att in email.attachments} if unchecked or fraud.attachments_locked(email) else fraud.held_files(store, email)
         dated = len(store.email_meetings(email.id)) if any(agent.is_invitation(att) for att in email.attachments) else 0
         for index, att in enumerate(email.attachments, start=1):
             text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
@@ -941,6 +946,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
                     "locked": att.id in locked,
+                    "unchecked": unchecked,
                     # What a calendar file too long to put on the calendar whole left out.
                     "left_out": calendar_events.left_out(att, dated) if att.id not in locked else "",
                 }
@@ -1200,7 +1206,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/drop-folder/open")
     def drop_folder_open(request: Request):
         """Open the drop folder on the computer running CloseDesk, to drag mail into."""
-        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. Drag your mail into it, then click Process new mail.")
+        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. What you put into it is read within a minute, or at once when you click Process new mail.")
 
     @app.post("/files-not-read/open")
     def files_not_read_open(request: Request):
@@ -1759,7 +1765,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         for row in rows:
             att = SimpleNamespace(**{**row, "extracted_text": row["extracted_text"] or ""})
             row["kind"] = agent.file_kind(att)
-            if not row["held"]:  # what its own page says in place of the text of a file that has none
+            if not row["held"] and not row.get("unchecked"):  # what its own page says in place of the text of a file that has none
                 row["said"] = "" if att.extracted_text.strip() and not why_unreadable(att) else no_text_said(att)
                 row["empty"] = why_unreadable(att) == EMPTY
         return render(

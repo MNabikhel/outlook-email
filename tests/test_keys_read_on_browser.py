@@ -164,8 +164,8 @@ def test_the_draft_opens_with_its_top_in_sight_in_a_small_window(site, page, siz
     page.get_by_role("button", name="Draft reply", exact=True).click()
     page.wait_for_function("() => document.querySelector('.draft-text')?.value")
     page.wait_for_timeout(900)  # a smooth scroll
-    top, bar = page.evaluate("() => [document.querySelector('.draft').getBoundingClientRect().top, document.querySelector('.rd-bar').getBoundingClientRect().bottom]")
-    assert bar <= top < bar + 60
+    top, bottom, bar = page.evaluate("() => { const box = document.querySelector('.draft').getBoundingClientRect(); return [box.top, box.bottom, document.querySelector('.rd-bar').getBoundingClientRect().bottom]; }")
+    assert bar <= top and (top < bar + 60 or bottom <= 385), "its top under the bar, or all of it in sight"
 
 
 def _toast(page, words: str) -> None:

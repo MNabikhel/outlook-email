@@ -1243,3 +1243,8 @@ button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
   .rail nav a { padding: 5px 12px; }
   .nav-label { margin: 10px 12px 3px; }
 }
+
+/* Over everything while files are dragged over the page (ui/drop_mail.js). */
+.mail-drop-cover { position: fixed; inset: 10px; z-index: 90; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 2px dashed var(--navy); border-radius: 14px; background: rgba(255, 252, 247, 0.97); color: var(--navy); }
+.mail-drop-cover strong { font-size: calc(20px * var(--size)); }
+.mail-drop-cover[hidden] { display: none; }

@@ -20,6 +20,7 @@ import { chooseView, runView } from "./pay_run.js";
 import { OTHER_HERE, SLOW, askOnOpening, isMine, waitForCloseDesk } from "./update_ask.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
+import { chooseMail, setUpMailDrop } from "./drop_mail.js";
 
 const enc = encodeURIComponent;
 const root = document.documentElement;
@@ -250,7 +251,7 @@ function railStand() {
   if (on) $(`[data-stand="${on}"]`, box)?.focus({ preventScroll: true });
 }
 
-/** Ask how the set-up of the model and of Outlook stands, where CloseDesk answers that: once a minute, and every few
+/** Ask how the set-up of the model stands, where CloseDesk answers that: once a minute, and every few
     seconds while something is on its way. */
 async function askSetup() {
   clearTimeout(S.setupTimer);
@@ -1660,8 +1661,10 @@ async function vendorSelected() {
 }
 
 let calendarPage = null;
+let calendarMeetings = ""; // those on show, to tell whether a sync changed them
 
-function showCalendar(route) {
+/** ``quiet``: looked at again after a sync, and drawn again only when its meetings changed. */
+function showCalendar(route, { quiet = false } = {}) {
   document.title = "Calendar · CloseDesk";
   if (!["day", "week", "month"].includes(route.calView) || (route.date && !isDay(route.date))) {
     // An address edited by hand ("date=abc", "date=2026-11"): the calendar's own day and view instead.
@@ -1681,6 +1684,10 @@ function showCalendar(route) {
         // date): the board's are asked for. A month's six weeks hold the day either side, so they are compared whole.
         return navigate(`/app/calendar?${new URLSearchParams({ view: route.calView, date: data.today })}`, { replace: true });
       }
+      const meetings = JSON.stringify(data.meetings);
+      if (quiet && meetings === calendarMeetings) return;
+      calendarMeetings = meetings;
+      const at = quiet && calendarPage && calendarPage.contains(document.activeElement) ? document.activeElement.dataset.id : "";
       calendarPage = calendarView(data, route, {
         navigate,
         // A meeting opened here goes into the address without drawing the calendar again.
@@ -1693,10 +1700,11 @@ function showCalendar(route) {
         getJSON,
       });
       setReader(calendarPage, key, { animate: !S.shown.startsWith("calendar:") });
-      if (route.meeting) calendarPage.focusMeeting();
+      if (route.meeting && !quiet) calendarPage.focusMeeting();
+      if (at) calendarPage.querySelector(`.cal-chip[data-id="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message, () => showCalendar(route)), "error");
+      if (wanted() && !quiet) setReader(errorView(error.message, () => showCalendar(route)), "error");
     });
 }
 
@@ -2880,6 +2888,7 @@ function refreshPage() {
     showMonthEnd(S.route, { again: true, quiet: true });
   } else if (S.route?.view === "pay-run" && S.shown.startsWith("pay-run:")) showPayRun(S.route, { again: true, quiet: true });
   else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
+  else if (S.route?.view === "calendar" && S.shown.startsWith("calendar:")) showCalendar(S.route, { quiet: true });
 }
 
 /** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or
@@ -2973,6 +2982,8 @@ function finished(job) {
     }
     return;
   }
+  // CloseDesk looked in the drop folder by itself, and there was nothing to tell.
+  if (result.quiet && job.about && job.about.auto) return;
   // Only the drop folder's files are counted: with new mail from Outlook (said next), "No new files." would say nothing
   // new came in, so a count of none is left out then, or said as the drop folder's when dropped files were already
   // filed, as in the launcher window (cli.files_read_said). Files already filed are said, so someone who just dropped
@@ -2985,9 +2996,10 @@ function finished(job) {
   // Files still in the drop folder (waiting for their message, or open in another program): why, or "No new files."
   // would leave the person who just put them there guessing.
   const left = result.files_left ? ` ${result.files_left}` : "";
+  const calendar = result.calendar_note ? ` ${result.calendar_note}` : ""; // what a calendar file dropped in brought
   const gone = result.sample_note ? ` ${result.sample_note}` : "";
   const halted = result.stop_note ? ` ${result.stop_note}` : ""; // what Stop left for next time
-  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}${halted}`;
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${calendar}${left}${halted}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
@@ -3001,7 +3013,7 @@ function finished(job) {
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped || cloud);
-  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted ? 12000 : 6000 });
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted || calendar ? 12000 : 6000 });
   // A file that can't be read is moved aside, not retried: which, and Today says why and what to do.
   toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }
@@ -3139,6 +3151,23 @@ async function processMail() {
   }
 }
 
+// Mail files dropped on the page, or picked with a button.
+let adding = null; // takes "Adding 3 files…" away
+const saidOfMail = (text, { wrong = false, busy = false } = {}) => {
+  if (adding) adding();
+  const close = toast(text, { tone: wrong ? "error" : "", ms: busy ? 120000 : wrong ? 15000 : 6000 });
+  adding = busy ? close : null;
+};
+setUpMailDrop({
+  say: saidOfMail,
+  added(reply, text, { wrong }) {
+    saidOfMail(text, { wrong });
+    if (reply.job && S.meta && S.meta.job.state !== "running") jobStarted(reply.job, "Starting");
+    clearTimeout(S.poll);
+    S.poll = setTimeout(poll, 600);
+  },
+});
+
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
 });
@@ -3237,6 +3266,7 @@ const overlays = createOverlays({
     { label: "Payment runs", icon: "bills", keywords: "make a payment run pay bills together approve", run: () => goByKeys("/app/pay-run") },
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
+    { label: "Add mail files", icon: "plus", keywords: "drop import eml msg upload calendar zip", run: chooseMail },
     { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light mode", run: () => setTheme(isDark() ? "light" : "dark") },
     { label: root.dataset.colors === "color-blind" ? "Turn off colors for color blindness" : "Turn on colors for color blindness", icon: "eye", keywords: "color colour blind red orange green", run: toggleColors },
     { label: root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar", icon: "sidebar", keywords: "rail sidebar", keys: "[", run: toggleRail },
@@ -3501,6 +3531,7 @@ async function boot() {
   replace($(".top-back"), icon("back", 17));
   replace($(".chat-icon"), icon("chat", 16));
   replace($(".process-icon"), icon("refresh", 16));
+  replace($("#add-mail-btn"), icon("plus", 16));
   shape(parse()); // before CloseDesk answers, so no column is drawn and then taken away
   try {
     S.meta = await getJSON("/api/state");

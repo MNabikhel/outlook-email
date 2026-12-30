@@ -5,11 +5,12 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import bills, pay_run, services
+from controller_inbox import bills, outlook_sync, pay_run, services
 from controller_inbox.web import create_app
 from helpers import PAGE
 from test_pay_run import TODAY, _all, _make, _pay, _to_pay, _view, bill  # noqa: F401
@@ -116,3 +117,45 @@ def test_keeping_a_bill_to_pay_waits_until_a_run_is_marked(store, bill):  # noqa
         assert other.is_alive() and store.is_done(email.id)
     other.join(10)
     assert not store.is_done(email.id)
+
+
+def _reading_since(store, email):
+    """A reading of Outlook, the newest first, that this email came with, and whose checks aren't finished."""
+    store.set_state(outlook_sync.READING_KEY, json.dumps({"began": email.created_at, "unsorted": True, "total": 40}))
+
+
+def test_a_bill_not_checked_for_fraud_yet_cant_be_chosen_and_says_why(store, settings, bill, monkeypatch):  # noqa: F811
+    old = bill("OLD-1", "$20.00")
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET created_at = '2026-01-05T12:00:00+00:00' WHERE id = ?", (old.id,))
+    new = bill("NEW-1", "$30.00")
+    _reading_since(store, new)
+    rows = _all(store, settings)
+    assert rows["OLD-1"]["cant"] == "" and rows["NEW-1"]["cant"] == pay_run.UNCHECKED and "payment fraud" in pay_run.UNCHECKED
+    answer = _web(store, settings, monkeypatch).post("/api/pay-runs", json={"bills": [rows["NEW-1"]]})
+    assert answer.status_code == 400 and "Not checked for payment fraud yet" in answer.json()["detail"]
+    store.set_state(outlook_sync.READING_KEY, "")
+    assert _all(store, settings)["NEW-1"]["cant"] == "" and _make(store, settings, "OLD-1", "NEW-1")
+
+
+def test_an_open_run_waits_for_the_checks_and_loses_no_bill(store, settings, bill, monkeypatch):  # noqa: F811
+    first, _second = bill("A-1", "$20.00"), bill("A-2", "$30.00")
+    n = _make(store, settings, "A-1", "A-2")
+    _reading_since(store, first)
+    found = _view(store, settings, n)
+    assert not found["bills"] and {row["why"] for row in found["out"]} == {pay_run.UNCHECKED}
+    web = _web(store, settings, monkeypatch)
+    assert "Not checked for payment fraud yet" in web.get(f"/pay-run/{n}").text
+    with pytest.raises(services.Invalid, match="still reading your mail"):
+        _pay(store, settings, n)
+    assert _view(store, settings, n)["state"] == "open"
+    store.set_state(outlook_sync.READING_KEY, "")
+    assert _view(store, settings, n)["totals"] == ["$50.00"] and _pay(store, settings, n) == {"marked": 2, "left": 0}
+
+
+def test_a_held_bill_is_said_to_be_held_while_the_rest_is_checked(store, settings, bill):  # noqa: F811
+    email = bill("A-1", "$20.00")
+    n = _make(store, settings, "A-1")
+    _reading_since(store, email)
+    store.change_email(email.id, lambda one: one.flags.append("fraud_risk"))
+    assert [row["why"] for row in _view(store, settings, n)["out"]] == [pay_run.HELD]

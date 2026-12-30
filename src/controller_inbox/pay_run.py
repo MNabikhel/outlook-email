@@ -7,7 +7,8 @@ is shown: a bill that was paid elsewhere, put on hold, cancelled, corrected or h
 that gives another amount now, is said to be so, isn't in the sum and isn't marked paid with the rest.
 
 What can be chosen is what Bills to pay adds up, and what is long past due, which says so. Held mail is never offered, nor
-an email that passes some on, and it is refused when it is asked for. A bill is in one open run at most, or it could be
+an email that passes some on, and it is refused when it is asked for. A bill whose mail isn't checked for payment fraud
+yet (a first reading of Outlook under way) can't be chosen, isn't in a sum and isn't marked paid until it is. A bill is in one open run at most, or it could be
 paid twice; the same invoice in two of them (a corrected one, another copy) says so in both. A bill with no amount can be
 in a run, is in no sum, and says so.
 
@@ -39,6 +40,8 @@ from controller_inbox.store import Store, invoice_key
 ABOUT = "It is a list on your computer: CloseDesk pays nothing and sends nothing."
 USE_FILE = "Pay to the bank details you already have on file for each vendor, never to details in an email."
 HELD = "Now held as possible payment fraud: don't pay it. Check it by phone first"
+# Its email came with a reading of Outlook that isn't through (``fraud.not_checked_yet``): it may be held by the end of it.
+UNCHECKED = f"Not checked for payment fraud yet: {fraud.STILL_CHECKING}. Don't pay it before that is done"
 NO_AMOUNT = "No amount was read: write it in from the bill. It isn't in the total"
 LONG_AGO = f"Due more than {bills.OLD_DAYS} days ago: {bills.CHECK_PAID}"
 LONG_HERE = f"It came long ago and has no due day: {bills.CHECK_PAID}"
@@ -372,6 +375,7 @@ class _Now:
 
     def __init__(self, store: Store, settings: Settings, today: date):
         self.store, self.today = store, today
+        self.checking = fraud.model_waits(store)  # mail is still being read, and checked for payment fraud after that
         self.runs = store.pay_runs()
         self.board = bills.board(store, settings, today)
         self.open = {(bill["id"], bill["key"]): bill for group in self.board["groups"] for bill in group["bills"]}
@@ -397,6 +401,17 @@ class _Now:
 
     def held(self, email_id: str) -> bool:
         return _is_held(self.store, email_id)
+
+    def cant(self, bill: dict[str, Any]) -> str:
+        """Why a bill that is still to pay can't be in a run now; "" when it can."""
+        return _cant(bill, self.numbers) or (UNCHECKED if self.unchecked(bill["id"]) else "")
+
+    def unchecked(self, email_id: str) -> bool:
+        """Whether its email isn't checked for payment fraud yet, and isn't held as it is."""
+        if not self.checking:
+            return False
+        email = self.store.get_email(email_id)
+        return email is not None and not _doubted(email) and fraud.not_checked_yet(self.store, email)
 
     def paid_before(self, bill: dict[str, Any]) -> str:
         if run := self.paid_itself.get((bill["id"], bill["key"])):
@@ -460,7 +475,7 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
         rows = []
         for bill in group["bills"]:
             which = bill["id"], bill["key"]
-            cant = _cant(bill, now.numbers) or (f"In payment run {elsewhere[which]}, not paid yet" if which in elsewhere else "")
+            cant = now.cant(bill) or (f"In payment run {elsewhere[which]}, not paid yet" if which in elsewhere else "")
             row = now.row(bill, n)
             rows.append({
                 **row, "id": bill["id"], "bill": bill["key"], "symbol": (symbol := symbol_for(bill["currency"])), "places": 3 if symbol in IN_THOUSANDTHS else 2, "no_cents": symbol in NO_CENTS, "due_in": bill["due_in"], "which": no_bank(bill.get("which", ""), (bill["invoice"], bill["po"])),
@@ -510,7 +525,7 @@ def save(store: Store, settings: Settings, today: date, chosen: Any, n: int | No
         if bill is None:
             raise Invalid("One of these bills isn't to pay any more. The list is as it is now: look again.")
         name = _name(bill)
-        if why := _cant(bill, now.numbers):
+        if why := now.cant(bill):
             raise Invalid(f"{name} can't be in a run. {why}.")
         if one.get("amount_label") != bill["amount_label"]:
             raise Invalid(f"{name} says {bill['amount_label'] or 'no amount'} now, not what the page showed. The list is as it is now: look again.")
@@ -608,7 +623,7 @@ def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
             row["why"] = HELD
         elif bill is None:
             row["why"] = _gone(which, email, now)
-        elif why := _cant(bill, now.numbers):
+        elif why := now.cant(bill):
             row["why"] = why
             if bill["hold"] and bill["hold"]["email_id"]:
                 row["quoted"] = [bill["hold"]["email_id"]]  # the reason may be a colleague's words
@@ -694,6 +709,8 @@ def mark_paid(store: Store, settings: Settings, today: date, n: int, seen: str) 
     shown = _view(run, now)
     if seen != shown["seen"]:
         raise Invalid("Something about these bills changed since the page was opened, so nothing was marked. The page is as it is now: look again.")
+    if any(row["why"] == UNCHECKED for row in shown["out"]):  # left out now, it would stay so: the run is over once it is marked
+        raise Invalid(f"{fraud.STILL_CHECKING}, with bills of this run among it, so nothing was marked. Mark the run paid once that is done.")
     if not shown["bills"]:
         raise Invalid("No bill of this run is to pay as it stands, so nothing was marked.")
     moved, _taken = store.move_pay_run(n, "open", "paid", paid_on=today.isoformat())

@@ -1615,6 +1615,15 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 /* ---------- Toasts and overlays ---------- */
 
 /* Across the window, so a message on a phone has its width (centred at half of it, it wrapped at half the screen). */
+/* Over everything while files are dragged over the page (drop_mail.js). */
+.mail-drop-cover {
+  position: fixed; inset: 10px; z-index: 55; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  border: 2px dashed var(--accent); border-radius: 12px;
+  background: color-mix(in srgb, var(--surface) 97%, transparent); color: var(--text-2);
+}
+.mail-drop-cover strong { font-size: calc(20px * var(--size)); color: var(--text); }
+.mail-drop-cover[hidden] { display: none; }
 .toasts { position: fixed; left: 12px; right: 12px; bottom: 18px; z-index: 60; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
 .toast {
   pointer-events: auto;
@@ -1713,11 +1722,10 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 @media (max-width: 900px) {
   :root { --rail-w: 56px; --list-w: 1fr; }
   .rail-label, .brand-name, .rail-count, .rail-heading { display: none; }
-  /* Mail held as possible fraud keeps its red dot, as in a side bar put away by hand. */
-  .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 3px; right: 6px; width: 8px; height: 8px; padding: 0; font-size: 0; }
   .rail-head { flex-direction: column; justify-content: center; padding: 10px 0 0; gap: 2px; height: auto; min-height: var(--top-h); }
   .rail-item, .rail-chip { justify-content: center; padding: 8px 0; }
   .rail-toggle { display: none; }
+  /* Mail held as possible fraud keeps its red count, as in a side bar put away by hand. */
   .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 1px; right: 1px; min-width: 1.4em; padding: 0 4px; font-size: calc(12px * var(--size)); line-height: 1.4; text-align: center; }
   .ws { grid-template-columns: var(--rail-w) minmax(0, 1fr) 0 0; grid-template-areas: "rail top top top" "rail list list list"; }
   .ws .reader-pane { display: none; }
@@ -2326,6 +2334,11 @@ dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
 @media (max-width: 900px) {
   .rail-chip.stand { padding: 8px 0; }
   .set-nav-folded { display: contents; }
+}
+
+/* In a short window they stand close together: the menu above them keeps its room, and what is held stays in sight. */
+@media (max-height: 520px) {
+  .rail-foot .rail-chip.stand { padding-block: 1px; }
 }
 
 @media (max-width: 640px) {

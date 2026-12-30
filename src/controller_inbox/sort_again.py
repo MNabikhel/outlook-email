@@ -172,6 +172,10 @@ class Numbers:
     def holders(self, invoice: str | None) -> list[str]:
         return sorted(self.having.get(invoice_key(invoice), ()), key=lambda email_id: self.order.get(email_id, 0)) if invoice else []
 
+    def read_at(self, email: EmailRecord) -> str:
+        """When it was read first: what you taught since on other mail isn't for it."""
+        return email.created_at
+
     def earlier(self, email: EmailRecord, holders: list[str]) -> list[str]:
         """What it can be a repeat of: what was here when it was first read. The first copy of an invoice wasn't called a
         repeat of the second then, and isn't now; one that was stays compared with them all."""
@@ -307,21 +311,64 @@ def _sort(store: Store, settings: Settings, done: Changes, progress: Progress, s
     return False
 
 
+class _AsItCame(Numbers):
+    """``Numbers`` for mail that wasn't read in the order it came: each is compared with what came before it, however it
+    was filed while the earlier mail wasn't here yet."""
+
+    def __init__(self, store: Store) -> None:
+        super().__init__(store)
+        self.order = {email_id: place for place, email_id in enumerate(store.came_since(""))}
+
+    def read_at(self, email: EmailRecord) -> str:
+        """One filed as you had taught meanwhile was read after that, whenever it counts as stored."""
+        return "" if "user_trained" in email.flags else email.created_at
+
+    def earlier(self, email: EmailRecord, holders: list[str]) -> list[str]:
+        mine = self.order.get(email.id, 0)
+        return [other for other in holders if self.order.get(other, 0) <= mine]
+
+
+def put_in_order(store: Store, settings: Settings, since: str, *, now: datetime, on_progress: Callable[[int, int], None] | None = None) -> None:
+    """The mail stored since ``since`` (a stamp), which was read the newest first, filed as if it had been read in the
+    order it came: each email judged by those before it, the oldest first, then once more those that another one, read
+    after them, changes. What you did with it meanwhile stays. Cut off and done again from the
+    start, it comes out the same."""
+    judged, done = _Judged(store, settings, _AsItCame), Changes()
+    ids, again = store.came_since(since), set()
+    for look in (ids, None):
+        if look is None:
+            look = [email_id for email_id in ids if email_id in again]
+        for place, email_id in enumerate(look, start=1):
+            if on_progress and look is ids:
+                on_progress(place, len(ids))
+            began = time.monotonic()
+            try:
+                _one(store, settings, email_id, judged, done, look=2, now=now, again=again if look is ids else None)
+            except sqlite3.Error:
+                raise
+            except Exception:  # it stays as it was filed
+                log.warning("Couldn't put %s in order", email_id, exc_info=True)
+            time.sleep(min(REST_AT_MOST, REST_SHARE * (time.monotonic() - began)))
+
+
 class _Judged:
     """What each email is judged by, worked out again only after you said something new: whom you trust, what your
     verdicts taught, and which email has which invoice."""
 
-    def __init__(self, store: Store, settings: Settings) -> None:
-        self.store, self.settings, self.mark = store, settings, ""
+    def __init__(self, store: Store, settings: Settings, numbers: type[Numbers] = Numbers) -> None:
+        self.store, self.settings, self.mark, self.of = store, settings, "", numbers
         self.look_up()
 
     def look_up(self) -> None:
         mark = self.store.said_by_user()
         if mark != self.mark:
-            self.mark, self.ctx, self.numbers = mark, fraud.trust_context(self.store, self.settings), Numbers(self.store)
+            self.mark, self.ctx, self.numbers = mark, fraud.trust_context(self.store, self.settings), self.of(self.store)
 
 
-def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done: Changes, *, look: int, now: datetime) -> None:
+def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done: Changes, *, look: int, now: datetime,
+         again: set[str] | None = None) -> None:
+    """Read one stored email again. ``again``: gathers the emails this changes, for a pass that keeps them itself
+    (``put_in_order``) rather than in the database (``look`` 1)."""
     for _again in range(5):  # you may be marking it done meanwhile
         judged.look_up()
         stored = store.get_email(email_id)
@@ -342,6 +389,8 @@ def _one(store: Store, settings: Settings, email_id: str, judged: _Judged, done:
                 same_invoice = judged.numbers.changed(email_id, conn)
                 if look == 1 and _seen_by_others(email) != _seen_by_others(stored):
                     store.look_again(same_invoice | _conversation(email, conn), conn=conn)
+                elif again is not None and _seen_by_others(email) != _seen_by_others(stored):
+                    again |= same_invoice | _conversation(email, conn)
             store.set_read_version(email_id, conn=conn)
             if check is not None:
                 fraud.save_check(store, email, check, now=now, conn=conn)

@@ -68,6 +68,7 @@ export function createSettings(ctx) {
   let flash = null; // { id, tone, text }: the line under the last change
   let token = 0;
   let wasRunning = false;
+  let askingOutlook = false; // how far the reading of Outlook is, asked now
   let lastFinished = ""; // when the last run ended, as the page last saw it
   let observer = null;
   let root = null; // the page drawn now
@@ -118,6 +119,7 @@ export function createSettings(ctx) {
     checks = null;
     refocus = "";
     root = null;
+    askingOutlook = false;
     wasRunning = ctx.job().state === "running";
     lastFinished = ctx.job().finished_at || "";
     if (data) draw({ keepScroll: false });
@@ -907,19 +909,20 @@ export function createSettings(ctx) {
       "mail-in",
       "Getting mail in",
       "mail",
-      "No Outlook add-in or IT approval needed: save emails into the drop folder (it is called “incoming”) and CloseDesk reads them.",
+      "No Outlook add-in or IT approval needed: save emails as files and drop them on this page.",
       h(
         "ol",
         { class: "set-steps" },
-        h("li", null, b("Classic Outlook (Windows):"), " select yesterday's mail (click the first, Shift+click the last), then drag the selection onto the ", code("incoming"), " folder in File Explorer. Each message is saved as a ", code(".msg"), " with its attachments inside."),
-        h("li", null, b("New Outlook / Outlook on the web:"), " open a message, choose ", b("… → Save as"), " (or ", b("Download"), "), and save the ", code(".eml"), " into the ", code("incoming"), " folder. Dragging to the folder works too."),
-        h("li", null, b("Outlook for Mac:"), " drag messages from the list into the ", code("incoming"), " folder in Finder."),
-        h("li", null, b("An email someone sent you as a file"), " (", code(".msg"), " or ", code(".eml"), "): save it into the same folder."),
-        h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or open CloseDesk again.")
+        h("li", null, b("New Outlook:"), " right-click the email and choose ", b("Save as"), ". One email at a time; it becomes an ", code(".eml"), " or ", code(".msg"), " file."),
+        h("li", null, b("Outlook on the web:"), " right-click the email and choose ", b("Download"), ". It is saved in your Downloads folder."),
+        h("li", null, b("Outlook for Mac:"), " drag emails from the list to a folder in Finder, or to the desktop."),
+        h("li", null, b("Classic Outlook (Windows):"), " select yesterday's mail (click the first, Shift+click the last) and drag it to a folder in File Explorer, or straight onto this page in Chrome or Edge."),
+        h("li", null, b("An email someone sent you as a file"), " (", code(".msg"), " or ", code(".eml"), ") is ready as it is."),
+        h("li", null, "Then drop the files anywhere on this page, or click ", b("Add mail files"), ". Files saved into the ", code("incoming"), " folder are read by themselves while CloseDesk is open.")
       ),
-      h("p", { class: "set-help" }, "Dropping the same email twice is fine: it is filed once."),
+      h("p", { class: "set-help" }, "A zip of saved emails and a calendar file (.ics) work too. Adding the same email twice is fine: it is filed once. CloseDesk knows only the files you give it: new mail, and what you read or delete in Outlook, doesn't follow by itself."),
       data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " connects it once and copies your mail in by itself, read only.") : null,
-      h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder")),
+      h("div", { class: "set-actions" }, h("button", { type: "button", class: "btn btn-primary btn-sm", dataset: { action: "add-mail-files" } }, icon("plus", 13), "Add mail files"), h("button", { type: "button", id: "set-process-mail", class: "btn btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder")),
       h("details", { class: "set-more", id: "set-mail-in-more" }, h("summary", null, "Where the folders are"), facts([
         pathRow("Drop folder", f.incoming),
         pathRow("Read files move to", f.processed),
@@ -1004,6 +1007,8 @@ export function createSettings(ctx) {
     );
   }
 
+  const NOT_READY = { new_outlook_only: "Only the new Outlook is here", blocked: "Blocked on this computer", failed: "Not ready" };
+
   // Which of Outlook's folders are copied, in words: the folders inside the Inbox come with it unless that is turned off.
   function copiedFolders() {
     const o = data.outlook;
@@ -1085,7 +1090,7 @@ export function createSettings(ctx) {
         h(
           "div",
           { class: "src-card" },
-          h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not on this computer")),
+          h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, NOT_READY[o.setup.state] || "Not on this computer")),
           h("p", { class: "set-help" }, o.why)
         ),
         microsoft,
@@ -1105,6 +1110,7 @@ export function createSettings(ctx) {
           { class: "src-card" },
           h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not connected")),
           h("p", { class: "set-help" }, "Copies your mail and its attachments from classic Outlook on this computer, and keeps them up to date. It only reads: nothing in Outlook is changed."),
+          h("p", { class: "set-help" }, o.setup.said),
           actions("outlook", h("button", { type: "button", id: "set-outlook-connect", class: "btn btn-primary btn-sm", onclick: (event) => askToConnect(event.currentTarget) }, icon("external", 14), "Connect to Outlook"))
         ),
         microsoft,
@@ -1115,6 +1121,8 @@ export function createSettings(ctx) {
     const now = ctx.job();
     const running = now.state === "running";
     const syncing = running && now.about && now.about.kind === "outlook";
+    // Outlook closed is no fault: it is said as that, with since when, and goes on by itself.
+    const closed = o.setup.state === "closed";
     // Advanced's own changes say what happened beside its buttons; the card's, on the card.
     const check = (event) => save("outlook-more", "/api/settings/outlook/check", {}, event.currentTarget, { busyText: "Checking…" });
     const folders = o.folder_list.filter((f) => !f.trash);
@@ -1193,6 +1201,19 @@ export function createSettings(ctx) {
       checked: o.calendar,
       saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box, { settled }),
     });
+    // The calendars of the other mailboxes open in Outlook, each its own yes.
+    const shared = o.shared.map((row, i) =>
+      h(
+        "label",
+        { class: "set-check set-shared-calendar" },
+        busyBox({
+          id: `set-outlook-shared-${i}`,
+          checked: row.on,
+          saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { of: row.name, on: box.checked }, box, { settled }),
+        }),
+        h("span", { class: "set-check-text" }, b(`Read the calendar of ${row.name}`), h("span", null, row.on && row.error ? row.error : "Its meetings are shown as that calendar's, not as yours."))
+      )
+    );
     const disconnect = async (event) => {
       const button = event.currentTarget;
       if (!(await confirmAfterKeys("Stop reading Outlook? The mail CloseDesk copied stays here. Meetings read from your Outlook calendar are removed from CloseDesk's calendar (not from Outlook). Connecting again asks again."))) return;
@@ -1210,23 +1231,25 @@ export function createSettings(ctx) {
         h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag tag-ok" }, "Connected")),
         h(
           "div",
-          { class: `set-banner ${o.last_error ? "error" : o.auto ? "on" : "off"}`, id: "set-outlook-banner" },
+          { class: `set-banner ${closed ? "off" : o.last_error ? "error" : o.auto ? "on" : "off"}`, id: "set-outlook-banner" },
           h("span", { class: "dot", "aria-hidden": "true" }),
           h(
             "div",
             null,
             h("p", null, o.auto ? `Automatic: syncs when CloseDesk starts, then every ${o.interval} minutes while CloseDesk and Outlook are both open.` : "Manual: syncs when you click Sync now."),
-            o.last_error ? h("p", { class: "set-banner-error" }, icon("alert", 14), h("span", null, `Last sync didn't work (${o.last_error_at}): ${o.last_error}`)) : null,
+            o.now && (closed || !o.last_error) ? h("p", { id: "set-outlook-now" }, o.now) : null,
+            o.last_error && !closed ? h("p", { class: "set-banner-error" }, icon("alert", 14), h("span", null, `Last sync didn't work (${o.last_error_at}): ${o.last_error}`)) : null,
             h("p", { class: "set-help" }, o.last_sync ? `${o.last_error ? "Last sync that worked" : "Last sync"} ${o.last_sync}: ${o.last_result}.` : o.last_error ? "No sync has worked yet." : "Not synced yet.")
           )
         ),
         h("p", { class: "set-help" }, icon("ok", 14), " Read only: CloseDesk copies each email and its attachments into its own folder. Nothing in Outlook is moved, marked read, flagged, changed, deleted or sent."),
         facts([
           ["Outlook", o.account || "Not checked yet"],
-          ["Copied so far", plural(o.copied, "email")],
+          ["Copied so far", h("span", { id: "set-outlook-copied" }, plural(o.copied, "email"))],
           ["Connected", o.consented_label || "Before this version asked"],
         ]),
-        h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}, then once an hour. Their notes aren't read.` : "Read with the next sync, then once an hour. Their notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
+        h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Meeting notes aren't read.` : "Read with the next sync. Meeting notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
+        ...shared,
         actions(
           "outlook",
           h("button", { type: "button", id: "set-outlook-sync", class: "btn btn-primary btn-sm", disabled: running, onclick: () => ctx.syncOutlook() }, icon("refresh", 13), syncing ? "Syncing…" : "Sync now"),
@@ -1253,7 +1276,7 @@ export function createSettings(ctx) {
   // The prompt before CloseDesk first reads Outlook: what it will do, that it only reads, and the calendar as its
   // own choice. Nothing is read until Connect.
   function askToConnect(opener) {
-    const calendar = h("input", { type: "checkbox", id: "consent-calendar", checked: true });
+    const calendar = h("input", { type: "checkbox", id: "consent-calendar" }); // its own yes: never ticked for them
     const dialog = h(
       "dialog",
       { class: "consent", "aria-labelledby": "consent-title" },
@@ -1554,12 +1577,19 @@ export function createSettings(ctx) {
     );
   }
 
+  /** Whether ``lines`` say more than how far a reading of Outlook is, which moves along in place (``outlookNow``). */
+  function changedLines(lines) {
+    const still = (rows) => JSON.stringify((rows || []).map((line) => (line.state === "busy" ? [line.id, line.state] : line)));
+    return still(lines) !== still(data.standing);
+  }
+
   /** The lines at the top as they stand now, on the page as it is. ``lines``: what the server says of them now; when
       that isn't what this page was drawn from (changed in another window), the page is asked for again. */
   function stand(lines = null) {
     const old = root && root.isConnected ? $("#set-standing", root) : null;
     if (!old || !data) return;
-    if (lines && JSON.stringify(lines) !== JSON.stringify(data.standing)) load({ keepScroll: true });
+    if (lines && changedLines(lines)) load({ keepScroll: true });
+    else if (lines) data.standing = lines;
     const fresh = standingCard();
     if (fresh.isEqualNode(old)) return;
     const focused = old.contains(document.activeElement) ? document.activeElement.id : "";
@@ -1696,12 +1726,31 @@ export function createSettings(ctx) {
       if (!running && now.state === "error" && now.about && now.about.kind === "index") flash = { id: "search", tone: "error", text: `Indexing stopped: ${now.error}` };
       return load({ keepScroll: true });
     }
+    if (running && now.stage === "outlook" && $("#set-outlook-now")) outlookNow();
     const bar = running ? $("#set-index-progress") : null;
     if (!bar) return;
     $(".set-progress-label", bar).textContent = now.stage === "indexing" ? `Indexing${now.total ? ` · ${now.done} of ${now.total}` : ""}` : "Processing mail";
     const fill = $(".job-bar > span", bar);
     fill.className = now.total ? "" : "indeterminate";
     fill.style.width = now.total ? `${Math.round((100 * now.done) / now.total)}%` : "30%";
+  }
+
+  /** While Outlook is read (the first time, for many minutes): how far it is, moved along in place. */
+  async function outlookNow() {
+    if (askingOutlook) return;
+    askingOutlook = true;
+    try {
+      const state = await getJSON("/api/setup/outlook");
+      const line = $("#set-outlook-now");
+      if (!data || !line || state.state !== "reading") return;
+      data.outlook = { ...data.outlook, setup: state, now: state.said, copied: state.mail.read };
+      line.textContent = state.said;
+      $("#set-outlook-copied").textContent = plural(state.mail.read, "email");
+    } catch {
+      // the next look says it
+    } finally {
+      askingOutlook = false;
+    }
   }
 
   return { open, goTo, redraw: () => draw(), stand, job };

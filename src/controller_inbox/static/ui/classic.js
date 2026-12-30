@@ -9,9 +9,46 @@ import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.
 import { confirmAfterKeys, icon, isTyping } from "./dom.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
+import { setUpMailDrop } from "./drop_mail.js";
 
 window.CloseDeskShared = { calendarHref, clockTime, fileHref, formatAnswer, postStream, confirmAfterKeys, isTyping, asked, questionId, stopWriting, tooLong, watchAnswer };
 pageLoaded();
+
+// Mail files dropped on a page, or picked with its button. Today shows how far reading them is, and what went wrong with
+// some of them is said there; a page in use stays as it is.
+if (document.querySelector(".shell")) {
+  const SAID = "closedesk-mail-added";
+  const box = document.getElementById("toast");
+  let timer = 0;
+  const say = (text, { wrong = false, busy = false } = {}) => {
+    const words = document.createElement("span");
+    words.textContent = words.title = text;
+    box.replaceChildren(words);
+    box.hidden = false;
+    clearTimeout(timer);
+    timer = setTimeout(() => (box.hidden = true), busy ? 120000 : wrong ? 15000 : 7000);
+  };
+  setUpMailDrop({
+    ownDrop: "#chat",
+    say,
+    added(reply, text, { wrong }) {
+      if (window.CloseDeskPage && window.CloseDeskPage.inUse()) return say(`${text} Today shows them.`, { wrong });
+      try {
+        if (wrong) sessionStorage.setItem(SAID, text);
+      } catch (error) {
+        return say(text, { wrong });
+      }
+      location.assign("/");
+    },
+  });
+  try {
+    const text = sessionStorage.getItem(SAID);
+    sessionStorage.removeItem(SAID);
+    if (text) say(text, { wrong: true });
+  } catch (error) {
+    /* nothing was kept */
+  }
+}
 
 // Share the workspace icons. Navigation stays available if scripts are disabled.
 for (const el of document.querySelectorAll("[data-icon]")) {

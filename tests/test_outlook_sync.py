@@ -525,6 +525,7 @@ def test_status_and_the_sidebar_say_that_classic_outlook_is_connected(store, set
     assert line == "Outlook connected: no" and said["outlook_connected"] is False and said["outlook_through"] == []
     assert ">Drop folder" in client.get("/").text
 
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")  # a computer that has it
     outlook_sync.connect(store, calendar=False, now=NOW)
     said, line = status()
     assert line == "Outlook connected: yes, classic Outlook on this computer (not synced yet)"
@@ -1105,6 +1106,9 @@ def test_the_self_check_says_when_outlook_syncs_have_stopped_working(store, sett
     assert check.state == doctor.NOTE
     assert "the last sync didn't work (Outlook isn't open)" in check.text and "last worked" in check.text, check.text
     assert "Sync now" in check.todo
+    outlook_sync.note_failure(store, outlook_desktop.WORK_OFFLINE, now=NOW, kind="offline")
+    check = doctor._outlook_sync(settings)
+    assert check.state == doctor.NOTE and outlook_desktop.WORK_OFFLINE in check.text and "didn't work" not in check.text, check.text
     store.set_state(outlook_sync.LAST_ERROR_KEY, "")
     assert doctor._outlook_sync(settings).state == doctor.OK
 

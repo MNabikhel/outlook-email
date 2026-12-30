@@ -580,7 +580,7 @@ def test_the_fix_form_stays_open_while_the_page_scrolls_and_follows_its_box(sett
 def test_slash_on_the_digest_opens_an_empty_palette(site, page):
     page.goto(f"{site}/app/digest")
     page.wait_for_selector("body.ready")
-    page.wait_for_selector(".doc-nav")
+    page.wait_for_selector(".doc-nav", state="attached")  # empty while there is no digest to go to
     page.keyboard.press("/")
     page.wait_for_selector(".palette input")
     assert page.input_value(".palette input") == ""
@@ -1002,7 +1002,7 @@ def test_connecting_outlook_asks_first_and_cancel_reads_nothing(loaded, settings
         page.wait_for_selector("dialog.consent", state="detached")
         assert not outlook_sync.config(loaded)["consent"], "cancelled: nothing agreed, nothing read"
         page.click("#set-outlook button:has-text('Connect to Outlook')")
-        page.uncheck("#consent-calendar")
+        assert not page.is_checked("#consent-calendar"), "the calendar is a yes of its own"
         page.click("dialog.consent button:has-text('Connect')")
         page.wait_for_selector("#set-outlook .src-card.on")
         cfg = outlook_sync.config(loaded)
