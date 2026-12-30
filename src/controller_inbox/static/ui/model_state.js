@@ -85,6 +85,7 @@ export function watchModel({ changed, open, waits }) {
   let now = null; // null: not known yet, or there is no such address
   let gone = false;
   let asking = null; // the look on its way: never two at once
+  let lookAgain = false;
   let cut = null;
   let doing = false; // the button was pressed, and CloseDesk hasn't answered yet
   let problem = "";
@@ -107,7 +108,11 @@ export function watchModel({ changed, open, waits }) {
 
   function look() {
     if (gone || doing) return Promise.resolve();
-    if (asking) return asking;
+    if (asking) {
+      lookAgain = true; // that one may have been answered before what this look is for
+      return asking;
+    }
+    lookAgain = false;
     clearTimeout(timer);
     const mine = ++round;
     const mineCut = (cut = new AbortController());
@@ -125,6 +130,7 @@ export function watchModel({ changed, open, waits }) {
       if (mine !== round) return; // the button was pressed since: its answer counts
       asking = null;
       set(next);
+      if (lookAgain) return look();
       again();
     })();
     asking = done;

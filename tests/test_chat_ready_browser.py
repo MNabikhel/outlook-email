@@ -609,3 +609,22 @@ def test_ready_on_an_open_chat_does_not_go_stale(page, later):
         later.model = OFF
         page.clock.run_for(31_000)
         _line(page, "No local model running. Looking things up works.")
+
+
+def test_a_look_asked_for_while_one_is_on_its_way_is_not_answered_by_the_older_one(page, later):
+    """The older answer left CloseDesk before the model was closed."""
+    later.model = READY
+    held = []
+    with serving(later) as base:
+        _open(page, base)
+        _line(page, "Ready")
+        page.wait_for_load_state("networkidle")
+        page.route("**/api/setup/model", lambda route: held.append(route) if not held else route.fulfill(json=OFF))
+        page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+        _wait_for(page, lambda: held)
+        with page.expect_response("**/api/state"):
+            page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_timeout(300)
+        held[0].fulfill(json=READY)
+        # At once, not with the page's next look around.
+        page.wait_for_function("() => document.querySelector('.chat-model .model-line').textContent.startsWith('No local model')", timeout=4000)
