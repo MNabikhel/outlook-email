@@ -49,14 +49,14 @@ def look(shots: Path | None, dark: bool, large: bool, only: str) -> list[str]:
     from controller_inbox import appearance
     from controller_inbox.config import load_settings
     from controller_inbox.fraud import attachments_locked, domain_of
-    from controller_inbox.pipeline import ingest_demo
+    from controller_inbox.cli import load_sample
     from controller_inbox.store import Store
     from controller_inbox.web import create_app
     from liveserver import chromium_path, serving
 
     settings = load_settings()
     store = Store(settings.db_path)
-    ingest_demo(store, settings)
+    load_sample(store, settings)
     if large:
         appearance.save(store, text_size="larger")  # as Settings does
     emails = store.list_emails(limit=500)

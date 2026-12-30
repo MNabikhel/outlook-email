@@ -37,7 +37,7 @@
   {% if found.discounts.line %}<b class="bills-discounts">{{ found.discounts.line }}</b>{% endif %}
   {% if not compared %}<span class="bills-comparing">CloseDesk is still comparing these bills with what each vendor billed before. Open this page again in a minute: a note then stands on any that is not the usual amount.</span>{% endif %}
   CloseDesk can't see what has been paid: mark a bill done once it is. What colleagues wrote about a bill is shown on it. CloseDesk reads the words; you decide.
-  {% if found.count or found.old or found.on_hold.count %}<a href="/bills.csv" download>Download as a spreadsheet (CSV)</a>{% endif %}
+  {% if found.count or found.old or found.on_hold.count %}<a href="/bills.csv" download>Download as a spreadsheet (CSV)</a> · {% endif %}
   <a data-full href="/app/pay-run">Make a payment run</a>
 </p>
 <section class="bill-totals" aria-label="What each week adds up to">
