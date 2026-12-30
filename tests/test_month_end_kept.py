@@ -3,6 +3,7 @@ the page is, after each thing one can do, the page that would be worked out from
 
 from __future__ import annotations
 
+import threading
 from datetime import date
 
 import pytest
@@ -28,13 +29,13 @@ def ready(filled, box, settings, monkeypatch):  # noqa: F811
 
 @pytest.fixture
 def work(monkeypatch):
-    done = {"mail": 0, "checks": 0}
+    done, mine = {"mail": 0, "checks": 0}, threading.get_ident()  # a job an earlier test left behind may read its own mail meanwhile
 
     def count(module, name, what):
         real = getattr(module, name)
 
         def counted(*args, **kwargs):
-            done[what] += 1
+            done[what] += threading.get_ident() == mine
             return real(*args, **kwargs)
 
         monkeypatch.setattr(module, name, counted)
