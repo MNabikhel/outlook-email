@@ -67,8 +67,10 @@ APART = ("hold", "old")  # not in the total owed: each has its own sum
 
 # Its email came with a reading of Outlook that isn't through (``fraud.not_checked_yet``): it may be held by the end of it.
 UNCHECKED = f"Not checked for payment fraud yet: {fraud.STILL_CHECKING}. Don't pay it before that is done"
-# Or with one you ended by disconnecting: nothing more is coming to compare it with.
+# Or with one that ended without the rest of the mail (``outlook_sync.part_read``): by your disconnecting, or because Outlook
+# wouldn't hand it over.
 PART_READ = "Compared only with the mail that was here when you disconnected Outlook: check a vendor you don't know by phone"
+PART_READ_GAPS = "Compared only with the mail Outlook handed over, not with all of it: check a vendor you don't know by phone"
 WARNED = "A held email names this invoice: don't use bank details from it"
 # A colleague's copy of an email held as possible payment fraud: what it asks to be paid is what the held one asks.
 PASSES_HELD = "It passes on an email held as possible payment fraud: not added up"
@@ -177,9 +179,9 @@ def said_unchecked(store: Store, ids: Collection[str]) -> dict[str, str]:
     if not ids or not store.get_state(outlook_sync.READING_KEY):
         return {}
     waiting = fraud.unchecked_among(store, ids)
-    since = "" if waiting else outlook_sync.part_read_since(store)
-    part = {one for one, email in store.get_emails(list(ids), brief=True).items() if (email.created_at or "") >= since and "fraud_cleared" not in email.flags and email.source != "chat"} if since else ()
-    return {**dict.fromkeys(part, PART_READ), **dict.fromkeys(waiting, UNCHECKED)}
+    ended = outlook_sync.part_read(store)
+    part = [one for one, email in store.get_emails(list(ids), brief=True).items() if ended.has(email)] if ended else ()
+    return {**dict.fromkeys(part, PART_READ if ended and ended.disconnected else PART_READ_GAPS), **dict.fromkeys(waiting, UNCHECKED)}
 
 
 def run_said(n: int) -> str:

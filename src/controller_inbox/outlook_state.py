@@ -30,6 +30,10 @@ OPEN = {"id": "again", "label": "Open Outlook and read"}
 READ = {"id": "again", "label": "Read now"}
 LOOK = {"id": "again", "label": "Look again"}
 STUCK_SECONDS = 240  # at one message: Outlook isn't answering (``outlook_sync.note_stuck``)
+CUT_OFF = (
+    "Your mail wasn't read to the end, so its files stay shut and the local model isn't asked anything. If Outlook won't be read on "
+    "this computer any more, press Disconnect in Settings → Sync inbox: CloseDesk then goes on with the mail that is here."
+)
 DROP = {"id": "drop", "label": "Add mail files"}
 
 
@@ -79,6 +83,8 @@ def now(store: Store, settings: Settings, job: dict, found: outlook_found.Found 
     syncing = copying or (busy and (job.get("about") or {}).get("kind") == "outlook" and job.get("stage") == "starting")
     missing, why = cant_connect(store, found)
     if missing and not (agreed and copying):
+        if agreed and outlook_sync.unsorted_since(store):  # a reading that was cut off, and can't go on
+            why = f"{why} {CUT_OFF}"
         return is_(missing, why, LOOK if missing == "failed" else DROP)
     if not agreed:
         # Both Outlooks here, the new one opening by itself: how to have the classic one ready is said with it.
@@ -106,9 +112,10 @@ def now(store: Store, settings: Settings, job: dict, found: outlook_found.Found 
         return is_("reading", "Reading Outlook's folders.")
     since = f" Outlook was last read {format_when(last, settings.tz)}." if last else ""
     if not syncing and found.windows and not found.running:
-        return is_("closed", f"Outlook is closed, so no new mail comes in.{since} Open Outlook, and CloseDesk goes on by itself.", OPEN)
+        return is_("closed", f"Outlook is closed, so no new mail comes in.{since} {'Open Outlook, and CloseDesk goes on by itself.' if cfg['auto'] else 'Open Outlook, then click Sync now.'}", OPEN)
     if trouble and trouble["kind"] in ("closed", "gone") and found.running:
-        return is_("connected" if last else "reading", f"Outlook is open again. New mail is read within a minute or two.{since}", READ)
+        soon = "New mail is read within a minute or two." if cfg["auto"] else "New mail comes in when you click Sync now."
+        return is_("connected" if last else "reading", f"Outlook is open again. {soon}{since}", READ)
     if trouble and trouble["kind"] == "offline":  # what Outlook has was read; it gets nothing new just now
         return is_("connected", f"{trouble['error']}{since}")
     if trouble:
@@ -119,7 +126,8 @@ def now(store: Store, settings: Settings, job: dict, found: outlook_found.Found 
         said = "Your mail is read once CloseDesk has finished what it is doing now." if busy else "The first reading starts in a minute."
         return is_("reading", said if busy or cfg["auto"] else "Your mail hasn't been read yet.", None if busy else READ)
     how = f"New mail comes in by itself every {cfg['interval']} minutes while CloseDesk and Outlook are open." if cfg["auto"] else "New mail comes in when you click Sync now."
-    return is_("connected", f"Connected to Outlook. {'Reading new mail now.' if syncing else how}{since}")
+    lacked = "" if syncing else outlook_sync.gaps_said(store)
+    return is_("connected", f"Connected to Outlook. {'Reading new mail now.' if syncing else how}{since}{f' {lacked}' if lacked else ''}")
 
 
 def first_read(store: Store, settings: Settings, job: dict) -> str:

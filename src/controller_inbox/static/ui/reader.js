@@ -876,7 +876,7 @@ function fraudPanel(d, ctx) {
   if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
   if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));
   const unread = (d.flags || []).includes("not_read"); // encrypted: only its subject and sender could be looked at
-  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : unread ? "Not checked: it couldn't be read" : f.not_checked ? "Not checked yet" : "Nothing suspicious";
+  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : unread ? "Not checked: it couldn't be read" : f.not_checked ? f.not_checked_short : "Nothing suspicious";
   const waits = Boolean(f.not_checked) && level === "none" && !f.held; // nothing is known of it yet: no score, and not in green
   const tone = level === "high" || f.held ? "high" : level;
   const body = [

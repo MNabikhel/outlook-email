@@ -136,7 +136,7 @@ def _done(store: Store, settings: Settings, day: date, when: str) -> Told:
 def _held(store: Store) -> Told:
     """Each email held as possible payment fraud with the reasons its check gives: nothing the emails say."""
     held = store.list_emails(held=True, limit=-1, brief=True)
-    yet = [fraud.NOT_ALL_CHECKED] if fraud.model_waits(store) else []
+    yet = [said] if (said := fraud.not_all_checked(store)) else []
     if not held:
         return Told("\n".join(["No email is held as possible payment fraud so far.", *yet]) if yet else "No email is held as possible payment fraud.")
     reasons = {email.id: fraud.hold_reasons(email, store.fraud_check(email.id)) for email in held[:SHOWN]}

@@ -1224,8 +1224,8 @@ def register_workspace(
         return {
             "flagged": flagged,
             "counts": store.flagged_counts(),
-            # Said over the counts while mail is still being read and checked, else "".
-            "checking": fraud.NOT_ALL_CHECKED if fraud.model_waits(store) else "",
+            # Said over the counts while mail is still being read and checked, or some can't be read, else "".
+            "checking": fraud.not_all_checked(store),
             "log": log,
             "high_at": fraud.HIGH_AT,
             "caution_at": fraud.CAUTION_AT,
@@ -1936,13 +1936,14 @@ def register_workspace(
         # A failure that is over (Outlook is open again, or is being read), or none (it works offline, and was read): the
         # state says that, and it isn't shown as a sync that didn't work.
         failed = outlook_sync.last_failure(store)
-        now = setup["said"] if failed or setup["state"] != "connected" else ""
+        now = setup["said"] if failed or setup["state"] != "connected" or outlook_sync.gaps(store) else ""
         failed = {} if setup["state"] in ("connected", "reading") else failed
         seen = outlook_sync.calendar_seen(store)
         return {
             **cfg,
             # Connected before, the card stays whatever is found now: it says what is wrong, and Disconnect is on it.
-            "available": setup["state"] == "needs_yes" or (cfg["consent"] and setup["state"] != "not_windows"),
+            # So too on a computer without Windows, while a reading that was cut off waits for a Disconnect.
+            "available": setup["state"] == "needs_yes" or (cfg["consent"] and (setup["state"] != "not_windows" or bool(outlook_sync.unsorted_since(store)))),
             "why": setup["said"],
             "setup": setup,
             "now": now,
