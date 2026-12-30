@@ -111,6 +111,26 @@ _PARTLY = when_used(
     r"\b(?:" + _PAY + r"|" + _STARTS + r"|" + _PAUSE + r"|disput\w*|reject\w*)\s+(?:(?:the|their|out|back|off|on|any|of|paying|his|a|an|only|just|our|more\s+than|over)\s+){0,3}(?:(?!until|till|for|because|this|it\b)[a-z-]{1,30}\s+){0,2}?" + _PART,
     _I,
 )
+# The same words in a vendor's name: "Cobalt Freight", "Harbor Materials". Not "Hold Freight", nor the freight on a bill ("Acme Freight on 3301").
+_IN_A_NAME = r"(?:freight|fuel|shipping|materials?|labou?r|tax|lines?|balance|deposit)"
+_NUMBERED = r"(?:invoices?|inv|bills?)\b\.?\s*(?:(?:no|number)\b\.?\s*|\#\s*)?(?=[\w/-]*\d)"
+_NOT_A_NAME = (
+    r"(?!(?:please|pls|do|don'?t|not|never|no|the|their|this|that|these|those|our|your|his|her|any|all|only|just|and|or|but|hi|hello|hey|with|for|from|of|on|to|if|re|invoices?|inv|bills?|"
+    r"hold(?:ing)?|pay(?:ing)?|release|approved?|ok(?:ay)?|stop|pause|reject|dispute|delay|wait|skip|cancel|void)\b)"
+)
+# Right before the invoice's number it is whose invoice it is, or what it is for, however it is written: "the freight invoice CF-9".
+_NAMES_ITS_INVOICE = when_used(
+    r"\b(?:" + _NOT_A_NAME + r"[a-z][\w&'.-]{0,30}\s+){0,3}" + _IN_A_NAME + r"\s+(?:" + _NOT_A_NAME + r"(?-i:[A-Z])[\w&'.-]{0,30}\s+){0,2}(?=" + _NUMBERED + r"|(?=[\w/-]*[a-z])(?=[\w/-]*\d)[\w/-]{3,30}(?![\w%]))", _I)
+_IS_A_NAME = when_used(r"\b" + _NOT_A_NAME + r"(?-i:[A-Z])[\w&'.-]{0,30}\s+(?=(?-i:[A-Z]))" + _IN_A_NAME + r"\b(?!\s+(?:on|for|from|of)\b)", _I)
+
+
+def _without_names(text: str, *, surely: bool = False) -> str:
+    """The text without the words of a vendor's name that would mean a part of a bill. ``surely``: only right before the
+    invoice's number, for an OK, where "OK to pay Acme Freight" may be the freight alone."""
+    text = _NAMES_ITS_INVOICE.sub(" vendor ", text)
+    return text if surely or text.upper() == text else _IS_A_NAME.sub(" vendor ", text)
+
+
 # Before the stop: it may come to that, or it is asked.
 _MAYBE = when_used(r"\b(?:if|might|maybe|perhaps|(?-i:may)|could|would|probably|possibly|considering|thinking|unless|in\s+case|should\s+(?:we|i)|do\s+we|did\s+we|whether|(?:please\s+)?(?:confirm|advise))\b", _I)
 _IF_NOT_SENT = when_used(r"\bif\s+(?:you|we|it)\s*(?:have|has|'ve)?\s*(?:not|n'?t)\b", _I)
@@ -408,7 +428,7 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         lead = f"{before} {left[: hold.start()]}"
         if asked and not _CAN_YOU.match(sentence):
             return "doubt"
-        if _PARTLY.search(left) and not re.search(r"\bin\s+full\b", left, _I):
+        if _PARTLY.search(_without_names(left)) and not re.search(r"\bin\s+full\b", left, _I):
             return "doubt"
         if _ASIDE.search(sentence) or (_MAYBE.search(lead) and not _IF_NOT_SENT.search(sentence) and not _CAN_YOU.match(sentence)):
             return "doubt"
@@ -427,7 +447,7 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         return ""
     # A bare "Approved" may answer a quoted question about holding it.
     answered = re.compile(r"\bhold", _I) if re.search(r"\bpay|\brelease|\bprocess", clause, _I) else WAITS
-    if ELSE.search(f"{subject}\n{text}") or CARE.search(_SENT_THE_REST.sub(" ", text)) or not _plain(sentence) or answered.search(quoted):
+    if ELSE.search(f"{subject}\n{text}") or CARE.search(_without_names(_SENT_THE_REST.sub(" ", text), surely=True)) or not _plain(sentence) or answered.search(quoted):
         return "wrote"
     return "ok"
 
