@@ -1819,6 +1819,8 @@ dialog.update-ask progress { width: 100%; }
 .plain-list.meetings li.cancelled a { text-decoration: line-through; color: var(--muted); }
 /* Today's warnings and meetings above its list, on a phone only (wider screens show them beside it). */
 .list-brief, .list-foot { display: none; }
+.list-clear { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.list-clear p { margin: 0; }
 /* One closed line on what came in, and in it the filed emails to look over. */
 .came-in { margin: 0; overflow-wrap: anywhere; }
 .came-undo { margin-top: 8px; }

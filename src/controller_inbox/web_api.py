@@ -483,6 +483,9 @@ def register_workspace(
             filters = dict(folder=folder, done=bool(done), q=q or None, only=only or None)
             emails = store.list_emails(**filters, order="score", limit=limit, offset=offset)
             items = [mail_card(email, settings.tz, today, done=bool(done)) for email in emails]
+            if folder in today_page.CLEARED_FOLDERS and not done:  # those one button marks done together
+                clear = today_page.closable(store, emails)
+                items = [item | {"closable": item["id"] in clear} for item in items]
             return {"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
         if q:
             cost_codes.refresh_if_changed(store, settings)
@@ -1388,7 +1391,7 @@ def register_workspace(
     @api.post("/today/filed/done")
     async def filed_done(request: Request):
         """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``: their ids, or true for
-        all of today's)."""
+        all of today's). ``folder``: they are from a folder's list, not from Today's line."""
         data = await json_body(request)
         undo, ids = data.get("undo"), data.get("ids")
         if undo is True or isinstance(undo, list):
@@ -1396,7 +1399,7 @@ def register_workspace(
                 today_page.undo_filed(store, board_date(), None if undo is True else [str(one) for one in undo])
             return {"ok": True, "ids": [], "counts": store.counts()}
         wanted = [str(one) for one in ids] if isinstance(ids, list) else []
-        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
+        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted, folder=data.get("folder") is True), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):

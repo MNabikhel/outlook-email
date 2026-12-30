@@ -249,6 +249,21 @@ function cameLine(came, actions) {
   );
 }
 
+const keptSaid = (n) => `${n} ${n === 1 ? "stays here: it has a task, a date or a bill, is on Today, or asks" : "stay here: they have a task, a date or a bill, are on Today, or ask"} you to check before paying.`;
+
+/** In Informational and Reference: those with nothing left to do, marked done together, and how many stay. */
+export function clearFolder(items, actions) {
+  const ids = items.filter((item) => item.data.closable && !item.leaving).map((item) => item.emailId);
+  if (ids.length < 2) return null;
+  const kept = items.filter((item) => !item.leaving).length - ids.length;
+  return h(
+    "div",
+    { class: "list-clear" },
+    h("button", { type: "button", class: "btn btn-sm", onclick: (event) => actions.folderDone(ids, event.currentTarget, kept ? ` ${keptSaid(kept)}` : "") }, kept ? `Mark the other ${ids.length} done` : `Mark all ${ids.length} done`),
+    kept ? h("p", { class: "muted small" }, keptSaid(kept)) : null
+  );
+}
+
 /** Discounts for paying early that end within a week. */
 function discountCard({ rows, more }) {
   if (!rows.length) return null;

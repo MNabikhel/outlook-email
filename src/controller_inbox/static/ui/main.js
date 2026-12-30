@@ -7,7 +7,7 @@ import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { typedAbout } from "./kept.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, clearFolder, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
@@ -689,6 +689,7 @@ function renderItems() {
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
+  const clear = spec.folder && !spec.done && whole ? clearFolder(items, todayActions) : null;
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
   const also = spec.kind === "focus" && whole ? alsoWaiting(S.list.data.more) : null;
   const more =
@@ -756,7 +757,7 @@ function renderItems() {
     : undrawn > 0
     ? h("div", { class: "list-more" }, `Showing ${S.rows} of ${shown.length} · `, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, "Show more"))
     : more;
-  replace(body, top, ul, rest, rest === more ? null : also, foot);
+  replace(body, top, clear, ul, rest, rest === more ? null : also, foot);
   // A list gone back to is where it was left, once its rows are here.
   body.scrollTop = S.top || scrolled;
   S.top = 0;
@@ -2201,6 +2202,20 @@ const filedDone = (ids, button) =>
     (done) => `${plural(done.ids.length, "email")} marked done.`
   );
 
+/** The same from a folder's list. ``kept``: how many of the others stay, and why. */
+const folderDone = (ids, button, kept) => {
+  const again = () => {
+    refreshLists();
+    if (S.email && ids.includes(S.email.id)) emailChanged(S.email.id);
+  };
+  return onToday(
+    button,
+    () => postJSON("/api/today/filed/done", { ids, folder: true }).finally(again),
+    (done) => postJSON("/api/today/filed/done", { undo: done.ids }).finally(again),
+    (done) => (done.ids.length === ids.length ? `${plural(done.ids.length, "email")} marked done.${kept}` : `${plural(done.ids.length, "email")} marked done. The others changed since, and stay here.`)
+  );
+};
+
 /** Put back those marked done together, while the day lasts: the message with Undo goes after a few seconds. */
 async function undoFiled(button) {
   if (!claim(button)) return;
@@ -2216,7 +2231,7 @@ async function undoFiled(button) {
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
+const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, folderDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
 
 /* ---------- Bills to pay ---------- */
 

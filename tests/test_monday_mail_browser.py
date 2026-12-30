@@ -3,11 +3,14 @@ entered stays to pay, and mail with nothing left to do is cleared together."""
 
 from __future__ import annotations
 
+import re
+from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
 from controller_inbox import fraud, later, services
+from controller_inbox.models import ActionStatus, DocumentType
 from helpers import PAGE
 from test_workspace_lists_browser import _many, _ready
 
@@ -186,3 +189,62 @@ def test_with_a_reply_open_the_email_stays_and_the_arrows_go_on_from_its_place(s
     page.get_by_role("button", name=which).click()
     then = rows[one + 1] if which == "Next email" else rows[one - 1]
     page.wait_for_selector(f'.rd[data-email="{then}"]')
+
+
+# ---------- A folder cleared at once ----------
+
+
+def _in_folder(store):
+    """Six plain emails in Informational with nothing to do, and one of each that has to stay."""
+    plain = next(email for email in store.list_emails(folder="informational") if not email.actions and not email.due_day and not email.attachments and not store.bringing_invoices([email.id]))
+    some = next(email for email in store.list_emails() if email.actions and not fraud.attachments_locked(email)).actions[0]
+    old = "2026-01-05T09:00:00+00:00"  # long before the mail Today speaks of
+
+    def add(one, **what):
+        store.upsert_email(replace(plain, id=one, internet_message_id=f"<{one}@x>", subject=f"Note {one}", received_at=old, folder="informational", **{"actions": [], "flags": [], **what}))
+
+    for n in range(6):
+        add(f"plain-{n}")
+    add("has-task", actions=[replace(some, id="task-of-its-own", email_id="has-task", status=ActionStatus.OPEN, due_date=None)])
+    add("has-bill", category=DocumentType.AP_INVOICE)
+    add("has-caution", flags=["payment_caution"])
+    add("is-held", flags=["fraud_risk"])
+    add("asked-for")
+    store.set_asked("asked-for", "2026-09-22")
+    return {f"plain-{n}" for n in range(6)}, {"has-task", "has-bill", "has-caution", "is-held", "asked-for"}
+
+
+def test_the_folder_button_leaves_held_mail_cautions_tasks_and_bills(client, loaded, settings, as_of_now):
+    plain, stay = _in_folder(loaded)
+    items = client.get("/api/mail?folder=informational", headers=PAGE).json()["items"]
+    said = {item["id"]: item["closable"] for item in items}
+    assert plain <= {one for one, may in said.items() if may} and not any(said[one] for one in stay)
+    assert "closable" not in client.get("/api/mail?folder=important", headers=PAGE).json()["items"][0]
+    # Asked for by name all the same, and of Important too: they stay.
+    important = [email.id for email in loaded.list_emails(folder="important")]
+    send = lambda **what: client.post("/api/today/filed/done", json=what, headers=PAGE).json()  # noqa: E731
+    done = send(ids=[*said, *stay, *important, "nothing"], folder=True)["ids"]
+    assert set(done) == {one for one, may in said.items() if may} and loaded.done_ids() == set(done)
+    send(undo=done)
+    assert not loaded.done_ids()
+
+
+def test_a_folder_is_cleared_with_one_button_and_one_undo(site, page, loaded):
+    plain, stay = _in_folder(loaded)
+    _ready(page, f"{site}/app/folder/informational")
+    before = page.locator("#list .item").count()
+    button = page.locator("#list").get_by_role("button", name=re.compile(r"^Mark the other \d+ done$"))
+    many = int(re.search(r"\d+", button.inner_text())[0])
+    assert f"{before - many} stay here" in page.locator(".list-clear").inner_text()
+    button.click()
+    page.locator(".toast", has_text=f"{many} emails marked done. {before - many} stay here").wait_for()
+    page.wait_for_function("(left) => document.querySelectorAll('#list .item').length === left", arg=before - many)
+    assert button.count() == 0
+    assert plain <= loaded.done_ids() and not stay & loaded.done_ids()
+    page.keyboard.press("z")
+    page.wait_for_function("(left) => document.querySelectorAll('#list .item').length === left", arg=before)
+    assert not loaded.done_ids()
+    for path in ("folder/important", "folder/informational?done=1"):
+        page.goto(f"{site}/app/{path}")
+        page.wait_for_selector("#list .item, #list .list-empty")
+        assert page.locator(".list-clear").count() == 0
