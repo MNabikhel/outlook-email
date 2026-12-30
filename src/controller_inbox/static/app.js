@@ -750,6 +750,7 @@
 
   /* The same button pressed again while CloseDesk still works on the first press: sent once, so a verdict or a
      correction isn't learned from twice. With something else chosen meanwhile, it is sent. */
+  const AGAIN = 30000; // by then the page stayed: the press counts as a new one
   const sent = new Map();
   document.addEventListener("submit", (event) => {
     const form = event.target;
@@ -757,7 +758,7 @@
     const button = event.submitter || form;
     const says = new URLSearchParams(new FormData(form)).toString();
     const before = sent.get(button);
-    if (before && before.says === says && tick() - before.at < 30000) return event.preventDefault();
+    if (before && before.says === says && tick() - before.at < AGAIN) return event.preventDefault();
     sent.set(button, { says, at: tick() });
   });
   window.addEventListener("pageshow", () => sent.clear()); // Back to this page: its buttons work again
@@ -840,12 +841,15 @@
 
   let slow = 0;
   let sentAt = -Infinity; // when a form was sent whose answer isn't here yet
-  let pressed = null; // the button that sent it: it looks pressed until the next page is here
+  let pressed = null; // the button that sent it: it looks pressed until the next page is here, or it can be pressed again
+  let pressable = 0;
   window.addEventListener("submit", (event) => {
     if (event.defaultPrevented || !event.target.hasAttribute("action") || event.target.target) return;
     if (pressed) release(pressed);
     pressed = event.submitter;
     if (pressed) claim(pressed);
+    clearTimeout(pressable);
+    pressable = setTimeout((button) => button && release(button), AGAIN, pressed);
     clearTimeout(slow);
     sentAt = tick();
     slow = setTimeout(() => toast("CloseDesk is still working on that. No need to press it again.", 60000), SLOW);
