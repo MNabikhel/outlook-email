@@ -869,11 +869,13 @@ def read_with_model(store: Store, settings: Settings, job) -> None:
         except RunBusy as exc:  # the overnight schedule is reading: with the model too
             return {"kind": "outlook", "quiet": True, "message": str(exc)}
 
-    until = time.monotonic() + READ_WAIT
+    until, waited = time.monotonic() + READ_WAIT, False
     while job.snapshot()["state"] == "running" and time.monotonic() < until:
+        waited = True
         time.sleep(1)
-    if (job.snapshot()["result"] or {}).get("model"):
-        return  # it was read with the model already, as much of it as one run reads
+    done = job.snapshot()["result"] or {}
+    if waited and done.get("model") and not done.get("model_note"):
+        return  # that run read it with the model already, to its end
     if not job.stopping and store.counts()["waiting_on_bionic"]:  # not after Stop: the person wants none of it now
         job.start(run, about={"kind": "startup", "auto": True})
 

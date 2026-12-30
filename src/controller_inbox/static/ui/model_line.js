@@ -104,7 +104,7 @@ export function modelLine(box, { shown = () => true, changed = () => {} } = {}) 
     button.textContent = PRESSED[what] || "One moment…";
     words(wrong, "");
     try {
-      const next = await postJSON("/api/setup/model", { do: what });
+      const next = await postJSON("/api/setup/model", what === "download" && view.suggested ? { do: what, name: view.suggested.name } : { do: what });
       pressing = false;
       draw(next);
     } catch (error) {

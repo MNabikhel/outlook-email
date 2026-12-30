@@ -310,6 +310,7 @@ class ModelStatus:
     # LM Studio answered its own model routes (it loads and unloads models when asked). Each loaded instance's
     # model key and the context it was loaded with.
     lm_studio: bool = False
+    busy: bool = False  # it answered, but took too long to say what it is
     server: str = ""  # "lm_studio", "ollama", "llama.cpp" or "" (another OpenAI-compatible server), for advice
     instances: dict[str, tuple[str, int]] = field(default_factory=dict)
     # LM Studio's downloaded models that can answer (not document readers) by key, with the longest context each
@@ -416,6 +417,7 @@ def check_model(settings: Settings, *, timeout: float = 2.0, use_cache: bool = T
         status.server = "lm_studio" if listing.route else ""
         # LM Studio (or a server that didn't say what it has loaded) lists every model it could load.
         knows_loaded = bool(listing.route) or listing.busy
+        status.busy = listing.busy
         # A remembered model LM Studio just couldn't load isn't asked for again (LM Studio would try and fail again).
         remembered = remembered_model(settings)
         remembered = "" if load_failed_lately(remembered) else remembered
@@ -2795,7 +2797,7 @@ def try_loads_again() -> None:
 
 def loading_now() -> bool:
     """CloseDesk is having LM Studio load a model right now, or stopped waiting for a load that may still go on."""
-    return _context_lock.locked() or bool(_pending_loads)
+    return _context_lock.locked() or any(time.monotonic() - since < LOAD_WAIT_SECONDS for since in _pending_loads.values())
 
 
 def chat_load_size(settings: Settings, key: str) -> int:

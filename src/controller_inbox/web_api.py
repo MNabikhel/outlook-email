@@ -1668,7 +1668,7 @@ def register_workspace(
     @api.post("/setup/model")
     def setup_model_do(data: dict = Depends(json_body)):
         try:
-            return app.state.model_ready.do(str(data.get("do") or ""))
+            return app.state.model_ready.do(str(data.get("do") or ""), str(data.get("name") or ""))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
 

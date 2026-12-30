@@ -39,6 +39,7 @@ OLLAMA_PORT = 11434  # Ollama's own: the model there isn't LM Studio's to start
 STATUS_SECONDS = 10.0  # the longest ``lms daemon status`` is waited for
 WINDOWS_PROGRAM = "LM Studio.exe"
 MAC_PROGRAM = "LM Studio.app"
+NOT_INSTALLED = ("/.Trash/", "/Volumes/", "/Downloads/")  # thrown away, on the installer's disk, or only downloaded
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # A program of its own, that stays when CloseDesk ends. Never NO_WINDOW for LM Studio itself: it can hide its window.
 ON_ITS_OWN = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
@@ -140,7 +141,7 @@ def _spotlight(_minute: int) -> list[str]:
         done = subprocess.run(["/usr/bin/mdfind", f"kMDItemFSName == '{MAC_PROGRAM}'"], capture_output=True, text=True, timeout=5, check=False, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError, ValueError):
         return []
-    return [line for line in done.stdout.splitlines() if line.startswith("/") and line.endswith("/" + MAC_PROGRAM) and "/.Trash/" not in line]
+    return [line for line in done.stdout.splitlines() if line.startswith("/") and line.endswith("/" + MAC_PROGRAM) and not any(folder in line for folder in NOT_INSTALLED)]
 
 
 def _elsewhere(system: str) -> list[str]:
@@ -246,10 +247,13 @@ def _lms(lms: str, args: tuple[str, ...], seconds: float) -> Asked:
 
 def runs(lms: str) -> str:
     """Whether LM Studio runs, with its server or without: "open", "closed", "refused" (this computer doesn't let
-    ``lms`` run), or "unknown" (an older ``lms`` that can't say). The one question that starts nothing."""
+    ``lms`` run), "late" (no answer in time: a slow computer, most likely one where LM Studio is just starting), or
+    "unknown" (an older ``lms`` that can't say). The one question that starts nothing."""
     asked = _lms(lms, ("daemon", "status", "--json"), STATUS_SECONDS)
     if asked.refused:
         return "refused"
+    if asked.late:
+        return "late"
     text = asked.said
     try:
         answer = json.loads(text[text.index("{"): text.rindex("}") + 1])

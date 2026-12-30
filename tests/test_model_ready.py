@@ -84,7 +84,7 @@ def test_closed_while_it_starts_no_hidden_one_is_started_behind_the_person(keepe
     pc.closes_at_once = True
     keeper.start()
     ended = finish(keeper)
-    assert ended["state"] == "closed" and "closed before it was ready" in ended["said"] and pc.log == ["opened"]
+    assert ended["state"] == "closed" and "didn't open" in ended["said"] and pc.log == ["opened"]
     pc.closes_at_once = False
     keeper.do(ended["action"]["id"])
     assert finish(keeper)["state"] == "ready" and not pc.hidden
@@ -461,6 +461,13 @@ def test_a_model_that_does_not_load_is_said_and_tried_again_when_asked(keeper, p
     pc.fails_to_load = False
     keeper.do("again")
     assert finish(keeper)["state"] == "ready"
+
+
+def test_an_lm_studio_without_the_part_that_runs_models(keeper, pc):
+    pc.fails_to_load = "Failed to load LLM: Error: No LM Runtime found for model format 'gguf'!"
+    keeper.start()
+    said = finish(keeper)["said"]
+    assert "Runtime" in said and "choose another" not in said
 
 
 def test_an_unknown_step_is_refused(keeper, pc):

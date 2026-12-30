@@ -22,7 +22,8 @@ For anyone changing the code. What people using CloseDesk are told is under "Pri
 | A bank account or card number written beside its label is cut to its last four digits in the text kept of an email and its files. The original files are kept as they came. | `tests/test_extract.py` |
 
 What goes out: the question whether there is a newer version (GitHub); an update, a Python or the table finder
-(modelscope.cn, from Settings) when the person asked for it; the Python packages the set-up installs; sign-in and
+(modelscope.cn, from Settings) when the person asked for it; a model, which LM Studio itself downloads after one
+yes to its name and size (`model_ready.py`; no mail and no setting goes with it); the Python packages the set-up installs; sign-in and
 reading at Microsoft 365 if they connected it; and the text of their mail, if they pointed CloseDesk at a model on
 another computer. Anything new on this list is the owner's decision.
 

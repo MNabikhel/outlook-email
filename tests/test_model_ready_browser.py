@@ -140,14 +140,15 @@ def test_a_double_click_is_one_press_and_shows_at_once(page, base, answers, view
 
 
 def test_the_second_click_of_a_double_click_never_stops_the_download_it_began(page, base, answers, view):
-    answers.now, answers.after = stands("no_model", "No chat model yet.", {"id": "download", "label": "Download 4.3 GB"}), DOWNLOADING
+    offer = {**stands("no_model", "No chat model yet.", {"id": "download", "label": "Download 4.3 GB"}), "suggested": {"name": "Small 4B", "gb": 4.3}}
+    answers.now, answers.after = offer, DOWNLOADING
     box = _open(page, base, view)
     button = box.locator("[data-model-do]")
     expect(button).to_have_text("Download 4.3 GB")
     button.dblclick(delay=60)
     expect(button).to_have_text("Stop the download")
     page.wait_for_timeout(300)
-    assert answers.pressed == [{"do": "download"}]
+    assert answers.pressed == [{"do": "download", "name": "Small 4B"}], "a yes to the model shown"
 
 
 def test_a_press_that_fails_says_why_and_can_be_pressed_again(page, base, answers, view):

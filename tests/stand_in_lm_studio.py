@@ -46,7 +46,7 @@ class Computer:
         self.models = {model: 5 * GB for model in models}
         self.loaded: list[str] = []
         self.loads: list[str] = []
-        self.fails_to_load = False
+        self.fails_to_load: bool | str = False  # or LM Studio's own words
         self.free: int | None = int(200e9)
         # Downloads: LM Studio's jobs, and what each look at one finds.
         self.jobs: dict[str, dict] = {}
@@ -147,7 +147,7 @@ class Computer:
             key = json.loads(request.content)["model"]
             self.loads.append(key)
             if self.fails_to_load:
-                return httpx.Response(500, json={"error": "not enough memory to load the model"})
+                return httpx.Response(500, json={"error": self.fails_to_load if isinstance(self.fails_to_load, str) else "not enough memory to load the model"})
             self.loaded.append(key)
             return httpx.Response(200, json={"status": "loaded"})
         if path == "/api/v1/models/download":
@@ -192,7 +192,7 @@ class Computer:
 
 def finish(keeper: model_ready.Keeper) -> dict:
     """Wait for what CloseDesk is doing to LM Studio, and say how the model stands then."""
-    if keeper._worker is not None:
-        keeper._worker.join(20)
-        assert not keeper._worker.is_alive(), "CloseDesk never stopped waiting"
+    while (worker := keeper._worker) is not None and worker.is_alive():  # a press meanwhile can start another
+        worker.join(20)
+        assert not worker.is_alive(), "CloseDesk never stopped waiting"
     return keeper.view(fresh=True)
