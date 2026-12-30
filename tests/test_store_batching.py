@@ -271,4 +271,4 @@ def test_a_new_invoice_number_has_no_long_pattern_made_for_it(monkeypatch):
     assert invoices.invoice_date("Net 30\nTF-0912 / 09/12/2026", came, "TF-0912") == date(2026, 9, 12)
     assert invoices.invoice_date("Invoice TF-0913      12 Sept 2026\nNet 30", came, "TF-0913") == date(2026, 9, 12)
     assert invoices.invoice_date("Payment due\nTF-0914   12 Sept 2026\nNet 30", came, "TF-0914") is None
-    assert [len(pattern) < 100 for pattern in made] == [True] * 3
+    assert made == []
