@@ -2656,6 +2656,8 @@ async function syncOutlook() {
       S.jobSeq += 1;
       S.meta.job = { ...result.job, stage_label: "Copying mail from Outlook" };
       renderTop();
+      // Over already (Outlook is closed, say): the next look would take it for a run already spoken of.
+      if (result.job.state !== "running") finished(result.job);
     }
     clearTimeout(S.poll);
     S.poll = setTimeout(poll, 600);

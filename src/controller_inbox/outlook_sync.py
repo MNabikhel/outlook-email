@@ -187,6 +187,10 @@ def last_failure(store: Store) -> dict:
     return said if isinstance(said, dict) and said.get("error") else {}
 
 
+def first_reading(store):
+    return config(store)["consent"] and not store.get_state(LAST_SYNC_KEY)
+
+
 def missing(store: Store) -> list[dict]:
     """The messages in Outlook's synced folders that couldn't be copied when last tried, each its ``entry_id``,
     ``folder``, ``subject``, ``received`` and why (``error``). Each is tried again with every sync."""

@@ -981,6 +981,8 @@ export function createSettings(ctx) {
     );
   }
 
+  const NOT_READY = { new_outlook_only: "Only the new Outlook is here", blocked: "Blocked on this computer", failed: "Not ready" };
+
   // Which of Outlook's folders are copied, in words: the folders inside the Inbox come with it unless that is turned off.
   function copiedFolders() {
     const o = data.outlook;
@@ -1065,7 +1067,7 @@ export function createSettings(ctx) {
         h(
           "div",
           { class: "src-card" },
-          h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not on this computer")),
+          h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, NOT_READY[o.setup.state] || "Not on this computer")),
           h("p", { class: "set-help" }, o.why)
         ),
         microsoft,
@@ -1085,6 +1087,7 @@ export function createSettings(ctx) {
           { class: "src-card" },
           h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag" }, "Not connected")),
           h("p", { class: "set-help" }, "Copies your mail and its attachments from classic Outlook on this computer, and keeps them up to date. It only reads: nothing in Outlook is changed."),
+          h("p", { class: "set-help" }, o.setup.said),
           actions("outlook", h("button", { type: "button", id: "set-outlook-connect", class: "btn btn-primary btn-sm", onclick: (event) => askToConnect(event.currentTarget) }, icon("external", 14), "Connect to Outlook"))
         ),
         microsoft,
@@ -1095,6 +1098,8 @@ export function createSettings(ctx) {
     const now = ctx.job();
     const running = now.state === "running";
     const syncing = running && now.about && now.about.kind === "outlook";
+    // Outlook closed is no fault: it is said as that, with since when, and goes on by itself.
+    const closed = o.setup.state === "closed";
     // Advanced's own changes say what happened beside its buttons; the card's, on the card.
     const check = (event) => save("outlook-more", "/api/settings/outlook/check", {}, event.currentTarget, { busyText: "Checking…" });
     const folders = o.folder_list.filter((f) => !f.trash);
@@ -1190,13 +1195,14 @@ export function createSettings(ctx) {
         h("div", { class: "src-head" }, icon("mail", 16), b("Classic Outlook"), h("span", { class: "tag tag-ok" }, "Connected")),
         h(
           "div",
-          { class: `set-banner ${o.last_error ? "error" : o.auto ? "on" : "off"}`, id: "set-outlook-banner" },
+          { class: `set-banner ${closed ? "off" : o.last_error ? "error" : o.auto ? "on" : "off"}`, id: "set-outlook-banner" },
           h("span", { class: "dot", "aria-hidden": "true" }),
           h(
             "div",
             null,
             h("p", null, o.auto ? `Automatic: syncs when CloseDesk starts, then every ${o.interval} minutes while CloseDesk and Outlook are both open.` : "Manual: syncs when you click Sync now."),
-            o.last_error ? h("p", { class: "set-banner-error" }, icon("alert", 14), h("span", null, `Last sync didn't work (${o.last_error_at}): ${o.last_error}`)) : null,
+            o.setup.state !== "connected" && (closed || !o.last_error) ? h("p", { id: "set-outlook-now" }, o.setup.said) : null,
+            o.last_error && !closed ? h("p", { class: "set-banner-error" }, icon("alert", 14), h("span", null, `Last sync didn't work (${o.last_error_at}): ${o.last_error}`)) : null,
             h("p", { class: "set-help" }, o.last_sync ? `${o.last_error ? "Last sync that worked" : "Last sync"} ${o.last_sync}: ${o.last_result}.` : o.last_error ? "No sync has worked yet." : "Not synced yet.")
           )
         ),

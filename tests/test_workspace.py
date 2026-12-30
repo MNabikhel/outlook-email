@@ -1412,6 +1412,41 @@ def test_the_shortcut_sheet_lines_up_on_a_phone_and_a_failed_sync_leaves_one_mes
         assert len(texts) == 1 and "couldn't find a message" in texts[0], texts
 
 
+def test_a_sync_over_before_its_answer_arrives_still_says_what_happened(loaded, settings, page, monkeypatch):
+    # The page took the run that had ended by then for one it had already spoken of: "Syncing Outlook." stayed up and
+    # why nothing came in was never said.
+    from contextlib import contextmanager
+
+    from liveserver import serving
+
+    from controller_inbox import outlook_desktop, outlook_sync
+
+    @contextmanager
+    def closed(**_options):
+        raise outlook_desktop.OutlookError("Outlook couldn't find a message just now (The server is busy.).")
+        yield
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", closed)
+    outlook_sync.connect(loaded, calendar=False)
+    app = web.create_app(settings, loaded)
+    start = app.state.job.start
+
+    def start_and_end(*args, **kwargs):
+        started = start(*args, **kwargs)
+        while app.state.job.snapshot()["state"] == "running":
+            time.sleep(0.02)
+        return started
+
+    monkeypatch.setattr(app.state.job, "start", start_and_end)
+    with serving(app) as base:
+        page.goto(f"{base}/app/settings#set-outlook")
+        page.click("#set-outlook button:has-text('Sync now')")
+        page.wait_for_selector(".toast.error", timeout=5000)
+        texts = page.locator("#toasts .toast:not(.leaving)").all_inner_texts()
+        assert len(texts) == 1 and "couldn't find a message" in texts[0], texts
+
+
 def test_sync_now_says_when_the_model_couldn_t_be_loaded(loaded, settings, page, monkeypatch):
     """Sync now loads the model before it reads the new mail. When that failed, the toast said only "Outlook
     synced: 2 new." in green: never that the mail was filed without a model, or why."""

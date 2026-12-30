@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_state, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
@@ -360,7 +360,7 @@ def register_workspace(
             "drop_folder": str(settings.inbox_incoming),
             "failed_folder": str(settings.inbox_failed),
             # Classic Outlook can be read on this computer, or a Microsoft 365 connection is set up.
-            "outlook_ready": not outlook_desktop.available() or settings.graph_configured,
+            "outlook_ready": not outlook_state.cant_connect(store)[0] or settings.graph_configured,
             "folders": [{"key": key, "label": label} for key, label in FOLDER_LABELS.items()],
             "categories": [{"value": key.value, "label": label} for key, label in DOCUMENT_LABELS.items()],
             # The colors and importance words chosen in Settings, so a page left open follows a change made elsewhere.
@@ -428,7 +428,7 @@ def register_workspace(
             "tz": getattr(settings.tz, "key", str(settings.tz)),
             "meetings": services.meetings_on(store, settings, first, last),
             "source": {
-                "outlook_available": not outlook_desktop.available(),
+                "outlook_available": not outlook_state.cant_connect(store)[0],
                 "connected": cfg["consent"],
                 "calendar": cfg["calendar"],
                 "calendar_last": format_when(store.get_state(outlook_sync.CALENDAR_LAST_KEY) or "", settings.tz),
@@ -1537,7 +1537,7 @@ def register_workspace(
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "graph_sign_in": app.state.graph_sign_in.view(store, settings),
-            "outlook": outlook_state(),
+            "outlook": outlook_settings(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
             "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
@@ -1742,8 +1742,8 @@ def register_workspace(
 
     # Classic Outlook, read only (outlook_desktop.py, outlook_sync.py).
 
-    def outlook_state() -> dict[str, Any]:
-        why = outlook_desktop.available()
+    def outlook_settings() -> dict[str, Any]:
+        setup = outlook_state.now(store, settings, job.snapshot())
         cfg = outlook_sync.config(store)
         try:
             last = json.loads(store.get_state(outlook_sync.LAST_RESULT_KEY) or "{}")
@@ -1752,8 +1752,10 @@ def register_workspace(
         failed = outlook_sync.last_failure(store)
         return {
             **cfg,
-            "available": not why,
-            "why": why,
+            # Connected before, the card stays whatever is found now: it says what is wrong, and Disconnect is on it.
+            "available": setup["state"] == "needs_yes" or (cfg["consent"] and setup["state"] != "not_windows"),
+            "why": setup["said"],
+            "setup": setup,
             "intervals": list(outlook_sync.INTERVALS),
             "day_choices": list(outlook_sync.DAYS),
             "folder_list": outlook_sync.folder_list(store),
@@ -1771,22 +1773,57 @@ def register_workspace(
         if not outlook_sync.config(store)["consent"]:
             raise HTTPException(status_code=409, detail="Connect Outlook first: CloseDesk reads Outlook only once you agree.")
 
+    def outlook_agreed(calendar: bool) -> bool:
+        """The person pressed Connect: CloseDesk reads their mail (and calendar, when they said yes to it too) from
+        Outlook from now on. Returns whether the first reading started at once. Refused where there is no Outlook to
+        read, so that no yes is kept for one that comes later."""
+        state, why = outlook_state.cant_connect(store)
+        if state and state != "blocked":  # a rule that may block it: tried, now that they asked for it
+            raise HTTPException(status_code=409, detail=why)
+        if outlook_sync.config(store)["consent"]:  # pressed twice, or in two windows: the calendar's yes isn't taken back
+            if calendar:
+                outlook_sync.set_calendar(store, True)
+        else:
+            outlook_sync.connect(store, calendar=calendar)
+        return job.start(outlook_job, about={"kind": "outlook"})
+
     @api.post("/settings/outlook/connect")
     def settings_outlook_connect(data: dict = Depends(json_body)):
         """The user agreed in the prompt: CloseDesk reads their mail (and calendar, when ticked) from Outlook."""
-        why = outlook_desktop.available()
-        if why:
-            raise HTTPException(status_code=409, detail=why)
         if not _yes(data.get("agreed")):
             raise HTTPException(status_code=400, detail="Agree to the prompt to connect Outlook.")
-        outlook_sync.connect(store, calendar=_yes(data.get("calendar")))
-        started = job.start(outlook_job, about={"kind": "outlook"})
+        started = outlook_agreed(_yes(data.get("calendar")))
         return {
             "ok": True,
             "message": "Connected. CloseDesk is copying your mail from Outlook now, and keeps it up to date while it's open."
             if started else "Connected. Your mail is copied from Outlook once the run in progress finishes.",
             "job": job.snapshot(),
         }
+
+    @api.get("/setup/outlook")
+    def setup_outlook():
+        """How the connection to Outlook stands (outlook_state.py). Asking opens nothing and reads no mail."""
+        return outlook_state.now(store, settings, job.snapshot())
+
+    @api.post("/setup/outlook")
+    def setup_outlook_do(data: dict = Depends(json_body)):
+        """What a person pressed on the set-up pages: "connect" is their yes to reading their mail (``calendar``: to
+        their calendar too), "calendar_on" and "calendar_off" the calendar's alone, "again" tries again. Before the
+        yes, "again" only looks at what is on this computer."""
+        do = data.get("do")
+        if do == "connect":
+            outlook_agreed(data.get("calendar") is True)
+        elif do in ("calendar_on", "calendar_off"):
+            must_be_connected()
+            outlook_sync.set_calendar(store, do == "calendar_on")
+            if do == "calendar_on":
+                job.start(outlook_job, about={"kind": "outlook"})
+        elif do == "again":
+            if outlook_sync.config(store)["consent"] and outlook_state.cant_connect(store)[0] in ("", "blocked"):
+                job.start(outlook_job, about={"kind": "outlook"})
+        else:
+            raise HTTPException(status_code=400, detail="Choose what to do with Outlook.")
+        return outlook_state.now(store, settings, job.snapshot())
 
     @api.post("/settings/outlook/disconnect")
     def settings_outlook_disconnect():
