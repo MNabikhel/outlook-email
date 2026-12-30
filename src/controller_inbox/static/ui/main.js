@@ -2967,7 +2967,7 @@ function aboutOpen() {
   return [
     d.folder ? { label: d.done ? "Undo done" : "Mark done", icon: d.done ? "undo" : "check", keywords: "done finished", keys: "e", run: () => setEmailDone(d.id, !d.done) } : null,
     d.locked ? null : d.later ? { label: "Bring back", icon: "undo", keywords: "later", run: () => setLater(d.id, "") } : { label: "Later", icon: "later", keywords: "put away snooze", keys: "l", run: () => askLater(d.id) },
-    { label: "Draft a reply", icon: "pen", keywords: "write answer", keys: "r", run: onIt(() => draftReply(d, $(".rd", reader))) },
+    { label: "Draft a reply", icon: "pen", keywords: "write answer", run: onIt(() => draftReply(d, $(".rd", reader))) },
     { label: "Ask about it", icon: "chat", keywords: "question this email", run: () => chat.ask("What does this email need from me?", d.id) },
     d.original_locked ? null : { label: "Open in Outlook", icon: "mail", keywords: "original mail app", run: () => openOriginal(d) },
   ].filter(Boolean);
