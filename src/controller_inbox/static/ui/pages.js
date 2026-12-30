@@ -251,7 +251,7 @@ function cameLine(came, actions) {
   );
 }
 
-const keptSaid = (n) => `${n} ${n === 1 ? "stays here: it has a task, a date or a bill, is on Today, or asks" : "stay here: they have a task, a date or a bill, are on Today, or ask"} you to check before paying.`;
+const keptSaid = (n) => `${n} ${n === 1 ? "stays here: it has a task, a date, a bill or a file that couldn't be read, is on Today, or asks" : "stay here: they have a task, a date, a bill or a file that couldn't be read, are on Today, or ask"} you to check before paying.`;
 
 /** In Informational and Reference: those with nothing left to do, marked done together, and how many stay. */
 export function clearFolder(items, actions) {

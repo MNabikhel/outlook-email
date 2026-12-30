@@ -22,6 +22,7 @@ from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, CAUTION_FLAGS
 from controller_inbox.later import working_day
 from controller_inbox.models import ActionStatus, EmailRecord
+from controller_inbox.reading import names_not_read
 from controller_inbox.services import Missing
 from controller_inbox.store import Store
 
@@ -131,7 +132,7 @@ def first_line(
 def came_in(store: Store, payload: dict[str, Any]) -> dict[str, Any]:
     """The line on every email that came in ("18 came in since Mon Sep 21: 13 need you, 5 filed."), and the filed ones to
     look over: those with an amount, a date or a task first, the newest first. ``closable``: which of them have nothing
-    left to do, so they can be marked done together."""
+    left to do, so they can be marked done together: not one with a file that couldn't be read, which may be a bill."""
     came = payload["came"]
     since = payload["window"]["since_label"]
     if not came["total"]:
@@ -153,8 +154,10 @@ def came_in(store: Store, payload: dict[str, Any]) -> dict[str, Any]:
         for item in rows
     ]
     closable = [item["id"] for item in rows if not _left_to_do(item["tasks"], item["due"], item["id"] in bills, item["flags"])]
+    unread = {email.id for email in store.get_emails(closable).values() if names_not_read(email)}
+    closable = [one for one in closable if one not in unread]
     kept = len(shown) - len(closable)
-    stays = "it has a task, a date or a bill, or asks" if kept == 1 else "they have a task, a date or a bill, or ask"
+    stays = "it has a task, a date, a bill or a file that couldn't be read, or asks" if kept == 1 else "they have a task, a date, a bill or a file that couldn't be read, or ask"
     return {
         "line": f"{came['total']} came in since {since}: {', '.join(part for part in parts if part)}.",
         "total": came["total"],
@@ -179,6 +182,7 @@ def closable(store: Store, emails: list[EmailRecord]) -> set[str]:
     return {
         email.id for email in emails
         if email.folder in CLEARED_FOLDERS and email.id not in listed and not attachments_locked(email)
+        and not names_not_read(email)
         and not _left_to_do(sum(action.status != ActionStatus.DONE for action in email.actions), email.due_day, email.id in bills, email.flags)
     }
 
