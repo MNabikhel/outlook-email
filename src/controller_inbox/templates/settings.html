@@ -20,7 +20,7 @@
 {% block body %}
 {# The mail first, then how the pages look, this copy, and the local model, which nobody needs, last: as in the workspace. #}
 {# How things stand, a line each (connections.py), and the way to each part of this long page. #}
-<section class="panel" id="standing" aria-label="How things stand">
+<section class="standing" id="standing" aria-label="How things stand">
   <ul class="stand-list">
     {% for line in standing %}
     <li class="{{ line.state }}"><b>{{ line.label }}</b> <span>{{ line.said }}</span>{% if line.action %} <a href="{{ {'mail': '#getting-mail' if line.action.id == 'add' else '/app/settings#set-outlook', 'calendar': '/app/settings#set-calendar', 'model': '#local-model'}[line.id] }}">{{ line.action.label }}</a>{% endif %}</li>

@@ -1003,7 +1003,7 @@ async function forgetLesson(d, ctx) {
 function correction(d, ctx) {
   const missing = h("p", { class: "set-status error", role: "alert" });
   const select = h("select", { "aria-label": "Correct category" }, ctx.categories().map((c) => h("option", { value: c.value, selected: c.value === d.category ? true : null }, c.label)));
-  const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why? For example: Friday files from this vendor are remittances, not invoices.", "aria-label": "Why?", oninput: () => (missing.textContent = "") });
+  const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why was this wrong? For example: Friday files from this vendor are remittances, not invoices.", "aria-label": "Why was this wrong?", oninput: () => (missing.textContent = "") });
   const left = kept(d.id, "correction") || {};
   if (left.category) select.value = left.category;
   reason.value = left.reason || "";

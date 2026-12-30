@@ -694,7 +694,7 @@ HELP_TEXT = (
     "- **No model?** Everything still works: mail is sorted, summarized, and the digest is written.\n"
     "- **Inbox type:** Settings → *What kind of inbox is this?* (General or Finance).\n"
     "- **Backup:** Settings → Backups → **Back up now**.\n"
-    "- **Update:** CloseDesk asks as it opens when a newer version is out; Settings → *This copy* shows which one you have.\n"
+    "- **Update:** CloseDesk asks as it opens when a newer version is out; Settings → *Version and check* shows which one you have.\n"
     "Ask me things like *what's urgent today*, *emails from Maya*, or *invoice 10482*."
 )
 

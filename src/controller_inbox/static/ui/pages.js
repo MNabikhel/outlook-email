@@ -613,7 +613,7 @@ export function digestView(data, { rebuild } = {}) {
     "div",
     { class: "doc-nav" },
     data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", said(data.older)) : null,
-    data.date ? h("span", { class: "doc-date" }, said(data.date)) : null,
+    h("span", { class: "doc-date" }, data.date ? said(data.date) : "Today"),
     data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
     h("span", { class: "rd-bar-gap" }),
     data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Page to print or save") : null,

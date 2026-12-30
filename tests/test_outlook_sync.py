@@ -534,7 +534,7 @@ def test_status_and_the_sidebar_say_that_classic_outlook_is_connected(store, set
     assert line == f"Outlook connected: yes, classic Outlook on this computer (last synced {when})"
     assert said["outlook_connected"] is True and said["outlook_through"] == ["classic"] and said["outlook_last_sync"] == NOW.isoformat()
     assert said["graph_configured"] is False and "last_sync" in said
-    assert ">Outlook connected" in client.get("/").text
+    assert ">Connected" in client.get("/").text
 
     outlook_sync.disconnect(store)
     monkeypatch.setenv("CONTROLLER_INBOX_AZURE_CLIENT_ID", "client-id")

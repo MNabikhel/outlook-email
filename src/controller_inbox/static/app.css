@@ -1109,6 +1109,7 @@ table.mail.one-kind .col-kind { display: none; }
 button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
 
 /* The top of Settings: how things stand, and the way to each part of the page. */
+.standing { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; border-radius: 12px; margin-bottom: 12px; }
 .stand-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
 .stand-list li { display: grid; grid-template-columns: 8em minmax(0, 1fr) auto; gap: 4px 12px; }
 .stand-list li.trouble span { font-weight: 600; }

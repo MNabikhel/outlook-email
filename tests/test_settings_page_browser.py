@@ -196,6 +196,7 @@ def test_the_keyboard_stays_on_the_button_pressed(settings, connected, page, but
     with serving(web.create_app(settings, connected)) as base:
         _settings(page, base)
         page.click("#set-outlook-more > summary")
+        page.click(".set-fold > summary")
         page.focus(button)
         pressed = page.evaluate("(document.activeElement.closest('section') || {}).id")
         page.keyboard.press("Enter")

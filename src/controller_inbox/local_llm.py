@@ -346,7 +346,7 @@ class ModelStatus:
 
     def _state(self) -> str:
         if self.mode == "off":
-            return "The local model is switched off in CloseDesk's settings file (.env, in its folder). To switch it on, delete the line there that starts with CONTROLLER_INBOX_LLM= and open CloseDesk again."
+            return "The local model is switched off in CloseDesk's settings file (.env, in its folder). To switch it on, delete the line there with LLM= in it and open CloseDesk again."
         if self.active and self.lm_studio and not loaded_now(self, self.model):
             # The model used last, downloaded but unloaded (LM Studio's idle unload, a restart): not "ready".
             return f"Local model: {self.model} at {self.base_url}. It isn't loaded now: LM Studio loads it when you ask something."

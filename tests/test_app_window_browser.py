@@ -111,7 +111,7 @@ def test_open_in_mail_app_opens_the_mail_app_from_a_classic_page(site, window):
 def test_the_printable_digest_opens_in_the_browser_from_the_workspace(site, window):
     _with_a_digest(window, site)
     window.goto(f"{site}/app/digest")
-    printable = window.locator("a:has-text('Printable page')")
+    printable = window.locator("a:has-text('Page to print or save')")
     printable.wait_for()
     href = printable.get_attribute("href")
     printable.click()
@@ -123,7 +123,7 @@ def test_the_printable_digest_opens_in_the_browser_from_the_workspace(site, wind
 def test_the_printable_digest_opens_in_the_browser_from_a_classic_page(site, window):
     _with_a_digest(window, site)
     window.goto(f"{site}/digest")
-    printable = window.locator("a:has-text('Printable page')")
+    printable = window.locator("a:has-text('Page to print or save')")
     href = printable.get_attribute("href")
     printable.click()
     assert _wait_opened(window) == [f"{site}{href}"]
@@ -196,7 +196,7 @@ def test_in_a_browser_tab_links_meant_for_a_new_tab_still_open_one(site, tab):
     _with_a_digest(tab, site)
     tab.goto(f"{site}/digest")
     with tab.context.expect_page() as opened:
-        tab.click("a:has-text('Printable page')")
+        tab.click("a:has-text('Page to print or save')")
     assert "/digest/" in opened.value.url
     assert tab.context.opened == []
     assert tab.evaluate("() => { const w = window.open('about:blank'); const real = !!(w && w.document); w && w.close(); return real; }")
