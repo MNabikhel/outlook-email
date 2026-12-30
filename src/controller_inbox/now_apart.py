@@ -9,6 +9,7 @@ says so. A hold or an OK set on the one bill is left as it is: it goes for all o
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Collection
 from datetime import date, datetime, timezone
@@ -20,67 +21,112 @@ from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.store import Store, _ids, invoice_key
 
 STATE = "bills_found:"  # and the email's id: what to say of which of its bills
+ASKS_TO_ENTER = re.compile(r"(?i)^(?:please\s+)?(?:code|enter|post|process|record|pay|book)\b")
+_NEW = "New here: CloseDesk didn't list this one when you marked its email done"
 _SAID = {"done": "marked done", "not_bill": "marked not a bill"}
 
 
 def settle(store: Store, conn: sqlite3.Connection, before: EmailRecord, email: EmailRecord, done_at: str) -> bool:
     """Whether ``email``, done until now, is not done any more. ``before``: as it was stored. Run inside the write that
     saves the new reading, before its tasks are saved."""
-    marks = {row["bill"]: row for row in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (email.id,))}
     if fraud.attachments_locked(before) or fraud.attachments_locked(email):
         return False
     rows = _listed(store, email)
     if len(rows) < 2:
         return False
-    keys = [row.key for row in rows]
+    marks = {row["bill"]: dict(row) for row in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (email.id,))}
+    bills = {row["id"]: dict(row) for row in conn.execute("SELECT id, bill, title, source FROM action_items WHERE email_id = ?", (email.id,))}
+    _no_undo(store, conn, email.id, list(bills))
+    keys, numbers = [row.key for row in rows], {row.key: row.number for row in rows}
     seen, unsure = _seen(before, rows)
-    if _seen_apart(store, conn, before, marks, keys, done_at):
-        seen, unsure = set(keys), set()
-    said: dict[str, str] = {}
+    updated = parse_stamp(updates.updated_at(store, conn=conn))
+    found: dict[str, dict] = {}
 
     def of(marked: str) -> list[str]:
         """The bills that what went by ``marked`` may be about."""
         return [key for key in keys if marked == WHOLE_EMAIL or key.split("#")[0] == marked]
 
-    def give(marked: Collection[str], mark: str, tasks: list[str], at: str) -> None:
-        """The mark ``marked`` had goes to those that were listed, and its tasks with them."""
-        theirs = [key for key in marked if key in seen]
-        bills = {row["id"]: row["bill"] or "" for row in conn.execute("SELECT id, bill FROM action_items WHERE email_id = ?", (email.id,))}
-        for key in theirs:
-            own = [task for task in tasks if (bills.get(task) if bills.get(task) in theirs else theirs[0]) == key]
-            conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)", (email.id, key, mark, json.dumps(own), at))
-        doubtful = [key for key in marked if key in unsure]
-        if doubtful:  # the task to enter it is open again with them
-            conn.executemany("UPDATE action_items SET status = 'open' WHERE id = ? AND source = 'invoice'", [(task,) for task in tasks])
-        numbers = [row.number for row in rows if row.key in theirs and row.number]
-        named = f"invoice{'s' if len(numbers) > 1 else ''} {' and '.join(numbers)}" if numbers else "another bill"
-        for key in marked:
-            if key in unsure:
-                said[key] = f"You {_SAID[mark]} the one bill CloseDesk listed from this email. It brings {len(rows)}, and it can't be told which one that was: check which are still to pay"
-            elif key not in seen:
-                said[key] = f"New here: its email also brings {named}, which you {_SAID[mark]}. CloseDesk didn't list this one then"
+    def cant_tell(mark: str) -> dict:
+        return {"says": f"You {_SAID[mark]} the one bill CloseDesk listed from this email. It brings {len(rows)}, and it can't be told which one that was: check which are still to pay", "unmarked": True}
 
-    reopened = bool(done_at) and not set(keys) <= seen
-    if reopened:
-        row = conn.execute("SELECT done_tasks FROM emails WHERE id = ?", (email.id,)).fetchone()
-        give(keys, "done", _ids(row["done_tasks"]), done_at)
-        conn.execute("UPDATE emails SET done_at = '', done_tasks = '', done_later = '' WHERE id = ?", (email.id,))
-    for old, row in marks.items():
+    def give(marked: Collection[str], listed: set[str], mark: str, tasks: list[str], at: str) -> None:
+        """The mark ``marked`` had goes to those ``listed`` then, and its tasks with them; one marked itself keeps that."""
+        theirs = [key for key in marked if key in listed]
+        others = [key for key in marked if key not in listed and key not in marks]
+        again = {task for task in tasks if task in bills and _to_enter(bills[task], [numbers[key] for key in others], any(key in unsure for key in others))}
+        conn.executemany("UPDATE action_items SET status = 'open' WHERE id = ?", [(task,) for task in again])
+        for key in theirs:
+            its = [task for task in tasks if task not in again and (bill if (bill := bills.get(task, {}).get("bill")) in theirs else theirs[0]) == key]
+            row = marks.setdefault(key, {"mark": mark, "tasks": "", "at": at})
+            row["tasks"] = json.dumps(list(dict.fromkeys([*_ids(row["tasks"]), *its])))
+            conn.execute("INSERT OR REPLACE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)", (email.id, key, row["mark"], row["tasks"], row["at"]))
+        beside = [key for key in theirs if marks[key]["mark"] == mark]
+        named = [numbers[key] for key in beside if numbers[key]]
+        named = f"invoice{'s' if len(named) > 1 else ''} {' and '.join(named)}" if named else "another bill"
+        for key in others:
+            if key in unsure:
+                found.setdefault(key, cant_tell(mark))
+            elif beside:
+                found.setdefault(key, {"says": f"New here: its email also brings {named}, which you {_SAID[mark]}. CloseDesk didn't list this one then", "beside": {one: mark for one in beside}})
+            else:
+                found.setdefault(key, {"says": _NEW})
+
+    if updated and before.extracted.several < 2:
+        # Another bill of its done email was put back before this reading: this one stayed done as the email had been,
+        # from before anyone saw it.
+        for key in [key for key in keys if key not in seen and key in marks]:
+            if marks[key]["mark"] == "done" and (at := parse_stamp(marks[key]["at"])) and at < updated:
+                conn.execute("DELETE FROM bill_marks WHERE email_id = ? AND bill = ?", (email.id, key))
+                conn.executemany("UPDATE action_items SET status = 'open' WHERE id = ?", [(task,) for task in _ids(marks.pop(key)["tasks"])])
+                found[key] = cant_tell("done") if key in unsure else {"says": _NEW}
+    apart = _seen_apart(before, marks, keys, done_at, updated)
+    for old, row in list(marks.items()):
         if "#" in old or old in keys or row["mark"] not in _SAID or not (theirs := of(old)):
             continue
-        conn.execute("DELETE FROM bill_marks WHERE email_id = ? AND bill = ?", (email.id, old))
-        give(theirs, row["mark"], _ids(row["tasks"]), row["at"])
+        conn.execute("DELETE FROM bill_marks WHERE email_id = ? AND bill = ?", (email.id, marks.pop(old)["bill"]))
+        give(theirs, seen, row["mark"], _ids(row["tasks"]), row["at"])
+    listed = set(keys) if apart else seen
+    reopened = bool(done_at) and not set(keys) <= listed | set(marks)
+    if reopened:
+        row = conn.execute("SELECT done_tasks FROM emails WHERE id = ?", (email.id,)).fetchone()
+        give(keys, listed, "done", _ids(row["done_tasks"]), done_at)
+        conn.execute("UPDATE emails SET done_at = '', done_tasks = '', done_later = '' WHERE id = ?", (email.id,))
     for table in ("month_marks", "pay_run_bills"):
         for (old,) in conn.execute(f"SELECT DISTINCT bill FROM {table} WHERE email_id = ? AND bill != ''", (email.id,)).fetchall():
             if "#" not in old and old not in keys and len(theirs := [key for key in of(old) if key in seen]) == 1:
                 conn.execute(f"UPDATE OR IGNORE {table} SET bill = ? WHERE email_id = ? AND bill = ?", (theirs[0], email.id, old))
-    if said:
-        store.set_state(f"{STATE}{email.id}", json.dumps(said), conn=conn)
+    if found:
+        store.set_state(f"{STATE}{email.id}", json.dumps(found), conn=conn)
     return reopened
 
 
-def said(store: Store) -> dict[str, dict[str, str]]:
-    """What to say of the bills that were found so, by email, then by which of its bills."""
+def _no_undo(store: Store, conn: sqlite3.Connection, email_id: str, tasks: list[str]) -> None:
+    """An Undo that would mark the email done as it was before, or its one bill, would take the new ones with it: it is
+    refused from now on, as it is after any other change since."""
+    for task in tasks:
+        if store.get_state(f"reopened:{task}", conn=conn):
+            store.set_state(f"reopened:{task}", "", conn=conn)
+    row = conn.execute("SELECT later_was FROM emails WHERE id = ?", (email_id,)).fetchone()
+    try:
+        was = json.loads(row["later_was"] or "{}")
+    except ValueError:
+        return
+    if any(one.get("done_at") for one in (was, *(was.get("before") or []))):
+        conn.execute("UPDATE emails SET later_was = '' WHERE id = ?", (email_id,))
+
+
+def _to_enter(task: dict, numbers: list[str], any_bill: bool) -> bool:
+    """Whether a closed task asks to enter one of the bills that are to pay after all: by the number it names, or
+    ``any_bill`` of the email when it can't be told which was done."""
+    if any_bill and task["source"] == "invoice":
+        return True
+    if task["source"] not in ("invoice", "bionic") or not ASKS_TO_ENTER.search(task["title"]):
+        return False
+    return any_bill or any(number and re.search(rf"(?<![\w-]){re.escape(number)}(?![\w-])", task["title"], re.I) for number in numbers)
+
+
+def said(store: Store) -> dict[str, dict[str, dict]]:
+    """What was found so, by email, then by which of its bills (``says``)."""
     with store.connect() as conn:
         rows = conn.execute("SELECT key, value FROM sync_state WHERE key LIKE ?", (f"{STATE}%",)).fetchall()
     out = {}
@@ -90,6 +136,15 @@ def said(store: Store) -> dict[str, dict[str, str]]:
         except (ValueError, TypeError):
             continue
     return out
+
+
+def says(found: dict | None, marks: dict[str, dict[str, str]]) -> str:
+    """What to say of a bill found so, while it is still true. ``marks``: those of its email's bills."""
+    if not found or found.get("unmarked") and marks:
+        return ""
+    if any(marks.get(key, {}).get("mark") != mark for key, mark in (found.get("beside") or {}).items()):
+        return ""  # the other was put back
+    return found["says"]
 
 
 def _received(email: EmailRecord) -> date:
@@ -110,15 +165,14 @@ def _listed(store: Store, email: EmailRecord) -> list[Invoice]:
     return [one for one in invoices.of_email(own, _received(email)) if own is email or one.amount is not None]
 
 
-def _seen_apart(store: Store, conn: sqlite3.Connection, before: EmailRecord, marks: Collection[str], keys: list[str], done_at: str) -> bool:
-    """Whether they were already listed one by one when you marked the last: this version tells some files apart as it
-    lists them, before it has read them again."""
-    if not set(keys) <= {one.key for one in invoices.of_email(before, _received(before))}:
+def _seen_apart(before: EmailRecord, marks: dict[str, dict], keys: list[str], done_at: str, updated: datetime | None) -> bool:
+    """Whether they were already listed one by one when you marked their email done: this version tells some files apart
+    as it lists them, before it has read them again."""
+    if not (done := parse_stamp(done_at)) or not set(keys) <= {one.key for one in invoices.of_email(before, _received(before))}:
         return False
-    if before.extracted.several < 2 and any("#" in one for one in marks):
+    if updated and done >= updated:
         return True
-    updated, done = parse_stamp(updates.updated_at(store, conn=conn)), parse_stamp(done_at)
-    return bool(updated and done and done >= updated)
+    return before.extracted.several < 2 and any("#" in key and (at := parse_stamp(row["at"])) and at <= done for key, row in marks.items())
 
 
 def _seen(before: EmailRecord, rows: list[Invoice]) -> tuple[set[str], set[str]]:

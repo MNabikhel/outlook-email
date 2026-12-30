@@ -279,7 +279,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             bill["codes_status"] = coded[email_id].get("status", "") if bill["codes"] else ""
             mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or {}
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
-            if not mark and (more := found_since.get(email_id, {}).get(bill["key"])):
+            if not mark and (more := now_apart.says(found_since.get(email_id, {}).get(bill["key"]), marked)):
                 bill["_says"] = ". ".join(part for part in (bill["_says"], more) if part)
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     for email_id in [email_id for email_id, (_held, kept) in brought.items() if any(bill.get("_short") for bill in kept)]:

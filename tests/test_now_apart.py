@@ -203,3 +203,92 @@ def test_both_shown_by_this_version_and_done_with_their_email_stay_done(store, u
     _mark(store, us, email, "done")
     email = _read_again(store, us, email)
     assert rows(store, us) == [] and store.is_done(email.id)
+
+
+def _updated(store, at):
+    store.set_state(updates.UPDATED_KEY, json.dumps({"commit": "b", "at": at}))
+
+
+def _key(store, us, email, number):
+    return next(one.key for one in bills.of_email(store, us, store.get_email(email.id), TODAY) if one.number == number)
+
+
+def test_marked_again_before_it_is_read_again_only_that_one_is_not_a_bill(store, us):
+    """The mark on a file told apart as it is listed: you set it again on the first, and the other never had one."""
+    email = _older(store, us, "file")
+    _mark(store, us, email, "not_bill")
+    services.mark_bill(store, us, email.id, _key(store, us, email, "3301"), "not_bill", TODAY)
+    _read_again(store, us, email)
+    assert [bill["invoice"] for bill in rows(store, us)] == ["3309"] and _off(store, us) == {"3301": "not_bill"}
+
+
+def test_not_a_bill_stays_so_when_its_email_was_marked_done_after(store, us):
+    email = _older(store, us)
+    _mark(store, us, email, "not_bill")
+    _mark(store, us, email, "done")
+    _read_again(store, us, email)
+    [bill] = rows(store, us)
+    assert _off(store, us) == {"3301": "not_bill"} and bill["invoice"] == "3309" and "marked not a bill" in bill["note"] and "marked done" not in bill["note"]
+    services.mark_bill(store, us, email.id, _key(store, us, email, "3301"), "", TODAY)
+    assert _tasks(store.get_email(email.id)) == {"3301": "open", "3309": "open"}
+
+
+@pytest.mark.parametrize("mark", ["done", "not_bill"])
+def test_it_is_not_said_any_more_once_the_first_was_put_back(store, us, mark):
+    email = _older(store, us)
+    _mark(store, us, email, mark)
+    _read_again(store, us, email)
+    services.mark_bill(store, us, email.id, _key(store, us, email, "3301"), "", TODAY)
+    assert not any("you marked" in bill["note"] for bill in rows(store, us))
+
+
+def test_that_it_cant_be_told_is_not_said_any_more_once_you_marked_one(store, us):
+    email = _older(store, us, number="")
+    _mark(store, us, email, "done")
+    _read_again(store, us, email)
+    services.mark_bill(store, us, email.id, _key(store, us, email, "3301"), "done", TODAY)
+    [bill] = rows(store, us)
+    assert bill["invoice"] == "3309" and "can't be told" not in bill["note"]
+
+
+def test_an_undo_from_before_doesnt_mark_the_new_one_done(store, us):
+    email = _older(store, us)
+    _mark(store, us, email, "done")
+    store.reopen_task(email.actions[0].id)
+    email = _read_again(store, us, email)
+    for item in email.actions:
+        store.undo_reopen(item.id)
+    assert not store.is_done(email.id) and [bill["invoice"] for bill in rows(store, us)] == ["3301", "3309"]
+
+
+def test_an_undo_of_later_from_before_doesnt_either(store, us):
+    email = _older(store, us)
+    _mark(store, us, email, "done")
+    store.set_later(email.id, "2026-09-29")
+    _read_again(store, us, email)
+    assert not store.undo_later(email.id) and not store.is_done(email.id) and len(rows(store, us)) == 2
+
+
+def test_the_first_put_back_before_it_is_read_again_doesnt_leave_the_other_done(store, us):
+    email = _older(store, us, "file")
+    _mark(store, us, email, "done")
+    _updated(store, "2099-01-01T00:00:00+00:00")
+    services.mark_bill(store, us, email.id, _key(store, us, email, "3301"), "", TODAY)
+    email = _read_again(store, us, email)
+    shown = {bill["invoice"]: bill["note"] for bill in rows(store, us)}
+    assert sorted(shown) == ["3301", "3309"] and "didn't list this one" in shown["3309"]
+    assert _tasks(email) == {"3301": "open", "3309": "open"}
+
+
+@pytest.mark.parametrize("number", ["3301", ""])
+def test_the_models_task_to_enter_it_is_open_when_its_bill_is(store, us, number):
+    email = _older(store, us, number=number)
+
+    def models(email):
+        [email.actions[0].title, email.actions[0].source, email.actions[0].bill] = ["Enter invoice 3309", "bionic", ""]
+
+    store.change_email(email.id, models)
+    _mark(store, us, store.get_email(email.id), "done")
+    email = _read_again(store, us, email)
+    assert "3309" in [bill["invoice"] for bill in rows(store, us)]
+    assert all(item.status.value == "open" for item in email.actions if "3309" in item.title)

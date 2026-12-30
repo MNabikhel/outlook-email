@@ -935,7 +935,7 @@ def bills_read_again(store: Store, settings, *, batch: int = READ_TOGETHER, unti
             (int(after) if version == FIGURES_VERSION and after.isdecimal() else 0, batch),
         ).fetchall()
     stop = min(time.monotonic() + TOGETHER_FOR, until if until is not None else math.inf)
-    said = store.said_by_user()
+    said = store.said_by_user()  # before any is read
     looked: list[tuple[int, str]] = []
     changed: list[EmailRecord] = []
     for rowid, email_id in rows:
@@ -948,7 +948,21 @@ def bills_read_again(store: Store, settings, *, batch: int = READ_TOGETHER, unti
                 changed.append(email)
         except Exception as exc:
             trouble.in_one_email(email_id, exc)  # it stays as it was read, and the others are read again
-    for email_id in _saved_together(store, changed, said):
+    again = _saved_together(store, changed, said)
+    for _ in range(3):  # you clicked something meanwhile: read once more, and still saved in one go
+        if not again:
+            break
+        said, changed = store.said_by_user(), []
+        for email_id in again:
+            pages_first.give_way()
+            try:
+                if (email := store.get_email(email_id)) is not None and read(email):
+                    changed.append(email)
+            except Exception as exc:
+                trouble.in_one_email(email_id, exc)
+        again = _saved_together(store, changed, said)
+    for email_id in again:
+        pages_first.give_way()
         try:
             store.change_email(email_id, read)
         except Exception as exc:

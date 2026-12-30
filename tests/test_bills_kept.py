@@ -276,3 +276,14 @@ def test_one_that_cant_be_saved_takes_no_other_with_it(stored_before, monkeypatc
     while it.read():
         pass
     assert it.amounts() == [None if n == 3 else 100.0 + n for n in range(12)]
+
+
+def test_a_click_meanwhile_doesnt_have_them_saved_one_by_one(stored_before, monkeypatch):
+    from controller_inbox import teach
+
+    it, saves, real = stored_before, [], teach._saved_together
+    _during(monkeypatch, 4, lambda: it.store.set_trust("sender", "ar@x.example", "safe", source="you"))
+    monkeypatch.setattr(teach, "_saved_together", lambda store, emails, said: saves.append(len(emails)) or real(store, emails, said))
+    monkeypatch.setattr(it.store, "change_email", lambda *args: pytest.fail("saved alone"))
+    assert it.read() == 12
+    assert saves[:2] == [12, 12] and it.amounts() == [100.0 + n for n in range(12)]
