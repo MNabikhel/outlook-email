@@ -3654,6 +3654,22 @@ class Store:
                     return True
         return False
 
+    def untold_answers(self) -> list[dict[str, str]]:
+        """The full answers that came for questions that waited and that no page has shown or said yet, oldest first."""
+        with self.connect() as conn:
+            rows = conn.execute("SELECT chat_id, data FROM chat_turns WHERE role = 'assistant' AND data LIKE '%\"untold\"%' ORDER BY id").fetchall()
+        found = [(row["chat_id"], _loads(row["data"], {})) for row in rows]
+        return [{"id": data["late"], "chat_id": chat_id, "question": data["untold"]} for chat_id, data in found if data.get("late") and isinstance(data.get("untold"), str)]
+
+    def answer_told(self, token: str) -> None:
+        """A page has shown the full answer ``token``, or said that it came."""
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for row in conn.execute("SELECT id, data FROM chat_turns WHERE role = 'assistant' AND data LIKE '%\"untold\"%'").fetchall():
+                data = _loads(row["data"], {})
+                if data.get("late") == token and data.pop("untold", None) is not None:
+                    conn.execute("UPDATE chat_turns SET data = ? WHERE id = ?", (_dumps(data), row["id"]))
+
     def close_step_backs(self, chat_id: str) -> None:
         """The offers to reload the model smaller in this conversation are answered (reloaded, or kept as is): marked
         closed, so they aren't offered again when it is opened again."""

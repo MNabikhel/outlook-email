@@ -1947,11 +1947,11 @@
   function drawLater(turn, el) {
     const box = $(".msg-later", el);
     if (!box || !turn.later) return;
-    const { id, state } = turn.later;
+    const { id, state, why, again = true } = turn.later;
     const now = theModel.now();
-    const line = shared().waitingLine(state, now);
+    const line = shared().waitingLine(state, now, why);
     const next = state === "waiting" && shared().notRunning(now) ? shared().modelButton(now) : null;
-    const said = JSON.stringify([id, state, line, next, theModel.doing()]);
+    const said = JSON.stringify([id, state, line, again, next, theModel.doing()]);
     if (laterSaid.get(box) === said) return; // nothing else to say: what is being read or pressed stays
     laterSaid.set(box, said);
     const held = box.contains(document.activeElement) ? document.activeElement.textContent : "";
@@ -1960,6 +1960,7 @@
       `<button type="button" class="ghost tiny" data-later="${state === "over" ? "again" : "stop"}">${state === "over" ? "Ask again" : "Don't wait"}</button></div>`;
     settingsOr(next, $("[data-later='model']", box), $("a", box));
     if (theModel.doing()) claim($("[data-later='model']", box));
+    $("[data-later]:last-child", box).hidden = state === "over" && !again; // the email it is about was removed: asking again can't help
     $("[data-later='model']", box).onclick = () => theModel.act(next.id);
     $("[data-later]:last-child", box).onclick = (event) => {
       if (state !== "over") return dontWait(turn, event.currentTarget);
@@ -2015,17 +2016,20 @@
       const hidden = there.mode === "safety" && turn.mode !== "safety"; // what it drew on is held since
       if (next.later && was && next.later.id === was.id && !hidden) {
         if (next.later.state === was.state) return;
-        turn.later = { ...was, ...next.later };
-        return shared().keepPlace(chatLog, () => drawLater(turn, bubbles.get(turn)));
-      }
+        if (next.later.state !== "over") {
+          turn.later = { ...was, ...next.later };
+          return shared().keepPlace(chatLog, () => drawLater(turn, bubbles.get(turn)));
+        }
+      } // over: drawn with why, and with what would help
       if (!next.later && !was && !next.late) return;
       for (const key of Object.keys(turn)) delete turn[key];
       Object.assign(turn, next);
       redraw(turn);
-      if (was && !next.later && chatOpen() && !document.hidden) {
+      if (!was || next.later || !chatOpen() || document.hidden) return;
+      if (shared().inSight(chatLog, bubbles.get(turn))) {
         shared().markTold(was.id); // seen here: no window says it came
         shown = { id: was.id, at: Date.now() };
-      }
+      } else untold = true; // above or below what is on screen: said (tellAnswered)
     });
   }
 
@@ -2066,14 +2070,17 @@
     waitingAll = waiting;
     untold = false;
     if (document.hidden) return; // nobody would see it: said when the page is looked at again
-    const { wasTold, markTold, firstToTell, answerCame } = shared();
+    const { toldAlready, inSight, markTold, firstToTell, answerCame } = shared();
     for (const item of answered) {
-      if (wasTold(item.id)) continue;
+      if (toldAlready(item.id)) continue;
       if (chatOpen() && item.chat_id === chatId) {
         if (!loaded || loadingNow) return void (untold = true);
         if (turns.some((turn) => turn.later && turn.later.id === item.id)) return void lookAgain(chatId);
-        markTold(item.id);
-        continue;
+        const there = turns.find((turn) => turn.late === item.id);
+        if (!there || inSight(chatLog, bubbles.get(there))) {
+          markTold(item.id);
+          continue;
+        }
       }
       untold = true; // one at a time, and never in the place of another message: the next look says the rest
       if (!$("#toast").hidden) return;

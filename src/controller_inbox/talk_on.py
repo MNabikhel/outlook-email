@@ -83,6 +83,7 @@ def both(answers: list[Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
     head: dict[str, Any] = {}
     drew_on: list[str] = []
     said = []
+    part = False  # whether either half needs the model
     for events in answers:
         own: dict[int, int] = {}
         text = ""
@@ -94,13 +95,15 @@ def both(answers: list[Iterator[dict[str, Any]]]) -> Iterator[dict[str, Any]]:
                         cards.append(card | {"n": numbers[card["id"]]})
                     own[card["n"]] = numbers[card["id"]]
                 drew_on += event.get("drew_on", [])
+                part = part or bool(event.get("part"))
                 head = event | head
             elif event["type"] == "delta":
                 text += event.get("text", "")
         said.append(re.sub(r"\[(\d+)\]", lambda match, own=own: f"[{own.get(int(match[1]), match[1])}]", text))
     for n, text in enumerate(said[1:], start=1):
         said[n] = text.removeprefix("The local model isn't running, so this is a straight lookup. ")
-    yield head | {"type": "sources", "sources": cards, "drew_on": [one for one in dict.fromkeys(drew_on) if one not in numbers],
+    head.pop("about", None)  # each half may be about another email
+    yield head | {"type": "sources", "sources": cards, "part": part, "drew_on": [one for one in dict.fromkeys(drew_on) if one not in numbers],
                   "applied": None}  # each half has said its own
     yield {"type": "delta", "text": "\n\n".join(said)}
     yield {"type": "done"}

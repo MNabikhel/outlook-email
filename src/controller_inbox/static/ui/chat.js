@@ -7,7 +7,7 @@
 import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
-import { answerAt, answerCame, asked, firstToTell, keepPlace, markTold, questionId, savedFor, stopWriting, tooLong, wasTold, watchAnswer } from "./waiting.js";
+import { answerAt, answerCame, asked, firstToTell, inSight, keepPlace, markTold, questionId, savedFor, stopWriting, toldAlready, tooLong, watchAnswer } from "./waiting.js";
 import { modelButton, modelDetails, modelDot, modelLine, notRunning, waitingLine, watchModel } from "./model_state.js";
 import { vendorUrl } from "./vendor.js";
 import { copyText, plainAnswer } from "./copy_answer.js";
@@ -533,12 +533,12 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
   function drawLater(turn) {
     const kept = laterBoxes.get(turn);
     if (!kept) return;
-    const { id, state } = turn.later;
+    const { id, state, why, again = true } = turn.later;
     const now = theModel.now();
-    const line = waitingLine(state, now);
+    const line = waitingLine(state, now, why);
     const next = state === "waiting" && notRunning(now) ? modelButton(now) : null;
     const doing = theModel.doing();
-    const as = JSON.stringify([id, state, line, next, doing]);
+    const as = JSON.stringify([id, state, line, again, next, doing]);
     if (as === kept.as) return; // nothing else to say: what is being read or pressed stays
     kept.as = as;
     const held = kept.box.contains(document.activeElement) ? document.activeElement.textContent : "";
@@ -550,7 +550,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
         { class: "later-row" },
         next && next.href ? h("a", { class: "btn btn-sm", href: next.href, dataset: { nav: "" } }, next.label) : null,
         next && !next.href ? h("button", { type: "button", class: "btn btn-sm", "aria-disabled": doing ? "true" : null, onclick: () => theModel.act(next.id) }, next.label) : null,
-        state === "over"
+        state === "over" && !again
+          ? null // the email it is about was removed: asking again can't help
+          : state === "over"
           ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => event.detail > 1 || askLater(turn) }, icon("refresh", 14), h("span", null, "Ask again"))
           : h("button", { type: "button", class: "btn btn-sm", onclick: (event) => dontWait(turn, event.currentTarget) }, "Don't wait")
       )
@@ -601,17 +603,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
       const was = turn.later;
       const hidden = there.mode === "safety" && turn.mode !== "safety"; // what it drew on is held since
       if (next.later && was && next.later.id === was.id && !hidden) {
-        if (next.later.state !== was.state) {
+        if (next.later.state !== was.state && next.later.state !== "over") {
           turn.later = { ...was, ...next.later };
           inPlace(() => drawLater(turn));
         }
-        return;
+        if (next.later.state === was.state || next.later.state !== "over") return; // over: drawn with why, and with what would help
       }
       if (!next.later && !was && !next.late) return;
       for (const key of Object.keys(turn)) delete turn[key];
       Object.assign(turn, next);
       inPlace(() => repaint(turn));
-      if (was && !next.later && isOpen() && !document.hidden) markTold(was.id); // seen here: no window says it came
+      // Seen here: no window says it came. One above or below what is on screen is said (tellAnswered).
+      if (was && !next.later && isOpen() && !document.hidden && inSight(log, elements.get(turn))) markTold(was.id);
     });
   }
 
@@ -622,15 +625,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged, onModel }
     theModel.soon();
     if (document.hidden) return; // nobody would see it: said when the page is looked at again
     for (const item of answered) {
-      if (wasTold(item.id)) continue;
+      if (toldAlready(item.id)) continue;
       if (isOpen() && item.chat_id === chatId) {
         if (!loaded) return;
-        if (!turns.some((turn) => turn.late === item.id) && !lookedFor.has(item.id)) {
+        const there = turns.find((turn) => turn.late === item.id);
+        if (!there && !lookedFor.has(item.id)) {
           lookedFor.add(item.id); // once: its conversation may have been changed since
           return void look(chatId);
         }
-        markTold(item.id);
-        continue;
+        if (!there || inSight(log, elements.get(there))) {
+          markTold(item.id);
+          continue;
+        }
       }
       // One at a time, and never in the place of an Undo: the next look around says it.
       if (document.querySelector("#toasts .toast-action")) return;

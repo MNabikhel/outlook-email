@@ -1324,6 +1324,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         place = next((n for n, one in enumerate(saved) if (one.get("waiting") or {}).get("id") == token), None)
         if place is None:
             return None
+        about = kept.get("about") or ([kept["email_id"]] if kept.get("email_id") else [])
+        if about and not store.get_emails(about):
+            waiting.give_up(token, waiting_questions.EMAIL_GONE, again=False)
+            return None
         answer = writing.begin(token, late=True)
         try:
             events = answer_events(chat_id, kept["question"], saved[: max(0, place - 1)], kept.get("email_id") or None, asked=kept)
@@ -1341,6 +1345,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         for event in events:
             if event.get("type") == "sources":
                 part = bool(event.pop("part", False))
+                if (about := event.pop("about", None)) and kept:
+                    kept = {**kept, "about": about}
             if event.get("type") == "delta":
                 event = {**event, "text": waiting_questions.said_plainly(event["text"])}
             if event.get("type") == "done" and part and kept:
@@ -1382,6 +1388,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     uploads=uploads,
                     past=past,
                     before=before,
+                    only=asked["about"] if asked and asked.get("about") and asked["about"] != [email_id] else None,
                     earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
                     drew_on=drew_on,
                 )
@@ -1444,6 +1451,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         """The chat's "Don't wait": the question isn't given to the model any more, and what was looked up stays."""
         require_page(request)
         return JSONResponse({"stopped": waiting.drop(str(data.get("id") or "")[:64])})
+
+    @app.post("/chat/waiting/told")
+    def chat_waiting_told(request: Request, data: dict = Depends(json_body)):
+        """A page showed the full answer that came, or said that it did: no other page has to."""
+        require_page(request)
+        return JSONResponse({"told": waiting.told(str(data.get("id") or "")[:64])})
 
     @app.post("/chat/wait")
     def chat_wait(request: Request, data: dict = Depends(json_body)):
@@ -1513,7 +1526,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             kept = turns[place]["waiting"]
             if state == "over" and being_answered and not kept.get("over"):
                 state = "waiting"  # saved this moment
-            turns[place]["waiting"] = {"id": kept["id"], "state": state, "email_id": kept.get("email_id") or None}
+            turns[place]["waiting"] = {"id": kept["id"], "state": state, "email_id": kept.get("email_id") or None,
+                                       **({"why": kept.get("why", ""), "again": kept.get("again", True)} if state == "over" else {})}
         return JSONResponse(
             {**found, "turns": turns, "files": chats.file_cards(store, chat_id), "answering": being_answered}
         )

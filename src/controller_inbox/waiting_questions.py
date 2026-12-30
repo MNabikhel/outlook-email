@@ -12,7 +12,6 @@ import logging
 import re
 import secrets
 import threading
-import time
 from collections import deque
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -30,7 +29,7 @@ WAIT_HOURS = 12
 LOOK_SECONDS = 2.0
 TRIES = 3  # how often the model may fail with one before the looked-up answer is left as it is
 AGAIN_SECONDS = 30.0  # after it failed
-TOLD_SECONDS = 600.0
+TOLD_KEPT = 20  # full answers nobody has been told of yet: said until a page has shown or said them, however long that is
 
 NOT_RUNNING = "The local model isn't running, so this is a straight lookup."
 # Said by a lookup when nothing is known of the model but that it doesn't answer. Where the line at the top of the chat
@@ -40,6 +39,10 @@ _SAID_ABOVE = (
     "\nFor a written answer the local model has to run: the line at the top of this chat says how it stands.",
     " With a local model I write fuller answers: the line at the top of this chat says how it stands.",
 )
+
+EMAIL_GONE = "The email this is about isn't in CloseDesk any more, so there is no full answer to this. What was looked up is above."
+OUT_OF_TIME = "The local model ran out of time, so there is no full answer to this yet."
+OUT_OF_MEMORY = "The local model ran out of memory, so there is no full answer to this yet."
 
 # Asked for something written, which a list of what was found doesn't answer.
 _WRITTEN = when_used(
@@ -78,7 +81,7 @@ class Waiting:
         self._lock = threading.RLock()
         self._turns: dict[str, dict[str, Any]] = {}
         self._writing: dict[str, answers.Answer] = {}
-        self._told: deque[tuple[float, dict[str, str]]] = deque(maxlen=20)
+        self._untold: deque[dict[str, str]] = deque(maxlen=TOLD_KEPT)
         self._thread: threading.Thread | None = None
         self._wake = threading.Event()
         self._closed = False
@@ -121,7 +124,10 @@ class Waiting:
     def go_on(self) -> None:
         """CloseDesk opened: what waited when it was closed waits on."""
         found = self._store.waiting_turns()
+        untold = self._store.untold_answers()[-TOLD_KEPT:]
         with self._lock:
+            known = {one["id"] for one in self._untold}
+            self._untold.extend(one for one in untold if one["id"] not in known)
             for turn in found:
                 if not turn["waiting"].get("over"):
                     self._turns.setdefault(turn["waiting"]["id"], turn)
@@ -147,14 +153,29 @@ class Waiting:
         """Its conversation is being deleted."""
         with self._lock:
             mine = [token for token, turn in self._turns.items() if turn["chat_id"] == chat_id]
+            for one in [one for one in self._untold if one["chat_id"] == chat_id]:
+                self._untold.remove(one)
         for token in mine:
             self.drop(token)
 
     def view(self) -> dict[str, Any]:
-        """For every page: how many wait, and the full answers that came lately."""
+        """For every page: how many wait, and the full answers that came and that no page has shown or said yet."""
         with self._lock:
-            since = time.monotonic() - TOLD_SECONDS
-            return {"waiting": len(self._turns), "answered": [told for at, told in self._told if at > since]}
+            return {"waiting": len(self._turns), "answered": [dict(one) for one in self._untold]}
+
+    def told(self, token: str) -> bool:
+        """A page has shown this full answer, or said that it came."""
+        with self._lock:
+            one = next((one for one in self._untold if one["id"] == token), None)
+            if one is None:
+                return False
+            self._untold.remove(one)
+        self._store.answer_told(token)
+        return True
+
+    def give_up(self, token: str, why: str, *, again: bool = True) -> None:
+        """There will be no full answer: the looked-up one stays, with why. ``again``: whether asking again can help."""
+        self._give_up(token, why=why, again=again)
 
     def waits(self, token: str) -> bool:
         with self._lock:
@@ -174,12 +195,14 @@ class Waiting:
         if model_failed(data):
             turn["tries"] = turn.get("tries", 0) + 1
             if turn["tries"] >= TRIES or data.get("step_back") or data.get("more_time"):
-                self._give_up(token)
+                offers = {key: data[key] for key in ("more_time", "step_back") if data.get(key)}
+                self._give_up(token, why=OUT_OF_TIME if "more_time" in offers else OUT_OF_MEMORY if offers else "", offers=offers)
             return
-        kept = {**data, "late": token}
+        told = {"id": token, "chat_id": turn["chat_id"], "question": turn["waiting"]["question"]}
+        kept = {**data, "late": token, "untold": told["question"]}
         if self._store.change_waiting(token, lambda _text, _data: (text, kept)):
             with self._lock:
-                self._told.append((time.monotonic(), {"id": token, "chat_id": turn["chat_id"], "question": turn["waiting"]["question"]}))
+                self._untold.append(told)
         with self._lock:
             self._turns.pop(token, None)
 
@@ -246,8 +269,9 @@ class Waiting:
         for token in old:
             self._give_up(token)
 
-    def _give_up(self, token: str) -> None:
-        self._store.change_waiting(token, lambda text, data: (text, {**data, "waiting": {**data["waiting"], "over": True}}))
+    def _give_up(self, token: str, *, why: str = "", again: bool = True, offers: dict[str, Any] | None = None) -> None:
+        said = {"over": True, "why": why, "again": again}
+        self._store.change_waiting(token, lambda text, data: (text, {**data, **(offers or {}), "waiting": {**data["waiting"], **said}}))
         with self._lock:
             self._turns.pop(token, None)
 

@@ -52,7 +52,7 @@ CANNOT_RELEASE = {
     # chat
     "/chat", "/chat/stop", "/chat/wait", "/chat/step-back", "/chats", "/chats/{chat_id}/step-back-closed",
     "/chats/{chat_id}/delete", "/chats/{chat_id}/files", "/chats/{chat_id}/files/{n}/delete", "/chats/{chat_id}/files/restore",
-    "/chat/waiting/stop",  # "Don't wait": changes only what the chat keeps with its own answer
+    "/chat/waiting/stop", "/chat/waiting/told",  # "Don't wait", and an answer that was seen: change only what the chat keeps with its own answer
     # Undo of a removal that changes nothing about who is trusted
     "/inbox/{email_id}/findings/restore", "/api/mail/{email_id}/findings/restore", "/api/mail/{email_id}/files/{n}/pages/{p}/fixes/restore",
     # files, settings, set-up

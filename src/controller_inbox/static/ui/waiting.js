@@ -108,9 +108,35 @@ function toldList() {
   }
 }
 
+/* CloseDesk keeps a full answer as not told yet until a page says that it was, however long nobody looks and also over a
+   restart. Said a moment later: a page left just then told nobody (forgetTold). */
+const TOLD_AFTER_MS = 1600;
+const saying = new Map();
+const sayTold = (id) => postJSON("/chat/waiting/told", { id }).catch(() => null);
+function sayToldSoon(id) {
+  clearTimeout(saying.get(id));
+  saying.set(id, setTimeout(() => (saying.delete(id), sayTold(id)), TOLD_AFTER_MS));
+}
+
+/** One of the browser's windows told it already, and CloseDesk hasn't heard. */
+export function toldAlready(id) {
+  if (!wasTold(id)) return false;
+  if (!saying.has(id)) sayTold(id);
+  return true;
+}
+
+/** Whether a good part of ``el`` can be seen in the chat's ``log``: an answer above it that changed was seen by nobody. */
+export function inSight(log, el) {
+  if (!el || !el.isConnected) return false;
+  const seen = log.getBoundingClientRect();
+  const at = el.getBoundingClientRect();
+  return Math.min(seen.bottom, at.bottom) - Math.max(seen.top, at.top) >= Math.min(40, at.height);
+}
+
 export const wasTold = (id) => toldHere.has(id) || toldList().includes(id);
 
 export function markTold(id) {
+  sayToldSoon(id);
   if (wasTold(id)) return;
   toldHere.add(id);
   try {
@@ -122,6 +148,8 @@ export function markTold(id) {
 
 /** It wasn't on screen long enough to be read: another page is to say it. */
 export function forgetTold(id) {
+  clearTimeout(saying.get(id));
+  saying.delete(id);
   toldHere.delete(id);
   try {
     localStorage.setItem(TOLD_KEY, JSON.stringify(toldList().filter((each) => each !== id)));

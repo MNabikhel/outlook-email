@@ -213,7 +213,7 @@ class Answers:
             asked = sum(not one.late for one in self._running.values())
             if asked >= AT_ONCE or (late and self._running):
                 raise Busy(f"{asked} answers are still being written in other conversations. Ask again once one is done.")
-            if not self._work.begin("answer"):
+            if not self._work.begin("late" if late else "answer"):
                 raise Busy(STOPPING)
             answer = self._running[chat_id] = Answer(chat_id, ask)
             answer.late = late
@@ -226,7 +226,7 @@ class Answers:
         with self._lock:
             if self._running.get(answer.chat_id) is answer:
                 del self._running[answer.chat_id]
-                self._work.end("answer")
+                self._work.end("late" if answer.late else "answer")
 
     def write(self, answer: Answer, first: dict, events: Callable[[], Iterable[dict[str, Any]]]) -> None:
         """Write the answer from ``events()`` in a thread of its own, ``first`` before them."""
