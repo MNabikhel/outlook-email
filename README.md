@@ -592,6 +592,7 @@ src/controller_inbox/
   bills_asked.py    What is on hold, whom we owe the most, who said OK, the retainage and the pay apps that don't match, asked of Ask CloseDesk: as Bills to pay has it
   morning_asks.py   Morning questions a search answered wrongly ("today's payments?"), put as the ones the pages answer
   page_asks.py      What was put off, marked done or filed, asked of Ask CloseDesk: as that page has it
+  run_asks.py       What is in a payment run, what it comes to and which there are, asked of Ask CloseDesk: as the run's page has it
   month_asks.py     Month-end asked of Ask CloseDesk in ordinary words: what is missing, came late or is still open, whether one bill came, what a vendor billed, and a note to copy
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   limits.py         A question's limit ("except", "before Friday", "paid", a vendor) that an answer from the pages didn't use is said at its top

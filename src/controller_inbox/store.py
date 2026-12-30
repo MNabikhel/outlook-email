@@ -1002,6 +1002,7 @@ class Store:
                     action.bill,
                 ),
             )
+        self._follow_numbers(conn, email)
         self._close_marked(conn, email.id)
         if away:
             self._quiet(conn, email.id)
@@ -2404,6 +2405,28 @@ class Store:
             "UPDATE action_items SET status = 'snoozed' WHERE email_id = ? AND status = 'open' AND EXISTS ("
             "SELECT 1 FROM emails e WHERE e.id = action_items.email_id AND COALESCE(e.later_until, '') != '')", (email_id,)
         )
+
+    @staticmethod
+    def _follow_numbers(conn: sqlite3.Connection, email: EmailRecord) -> None:
+        """An email read again whose invoices go by other keys now (the same message saved again, this time with its files):
+        what you said of invoice 3301, and the payment run it is in, are that of whichever has that number now."""
+        tables = ("bill_marks", "pay_marks", "month_marks", "pay_run_bills")
+        said = {row["bill"] for table in tables
+                for row in conn.execute(f"SELECT bill FROM {table} WHERE email_id = ? AND bill LIKE '%#%'", (email.id,))}
+        if not said:
+            return
+        from controller_inbox import invoices
+        from controller_inbox.clock import parse_stamp
+
+        found = invoices.of_email(email, (parse_stamp(email.received_at) or datetime.now(timezone.utc)).date())
+        by_number: dict[str, list[str]] = {}
+        for one in found:
+            if number := invoice_key(one.number):
+                by_number.setdefault(number, []).append(one.key)
+        for old in said - {one.key for one in found}:
+            if len(new := by_number.get(old.split("#", 1)[1], ())) == 1:
+                for table in tables:  # one that has a mark of its own keeps it
+                    conn.execute(f"UPDATE OR IGNORE {table} SET bill = ? WHERE email_id = ? AND bill = ?", (new[0], email.id, old))
 
     @staticmethod
     def _close_marked(conn: sqlite3.Connection, email_id: str) -> None:

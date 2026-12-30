@@ -3542,6 +3542,7 @@ def answer_stream(
     from controller_inbox import bills
 
     sources = bills.as_shown(store, settings.tz, sources)  # of several invoices, those still to pay
+    sources = bills.as_asked(store, settings.tz, sources, question)  # and first the one asked for by its number
     if came is not None:
         came.emails = bills.as_shown(store, settings.tz, [_unworded(email) for email in came.emails])
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,

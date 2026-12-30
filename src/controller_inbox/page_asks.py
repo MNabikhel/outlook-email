@@ -1,5 +1,6 @@
 """Questions to Ask CloseDesk about what one of its pages holds, answered from that page's own data with no model: what
-was put away until later, what was marked done, what was filed, and early-payment discounts when there are none.
+was put away until later, what was marked done, what was filed, early-payment discounts when there are none, and payment
+runs (run_asks.py).
 Month-end's questions are month_asks.py's. Only the whole question counts: one that names a vendor, a month or any other
 limit is another question, and the whole list isn't given as its answer. Nothing of mail held as possible payment fraud is shown."""
 
@@ -8,7 +9,7 @@ from __future__ import annotations
 import re
 from datetime import date, timedelta
 
-from controller_inbox import bills, later, services, today
+from controller_inbox import bills, later, run_asks, services, today
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
@@ -71,7 +72,7 @@ def answer(store: Store, settings: Settings, question: str, day: date) -> Told |
         found_bills = bills.board(store, settings, day)["groups"]
         if not any(bill["discount"] for group in found_bills for bill in group["bills"]):
             return Told("No early-payment discount is open in Bills to pay.")
-    return None
+    return run_asks.answer(store, settings, question, day)
 
 
 def _lines(store: Store, rows: list[tuple[str, str]]) -> tuple[list[str], list[EmailRecord]]:

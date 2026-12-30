@@ -448,6 +448,32 @@ def as_shown(store: Store, tz: tzinfo, emails: list[EmailRecord]) -> list[EmailR
     return [replace(email, summary=left[email.id]["summary"]) if email.id in left else email for email in emails]
 
 
+def as_asked(store: Store, tz: tzinfo, emails: list[EmailRecord], question: str) -> list[EmailRecord]:
+    """The emails that bring several invoices, of which ``question`` names some by their number, with those first in the
+    summary: the sum and day of each, and whether it is marked done. As copies: only to show, never to save. ``emails``: as they are shown."""
+    from controller_inbox.actions import received_day
+
+    asked = {invoice_key(word.strip("/-")) for word in _NUMBERED_WORD.findall(question)} - {None, ""}
+    several = [email for email in emails if email.extracted.several and not fraud.attachments_locked(email)] if asked else []
+    if not several:
+        return emails
+    marks, done, said = store.bill_marks([email.id for email in several]), store.done_ids(), {}
+    for email in several:
+        found = _brought(store, email, received_day(email.received_at, tz, fallback=date.today()), near=held_near(store))[1]
+        named = [one for one in found if one.number and invoice_key(one.number) in asked]
+        if not named or len(found) < 2:
+            continue
+        lines = []
+        for one in named:
+            marked = marks.get(email.id, {})
+            mark = "" if email.id in done else (marked.get(one.key) or marked.get(invoices.WHOLE_EMAIL) or {}).get("mark", "")
+            state = {"done": "marked done: no longer on Bills to pay", "not_bill": "marked as not a bill"}.get(mark, "")
+            lines.append(" · ".join(part for part in (f"Invoice {one.number}", "" if one.unclear else one.amount_text, f"due {day_words(one.due)}" if one.due else "", state) if part))
+        whole = f". The whole email: {email.summary}" if len(named) < len(found) else ""
+        said[email.id] = "; ".join(lines[:6]) + whole
+    return [replace(email, summary=said[email.id]) if email.id in said else email for email in emails]
+
+
 def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *, near=None) -> list[dict[str, Any]]:
     """The bills of one email as the page has them, each with its mark: all are "done" when the email is."""
     from controller_inbox.actions import received_day

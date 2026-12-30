@@ -556,24 +556,31 @@ OLD_CLEARED = "old_bills_cleared"
 
 
 def old_bills_cleared(store: Store, today: date) -> list[dict[str, str]]:
-    """Those of them that are still done: one you have put back or marked otherwise since is left as it is."""
+    """Those of them that are still done as they were marked then: one you have put back or marked otherwise since is left
+    as it is, also when it was marked done again, by hand or by a payment run."""
     try:
         kept = json.loads(store.get_state(OLD_CLEARED) or "{}")
     except ValueError:
         return []
     if kept.get("day") != today.isoformat():
         return []
-    marks = store.bill_marks([one["id"] for one in kept["bills"]])
+    since = _done_since(store, kept["bills"])
+    return [one for one, at in zip(kept["bills"], since) if at and one.get("at", at) == at]
 
-    def done(one: dict) -> bool:
-        mark = marks.get(one["id"], {}).get(one["bill"], {}).get("mark")
-        return mark == "done" or mark is None and store.is_done(one["id"])
 
-    return [one for one in kept["bills"] if done(one)]
+def _done_since(store: Store, marked: list[dict[str, str]]) -> list[str]:
+    """When each of these bills was marked done, by itself or with its email; "" for one that isn't."""
+    marks = store.bill_marks([one["id"] for one in marked])
+    out = []
+    for one in marked:
+        mark = marks.get(one["id"], {}).get(one["bill"])
+        out.append(store.done_day(one["id"]) if mark is None else mark["at"] if mark["mark"] == "done" else "")
+    return out
 
 
 def keep_old_bills(store: Store, marked: list[dict[str, str]], today: date) -> None:
-    before = [one for one in old_bills_cleared(store, today) if one not in marked]
+    marked = [{**one, "at": at} for one, at in zip(marked, _done_since(store, marked)) if at]
+    before = [one for one in old_bills_cleared(store, today) if (one["id"], one["bill"]) not in {(new["id"], new["bill"]) for new in marked}]
     store.set_state(OLD_CLEARED, json.dumps({"day": today.isoformat(), "bills": [*before, *marked]}))
 
 
