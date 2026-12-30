@@ -312,3 +312,52 @@ def test_a_reminder_of_what_is_not_a_bill_is_no_bill_in_the_chats_count(store, s
         assert "$10.00 in all, on 1 bill," in said and "a reminder of one you said is not a bill" in said
     else:
         assert "$10.00 in all, on 2 bills," in said and "not a bill" not in said
+
+
+@pytest.mark.parametrize("words", ["Corrected CP-5521 attached.", "Here is the revised CP-5521."])
+def test_the_corrected_one_need_not_be_called_an_invoice_when_its_number_is_said(store, settings, words):
+    first = read(store, settings, "a")
+    read(store, settings, "b", hours=5, body=f"{words}\nInvoice number: CP-5521\nAmount due: $950.00\nDue date: October 15, 2026\n")
+    found, rows = _bills(store, settings)
+    assert found["totals"] == ["$950.00"] and not rows[first]["counted"]
+
+
+def test_one_that_says_it_replaces_another_number_is_said_on_that_one(store, settings):
+    first = read(store, settings, "a")
+    again = read(store, settings, "b", number="CP-5530", amount="950.00", hours=5,
+                 body="This replaces invoice CP-5521, sent in error.\nInvoice number: CP-5530\nAmount due: $950.00\nDue date: October 15, 2026\n")
+    found, rows = _bills(store, settings)
+    # Nothing is taken off: which one is owed is yours to check.
+    assert found["totals"] == ["$2,150.00"] and rows[first]["note"] == "CP-5530 of Sep 21 says it replaces this one: check which to pay"
+    assert rows[again]["note"] == ""
+
+
+def test_another_senders_replacing_says_nothing_of_the_bill(store, settings):
+    first = read(store, settings, "a")
+    read(store, settings, "b", number="ZG-5530", hours=5, sender="Zenith Glass <ar@zenithglass.example>",
+         body="This replaces invoice CP-5521.\nInvoice number: ZG-5530\nAmount due: $950.00\n")
+    assert _bills(store, settings)[1][first]["note"] == ""
+
+
+@pytest.mark.parametrize("words", [
+    "Please disregard the corrected CP-5521.", "Ignore the revised CP-5521, the original stands.", "We cancelled the revised CP-5521.",
+    "Extra work added after the revised CP-5521.", "This is in addition to the corrected CP-5521.", "Here is the second half, billed per the revised CP-5521 schedule.",
+    "Still unpaid: corrected CP-5521 and new charges.", "I'll send a revised CP-5521 next week.", "Do you have the corrected CP-5521 yet.",
+    "Corrected CP-5521 to follow.", "Revised CP-5521 is coming tomorrow.", "Attached is the revised CP-5521, please ignore it.", "Corrected CP-5521 attached?",
+    "Revised CP-5521 cancelled.", "Please void the corrected CP-5521 attached.",
+])
+def test_a_corrected_one_that_is_only_spoken_of_takes_nothing_off(store, settings, words):
+    first = read(store, settings, "a")
+    read(store, settings, "b", hours=5, body=f"{words}\nInvoice number: CP-5521\nAmount due: $950.00\nDue date: October 15, 2026\n")
+    found, rows = _bills(store, settings)
+    assert found["totals"] == ["$2,150.00"] and rows[first]["counted"] and "different amount" in rows[first]["note"]
+
+
+@pytest.mark.parametrize("words", [
+    "Corrected CP-5521.", "Attached is the revised CP-5521 with the right tax.", "Here's our amended CP-5521.", "Hi Dana, corrected CP-5521 attached.",
+])
+def test_the_words_that_present_the_corrected_one(store, settings, words):
+    first = read(store, settings, "a")
+    read(store, settings, "b", hours=5, body=f"{words}\nInvoice number: CP-5521\nAmount due: $950.00\nDue date: October 15, 2026\n")
+    found, rows = _bills(store, settings)
+    assert found["totals"] == ["$950.00"] and not rows[first]["counted"]

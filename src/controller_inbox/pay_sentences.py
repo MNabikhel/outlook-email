@@ -138,6 +138,40 @@ DOUBT = when_used(
     r"reduc\w*|skip\w*|problems?|issues?\s+with|don'?t\s+(?:touch|do|enter|post|submit|send)|do\s+not\s+(?:touch|do|enter|post|submit|send)|instead|should\s+(?:we|i|you)\s+(?:\w{1,30}\s+){0,2}pay\w*|leave\s+(?:it|this|that)(?:\s+one)?\s+(?:out|off))\b",
     _I,
 )
+# That it is done: "has been paid", "I paid this", "paid with my card yesterday". Said on the bill as it was written:
+# the bill stays, and an OK from an earlier email doesn't. How it is paid ("is paid by ACH"), terms ("paid by Friday gets
+# 2% off") and "no need to pay it early" say nothing of the kind.
+_AFTER_PAID = r"(?=\s*(?:$|[.!,;()-]|(?:with|by|via|in\s+(?:full|cash)|on|yesterday|today|this|last|already|online|at\s+the)\b))"
+_END = r"(?:$|[.!,;()-])"
+_THE_DAY = r"(?:\d{1,2}/\d{1,2}(?:/\d{2,4})?|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|june?|july?|aug|sep|oct|nov|dec)[a-z]{0,6}\.?\s+\d{1,2}(?:st|nd|rd|th)?)"
+_WHEN = r"(?:(?:yesterday|today|already|online)\b|(?:last|this)\s+(?:week|month|morning|afternoon|evening|night|mon|tues|wednes|thurs|fri)|on\s+" + _THE_DAY + r"(?=\s*" + _END + r"))"
+_HOW = r"(?:(?:with|by|via|on)\s+(?:(?:my|our|the|a)\s+)?(?:(?:company|corporate|business|credit)\s+)?(?:card|amex|visa|mastercard)\b|(?:by|via|with)\s+(?:check|cheque|ach|wire|cash)\b)(?:\s*#?\s?\d{1,12}\b)?"
+# What follows a sentence's opening "Paid" when it tells of a payment that was made.
+_DONE = (
+    r"(?=\s*(?:" + _END + r"|" + _WHEN + r"|(?:this|it|that)\b(?!\s+way)|at\s+the\b"
+    r"|(?:in\s+(?:full|cash)|" + _HOW + r")(?=\s*(?:" + _END + r"|" + _WHEN + r"|" + _HOW + r"))))"
+)
+# This bill, and not "our September invoice", "the deposit invoice" or "the last one".
+_THIS_ONE = (
+    r"(?:(?:^|[,;:-])\s*(?:(?:fyi|also|and|so)\b[\s,:-]*)?(?:(?:(?:this|that|the)\s+)?(?:invoice|bill)|(?:this|that)(?:\s+one)?|it)"
+    r"|\b(?:this|that)(?:\s+(?:one|invoice|bill))?|\bit|(?<![\w/.-])(?:(?:invoice|bill)\s+#?\s?)?[a-z]{0,8}-?\d{3,20}[\w-]{0,20})"
+)
+_SAYS_PAID = when_used(
+    r"(?:^\W*(?:(?:hi|hey|hello)\s+)?(?:(?-i:[A-Z])[a-z]{1,20}\s*[,:-]\s*)?|\btaken\s+care\s+of(?:\s+(?:this|it))?(?:\s+already)?\s*[,;-]\s*)(?:fyi\b[\s,:-]*)?(?:(?:already|just)\s+)?paid\b" + _DONE
+    + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:this|it|that)(?:\s+(?:one|invoice|bill))?" + _AFTER_PAID
+    + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:the\s+)?(?:deposit|half|part|some|balance)\s+(?:of|on)\s+(?:this|it|that)\b"
+    # "was paid", "has been paid"
+    r"|" + _THIS_ONE + r"(?:\s+(?:was|has(?:\s+(?:already|now))?\s+been)|['\u2019]s(?:\s+(?:already|now))?\s+been)(?:\s+(?:already|now))?\s+paid\b"
+    r"(?=\s*(?:" + _END + r"|\d|(?:with|via|by|in\s+(?:full|cash)|on|yesterday|today|this|last|already|online|at\s+the)\b))"
+    # "is paid": only with nothing after it of how or when it is usually done
+    r"|" + _THIS_ONE + r"(?:['\u2019]s|\s+is)(?:\s+(?:already|now))?\s+paid\b(?=\s*(?:" + _END + r"|(?:in\s+full\s*)(?=" + _END + r")|(?:yesterday|today|already|online)\b))"
+    r"|\b(?:this|it|that|one)\s+(?:went|was\s+put)\s+on\s+(?:my|our|the)\s+(?:(?:company|corporate)\s+)?(?:card|amex|visa|mastercard)\b",
+    _I,
+)
+# Before it: not yet so, only asked, or only supposed.
+_NOT_YET_PAID = when_used(
+    r"\b(?:once|until|till|after|when(?:ever)?|if|unless|before|whether|make\s+sure|ensure|confirm|let\s+me\s+know|check|see|verify|not|never|\w{1,30}n't|doubt\w*|think|hope|assum\w*|maybe|might|(?-i:may)|perhaps|probably|should)\b", _I
+)
 
 # With one of these anywhere in the note, an OK is only "wrote about this".
 CARE = when_used(
@@ -170,7 +204,7 @@ ELSE = when_used(
 ANY = when_used(
     r"\bok|pay|approv|h[oe]ld|good\s+to|fine|clear|reject|disput|sit\s+on|send|releas|process|\brun\b|check|wait|stop|paus|suspend|fr[eo]ez|postpon|defer|delay|refus|declin|cancel|void|duplicat|twice|double|wrong|incorrect|mistak|"
     r"error|over[- ]?(?:bill|charg|stat)|short|scratch|never|disregard|ignore|retract|revok|rescind|back\b|second\s+th|chang|paid|not\b|first|waiver|missing|without|need|fraud|scam|suspicious|pending|half|partial|reduc|skip|problem|issu|"
-    r"wire|instead|leave|don'?t|sign",
+    r"wire|instead|leave|don'?t|sign|card|amex|visa",
     _I,
 )
 WAITS = when_used(r"\b(?:hold\w*|disput\w*|reject\w*|wait\w*|short[- ]?pay|cancel\w*|credit\s+(?:memo|note)|refus\w*)\b", _I)
@@ -218,6 +252,7 @@ class Said:
     clause: str = ""  # the part of it that says so, as the rules read it
     before: str = ""  # what stands before that part in the sentence
     doubt: bool = False  # "wrote", and it may be a stop
+    paid: bool = False  # "wrote", and it says the bill is paid
 
 
 def typed(body: str) -> str:
@@ -310,13 +345,13 @@ def _said(raw: str, sentence: str, subject: str, text: str, quoted: str) -> list
     for clause in clauses(sentence):
         kind = _kind(clause, before, sentence, subject, text, quoted)
         if kind:
-            out.append(Said("wrote" if kind == "doubt" else kind, raw, clause, before, kind == "doubt"))
+            out.append(Said("wrote" if kind in ("doubt", "paid") else kind, raw, clause, before, kind == "doubt", kind == "paid"))
         before = sentence[: sentence.find(clause, len(before)) + len(clause)]
     return out
 
 
 def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quoted: str) -> str:
-    """"hold", "lift", "ok", "wrote", "doubt" for what may be a stop, or ""."""
+    """"hold", "lift", "ok", "wrote", "doubt" for what may be a stop, "paid", or ""."""
     # "OK to pay NO-3310", "Hold TAX-204": the letters are the number's, and no word.
     clause, before, sentence, subject, text, quoted = (_LETTERS.sub("N", part) for part in (clause, before, sentence, subject, text, quoted))
     if _LEFT_OUT.match(clause) and before and not _ACTS.search(clause):
@@ -343,6 +378,8 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         return "doubt"
     if asked:
         return ""
+    if (paid := _SAYS_PAID.search(left)) and not _NOT_YET_PAID.search(f"{before} {left[: paid.start()]}"):
+        return "paid"
     if idle:
         return "wrote"
     if not OK.search(clause) or ASKS.match(sentence):
