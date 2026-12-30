@@ -142,7 +142,7 @@ def test_today_and_the_digest_say_one_number_of_emails_that_need_you(client, loa
     loaded.set_done("demo-inv-10482", True)
     client.post("/digest/rebuild")
     today, digest = client.get("/").text, client.get("/digest").text
-    left = re.search(r'<p class="headline">(\d+) left today', today).group(1)
+    left = re.search(r'<p class="headline">(\d+) left on today', today).group(1)
     assert re.search(r"(\d+) need you, 1 done, ", today).group(1) == left, "all of them came in since the last day"
     headline = re.search(r'<p class="headline">(\d+) of \d+ emails', digest).group(1)
     assert re.search(r'Needs you <small class="muted">(\d+)</small>', digest).group(1) == headline and "1 done or put away" in digest

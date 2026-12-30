@@ -21,7 +21,7 @@ from controller_inbox.digest import build_digest
 from controller_inbox.folder_mail import write_extracted
 from controller_inbox.models import AttachmentRecord, DocumentType, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
-from liveserver import serving
+from liveserver import chromium_path, serving
 from test_classic_pages import FINDS, LINES
 
 AFTER_POLL = 2500  # ms: the pages ask every 1.2 s whether the run is over
@@ -244,6 +244,36 @@ def test_one_long_link_or_name_makes_no_list_wider(desk, page):
     for width in (981, 1280):
         page.set_viewport_size({"width": width, "height": 900})
         assert page.evaluate(SPLIT_WORDS) == []
+
+
+@pytest.mark.parametrize("width", [1000, 1100, 1240, 1280, 1366])
+def test_a_folders_amounts_are_in_sight_in_a_small_window(desk, page, width):
+    page.set_viewport_size({"width": width, "height": 800})
+    page.goto(f"{desk.url}/folder/important")
+    amount = page.locator("table.mail td.num", has_text="$48,500.00").bounding_box()
+    box = page.locator(".table-wrap").bounding_box()
+    assert amount["x"] + amount["width"] <= box["x"] + box["width"]
+    # The category is said once: in its column, or under the subject where there is no room for one.
+    assert page.locator("tr[data-email='demo-inv-10482'] :is(.col-kind, .kind-under)").filter(visible=True).count() == 1
+
+
+def test_the_email_panel_and_the_chat_are_whole_beside_a_scroll_bar(desk, page):
+    """As wide as the window with its scroll bar (which a test's browser hides), they went past its left edge by as much."""
+    shown = page.context.browser.browser_type.launch(executable_path=chromium_path(), ignore_default_args=["--hide-scrollbars"])
+    try:
+        page = shown.new_page(viewport={"width": 390, "height": 800})
+        page.goto(f"{desk.url}/folder/important")
+        assert page.evaluate("innerWidth - document.documentElement.clientWidth") > 0, "a scroll bar with a width"
+        page.locator("table.mail a.subj").nth(1).click()
+        page.wait_for_selector(".drawer .preview")
+        page.wait_for_timeout(400)  # it slides in
+        assert page.locator(".drawer").bounding_box()["x"] >= 0
+        page.locator(".drawer [data-action=ask]").first.click()
+        page.locator("#chat").wait_for()
+        page.wait_for_timeout(400)
+        assert page.locator("#chat").bounding_box()["x"] >= 0
+    finally:
+        shown.close()
 
 
 # What a button did is said in sight, and once -------------------------------------------------------------------
