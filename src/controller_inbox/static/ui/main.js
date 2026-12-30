@@ -2,7 +2,7 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
+import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, stateSaid, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
@@ -636,7 +636,7 @@ function renderItems() {
   if (!body) return;
   const { spec, items, error } = S.list;
   if (error) {
-    replace(body, h("div", { class: "list-empty" }, icon("alert", 22), h("p", null, error), h("button", { type: "button", class: "btn btn-sm", onclick: () => ensureList(spec.key, { force: true }) }, "Try again")));
+    replace(body, h("div", { class: "list-empty" }, icon("alert", 24), stateSaid(error), h("button", { type: "button", class: "btn btn-sm", onclick: () => ensureList(spec.key, { force: true }) }, "Try again")));
     return;
   }
   if (!items) {
@@ -725,7 +725,7 @@ function renderItems() {
           : "Nothing matches this filter.";
     // The last row went with the keys on it (brought back from Later, say): they go to the list's heading.
     const held = body.contains(document.activeElement);
-    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more, foot);
+    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), stateSaid(none)), more, foot);
     const heading = held && $("h1", listPane);
     if (heading) takeKeys(heading);
     drawPosition();
@@ -1107,7 +1107,7 @@ function showOverview() {
   const failed = !data && S.list.error;
   const key = `overview:${spec.key}:${data ? "data" : failed ? "failed" : "none"}:${S.meta ? S.meta.version : ""}`;
   if (S.shown === key) return;
-  if (!data) return setReader(failed ? h("div") : skeletonReader(), key, { animate: false });
+  if (!data) return setReader(failed ? emptyReader("Nothing to show yet. It comes here once the list has loaded.", false) : skeletonReader(), key, { animate: false });
   // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.
   const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
   if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
@@ -1116,6 +1116,8 @@ function showOverview() {
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
   // With no mail at all there is none to choose: how to bring it in.
   else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, todayActions), key, again);
+  // Nothing in the list: no email to choose, and no keys to move with.
+  else if (!S.list.items.length) setReader(emptyReader(spec.q ? `${spec.empty.split("”. ")[0]}”. An email you choose in a list opens on this side.` : "Nothing to read here. An email you choose in a list opens on this side.", false), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 

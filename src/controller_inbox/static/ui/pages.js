@@ -1,7 +1,7 @@
 /* What the reading pane shows when no email is open (the day's overview, the fraud and coding summaries),
    and the daily digest. The Settings page is settings.js. */
 
-import { h, icon, plural, toast } from "./dom.js";
+import { h, icon, plural, stateSaid, toast } from "./dom.js";
 import { meetingTime } from "./format.js";
 import { cautionChip, edgeClass, levelTag } from "./lists.js";
 
@@ -26,8 +26,8 @@ export function emptyReader(text, hints = true) {
   return h(
     "div",
     { class: "rd-empty" },
-    icon("mail", 30),
-    h("p", null, text),
+    icon("mail", 28),
+    stateSaid(text),
     hints
       ? h(
           "p",
@@ -612,12 +612,12 @@ export function digestView(data, { rebuild } = {}) {
     data.older ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.older)}`, dataset: { nav: "" } }, "← ", said(data.older)) : null,
     data.date ? h("span", { class: "doc-date" }, said(data.date)) : null,
     data.newer ? h("a", { class: "btn btn-sm", href: `/app/digest?date=${enc(data.newer)}`, dataset: { nav: "" } }, said(data.newer), " →") : null,
-    h("span", { class: "rd-bar-gap" }),
+    p ? h("span", { class: "rd-bar-gap" }) : null, // with no digest the buttons stand at the left, under its words
     data.printable ? h("a", { class: "btn btn-sm", href: data.printable, target: "_blank", rel: "noopener" }, icon("external", 14), "Printable page") : null,
     past ? h("a", { class: "btn btn-sm", href: "#past-digests" }, "Past digests") : h("a", { class: "btn btn-sm", href: "/digests" }, "All past digests")
   );
   if (!p) {
-    return h("div", { class: "page" }, h("div", { class: "page-inner" }, nav, h("h1", { class: "page-title" }, "No digest yet."), h("p", { class: "lede" }, "Process new mail and a digest is saved for the day."), past));
+    return h("div", { class: "page" }, h("div", { class: "page-inner state-page" }, icon("digest", 28), h("h1", { class: "page-title" }, "No digest yet."), h("p", { class: "lede" }, "Process new mail and a digest is saved for the day."), nav, past));
   }
   // An email says its importance when Settings → Appearance asks for it, as in the lists (a task has none of its own).
   const list = (items, empty, summary = false) =>

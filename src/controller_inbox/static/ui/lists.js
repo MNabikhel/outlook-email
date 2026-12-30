@@ -104,7 +104,7 @@ export function listSpec(key) {
       kind: "mail",
       q,
       filters: mailFilters,
-      empty: q ? `No mail mentions “${q}”.` : "No mail yet. Process new mail to fill it.",
+      empty: q ? `No mail mentions “${q}”. Try fewer or other words.` : "No mail yet. Process new mail to fill it.",
       items: (data) => data.items.map(asMail(key)),
       title: () => (q ? "Search" : "All mail"),
     };

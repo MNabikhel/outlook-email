@@ -433,3 +433,27 @@ def test_the_workspace_s_placeholders_are_the_readable_grey():
     # The faint text color is 5.5:1 on every surface; a browser's own placeholder grey is under 4.5:1 on some.
     css = pm.WORKSPACE_CSS.read_text(encoding="utf-8")
     assert re.search(r"^::placeholder \{ color: var\(--faint\); opacity: 1; \}", css, re.M)
+
+
+# What may be faded: what can't be used just now, a shape that stands for what is coming, and what a page's image waits
+# under. Faded words fall under 4.5:1 while their colour on its own passes every check here ("7 bills", 3:1).
+FADED = {".btn:disabled", '.btn[aria-disabled="true"]', ".icon-btn:disabled", ".fchip:disabled", ".sk-faint", ".pv-sheet.loading", ".toast-close",
+         ".chat.busy .chat-suggest", ".ws[data-updating] > :is(.rail, .list-pane, .top, .chat)"}
+
+
+def test_no_words_are_made_quiet_by_fading_them():
+    faded = set()
+    for path in (pm.WORKSPACE_CSS, pm.WORKSPACE_CSS.with_name("preview.css")):
+        css = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+        for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+            if re.search(r"(?<![\w-])opacity: *0?\.\d*[1-9]", body):
+                faded |= {part.strip() for part in selector.split(", ")} if "(" not in selector else {selector.strip()}
+    assert faded - FADED == set()
+
+
+@pytest.mark.parametrize("selector", [".list-search-wrap:focus-within", ".chat-form:focus-within", ".find:focus-within"])
+def test_a_box_being_typed_in_has_a_ring_as_strong_as_the_other_focus_rings(selector):
+    # Its own outline is taken off; the pale glow alone was 1.1:1 on the page.
+    css = pm.WORKSPACE_CSS.read_text(encoding="utf-8")
+    rule = re.search(rf"^{re.escape(selector)} \{{([^}}]*)\}}", css, re.M)
+    assert rule and "0 0 0 1px var(--accent)" in rule.group(1)

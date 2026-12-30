@@ -328,7 +328,10 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 :root[data-rail="collapsed"] .rail-head { flex-direction: column; justify-content: center; padding: 0; gap: 2px; height: auto; min-height: var(--top-h); padding-top: 10px; }
 :root[data-rail="collapsed"] .rail-item, :root[data-rail="collapsed"] .rail-chip { justify-content: center; padding: 8px 0; }
 :root[data-rail="collapsed"] .rail-nav { padding-top: 10px; }
-:root[data-rail="collapsed"] .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 3px; right: 6px; width: 8px; height: 8px; padding: 0; font-size: 0; }
+/* What is held keeps its number where the labels are gone, and its place in sight where the side bar scrolls. */
+:root[data-rail="collapsed"] .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 1px; right: 1px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; text-align: center; }
+.rail-item:has(> .rail-count.danger:not(.zero)) { position: sticky; top: 0; bottom: 0; z-index: 1; }
+.rail-item:has(> .rail-count.danger:not(.zero)):not(.on, :hover) { background: var(--surface); }
 
 /* ---------- Top bar ---------- */
 
@@ -482,6 +485,8 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .link-sm { font-size: calc(13px * var(--size)); white-space: nowrap; }
 .segs { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-2); }
 .seg { padding: 4px 10px; font-size: calc(13px * var(--size)); color: var(--text-2); border: 0; background: transparent; cursor: pointer; text-decoration: none; white-space: nowrap; }
+/* Inside the edge: the group cuts off what is outside it, where the ring would be. */
+.seg:focus-visible, .seg-btn:focus-visible, .file-thumb:focus-visible { outline-offset: -2px; }
 .seg:hover { background: var(--surface-3); text-decoration: none; }
 .seg.on { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); border-radius: var(--radius-sm); }
 .segs.small .seg { padding: 3px 8px; font-size: calc(12.5px * var(--size)); }
@@ -516,7 +521,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
   background: var(--surface-2);
   color: var(--faint);
 }
-.list-search-wrap:focus-within { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-soft); }
+.list-search-wrap:focus-within { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-soft); }
 .list-search { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font-size: calc(13px * var(--size)); color: var(--text); }
 .list-search::-webkit-search-cancel-button { cursor: pointer; }
 /* At the filters' own widths, on as many lines as they need: none is past the edge. */
@@ -565,6 +570,7 @@ a.fchip:hover { text-decoration: none; }
 @keyframes leave { to { opacity: 0; transform: translateX(16px); } }
 .item-main { flex: 1; min-width: 0; padding: 9px 40px 10px 14px; color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 2px; }
 .item-main:hover { text-decoration: none; }
+.item-main:focus-visible { outline-offset: -2px; } /* the list cuts off what is past its sides */
 .kind-focus .item-subj {
   white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow-wrap: anywhere; line-height: 1.4;
@@ -626,7 +632,16 @@ a.fchip:hover { text-decoration: none; }
   .item-subj { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 }
 .list-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 14px 16px 20px; color: var(--muted); font-size: calc(13px * var(--size)); }
-.list-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 48px 24px; color: var(--muted); text-align: center; }
+.list-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 24px; color: var(--muted); text-align: center; }
+/* Nothing to show, or it couldn't be shown (dom.js stateSaid), the same in the list and beside it: an icon, what is so
+   in bold, what to do, and a button when one helps. */
+.list-empty .ic, .state-page > .ic { color: var(--faint); }
+.state-said { margin: 0; max-width: 46ch; text-wrap: balance; overflow-wrap: anywhere; }
+.state-said b { display: block; color: var(--text); font-size: calc(15px * var(--size)); font-weight: 650; }
+.state-said span { display: block; margin-top: 4px; }
+:is(.list-empty, .rd-empty) .btn { margin-top: 4px; }
+.state-page { align-items: flex-start; }
+.state-page > .card { align-self: stretch; }
 
 /* ---------- Reading pane ---------- */
 
@@ -683,6 +698,12 @@ a.fchip:hover { text-decoration: none; }
 .rd-fold > summary::before { content: "▸"; font-size: 10px; margin-right: 2px; transition: transform var(--dur) var(--ease); }
 .rd-fold[open] > summary { margin-bottom: 8px; }
 .rd-fold[open] > summary::before { transform: rotate(90deg); }
+/* What was folded away comes in softly when it is opened (not when a page is drawn with it open), and is gone at once
+   when closed. */
+@media (prefers-reduced-motion: no-preference) {
+  details::details-content { opacity: 0; }
+  details[open]::details-content { opacity: 1; transition: opacity 140ms var(--ease); }
+}
 .rd-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
 .rd-known :is(p, ul) { margin: 0; }
 .rd-known ul { padding: 0; list-style: none; }
@@ -928,7 +949,7 @@ a.tr-card:hover, a.tr-card:focus-visible { background: var(--surface-2); }
 .grid tr.page-row td { text-transform: uppercase; }
 .text-view { display: flex; flex-direction: column; gap: 10px; }
 .find { display: flex; align-items: center; gap: 8px; padding: 0 10px; height: calc(34px * var(--size)); border: 1px solid var(--field-edge); border-radius: var(--radius-sm); background: var(--surface); color: var(--faint); }
-.find:focus-within { border-color: var(--accent); }
+.find:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .find input { flex: 1; border: 0; outline: 0; background: transparent; color: var(--text); }
 .parts { display: flex; flex-direction: column; gap: 10px; }
 .part { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; min-width: 0; }
@@ -1516,7 +1537,7 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 .chat-files button { display: grid; place-items: center; flex: none; width: 20px; height: 20px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; }
 .chat-files button:hover { background: var(--border); color: var(--text); }
 .chat-form { display: flex; align-items: flex-end; gap: 6px; padding: 6px 6px 6px 10px; border: 1px solid var(--field-edge); border-radius: 10px; background: var(--surface); }
-.chat-form:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.chat-form:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px var(--accent-soft); }
 .chat-form textarea { flex: 1; border: 0; outline: 0; resize: none; background: transparent; line-height: 1.45; padding: 4px 0; max-height: 160px; }
 .chat-send { flex: none; width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 8px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
 .chat-send:hover { background: var(--accent-hover); }
@@ -1558,7 +1579,7 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 :root[data-theme="dark"] .toast-action { color: #1f4e9c; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .toast-action { color: #1f4e9c; } }
 .toast-action:hover { background: rgba(127, 127, 127, 0.2); }
-.toast-close { flex: none; border: 0; background: transparent; color: inherit; opacity: 0.6; cursor: pointer; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 4px; }
+.toast-close { flex: none; border: 0; background: transparent; color: inherit; opacity: 0.8; cursor: pointer; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 4px; }
 .toast-close:hover { opacity: 1; }
 .overlay { position: fixed; inset: 0; z-index: 50; background: rgba(13, 17, 23, 0.36); display: flex; justify-content: center; align-items: flex-start; padding: 12vh 16px 16px; animation: fade 140ms var(--ease); }
 @keyframes fade { from { opacity: 0; } }
@@ -1628,6 +1649,7 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
   .rail-head { flex-direction: column; justify-content: center; padding: 10px 0 0; gap: 2px; height: auto; min-height: var(--top-h); }
   .rail-item, .rail-chip { justify-content: center; padding: 8px 0; }
   .rail-toggle { display: none; }
+  .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 1px; right: 1px; min-width: 16px; padding: 0 4px; font-size: 11px; line-height: 16px; text-align: center; }
   .ws { grid-template-columns: var(--rail-w) minmax(0, 1fr) 0 0; grid-template-areas: "rail top top top" "rail list list list"; }
   .ws .reader-pane { display: none; }
   .ws.reading .list-pane { display: none; }
@@ -1643,6 +1665,27 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
   .process-label { display: none; }
   .process-icon { display: inline-flex; }
   #process-btn { width: 32px; padding: 0; justify-content: center; flex: none; }
+}
+
+/* A short window (a laptop at 200% zoom is 683 x 384): the bar, the side bar and the list's head take less, so most of
+   the height is the list. The head's parts share lines where they fit side by side. */
+@media (max-height: 520px) {
+  :root { --top-h: 42px; }
+  .top :is(.palette-btn, .btn) { max-height: 34px; }
+  .rail-head { padding-top: 6px; }
+  .rail-nav { padding-block: 2px; }
+  .rail-heading { padding-top: 6px; min-height: 4px; }
+  .rail-item { padding-block: 5px; }
+  .rail-foot { padding-block: 2px; gap: 0; }
+  .rail-foot .rail-chip { padding-block: 4px; }
+  .rail-version { display: none; } /* Settings says it too */
+  .list-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 14px; }
+  .list-title { flex: 0 1 auto; }
+  .list-sub { flex: 1 1 260px; margin: 0; }
+  .day-bar { height: 3px; margin-top: 2px; }
+  .list-search-wrap { flex: 1 1 170px; margin: 0; height: calc(28px * var(--size)); }
+  .list-head > .filters { margin: 0 -4px; padding: 0 4px; }
+  .list-empty { padding-block: 20px; }
 }
 
 /* No transition at all, not a short one: a duration alone makes every property of everything change a moment late, and
@@ -1730,16 +1773,26 @@ dialog.update-ask progress { width: 100%; }
 .cal-bar { flex-wrap: wrap; gap: 6px; }
 .cal-next svg { transform: rotate(180deg); }
 .cal-title { font-size: calc(17px * var(--size)); margin: 0 0 0 6px; font-weight: 650; }
-.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.cal-views { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; }
 .seg-btn { border: 0; background: var(--surface); color: var(--text-2); padding: 5px 12px; font: inherit; font-size: calc(13px * var(--size)); cursor: pointer; }
 .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
 .seg-btn.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.cal-note { margin: 8px 16px 0; display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
-.cal-main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; padding: 12px 16px 24px; align-items: start; }
+.cal-note { margin: 8px 16px 0; }
+.cal-note .ic { display: inline-block; vertical-align: -2px; }
+.cal-main { display: grid; grid-template-columns: minmax(0, 1fr) calc(264px * var(--size)); gap: 16px; padding: 12px 16px 24px; align-items: start; }
 @media (max-width: 1100px) { .cal-main { grid-template-columns: minmax(0, 1fr); } }
 .cal-body { min-width: 0; overflow-x: auto; }
 .cal-panel { position: sticky; top: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .cal-panel-title { font-size: calc(15px * var(--size)); margin: 0; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.cal-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.cal-panel-head .icon-btn { flex: none; margin: -4px -6px 0 0; }
+/* No meeting chosen: the ones still to come in the days shown, with their whole names. */
+.cal-agenda { list-style: none; margin: 0; padding: 0; }
+.cal-agenda-day { margin: 4px 0 0; font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--muted); }
+.cal-agenda-row { display: grid; grid-template-columns: calc(58px * var(--size)) minmax(0, 1fr); gap: 8px; width: 100%; padding: 5px 6px; margin: 0 -6px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text); font: inherit; font-size: calc(13px * var(--size)); text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+.cal-agenda-row:hover { background: var(--surface-3); }
+.cal-agenda-row .cal-time { color: var(--muted); }
+.cal-agenda-row.cancelled .cal-agenda-name { text-decoration: line-through; color: var(--muted); }
 .cal-facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; margin: 0; font-size: calc(13px * var(--size)); }
 .cal-facts dt { color: var(--muted); }
 .cal-facts dd { margin: 0; overflow-wrap: anywhere; }
@@ -1762,24 +1815,36 @@ dialog.update-ask progress { width: 100%; }
 .cal-time { flex: none; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .cal-subj { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .cal-month { width: 100%; border-collapse: collapse; table-layout: fixed; min-width: 560px; }
+.cal-month col.off { width: 10%; }
 .cal-month th { font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--muted); padding: 4px; text-align: left; }
-.cal-cell { vertical-align: top; height: 96px; border: 1px solid var(--border); padding: 3px 4px; background: var(--surface); }
+.cal-cell { vertical-align: top; height: max(96px, (100vh - 220px) / 6); border: 1px solid var(--border); padding: 3px 4px; background: var(--surface); }
 .cal-cell.other { background: var(--surface-2); }
 .cal-cell.other .cal-daynum { color: var(--muted); }
 .cal-daynum { border: 0; background: none; font: inherit; font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--text-2); padding: 1px 5px; border-radius: 999px; cursor: pointer; }
 .cal-cell.today .cal-daynum { background: var(--accent); color: var(--on-accent); }
+.cal-cell.today { box-shadow: inset 0 0 0 1.5px var(--accent); }
+/* A day with one or two meetings has room for their whole names, on two lines. */
+@media (min-width: 601px) {
+  .cal-month .cal-chip + .cal-chip { margin-top: 2px; }
+  .cal-month .cal-cell.roomy .cal-subj { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow-wrap: anywhere; }
+}
 .cal-more { border: 0; background: none; color: var(--accent); font: inherit; font-size: calc(12.5px * var(--size)); padding: 2px 4px; cursor: pointer; }
 .cal-week { min-width: 520px; }
 .cal-week.view-day { min-width: 0; }
 .cal-days-head, .cal-allday, .cal-grid { display: grid; }
 .cal-dayhead { display: flex; gap: 6px; align-items: baseline; padding: 4px 6px; border-bottom: 1px solid var(--border); }
-.cal-dayhead.today b { color: var(--accent); }
+.cal-dayhead { flex-wrap: wrap; }
+.cal-dayhead.today b { color: var(--on-accent); background: var(--accent); border-radius: 999px; padding: 0 7px; }
+.cal-today { color: var(--accent); font-weight: 600; }
 .cal-allday { border-bottom: 1px solid var(--border); min-height: calc(26px * var(--size)); }
 .cal-allday > span { padding: 4px 6px 4px 0; text-align: right; }
 .cal-allday-cell { padding: 2px; border-left: 1px solid var(--border); min-width: 0; }
 .cal-hours { display: flex; flex-direction: column; }
+.cal-grid { padding-top: 6px; }
 .cal-hour { font-size: calc(12px * var(--size)); color: var(--muted); text-align: right; padding-right: 6px; box-sizing: border-box; transform: translateY(-6px); }
-.cal-col { position: relative; list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--border); background-image: linear-gradient(var(--border) 1px, transparent 1px); background-size: 100% 48px; }
+.cal-week { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow: clip; }
+.cal-col { position: relative; list-style: none; margin: 0; padding: 0; border-left: 1px solid var(--border); background-image: linear-gradient(var(--border) 1px, transparent 1px); background-size: 100% var(--cal-hour, 48px); }
+.cal-col.off { background-color: var(--surface-2); }
 .cal-slot { position: absolute; display: flex; }
 .cal-col.today { background-color: color-mix(in srgb, var(--accent-soft) 45%, transparent); }
 .cal-block { flex-direction: column; gap: 0; align-items: flex-start; overflow: hidden; height: 100%; margin: 0; padding: 3px 6px; box-sizing: border-box; }
@@ -1852,6 +1917,13 @@ dialog.update-ask progress { width: 100%; }
   .plain-list li:is(.imp-critical, .imp-high, .is-locked)::before { background: CanvasText; }
   .tag, .chip, .pill { outline: 1px solid CanvasText; outline-offset: -1px; }
   .item.is-sel { outline: 2px solid Highlight; outline-offset: -2px; }
+  /* Said by a fill or a shadow, which the theme drops: the box being typed in, and what is switched on. */
+  :is(.list-search-wrap, .find, .chat-form, .pal-input):focus-within { outline: 2px solid Highlight; outline-offset: -1px; }
+  .rail-item.on, .fchip.on, .seg.on, .seg-btn.on, .btn-chat.on, .icon-btn.on, .cal-chip.open, .is-done > .task-check { forced-color-adjust: none; background: Highlight; color: HighlightText; }
+  :is(.rail-item, .btn-chat, .icon-btn).on .ic, .rail-item.on .rail-count, .cal-chip.open :is(.cal-time, .cal-subj, .cal-caution) { color: inherit; }
+  .item.is-locked::before { width: 8px; }
+  .rail-count.danger:not(.zero), .cal-chip, .rd-alert, .toast { border: 1px solid CanvasText; }
+  .cal-dayhead.today b, .cal-cell.today .cal-daynum { outline: 2px solid CanvasText; }
   .pv-sheet :is(.pv-box, .pv-tbl, .pv-taught, .pv-rubber), .pv-swatch, .pv-dot { forced-color-adjust: none; }
 }
 
@@ -1863,7 +1935,8 @@ dialog.update-ask progress { width: 100%; }
 .bill-weeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 14px 0; }
 .bill-week { display: grid; align-content: start; gap: 2px; padding: 10px 12px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
 .bill-week:hover:enabled { border-color: var(--border-strong); background: var(--surface-2, var(--surface)); }
-.bill-week:disabled { cursor: default; opacity: 0.65; }
+.bill-week:disabled { cursor: default; background: transparent; }
+.bill-week:disabled b { color: var(--muted); font-weight: 550; } /* nothing that week: quieter, and still readable */
 .bill-week span, .bill-week small { font-size: calc(12px * var(--size)); color: var(--muted); font-weight: 550; }
 .bill-week b { font-size: calc(17px * var(--size)); font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bill-week.late b { color: var(--danger); }
@@ -1940,7 +2013,29 @@ dialog.update-ask progress { width: 100%; }
   .ws.reading .list-pane, .ws .reader-pane:has(> .rd-empty) { display: none; }
   .list-body, .grid-wrap, .xl-scroll, .text-file, .vision-first, .vision-reading, .md-copy { height: auto; max-height: none; overflow: visible; }
   .page, .rd-inner { padding: 0; max-width: none; }
-  .item, .card, .file, .bill-weeks > * { break-inside: avoid; }
+  .item, .file, .bill-weeks > *, .month-row, .plain-list li, .rd-tasks li, .rd-why li, .rd-facts > *, .rd-alert, tr { break-inside: avoid; }
+  .card:not(:has(li)) { break-inside: avoid; }
+  h1, h2, h3, .day-h, .list-head, .month-section summary { break-after: avoid; }
+  /* What the bills or the day come to, then the list itself. */
+  .ws:not(.reading) .reader-pane:has(.bill-weeks) { margin-bottom: 20px; }
+  .ws:not(.reading):has(> .reader-pane .bill-weeks) { display: flex; flex-direction: column; }
+  .ws:not(.reading) > .reader-pane:has(.bill-weeks) { order: -1; }
+  .ws:not(.reading):has(> .reader-pane .bill-weeks) > * { flex: none; width: 100%; }
+  /* The digest's lists one under the other: side by side, a long one ran down half of every sheet. */
+  .cards2, .cards3 { display: block; }
+  :is(.cards2, .cards3) > * + * { margin-top: 14px; }
+  /* The calendar with its dates, across the sheet, and its meetings' names whole. */
+  .cal-bar { display: block !important; position: static; padding: 0; border: 0; background: none; }
+  .cal-bar > :not(.cal-title) { display: none; }
+  .cal-title { margin: 0; }
+  .cal-main { display: block; padding: 12px 0 0; }
+  .cal-body { overflow: visible; }
+  .cal-panel { margin-top: 14px; }
+  .cal-panel:has(> .cal-agenda), .cal-panel:has(> p:only-child) { display: none; }
+  .cal-chip { font-size: 10.5px; line-height: 1.15; padding: 1px 4px; background: none; box-shadow: inset 0 0 0 1px var(--border-strong); }
+  .cal-chip .cal-subj, .cal-block.short .cal-subj, .cal-month .cal-cell.roomy .cal-subj { display: block; white-space: normal; overflow: visible; overflow-wrap: break-word; -webkit-line-clamp: none; line-clamp: none; }
+  .cal-month .cal-chip { flex-wrap: wrap; gap: 0 4px; }
+  .cal-dayhead.today b, .cal-cell.today .cal-daynum { background: none; color: var(--text); box-shadow: inset 0 0 0 1.5px var(--text); }
   .item-main { padding-right: 0; }
   .item-subj, .item-snip, .item-from { white-space: normal; overflow: visible; display: block; -webkit-line-clamp: none; }
   .enter, .item.leaving { animation: none; }
