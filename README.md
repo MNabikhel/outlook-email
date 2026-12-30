@@ -582,6 +582,7 @@ src/controller_inbox/
   morning_asks.py   Morning questions a search answered wrongly ("today's payments?"), put as the ones the pages answer
   page_asks.py      What was put off, marked done or filed, what is held as possible fraud and why, and how Month-end stands, asked of Ask CloseDesk: as that page has it
   quick_asks.py     Short everyday asks of Ask CloseDesk with no model: thanks, a draft, one fact of one email, a count, what isn't there
+  quick_lists.py    More of them: what CloseDesk does and where the mail goes, can I pay it, what an email asks for, a small table's rows, a paper that never came
   starters.py       The first questions Ask CloseDesk offers: those that fit the page or the open email and have something to answer today
   answers.py        An answer being written: it goes on when its page is left, and Stop ends it
   waiting_questions.py Questions that wait for the local model while it starts, loads or is away, and are answered once it is ready
