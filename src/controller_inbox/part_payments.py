@@ -13,6 +13,7 @@ from dataclasses import replace
 from datetime import date
 from functools import lru_cache
 
+from controller_inbox import money
 from controller_inbox.extract import _MONTH, parse_due_date, reads_day_first
 from controller_inbox.models import ExtractedFields
 from controller_inbox.patterns import when_used
@@ -108,7 +109,7 @@ def _part_due_now(text: str) -> bool:
 def read(text: str, received: date) -> list[tuple[str, float, str]]:
     """The parts a bill is payable in, as (what it is called, its sum, the day it is due or ""); [] unless there are two
     or more that are told apart for certain."""
-    return list(_read(text, received))
+    return list(_read(money.with_commas(text), received))
 
 
 # One bill asks this twice, once by itself and once for ``whole``.
@@ -178,6 +179,7 @@ def whole(text: str, received: date) -> tuple[float | None, str, str] | None:
     """For a bill payable in parts: the whole sum (None when it can't be told), the first day a part is due (or ""), and
     what to say of it ("" when ``read`` tells the parts apart). None when the words ask for no payment in parts, or are
     ones that are no new bill (paid, a receipt, a statement, a quote)."""
+    text = money.with_commas(text)
     if parts := read(text, received):
         days = [day for _name, _sum, day in parts if day]
         return round(sum(sum_ for _name, sum_, _day in parts), 2), min(days, default=""), ""
