@@ -187,6 +187,28 @@ def test_emails_dropped_while_others_are_added_are_added_too(page, url, store): 
     raise AssertionError(f"{store.real_mail_count()} of 2 came in")
 
 
+def test_today_waits_for_an_email_added_while_others_were_read(page, url, store, settings):  # noqa: F811
+    """The reading under way didn't take it, and the page went to Today: it lay in the drop folder unread."""
+    _drop(settings)
+    run_overnight(store, settings)
+    asked = []
+
+    def busy_once(route):
+        asked.append(1)
+        route.fulfill(json={"ok": True, "started": False}) if len(asked) == 1 else route.continue_()
+
+    page.route("**/api/process", busy_once)
+    page.goto(url + "/app/setup")
+    page.locator(".su-drop").first.wait_for(state="attached")
+    page.evaluate(DROP, [["two.eml", MAIL.replace("Subject: ", "Subject: Second ").replace("Message-ID: <", "Message-ID: <second-")]])
+    page.wait_for_url(url + "/app")
+    for _ in range(50):  # its reading began before the page moved
+        if store.real_mail_count() == 2:
+            return
+        page.wait_for_timeout(200)
+    raise AssertionError("the second email was never read")
+
+
 def test_what_wasnt_added_stays_to_be_read(page, url, store):  # noqa: F811
     page.goto(url + "/app")
     page.locator(".su-drop").wait_for()

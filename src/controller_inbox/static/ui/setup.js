@@ -70,6 +70,7 @@ export function createSetup(ctx) {
   let finished = null; // whether all was answered when this page opened: it doesn't move on by itself until something is pressed
   let from = null; // where the count stood when it was first seen, to say how long is left
   let adding = null; // files being added: { done, total }
+  let late = false; // emails were added while others were being read: theirs is the next reading
   let lot = []; // those files
   let leaving = 0; // since when all is answered: Today opens after a moment
   const absent = new Set(); // addresses this CloseDesk doesn't have
@@ -118,7 +119,11 @@ export function createSetup(ctx) {
 
   /** Everything is answered and there is mail to show: Today, once. */
   function leave() {
-    const all = Boolean(now.setup.own) && stepsOf(now, again).every((step) => step.state !== "open");
+    const { waiting, waiting_mark: mark, job } = now.setup;
+    if (!waiting || mark === seen.read) late = false;
+    // Emails still to be read are read first: on Today nothing would do it.
+    const unread = waiting && mark !== seen.read && (late || job.state !== "running");
+    const all = Boolean(now.setup.own) && !unread && stepsOf(now, again).every((step) => step.state !== "open");
     if (finished === null) finished = all;
     // What went wrong (an email that wasn't added, say) stays to be read: Open Today is there.
     if (!all || finished || doing || adding || (said.mail && said.mail.tone === "error") || node.querySelector(".su-more[open]")) {
@@ -276,7 +281,7 @@ export function createSetup(ctx) {
     adding = null;
     if (refused.length) said.mail = { text: refused.slice(0, 2).join(" ") + (refused.length > 2 ? ` And ${refused.length - 2} more weren't added.` : ""), tone: "error" };
     try {
-      if (went) await process();
+      if (went) late = !(await process());
     } catch (error) {
       said.mail = { text: error.message, tone: "error" };
     }
