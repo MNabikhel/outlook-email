@@ -49,6 +49,8 @@ def test_mail_dropped_on_the_page_is_read(empty, page, store, view):
 
 @pytest.mark.parametrize("view", VIEWS)
 def test_the_button_is_there_for_the_keys(empty, page, store, view):
+    # Asked to listen just as the key is pressed, the browser sometimes wasn't listening yet when the chooser opened.
+    page.on("filechooser", lambda _chooser: None)
     page.goto(empty + VIEWS[view], wait_until="networkidle")
     button = page.locator("#main, #reader, #list").get_by_role("button", name="Add mail files").first
     button.focus()
