@@ -101,6 +101,14 @@ def test_an_invoice_that_names_another_keeps_its_amount(store: Store, settings: 
     assert (bill["amount"], email.extracted.payable) == (1250.0, 1250.0) and "seems to hold" not in bill["note"]
 
 
+@pytest.mark.parametrize("last", ["Credits:", "Less deposits:", "Previous balance:", "Thank you"])
+def test_an_empty_credits_line_ends_one_invoice_and_the_next_still_starts(store: Store, settings: Settings, last: str):
+    text = f"Acme Co\nINVOICE 5120\nDate: 12/01/2026\nWork A 100.00\nTotal due: $100.00\n{last}\nINVOICE 5121\nDate: 12/02/2026\nWork B 250.00\nTotal due: $250.00"
+    _put(settings, "both", "Invoices", "Please see the attached.", files=(("both.txt", ("text", "plain"), text.encode()),))
+    ingest_folder(store, settings, now=NOW)
+    assert {bill["invoice"]: bill["amount"] for bill in _shown(store, settings)} == {"5120": 100.0, "5121": 250.0}
+
+
 @pytest.mark.parametrize("text", [
     # One invoice that names another, and has more than one total.
     "[page 1]\nInvoice number: HS-7701\nPrevious invoice number: HS-7650\nTotal: $1,150.00\nTotal due: $1,250.00",
