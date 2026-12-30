@@ -3,15 +3,13 @@ spreadsheet, however they are written. All mail here is invented."""
 
 from __future__ import annotations
 
-import time
-
 import pytest
 from fastapi.testclient import TestClient
 
 from controller_inbox import pay_run, services
 from controller_inbox.models import RawAttachment
 from controller_inbox.web import create_app
-from helpers import PAGE
+from helpers import PAGE, in_time
 from test_pay_run import TODAY, _all, _make, _two, bill, colleague  # noqa: F401  (the fixture)
 
 
@@ -155,11 +153,14 @@ def test_a_number_with_no_word_of_a_bank_is_not_called_bank_details():
 
 
 def test_long_words_are_read_at_once():
-    # The work itself, however busy the computer is with other things.
-    started = time.process_time()
-    for words in ("a." * 15_000, "@" * 30_000, "a@" * 15_000, "$a" * 15_000, "zelle " * 5_000, "pay at " * 5_000, "1/1-" * 7_500, "12," * 10_000, "a" * 30_000, "GB82" * 7_500, "a at " * 6_000, "a @ " * 7_500, "venmo a" * 4_000, "paypal " + "id " * 8_000, "venmo account " * 2_500, "pay-" * 7_500, "a-pay." * 5_000, "1 234 " * 5_000, "account with " * 2_500, "L1" * 15_000, "account 1 " * 3_000, "www." * 7_500, "a-" * 15_000 + "x"):
-        pay_run.no_bank(words)
-    assert time.process_time() - started < 3
+    pieces = ("a.", "@", "a@", "$a", "zelle ", "pay at ", "1/1-", "12,", "a", "GB82", "a at ", "a @ ", "venmo a", "id ", "venmo account ", "pay-", "a-pay.",
+              "1 234 ", "account with ", "L1", "account 1 ", "www.", "a-")
+
+    def read(size: int) -> None:
+        for piece in pieces:
+            pay_run.no_bank(("paypal " if piece == "id " else "") + piece * (size // len(piece)) + ("x" if piece == "a-" else ""))
+
+    in_time(read, 30_000, 3)
 
 
 @pytest.mark.parametrize("words", [

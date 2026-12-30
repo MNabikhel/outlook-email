@@ -17,6 +17,14 @@ NO_MODEL = {"state": "closed", "said": "LM Studio is closed, so the model isn't 
 PAGE = {"X-CloseDesk": "1"}
 
 
+@pytest.fixture(autouse=True)
+def not_a_windows_computer(monkeypatch):
+    """Whatever computer the tests run on: one with Windows and no Outlook says something else."""
+    nothing = outlook_found.Found(windows=False, classic=False, new=False, uses_new=False, running=False, set_up=None, blocked="")
+    monkeypatch.setattr(outlook_found, "look", lambda: nothing)
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "Reading Outlook directly works on Windows with classic Outlook.")
+
+
 @pytest.fixture
 def ready(monkeypatch):
     monkeypatch.setattr(outlook_desktop, "available", lambda: "")
