@@ -62,3 +62,26 @@ def test_those_on_hold_that_are_not_named_are_counted(store, settings, rents):
     rents(1, date(2026, 12, 24), first=5)
     told = _asked(store, settings)
     assert told.text.startswith("**Poplar Properties**") and told.text.count("On hold, and due by then too: ") == 3 and "2 more on hold are due by then." in told.text, told.text
+
+
+def test_whats_next_after_it_has_all_of_that_day(store, settings, rents):
+    """The answer before showed only one of them, and counted the rest."""
+    rents(1, date(2026, 12, 24))
+    rents(4, date(2026, 12, 26), first=1)
+    rents(1, date(2026, 12, 28), first=5)
+    before, earlier = _asked(store, settings).emails, []
+    for question, there in (("what's next?", STREETS[1:6]), ("and what's next?", STREETS[5:6])):
+        earlier.append(("which bill is due first?" if not earlier else "what's next?", [email.id for email in before]))
+        told = quick_asks.answer(quick_asks.Asked(store, settings, TODAY, question, before=earlier[-1][1], earlier=list(earlier)))
+        assert [name for name in STREETS if f"**{name} Properties**" in told.text] == sorted(there, key=STREETS.index), told.text
+        before = told.emails
+
+
+def test_whats_next_of_some_bills_stays_with_those(store, settings, rents):
+    rents(3, date(2026, 12, 24))
+    rents(3, date(2026, 12, 26), first=3)
+    some = ["rent-0", "rent-3"]
+    first = quick_asks.answer(quick_asks.Asked(store, settings, TODAY, "which of those is due first?", before=some, earlier=[("what do we owe Maple and Aspen?", some)]))
+    ids = [email.id for email in first.emails]
+    told = quick_asks.answer(quick_asks.Asked(store, settings, TODAY, "what's next?", before=ids, earlier=[("what do we owe Maple and Aspen?", some), ("which of those is due first?", ids)]))
+    assert told.text.startswith("**Aspen Properties**") and len(told.emails) == 1, told.text
