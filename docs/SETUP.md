@@ -15,7 +15,11 @@ The longer notes are in [BIONIC_GUIDE.md](BIONIC_GUIDE.md). The picture versions
      ```
 
      It puts CloseDesk in a `CloseDesk` folder in your home folder, sets it up, and opens the dashboard. It also adds **CloseDesk** to Applications in your user folder: from then on, open it from there (Spotlight finds it) or keep it in the Dock. Double-clicking `CloseDesk.command` in that folder still works too.
-   - **Windows:** on GitHub click **Code → Download ZIP**, unzip it somewhere permanent that OneDrive does not copy to the cloud (your user folder, `C:\Users\you`, say; `Documents` and `Desktop` often are copied, and your mail would go with them), and double-click `CloseDesk.bat`. If Windows shows "Windows protected your PC", click **More info → Run anyway**. The first start adds a **CloseDesk** shortcut to your Desktop and Start menu: from then on, open CloseDesk with it. `CloseDesk.bat` still works too.
+   - **Windows:** on GitHub click **Code → Download ZIP**, unzip it somewhere permanent that OneDrive does not copy to the cloud (your user folder, `C:\Users\you`, say; `Documents` and `Desktop` often are copied, and your mail would go with them), and double-click `CloseDesk.bat` in the unzipped folder (not inside the ZIP). If Windows shows "Windows protected your PC", click **More info → Run anyway**; if it asks "Do you want to run this file?", click **Run**. With no **Run anyway** there, your company has switched it off: ask your IT team to allow `CloseDesk.bat`. The first start adds a **CloseDesk** shortcut to your Desktop and Start menu: from then on, open CloseDesk with it. `CloseDesk.bat` still works too.
+
+   **What the first start shows:** a window with three numbered steps and, under a long one, how far it is and how long it has taken. It usually takes a minute or two, longer on a slow connection. Leave the window open: CloseDesk opens by itself. Closed too early, it carries on the next time you open CloseDesk.
+
+   **If it says the download was refused,** your company's network is in the way. Ask your IT team to let your computer download from `pypi.org` and `files.pythonhosted.org`, or open CloseDesk once from another network, such as at home. (An update that needs something new downloads from there again.)
 3. Optional: install [LM Studio](https://lmstudio.ai/), download a chat model (a 3B–8B *instruct* model is plenty; a bigger one works if your computer has the memory), and start the local server (Developer tab → **Start server**). CloseDesk finds it on its own. You don't have to load the model: when none is loaded, CloseDesk loads one as it starts (the one you used last, or the biggest one you downloaded of up to about 8B that fits this computer; a Mac counts the share macOS gives the graphics side, a PC with a graphics card counts the card's memory). To also search by meaning, load LM Studio's **nomic-embed-text** embedding model next to it. Ollama works too (see the README). If your laptop can't run a model, skip this step: sorting, summaries, tasks, fraud warnings, search, and the digest all work without one.
 4. After the first launch, open **Settings** and choose **What kind of inbox is this?** *General* suits anyone. *Finance* adds the month-end countdown and close sections.
 
@@ -37,7 +41,11 @@ With no Python on the computer at all, CloseDesk's own window also offers this: 
 
 ### On a Mac, from a downloaded ZIP
 
-The Terminal line above is the smooth way. If you downloaded the ZIP in a browser, macOS marks everything in it as "from the internet" and won't open `CloseDesk.command` on a double-click; on current macOS, letting it through takes an administrator's password. You don't need one. Open it once from Terminal:
+The Terminal line above is the smooth way. If you downloaded the ZIP in a browser, macOS marks everything in it as "from the internet" and won't open `CloseDesk.command` on a double-click: it says Apple could not verify it. Click **Done**, not **Move to Trash**. Then choose one of two ways, once.
+
+**With an administrator's password:** open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** beside the line about `CloseDesk.command` (it is there for about an hour after you tried to open it), and confirm.
+
+**Without one,** open it from Terminal:
 
 1. Open **Terminal**, type `bash ` (with the space), drag `CloseDesk.command` from Finder into the Terminal window, and press Return.
 2. CloseDesk takes that mark off its own folder as it starts. From then on a double-click works.
