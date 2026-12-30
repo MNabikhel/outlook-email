@@ -227,6 +227,67 @@ def due_to_us(own: str) -> bool:
     return bool(_DUE_TO_US.search(_straight(own)))
 
 
+# A customer: "we've sent payment of $5,000 for your invoice 2001". Money wired "to your account" may be a loan, so it says nothing.
+_PAID_YOURS = when_used(
+    r"\b(?:we|i)(?:'ve|\s+have)?\s+(?:(?:just|now|already)\s+)?(?:sent|wired|released|issued|initiated|mailed|made|processed|scheduled|remitted)\s+"
+    r"(?:(?:a|the|your)\s+)?(?:payment|check|cheque|ach|wire|transfer|remittance)(?:\s+(?:of|for)\s+\$[\d,.]+)?\s+(?:for|on|of|against|toward)\s+your\s+(?:invoice|inv)\b|"
+    r"\b(?:payment|check|cheque|ach|wire|transfer)\s+(?:for|on|of)\s+your\s+(?:invoice|inv)\b(?:[^.!?\n]|\.(?=\d)){0,60}?\b(?:has\s+been|was)\s+(?:sent|issued|released|made|mailed|scheduled|initiated|processed)\b",
+    re.IGNORECASE,
+)
+
+
+# They paid it for you, or want it repaid: "we paid your invoice from the county, please reimburse us". That is a bill.
+_PAID_FOR_YOU = when_used(
+    r"\breimburs\w*|\brepay\w*|\bsettle\s+(?:up\s+)?with\s+(?:us|me)\b|\bon\s+your\s+behalf\b|\b(?:pay|send|paid)\s+(?:us|me)\s+back\b|"
+    # "... to the county for you": not "the remittance is attached for you".
+    r"\b(?:paid|payment)\b[^!?\n]{0,80}?(?<!attached)(?<!enclosed)\s+for\s+you\b(?!\s+to\b)|"
+    r"\byour\s+(?:invoice|inv)\s+from\s+(?:the\s+)?(?!(?:\d|last\b|jan|feb|mar|apr|may|june?\b|july?\b|aug|sep|oct|nov|dec))[a-z]",
+    re.IGNORECASE,
+)
+
+
+def pays_your_invoice(subject: str, own: str) -> bool:
+    """Whether the writer says they have paid, or are paying, an invoice of the reader's company."""
+    parts = _parts(subject, own)
+    if any(_DEMANDS.search(part) or _LATE.search(part) or _PAID_FOR_YOU.search(part) for part in parts):
+        return False
+    return any(_PAID_YOURS.search(part) and not _NOT_SENT.search(part) for part in parts)
+
+
+# A note over a forwarded bill that says only that it is paid: "Already paid this yesterday, just FYI."
+_NOTE_PAID = when_used(
+    r"^\W*(?:fyi\b[\s,:-]*)?(?:(?:i|we)(?:'ve|\s+have)?\s+)?(?:(?:already\s+)?paid(?:\s+(?:this|it|that)(?:\s+one)?)?"
+    r"(?:\s+(?:already|yesterday|today|this\s+morning|last\s+week|(?:on\s+)?(?:mon|tues|wednes|thurs|fri)day|(?:by|with)\s+(?:(?:the|my|our)\s+)?(?:company\s+)?(?:card|check|cheque|ach)))*"
+    r"|(?:sent|mailed)\s+(?:the|a|their)\s+(?:check|payment)\s+for\s+(?:this|it|that)(?:\s+one)?(?:\s+(?:yesterday|today|this\s+morning))?"
+    r"|took\s+care\s+of\s+(?:this|it|that)(?:\s+one)?\s+already,?\s+paid\s+(?:by|with)\s+(?:card|check|cheque|ach))"
+    r"(?:[\s,-]+(?:(?:just\s+)?fyi|for\s+your\s+records|(?:please\s+)?file(?:\s+it)?))?[\s.!]*$",
+    re.IGNORECASE,
+)
+# What may stand beside it: a thank-you, or the writer's own name under it. Any other word may say the payment failed
+# ("Declined.", "Bounced."), and then the bill stays.
+_NOTE_BESIDE = when_used(
+    r"^\W*(?:just\s+)?(?:fyi|for\s+your\s+records|please\s+file(?:\s+(?:it|this))?|thanks?|thank\s+you|no\s+action\s+needed|(?:best|kind)\s+regards|best|regards|cheers)[\s.!,]*$",
+    re.IGNORECASE,
+)
+_SIGNS_OFF = when_used(r"^\W*(?:(?:thanks?|thank\s+you|best\s+regards|kind\s+regards|best|regards|cheers)\b[\s,!.-]*)?", re.IGNORECASE)
+
+
+def note_says_paid(subject: str, own: str, writer: str = "") -> bool:
+    """Whether what is written over a forwarded email says that it is paid, and nothing else. ``writer``: the sender's name."""
+    if not re.match(r"\s*(?:fw|fwd)\s*:", subject or "", re.IGNORECASE):
+        return False
+    names = set(re.findall(r"[^\W\d_]{2,}", (writer or "").lower()))
+
+    def signed(part: str) -> bool:
+        words = re.findall(r"[^\W\d_]+", _SIGNS_OFF.sub("", part).lower())
+        return bool(words) and set(words) <= names
+
+    parts = [part.strip() for part in sentences(_straight(own))]
+    if len(parts) > 6 or not any(_NOTE_PAID.search(part) for part in parts):
+        return False
+    return all(_NOTE_PAID.search(part) or _NOTE_BESIDE.search(part) or signed(part) for part in parts)
+
+
 def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     """Whether the money is owed to the reader's company: a customer who holds back a payment, questions what they were billed
     or wants the invoice corrected, or a colleague after a customer's payment."""
@@ -235,7 +296,7 @@ def owed_to_you(subject: str, own: str, *, colleague: bool = False) -> bool:
     text = "\n".join(part for part in sentences(f"{_straight(subject)}\n{_straight(unwrap(own))}") if not _OFFER.search(part[:500]))
     if _WE_BILLED.search(text) and not _THEIR_BILL.search(text):
         return True
-    if (_DUE_TO_US if colleague else _PAYS_OURS).search(text):
+    if (_DUE_TO_US if colleague else _PAYS_OURS).search(text) or not colleague and pays_your_invoice(subject, own):
         return True
     return not colleague and bool(_BILLED_BY_US.search(text) and _WONT_PAY_YET.search(text)) and not _THEIR_BILL.search(text)
 
