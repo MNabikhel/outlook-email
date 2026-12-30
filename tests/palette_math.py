@@ -319,7 +319,7 @@ def classic(colors: str = "standard") -> dict[str, str]:
     tokens = dict(css_block(CLASSIC_CSS, ROOT))
     if colors == "color-blind":
         tokens.update(css_block(CLASSIC_CSS, COLOR_BLIND))
-    tokens["--on-pill"] = rule_colour(CLASSIC_CSS, ".pill.critical", "color", tokens)
+    tokens["--on-pill"] = rule_colour(CLASSIC_CSS, ".pill", "color", tokens)
     tokens["--row-hover"] = rule_colour(CLASSIC_CSS, "table.mail tr:hover td", "background", tokens)
     tokens["--row-open"] = rule_colour(CLASSIC_CSS, "table.mail tr.is-open td", "background", tokens)
     return tokens
@@ -440,10 +440,14 @@ ROLES = {
         ("ui", Rule(".tag.due_week", "box-shadow"), [Rule(".tag.due_week", "background")], "its outlined tag .tag.due_week, .tag.due_soon"),
         ("ui", Rule(".flag.needs_model", "border"), [Rule(".flag.needs_model", "background")], "waiting for the model, dashed .flag.needs_model"),
         ("text", Rule(".tag.caution", "color"), [Rule(".tag.caution", "background")], "a fraud check's Caution .tag.caution"),
-        ("text", Rule(".pill.critical", "color", "--ink"), [Rule(".pill.critical", "background")], "Critical pill .pill.critical"),
-        ("text", Rule(".pill.high", "color", "--ink"), [Rule(".pill.high", "background")], "High pill .pill.high"),
-        ("text", Rule(".pill.medium", "color", "--ink"), [Rule(".pill.medium", "background")], "Medium pill .pill.medium"),
-        ("text", Rule(".pill.low", "color", "--ink"), [Rule(".pill.low", "background")], "Low pill .pill.low"),
+        # The Importance column: the level's word on the row, after a mark in the level's colour. A pale mark has an edge
+        # that can be seen (Critical's fill is dark enough by itself).
+        ("text", Rule(".pill", "color"), ["--card", "--row-hover", "--row-open"], "the level's word .pill"),
+        ("ui", Rule(".pill.critical::before", "background"), ["--card", "--row-hover", "--row-open"], "Critical's mark .pill.critical::before"),
+        ("ui", Rule(".pill.high::before", "box-shadow"), ["--card", "--row-hover", "--row-open"], "High's mark .pill.high::before"),
+        ("ui", Rule(".pill.medium::before", "box-shadow"), ["--card", "--row-hover", "--row-open"], "Medium's mark .pill.medium::before"),
+        ("ui", Rule(".pill.low::before", "box-shadow"), ["--card"], "Low's mark .pill.low::before"),
+        ("text", Rule(".flag", "color"), ["--card", "--row-hover", "--row-open"], "what an email was found to be .flag"),
         # The importance on each email of Today and the digest (Setup → Colors): outlined in its own colour, with no
         # fill, on the card of a focus row, a folder card or a panel; and on the red of the box to verify by phone.
         ("text", Rule(".pill.item-level.critical", "color"), ["--card"], "Critical on an email of Today .pill.item-level.critical"),

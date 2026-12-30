@@ -43,7 +43,7 @@
 {% if found.held %}<p class="lede">{{ found.held }} email{{ ' is' if found.held == 1 else 's are' }} held as possible payment fraud and left out. <a href="/fraud">Open Fraud check</a></p>{% endif %}
 {% for note in found.notes %}<p class="lede">{{ note }}</p>{% endfor %}
 {% for section in found.sections %}
-<section class="panel month-section" id="month-{{ section.key }}">
+<section class="panel month-section{% if not section.count and not section.rows and not section.folds and not section.unread and not section.to_pay %} is-none{% endif %}" id="month-{{ section.key }}">
   <h3>{{ section.title }} <small>{{ section.count }}</small></h3>
   {% if section.about %}<p class="muted">{{ section.about }}</p>{% endif %}
   {% if section.to_pay %}<p class="muted">{{ section.to_pay }} <a href="/bills">Bills to pay</a></p>{% endif %}

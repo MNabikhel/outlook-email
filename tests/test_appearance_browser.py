@@ -1019,11 +1019,15 @@ def test_the_classic_setup_page_ticks_both_and_the_lists_follow(browser, setting
         assert "now look this way" in page.inner_text("#colors .notice")
         # Said where the page goes back to, not at its top out of sight above it.
         assert page.evaluate(IN_SIGHT, "#colors .notice"), "Saved, in sight"
+        # Save is at the same place on the page it comes back to, where a second press within half a second is the
+        # double-click base.html stops: each press here is a person's next one.
+        page.wait_for_timeout(600)
         # Only the importance words changed: said in sight too.
         page.uncheck("#colors input[name='importance_words']")
         with page.expect_navigation(url="**/settings*#colors"):
             page.click("#colors button[type='submit']")
         assert "workspace's lists" in page.inner_text("#colors .notice") and page.evaluate(IN_SIGHT, "#colors .notice")
+        page.wait_for_timeout(600)
         page.check("#colors input[name='importance_words']")
         with page.expect_navigation(url="**/settings*#colors"):
             page.click("#colors button[type='submit']")

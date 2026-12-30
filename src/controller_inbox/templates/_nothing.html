@@ -1,0 +1,2 @@
+{# A list with nothing on it: what that means, and with the caller's words, what would fill it. #}
+{% macro nothing(title) %}<section class="nothing"><h2>{{ title }}</h2>{% if caller %}<p>{{ caller() }}</p>{% endif %}</section>{% endmacro %}

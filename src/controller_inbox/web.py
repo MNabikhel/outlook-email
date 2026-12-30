@@ -1578,7 +1578,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
         today = board_date()
-        return render(request, "bills.html", page="bills", found=bills.board(store, settings, today), warned=bills.WARNED,
+        found = bills.board(store, settings, today)
+        return render(request, "bills.html", page="bills", found=found, owed_to=bills.owed_to(found), warned=bills.WARNED,
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")
