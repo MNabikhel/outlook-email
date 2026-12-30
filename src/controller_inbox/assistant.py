@@ -44,6 +44,7 @@ from controller_inbox import (
     mail_words,
     memo,
     model_fit,
+    month_asks,
     morning_asks,
     on_hold,
     page_asks,
@@ -3238,6 +3239,12 @@ def answer_stream(
         yield {"type": "delta", "text": said}
         yield {"type": "done"}
         return
+    if day and uploads is None and (told := month_asks.answer(store, settings, question, day, open_email=bool(email_id), earlier=asked_so_far)) is not None:
+        # "What's still missing for December?", "can I close?": as Month-end has it, with or without a model.
+        yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup", "applied": None}  # only the whole question is answered so
+        yield {"type": "delta", "text": told.text}
+        yield {"type": "done"}
+        return
     plain_talk = day is not None and uploads is None and not email_id and not llm_active(settings)
     held_out = talk_on.held_left_out(store, settings, question, day) if day and uploads is None and not llm_active(settings) and not talk_on.two_asked(question) else None
     if held_out is None and plain_talk and (coming := _deadlines(question, earlier or [])):
@@ -3289,8 +3296,8 @@ def answer_stream(
         question = asked_whole
         yield {"type": "step", "text": f"Read as: {question}"}
     focus = _unworded_rows(store, focus or [])
-    if day and uploads is None and (told := page_asks.answer(store, settings, typed, day, open_email=bool(email_id))) is not None:
-        # "What did I put off?", "how is month end looking?": as that page has it.
+    if day and uploads is None and (told := page_asks.answer(store, settings, typed, day)) is not None:
+        # "What did I put off?", "what was filed?": as that page has it.
         yield {"type": "sources", "sources": source_cards(told.emails, settings), "mode": "lookup", "applied": None}  # only the whole question is answered so
         yield {"type": "delta", "text": told.text}
         yield {"type": "done"}

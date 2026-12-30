@@ -1,23 +1,22 @@
 """Questions to Ask CloseDesk about what one of its pages holds, answered from that page's own data with no model: what
-was put away until later, what was marked done, what was filed, how Month-end stands, and early-payment discounts when
-there are none. Only the whole question counts: one that names a vendor, a month or any other limit is another question,
-and the whole list isn't given as its answer. Nothing of mail held as possible payment fraud is shown."""
+was put away until later, what was marked done, what was filed, and early-payment discounts when there are none.
+Month-end's questions are month_asks.py's. Only the whole question counts: one that names a vendor, a month or any other
+limit is another question, and the whole list isn't given as its answer. Nothing of mail held as possible payment fraud is shown."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from controller_inbox import bills, later, month_end, services, today
+from controller_inbox import bills, later, services, today
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
+from controller_inbox.month_asks import Told
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
 
 SHOWN = 10  # lines of a list; the rest are counted, and are on the page
-_MONTH_END_ROWS = 5
 _START = r"^\W*(?:(?:and|so|ok|okay|hey|hi|morning)\W+)?(?:(?:can|could)\s+you\s+)?"
 _END = r"(?:\s+(?:pls|plz|please))?\W*$"
 _I = r"(?:i|we)"
@@ -50,15 +49,6 @@ _FILED = _any_of(
     rf"(?:{_SHOW}|what(?:['’]s|\s+is)\s+in\s+)?(?:the\s+)?filed(?:\s+{_MAIL}|\s+today)+",
     r"(?:is\s+there\s+)?anything\s+filed" + _FILED_WHEN,
 )
-_ME = r"(?:the\s+)?month[- ]?end(?:\s+close)?"
-_MONTH_END = _any_of(
-    rf"(?:(?:what(?:['’]s|\s+is)|{_SHOW}|how(?:['’]s|\s+is))\s+)?{_ME}(?:\s+(?:status|check(?:list)?|page|list))?(?:\s+(?:looking|going))?",
-    rf"(?:what(?:['’]s|\s+is)\s+)?(?:the\s+)?status\s+(?:of|on)\s+{_ME}",
-    rf"where\s+(?:are|do)\s+{_I}\s+(?:stand\s+)?(?:at\s+)?(?:(?:on|with|for)\s+)?{_ME}",
-    rf"(?:what(?:['’]s|\s+is)\s+)?(?:still\s+)?(?:left|open|outstanding)\s+(?:for|at|on|before|to\s+do\s+for)\s+{_ME}",
-    r"what(?:['’]s|\s+is)\s+(?:still\s+)?(?:left|needed)\s+to\s+close\s+the\s+(?:month|books)",
-    rf"(?:are\s+{_I}\s+)?ready\s+(?:for\s+{_ME}|to\s+close\s+the\s+(?:month|books))",
-)
 _DISCOUNT = r"(?:(?:early[- ]?(?:pay(?:ment)?|settlement)|prompt[- ]payment)\s+)?discounts?"
 _OPEN = r"(?:\s+(?:open|available|to\s+take|on\s+offer|right\s+now|today))*"
 _DISCOUNTS = _any_of(
@@ -68,22 +58,7 @@ _DISCOUNTS = _any_of(
 )
 
 
-@dataclass
-class Told:
-    """An answer and the emails it names, in the order of their numbers."""
-
-    text: str
-    emails: list[EmailRecord] = field(default_factory=list)
-
-
-_MONTH = r"(?:\s+(?:for\s+)?(?P<{n}>this|last)\s+month)"
-_GONE = _any_of(
-    r"(?:is\s+)?(?:there\s+)?anything\s+(?:still\s+)?missing" + _MONTH.format(n="a") + "?",
-    rf"(?:what(?:['’]s|\s+is)\s+(?:still\s+)?missing|(?:are|am)\s+{_I}\s+missing\s+anything)" + _MONTH.format(n="b") + "?",
-)
-
-
-def answer(store: Store, settings: Settings, question: str, day: date, *, open_email: bool = False) -> Told | None:
+def answer(store: Store, settings: Settings, question: str, day: date) -> Told | None:
     """What the page holds for ``question``; None for any question that isn't one of these, whole."""
     if _LATER.match(question):
         return _put_away(store, day)
@@ -92,13 +67,6 @@ def answer(store: Store, settings: Settings, question: str, day: date, *, open_e
         return _done(store, settings, day, " ".join(when.lower().split()))
     if _FILED.match(question):
         return _filed(store, settings, day)
-    if _MONTH_END.match(question):
-        return _month_end(store, settings, day)
-    if (gone := _GONE.match(question)) and (gone["a"] or gone["b"] or not open_email):  # with one open, it may be of that one
-        month = day.replace(day=1)
-        if "last" in (gone["a"], gone["b"]):
-            month = (month - timedelta(days=1)).replace(day=1)
-        return _month_end(store, settings, day, month, only=("expected", "statements"))
     if _DISCOUNTS.match(question):
         found_bills = bills.board(store, settings, day)["groups"]
         if not any(bill["discount"] for group in found_bills for bill in group["bills"]):
@@ -162,47 +130,3 @@ def _filed(store: Store, settings: Settings, day: date) -> Told:
     n = came["filed_count"]
     more = [f"And {n - len(emails)} more, on Today."] if n > len(emails) else []
     return Told("\n".join([f"**Today** says: {came['line']}", "Filed:", *lines, *more]), emails)
-
-
-def _month_end(store: Store, settings: Settings, day: date, month: date | None = None, only: tuple[str, ...] = ()) -> Told:
-    """The Month-end page as it opens, section by section; ``only`` those sections, for what is missing."""
-    page = month_end.view(month_end.board(store, settings, day, month))
-    out = [f"**Month-end** for {page['label']}:", *page["notes"]]
-    if page["empty"]:
-        return Told("\n".join([*out, "No mail has been read yet."]))
-    ids: list[str] = []
-
-    def said(row: dict) -> str:
-        cite = ""
-        if row["email_id"]:
-            ids.append(row["email_id"])
-            cite = f" [{len(ids)}]"
-        amount = f" {row['amount']}" if row["amount"] else ""
-        return f"  - {row['said']}{amount}{' (ticked)' if row['ticked'] else ''}{cite}"
-
-    def rows(title: str, found: list[dict]) -> None:
-        out.append(f"{title}: {len(found)}")
-        out.extend(said(row) for row in found[:_MONTH_END_ROWS])
-        if len(found) > _MONTH_END_ROWS:
-            out.append(f"  - and {len(found) - _MONTH_END_ROWS} more")
-
-    if only:
-        out.insert(1, "CloseDesk only sees the mail: what came by post or from a website isn't known to it.")
-    for section in page["sections"]:
-        if only and section["key"] not in only:
-            continue
-        out.append(f"- **{section['title']}**: {section['count']}")
-        if section["rows"]:
-            out.extend(said(row) for row in section["rows"][:_MONTH_END_ROWS])
-            if section["count"] > _MONTH_END_ROWS and not section["folds"]:
-                out.append(f"  - and {section['count'] - _MONTH_END_ROWS} more")
-        elif not section["count"] and section["empty"]:
-            out.append(f"  - {section['empty']}")
-        for fold in section["folds"]:
-            rows(f"  {fold['title']}", fold["rows"])
-        if section.get("to_pay"):
-            out.append(f"  {section['to_pay']}")
-    if n := page["held"]:
-        out.append(f"{n} email{' is' if n == 1 else 's are'} held as possible payment fraud and left out.")
-    by_id = store.get_emails(ids)
-    return Told("\n".join(out), [by_id[one] for one in ids if one in by_id])

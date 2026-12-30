@@ -193,7 +193,7 @@ def _why(store: Store, settings: Settings, asked_it: re.Match[str], before: list
     if what.startswith(("on hold", "held")):
         if held := [bill for bill in rows if bill["hold"]]:
             return listed("On hold because of what was written about paying:", held)
-        if set(before) & store.held_ids():
+        if set(before).intersection(store.held_ids()):
             return None
         return listed(f"Bills to pay has no hold on {'it' if one else 'any of them'}:", rows)
     if left_out:

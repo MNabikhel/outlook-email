@@ -1,0 +1,700 @@
+"""Month-end asked of Ask CloseDesk in ordinary words, with no model: "what's still missing for December?", "has the
+electric bill come?", "which bills came late for November?", "can I close December?", "what did Acme bill us last month,
+and the month before?".
+
+Nothing is worked out here: what is missing, came later or is still open is read off the Month-end page
+(``month_end.board``), and whether one vendor's bill came is ``bills_asked.whether_sent``. No amount is ever given for a
+bill that isn't here.
+
+A question is read this way only when the whole of it is one of these. It is put in plain spelling, without words that
+change nothing ("still", "pls"), with "@" for each month it names, "#" for closing it and "$" for one vendor (``_plain``,
+``_months``, ``_CLOSING``, ``_Names``). Then every word left must be one its kind of question knows (``_KINDS``), with the words
+that make it that kind, and none that turn it round (our own bills to others). One word more and it goes on as typed."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field, replace
+from datetime import date
+from typing import Any
+
+from controller_inbox import asked, bills, bills_asked, billing_period, month_end, monthly_bills
+from controller_inbox.config import Settings
+from controller_inbox.models import EmailRecord
+from controller_inbox.patterns import when_used
+from controller_inbox.store import Store
+
+LONGEST = 200  # characters of a question of this kind
+SHOWN = 8  # rows of a list; the rest are counted, and are on the page
+MOST_MONTHS = 12
+
+# How it is typed --------------------------------------------------------------------------------------------------
+
+_SPELT = {
+    "whats": "what is", "wats": "what is", "wat": "what", "wht": "what", "waht": "what", "wich": "which", "whch": "which", "whos": "who is", "wheres": "where is", "hows": "how is", "thats": "that is", "theres": "there is", "its": "its",
+    "hasnt": "has not", "havent": "have not", "hvnt": "have not", "didnt": "did not", "isnt": "is not", "aint": "is not", "arent": "are not", "doesnt": "does not", "dont": "do not", "wasnt": "was not", "cant": "can not", "wont": "will not",
+    "im": "i am", "ive": "i have", "were": "were", "weve": "we have", "hv": "have", "hav": "have", "r": "are", "u": "you", "n": "and", "w": "with", "b4": "before", "4": "for", "everythings": "everything is", "anythings": "anything is", "everyones": "everyone",
+    "inv": "invoice", "invs": "invoices", "stmt": "statement", "stmts": "statements", "vendr": "vendor", "suppliers": "vendors", "supplier": "vendor", "recd": "received", "rcvd": "received", "rec'd": "received", "receved": "received",
+    "elec": "electric", "prev": "last", "previous": "last", "prior": "last", "mth": "month", "mnth": "month", "mo": "month", "mos": "months", "mths": "months", "current": "this", "eom": "monthend", "everybody": "everyone", "anybody": "anyone",
+    "gonna": "going to", "gotta": "have to", "til": "until", "till": "until", "thru": "through", "vs": "and", "versus": "and", "&": "and", "+": "and",
+}
+_NAMES = {name: n for n, full in enumerate(asked.MONTHS_ALL, start=1) for name in (full, full[:3])} | {"sept": 9, "decem": 12, "novem": 11}
+# Words of the sentences below, for one letter wrong, missing, extra or swapped ("misisng", "decmber").
+_KNOWN = frozenset(
+    "missing statement statements invoice invoices vendor vendors billed invoiced arrived arrive received receive waiting electric electricity internet everyone anything everything anyone close closing ready before after "
+    "still outstanding checklist status month months which accrue accrued accruals belong belongs behind monthly regular expected expecting finish stopping blocking holding which bills charge charged cleaning insurance telephone "
+    "unreceived recurring should finalize arriving brought".split()) | {name for name in _NAMES if len(name) > 4}
+_NOTHING = frozenset("the a an our my us still yet now already just any currently exactly really actually else please pls plz thanks thx thank hey hi hello morning ok okay um so also again there usual then maybe quick question far".split())
+_ASIDE = when_used(
+    r"\b(?:(?:can|could|would|will) you(?: please)?|(?:do you )?know (?:if|whether|what)|(?:tell|show|give) (?:me|us)|let me know|(?:i am |we are )?trying to (?:work out|see|find(?: out)?|figure out)|"
+    r"(?:i )?(?:need|want) (?:a )?list of|(?:i )?(?:need|want) to (?:know|see)|(?:a )?list of|(?:i am )?wondering(?: if)?|(?:boss|manager|controller|cfo) (?:wants|asks|is asking)(?: to know)?|(?:please )?pull(?: up)?|by any chance|in total)\b|^(?:list|show|check)\b|^(?:if|whether)\b")
+_TOKEN = when_used(r"20\d\d-\d\d?|\d{1,2}/(?:20)?\d\d(?![/\d])|[a-z0-9&+]+(?:['\u2019][a-z]+)?")
+
+
+def _slip(word: str) -> str:
+    """The one known word this is a slip of; as it is when there is none, or more than one."""
+    if len(word) < 4 or word in _KNOWN or word in _NOTHING or word in _TOGETHER or word.isdigit():
+        return word
+    found = {known for known in _KNOWN if abs(len(known) - len(word)) <= 1 and len(known) > 3 and word[0] == known[0] and one_off(word, known)}
+    return found.pop() if len(found) == 1 else word
+
+
+def one_off(a: str, b: str) -> bool:
+    """Whether one letter more, less, another or two swapped makes ``a`` of ``b``."""
+    if a == b:
+        return True
+    at = next((n for n, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+    x, y = a[at:], b[at:]
+    return x[1:] == y or x == y[1:] or x[1:] == y[1:] or (len(x) > 1 and len(y) > 1 and x[:2] == y[1::-1] and x[2:] == y[2:])
+
+
+def _plain(sentence: str, *, slips: bool) -> str:
+    out: list[str] = []
+    for raw in _TOKEN.findall(sentence.lower().replace("month-end", "monthend").replace("month end", "monthend").replace("u.s.", "us")):
+        word = raw.replace("\u2019", "'")
+        stem, _, end = word.partition("'")
+        if end == "s":
+            word = f"{stem} is" if stem in ("what", "who", "where", "how", "that", "there", "everything", "anything", "it") else stem
+        elif end:
+            word = _SPELT.get(stem + end, {"re": f"{stem} are", "ve": f"{stem} have", "m": f"{stem} am", "ll": f"{stem} will", "d": f"{stem} had"}.get(end, stem + end))
+        else:
+            word = _SPELT.get(word, word)
+            word = _slip(word) if slips and " " not in word else word
+        out += word.split()
+    text = " ".join(out)
+    text = _ASIDE.sub(" ", text)
+    return " ".join(word for word in text.split() if word not in _NOTHING)
+
+
+# Which months -----------------------------------------------------------------------------------------------------
+
+_LONG = "|".join(sorted((name for name in _NAMES if name not in ("may", "mar", "march")), key=len, reverse=True))
+_WHICH_MONTH = when_used(
+    r"\b(?:month\s+of\s+)?(?:(?P<before>month\s+before(?:\s+(?P<last>last)|\s+(?:that|it))?)|(?P<many>last|past)\s+(?P<count>\d{1,2}|two|three|four|six|twelve|couple(?:\s+of)?|few)\s+months|(?P<this>this|last)\s+months?(?!\s*end)|"
+    r"q(?P<quarter>[1-4])|(?P<iso>20\d\d-\d\d?)|(?P<number>\d{1,2})/(?P<short>(?:20)?\d\d)|"
+    rf"(?<!late\s)(?<!early\s)(?<!mid\s)(?:(?:last|this)\s+)?(?:(?P<name>{_LONG})s?|(?:(?<=for\s)|(?<=in\s)|(?<=from\s)|(?<=to\s)|(?<=of\s)|(?<=and\s)|(?<=close\s)|(?<=about\s)|(?<=missing\s)|(?<=left\s)|^)(?P<odd>may|mar|march)|(?P<end>may|mar|march)$)\b"
+    r"(?:\s+(?P<year>20\d\d)|\s+(?P<yy>2\d)(?!\S))?)\b")
+_COUNTS = {"two": 2, "three": 3, "four": 4, "six": 6, "twelve": 12, "couple": 2, "couple of": 2, "few": 3}
+
+
+def _months(text: str, today: date, since: date | None = None) -> tuple[str, list[date], bool] | None:
+    """The question with an "@" for each month, those months, and whether one is still to come. A month with no year is the last such one that has
+    begun; ``since``: the one "the month before" goes back from. None when a month is said that can't be."""
+    now, found = today.replace(day=1), []
+    ahead = wrong = False
+
+    def one(match: re.Match[str]) -> str:
+        nonlocal ahead, wrong
+        if match["before"]:
+            found.append(month_end._back(now, 2) if match["last"] else month_end._back(found[-1] if found else since or now, 1))
+        elif match["many"]:
+            n = _COUNTS.get(match["count"]) or int(match["count"]) if not match["count"].isdigit() else int(match["count"])
+            wrong = wrong or not 1 <= n <= MOST_MONTHS
+            found.extend(month_end._back(now, back) for back in range(1, min(n, MOST_MONTHS) + 1))
+        elif match["quarter"]:
+            last = 3 * int(match["quarter"])
+            found.extend(date((int(match["year"] or 0) or today.year - (last - 2 > today.month)), month, 1) for month in (last, last - 1, last - 2))
+        elif match["this"]:
+            found.append(now if match["this"] == "this" else month_end._back(now, 1))
+        else:
+            year = 0
+            if match["iso"]:
+                year, number = map(int, match["iso"].split("-"))
+            elif match["number"]:
+                number, year = int(match["number"]), int(match["short"]) % 100 + 2000
+            else:
+                number = _NAMES[match["name"] or match["odd"] or match["end"]]
+                year = int(match["year"] or 0) or (int(match["yy"]) + 2000 if match["yy"] else 0)
+            if not 1 <= number <= 12:
+                wrong = True
+                return "@"
+            if not year:
+                year = today.year - (number > today.month)
+                ahead = ahead or 0 < (number - today.month) % 12 <= 2
+            elif date(year, number, 1) > now:
+                ahead = True
+            found.append(date(year, number, 1))
+        return "@"
+
+    text = _WHICH_MONTH.sub(one, text)
+    text = re.sub(r"\b(after|before) @ (?:28|29|30|31)(?:st|th)?\b", r"\1 @", text)  # "after December 31"
+    found = [month for month in found if month <= now] if len(found) > 2 else found
+    return None if wrong else (" ".join(text.split()), found, ahead)
+
+
+# What is asked ----------------------------------------------------------------------------------------------------
+
+_A_BILL = "bill bills invoice invoices"
+_COME = "come came comes coming arrive arrived arriving arrives show showed shown turn turned up make made land landed hit receive received get got gotten in here through sent send sends submit submitted"
+_SMALL = frozenset(
+    "i we you me it them they that this these those which what there and or but for in on at to of from by with as if all every each one ones is are was were be been being am do does did has have had not no never can could "
+    "should would must will going get gets got thing things stuff into something anything everything anyone everyone more even though tho far ever how up out only because since its their theirs etc".split())
+_DAYS = "monday tuesday wednesday thursday friday today tomorrow 31st 30th"
+
+
+def _bag(words: str) -> frozenset[str]:
+    return _SMALL | frozenset(words.split())
+
+
+@dataclass(frozen=True)
+class _Kind:
+    name: str
+    words: frozenset[str]  # all it may be asked with
+    makes: Any  # what makes it this kind
+    turns: Any  # what makes another question of the same words
+
+
+# Our own side of it: what we billed or sent, and what they got from us.
+_OURS = r"\b(?:we|i)(?: (?:have|did|ever))?(?: not| never)? (?:bill(?:ed)?|invoiced?|sen[dt]|submit(?:ted)?)\b|\b(?:bills?|invoices?)(?: (?:that|which))?(?: (?:has|have|did|was|were|is|are))? not (?:(?:get|been|be) )?sent\b|\bto \$|\bto (?:them|everyone|vendors?)\b"
+_ARRIVED = r"(?:c[ao]me|coming|arriv(?:ed?|ing|es)|receive[d]?|unreceived|got|get|gotten|landed|hit|sent|send|show(?:ed|n)? up|turn(?:ed)? up|in|here|made it|make it|submit(?:ted)?|bill(?:ed)?|invoiced?)"
+_SOONER = "before after until # % @ closing close closed 31st"
+_KINDS = (
+    _Kind("late", _bag(
+        f"{_A_BILL} {_COME} {_SOONER} cost costs charge charges charged expense expenses work service services date dates dated period cutoff cut off check billed invoiced belong belongs belonging relate relates relating related supposed meant "
+        "booked book posted post put go goes gone went back backdate backdated backdating accrue accrued accruals accrual late later need needs needed ended over monthend month closed dropped done stragglers latecomers arrivals"),
+        when_used(
+            r"\b(?:accru|backdat|cutoff|cut off|stragglers|latecomers|late arrivals)|\bbelong\w*(?: \w+)? (?:to|in|with) @|"
+            r"@.*\b(?:for|dated?|dates|work|services?|relat\w+|costs?|back|supposed|should|belong\w*|meant|go)\b.*@|@ (?:bills?|invoices?|costs?|charges?|work|expenses?)\b.*@|\b(?:for|dated|costs?)\b.*@.*\b(?:but|and|that) .*@|"
+            r"\b(?:came|come|arrived?|received|got|get|landed|sent|turned up|showed up|show up)\b(?: \w+){0,2} (?:late|later|after)\b|\b(?:go|goes|put|book\w*|post\w*)\b.*@.*@|\blate(?: in)? (?:coming|arriving|come|came)\b"),
+        when_used(rf"{_OURS}|\b(?:late|early|mid) @|\b(?:in|from) @ (?:and|or) (?:in |from )?@$|\bfrom @ to @|\bhow\b|\$")),
+    _Kind("close", _bag(
+        "close closed closing # % @ ready left open outstanding remaining remains todo done finish finished finishing finalize clear cleared good ok fine set safe able hanging loose ends end pending stopping stops stop blocking blocks holding keeping "
+        f"preventing delaying stands stand standing between checklist check list status state sort sorting sorted needs need needed leave unfinished undone roll over period books month items item work look looking going along complete completed incomplete "
+        f"progress blockers blocker off shut go ahead happy {_DAYS} where when next week before after until monthend bits page update remain way resolve resolved fix handle about still else already deal get"),
+        when_used(r"#|(?=.*\b(?:left|before|until|open|stop\w*|stands?|ready|far|off|between|blocking|holding|keeping|outstanding|remaining|remains|todo|to do|checklist|need|needs|needed|clear)\b).*%|"
+                  r"(?=.*@).*\b(?:done|finished|unfinished|open|left|loose|remaining|todo|to do|hanging|complete|incomplete|checklist|ready|clear|status|pending|undone|closed)\b"),
+        when_used(r"\$|\bwho\b|^when\b|\bwhen (?:do|does|is|are|did|will|should|can)\b|\bhow (?:do|can|should|to|does|would)\b|\b(?:i|we) (?:have )?(?:get )?(?:done|finish(?:ed)?|completed?)\b|^(?!.*@).*\b(?:it|this|that|them|these|those|one) %|% (?:it|this|that|them|these|those|one|item)\b|\b(?:next|this|last) (?:week|year)\b|\bwhat (?:is|was|are) (?:done|finished|completed?)\b")),
+    _Kind("missing", _bag(
+        f"who whose anyone vendor vendors company companies utility utilities subscription subscriptions phone phones rent internet electric electricity {_A_BILL} {_COME} {_SOONER} statement statements billed invoiced missing unreceived "
+        f"waiting expecting expect expected expects short chase chasing nag nudge remind follow need needs list regular regulars usual usually normally normal always monthly recurring suspects month wise so type {_DAYS} absent mia ended over still else already "
+        "monthend them give gave billing sending late behind outstanding"),
+        when_used(
+            rf"\b(?:missing|unreceived|mia|absent|chas(?:e|ing)|nag|nudge|remind|expect(?:ed|ing|s)?)\b|\bwaiting (?:on|for|to)\b|\b(?:are|am) (?:we|i) (?:waiting|short)\b|\b(?:we|i) (?:are|am) short\b|"
+            rf"\b(?:not|never|no)\b(?: \w+){{0,5}} (?:{_ARRIVED}|have)\b|^(?:has|have|did|is|are|do)\b(?: \w+){{0,3}} (?:everyone|everything|all|every)\b(?: \w+){{0,4}} {_ARRIVED}\b|^(?:all|everyone|everything)\b(?: \w+){{0,2}} (?:in|here|received|billed)$|"
+            rf"\b(?:to come|should be coming|to arrive)\b|\b(?:late|behind) (?:with|on|in|billing|sending)\b"),
+        when_used(rf"{_OURS}|\$|\bremind (?:me|i|we)\b|\b(?:those|these)\b|\b(?:is|are) not (?:bills?|invoices?)$|\bwaiting (?:on|for) (?:me|i|we)\b|\bhow\b|\b(?:to|for) (?:me|you)\b|\bon (?:it|them|that|this)\b|\bfrom (?:it|them|that|this|bills?|invoices?)\b|\bmissing (?:in|on|from) (?:bills?|invoices?)\b|\bexpect(?:ed|ing|s)? to\b")),
+    _Kind("came", _bag(f"$ ~ @ where when {_A_BILL} {_COME} billed invoiced missing waiting sign word news trace sight anywhere {_SOONER} month still already this"),
+        when_used(
+            r"~|\bwhere is\b|\bmissing\b|\bwaiting (?:on|for)\b|\b(?:sign|word|news|trace|sight)\b|\b(?:came|come|arrived?|received?|landed|sent|send|submitted|showed|shown|show up|turned|got|gotten|coming|made it|make it)\b|\b(?:in|here)$|\b(?:in|here) for @$|\bget\b|\bno\b.*\$|"
+            r"\b(?:did|has|have)(?: not)? \$(?: not)? (?:bill(?:ed)?|invoiced?)\b|\$ (?:not )?(?:billed|invoiced)\b|\b(?:do|have) (?:we|i) have\b"),
+        when_used(rf"{_OURS}|\$(?: (?:ever|not))? (?:get|got|gotten|receive[d]?|have)\b|\b(?:how|what|which)\b|\bwhen (?:is|does|do|will|are|should)\b|\b(?:it|that|this|them) (?:to|for|on)\b|\bfor (?:it|that|this|them|me)\b|\bwhy\b|\b(?:every|any)thing\b")),
+    _Kind("billed", _bag(
+        f"$ @ {_A_BILL} billed invoiced charge charges charged billing many much total totals together altogether amount amounts cost costs compare compared increase higher lower than same go gone went between over during sum run ran come came send sent "
+        "submit submitted issue issued month months what against difference spend spent"),
+        when_used(r"^what do (?:we|i) get charged\b|(?=.*@).*\b(?:bills?|invoices?|billed|invoiced|billing|charges?|charged|costs?|amounts?|totals?|spen[dt]|compared?|much|sent|send|submit(?:ted)?|issued?|what (?:was|is|were)|@ (?:and|to) @)\b"),
+        when_used(rf"{_OURS}|\$(?: (?:ever|not))? (?:get|got|gotten|receive[d]?|have)\b|\bfor$|\bhow (?!much|many)|\bwhat (?:is|was|are|were) (?:on|in|for)\b|\bnot\b|\bto (?:it|that|this|them)\b|\bwho\b|\bcome (?:from|in)\b|\b(?:we|i)\b.*\bspen[dt]\b")),
+)
+_FROM_US = when_used(r"\b(?:from|on) (?:us|me)\b", re.I)  # "who is waiting on a bill from us?"
+_NEEDS_MORE = when_used(r"@|#|\b(?:bills?|invoices?|statements?|billed|invoiced|billing|vendors?|compan(?:y|ies)|utilit(?:y|ies)|subscriptions?|regulars)\b|\b(?:usually|normally|always)\b")
+_ALONE = when_used(r"(?:(?:what is |is |are )?(?:anything |we |i )?missing(?: anything)?)")
+
+_NOTE = when_used(
+    r"(?:(?:write|draft|make|do|prepare|get|need|give|up|put|together)\s+)*(?:me\s+)?(?:up\s+)?(?:(?:tidy|short|quick|status|copyable|little)\s+)*(?:note|summary|update|write\s*up|recap|status\s+note|email)(?:\s+(?:for|to|of|on|about|i|we|can|send|copy|manager|boss|controller|cfo|what|is|left|open|outstanding|@|#|month|status))*\W*")
+
+# "Close the books for December", "wrap up November", "December close", "month end": "#". Only "close": "%".
+_CLOSING = when_used(
+    r"\b(?:(?:close|closing|closeout|lock|locking|wrap|wrapping|finish|finishing|finalize|shut|roll|rolling)(?: (?:out|off|up|down|over))? (?:books|month|period|accounts|ledger|gl|ap|@)(?: (?:of|for|in|to))?(?: (?:books|month|period|@))?(?: (?:out|off|up|down))?|"
+    r"(?:for )?@ (?:monthend(?: close)?|close(?:out)?|closing|books|period)(?! (?:date|day)\b)|(?:monthend|month|books?|year end) (?:close|closing)(?: (?:(?:for|of|in) )?@)?|monthend(?: (?:for|in|of) @| @)?|"
+    r"(?:close|closed|closing|closeout)(?: (?:out|off|up))? (?:for|of) @)\b|(?<!\S)(?:close|closing) @(?!\S)|(?<!\S)(?:(?:books|period|month) (?:be )?closed)(?!\S)|(?<!\S)(?:@ (?:be )?closed)(?!\S)|(?<!\S)close (?:checklist|status) @(?!\S)")
+_CLOSE_ALONE = when_used(r"\b(?:close|closed|closing|closeout)(?: (?:out|off|up))?\b")
+_LEADS = when_used(r"\W*(?:and|what\s+about|how\s+about|wat\s+about|same|or|ok|okay|so|also|then|n|but)\b", re.I)
+_SENTENCES = when_used(r"[?!;\n]+|(?<=[a-z])\.(?:\s|$)", re.I)
+
+
+@dataclass(frozen=True)
+class Ask:
+    """One question about a month's end. ``months``: those it names, none for the one the page opens on."""
+
+    kind: str  # "missing", "late", "accrue", "close", "came", "billed" or "note"
+    months: tuple[date, ...] = ()
+    who: str = ""  # as typed, in plain spelling
+    ahead: bool = False  # it names a month that may be the one still to come
+    statements: bool = False  # only statements
+
+
+def read(question: str, today: date, earlier: list[str] | None = None, names: _Names | None = None) -> list[Ask]:
+    """What ``question`` asks of the month's end, a sentence at a time; nothing when any part of it asks another thing.
+    ``earlier``: the questions before it, for one that goes on from them ("and November?"). ``names``: the vendors."""
+    if len(question) > LONGEST:
+        return []
+    parts = [part for part in _SENTENCES.split(question) if part and re.search(r"\w", part)]
+    if not 1 <= len(parts) <= 3:
+        return []
+    return _asks(parts, today, earlier, names) or (_asks([" ".join(parts)], today, earlier, names) if len(parts) > 1 else [])
+
+
+def _asks(parts: list[str], today: date, earlier: list[str] | None, names: _Names | None) -> list[Ask]:
+    out: list[Ask] = []
+    for part in parts:
+        if not _plain(part, slips=False):
+            continue  # "Morning!", "thanks"
+        one = _read(part, today, names, slips=False) or _read(part, today, names, slips=True)
+        goes_on = _LEADS.match(part) is not None
+        if goes_on and (one is None or (not one.months and one.kind != "came")) and (last := out[-1] if out else _last(earlier, today, names)) is not None:
+            if one is not None:
+                one = replace(one, months=last.months, ahead=last.ahead)
+            else:
+                one = _goes_on(part, last, today, names)
+                if one is None and last.months:  # "and which came late?"
+                    one = _read(f"{part} for {last.months[0]:%B %Y}", today, names, slips=True)
+        if one is None:
+            return []
+        out.append(one)
+    if len(out) > 1 and (named := next((one for one in out if one.months), None)):  # "Can I close December? What's left?"
+        out = [one if one.months else replace(one, months=named.months, ahead=named.ahead) for one in out]
+    if any(one.kind == "close" for one in out):  # it has all that is missing or came later
+        out = [one for one in out if one.kind not in ("missing", "late")]
+    return list(dict.fromkeys(out))
+
+
+def _last(earlier: list[str] | None, today: date, names: _Names | None) -> Ask | None:
+    if not earlier:
+        return None
+    found = read(earlier[-1], today, earlier[-4:-1], names)
+    return found[-1] if found else None
+
+
+_JOINS = when_used(r"@|\b(?:for|in|and|of|from|to|bills?|invoices?|one|about|what|how|same|then|that|is|or|but|did)\b")
+
+
+def _goes_on(part: str, last: Ask, today: date, names: _Names | None) -> Ask | None:
+    """"And November?", "what about the rent?" after a question of these."""
+    for slips in (False, True):
+        if (found := _months(_plain(part, slips=slips), today, last.months[-1] if last.months else None)) is None:
+            return None
+        text, months, ahead = found
+        rest = " ".join(_JOINS.sub(" ", text).split())
+        if months and not rest:
+            return replace(last, months=tuple(dict.fromkeys(months)), ahead=ahead)
+        if rest and names is not None and last.kind in ("came", "billed", "missing"):
+            text, who = names.taken(rest)
+            if who and not text.replace("$", "").strip():
+                return replace(last, kind="came" if last.kind == "missing" else last.kind, who=who, months=tuple(dict.fromkeys(months)) or last.months, ahead=False)
+    return None
+
+
+def _read(typed: str, today: date, names: _Names | None, *, slips: bool) -> Ask | None:
+    if _FROM_US.search(typed) or (found := _months(_plain(typed, slips=slips), today)) is None:
+        return None
+    text, months, ahead = found
+    ask = Ask("", tuple(dict.fromkeys(months)), ahead=ahead)
+    if re.search(r"@ (?:to|through|until) @", text) and len(ask.months) == 2:  # "from September to November"
+        first, last = sorted(ask.months)
+        between = [last]
+        while between[-1] > first and len(between) < MOST_MONTHS:
+            between.append(month_end._back(between[-1], 1))
+        ask = replace(ask, months=tuple(between))
+    text = " ".join(_CLOSING.sub("#", re.sub(r"\bfor month\b(?! of)", "", text)).split())
+    text = _CLOSE_ALONE.sub("#" if "@" in text else "%", text)  # "is December good to close?"
+    if _NOTE.fullmatch(text) and ("#" in text or (ask.months and re.search(r"\b(?:left|open|outstanding)\b", text))):
+        return replace(ask, kind="note")
+    if text == "#" and not re.search(r"month[\s-]?end|\beom\b", typed, re.I):
+        return None  # "close December": something to do, not a question
+    if one := _kind_of(text, "", ask):
+        return one
+    if names is not None and names.may_name(text):
+        whole, who = names.taken(text)
+        if who and re.search(r"\byet\b|\bstill no\b", typed, re.I):
+            whole += " ~"  # "electric bill yet?"
+        if who and (one := _kind_of(whole, who, ask)):
+            if one.kind == "billed" and re.match(r"\W*(?:show|list|find|get|give|open)\b", typed, re.I) and not re.search(r"\b(?:billed|charged|invoiced|sent)\b", typed, re.I):
+                return None  # "show me Acme's December invoices": the emails
+            if one.kind == "billed" and not one.months:
+                now = today.replace(day=1)
+                one = replace(one, months=(now, month_end._back(now, 1), month_end._back(now, 2)))
+            return one
+    return None
+
+
+def _kind_of(whole: str, who: str, ask: Ask) -> Ask | None:
+    words = set(whole.split())
+    for kind in _KINDS:
+        if not words <= kind.words or ("$" in words) != (kind.name in ("came", "billed")) or not kind.makes.search(whole) or kind.turns.search(whole):
+            continue
+        if kind.name == "missing" and len(words & _BY_SERVICE) == 1:
+            continue  # "has the rent not come?": one vendor's
+        if kind.name == "missing" and not (_NEEDS_MORE.search(whole) or _ALONE.fullmatch(whole)):
+            continue
+        if kind.name == "late":
+            if not (_NEEDS_MORE.search(whole) or "accru" in whole):
+                continue
+            # "What came in December that belongs to November?": the month they are for is the earlier one.
+            return replace(ask, kind="accrue" if "accru" in whole else "late", months=(min(ask.months),) if ask.months else (), ahead=False)
+        if kind.name == "close" and len(ask.months) > 1:
+            continue
+        if kind.name == "came" and not words & {"bill", "bills", "invoice", "invoices", "billed", "invoiced", "~"} and not re.search(r"\$.* (?:did|has) (?:it|that) ", whole):
+            continue
+        return replace(ask, kind=kind.name, who=who, statements="statements" in words or "statement" in words)
+    return None
+
+
+# Whose bill -------------------------------------------------------------------------------------------------------
+
+# A bill named by what it is for: the words it is asked with, what the bills themselves say, and what such a company is called.
+_SERVICES = {
+    "electricity": (r"electric(?:ity|al)?|power|hydro", r"\bkwh\b|\belectric(?:ity)?\s+(?:service|usage|supply|charges?|consumption|bill)\b", r"\belectric(?:ity)?\b(?!\s+(?:contract|supply))|\bpower\b|\benergy\b"),
+    "internet": (r"internet|wifi|wi fi|broadband", r"\b(?:internet|broadband|fib(?:er|re))\s+(?:service|access|plan|line|and\b|charges?)|\bbroadband\b", r"\b(?:internet|broadband|fib(?:er|re)|telecom\w*|cable)\b"),
+    "phone": (r"(?:tele|cell\s*)?phones?|telecoms?|mobile|cell", r"\b(?:phone|telephone|mobile|wireless|voice)\s+(?:lines?|service|plan|charges?|bill)\b", r"\b(?:telecom\w*|telephone|mobile|wireless|phone)\b"),
+    "water": (r"water(?:\s+and\s+sewer)?|sewer", r"\bwater\s+(?:service|usage|charges?|and\s+sewer|consumption)\b|\bsewer\b", r"\bwater\b"),
+    "gas": (r"gas|natural\s+gas", r"\bnatural\s+gas\b|\btherms?\b|\bgas\s+(?:service|usage|supply)\b", r"\bgas\b"),
+    "rent": (r"(?:office\s+)?rent|landlord|lease", r"\b(?:office|monthly|base|warehouse|suite|shop)\s+rent\b|\brent\s+(?:for|due|[-\u2013])", r"\b(?:property|properties|realty|landlord)\b"),
+    "cleaning": (r"clean(?:ing|ers?)|janitor(?:ial)?", r"\b(?:cleaning|janitorial)\s+services?\b", r"\b(?:clean\w*|janitor\w*)\b"),
+    "insurance": (r"insurance", r"\binsurance\s+premium\b|\bpremium\s+due\b", r"\b(?:insurance|assurance)\b"),
+    "waste": (r"trash|waste|garbage|rubbish|bin", r"\b(?:waste|trash|refuse|garbage)\s+(?:collection|removal|service|pick\s?up)\b", r"\b(?:waste|disposal|trash|recycling)\b"),
+}
+_SERVICE_COMPANY = r"(?:\s+(?:company|co|guys?|people|folks|service))?"
+
+
+class _Names:
+    """The vendors whose bills are here, to find one in a question; read only when a question may name one."""
+
+    def __init__(self, store: Store, settings: Settings, today: date) -> None:
+        self._from = store, settings, today
+        self._vendors: list[monthly_bills.Vendor] | None = None
+        self.every: list[monthly_bills.Bill] = []
+
+    @property
+    def vendors(self) -> list[monthly_bills.Vendor]:
+        if self._vendors is None:
+            self.every = bills_asked.bills_read(*self._from)
+            self._vendors = [vendor for vendor in monthly_bills.by_vendor(self.every) if vendor.bills]
+        return self._vendors
+
+    def may_name(self, text: str) -> bool:
+        """Whether reading the bills is worth it: a few words nothing here knows, beside ones of a bill or its coming."""
+        words = set(text.split())
+        others = words - _TOGETHER
+        return 0 < len(words - _SMALL - {"@", "#", "%"}) and len(others) <= 6 and bool(words & _OF_A_BILL or "@" in words)
+
+    def taken(self, text: str) -> tuple[str, str]:
+        """The question with "$" for the one vendor it names, and the words that name it; as it is with "" when none does."""
+        words = text.split()
+        # A vendor's name before a service: "how much rent did Maple bill?".
+        for by_name, size in [(True, size) for size in range(5, 0, -1)] + [(False, size) for size in range(3, 0, -1)]:
+            for at in range(len(words) - size + 1):
+                part = words[at : at + size]
+                if set(part) & {"@", "#", "%"} or all(word in _TOGETHER for word in part) or part[0] in _SMALL or part[-1] in _SMALL:
+                    continue
+                who = " ".join(part)
+                found, service = self.find(who)
+                if not found or by_name == bool(service):
+                    continue
+                rest = [*words[:at], "$", *words[at + size :]]
+                if len(found) == 1:  # "how much rent did Maple bill": what the vendor's own bills are for
+                    rest = [word for n, word in enumerate(rest) if word in ("$", "@", "#", "%") or word in _TOGETHER or abs(n - at) > 6 or not self._is_theirs(word, found[0])]
+                return " ".join(rest), who
+        return text, ""
+
+    def _is_theirs(self, word: str, vendor: monthly_bills.Vendor) -> bool:
+        return len(word) >= 4 and (word in _own_words(vendor) or any(re.fullmatch(typed, word) and vendor in _of_service(self.vendors, service) for service, (typed, _paper, _name) in _SERVICES.items()))
+
+    def find(self, who: str) -> tuple[list[monthly_bills.Vendor], str]:
+        """The vendors some words name, and what the words are for when they name a service, not a vendor."""
+        words = [word for word in who.split() if word not in ("of", "at", "folks", "people", "guys")]
+        if not words:
+            return [], ""
+        exact = [vendor for vendor in self.vendors if all(word in _name_words(vendor) for word in words)]
+        if len(exact) == 1 or (exact and len(words) > 1):
+            return exact[:4], ""
+        for service, (typed, _paper, _name) in _SERVICES.items():
+            if re.fullmatch(f"(?:{typed}){_SERVICE_COMPANY}", " ".join(words)):
+                return _of_service(self.vendors, service)[:4], service
+        if exact:
+            return exact[:4], ""
+        near = [vendor for vendor in self.vendors if all(any(_like(word, name) for name in _name_words(vendor)) for word in words)]
+        if len(near) == 1:
+            return near, ""
+        if len(words) == 1 and len(who) >= 5:  # "the forklift bill": a word on each bill of one vendor, and on no other's
+            said = [vendor for vendor in self.vendors if any(re.search(rf"\b{re.escape(who)}\b", one.paper) for one in vendor.bills)]
+            if len(said) == 1 and who in _own_words(said[0]):
+                return said, who
+        return [], ""
+
+
+def _name_words(vendor: monthly_bills.Vendor) -> list[str]:
+    return re.findall(r"[a-z0-9&]+", re.sub(r"['\u2019]s\b", "", vendor.shown.lower()))
+
+
+def _own_words(vendor: monthly_bills.Vendor) -> set[str]:
+    """The words that each of a vendor's bills has, when it has sent two or more."""
+    papers = [set(re.findall(r"[a-z]{4,}", one.paper)) for one in vendor.bills]
+    return set.intersection(*papers) - _TOGETHER if len(papers) > 1 else set()
+
+
+_BY_SERVICE = frozenset("phone phones rent internet electric electricity".split())
+_TOGETHER = frozenset().union(*(kind.words for kind in _KINDS)) - _BY_SERVICE
+_OF_A_BILL = frozenset("bill bills invoice invoices billed invoiced charge charged charges spend in yet".split())
+
+
+def _like(typed: str, name: str) -> bool:
+    """One slip in a name long enough to tell apart, or its possessive typed without the apostrophe."""
+    return typed == name or typed == f"{name}s" or (len(name) >= 5 and typed[0] == name[0] and (one_off(typed, name) or one_off(typed.removesuffix("s"), name)))
+
+
+def _of_service(known: list[monthly_bills.Vendor], service: str) -> list[monthly_bills.Vendor]:
+    _typed, paper, name = _SERVICES[service]
+    return [vendor for vendor in known if any(re.search(paper, one.paper) for one in vendor.bills)] or [vendor for vendor in known if re.search(name, vendor.shown.lower())]
+
+
+# The answers ------------------------------------------------------------------------------------------------------
+
+
+@dataclass
+class Told:
+    """An answer and the emails it names, in the order of their numbers."""
+
+    text: str
+    emails: list[EmailRecord] = field(default_factory=list)
+
+
+class _Cited:
+    """The numbers of the emails an answer names, each once."""
+
+    def __init__(self) -> None:
+        self.ids: list[str] = []
+
+    def __call__(self, email_id: str) -> str:
+        if not email_id:
+            return ""
+        if email_id not in self.ids:
+            self.ids.append(email_id)
+        return f" [{self.ids.index(email_id) + 1}]"
+
+
+ONLY_MAIL = "CloseDesk only sees the mail: what came by post or from a website isn't known to it."
+
+
+def answer(store: Store, settings: Settings, question: str, today: date, *, open_email: bool = False, earlier: list[str] | None = None) -> Told | None:
+    """What Month-end has for ``question``; None for any question that isn't about it, whole."""
+    names = _Names(store, settings, today)
+    asks = read(question, today, earlier, names)
+    if not asks or (open_email and any(not one.months and one.kind == "missing" and _ALONE.fullmatch(_plain(question, slips=True)) for one in asks)):
+        return None  # with an email open, "is anything missing?" may be of that one
+    cited, said = _Cited(), []
+    for one in asks:
+        if one.kind in ("came", "billed"):
+            text = _of_vendor(store, settings, one, names, today, cited)
+        else:
+            text = "\n\n".join(_of_month(store, settings, one, month, today, cited) for month in (one.months[:3] or (None,)))
+        if not text:
+            return None
+        said.append(text)
+    by_id = store.get_emails(cited.ids)
+    return Told("\n\n".join(said), [by_id[one] for one in cited.ids if one in by_id])
+
+
+def _of_month(store: Store, settings: Settings, ask: Ask, month: date | None, today: date, cited: _Cited) -> str:
+    if ask.ahead and ask.kind != "late" and len(ask.months) == 1 and month is not None:
+        coming = month if month > today else month.replace(year=month.year + 1)
+        return f"{coming:%B} {coming.year} hasn't started yet, so Month-end has nothing on it. For the last {coming:%B}, ask with its year: \u201c{coming:%B} {coming.year - 1}\u201d."
+    board = month_end.board(store, settings, today, month)
+    page = month_end.view(board)
+    if page["empty"]:
+        return f"**Month-end: {page['label']}**\nNo mail has been read yet."
+    sections = {section["key"]: section for section in page["sections"]}
+    if ask.kind == "note":
+        return note(page)
+    if ask.kind == "late":
+        return "\n".join(_late(page, sections["late"], cited))
+    if ask.kind == "missing":
+        out = _missing(page, sections["expected"], cited, statements=ask.statements)
+        if month == today.replace(day=1) and (closing := month_end.opens_on(today)) < month:
+            # Early in the month, the month people are closing is the one before.
+            other = month_end.view(month_end.board(store, settings, today, closing))
+            n = other["sections"][0]["count"]
+            if n:
+                out.append(f"For {other['label']}, {n} {'is' if n == 1 else 'are'} missing: ask \u201cwhat's missing for {other['name']}?\u201d.")
+        return "\n".join(out)
+    if ask.kind == "accrue":
+        head = [f"CloseDesk can't say what to accrue for {page['label']}: it sees your mail, not your books. These are on the Month-end page:"]
+        return "\n".join(dict.fromkeys([*head, *_missing(page, sections["expected"], cited), *_late(page, sections["late"], cited)]))
+    return "\n".join(_all(page, board, cited))
+
+
+def _row(row: dict[str, Any], cited: _Cited) -> str:
+    """A row of the page in one line: what the page says of it, with the emails it rests on."""
+    said = [f"**{row['vendor']}**"]
+    if row["facts"]:
+        said.append(row["facts"])
+    if row["amount"]:
+        said.append(row["amount"])
+    line = ", ".join(said) + cited(row["email_id"])
+    if row["earlier"]:  # one that isn't here: what came before, and never an amount for this one
+        last = row["earlier"][-1]
+        what = f"{last['label']}, {last['day']}" if last["label"] != last["day"] else last["day"]
+        line += f". The last one came: {what}{cited(last['email_id'])}"
+    for more in (row["why"], row["changed"], row["held_names"], f"Your note: {' '.join(row['note'].split())}" if row["note"] else ""):
+        if more:
+            line += f". {more.rstrip('.')}"
+    return f"{line}{' (ticked)' if row['ticked'] else ''}"
+
+
+def _rows(rows: list[dict[str, Any]], cited: _Cited, most: int = SHOWN) -> list[str]:
+    out = [f"  - {_row(row, cited)}" for row in rows[:most]]
+    return [*out, f"  - and {len(rows) - most} more, on the Month-end page"] if len(rows) > most else out
+
+
+def _left_out(page: dict[str, Any]) -> list[str]:
+    n = page["held"]
+    return [f"{n} email{' is' if n == 1 else 's are'} held as possible payment fraud and left out."] if n else []
+
+
+def _missing(page: dict[str, Any], section: dict[str, Any], cited: _Cited, *, statements: bool = False) -> list[str]:
+    folds = {fold["key"]: fold for fold in section["folds"]}
+    rows = section["rows"]
+    if statements:
+        rows = folds.pop("statements", {"rows": []})["rows"]
+        folds = {}
+    out = []
+    if not rows and section["empty"] != "No monthly vendor is missing." or not rows and page["notes"]:
+        out.append(bills_asked.NOT_COME.split(". ")[0] + ".")
+    title = "Statements not here" if statements else section["title"]
+    out.append(f"**Month-end: {page['label']}**")
+    out.append(f"- **{title}**: {len(rows)}")
+    out += _rows(rows, cited)
+    if not rows:
+        out.append("  - No monthly statement is missing." if statements else f"  - {section['empty']}" if section["empty"] else "  - None that it can tell.")
+    if section["unread"]:
+        files = ", ".join(f"{one['label']} ({one['day']}){cited(one['email_id'])}" for one in section["unread"])
+        out.append(f"  - One of these may be in a file CloseDesk couldn't read: {files}")
+    for fold in folds.values():
+        out.append(f"- {fold['title']}: {len(fold['rows'])}")
+        out += _rows(fold["rows"], cited)
+    return [*out, *page["notes"], ONLY_MAIL, *_left_out(page)]
+
+
+def _late(page: dict[str, Any], section: dict[str, Any], cited: _Cited) -> list[str]:
+    out = [f"**{section['title']} {page['label'].split()[-1]}**: {section['count']}"]
+    if not section["rows"]:
+        return [*out, f"  - {section['empty']}", *_left_out(page)]
+    return [*out, section["about"], *_rows(section["rows"], cited), *_left_out(page)]
+
+
+def _all(page: dict[str, Any], board: dict[str, Any], cited: _Cited) -> list[str]:
+    """The whole page, after what it can and can't say about closing."""
+    waits = [row for key in ("expected", "statements", "unsure", "late") for row in board[key]] + [row for group in board["open"] for row in group["rows"]]
+    left = sum(1 for row in waits if not row["ticked"])
+    out = [f"**Month-end: {page['label']}**"]
+    if left:
+        out.append(f"{left} thing{'' if left == 1 else 's'} on the page {'is' if left == 1 else 'are'} not ticked yet.")
+    elif waits:
+        out.append("Everything on the page is ticked.")
+    else:
+        out.append("Nothing on the page is waiting.")
+    if not board["over"]:
+        out.append(f"{page['name']} isn't over yet: more can still come.")
+    out.append("Whether to close is yours to say: CloseDesk sees your mail, not your books.")
+    out += page["notes"]
+    for section in page["sections"]:
+        out.append(f"- **{section['title']}**: {section['count']}")
+        out += _rows(section["rows"], cited, 5)
+        if not section["count"] and section["empty"]:
+            out.append(f"  - {section['empty']}")
+        for fold in section["folds"]:
+            out.append(f"  {fold['title']}: {len(fold['rows'])}")
+            out += _rows(fold["rows"], cited, 5)
+        if section.get("to_pay"):
+            out.append(f"  {section['to_pay']}")
+    return [*out, *_left_out(page)]
+
+
+def _of_vendor(store: Store, settings: Settings, ask: Ask, names: _Names, today: date, cited: _Cited) -> str:
+    vendors, service = names.find(ask.who)
+    every = names.every
+    if not vendors or len(vendors) > 3:
+        return ""
+    out = []
+    for vendor in vendors:
+        text = _billed(store, settings, vendor, every, ask.months, today, cited) if ask.kind == "billed" else _came(store, settings, vendor, ask.months, today, cited)
+        if not text:
+            return ""
+        out.append(text)
+    if service:
+        shown = " and ".join(f"**{vendor.shown}**" for vendor in vendors)
+        out.insert(0, f"Read as {shown}, by {'their' if len(vendors) > 1 else 'its'} bills or name.")
+    return "\n\n".join(out)
+
+
+def _came(store: Store, settings: Settings, vendor: monthly_bills.Vendor, months: tuple[date, ...], today: date, cited: _Cited) -> str:
+    out = []
+    for month in months[:3] or (None,):
+        found = bills_asked.whether_sent(store, settings, vendor, today, month or today.replace(day=1), named=month is not None, asked_none=month is None)
+        if found is None:
+            return ""
+        text, ids = found
+        numbers = {n: cited(one).strip() for n, one in enumerate(ids, start=1)}
+        out.append(re.sub(r"\[(\d+)\]", lambda match, numbers=numbers: numbers.get(int(match[1]), match[0]), text))
+    return "\n".join(out)
+
+
+def _billed(store: Store, settings: Settings, vendor: monthly_bills.Vendor, every: list[monthly_bills.Bill], months: tuple[date, ...], today: date, cited: _Cited) -> str:
+    """The bills of theirs that came in each month, and those that came later for it, as the Month-end page has them."""
+    here = {one.ref for one in month_end._not_replaced(store, settings, every, bills.held_near(store))}
+    theirs = monthly_bills._once(one for one in vendor.bills if one.ref in here and not one.not_bill and not one.asks and one.counts)
+    out = [f"What **{vendor.shown}** billed, by the day it came:"]
+    for month in months:
+        came = [one for one in theirs if (one.day.year, one.day.month) == (month.year, month.month)]
+        label = f"{month:%B} {month.year}"
+        out.append(f"- **{label}**: {len(came) or 'no'} bill{'' if len(came) == 1 else 's'}")
+        for one in came[:SHOWN]:
+            said = " ".join(part for part in (one.number, one.amount_label or "amount not read") if part)
+            another = one.period not in (None, billing_period.UNCLEAR) and not one.period.in_month(month)
+            out.append(f"  - {said}, came {one.day:%b} {one.day.day}{cited(one.id)}{f'. It says “{one.period.words}”' if another else ''}")
+        if len(came) > SHOWN:
+            out.append(f"  - and {len(came) - SHOWN} more")
+        page = month_end.board(store, settings, today, month)
+        for row in page["late"]:
+            if set(row["names"]) & vendor.names:
+                out.append(f"  - Came later, for {month:%B}: {' '.join(part for part in (row['number'], row['amount_label'] or 'amount not read') if part)}, came {row['came']}{cited(row['email_id'])}. {row['why']}")
+        out += [f"  - {line}" for line in bills_asked._month_end_says(page, vendor.names, accounts_only=bool(came))]
+    if said := bills_asked.held_of(store, vendor):
+        out.append(said)
+    return "\n".join(out)
+
+
+# A note to pass on ------------------------------------------------------------------------------------------------
+
+
+def note(page: dict[str, Any]) -> str:
+    """What is open for the month in plain lines, to copy into an email or a file: the page's own words, without what
+    is ticked, and without numbers in brackets."""
+    out = [f"Month-end {page['label']}, from mail up to {page['read_to']}", ""]
+    ticked, waits = 0, False
+    for section in page["sections"]:
+        if section["key"] == "off":
+            continue
+        for title, rows in [(section["title"], section["rows"]), *((fold["title"], fold["rows"]) for fold in section["folds"])]:
+            ticked += sum(1 for row in rows if row["ticked"])
+            rows = [row for row in rows if not row["ticked"]]
+            if rows:
+                waits = True
+                out.append(f"{title}:")
+                out += [f"- {re.sub(r'[*]{2}', '', _row(row, lambda _one: ''))}" for row in rows]
+                out.append("")
+        if section.get("to_pay"):
+            out += [section["to_pay"].replace(", and are not listed here", "").replace(", and is not listed here", ""), ""]
+    if not waits:
+        out[2:2] = ["Nothing on the page is open.", ""]
+    if ticked:
+        out.append(f"Already dealt with: {ticked}.")
+    return "\n".join([*out, *page["notes"], *_left_out(page), "This is from the mail, not from the books."])

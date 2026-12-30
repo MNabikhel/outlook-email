@@ -1251,7 +1251,7 @@ def _month_end_says(page: dict, names: set[str], *, accounts_only: bool = False)
 def did_they_send(store: Store, settings: Settings, question: str, today: date) -> tuple[str, list[str]] | None:
     """Whether the invoice of the vendor a question names has come: yes with the day, or no and since when, and what
     Month-end says of it. The words, and the emails they rest on. None for any other question, or no such vendor."""
-    from controller_inbox import company, month_end, monthly_bills
+    from controller_inbox import monthly_bills
 
     question, typed = _as_they_sent(question)
     asked_it = _SENT_ASKED.match(question)
@@ -1260,8 +1260,7 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
     words = [word for word in re.findall(r"[a-z0-9&]+", re.sub(r"['’]s\b", "", asked_it["who"].lower())) if word not in ("the", "our", "friends", "at", "folks", "people")]
     if not words:
         return None
-    ids = store.invoice_ids_between((today - timedelta(days=400)).isoformat(), (today + timedelta(days=2)).isoformat())
-    every = month_end._read_bills(store, settings, ids, today, bills.held_near(store), company.ours(store, settings))
+    every = bills_read(store, settings, today)
 
     def fits(name: str) -> bool:
         theirs = re.findall(r"[a-z0-9&]+", name.lower())
@@ -1274,14 +1273,6 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         vendors = [vendor for vendor in known if fits(vendor.shown)]
     if len(vendors) != 1:
         return None
-    vendor = vendors[0]
-    # A bill a corrected invoice replaced isn't the one that came: the corrected one is, with its amount.
-    page = bills.board(store, settings, today)
-    replaced = {(row["id"], row["key"]) for row in (*(row for group in page["groups"] for row in group["bills"]), *page["extra"]) if row["replaced"]}
-    vendor = dataclasses.replace(vendor, bills=[one for one in vendor.bills if one.ref not in replaced])
-    theirs = monthly_bills._once(one for one in vendor.bills if not one.not_bill and not one.asks and one.counts)
-    if not theirs:
-        return None
     named = (asked_it["named"] or asked_it["month"] or "").lower()
     month = today.replace(day=1)
     if named:
@@ -1289,13 +1280,36 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         month = date(today.year - (number > today.month), number, 1)
     elif (asked_it["which"] or asked_it["when"] or "").lower() == "last":
         month = (month - timedelta(days=1)).replace(day=1)
+    return whether_sent(store, settings, vendors[0], today, month, named=bool(named), asked_none=not (named or asked_it["which"] or asked_it["when"]))
+
+
+def bills_read(store: Store, settings: Settings, today: date) -> list:
+    """The bills of the last thirteen months, as Month-end reads them."""
+    from controller_inbox import company, month_end
+
+    ids = store.invoice_ids_between((today - timedelta(days=400)).isoformat(), (today + timedelta(days=2)).isoformat())
+    return month_end._read_bills(store, settings, ids, today, bills.held_near(store), company.ours(store, settings))
+
+
+def whether_sent(store: Store, settings: Settings, vendor, today: date, month: date, *, named: bool, asked_none: bool = False) -> tuple[str, list[str]] | None:
+    """Whether a vendor's invoice of ``month`` came, in words, and the emails they rest on. ``named``: the month was said
+    by name, so a bill for it that came later counts. ``asked_none``: no month was said."""
+    from controller_inbox import month_end, monthly_bills
+
+    # A bill a corrected invoice replaced isn't the one that came: the corrected one is, with its amount.
+    page = bills.board(store, settings, today)
+    replaced = {(row["id"], row["key"]) for row in (*(row for group in page["groups"] for row in group["bills"]), *page["extra"]) if row["replaced"]}
+    vendor = dataclasses.replace(vendor, bills=[one for one in vendor.bills if one.ref not in replaced])
+    theirs = monthly_bills._once(one for one in vendor.bills if not one.not_bill and not one.asks and one.counts)
+    if not theirs:
+        return None
     came = [one for one in theirs if (one.day.year, one.day.month) == (month.year, month.month)]
     if named:  # "the November invoice", which may have come in December
-        came = [one for one in theirs if monthly_bills._is_for(one, month)] or came
+        came = [one for one in theirs if monthly_bills._is_for(one, month)] or [one for one in came if not _for_another(one, month)]
 
     def said_of(one) -> str:
         what = " ".join(part for part in (one.number, one.amount_label) if part)
-        return f"{what + ', ' if what else ''}came {day_words(one.day.isoformat(), today)}"
+        return f"{what + ', ' if what else ''}came {day_words(one.day.isoformat(), today)}" + (f" (it says \u201c{one.period.words}\u201d)" if _for_another(one, month) else "")
 
     out = []
     if came:
@@ -1311,8 +1325,30 @@ def did_they_send(store: Store, settings: Settings, question: str, today: date) 
         shown = theirs[-1:]
         out.append(f"No. No invoice from **{vendor.shown}** for {month:%B} is in your mail. The last one, {said_of(shown[0])} [1].")
         out += _month_end_says(month_end.board(store, settings, today, month), vendor.names)
+    if asked_none and (closing := month_end.opens_on(today)) < month:  # the month people are closing is the one before
+        out += [f"For {closing:%B}, {line}" for line in _month_end_says(month_end.board(store, settings, today, closing), vendor.names, accounts_only=any(_came_for(one, closing) for one in theirs))]
+    if said := held_of(store, vendor):
+        out.append(said)
+    return "\n".join(out), list(dict.fromkeys(one.id for one in shown))
+
+
+def _for_another(one, month: date) -> bool:
+    """Whether a bill says that it is for another time than ``month``."""
+    from controller_inbox.billing_period import UNCLEAR
+
+    return one.period is not None and one.period is not UNCLEAR and not one.period.in_month(month)
+
+
+def _came_for(one, month: date) -> bool:
+    return (one.day.year, one.day.month) == (month.year, month.month) and not _for_another(one, month)
+
+
+def held_of(store: Store, vendor) -> str:
+    """That an email from this vendor is held as possible payment fraud, and nothing of it; "" when none is."""
+    from controller_inbox import monthly_bills
+
     if theirs := [row for row in store.held_mail() if vendor.names & monthly_bills._goes_by(row["sender_name"] or "", row["sender_email"] or "")]:
         said_so = fraud.all_marked(store, [email for row in theirs if (email := store.get_email(row["id"])) is not None])
-        out.append("You marked an email from them as fraud, so it isn't shown here." if said_so
-                   else "An email from them is held as possible payment fraud and isn't shown here: check by phone, on a number you already have.")
-    return "\n".join(out), list(dict.fromkeys(one.id for one in shown))
+        return ("You marked an email from them as fraud, so it isn't shown here." if said_so
+                else "An email from them is held as possible payment fraud and isn't shown here: check by phone, on a number you already have.")
+    return ""
