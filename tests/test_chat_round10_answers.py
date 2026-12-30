@@ -1,5 +1,5 @@
-"""Ask CloseDesk with no model, after a stranger's test: a letter to somebody chasing a payment holds what was typed, "after"
-in a question isn't "what is she after", and an answer says what it leaves out. Today is Tuesday December 22, 2026."""
+"""Ask CloseDesk with no model, after a stranger's test: an answer says what it leaves out, and steps back where it would
+have to guess. Today is Tuesday December 22, 2026."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from controller_inbox.models import RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.store import Store
 from test_chat_everyday import NOW, Talk
-from test_chat_round9_answers import _letter, _pdf
+from test_chat_round9_answers import _pdf
 
 OURS = "wrenfield.example"
 MAIL = [
@@ -71,85 +71,7 @@ def talk(tarn, monkeypatch):
     return Talk(TestClient(web.create_app(settings, store)))
 
 
-# To somebody who chases a payment, the letter is what was typed ------------------------------------------------------------------
-
-@pytest.mark.parametrize(("question", "email", "says"), [
-    ("reply to odile we paid on the 18th", "", "We paid on the 18th."),
-    ("tell her we already paid", "CHASE", "We already paid."),
-    ("tell odile we never got the invoice", "", "We never got the invoice."),
-    ("tell her no", "CHASE", "No."),
-    ("tell her the check is lost and we will resend", "CHASE", "The check is lost and we will resend."),
-    ("ask her for a copy of the invoice", "CHASE", "Could you please send a copy of the invoice?"),
-])
-def test_a_letter_about_a_payment_holds_what_was_typed(talk, question, email, says):
-    said = talk(question, email)
-    assert said.startswith("A draft to **Odile Marsh**") and _letter(said) == says, said
-    assert "[day]" not in said and "isn't in it" not in said
-
-
-def test_with_nothing_typed_the_letter_starts_from_what_is_known(talk):
-    assert "TC-5108" in _letter(talk("draft a reply to odile"))
-
-
-@pytest.mark.parametrize(("question", "email"), [
-    ("ask tarn for a credit, they billed november twice", "BILL"),  # said to Tarn, "they" is somebody else
-    ("tell fell pumps they billed us twice", ""),
-    ("tell her they'll come on monday", "KITA"),
-    ("ask her for a credit, you billed us twice", "CHASE"),
-    ("ask her to send the invoice again, it wasn't attached", "CHASE"),
-])
-def test_who_they_are_must_be_clear_to_the_reader(talk, question, email):
-    assert not _letter(talk(question, email))
-
-
-@pytest.mark.parametrize(("question", "email", "says"), [
-    ("tell her i'll ask them today", "KITA", "I'll ask them today."),
-    ("tell odile the checks are printed, they go out monday", "", "The checks are printed, they go out Monday."),
-    ("tell odile we paid in november", "", "We paid in November."),
-    ("tell odile it goes out jan 4", "", "It goes out Jan 4."),
-    ("reply ok", "BOSS", "Ok."),
-])
-def test_what_is_clear_stays_as_typed(talk, question, email, says):
-    assert _letter(talk(question, email)) == says
-
-
-def test_a_letter_that_cannot_hold_what_was_typed_is_not_made(talk):
-    said = talk("draft a reply about the parking permit", "LIFT")
-    assert "No reply is drafted" in said and "Hi " not in said
-
-
-@pytest.mark.parametrize("question", ["tell her no", "tell him we paid"])
-def test_with_no_email_to_answer_it_asks_which(talk, question):
-    assert talk(question).startswith("Which email should it answer?")
-
-
-@pytest.mark.parametrize("question", ["ok will do", "ok will do it today", "ok thats fine with me"])
-def test_ok_alone_is_not_a_request_to_approve(talk, question):
-    said = talk(question, "TILL")
-    assert "approve" not in said and "($37" not in said
-
-
-def test_the_only_figure_of_a_request_is_not_said_to_be_what_is_approved(talk):
-    said = talk("approve this", "TILL")
-    assert "nothing was approved" in said and "$37" not in said
-
-
 # What a question asks ---------------------------------------------------------------------------------------------------------------
-
-@pytest.mark.parametrize(("question", "email", "figure"), [
-    ("what is the balance after the deposit", "LIFT", "$12,600.00"),
-    ("what is the rent after the increase", "RENTUP", "$7,519.00"),
-    ("what is the amount they are asking for the deposit", "LIFT", "$5,400.00"),
-    ("what does the delivery need", "LIFT", "$18,000.00"),
-])
-def test_after_in_a_question_is_not_what_somebody_is_after(talk, question, email, figure):
-    said = talk(question, email)
-    assert not said.startswith(("Decide on", "Reply to", "Confirm", "“Can")) and figure in said, said
-
-
-@pytest.mark.parametrize("question", ["what is he after?", "what does he want", "what does hugo need", "whats he asking for"])
-def test_what_somebody_wants_is_still_said(talk, question):
-    assert "Quote L-90" in talk(question, "LIFT") and "straight lookup" not in talk(question, "LIFT")
 
 
 @pytest.mark.parametrize("question", ["how much was it", "how much", "is it paid?", "how late is it?"])
@@ -163,7 +85,7 @@ def test_it_after_several_emails_is_not_the_one_that_is_a_bill(talk, question):
 @pytest.mark.parametrize("question", ["email nadia that the tires come jan 11", "message hugo that the gloves arrive jan 11", "tell hugo that the tires came january 11", "the tires arrive jan 11"])
 def test_a_day_still_to_come_is_not_a_day_mail_came(talk, question):
     said = talk(question)
-    assert "January 11" not in said.split("\n")[0] or "Hi " in said, said
+    assert "January 11" not in said.split("\n")[0], said
     assert "came in on" not in said and "arrived on" not in said
 
 

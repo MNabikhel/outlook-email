@@ -3292,19 +3292,19 @@ def answer_stream(
         question = dated
         yield {"type": "step", "text": f"Read as: {question}"}
     if day and not llm_active(settings):
-        # "Thx", "draft a reply to the second one", "how much?", "is the Lakeside wire legit?": answered in a line or two.
+        # "How many open tasks do I have?", "which bill is due first?": a page's own list or number, in a line or two.
         if uploads is None and (spelled := quick_asks.spelled(store, question)) != question:
             question = typed = spelled
             yield {"type": "step", "text": f"Read as: {question}"}
-        if (told := quick_asks.answer(quick_asks.Asked(store, settings, day, question, store.get_email(email_id) if email_id else None, before or [], earlier or [], uploads is not None))) is not None:
+        on = quick_asks.Asked(store, settings, day, question, store.get_email(email_id) if email_id else None, before or [], earlier or [], uploads is not None)
+        if (told := quick_asks.answer(on)) is not None:
             above = fraud_warning(told.emails) if any(is_fraud(email) for email in told.emails) else CAUTION_WARNING if any(doubted(email) for email in told.emails) else ""
             yield {"type": "sources", "sources": source_cards(told.emails, settings, store), "mode": "lookup", "applied": None, **({"warning": above} if above else {}),
-                   # A template stands in for what the model would write, but for held mail: nothing more comes of that.
-                   "part": asks_for_writing(question) and not any(attachments_locked(email) for email in told.emails),
                    **({"about": [told.emails[0].id]} if len(told.emails) == 1 else {})}
             yield {"type": "delta", "text": told.text}
             yield {"type": "done"}
             return
+        before = quick_asks.counted_in(on) if before and uploads is None else before
     if only:  # "the third one" was looked up already: it is this one, and nothing is read into the words again
         question = typed = _NTH.sub("this email", question)
         email_id, before, earlier = None, None, None
