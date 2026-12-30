@@ -247,12 +247,17 @@ _PAID_FOR_YOU = when_used(
 )
 
 
+_A_SUM = when_used(r"\$\s?\d|(?<![\d.,/-])\d[\d,]{0,12}\.\d\d(?!\d)")
+
+
 def pays_your_invoice(subject: str, own: str) -> bool:
     """Whether the writer says they have paid, or are paying, an invoice of the reader's company."""
     parts = _parts(subject, own)
     if any(_DEMANDS.search(part) or _LATE.search(part) or _PAID_FOR_YOU.search(part) for part in parts):
         return False
-    return any(_PAID_YOURS.search(part) and not _NOT_SENT.search(part) for part in parts)
+    # A sum in any other sentence may be a bill of the writer's own: "We paid your invoice 12. Here's ours: $5,400, due 10/15".
+    said = [bool(_PAID_YOURS.search(part) and not _NOT_SENT.search(part)) for part in parts]
+    return any(said) and not any(_A_SUM.search(part) for part, paid in zip(parts, said, strict=True) if not paid)
 
 
 # A note over a forwarded bill that says only that it is paid: "Already paid this yesterday, just FYI."

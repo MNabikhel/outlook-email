@@ -1213,7 +1213,7 @@ def _currencies(marked: list[tuple[float, str]], text: str, firm: set[str]) -> d
     other figures are marked with; a "$" alone is Canadian (or Mexican, Australian) only when the document says so."""
     stated = {_CURRENCY_WORDS.get(re.sub(r"\s+", " ", word).upper(), word.upper()) for m in _STATED_CURRENCY.finditer(text) for word in m.groups() if word}
     said = stated.pop() if len(stated) == 1 else ""
-    # A sum with no mark is in rand or ringgit only when one of those is under a total label, or two have their thousands.
+    # A sum with no mark is in rand or ringgit only when one of those is under a total label.
     marks = {mark for _amount, mark in marked if mark and (mark not in _RAND_CODES or mark in firm)}
     otherwise = {f"{amount:.2f}" for amount, mark in marked if mark and mark not in _RAND_CODES}
     unmarked = said or (marks.pop() if len(marks) == 1 else "")
@@ -2751,7 +2751,6 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     # a revision, a section or a room ("Version R12.01").
     firm: set[str] = set()
     stray: set[int] = set()
-    apart: dict[str, int] = {}
     if any(mark in _RAND_CODES for *_found, mark in read):
         labelled = labelled_figures(text) | {_figure_start(m, 2) for m in in_cells}
         for match, group, _amount, mark in read:
@@ -2762,12 +2761,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
             at = _figure_start(match, group)
             if sign not in {"R", "RM"} or at in labelled:
                 firm.add(mark)
-            elif _WITH_THOUSANDS.search(match.group(group)):
-                # One "Unit R 1,250.00" says nothing of the sums with no mark; two do.
-                if apart.setdefault(mark, at) != at:
-                    firm.add(mark)
-            else:
-                stray.add(_figure_start(match, group))
+            elif not _WITH_THOUSANDS.search(match.group(group)):  # "Unit R 1,250.00" counts, but for itself alone
+                stray.add(at)
     for match, group, amount, mark in read:
         if _figure_start(match, group) not in stray:
             marked.append((amount, mark))

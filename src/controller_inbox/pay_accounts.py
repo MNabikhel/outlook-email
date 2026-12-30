@@ -254,7 +254,7 @@ _GIVEN_AS_NEW = when_used(
 _THE_NUMBER = when_used(r"(?:[*xX•]{2,12}[\s-]?)?\d{2,17}$")
 _YOURS = when_used(r"\byour\s+(?:[\w'-]+\s+){0,3}?(?:account|acct)\b", re.IGNORECASE)
 # A thank-you, a payment that is missing, one not to send, or a number only to be quoted asks for nothing to be paid there.
-_NO_ASK = when_used(r"\b(?:thank(?:s|\s+you)\s+(?:(?:very|so)\s+much\s+)?for|received|find\s+your|not\s+due|do\s+not|don'?t|quot(?:e|ing)|reference|billed)\b", re.IGNORECASE)
+_NO_ASK = when_used(r"\b(?:thank(?:s|\s+you)\s+(?:(?:very|so)\s+much\s+)?for|received|find\s+your|not\s+due|do\s+not|don'?t|quot(?:e|ing)|reference|billed|payments\s+continue|portal|(?:sign|log)(?:ged)?\s+in)\b", re.IGNORECASE)
 
 
 def _to_pay_elsewhere(upto: str, sentence: str) -> bool:

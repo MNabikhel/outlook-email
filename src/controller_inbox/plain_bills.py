@@ -34,9 +34,8 @@ _MARKED = (
     r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
     r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
 )
-# A sum never starts inside a longer figure: not after "1," of "1,20,000", nor, with no mark of its own, after the "1 " of
-# "R 1 200.00". "Bay R 2 $425" is $425.
-_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])(?:(?!\d)|" + "".join(rf"(?<!{mark}{gap}{digits}[ \u00a0\u202f])" for mark in ("R", "RM") for gap in ("", r"[ \u00a0]") for digits in (r"\d", r"\d\d", r"\d{3}")) + r")"
+# A sum never starts inside a longer figure: not after "1," of "1,20,000".
+_NOT_INSIDE = r"(?<!\d)(?<!\d[.,])"
 # With a dollar sign, cents or a thousands mark; or (after a word that says it is money) any whole number of dollars.
 _SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|" + _MARK + r"(?:" + _NUMBER + r")|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)(?![\d%]|[.,]\d|\s?(?:%|percent\b))"
 _ANY_SUM = _NOT_INSIDE + r"(?P<sum>" + _MARKED + r"|(?:" + _MARK + r")?(?:" + _NUMBER + r"))(?<!(?<![\d$.,])20[1-4]\d)(?<!(?<![\d$.,])\d)(?![\d%/:A-Za-z-]|[.,]\d|\s(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b|\s?(?:%|percent\b|days?\b|hours?\b|hrs?\b|weeks?\b|[ap]m\b|x\b|tons?\b|lots?\b|units?\b|items?\b|pcs\b|feet\b|ft\b|yards?\b|yds?\b|gal\w*\b|miles?\b|cases?\b|sq\b))"
@@ -92,6 +91,8 @@ _RATE_BEFORE = when_used(
 # A dash between words only sets the sum apart when no other sum came before it: "Gutters cleaned - $225". After one it takes
 # it off: "Lawn mowed $500. Coupon - $50".
 _SET_APART = when_used(r"[A-Za-z)!]\s-\s+$")
+# "Latte - $4. Pay at the counter", "your coupon - $10. Send it to a friend": a price or an offer.
+_AN_OFFER = when_used(r"\bcoupons?\b|\bis\s+on\s+us\b|\bto\s+a\s+friend\b|\bat\s+the\s+(?:counter|register|till|door)\b", re.IGNORECASE)
 _RATE_AFTER = when_used(
     r"^\s*(?:(?:/|per\b|each\b|apiece\b|ea\b|an?\s+(?:head|person|hour|day|week|month|year|yard|foot|ton|load|unit|piece|sheet|gallon|mile|lot|visit)\b|an?\s+(?:push|cut|mow|trip|drop|pull|plate|guest|night|bag|box|case|door|window|room|page|copy|seat|class|session|pallet|roll|bundle|square)\b|x\s?\d|late\s+(?:fee|charge)|(?:service|finance)\s+charge|deposit\b|retainer\b|credit\b|discount\b|off\b|deductible\b|limit\b|/hr)|"
     r"(?:was\s+)?(?:paid|received|credited|refunded|collected)\b)",
@@ -154,7 +155,7 @@ def _found(pattern: re.Pattern[str], text: str) -> list[float]:
             lead = ""
         # "The first payment of $900 is due": said to be owed, though a payment's sum mostly is one that was made.
         part = pattern is _OWED_AFTER and re.search(r"\bpayments?\s+(?:of|for)\s+$", lead, re.IGNORECASE)
-        taken_off = _RATE_BEFORE.search(lead) or (_SET_APART.search(lead) and _EVERY_SUM.search(text, 0, at))
+        taken_off = _RATE_BEFORE.search(lead) or (_SET_APART.search(lead) and (_EVERY_SUM.search(text, 0, at) or _AN_OFFER.search(text)))
         if value and (part or not taken_off) and not _RATE_AFTER.match(text[end : end + 40]):
             out.append(value)
     return out
@@ -340,7 +341,7 @@ _PAY_ME = when_used(
     r"\b(?:here(?:'s|\s+is)|this\s+is)\s+what(?:'s|\s+is)\s+(?:owed|due)\b|\bget\s+(?:that|this|it|me)\s+(?:out|paid|to\s+me|taken\s+care\s+of)\b|\bsquare\s+(?:up|with)\b|\bwe're\s+square\b|\bsettle\s+up\b|\b(?:no\s+rush|no\s+hurry|whenever\s+you)\b[^.\n]{0,40}|\btime\s+to\s+bill\b|"
     r"\b(?:put|drop|get|pick\s+up|(?:swing|come|stop)\s+by\s+for)\s+(?:(?:me|us)\s+)?(?:a|the|your|my|our)\s+(?:check|cheque|payment)\b|\bdrop\s+(?:it|that)\s+off\b|\bmake\s+(?:it|that|them)\s+out\s+to\b|\bmake\s+(?:(?:a|the|your|all)\s+)?(?:checks?|cheques?)\s+(?:out|payable|to)\b|\d\s+(?:total,?\s+)?please\b|(?:^|[.!]\s+)by\s+(?:the\s+)?" + _DAY + _JUST_THAT + r"|\blast\s+day\s+to\s+pay\b|"
     r"\b(?:mail|send|drop)\s+(?:that|it)\s+(?:to\s+(?:me|us)|over|along)\b|\b(?:get(?:ting)?|be)\s+paid\s+(?:by|before|this|next|on)\b|\b(?:bring|get)\s+(?:your|the|this)\s+(?:\w+\s+)?(?:account|membership|balance)\s+(?:current|up\s+to\s+date)\b|"
-    r"(?:^|[.!]\s+)due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)(?=[ \t]*(?:[.!\n]|$))|\b(?:rent|payment|balance|fee|dues|premium)\s+(?:is\s+)?due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)\b|\bpayable\s+with\s+(?:the|your)?\s*(?:[\w']+\s+){0,2}?(?:rent|payment|check)\b|\bplease\s+(?:include|add|put)\s+(?:it|this|that)\s+(?:with|in|on|to)\s+(?:the|your)\s+(?:[\w']+\s+){0,3}?(?:rent|payment|check)\b|"
+    r"(?:^|[.!]\s+)due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)(?=[ \t]*(?:[.!\n]|$))|\b(?:rent|payment|balance|fee|dues|premium)\s+(?:is\s+)?due\s+(?:on\s+)?the\s+(?:\d{1,2}(?:st|nd|rd|th)|first)\b|\bpayable\s+with\s+(?:the|your)?\s*(?:[\w']+\s+){0,2}?(?:rent|payment|check)\b|\bplease\s+(?:include|add|put)\s+(?:it|this|that)\s+(?:with|in|on|to)\s+(?:the|your)\s+(?:[\w']+\s+){0,3}?(?:rent|payment|check)\b(?!\s+(?:records?|reminders?|calendar|files?|receipts?|paperwork|roll)\b)|"
     r"\bplease\s+have\s+(?:a|the|your)\s+(?:check|cheque|payment)\s+(?:(?:for|of)\s+\$(?:[^.?!\n]|\.(?=\d)){0,40}?\bready\b|ready\s+(?:for\s+\$|(?:at|on|upon)\s+(?:delivery|pickup|arrival)\b))|"
     + _UNLESS_PAID + r"|\b(?:the\s+)?(?:usual|same|normal|regular)\s+terms\b|\bpayment\s+(?:to|via|through)\s+(?:my|our)\b|\boutstanding\s+since\b|\bdue\s+(?:me|us)\b|\b(?:not|n't)\s+(?:yet\s+)?(?:reached\s+us|arrived|come\s+in|been\s+received)\b|\bcheck\s+run\b|\bnow\s+payable\b|"
     r"\b(?:please|pls|kindly|if|can|could)\b[^.?!\n]{0,60}?\b(?:payment|pay)\s+run\b|\b(?:can|could|need)\b[^.?!\n]{0,30}?\bw(?:ith|/)?\s+(?:the|your|this\s+week's)\s+(?:[\w']+\s+){0,2}checks\b|\b(?:please|kindly|(?:would|could|can)\s+you)\s+(?:please\s+|kindly\s+)?(?:arrange\s+(?:for\s+)?(?:the\s+)?payment|(?:cut|write)\s+(?:(?:me|us)\s+)?(?:that|this)\s+check)\b|"

@@ -23,6 +23,7 @@ def owed(body, subject="Hi"):
     ("Replaced the two ballasts (hall and office) - $180. Please mail a check.", 180),
     ("Pumped the tank at Bay R 2 $425. Please pay.", 425),
     ("Rekeyed Unit R 12 $425. Please pay.", 425),
+    ("Snow push, Lot R 1 250.00\nPlease mail a check.", 250),
     ("Cleared the drain behind RM 101 $425. Please pay.", 425),
 ])
 def test_a_dash_before_the_sum_is_not_a_minus(body, amount):
@@ -275,3 +276,26 @@ def test_a_handle_beside_the_sum_or_an_ask_still_asks(body, amount):
 ])
 def test_a_vendor_drawing_its_own_payment_owes_you_nothing(body):
     assert not who_owes.owed_to_you("Invoice 2001", body)
+
+
+@pytest.mark.parametrize("body, amount", [
+    ("We wired payment for your invoice 12. Here's ours: Invoice 90, $5,400.00, due 10/15.", 5400),
+    ("We mailed a check for your invoice 12 on Friday.\n\nInvoice 90\nHauling, September: $5,400.00\nDue October 15", 5400),
+    ("I sent the check for your invoice 12 yesterday. The hauling we did for you comes to $275.00, due October 5.", 275),
+    ("I mailed payment for your invoice 12. My fee for the training is $330.00; a check by October 9 works.", 330),
+    ("Thank you. We sent payment for your invoice 7. Attached is our invoice 55 for $900.00 due October 9.", 900),
+])
+def test_a_bill_beside_news_of_a_payment_is_still_a_bill(store, settings, body, amount):
+    drop(store, settings, eml("Our invoice", body))
+    assert [bill["amount"] for bill in rows(store, settings)] == [amount]
+
+
+@pytest.mark.parametrize("body", [
+    "This week: Latte - $4. Pay at the counter.",
+    "Your loyalty coupon - $10. Please send it to a friend!",
+    "Lunch is on us - $12 value. Please send it to a friend.",
+    "The $35 key fee was waived. Please include this with your rent records.",
+    "The pool party is Saturday. Please include it with your rent reminder calendar. It costs $5 at the door.",
+])
+def test_an_offer_or_a_notice_is_no_bill(body):
+    assert owed(body) is None

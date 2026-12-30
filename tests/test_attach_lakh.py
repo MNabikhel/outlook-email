@@ -161,7 +161,7 @@ def test_a_bill_said_in_words_shows_the_whole_sum(words, amount):
     assert bill is not None and bill.amount == amount
 
 
-@pytest.mark.parametrize("words", ["Please pay $1,20,000 by October 30.", "Please pay R 1 200.00 by October 30.", "Please remit R 450.00."])
+@pytest.mark.parametrize("words", ["Please pay $1,20,000 by October 30.", "Please remit R 450.00."])
 def test_a_sum_that_cannot_be_read_whole_is_not_shown_in_part(words):
     assert plain_bills.in_mail("Work", words, colleague=False, as_of=DAY) is None
 
@@ -175,8 +175,10 @@ def test_the_point_of_rs_is_no_decimal_point():
 def test_one_unit_r_makes_no_bill_a_rand_bill():
     found = extract_fields("Rent Unit R 1,250.00\nLate fee 50.00\nTotal due: 1,300.00\n", as_of=DAY)
     assert found.payable == 1300.0 and found.currency_of(1300.0) != "ZAR"
-    rand = extract_fields("Labour R 1,250.00\nParts R 2,000.00\nTotal due: 3,250.00\n", as_of=DAY)
-    assert rand.currency_of(3250.0) == "ZAR"
+    parts = extract_fields("Parts R 1,250.00 series and RM 1,300.00 series.\nParts R 1,350.00.\nAmount due: 962.00\n", as_of=DAY)
+    assert parts.payable == 962.0 and parts.currency_of(962.0) not in {"ZAR", "MYR"}
+    rand = extract_fields("Labour 1,250.00\nTotal due: R 3,250.00\n", as_of=DAY)
+    assert rand.currency_of(3250.0) == rand.currency_of(1250.0) == "ZAR"
 
 
 def test_a_release_number_beside_the_word_invoice_is_no_sum():
