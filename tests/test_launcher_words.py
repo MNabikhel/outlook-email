@@ -4,6 +4,7 @@ command to type and no raw error lines."""
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import shutil
 import sqlite3
@@ -313,3 +314,23 @@ def test_another_persons_set_up_is_never_asked_to_be_made_again(launch, monkeypa
     project.write_text(project.read_text(encoding="utf-8").replace("fastapi>=0.1", "surely-not-installed>=1"), encoding="utf-8")
     launch.install_works = False
     assert launch.ensure_packages() == 1
+
+
+def test_the_launcher_window_shows_no_error_lines_of_a_file_it_couldnt_read(settings, monkeypatch, capsys, tmp_path):
+    """A damaged .msg file printed fifty lines of Python into the window: the plain sentence stays, the rest is kept."""
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    settings.ensure_data_dir()
+    bad = settings.inbox_incoming / "book.msg"
+    bad.write_bytes(b"PK\x03\x04junk")
+    os.utime(bad, (1, 1))
+    logger = logging.getLogger("controller_inbox")
+    before = list(logger.handlers)
+    last = logging.lastResort
+    assert cli.main(["run", "--no-serve", "--no-browser"]) == 0
+    shown = capsys.readouterr()
+    assert "Could not read book.msg" in shown.out
+    assert "Traceback" not in shown.out + shown.err
+    kept = (settings.data_dir / "problems.log").read_text(encoding="utf-8")
+    assert "Couldn't read book.msg" in kept and "Traceback" in kept
+    assert logger.handlers == before and logging.lastResort is last
