@@ -132,6 +132,7 @@ _BOARDS = memo.LRU(12)
 _SHARED = memo.LRU(2)
 _NEAR = memo.LRU(2)
 _COPIES = memo.LRU(4)
+_LATELY = memo.LRU(4)
 _ONE_BILL = memo.LRU(8_000)
 _WORKING = threading.RLock()
 
@@ -1755,7 +1756,18 @@ def _mark_replaced(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> 
 
 def lately(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     """The bills whose email was marked done in the last days, the last first, each to put back, and ``said``: how far
-    back they go. None of held mail, and none that was marked not a bill."""
+    back they go. None of held mail, and none that was marked not a bill. Kept as the page itself is (``board``)."""
+    word, settings = store.bills_word()[0], settings.model_copy()  # as in ``_kept``
+    key = (word, str(store.path), today, company.ours(store, settings), str(settings.tz), settings.model_dump_json())
+    kept = _LATELY.get(key) if word else None
+    if kept is None:
+        kept = pickle.dumps(_lately(store, settings, today), pickle.HIGHEST_PROTOCOL)
+        if word:
+            _LATELY.put(key, kept)
+    return pickle.loads(kept)
+
+
+def _lately(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     first = today - timedelta(days=LATELY_DAYS)
     since = datetime.combine(first, time.min, settings.tz).astimezone(timezone.utc).isoformat(timespec="seconds")
     done = store.done_bills_since(since, MOST_LATELY + 1)
@@ -2166,12 +2178,21 @@ def vendor_named(theirs: list[dict[str, Any]]) -> str:
     return max(names, key=names.count) if names else ""
 
 
-def vendor_said(theirs: list[dict[str, Any]], every: list[list[dict[str, Any]]]) -> str:
-    """The name of one of the vendors in ``every``, with where its mail is from when another there has the same."""
+def _by_name(every: list[list[dict[str, Any]]]) -> dict[str, set[str]]:
+    """The vendors that go by each name."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for theirs in every:
+        found[vendors.plain(vendor_named(theirs))].add(theirs[0]["vendor_key"])
+    return found
+
+
+def vendor_said(theirs: list[dict[str, Any]], every: list[list[dict[str, Any]]], names: dict[str, set[str]] | None = None) -> str:
+    """The name of one of the vendors in ``every``, with where its mail is from when another there has the same.
+    ``names``: ``_by_name(every)``, for whoever asks it of all of them."""
     name, key = vendor_named(theirs), theirs[0]["vendor_key"]
     if not name or not key:
         return name or theirs[0]["vendor"]
-    twins = any(other[0]["vendor_key"] != key and vendors.plain(vendor_named(other)) == vendors.plain(name) for other in every)
+    twins = (_by_name(every) if names is None else names).get(vendors.plain(name), set()) - {key}
     return f"{name} ({vendors.where(key)})" if twins else name
 
 
@@ -2181,13 +2202,13 @@ def owed_to(found: dict[str, Any]) -> list[dict[str, Any]]:
     rows = [bill for group in found["groups"] for bill in group["bills"] if is_owed(bill)]
     often = Counter(bill["currency"] for bill in rows if bill["amount"] is not None)
     every = by_vendor(rows)
-    said = []
+    said, names = [], _by_name(every)
     for theirs in every:
         read = [bill for bill in theirs if bill["amount"] is not None]
         most = min((bill["currency"] for bill in read), key=lambda one: (-often[one], one), default="")
         dated = sorted((bill for bill in theirs if bill["due"]), key=lambda bill: bill["due"])
         said.append({
-            "name": vendor_said(theirs, every), "key": theirs[0]["vendor_key"], "id": (dated or theirs)[0]["id"],
+            "name": vendor_said(theirs, every, names), "key": theirs[0]["vendor_key"], "id": (dated or theirs)[0]["id"],
             "count": len(theirs), "totals": totals(theirs), "unread": len(theirs) - len(read),
             "due_label": dated[0]["due_label"] if dated else "", "late": any(bill["group"] == "overdue" for bill in theirs),
             "check": any(bill["caution"] or bill["warned"] for bill in theirs),

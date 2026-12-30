@@ -20,6 +20,7 @@ def _forget():
     bills._BOARDS.clear()
     bills._SHARED.clear()
     bills._NEAR.clear()
+    bills._LATELY.clear()
 
 
 def _some_mail(store, settings):
@@ -130,6 +131,18 @@ def test_and_after_a_change_to_the_rarer_bills(store, settings):
     # Each step but those that take one back shows another page than the one before: none is a change that says nothing.
     assert sum(one != other for one, other in zip(seen, seen[1:])) >= 14
     assert "they received KWD 10.125" in seen[11]
+
+
+def test_what_was_marked_done_lately_is_read_once(store, settings, monkeypatch):
+    _some_mail(store, settings)
+    services.mark_done(store, "bill-HS-77", True)
+    first, read = bills.lately(store, settings, TODAY), []
+    real = store.get_emails
+    monkeypatch.setattr(store, "get_emails", lambda *args, **more: read.append(1) or real(*args, **more))
+    first["bills"][0]["vendor"] = "changed by whoever asked"
+    assert [bill["vendor"] for bill in bills.lately(store, settings, TODAY)["bills"]] == ["Harbor Supply"] and not read
+    services.mark_done(store, "bill-HS-77", False)
+    assert bills.lately(store, settings, TODAY)["bills"] == []
 
 
 def test_no_text_that_names_a_currency_in_thousandths_is_passed_over():
