@@ -319,7 +319,13 @@ def _drafted(it: Asked) -> Told | None:
     rest = text[found.end():].strip()
     verb = found[0].lower()
     then = Asked(it.store, it.settings, it.day, text, it.opened, before, it.earlier)
-    whom, says, asks = _parts(rest, verb)
+    whom, says, asks = _both_parts(*_parts(rest, verb))
+    if any(_MORE_TO_DO.search(one) for one in (says, asks, whom)):
+        return None  # a letter can't do that part, and it isn't for its reader
+    if not says and not asks and re.search(r",\s*\w+\s+\w+", rest):
+        return None  # something more was asked than whom it goes to
+    if re.match(r"(?:her|him|them|he|she|they)\b(?=\W+\w)", whom, _I):
+        return None  # more than whom it goes to was read into that
     named = _look_for_person(then, whom)
     where = "" if says and not whom and (says == rest or rest.lower().startswith("that ")) else rest[: min((found_at.start() for found_at in (_SAYS.search(rest), _ASKS.search(rest)) if found_at), default=len(rest))]
     emails = [] if named is not None else _which_to_answer(then, where, whom)
@@ -332,6 +338,9 @@ def _drafted(it: Asked) -> Told | None:
 
             most = max(len(_found_in(email, about)) for email in emails)
             emails = [email for email in emails if len(_found_in(email, about)) == most]
+        if len(people := _people(emails)) > 1:
+            lines = [f"- {_about(email, n)}" for n, email in enumerate(people[:6], start=1)]
+            return Told("\n".join([f"Which of them? {len(people)} people here fit “{whom.strip()}”, so nothing is drafted yet. Say the whole name, or open the email it is about:", *lines]), people[:6])
         emails = [_to_answer(emails)]
     elif not emails and whom and (stands_on := _which(Asked(it.store, it.settings, it.day, "it", it.opened, before))):
         emails, outsider = stands_on[:1], whom  # "a note to our tax guy about it"
@@ -352,6 +361,12 @@ def _parts(rest: str, verb: str) -> tuple[str, str, str]:
         return "", rest, ""  # "reply yes"
     if told := re.match(r"(?:and\s+(?:say|tell\s+(?:her|him|them))\s+)?that\s+(?=(?:the|i|we|it|you|she|he|they|our|my|your|everything|i['’]\w+|we['’]\w+|it['’]s|ill|its)\b)(?P<says>.+)$", rest, _I):
         return "", told["says"], ""  # "write back that it will be done"
+    if to_them := re.match(r"(?:back\s+)?(?:to\s+)?(?:her|him|them)\s+(?:back\s+)?that\s+(?P<says>\S.*)$", rest, _I):
+        return "", to_them["says"], ""  # "reply to her that I'll send it Friday"
+    if (comma := re.match(r"(?:back\s+)?(?:to\s+)?(?P<who>[\w&'’. -]{2,40}?)(?:\s+back)?,\s+(?P<says>(?!(?:and\s+)?(?:asking|ask|about|re|regarding|that|to|for|with|please|cc)\b)\S.*)$", rest, _I)) and not re.search(
+            r"\b(?:tell|let|ask|remind)\s*$", verb) and not _SAYS.search(comma["who"]) and not _ASKS.search(comma["who"]) and not _ON.search(comma["who"]) and _person_words(comma["who"]):
+        said = re.sub(r"^(?:and\s+)?(?:say(?:ing)?|tell(?:ing)?\s+(?:her|him|them)|let(?:ting)?\s+(?:her|him|them)\s+know)\b[:,]?\s+(?:that\s+)?", "", comma["says"], flags=_I)
+        return comma["who"], said, ""  # "write back to Maya, it will be Thursday"
     if colon := re.match(r"(?P<who>[^:,.?!]{1,60}):\s+(?P<says>\S.*)$", rest):  # "write back to Maya: I'll have it Thursday"
         return re.sub(r"^(?:back\s+)?to\s+|\s+back$", "", colon["who"], flags=_I).strip(), colon["says"], ""
     if re.search(r"\b(?:tell|let|ask|remind|e-?mail|message|send)\s*$", verb) and not re.search(r"\b(?:draft|write|compose|prepare|type|word|make|give|need|together)\b", verb):
@@ -386,6 +401,34 @@ def _parts(rest: str, verb: str) -> tuple[str, str, str]:
     return re.sub(r"\s+back$", "", whom, flags=_I), says.strip(), asks.strip()
 
 
+# "Approved and cc Priya", "...but keep it polite": told to whoever writes the letter.
+_MORE_TO_DO = when_used(r"(?:\b(?:and|but|also|then)\s+|,\s*)(?:please\s+)?(?:b?cc|attach|forward|mark|schedule|translate|(?:keep|make|sign)\s+it|remind\s+me|copy\s+(?!of\b)\w+)\b", _I)
+_THEN_ASK = when_used(r"[,;.]?\s*(?:\b(?:but|and|also|then|plus)\s+)+(?:please\s+)?(?:ask(?:ing)?|request(?:ing)?)\b\s*(?:(?:her|him|them)\s+)?(?P<asks>.+)$", _I)
+_THEN_SAY = when_used(r"[,;.]?\s*\b(?:and|but|also)\s+(?:also\s+)?(?:say(?:ing)?|tell(?:ing)?\s+(?:her|him|them)|let(?:ting)?\s+(?:her|him|them)\s+know)\s+(?:that\s+)?(?P<says>.+)$", _I)
+_WHOM_AND_YES = when_used(r"^(?P<who>.+?)[,:]?\s+(?P<says>(?:(?:it['’]?s|that\s+it['’]?s|that\s+is)\s+)?(?:not\s+approved|approved|rejected|declined|yes|okay|ok|sure|received|got\s+it|sounds\s+good|thanks|thank\s+you)\b.*?)(?:[,;]?\s+(?:but|and|also))*$", _I)
+
+
+def _both_parts(whom: str, says: str, asks: str) -> tuple[str, str, str]:
+    """ "Approved but ask for the receipt" says one thing and asks another: both are kept."""
+    if not says and (found := _WHOM_AND_YES.match(whom)):
+        whom, says = found["who"], found["says"]
+    if says and not asks and (found := _THEN_ASK.search(says)):
+        says, asks = says[: found.start()], found["asks"]
+        if not re.match(r"(?:for|to|if|whether|when|about|why|where)\b", asks, _I):
+            asks = f"for {asks}"
+    elif asks and not says and (found := _THEN_SAY.search(asks)):
+        asks, says = asks[: found.start()], found["says"]
+    return whom, says.strip(), asks.strip()
+
+
+def _people(emails: list[EmailRecord]) -> list[EmailRecord]:
+    """The newest email of each person among these."""
+    each: dict[str, EmailRecord] = {}
+    for email in sorted(emails, key=lambda email: email.received_at or "", reverse=True):
+        each.setdefault((email.sender_name or email.sender_email).strip().lower(), email)
+    return list(each.values())
+
+
 def _person_words(whom: str) -> list[str]:
     return [word for word in re.findall(r"[\w&-]+", re.sub(r"['’]s\b", "", whom.lower())) if word not in _NOT_A_PERSON and word not in _PLACES and word not in {"one", "email"}]
 
@@ -401,6 +444,8 @@ def _look_for_person(it: Asked, whom: str) -> list[EmailRecord] | None:
     words = _person_words(whom)
     if not words:
         return None
+    if it.opened is not None and all(_has_term(_spaced(f"{it.opened.sender_name} {it.opened.sender_email}"), word) for word in words):
+        return [it.opened]
     found = [email for email in it.store.search_ranked(words, limit=20) if all(_has_term(_spaced(f"{email.sender_name} {email.sender_email}"), word) for word in words)]
     if it.opened is not None and it.opened.id in {email.id for email in found}:
         return [it.opened]
@@ -435,15 +480,51 @@ def _as_written(words: str) -> str:
                         (r"\bcant\b", "can't"), (r"\bdont\b", "don't"), (r"\bwont\b", "won't"), (r"\bu\b", "you"), (r"\bwell\s+(?=have|send|get|pay|do|be)\b", "we'll ")):
         text = re.sub(typed, real, text, flags=_I)
     text = re.sub(r"\b(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b", lambda match: match[1].capitalize(), text)
+    if text.endswith("?") and not _IS_A_QUESTION.search(text):
+        text = text.rstrip("? ")  # the mark was of "could you draft a note saying ...?"
     return f"{text[:1].upper()}{text[1:]}{'' if text.endswith(('?', '!')) else '.'}" if text else ""
+
+
+# The last sentence of what was typed asks something itself: "is the file ready?".
+_IS_A_QUESTION = when_used(r"(?:^|[.!?;]\s+|\b(?:and|but|so)\s+)(?:can|could|would|should|will|do|does|did|is|are|was|were|has|have|may|when|what|where|who|why|how|which|any)\s+[^.!?;]+\?+$", _I)
+_VERB_FOR_YOU = {"needs": "need", "wants": "want"}
+
+
+def _to_reader(it: Asked, email: EmailRecord, words: str) -> str | None:
+    """What was typed about the person, said to them: "the numbers to her" is "the numbers to you". As typed when somebody
+    else is named too, whom "her" may be. None when it can't be turned with certainty."""
+    if not re.search(r"\b(?:she|he|her|him|hers|his|herself|himself)\b", words, _I):
+        return words
+    from controller_inbox.assistant import _has_term, _spaced
+
+    own = _spaced(f"{email.sender_name} {email.sender_email}")
+    for word in re.findall(r"[A-Za-z][\w'’-]{2,}", words):
+        if _has_term(own, word.lower()) or re.fullmatch(r"(?:i['’]\w+|\w+day|jan\w*|feb\w*|march|april|may|june|july|aug\w*|sep\w*|oct\w*|nov\w*|dec\w*|her|him|his|hers|she|he|the|and|will|have)", word, _I):
+            continue
+        if word[:1].isupper() and not word.isupper() and not words.startswith(word):
+            return words
+        if any(_has_term(_spaced(one.sender_name), word.lower()) for one in it.store.search_ranked([word.lower()], limit=20)):
+            return words
+    if re.search(r"\b(?:she|he)\b", words, _I) and re.search(r"\b(?:her|him)\b", words, _I) or re.search(
+            r"\b(?:to|with|from|by|ask(?:ed)?|tell|told|call(?:ed)?|gave)\s+(?!(?:the|an?|my|our|your|you|this|that|it|her|him|his|me|us|them|all|do|go|be|get|send|pay|see|have|make|give)\b)[a-z]+\s+(?:and|but|about|for|then|so)\b", words, _I):
+        return None  # somebody else may be meant
+    # "She can", "when she needs it": her. "He said no", "and he will": who knows.
+    text = re.sub(r"(^|\b(?:when|if|that|what|whatever|whenever|once|before|until|after|whether|how|anything|everything|as\s+soon\s+as)\s+)(?:she|he)\s+(can|could|should|will|would|needs|wants)\b",
+                  lambda found: f"{found[1]}you {_VERB_FOR_YOU.get(found[2].lower(), found[2])}", words, flags=_I)
+    text = re.sub(r"\bhim\b", "you", text, flags=_I)
+    text = re.sub(r"\bher\b(?=\s*(?:$|[.,;!?]|(?:by|on|at|in|to|for|from|with|before|after|until|when|once|as|and|but|or|if|about|today|tomorrow|tonight|later|soon|this|next|first|early|now|then|again|directly|back|the|a|an|it|over|mon|tues?|wed\w*|thurs?|fri|\w+day)\b))", "you", text, flags=_I)
+    text = re.sub(r"\b(?:her|his)\b(?=\s+[a-z])", "your", text, flags=_I)
+    return None if re.search(r"\b(?:she|he|her|him|hers|his|herself|himself)\b", text, _I) else text
 
 
 def _asking(asks: str) -> str:
     how, _, what = asks.partition(" ")
-    what = _as_written(what).rstrip(".")
+    what = _as_written(what).rstrip(".?")
     if not what:
         return ""
     what = what if what.startswith(("I ", "I'")) else what[:1].lower() + what[1:]
+    if how.lower() == "for" and _IS_A_QUESTION.search(f"{what}?"):
+        return f"{what[:1].upper()}{what[1:]}?"  # "asking is the total right?"
     if how.lower() == "for":
         return f"Could you please send {what}?"
     if how.lower() == "to":
@@ -456,12 +537,17 @@ def _asking(asks: str) -> str:
 _NOT_SENT = "Nothing is sent. Copy it, or open the email and press **Draft reply** to change it."
 
 
-def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str, *, shorter: bool, warmer: bool, formal: bool) -> Told:
+def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str, *, shorter: bool, warmer: bool, formal: bool) -> Told | None:
     from controller_inbox.assistant import _JUST_YES, CALL_FIRST_NOTE, _first_name, _unworded, draft_reply
 
     if attachments_locked(email):
         return Told(f"No reply is drafted to this one [1]: it is held as possible payment fraud.\n\n{draft_reply(it.settings, email, store=it.store, today=it.day)['text']}", [_unworded(email)])
-    yes = bool(says) and _JUST_YES.fullmatch(says.strip()) is not None
+    if not outsider:
+        says_, asks_ = _to_reader(it, email, says), _to_reader(it, email, asks)
+        if says_ is None or asks_ is None:
+            return None
+        says, asks = says_, asks_
+    yes = bool(says) and _JUST_YES.fullmatch(says.strip(" .,;!")) is not None
     if outsider:
         when = clock.day_words(_due(email), it.day) if _due(email) else ""
         name = _person_words(outsider)
@@ -469,7 +555,7 @@ def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str
         facts = [f"We received this from {_name(email)}: {email.titled}."]
         facts += [f"The amount in it is {fmt_money(email.extracted.amounts[0])}."] if len(email.extracted.amounts) == 1 else []
         facts += [f"It needs an answer by {when}, {_due(email)[:4]}."] if when else []
-        ask = _as_written(says) or _asking(asks) or "Could you take a look and tell me how you would like to answer it?"
+        ask = " ".join(one for one in (_as_written(says), _asking(asks)) if one) or "Could you take a look and tell me how you would like to answer it?"
         text = f"Hi {outsider.strip() if known else '[name]'},\n\n{' '.join(facts)}\n\n{ask}\n\nBest,\n[Your name]"
         return Told(f"A draft to {outsider.strip()} about {_about(email)}. Nothing is sent: copy it into a new email.\n\n{_dressed(text, shorter, warmer, formal)}", [email])
     made = draft_reply(it.settings, email, store=it.store, today=it.day)
@@ -485,14 +571,14 @@ def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str
             amount = fmt_money(email.extracted.amounts[0]) if len(email.extracted.amounts) == 1 and email.category == DocumentType.EXPENSE_REPORT else ""
             what = re.sub(r"^\s*(?:re|fw|fwd)\s*:\s*", "", email.titled, flags=_I)
             what = re.sub(r"\s+for\s+approval\b|^approval\s+(?:needed|request(?:ed)?)\s*:?\s*", "", what, flags=_I)
-            middle = f"Approved: {what}{f' ({amount})' if amount and amount not in what else ''}. Thanks for sending it."
-        elif "missing_attachment" in email.flags and not says:
+            middle = f"Approved: {what}{f' ({amount})' if amount and amount not in what else ''}. Thanks for sending it.{f' {_asking(asks)}' if asks else ''}"
+        elif "missing_attachment" in email.flags and not says and (not asks or re.search(r"\b(?:invoice|bill|attachment|attached|file|pdf|resend|again|it)\b", asks, _I) and not re.search(r"\b(?:and|also|plus|w-?9|credit|statement)\b|\d", asks, _I)):
             for_what = [fmt_money(email.extracted.payable)] if email.extracted.payable else []
             for_what += [f"due {clock.day_words(email.due_day, it.day)}"] if email.due_day else []
             what = ("the invoice" if email.category == DocumentType.AP_INVOICE else "a file") + " is attached" + (f" ({', '.join(for_what)})" if for_what else "")
             middle = f"Your email says that {what}, but no file came with it. Could you please send it again?"
-        elif says and not yes:
-            middle = _as_written(says)
+        elif says and (asks or not yes):
+            middle = " ".join(one for one in (_as_written(says), _asking(asks)) if one)
         elif asks:
             middle = _asking(asks)
         if middle:
@@ -506,13 +592,17 @@ def _draft_of(it: Asked, email: EmailRecord, says: str, asks: str, outsider: str
     return Told(f"A draft to **{_name(email)}** about **{email.titled}** [1]. {note}{_NOT_SENT}\n\n{_dressed(text, shorter, warmer, formal)}", [email])
 
 
+_PLEASANT = when_used(r"(?:(?:many\s+)?thanks|thank\s+you|i?\s*hope\s+you|have\s+a|let\s+me\s+know\s+if|please\s+let\s+me\s+know\s+if|looking\s+forward|happy\s+to|feel\s+free)\b(?![^?]*(?:\d|\?|\bbut\b|day\b))", _I)
+
+
 def _dressed(text: str, shorter: bool, warmer: bool, formal: bool) -> str:
     if shorter:
         text = re.sub(r"\n\n\([^)]*\)(?=\n)", "", text)
         hello, _, rest = text.partition("\n\n")
         body, _, _end = rest.rpartition("\n\nBest,")
         sentences = re.split(r"(?<=[.!?])\s+", " ".join((body or rest).split()))
-        kept = next((one for one in sentences if len(one.split()) > 3), sentences[0])
+        # Only the pleasantries go: every request, day and amount stays.
+        kept = " ".join(one for one in sentences if not _PLEASANT.match(one)) or sentences[0]
         text = f"{hello}\n\n{kept}\n\n[Your name]"
     if warmer:
         hello, _, rest = text.partition("\n\n")

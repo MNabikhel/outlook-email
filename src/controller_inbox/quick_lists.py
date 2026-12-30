@@ -31,6 +31,7 @@ from controller_inbox.quick_asks import (
     _open_tasks,
     _quote,
     _rows,
+    _said_somewhere,
     _sentences,
     _texts,
     _which,
@@ -73,9 +74,35 @@ def _leaves(it: Asked) -> str:
     return " ".join(out)
 
 
+# The words such a question is made of, in any order. One word more, a name or a day, and it is about the mail.
+_PLAIN_WORDS = frozenset("""
+    is are does do did will would can could has have any all some of my our the a an this that it you your closedesk app program tool chat e-mail e-mails email emails mail mails inbox data information info files attachments messages
+    message stuff get gets getting got go goes going be been being ever actually really just also even still sent send sends sending upload uploads uploaded uploading share shared shares sharing leave leaves leaving stored store
+    stores kept saved to into in on off up out over with cloud internet web online anywhere somewhere outside else anyone anybody other people third party parties company companies microsoft google openai chatgpt server servers ai
+    computer laptop machine pc or and for me us delete deletes deleting remove move moves forward archive reply answer change changes edit touch them they outlook automatically by itself yourself own from here if when used train trained
+    please hey hi so ok wait um not don't dont doesn't doesnt never no yes know want make sure tell
+""".split())
+_OURS_OUT = when_used(r"\b(?:my|our)\s+(?:\w+\s+)?(?:data|e-?mails?|mails?|inbox|information|info|files|attachments|messages|stuff)\b[^.!]*\b(?:cloud|internet|web|online|openai|chatgpt|google|microsoft|servers?|anyone|anybody|other\s+people|outside|third\s+part(?:y|ies)|(?:off|leaves?|leaving)\s+(?:(?:my|this|the)\s+)?(?:computer|laptop|pc|machine))\b", _I)
+_YOU_ACT = when_used(rf"^\W*(?:(?:hey|hi|so|ok|wait|um|please)\W+)*(?:can|could|do|does|will|would)\s+{_YOU}\b", _I)
+_ACTS = when_used(r"\b(?:send|delete|remove|move|forward|archive|reply|answer|change|edit|touch)\b", _I)
+
+
+def _in_other_words(question: str) -> str:
+    """ "Does any of my email get sent to the cloud", "can you send emails for me or delete them"."""
+    words = [word.lower() for word in re.findall(r"[\w'’-]+", question)]
+    if len(words) > 20 or any(word.replace("’", "'") not in _PLAIN_WORDS for word in words):
+        return ""
+    if _OURS_OUT.search(question) and re.search(r"\b(?:is|are|does|do|did|will|would|can|could|has|have)\b", question, _I) and not re.search(r"\bfrom\b", question, _I):
+        return "private"
+    if _YOU_ACT.match(question) and _ACTS.search(question) and re.search(r"\b(?:e-?mails|mails?|messages|outlook|inbox)\b", question, _I):
+        acts = {word.lower() for word in _ACTS.findall(question)}
+        return "acts" if len(acts) > 1 else "send" if acts <= {"send", "reply", "answer"} else "acts"
+    return ""
+
+
 def about_closedesk(it: Asked) -> Told | None:
     """What the chat and CloseDesk do and don't do, as docs/SECURITY.md and the README have it."""
-    kind = next((kind for kind, pattern in _ABOUT_IT if pattern.match(it.question)), "")
+    kind = next((kind for kind, pattern in _ABOUT_IT if pattern.match(it.question)), "") or _in_other_words(it.question)
     if not kind or kind == "private" and it.opened is not None and re.search(r"\b(?:this|it|the)\s+(?:e-?mail|message|safe|file)", it.question, _I):
         return None
     if kind == "does":
@@ -86,6 +113,8 @@ def about_closedesk(it: Asked) -> Told | None:
             "- **Look up:** an amount, a date or a row in an email or its file.\n"
             "- **Draft:** a short reply for you to copy and send.\n"
             "I can't send mail, pay, approve or change anything in Outlook. Try *what's due this week*, *bills over $5,000* or *draft a reply to Maya*.")
+    if kind == "acts":
+        return Told("**No.** CloseDesk only reads Outlook: it never sends, deletes, moves or changes mail there. I can write a draft (*draft a reply to Maya*); you copy it and send it from Outlook.")
     if kind == "send":
         if (it.before or it.opened is not None) and re.search(r"\b(?:them|an?|the|this|these|those)\b", it.question, _I):
             return None  # a draft for the emails at hand
@@ -457,6 +486,118 @@ def of_the_last(it: Asked) -> Told | None:
     return Told(f"**{fmt_money(before + amount)}**: {totals[0]} for the {'bill' if len(rows) == 1 else f'{len(rows)} bills'} before {cited}, plus {fmt_money(amount)} for {_about(more[0], n)}.{note}", [*emails, more[0]])
 
 
+_ADD_THEM = _whole(r"(?:(?:please|now|then|can\s+you|could\s+you)\s+)*(?:add|sum|total|tally|tot)\s+(?:(?:them|those|these|that|it|the\s+(?:bills|invoices|amounts|numbers))\s*)?(?:all\s*)?(?:up|together)?(?:\s+(?:all|together|for\s+(?:me|us)))*",
+                  r"what(?:\s+(?:do|does|would)\s+(?:they|those|these|it|that)(?:\s+all)?)\s+(?:add\s+up|come|total|sum|amount)(?:\s+(?:up|out))?(?:\s+to)?(?:\s+(?:all\s+)?together)?", r"how\s+much\s+(?:is|are)\s+(?:that|they|those|these|it)\s+(?:all\s+)?(?:together|in\s+(?:all|total)|altogether)")
+
+
+def add_them_up(it: Asked) -> Told | None:
+    """The bills listed last, added up: those of the last answer, or of the list before one bill was picked from it."""
+    if it.opened is not None or not _ADD_THEM.match(it.question):
+        return None
+    owed = {bill["id"]: bill for bill in _rows(it) if bills.is_owed(bill)}
+    for ids in [it.before, *(ids for _question, ids in reversed(it.earlier))]:
+        rows = [bill for bill in _rows(it) if bill["id"] in set(ids) and bills.is_owed(bill)]
+        others = [email for one, email in it.store.get_emails([one for one in ids if one not in owed]).items() if one not in owed]
+        # A copy of a bill in the list is counted with it. Anything else in it was no list of bills.
+        if any("duplicate_invoice" not in email.flags or attachments_locked(email) for email in others) or not rows:
+            return None
+        if len(rows) == 1:
+            continue
+        if any(bill["amount"] is None for bill in rows) or len(totals := bills.totals(rows)) != 1:
+            return None
+        emails, numbers = _cited(it, rows)
+        copies = " A copy is counted once." if others else ""
+        return Told("\n".join([f"They add up to {totals[0]}, {len(rows)} bills in all.{copies}", *(f"- {_bill_said(bill, numbers[bill['id']], it.day)}" for bill in rows)]), emails)
+    return None
+
+
+# Somebody by what they do ----------------------------------------------------------------------------------------------------------
+
+_ROLES = {"auditor": ("auditor", "audit"), "auditors": ("auditor", "audit"), "accountant": ("accountant",), "bookkeeper": ("bookkeeper",), "controller": ("controller",), "recruiter": ("recruiter", "recruiting"), "lawyer": ("lawyer", "attorney"),
+          "attorney": ("attorney", "lawyer"), "landlord": ("landlord",), "banker": ("banker",), "manager": ("manager",), "assistant": ("assistant",), "treasurer": ("treasurer", "treasury"), "analyst": ("analyst",), "buyer": ("buyer", "purchasing")}
+_WHO_IS = _whole(rf"(?:who(?:['’]?s|\s+(?:is|was|are|were))|what(?:['’]?s|\s+is)\s+the\s+name\s+of)\s+(?:the|our|that|this)\s+(?P<role>{'|'.join(_ROLES)})(?:(?:\s+(?:that|who|which))?\s+(?:(?:just|has|have)\s+)*(?:e-?mailed|wrote|written|contacted|messaged|asked|sent|reached\s+out|is\s+(?:e-?mailing|asking|writing))\b[\w\s]{{0,30}})?",)
+
+
+def by_role(it: Asked) -> Told | None:
+    """ "Who's the auditor that emailed us": whoever signs as one, by the sender's own name."""
+    if not (found := _WHO_IS.match(it.question)):
+        return None
+    signs = re.compile(rf"\b(?:{'|'.join(_ROLES[found['role'].lower()])})\b", _I)
+    each: dict[str, EmailRecord] = {}
+    for email in it.store.list_emails(held=False, limit=500):
+        if signs.search(email.sender_name or "") and not attachments_locked(email) and email.category != DocumentType.NEWSLETTER:
+            each.setdefault(email.sender_email.lower(), email)
+    if not each or len(each) > 4:
+        return None
+    emails = list(each.values())
+    said = [f"**{_name(email)}** ({email.sender_email}) wrote **{email.titled}** [{n}], {clock.format_when(email.received_at or '', it.settings.tz)}." for n, email in enumerate(emails, start=1)]
+    return Told(said[0] if len(said) == 1 else "\n".join(f"- {one}" for one in said), emails)
+
+
+# One thing that isn't in it --------------------------------------------------------------------------------------------------------
+
+# Companies known by a name nobody uses for anything else; another name counts when it is typed with its capital.
+_COMPANIES = frozenset("fedex ups usps dhl amazon verizon comcast xfinity staples costco walmart microsoft google adobe zoom dropbox quickbooks intuit paychex gusto uber lyft grainger cintas aramark airgas uline xerox iron-mountain pge coned".split())
+_BILL_OF = when_used(
+    _START + r"(?:is\s+there|do\s+(?:i|we)\s+have|did\s+(?:i|we)\s+(?:get|receive)|have\s+(?:i|we)\s+(?:got|gotten|received)|has|did|where(?:['’]?s|\s+is)|any|find|show\s+me)\s+(?:(?:an?|the|our|my|any)\s+)?(?P<who>[\w&'’-]+(?:\s+[A-Z][\w&'’-]+)?)\s+(?P<paper>bills?|invoices?|receipts?|e-?mails?|statements?)\b(?:\s+(?:yet|come|came|arrived?|in|here|already|been\s+received))*" + _END, _I)
+
+
+def no_such_bill(it: Asked) -> Told | None:
+    """ "Did we get the FedEx bill yet": no, when no email, sender or file has the name."""
+    if it.opened is not None or not (found := _BILL_OF.match(it.question)):
+        return None
+    who = re.sub(r"['’]s$", "", found["who"])
+    words = re.findall(r"[\w&-]+", who.lower())
+    if not words or len(words[0]) < 3 or not (words[0] in _COMPANIES or who[:1].isupper() and not who.isupper() and asked.named_day(who, it.day) is None and not re.fullmatch(r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*|(?:Electric|Gas|Water|Phone|Internet|Rent|Utility|Hotel|Legal|New|Last)\b.*", who)):
+        return None
+    if any(_said_somewhere(it, word) for word in words):
+        return None
+    paper = found["paper"].lower().removesuffix("s")
+    return Told(f"**No {who} {paper} is in the mail**: no email, sender or file here has “{who}”. CloseDesk sees only the mail, not your folders or your accounting system.")
+
+
+_PHONE_OF = _whole(r"(?:(?:do\s+(?:i|we)\s+have|what(?:['’]?s|\s+is)|find|get\s+me|give\s+me|show\s+me|is\s+there)\s+)?(?:(?:an?|the)\s+)?(?:(?P<who>[\w&'’ -]{2,40}?)(?:['’]?s)?\s+(?:phone|telephone|cell|contact)(?:\s+(?:number|no|#))|(?:phone|telephone|cell|contact)\s+(?:number|no|#)\s+(?:for|of)\s+(?:the\s+)?(?P<who2>[\w&'’ -]{2,40}))")
+_MAYBE_PHONE = when_used(r"(?:\+?\d[\s().-]{0,2}){10,}|\b\d{3}[\s.-]\d{4}\b|\b(?:phone|tel|telephone|cell|mobile|call\s+(?:me|us)|ext)\b[^\n]{0,20}\d", _I)
+
+
+def _all_read(email: EmailRecord) -> bool:
+    return "not_read" not in " ".join(email.flags) and all((att.extracted_text or "").strip() for att in email.attachments)
+
+
+def no_phone(it: Asked) -> Told | None:
+    """Somebody's phone number, when no email that has their name has any number like one."""
+    if not (found := _PHONE_OF.match(it.question)):
+        return None
+    who = (found["who"] or found["who2"] or "").strip()
+    words = [re.sub(r"['’]s$", "", word) for word in _words(who)]
+    if not words or re.search(r"\b(?:his|her|their|its|my|our|your)\b", who, _I):
+        return None
+    emails = []
+    for spelled in ([word] for word in words):
+        for one in ({spelled[0], spelled[0].removesuffix("s")} if not any(it.store.search_ranked(spelled, limit=1)) else {spelled[0]}):
+            emails += it.store.search_ranked([one], limit=60)
+    emails = list({email.id: email for email in emails}.values())
+    wrote = [email for email in emails if any(word.removesuffix("s") in f"{email.sender_name} {email.sender_email}".lower() for word in words) and not attachments_locked(email)]
+    if not wrote or len(emails) >= 60 or any(attachments_locked(email) or not _all_read(email) or any(_MAYBE_PHONE.search(re.sub(r"\$[\d,.]+", " ", text)) for text in _texts(email)) for email in emails):
+        return None
+    return Told(f"**No phone number for {_name(wrote[0])} is in the mail**: none of the emails or files that have the name gives one. Look in your vendor list. The address that wrote is {wrote[0].sender_email}: {_about(wrote[0])}.", wrote[:1])
+
+
+_SALARY = when_used(r"\b(?:salary|wages?|compensation|base\s+pay)\b", _I)
+_SAYS_PAY = when_used(r"\b(?:salar(?:y|ies)|wages?|compensation|pay(?!\w)|per\s+(?:year|hour|annum)|annual(?:ly)?|hourly|rate)\b|[$€£]\s?\d|\b\d{2,3}(?:,\d{3}|k)\b", _I)
+
+
+def no_salary(it: Asked) -> Told | None:
+    """The salary in an offer letter that didn't come, or that has none."""
+    if not _SALARY.search(it.question) or not re.search(r"\boffer\b", it.question, _I) or not re.search(r"\b(?:what|how\s+much|whats)\b", it.question, _I):
+        return None
+    emails = _look_for(it, _SALARY.sub(" ", it.question)) or _look_for(it, "offer letter")
+    if len(emails) != 1 or attachments_locked(emails[0]) or not _all_read(emails[0]) or any(_SAYS_PAY.search(text) for text in _texts(emails[0])):
+        return None
+    came = "and its files don't either" if emails[0].attachments else "and no file came with it"
+    return Told(f"**It isn't there.** The email doesn't give a salary, {came}: {_about(emails[0])}.", emails)
+
+
 # Kinds of papers that didn't come ------------------------------------------------------------------------------------------------
 
 _KINDS_ASKED: list[tuple[str, re.Pattern[str], tuple[DocumentType, ...], re.Pattern[str], DocumentType | None]] = [
@@ -565,4 +706,4 @@ def reworded(question: str) -> str:
 
 
 # In the order they are tried.
-ANSWERS = (about_closedesk, may_i_pay, of_the_last, payroll_cost, table_rows, customers_paid, not_one_here, printed_field, anything_to_do, what_it_is)
+ANSWERS = (about_closedesk, may_i_pay, of_the_last, payroll_cost, table_rows, customers_paid, not_one_here, printed_field, anything_to_do, what_it_is, add_them_up, by_role, no_such_bill, no_phone, no_salary)
