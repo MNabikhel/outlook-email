@@ -2324,11 +2324,15 @@ async function putBillBack(bill, button) {
   if (button && button.getAttribute("aria-disabled")) return;
   if (button) button.setAttribute("aria-disabled", "true");
   try {
-    billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
-    // Pressed on its list: said, and off again with Undo. Without a button it is an Undo itself.
+    // Pressed on its list, its other copies marked done come back with it (one still done would keep it out of the total).
+    const put = await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "", copies: Boolean(button) });
+    billsChanged(put.counts);
+    // Said, and off again with Undo. Without a button it is an Undo itself.
     if (button) undoable(`${billName(bill)} is back on Bills to pay.`, async () => {
       try {
-        billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: bill.mark })).counts);
+        let off = await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: bill.mark });
+        for (const copy of put.with) off = await postJSON("/api/bills/mark", { ...copy, mark: "done" });
+        billsChanged(off.counts);
         return true;
       } catch (error) {
         toast(error.message, { tone: "error" });

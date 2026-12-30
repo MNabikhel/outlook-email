@@ -426,6 +426,24 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
 
 
+def put_bill_back(store: Store, settings: Settings, email_id: str, bill: str, today: date) -> dict:
+    """Put back on a list of bills marked done: the bill is to pay again, so each other copy of it that is still done, and
+    would keep it out of the total, is put back too. ``with``: which those were, for Undo. The Undo of one Done puts back
+    that one alone (``mark_bill``)."""
+    from controller_inbox import bills
+
+    said = mark_bill(store, settings, email_id, bill, "", today)
+    back: list[dict[str, str]] = []
+    while len(back) < 50:
+        rows = [one for group in bills.board(store, settings, today)["groups"] for one in group["bills"] if one["id"] == email_id and bill in ("", one["key"])]
+        copy = next((one["done_copy"] for one in rows if one["done_copy"]), None)
+        if copy is None or (one := {"id": copy[0], "bill": copy[1]}) in back:
+            break
+        said["tasks"] += mark_bill(store, settings, copy[0], copy[1], "", today)["tasks"]
+        back.append(one)
+    return {**said, "with": back}
+
+
 def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
     """A pay app that is no bill replaces none, and none is compared with it: the tasks of the others say so."""
     from controller_inbox import payapp

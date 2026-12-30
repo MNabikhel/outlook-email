@@ -1279,9 +1279,14 @@ def register_workspace(
 
     @api.post("/bills/mark")
     def mark_bill(data: dict = Depends(json_body)):
-        """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``."""
+        """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``.
+        ``copies`` with Put back: the other copies of it marked done come back too, and ``with`` says which."""
         with service_errors(missing="That email isn't here any more."):
-            said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
+            email_id, bill, mark = (str(data.get(name) or "") for name in ("id", "bill", "mark"))
+            if data.get("copies") is True and not mark:
+                said = services.put_bill_back(store, settings, email_id, bill, board_date())
+            else:
+                said = services.mark_bill(store, settings, email_id, bill, mark, board_date())
         return {"ok": True, **said, "call": said["email_done"] and store.call_left(str(data["id"])), "counts": store.counts()}
 
     @api.get("/month-end")
