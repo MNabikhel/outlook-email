@@ -292,3 +292,22 @@ def test_the_models_task_to_enter_it_is_open_when_its_bill_is(store, us, number)
     email = _read_again(store, us, email)
     assert "3309" in [bill["invoice"] for bill in rows(store, us)]
     assert all(item.status.value == "open" for item in email.actions if "3309" in item.title)
+
+
+@pytest.mark.parametrize("then", ["one", "both", "both, done since"])
+def test_one_deleted_and_put_back_is_done_only_if_all_of_it_was_listed(store, us, then):
+    """Marked done and deleted in Outlook under the older version, put back under this one, which finds the second."""
+    email = _older(store, us) if then == "one" else drop(store, us, eml("Two invoices", MAIL["words"][0]))[0]
+    if then == "both, done since":
+        _updated(store, "2026-01-01T00:00:00+00:00")
+    _mark(store, us, email, "done")
+    with store.transaction() as conn:
+        store.remember_dealt(email.id, conn=conn)
+    store.delete_emails([email.id])
+    if then != "both, done since":
+        _updated(store, "2099-01-01T00:00:00+00:00")
+    [email] = drop(store, us, eml("Two invoices", MAIL["words"][0]))
+    store.restore_dealt(email.id)
+    shown = rows(store, us)
+    assert store.is_done(email.id) is (then != "one") and [bill["invoice"] for bill in shown] == (["3301", "3309"] if then == "one" else [])
+    assert all("can't tell whether this one was listed then" in bill["note"] for bill in shown)

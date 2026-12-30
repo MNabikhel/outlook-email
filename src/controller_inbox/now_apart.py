@@ -100,6 +100,18 @@ def settle(store: Store, conn: sqlite3.Connection, before: EmailRecord, email: E
     return reopened
 
 
+def put_back(store: Store, conn: sqlite3.Connection, email_id: str, done_at: str, several: int) -> bool:
+    """Whether an email that is back after it was deleted, done then, brings more bills than the ``several`` an older
+    version listed: it stays open, and each says so."""
+    updated, done = parse_stamp(updates.updated_at(store, conn=conn)), parse_stamp(done_at)
+    email = store.get_email(email_id, conn=conn)
+    if email is None or email.extracted.several <= max(1, several) or not updated or not done or done >= updated or len(rows := _listed(store, email)) < 2:
+        return False
+    says = "You marked its email done before it was deleted, and CloseDesk can't tell whether this one was listed then: check whether it is still to pay"
+    store.set_state(f"{STATE}{email_id}", json.dumps({row.key: {"says": says, "unmarked": True} for row in rows}), conn=conn)
+    return True
+
+
 def _no_undo(store: Store, conn: sqlite3.Connection, email_id: str, tasks: list[str]) -> None:
     """An Undo that would mark the email done as it was before, or its one bill, would take the new ones with it: it is
     refused from now on, as it is after any other change since."""

@@ -3267,14 +3267,14 @@ class Store:
         """Before an email deleted in Outlook is removed: what you did with it, for when it is put back
         (``restore_dealt``). Nothing of what it says is kept, only that it was done, which tasks were ticked, what you said
         about paying its bills (a hold, an OK) and whether it is the same bill as another."""
-        row = conn.execute("SELECT done_at, done_tasks, done_later FROM emails WHERE id = ?", (email_id,)).fetchone()
+        row = conn.execute("SELECT done_at, done_tasks, done_later, extracted FROM emails WHERE id = ?", (email_id,)).fetchone()
         # By title, and by place among those with the same one: a task read again has another id.
         ticked = [task["title"] for task in conn.execute("SELECT title FROM action_items WHERE email_id = ? AND status = 'done'", (email_id,))]
         marks = [dict(mark) for mark in conn.execute("SELECT * FROM bill_marks WHERE email_id = ?", (email_id,))]
         paying = [dict(mark) for mark in conn.execute("SELECT * FROM pay_marks WHERE email_id = ? ORDER BY n", (email_id,))]
         answers = [dict(one) for one in conn.execute("SELECT * FROM copy_answers WHERE email_id = ? OR other_id = ?", (email_id, email_id))]
         if row and (row["done_at"] or ticked or marks or paying or answers):
-            self.set_state(f"dealt:{email_id}", json.dumps({"email": dict(row), "ticked": ticked, "marks": marks, "paying": paying, "answers": answers}), conn=conn)
+            self.set_state(f"dealt:{email_id}", json.dumps({"email": {name: row[name] for name in ("done_at", "done_tasks", "done_later")}, "several": _loads(row["extracted"], {}).get("several") or 0, "ticked": ticked, "marks": marks, "paying": paying, "answers": answers}), conn=conn)
 
     def restore_dealt(self, email_id: str) -> None:
         """An email that is back after it was deleted is left as it was. Not one now held as possible payment fraud:
@@ -3287,7 +3287,9 @@ class Store:
             if conn.execute(f"SELECT 1 FROM emails WHERE id = ? AND {_HELD_SQL}", (email_id,)).fetchone():
                 return
             conn.executemany("UPDATE action_items SET status = 'done' WHERE title = ? AND email_id = ?", [(title, email_id) for title in was["ticked"]])
-            if was["email"]["done_at"]:
+            from controller_inbox import now_apart
+
+            if was["email"]["done_at"] and not now_apart.put_back(self, conn, email_id, was["email"]["done_at"], was.get("several") or 0):
                 conn.execute("UPDATE emails SET done_at = ?, done_tasks = ?, done_later = ? WHERE id = ?",
                              (was["email"]["done_at"], was["email"]["done_tasks"], was["email"]["done_later"], email_id))
             conn.executemany("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
