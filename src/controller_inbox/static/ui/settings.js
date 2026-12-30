@@ -26,7 +26,7 @@ const SHORTCUTS = [
 const GROUPS = [
   ["mail", "Your mail", [["outlook", "Sync inbox"], ["mail-in", "Getting mail in"], ["teaching", "Teaching it"], ["cost-codes", "AP cost codes"], ["profile", "Kind of inbox"]]],
   ["calendar", "Your calendar", [["calendar", "Calendar"]]],
-  ["model", "The local model", [["model", "Model and status"]]],
+  ["model", "The local AI model", [["model", "Model and status"]]],
   ["look", "How it looks", [["appearance", "Appearance"], ["timezone", "Time zone"]]],
   ["safety", "Safety", [["backups", "Backups"], ["about", "Version and check"]]],
   ["more", "More settings", [["schedule", "Every morning"], ["search", "Search by meaning"], ["vision", "Reading scans"], ["context", "Context length"], ["sample", "Sample mailbox"], ["keys", "Keyboard"], ["classic", "Classic view"]]],
@@ -565,12 +565,13 @@ export function createSettings(ctx) {
       "model",
       "Model and status",
       "chat",
-      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the text CloseDesk takes from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
+      `An optional AI model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the text CloseDesk takes from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
         (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
       h("div", { class: "set-banner-row" }, banner, recheck),
       status("model"),
       h("h4", { class: "set-sub" }, "Models CloseDesk uses"),
       table,
+      h("p", { class: "set-help" }, "Whether the model reads scanned papers is chosen in ", h("a", { href: "#set-vision" }, "Reading scans"), "."),
       m.loaded.length ? h("p", { class: "set-help" }, `Loaded in ${m.server} now: ${m.loaded.join(", ")}`) : null,
       chatModel(),
       modelWait(),
@@ -939,7 +940,7 @@ export function createSettings(ctx) {
         h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or open CloseDesk again.")
       ),
       h("p", { class: "set-help" }, "Dropping the same email twice is fine: it is filed once."),
-      data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " below connects it once and copies your mail in by itself, read only.") : null,
+      data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " connects it once and copies your mail in by itself, read only.") : null,
       h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder")),
       h("details", { class: "set-more", id: "set-mail-in-more" }, h("summary", null, "Where the folders are"), facts([
         pathRow("Drop folder", f.incoming),
@@ -1359,11 +1360,12 @@ export function createSettings(ctx) {
       "Backups",
       "copy",
       "Once a day CloseDesk copies its database: your mail as filed, tasks, corrections and settings. If the database is ever damaged, CloseDesk says so and asks whether to put the newest copy back.",
-      facts([["Last copy", kept.last || "none yet: the first is made once your own mail is in"], pathRow("Copies", kept.folder), ["Kept", `the newest ${kept.keep}, one a day`]]),
+      facts([["Last daily copy", kept.last || "none yet: the first is made once your own mail is in"], pathRow("Copies", kept.folder), ["Kept", `the newest ${kept.keep}, one a day`]]),
       // (Not twice: a backup that just failed says why beside its button.)
       kept.problem && !(flash && flash.id === "backups" && flash.tone === "error") ? h("p", { class: "set-status error" }, icon("alert", 14), h("span", null, kept.problem)) : null,
       h("p", { class: "set-help" }, "Mail held as possible payment fraud stays held in a copy. An email or conversation deleted since stays in the copies made before, until newer ones replace them."),
-      h("p", null, b("Back up now"), " downloads one zip to keep somewhere else: the database, your settings file (", code(".env"), ", with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The messages and attachments themselves stay in the ", code("inbox"), " folder and aren't in it: to keep those too, copy ", code(data.folders.inbox), " to the same place."),
+      h("p", null, b("Back up now"), " downloads one zip to keep somewhere else: the database, your settings file (", code(".env"), ", with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The emails and attachments as files are not in it. To keep those too, copy this folder to the same place, in File Explorer or Finder:"),
+      h("p", null, h("span", { class: "set-path" }, code(data.folders.inbox))),
       actions("backups", h("button", { type: "button", id: "set-backups-now", class: "btn btn-sm", onclick: now }, icon("download", 14), "Back up now"))
     );
   }
@@ -1668,11 +1670,19 @@ export function createSettings(ctx) {
         else if (at.top < list.top) $(".set-nav", node).scrollTop -= list.top - at.top + 12;
       }
     };
+    let clicked = location.hash.slice(1); // the section last chosen in this list, or the address's
+    $(".set-nav", node).addEventListener("click", (event) => {
+      const link = event.target.closest(".set-nav-link");
+      if (link) mark((clicked = `set-${link.dataset.section}`));
+    });
     const reading = () => {
       const line = window.innerHeight / 3;
       let id = "";
       const shown = $$(".set-sec", node).filter((sec) => sec.getClientRects().length); // not those folded away
       for (const sec of shown) if (sec.getBoundingClientRect().top <= line) id = sec.id;
+      // Near its end the page can't bring a section up to that line: the one just chosen is marked while it shows.
+      const chosen = shown.find((sec) => sec.id === clicked);
+      if (chosen && node.getBoundingClientRect().bottom <= window.innerHeight + 60 && chosen.getBoundingClientRect().top < window.innerHeight * 0.8 && chosen.getBoundingClientRect().bottom > 0) return chosen.id;
       return id || ($(".set-sec", node) || { id: "" }).id;
     };
     if (links.has(location.hash.slice(1))) mark(location.hash.slice(1)); // opened at a section (#set-outlook)

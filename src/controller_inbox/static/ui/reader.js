@@ -1003,7 +1003,7 @@ async function forgetLesson(d, ctx) {
 function correction(d, ctx) {
   const missing = h("p", { class: "set-status error", role: "alert" });
   const select = h("select", { "aria-label": "Correct category" }, ctx.categories().map((c) => h("option", { value: c.value, selected: c.value === d.category ? true : null }, c.label)));
-  const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why was this wrong? For example: Friday files from this vendor are remittances, not invoices.", "aria-label": "Why was this wrong?", oninput: () => (missing.textContent = "") });
+  const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why was this wrong? For example: Friday files from this vendor are remittances, not invoices.", "aria-label": "Why was this wrong?" });
   const left = kept(d.id, "correction") || {};
   if (left.category) select.value = left.category;
   reason.value = left.reason || "";
@@ -1022,7 +1022,8 @@ function correction(d, ctx) {
   const save = async () => {
     if (reason.value.trim().length < 3) {
       reason.focus();
-      // Said under the box: a message at the foot of the window lies over the button.
+      // Said under the box (a message at the foot of the window lies over the button), and there until the next
+      // press: gone while typing, it would move the button from under the pointer.
       missing.textContent = "";
       missing.textContent = select.value === d.category ? "Write a few words first: why mail like this is filed here." : "Write a few words first: why mail like this belongs there.";
       return;

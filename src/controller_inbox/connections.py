@@ -33,7 +33,7 @@ def _mail(store: Store, settings: Settings, cfg: dict[str, Any], ready: bool, gr
         last = format_when(store.get_state("last_sync_at") or "", settings.tz)
         return _line("mail", "Mail", "on", "Connected", f"Connected to Microsoft 365. {f'Mail last read {last}.' if last else 'No mail read yet.'}")
     if ready:
-        return _line("mail", "Mail", "off", "Drop folder", "Not connected to Outlook. CloseDesk reads the emails you put in its drop folder.", "Connect to Outlook", "connect")
+        return _line("mail", "Mail", "off", "Not connected", "Not connected to Outlook. CloseDesk reads the emails you put in its drop folder.", "Connect to Outlook", "connect")
     return _line("mail", "Mail", "on", "Drop folder", "CloseDesk reads the emails you put in its drop folder.", "How to add mail", "add")
 
 
@@ -51,10 +51,10 @@ def _calendar(store: Store, settings: Settings, cfg: dict[str, Any], ready: bool
 def _model(model: Any) -> dict[str, Any]:
     if model.active:
         where = f" It runs at {model.elsewhere}, not on this computer." if model.elsewhere else ""
-        return _line("model", "Local model", "on", "On", f"On: {model.model}.{where}")
+        return _line("model", "Local AI model", "on", "On", f"On: {model.model}.{where}")
     if model.mode == "off":
-        return _line("model", "Local model", "off", "Off", "Switched off. CloseDesk works without one.", "How to switch it on")
-    return _line("model", "Local model", "off", "Off", "Not running. CloseDesk works without one.", "How to start one")
+        return _line("model", "Local AI model", "off", "Off", "The AI model is switched off. CloseDesk works without one.", "How to switch it on")
+    return _line("model", "Local AI model", "off", "Off", "No AI model is running. CloseDesk works without one.", "How to start one")
 
 
 def lines(store: Store, settings: Settings, model: Any) -> list[dict[str, Any]]:

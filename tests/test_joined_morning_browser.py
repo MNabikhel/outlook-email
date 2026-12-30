@@ -39,7 +39,7 @@ def test_writing_the_digest_again_keeps_the_keys_on_the_page(site, page):
     button = page.locator("#reader").get_by_role("button", name="Rebuild")
     button.first.focus()
     page.keyboard.press("Enter")
-    page.wait_for_selector("text=Today's digest is written again.")
+    page.wait_for_selector("text=Today's digest is written.")
     page.wait_for_timeout(800)
     assert page.evaluate("document.activeElement !== document.body")
 

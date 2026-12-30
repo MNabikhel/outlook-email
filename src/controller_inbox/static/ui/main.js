@@ -288,6 +288,10 @@ function fitTop() {
   const top = $("#top");
   if (!top) return;
   for (const name of TIGHT) top.removeAttribute(name);
+  top.removeAttribute("data-short");
+  // The search box says what it is for before the bar says how many emails are sorted (All mail says that too).
+  const words = $(".palette-text", top);
+  if (words && words.clientWidth && words.scrollWidth > words.clientWidth + 1) top.setAttribute("data-short", "");
   for (const name of TIGHT) {
     if (top.scrollWidth <= top.clientWidth + 1) return;
     top.setAttribute(name, "");
@@ -300,7 +304,7 @@ function renderTop() {
   replace(
     $("#top-date"),
     h("b", null, meta.today_long),
-    h("span", { class: "muted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
+    h("span", { class: meta.finance ? "muted" : "muted sorted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
     meta.is_sample ? h("span", { class: "chip faint sample" }, "sample mailbox") : null
   );
   // A newer CloseDesk is ready: a small link to Settings, where its Update button is ("Update…" where the top bar is
@@ -1502,7 +1506,7 @@ async function rebuildDigest(button) {
   if (!claim(button)) return;
   try {
     await postJSON("/api/digest/rebuild");
-    toast("Today's digest is written again.");
+    toast("Today's digest is written.");
     if (S.route.view === "digest") showDigest(S.route.date);
   } catch (error) {
     toast(error.message, { tone: "error" });

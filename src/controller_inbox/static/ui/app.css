@@ -315,6 +315,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .top-update { font-size: calc(13px * var(--size)); color: var(--accent); white-space: nowrap; padding: 0 4px; margin-right: -6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .top[data-tight] .palette-btn { min-width: 0; width: 32px; padding: 0; justify-content: center; flex: none; }
 .top[data-tight] :is(.palette-text, .palette-kbd) { display: none; }
+.top[data-short] .top-date .sorted { display: none; }
 .top[data-tight-date] .top-date :is(.muted, .sample) { display: none; }
 .top[data-tight-update] .top-update-more { display: none; }
 .top[data-tight-update] .top-update::after { content: "…"; }
@@ -1628,6 +1629,8 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 @media (max-width: 900px) {
   :root { --rail-w: 56px; --list-w: 1fr; }
   .rail-label, .brand-name, .rail-count, .rail-heading { display: none; }
+  /* Mail held as possible fraud keeps its red dot, as in a side bar put away by hand. */
+  .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 3px; right: 6px; width: 8px; height: 8px; padding: 0; font-size: 0; }
   .rail-head { flex-direction: column; justify-content: center; padding: 10px 0 0; gap: 2px; height: auto; min-height: var(--top-h); }
   .rail-item, .rail-chip { justify-content: center; padding: 8px 0; }
   .rail-toggle { display: none; }
@@ -2028,6 +2031,10 @@ dialog.sure::backdrop { background: rgba(10, 16, 28, 0.55); }
 dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
 
 .items.one-kind .item-kind { display: none; }
+/* The category where the line above says it already: only in room left over, never on a line of its own. (The box is one
+   line high and takes what is left; words too long for it go to a second line, which is out of sight.) */
+.item-kind.said { flex: 1 1 0; min-width: 0; height: 1.45em; overflow: hidden; display: flex; flex-wrap: wrap; justify-content: flex-end; }
+.item-kind.said::before { content: ""; width: 1px; height: 1.45em; }
 /* Above a phone's list, the discounts take little room: a line for each name, in smaller letters. */
 .list-brief .pay-early { padding: 8px 12px; gap: 4px; font-size: calc(13px * var(--size)); }
 .list-brief .pay-early .plain-list li { padding-block: 3px; gap: 0; }

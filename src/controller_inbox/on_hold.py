@@ -172,6 +172,10 @@ def _write_days(store: Store, days: dict[str, Any]) -> bool:
     return wrote
 
 
+def copy_title(title: str) -> str:
+    return f"Another copy: {title}"
+
+
 def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     """The tasks as they are shown: one to enter a bill on hold says so, and who stopped it; one to enter an invoice that
     a corrected one replaced says not to; one for an invoice its sender cancelled says to check first."""
@@ -180,7 +184,7 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     billed = kept.get("billed", {})  # whose bill it is, where two customers are billed: the numbers can be the same
     tasks = [replace(task, title=f"{task.title} for {billed[task.id]}") if task.id in billed else task for task in tasks]
     tasks = [
-        replace(task, title=f"Another copy: {task.title}")  # which one it copies stands under it, with a link (bills.copies)
+        replace(task, title=copy_title(task.title))  # which one it copies stands under it, with a link (bills.copies)
         if task.id in copies and task.status != ActionStatus.DONE else task for task in tasks
     ]
     statements = kept.get("statements", {})

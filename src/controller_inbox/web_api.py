@@ -1260,6 +1260,7 @@ def register_workspace(
     @api.get("/vendor/{key:path}")
     def vendor(key: str):
         """All that is known of one vendor (vendor_page.py)."""
+        on_hold.refresh(store, settings)  # which of its tasks enter another copy of a bill
         found = vendor_page.page(store, settings, key, board_date())
         if found is None:
             raise HTTPException(404, vendor_page.NOBODY)

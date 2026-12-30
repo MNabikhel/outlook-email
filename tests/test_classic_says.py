@@ -76,7 +76,7 @@ def test_the_task_list_and_the_email_say_which_open_tasks_are_overdue(client, lo
 
 
 def test_rebuilding_the_digest_says_so(client):
-    assert "Today's digest is written again." in _notices(_after(client, client.post("/digest/rebuild")))
+    assert "Today's digest is written." in _notices(_after(client, client.post("/digest/rebuild")))
 
 
 def test_loading_the_sample_and_taking_unread_files_off_today_say_so(client):

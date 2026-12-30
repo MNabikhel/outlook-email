@@ -36,7 +36,7 @@
     <a href="/digests">All past digests</a>
   </div>
   <div class="tabs">
-    {% if payload %}<a href="/digest/{{ payload.date }}.html" target="_blank">Page to print or save</a>{% endif %}
+    {% if payload %}<a href="/digest/{{ payload.date }}.html" target="_blank">Page to print or save</a> <button type="button" class="ghost" data-action="print">Print</button>{% endif %}
     <form method="post" action="/digest/rebuild"><button type="submit">{{ "Rebuild today's digest" if payload else "Write today's digest" }}</button></form>
   </div>
 </section>

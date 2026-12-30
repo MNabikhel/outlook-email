@@ -110,6 +110,7 @@ def _shortdt(context, value) -> str:
 
 templates.env.filters["shortdt"] = _shortdt
 templates.env.filters["opening"] = documents.opening
+templates.env.filters["without_marks"] = documents.without_marks
 # A vendor's key in a link: a "/" of its own is encoded too, or a browser drops "/./" and opens another vendor.
 templates.env.filters["key_in_path"] = lambda key: quote(key, safe="~@")
 
@@ -1572,6 +1573,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/vendor/{key:path}", response_class=HTMLResponse)
     def vendor(request: Request, key: str):
         """All that is known of one vendor (vendor_page.py)."""
+        on_hold.refresh(store, settings)  # which of its tasks enter another copy of a bill
         found = vendor_page.page(store, settings, key, board_date())
         if found is None:
             raise HTTPException(404, vendor_page.NOBODY)

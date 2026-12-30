@@ -56,13 +56,22 @@ def test_a_link_to_a_folded_setting_opens_it(settings, store, page):
         page.wait_for_selector(".set-nav-link.on")
 
 
+def test_the_side_list_marks_the_section_clicked_at_the_foot_of_the_page(settings, store, page):
+    """The page can't bring its last sections up to its top: a click on "Version and check" marked "Backups"."""
+    with serving(web.create_app(settings, store)) as base:
+        _open(page, base)
+        page.click(".set-nav-link[data-section='about']")
+        page.wait_for_timeout(500)
+        assert page.get_attribute(".set-nav-link.on", "data-section") == "about"
+
+
 def test_the_side_bar_says_it_on_every_page_and_leads_there(settings, store, page, outlook):  # noqa: F811
     outlook_sync.connect(store, calendar=False)
     with serving(web.create_app(settings, store)) as base:
         for address in ("/app", "/app/bills", "/app/calendar"):
             page.goto(base + address)
             page.wait_for_selector("#rail-stand a")
-            assert [" ".join(row.split()) for row in page.locator("#rail-stand a").all_inner_texts()] == ["Mail Connected", "Calendar Not connected", "Local model Off"]
+            assert [" ".join(row.split()) for row in page.locator("#rail-stand a").all_inner_texts()] == ["Mail Connected", "Calendar Not connected", "Local AI model Off"]
         page.click("#rail-stand [data-stand=calendar]")
         page.wait_for_selector("#set-calendar", state="visible")
         page.click("#set-calendar-on")
@@ -109,5 +118,8 @@ def test_a_correction_without_a_reason_is_told_so_beside_the_button(settings, lo
         page.click("button:has-text('Save and learn')")
         page.wait_for_selector(".correct-form [role=alert]:has-text('Write a few words first')")
         assert page.locator("#toasts .toast").count() == 0
-        page.keyboard.type("x")
-        assert page.inner_text(".correct-form [role=alert]") == ""
+        # It stays while one types: gone, it would move the button from under the pointer.
+        page.keyboard.type("It is a newsletter.")
+        assert "Write a few words first" in page.inner_text(".correct-form [role=alert]")
+        page.click("button:has-text('Save and learn')")
+        page.wait_for_selector(".correct-form [role=alert]:has-text('Write')", state="detached")

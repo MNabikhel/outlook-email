@@ -2432,6 +2432,8 @@
           return openCodes();
         case "open-failed":
           return openFolder("/files-not-read/open");
+        case "print":
+          return window.print();
         case "open-drop-folder":
           return openFolder("/drop-folder/open");
         case "draft":

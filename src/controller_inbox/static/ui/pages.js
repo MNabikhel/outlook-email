@@ -341,10 +341,12 @@ export function fraudView(data) {
       h("p", { class: "kicker" }, "Fraud check"),
       h("h1", { class: "page-title" }, flaggedSaid(data.counts)),
       data.counts.all > data.flagged.length ? h("p", { class: "muted small" }, `The list shows the first ${data.flagged.length} of ${data.counts.all}.`) : null,
+      h("p", { class: "lede" }, "Before you pay or change anything, phone the sender on a number you already have. Until you answer the fraud check of a held email, nothing on it is processed and its files stay locked."),
       h(
-        "p",
+        "details",
         { class: "lede" },
-        `An email is held as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`
+        h("summary", null, "Why an email is held, or marked Caution"),
+        h("p", null, `An email is held as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them, when such a request in a file or a quoted email comes with other warning signs, or when you report it or have taught its sender's mail as a payment-instruction change. Other signs add up to a score: from ${data.caution_at}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.`)
       ),
       h(
         "div",
