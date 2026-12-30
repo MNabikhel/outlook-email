@@ -1,0 +1,84 @@
+"""One page of a PDF that holds several invoices which can't be told apart: the bill says so, and no total is guessed."""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+from email.message import EmailMessage
+
+import pytest
+
+from controller_inbox import bills, invoices
+from controller_inbox.config import Settings
+from controller_inbox.extract import extract_fields
+from controller_inbox.folder_mail import ingest_folder
+from controller_inbox.store import Store
+from tests.pdffactory import Text, build_pdf
+
+TODAY = date(2026, 12, 22)
+NOW = datetime(2026, 12, 22, 14, tzinfo=timezone.utc)
+
+
+def _put(settings: Settings, name: str, subject: str, body: str, *, sender: str = "Harbor Steel <ar@harborsteel.example>", to: str = "Dana <dana@ridgeline.example>", files: tuple = ()) -> None:
+    message = EmailMessage()
+    message["From"], message["To"], message["Subject"] = sender, to, subject
+    message["Date"] = "Mon, 21 Dec 2026 09:00:00 +0000"
+    message["Message-ID"] = f"<{name}@odd.example>"
+    message.set_content(body)
+    for filename, (kind, sub), data in files:
+        message.add_attachment(data, maintype=kind, subtype=sub, filename=filename)
+    settings.ensure_data_dir()
+    (settings.inbox_incoming / f"{name}.eml").write_bytes(bytes(message))
+
+
+def _shown(store: Store, settings: Settings) -> list[dict]:
+    return [bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"]]
+
+
+THREE = [("HS-7701", "$1,250.00", "12/28/2026"), ("HS-7702", "$830.40", "12/30/2026"), ("HS-7703", "$2,415.75", "01/05/2027")]
+PROSE = [
+    "Thank you for your business. Payment by check or bank transfer to", "the account on file. Late payments may be charged interest on the",
+    "balance. Please write the invoice number on your check so we can", "apply it to the right account, and call us with any question."]
+
+
+def _beside() -> bytes:
+    """Three invoices next to each other on one page."""
+    return build_pdf([[
+        Text(40 + n * 190, 740 - k * 16, line, size=9) for n, (number, total, due) in enumerate(THREE)
+        for k, line in enumerate(["Harbor Steel Supply", f"Invoice number: {number}", "Invoice date: 12/01/2026", f"Due date: {due}", f"Total due: {total}"])]])
+
+
+def _slips(mark: str = ":") -> bytes:
+    """Three slips under each other, each with a paragraph on the left and its facts on the right."""
+    items = []
+    for n, (number, total, due) in enumerate(THREE):
+        top = 745 - n * 235
+        items += [Text(50, top, "Harbor Steel Supply", size=12, bold=True), *(Text(50, top - 20 - k * 12, line, size=8) for k, line in enumerate(PROSE))]
+        items += [Text(380, top - k * 13, f"{label}{mark} {value}", size=9) for k, (label, value) in enumerate([("Invoice number", number), ("Invoice date", "12/01/2026"), ("Due date", due), ("Total due", total)])]
+    return build_pdf([items])
+
+
+@pytest.mark.parametrize("pdf", [_beside(), _slips(), _slips("")], ids=["beside each other", "slips", "slips without colons"])
+def test_a_page_of_three_invoices_that_cannot_be_told_apart_says_so(store: Store, settings: Settings, pdf: bytes):
+    _put(settings, "three", "Invoices attached", "Please see the attached.", files=(("invoices.pdf", ("application", "pdf"), pdf),))
+    [email] = ingest_folder(store, settings, now=NOW)
+    [bill] = _shown(store, settings)
+    said = "This file seems to hold 3 invoices (HS-7701, HS-7702 and HS-7703): open it to enter each"
+    assert bill["amount"] is None and said in bill["note"], "one of their totals would be a guess"
+    assert said in next(task.detail for task in email.actions if task.source == "invoice")
+    assert email.extracted.payable is None
+
+
+@pytest.mark.parametrize("text", [
+    # One invoice that names another, and has more than one total.
+    "[page 1]\nInvoice number: HS-7701\nPrevious invoice number: HS-7650\nTotal: $1,150.00\nTotal due: $1,250.00",
+    # Two numbers, one total.
+    "[page 1]\nInvoice number: HS-7701\nInvoice number: HS-7702\nTotal due: $1,250.00",
+    # A page of two and what both come to.
+    "[page 1]\nInvoice number: HS-7701\nTotal due: $100.00\nInvoice number: HS-7702\nTotal due: $50.00\nTotal due: $150.00",
+    # Each on its own page: another invoice sent to back it up.
+    "[page 1]\nInvoice number: HS-7701\nTotal due: $1,250.00\n[page 2]\nInvoice number: Q-88\nTotal due: $300.00",
+    # A list of invoices under one heading.
+    "[page 1]\nInvoice number | Due date | Total\nHS-7701 | 12/28/2026 | $100.00\nHS-7702 | 12/30/2026 | $50.00",
+])
+def test_it_is_said_only_when_certain(text: str):
+    assert not invoices._side_by_side(text, tuple(extract_fields(text, as_of=TODAY).invoice_numbers) or ("HS-7701", "HS-7702"))

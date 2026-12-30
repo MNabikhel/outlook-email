@@ -595,6 +595,8 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         notes.append(f"This file holds {app['several']} pay apps: open it to see what each asks for")
     elif app and app["read"] not in ("all", "wrong"):
         notes.append("Couldn't read all the lines: check the amount")
+    elif invoice.holds:
+        notes.append(invoice.holds)
     elif invoice.amount is None and fields.amounts and not settled and not credited and not voided:
         notes.append("Couldn't tell which figure is its total")
     # The sum stands, but from the email or another file: the one that wasn't read may say otherwise.

@@ -67,6 +67,8 @@ class Invoice:
     other_total: float | None = None
     # For one bill payable in parts that couldn't be told apart: what is said of it (part_payments.whole).
     unclear: str = ""
+    # That its file seems to hold several invoices that couldn't be told apart: it has no amount then.
+    holds: str = ""
 
     @property
     def pay_app(self) -> dict:
@@ -747,6 +749,8 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
     amount = one.amount
     if fields.taught.get("total"):
         amount = fields.primary_amount
+    elif one.holds:
+        amount = _beside_the_file(fields, one)
     elif one.fields.payable is None and not one.fields.taught.get("total") and not fields.several and fields.payable is not None:
         amount = fields.payable  # the email says what is due, and its file doesn't
     elif amount is None:
@@ -754,6 +758,11 @@ def _of(files: Files, fields: ExtractedFields, body: str, received: date) -> lis
     taught = (fields.taught.get("due_date") or {}).get("value")
     single = replace(one, fields=_with_currencies(fields, one.fields), number=number, amount=amount, text=f"{one.text}\n{body}", unread=unread)
     return [_dated(single, [taught, one.fields.primary_due, fields.primary_due], [one.text, body], received)]
+
+
+def _beside_the_file(fields: ExtractedFields, one: Invoice) -> float | None:
+    """What an email asks for, when its file holds several invoices that couldn't be told apart: not one of their figures."""
+    return fields.payable if fields.payable not in one.fields.amounts else None
 
 
 def _in_words(fields: ExtractedFields, one: Invoice, files: Files) -> float | None:
@@ -912,7 +921,41 @@ def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
             ]
     if len(set(fields.invoice_numbers)) > 1 and not fields.pay_app and not fields.taught.get("total") and _mixed(text):
         fields = replace(fields, payable=None)  # the last one's total, or anyone's
+    if len(set(fields.invoice_numbers)) > 1 and not fields.pay_app and not fields.taught.get("total") and (numbers := _side_by_side(text, tuple(dict.fromkeys(fields.invoice_numbers)))):
+        # Any one of their totals would be a guess: no amount, and why.
+        said = f"This file seems to hold {len(numbers)} invoices ({', '.join(numbers[:-1])} and {numbers[-1]}): open it to enter each"
+        return [Invoice(key, att, replace(fields, payable=None), text, fields.primary_invoice or "", None, holds=said)]
     return [Invoice(key, att, fields, text, fields.primary_invoice or "", own_amount(fields, text, plain=plain_bills.REASON in att.classification_reasons))]
+
+
+# The label of an invoice's own number, and of its total with the sum the line ends on. Not "Previous invoice number", nor a
+# subtotal.
+_ITS_NUMBER = when_used(r"(?i)(?<![\w-])(?P<before>[a-z]{2,20}\s)?invoice\s?(?:number|num|no\.?|#)(?![a-z])(?:[^|:\n]{0,24}[:|])?\s{0,3}(?P<number>[\w./-]{1,40})")
+_ITS_TOTAL = when_used(
+    r"(?i)(?<![\w-])(?P<label>(?:invoice\s|grand\s)?total(?:\s(?:amount\s)?due)?|amount\sdue|balance\sdue)(?:\s?[:|]\s?(?:[\w./-]{1,40}[^|:\n]{0,60}:\s)?|\s)(?:US|CA)?[$\u20ac\u00a3]?\s?(?P<sum>\d{1,3}(?:,\d{3}){0,3}\.\d\d)(?![\d.,])")
+_ANOTHERS = {"previous", "prior", "original", "last", "old", "related", "replaces", "corrected", "credited", "reference", "ref", "customer", "vendor", "supplier"}
+
+
+@lru_cache(maxsize=256)
+def _side_by_side(text: str, numbers: tuple[str, ...]) -> tuple[str, ...]:
+    """The numbers of the invoices one page holds, when they couldn't be told apart (beside each other, or slips the PDF
+    reader takes for one table). Only when that is certain: each number has the label of an invoice's number, one and the
+    same label of a total has a different sum for each of them, and no sum is what the others come to."""
+    from controller_inbox.documents import PAGE_MARKER_RE
+
+    for page in PAGE_MARKER_RE.split(text[: bill_lines.MOST]):
+        page = page or ""
+        labelled = {invoice_key(found["number"].strip(".,")) for found in _ITS_NUMBER.finditer(page) if (found["before"] or "").strip().lower() not in _ANOTHERS}
+        here = tuple(number for number in numbers if invoice_key(number) in labelled)
+        if not 2 <= len(here) <= 20 or len(here) != len(numbers):
+            continue
+        sums: dict[str, set[float]] = {}
+        for found in _ITS_TOTAL.finditer(page):
+            sums.setdefault(" ".join(found["label"].lower().split()), set()).add(float(found["sum"].replace(",", "")))
+        for its in sums.values():
+            if len(its) == len(here) and 0 not in its and not (len(its) > 2 and round(2 * max(its), 2) == round(sum(its), 2)):
+                return here
+    return ()
 
 
 def _with_shown(fields: ExtractedFields, shown: dict[str, dict]) -> ExtractedFields:
@@ -1052,6 +1095,9 @@ def sum_up(fields: ExtractedFields, files: Files, received: date | None = None) 
         # The email names another first ("your question about INV-99"): the invoice it brings is the one it goes by.
         numbers = [number for number in fields.invoice_numbers if invoice_key(number) in own]
         fields = replace(fields, invoice_numbers=numbers + [number for number in fields.invoice_numbers if number not in numbers])
+    if one.holds and not fields.taught.get("total"):
+        said = _beside_the_file(fields, one)
+        return replace(fields, payable=said, payable_in_file=False, amount_unsure=said is None)
     read = own_amount(replace(one.fields, taught={}), one.text, plain=one.file is not None and plain_bills.REASON in one.file.classification_reasons)  # a total you showed is the email's own already, until it is taken back
     if fields.payable is None and read is not None:
         return replace(fields, payable=read, payable_in_file=True)
