@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from controller_inbox.money import MORE_CODES, SIGNS_OF, VAGUE
+from controller_inbox.money import DINARS, MORE_CODES, SIGNS_OF, VAGUE, by_code
 from controller_inbox.patterns import plain_letters, when_used
 
 # A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
@@ -865,11 +865,12 @@ class Amount:
         if self.currency is None or self.currency == currency:
             return True
         # "¥" on a bill may be the yen asked about, and "kr" the Danish ones.
-        return currency in VAGUE.get(self.currency, ()) or self.currency in VAGUE.get(currency, ())
+        # "Dinars" with no country are any of them.
+        return (self.currency == "dinars" and currency in DINARS) or currency in VAGUE.get(self.currency, ()) or self.currency in VAGUE.get(currency, ())
 
 
 _SIGNS = {"$": "", "us$": "", "usd": "", "ca$": "CAD", "cad": "CAD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP",
-          "a$": "AUD", "nz$": "NZD", "mx$": "MXN", "aud": "AUD", "nzd": "NZD", "mxn": "MXN", "chf": "CHF", "yen": "JPY", "yuan": "CNY", "rand": "ZAR", "¥": "¥",
+          "a$": "AUD", "nz$": "NZD", "mx$": "MXN", "aud": "AUD", "nzd": "NZD", "mxn": "MXN", "chf": "CHF", "yen": "JPY", "yuan": "CNY", "rand": "ZAR", "dinar": "dinars", "dinars": "dinars", "¥": "¥",
           **{code.lower(): "CNY" if code == "RMB" else code for code in MORE_CODES.split("|")}, **{sign.lower(): code for sign, code in SIGNS_OF.items()}}
 # The signs and codes a question's figure can be written with, the longest first ("HK$" before "$").
 _SIGNED = "|".join(sorted((re.escape(sign) for sign in _SIGNS if not sign.isalpha() or not sign.isascii()), key=len, reverse=True))
@@ -878,7 +879,7 @@ _NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?(?![\d,]*\d)"
 _TIMES = r"\s?(?:k|m|mm|thousand|million|grand)\b"
 _FIGURE = (
     rf"(?:(?:{_SIGNED}|(?:{_CODED})\b)\s*{_NUMBER}(?:{_TIMES})?(?![a-z]|\s*%)|"
-    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|yen|yuan|rand|{_CODED})\b|{_NUMBER}{_TIMES}|"
+    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|yen|yuan|rand|(?:(?:kuwaiti|bahraini|jordanian|tunisian|libyan|iraqi)\s+)?dinars?|omani\s+rials?|{_CODED})\b|{_NUMBER}{_TIMES}|"
     # Not "over 30 days", "more than 100 emails", "under 10%", "above 2/3" or a code that starts with figures.
     rf"{_NUMBER}"
     r"(?![a-z]|/\d|-\d+-|\s*(?:%|percent\b|(?:business\s+|working\s+)?(?:days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|seconds?|e-?mails?|messages?|pages?|"
@@ -914,7 +915,7 @@ _MONEY_WORDS = when_used(
 def _figure(text: str, question: str) -> tuple[float, str | None, str] | None:
     """A figure as (its value, its currency, its "k" or "million"): "$5,000", "5k", "10,000", "2.5 million"; None for
     one that isn't money: a small bare number, or a year."""
-    match = re.fullmatch(r"(?P<sign>\D*?)\s*(?P<number>\d[\d,]*(?:\.\d+)?)\s*(?P<times>k|mm?|thousand|million|grand)?\s*(?P<word>[a-z]+)?", text.strip(), re.I)
+    match = re.fullmatch(r"(?P<sign>\D*?)\s*(?P<number>\d[\d,]*(?:\.\d+)?)\s*(?P<times>(?:k|mm?|thousand|million|grand)\b)?\s*(?P<word>[a-z]+)?", by_code(text).strip(), re.I)
     if match is None:
         return None
     number, times = match.group("number"), (match.group("times") or "").lower()
@@ -975,6 +976,8 @@ def amount(question: str) -> Amount | None:
 def _shown(value: float, currency: str | None) -> str:
     from controller_inbox.money import fmt_money, symbol_for
 
+    if currency == "dinars":
+        return fmt_money(value, symbol="").removesuffix(".00") + " dinars"
     return fmt_money(value, symbol=symbol_for(currency or "")).removesuffix(".000").removesuffix(".00")
 
 

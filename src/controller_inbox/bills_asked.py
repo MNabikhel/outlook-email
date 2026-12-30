@@ -15,7 +15,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import asked, bills, fraud, pay_word, payapp
+from controller_inbox import asked, bills, fraud, money, pay_word, payapp
 from controller_inbox.config import Settings
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.models import DocumentType, EmailRecord
@@ -1222,9 +1222,12 @@ def discounts_answer(rows: list[dict[str, Any]], numbers: dict[str, int], questi
 # none, so the others are said in their own.
 _CURRENCIES = {"euro": "EUR", "euros": "EUR", "eur": "EUR", "pound": "GBP", "pounds": "GBP", "sterling": "GBP", "pounds sterling": "GBP", "gbp": "GBP",
                "dollar": "", "dollars": "", "us dollars": "", "usd": "", "canadian dollars": "CAD", "cad": "CAD", "australian dollars": "AUD", "aud": "AUD",
-               "new zealand dollars": "NZD", "nzd": "NZD", "yen": "JPY", "jpy": "JPY", "swiss francs": "CHF", "chf": "CHF", "pesos": "MXN", "mxn": "MXN"}
+               "new zealand dollars": "NZD", "nzd": "NZD", "yen": "JPY", "jpy": "JPY", "swiss francs": "CHF", "chf": "CHF", "pesos": "MXN", "mxn": "MXN",
+               "dinar": "dinars", "dinars": "dinars", "kuwaiti dinars": "KWD", "bahraini dinars": "BHD", "jordanian dinars": "JOD", "tunisian dinars": "TND",
+               "libyan dinars": "LYD", "iraqi dinars": "IQD", "omani rials": "OMR", **{code.lower(): code for code in money.THREE_DECIMALS}}
 _CURRENCY_NAMES = {"": "US dollars", "EUR": "euros", "GBP": "pounds", "CAD": "Canadian dollars", "AUD": "Australian dollars", "NZD": "New Zealand dollars",
-                   "JPY": "yen", "CHF": "Swiss francs", "MXN": "pesos"}
+                   "JPY": "yen", "CHF": "Swiss francs", "MXN": "pesos", "dinars": "dinars", "KWD": "Kuwaiti dinars", "BHD": "Bahraini dinars", "JOD": "Jordanian dinars",
+                   "TND": "Tunisian dinars", "LYD": "Libyan dinars", "IQD": "Iraqi dinars", "OMR": "Omani rials"}
 _CURRENCY = "|".join(sorted(_CURRENCIES, key=len, reverse=True))
 _IN_ONE = when_used(rf"\s{{0,4}}\bin\s+(?P<currency>{_CURRENCY})\b", _I)
 _LISTED_IN = when_used(

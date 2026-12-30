@@ -81,6 +81,7 @@ POINT = "\N{DECIMAL SEPARATOR KEY SYMBOL}"
 _COUNTED = "|".join(THREE_DECIMALS)
 _NAMES_ONE = when_used(r"(?<![A-Za-z])(?:" + _COUNTED + r")(?![A-Za-z])|(?i:\b(?:dinars?|omani\s+rials?)\b)")
 _IN_FULL = when_used(r"(?i)\b(kuwaiti|bahraini|jordanian|tunisian|libyan|iraqi|omani)\s+(?:dinars?|rials?)\b")
+DINARS = ("KWD", "BHD", "JOD", "TND", "LYD", "IQD")  # what "dinars" with no country may be
 _CODE_OF = {"kuwaiti": "KWD", "bahraini": "BHD", "omani": "OMR", "jordanian": "JOD", "tunisian": "TND", "libyan": "LYD", "iraqi": "IQD"}
 # "1,250.500", "1.250,500", "1 250,500", "1250.500", and those with one mark that may stand for thousands ("250.000", "10,125",
 # "1.250.000"), which ``_as_meant`` tells apart. "2 125.500" is a count and a sum beside it.
@@ -166,7 +167,7 @@ def with_thousandths(text: str) -> str:
     thousands both ways."""
     if not _may_name_one(text) or not _NAMES_ONE.search(text):
         return text
-    text = _IN_FULL.sub(lambda named: _CODE_OF[plain_letters(named.group(1))], text)
+    text = by_code(text)
     says = _marks_say(text)
     only_iraqi = "IQD" in text and not any(code in text for code in THREE_DECIMALS if code != "IQD")
 
@@ -186,12 +187,17 @@ def with_thousandths(text: str) -> str:
     return _ANY_THOUSANDTHS.sub(written, text) if _SAYS_CURRENCY.search(text) and not _ANOTHER_CURRENCY.search(text) else text
 
 
+def by_code(text: str) -> str:
+    """The text with "Kuwaiti dinars" and the like written as their codes."""
+    return _IN_FULL.sub(lambda named: _CODE_OF[plain_letters(named.group(1))], text)
+
+
 def read_the_other_way(text: str, amount: float | None, currency: str) -> Decimal | None:
     """What a Tunisian or Libyan sum would be if its mark stood for the other thing (250,000 for "250.000"), when nothing
     in the mail says which it is; else None."""
     if amount is None or currency not in _EITHER_WAY:
         return None
-    text = _IN_FULL.sub(lambda named: _CODE_OF[plain_letters(named.group(1))], text)
+    text = by_code(text)
     says, whole = _marks_say(text), Decimal(str(amount))
     for sum_ in _ANY_THOUSANDTHS.finditer(text):
         figure = sum_.group("sum")

@@ -227,3 +227,30 @@ def test_a_sum_that_is_clear_says_nothing(store, settings, written):
     _mailbox(store, settings, [("Elm", written)])
     (row,) = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
     assert row["amount"] and row["note"] == ""
+
+
+# Dinars, by name, by whose they are and by their code: before, a search for the word left out the bill that prints "KWD".
+@pytest.fixture
+def dinars(store, settings, monkeypatch):
+    _mailbox(store, settings, [("Elm", "KWD 1,250.500"), ("Fir", "1,300.250 Kuwaiti dinars"), ("Ash", "BHD 310.125"), ("Yew", "$9,000.00")])
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: TODAY)
+    return TestClient(web.create_app(settings, store), headers=PAGE)
+
+
+@pytest.mark.parametrize("question, total", [
+    ("how much do we owe in dinars?", "BHD 310.125 and KWD 2,550.750 in dinars, on 3 bills"), ("which bills are in dinars?", "BHD 310.125 and KWD 2,550.750 in dinars, on 3 bills"),
+    ("how much do we owe in Kuwaiti dinars?", "KWD 2,550.750 in Kuwaiti dinars, on 2 bills"), ("which bills are in KWD?", "KWD 2,550.750 in Kuwaiti dinars, on 2 bills"),
+    ("show me the BHD bills", "BHD 310.125 in Bahraini dinars, on 1 bill"),
+])
+def test_what_is_owed_in_dinars(dinars, question, total):
+    said = Talk(dinars)(question)
+    assert f"You owe {total}" in said and "$9,000.00" in said.split("Not in this")[1], said
+
+
+@pytest.mark.parametrize("question, over, fit", [
+    ("which bills are over 1,260 dinars?", "over 1,260 dinars", ["NV-1001"]), ("bills over 300 dinars", "over 300 dinars", ["NV-1000", "NV-1001", "NV-1002"]),
+    ("bills over 300 KWD", "over KWD 300", ["NV-1000", "NV-1001"]), ("bills over 300 Kuwaiti dinars", "over KWD 300", ["NV-1000", "NV-1001"]), ("bills over KWD 1,260", "over KWD 1,260", ["NV-1001"]),
+])
+def test_bills_over_a_sum_in_dinars(dinars, question, over, fit):
+    first, rest = Talk(dinars)(question).split("Not compared with that amount:")
+    assert over in first and [n for n in ("NV-1000", "NV-1001", "NV-1002", "NV-1003") if n in first] == fit and "NV-1003" in rest, first

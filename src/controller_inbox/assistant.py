@@ -1838,7 +1838,7 @@ _RIGHT_NOW = when_used(r"\b(?:right\s+now|at\s+the\s+moment|at\s+present|as\s+of
 MAX_DUE = 12  # emails a "what's due next week?" answer lists
 
 
-_IN_A_CURRENCY = when_used(r"\bin\s+(?:euros?|eur|pounds?(?:\s+sterling)?|sterling|gbp|(?:(?:us|canadian|australian|new\s+zealand)\s+)?dollars?|(?:swiss\s+)?francs?|(?:mexican\s+)?pesos?|(?:hong\s+kong|singapore)\s+dollars?|(?:japanese\s+)?yen|yuan|rand|rupees?|(?:(?:danish|norwegian)\s+)?kroner|(?:swedish\s+)?kronor|zlotys?|reais|usd|cad|aud|nzd|chf|mxn|" + money.MORE_CODES + r")\b", re.I)
+_IN_A_CURRENCY = when_used(r"\bin\s+(?:euros?|eur|pounds?(?:\s+sterling)?|sterling|gbp|(?:(?:us|canadian|australian|new\s+zealand)\s+)?dollars?|(?:swiss\s+)?francs?|(?:mexican\s+)?pesos?|(?:hong\s+kong|singapore)\s+dollars?|(?:japanese\s+)?yen|yuan|rand|rupees?|(?:(?:danish|norwegian)\s+)?kroner|(?:swedish\s+)?kronor|zlotys?|reais|(?:(?:kuwaiti|bahraini|jordanian|tunisian|libyan|iraqi)\s+)?dinars?|omani\s+rials?|usd|cad|aud|nzd|chf|mxn|" + money.MORE_CODES + r")\b", re.I)
 
 
 def _names_mail(question: str) -> list[str]:
