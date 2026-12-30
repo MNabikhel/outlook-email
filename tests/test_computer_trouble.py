@@ -251,3 +251,63 @@ def test_a_file_that_is_only_already_there_isnt_taken_for_that(tmp_path):
     (tmp_path / "a.eml").write_text("x", encoding="utf-8")
     assert trouble.folder_blocked(FileExistsError(errno.EEXIST, "File exists", str(tmp_path / "a.eml"))) == ""
     assert trouble.folder_blocked(ValueError("x")) == ""
+
+
+def not_allowed(path):
+    return PermissionError(errno.EACCES, "Permission denied", str(path))
+
+
+def test_a_folder_closedesk_may_not_write_to_isnt_called_a_file_still_being_copied(store, settings, monkeypatch):
+    drop(settings, 2)
+    settings.inbox_incoming.joinpath("m0.pdf").write_bytes(b"%PDF-1.4 notes")
+    kept = settings.inbox_extracted
+    monkeypatch.setattr(folder_mail, "write_extracted", lambda _settings, raw: (_ for _ in ()).throw(not_allowed(kept / "x" / "m0.pdf")) if raw.attachments else None)
+    report: dict = {}
+    folder_mail.ingest_folder(store, settings, report=report)
+    assert "still being copied" not in report["left"]
+    assert report["left"].startswith("1 file wasn't read and stays in the drop folder. CloseDesk wasn't allowed to")
+    assert str(kept / "x" / "m0.pdf") in report["left"] and "read-only" in report["left"]
+    assert not report["failed"] and len(list(settings.inbox_incoming.glob("*.eml"))) == 1, "the other message was read"
+
+
+def test_a_file_another_program_holds_in_the_drop_folder_is_still_said_to_be_open(store, settings, monkeypatch):
+    drop(settings, 1)
+    monkeypatch.setattr(folder_mail, "_read_batch", lambda path, sidecars: (_ for _ in ()).throw(not_allowed(path)))
+    report: dict = {}
+    folder_mail.ingest_folder(store, settings, report=report)
+    assert report["left"] == "m0.eml is still being copied or open in another program, and is read next time."
+
+
+def test_a_page_and_a_run_say_what_closedesk_wasnt_allowed_to_do(client, settings, monkeypatch):
+    path = settings.data_dir / "closedesk-run.lock"
+
+    def refuse(*_a, **_k):
+        raise not_allowed(path)
+
+    monkeypatch.setattr(Store, "counts", refuse)
+    api = client.get("/api/state", headers=PAGE)
+    assert api.status_code == 503 and api.json()["detail"] == trouble.not_allowed(not_allowed(path))
+    assert str(path) in api.json()["detail"] and "Errno" not in api.json()["detail"]
+    job = client.app.state.job
+    job.start(refuse)
+    for _ in range(100):
+        if job.snapshot()["state"] != "running":
+            break
+        time.sleep(0.05)
+    assert job.snapshot()["error"] == trouble.not_allowed(not_allowed(path))
+    assert trouble.not_allowed(PermissionError("no file named")) == ""
+
+
+@pytest.mark.parametrize("prefix", ["\\\\?\\", ""])
+def test_a_refused_file_of_closedesks_own_is_known_in_windows_long_form(settings, prefix):
+    """Windows gives the path as CloseDesk opened it, with a prefix no folder of the settings has."""
+    exc = PermissionError(13, "Permission denied", f"{prefix}{settings.inbox_extracted / 'x' / 'm0.pdf'}")
+    assert folder_mail._closedesks_own(exc, settings)
+    assert "?" not in trouble.not_allowed(exc) and str(settings.inbox_extracted) in trouble.not_allowed(exc)
+
+
+def test_the_plain_form_of_a_long_windows_path():
+    from controller_inbox.config import long_form, plain_form
+
+    for path in ("C:\\Users\\Sam\\CloseDesk\\a.pdf", "\\\\server\\share\\a.pdf", "/home/sam/a.pdf"):
+        assert plain_form(long_form(path)) == path

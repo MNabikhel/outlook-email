@@ -60,9 +60,16 @@ def view(store: Store, settings: Settings) -> dict | None:
         return None
     one = len(rows) == 1
     more = f" The newest {MOST_SHOWN} are listed." if len(rows) > MOST_SHOWN else ""
+    stayed = sum(not row["landed"] for row in rows)
+    if not stayed:
+        where = f"{'It is' if one else 'They are'} kept in {settings.inbox_failed}."
+    elif stayed == len(rows):
+        where = f"{'It is' if one else 'They are'} still in the drop folder: CloseDesk couldn't move {'it' if one else 'them'} to {settings.inbox_failed}."
+    else:
+        where = f"Some are kept in {settings.inbox_failed}. The others are still in the drop folder: CloseDesk couldn't move them."
     return {
         "title": "A file couldn't be read" if one else f"{len(rows)} files couldn't be read",
-        "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk. {'It is' if one else 'They are'} kept in {settings.inbox_failed}.{more}",
+        "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk. {where}{more}",
         "items": [{"title": row["file"], "text": what_to_do(row)} for row in rows[::-1][:MOST_SHOWN]],
         # OK takes off the files shown here, not one that came since.
         "files_to": rows[-1]["at"],

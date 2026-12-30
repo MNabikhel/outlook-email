@@ -322,6 +322,13 @@ def long_form(full: str) -> str:
     return "\\\\?\\UNC" + full[1:] if full.startswith("\\\\") else "\\\\?\\" + full
 
 
+def plain_form(full: str) -> str:
+    """A Windows path as people write it, without what ``long_form`` puts before it."""
+    if full.startswith("\\\\?\\UNC\\"):
+        return "\\" + full[7:]
+    return full.removeprefix("\\\\?\\")
+
+
 def long_path(path: Path) -> Path:
     """``path``, on Windows in its long form, so a long file name in a deep folder can be kept and found."""
     return Path(long_form(os.path.abspath(path))) if os.name == "nt" else path

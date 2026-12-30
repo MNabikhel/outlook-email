@@ -4,6 +4,7 @@ command to type and no raw error lines."""
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import shutil
 import sqlite3
@@ -15,7 +16,8 @@ from pathlib import Path
 import pytest
 import test_launch
 
-from controller_inbox import cli, doctor
+from controller_inbox import cli, doctor, folder_mail, unread_files
+from controller_inbox.store import Store
 
 ROOT = test_launch.ROOT
 launch = test_launch.launch  # the fixture
@@ -313,3 +315,98 @@ def test_another_persons_set_up_is_never_asked_to_be_made_again(launch, monkeypa
     project.write_text(project.read_text(encoding="utf-8").replace("fastapi>=0.1", "surely-not-installed>=1"), encoding="utf-8")
     launch.install_works = False
     assert launch.ensure_packages() == 1
+
+
+def test_the_launcher_window_shows_no_error_lines_of_a_file_it_couldnt_read(settings, monkeypatch, capsys, tmp_path):
+    """A damaged .msg file printed fifty lines of Python into the window: the plain sentence stays, the rest is kept."""
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    settings.ensure_data_dir()
+    bad = settings.inbox_incoming / "book.msg"
+    bad.write_bytes(b"PK\x03\x04junk")
+    os.utime(bad, (1, 1))
+    logger = logging.getLogger("controller_inbox")
+    before = list(logger.handlers)
+    last = logging.lastResort
+    assert cli.main(["run", "--no-serve", "--no-browser"]) == 0
+    shown = capsys.readouterr()
+    assert "Could not read book.msg" in shown.out
+    assert "Traceback" not in shown.out + shown.err
+    kept = (settings.data_dir / "problems.log").read_text(encoding="utf-8")
+    assert "Couldn't read book.msg" in kept and "Traceback" in kept
+    assert logger.handlers == before and logging.lastResort is last
+
+
+def _refuse_moves_into(monkeypatch, *folders):
+    """What a drop folder that is read-only, or a file another program holds, does to a move."""
+    real = shutil.move
+
+    def move(source, target):
+        if any(Path(target).is_relative_to(folder) for folder in folders):
+            raise PermissionError(errno.EACCES, "Permission denied", str(source))
+        return real(source, target)
+
+    monkeypatch.setattr(folder_mail.shutil, "move", move)
+
+
+def _run_in_a_window(settings, monkeypatch, capsys) -> str:
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    assert cli.main(["run", "--no-serve", "--no-browser"]) == 0
+    shown = capsys.readouterr()
+    assert "Traceback" not in shown.out + shown.err
+    return shown.out
+
+
+def _drop_one(settings, name: str, data: bytes):
+    settings.ensure_data_dir()
+    path = settings.inbox_incoming / name
+    path.write_bytes(data)
+    os.utime(path, (1, 1))
+    return path
+
+
+NOTE = b"Subject: Budget\nFrom: Dana <dana@corp.example>\nDate: Tue, 22 Sep 2026 09:00:00 -0400\nMessage-ID: <%s@corp.example>\n\nNotes.\n"
+
+
+def test_the_window_says_a_read_file_couldnt_be_moved(settings, monkeypatch, capsys):
+    path = _drop_one(settings, "m1.eml", NOTE % b"m1")
+    _refuse_moves_into(monkeypatch, settings.inbox_processed)
+    for _run in range(2):  # it is said again for as long as the file stays
+        shown = _run_in_a_window(settings, monkeypatch, capsys)
+        assert "CloseDesk read m1.eml but couldn't move it out of the drop folder." in shown
+        assert "read-only" in shown and str(settings.inbox_processed) in shown and "Errno" not in shown
+        assert path.exists()
+    assert "Couldn't move" in (settings.data_dir / "problems.log").read_text(encoding="utf-8")
+
+
+def test_the_window_doesnt_say_moved_of_an_unreadable_file_that_wasnt(settings, monkeypatch, capsys):
+    path = _drop_one(settings, "book.msg", b"PK\x03\x04junk")
+    _refuse_moves_into(monkeypatch, settings.inbox_failed)
+    shown = _run_in_a_window(settings, monkeypatch, capsys)
+    assert "Could not read book.msg" in shown and "(moved to" not in shown
+    assert "book.msg couldn't be read and couldn't be moved" in shown and "it is still in the drop folder" in shown
+    assert "read-only" in shown and str(settings.inbox_failed) in shown and path.exists()
+    log = sorted(settings.overnight_dir.glob("*.md"))[-1].read_text(encoding="utf-8")
+    assert "moved to inbox/failed" not in log
+    store = Store(settings.db_path)
+    panel = unread_files.view(store, settings)
+    assert "kept in" not in panel["text"] and "still in the drop folder" in panel["text"]
+
+
+def test_the_window_says_moved_of_an_unreadable_file_that_was(settings, monkeypatch, capsys):
+    path = _drop_one(settings, "book.msg", b"PK\x03\x04junk")
+    shown = _run_in_a_window(settings, monkeypatch, capsys)
+    assert "(moved to inbox/failed)" in shown and "couldn't be moved" not in shown and "couldn't move" not in shown
+    assert not path.exists() and (settings.inbox_failed / "book.msg").exists()
+
+
+def test_the_ingest_command_says_the_same_of_a_move_that_didnt_happen(settings, monkeypatch, capsys):
+    _drop_one(settings, "book.msg", b"PK\x03\x04junk")
+    _drop_one(settings, "m1.eml", NOTE % b"m1")
+    _refuse_moves_into(monkeypatch, settings.inbox_failed, settings.inbox_processed)
+    monkeypatch.setattr(cli, "load_settings", lambda: settings)
+    assert cli.main(["ingest"]) == 0
+    shown = capsys.readouterr().out
+    assert "Could not read book.msg" in shown and "(moved to" not in shown
+    assert "CloseDesk read m1.eml but couldn't move it" in shown and "book.msg couldn't be read and couldn't be moved" in shown

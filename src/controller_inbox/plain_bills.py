@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, replace
 from datetime import date
 
-from controller_inbox import mail_asks, mail_words, to_pay, who_owes
+from controller_inbox import mail_asks, mail_words, money, to_pay, who_owes
 from controller_inbox.mail_words import _straight, sentences, unwrap
 from controller_inbox.models import ExtractedFields
 from controller_inbox.patterns import when_used
@@ -246,7 +246,7 @@ def amount_owed(text: str) -> float | None:
 
 def amount_said(text: str) -> tuple[float | None, str]:
     """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is)."""
-    whole = _straight(text)[:MOST]
+    whole = money.with_commas(_straight(text)[:MOST])
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
     def some(*patterns: re.Pattern[str]) -> list[float]:
@@ -680,7 +680,7 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
     from controller_inbox import asked_sums
     from controller_inbox.classify import normalize_text, own_words
 
-    subject, text = normalize_text(subject), normalize_text(body)
+    subject, text = money.with_commas(normalize_text(subject)), money.with_commas(normalize_text(body))
     own = own_words(text)
     if not colleague:
         fields = asked_sums.laid_out(subject, _straight(own)[:MOST], as_of=as_of) if as_of else None

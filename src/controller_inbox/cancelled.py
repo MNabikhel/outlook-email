@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from types import SimpleNamespace
 
-from controller_inbox import pay_sentences
+from controller_inbox import mail_words, pay_sentences
 from controller_inbox.models import EmailRecord
 from controller_inbox.patterns import when_used
 
@@ -80,6 +80,33 @@ def takes_back(number: str, subject: str, body: str, flags: list[str]) -> bool:
     if len(number) < 3:
         return False
     return bool(says(pattern(number), SimpleNamespace(subject=subject, body_text=body, flags=flags)))
+
+
+# A number written as another invoice's: "invoices 80 and 81", "INV-80", "replaced by #80", "please use 4023".
+_OTHERS = when_used(
+    r"(?i)\binvoices\s+#?((?:[a-z]{0,5}[-/]?\d[\w-]{0,20}(?:\s*(?:,|&|\band\b)\s*#?)?){1,8})"
+    r"|\b(inv[\s#.:_-]{0,3}\d[\w-]{0,20})"
+    r"|\b(?:by|with|pay|use|on)\s+#\s?(\d[\w-]{0,20})"
+    r"|\b(?:pay|use)\s+#?(\d[\w-]{0,20})\s+instead\b"
+    r"|\bplease\s+(?:pay|use)\s+#?(\d{3,20})(?![.,]?\d)")
+
+
+def _key(number: str) -> str:
+    return re.sub(r"[\s_-]", "", core(number)).casefold()
+
+
+def names_another(numbers: list[str], subject: str, body: str, found: list[str]) -> bool:
+    """Whether the email names an invoice number besides the cancelled ``numbers``, which may be one still to pay.
+    ``found``: the invoice numbers already read off it."""
+    text = f"{subject}\n{pay_sentences.without_footers(pay_sentences.typed(body)[:4000])}"
+    named = list(found) + mail_words.invoice_numbers(text)
+    for match in _OTHERS.finditer(text):
+        named += re.findall(r"(?i)(?:inv[\s#.:_-]{0,3})?[a-z]{0,5}[-/]?\d[\w-]*", next(filter(None, match.groups())))
+    for number in numbers:
+        # One numbered the same way as the cancelled one: "TC-101" beside "TC-100".
+        if lead := re.match(r"([A-Za-z]{1,8}[-/])\d", number):
+            named += re.findall(rf"(?i)\b{re.escape(lead[1])}\d[\w-]{{0,20}}", text)
+    return bool({_key(one) for one in named} - {_key(number) for number in numbers})
 
 
 def says(number: re.Pattern[str], email: EmailRecord) -> bool | None:

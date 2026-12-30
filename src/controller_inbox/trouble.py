@@ -8,6 +8,8 @@ import shutil
 import sqlite3
 from pathlib import Path
 
+from controller_inbox.config import plain_form
+
 FULL = "This computer's disk is full. Free some space and try again. The mail already in CloseDesk is safe."
 BUSY = "Another program is using CloseDesk's database. Try again in a moment."
 READ_ONLY = (
@@ -56,6 +58,17 @@ def said(exc: BaseException, folder: Path | None = None) -> str:
     if isinstance(exc, OSError) and exc.errno == errno.EROFS:
         return READ_ONLY
     return ""
+
+
+def not_allowed(exc: BaseException) -> str:
+    """What to say when the computer wouldn't let CloseDesk open or change a file (a folder set to read-only, security
+    software, another program that has it open), or "" when it is something else."""
+    if not isinstance(exc, PermissionError) or not exc.filename:
+        return ""
+    return (
+        f"CloseDesk wasn't allowed to open or change this file: {plain_form(str(exc.filename))}. Check that it and its folder aren't "
+        "read-only, that no other program has it open and that your security software isn't blocking CloseDesk."
+    )
 
 
 def disk_full(folder: Path) -> OSError | None:

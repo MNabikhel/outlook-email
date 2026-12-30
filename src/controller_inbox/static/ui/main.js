@@ -4,7 +4,7 @@
 
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
-import { alsoWaiting, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords } from "./lists.js";
+import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
@@ -432,7 +432,7 @@ async function toggleColors() {
 function visible() {
   if (!S.list || !S.list.items) return [];
   const filter = S.list.spec.filters.find((f) => f.id === S.filter);
-  const words = typedWords(S.query);
+  const words = wordsFor(S.query, S.list.items.map((item) => item.text));
   return S.list.items.filter((item) => (!filter || !filter.test || filter.test(item.data)) && hasWords(item.text, words));
 }
 
@@ -465,7 +465,7 @@ function added(typed, searched) {
   const had = typedWords(searched);
   return typedWords(typed)
     .filter((word) => !had.some((one) => one.includes(word)))
-    .map((word) => (word.includes(" ") ? `"${word}"` : word))
+    .map((word) => (word.includes(" ") || folded(typed).includes(`"${word}"`) ? `"${word}"` : word))
     .join(" ");
 }
 

@@ -862,7 +862,7 @@ def scans_read_again(store: Store, settings, *, batch: int = 20) -> int:
 
 def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     """The email's fields: its own text's, read again, with its files'."""
-    from controller_inbox import invoices
+    from controller_inbox import invoices, money, plain_bills
     from controller_inbox.extract import extract_fields
     from controller_inbox.pipeline import merged_files
 
@@ -875,8 +875,11 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     merged.mentions_attachment = before.mentions_attachment or merged.mentions_attachment
     if merged.payable is None and before.payable is not None and not before.payable_in_file and not merged.several and not before.several and not before.taught.get("total"):
         # What a bill in plain words says is owed, and by when (plain_bills.py): in its own text, which hasn't changed.
-        merged.payable, merged.amount_unsure = before.payable, False
-        merged.amounts = list(dict.fromkeys([before.payable, *merged.amounts]))[:8]
+        owed = before.payable
+        if money.with_commas(email.body_text) != email.body_text and (bill := plain_bills.in_mail(email.subject, email.body_text, colleague=False, as_of=anchor)):
+            owed = bill.amount  # kept by a version that read only a part of "$4 500"
+        merged.payable, merged.amount_unsure = owed, False
+        merged.amounts = list(dict.fromkeys([owed, *merged.amounts]))[:8]
         merged.due_dates = merged.due_dates or list(before.due_dates)
     elif email.category == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
         merged = invoices.of_words(merged, email.subject, email.body_text, anchor)
@@ -888,7 +891,7 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 
 
 # Changed whenever a bill's number, total or day due is read differently, so stored bills are read again.
-FIGURES_VERSION = "10"
+FIGURES_VERSION = "11"
 
 
 def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:

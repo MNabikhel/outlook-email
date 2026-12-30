@@ -472,3 +472,39 @@ def test_the_day_the_mail_goes_up_to_is_the_day_it_came_here(settings, store, zo
     page = month_end.board(store, settings, date(2026, 12, 1), date(2026, 11, 1))
     assert page["read_to"] == said
     assert said in page["stops"] + page["too_little"] + page["read_to"]
+
+
+# The order of rows -----------------------------------------------------------------------------------------------------
+
+
+def _request_list(store, settings, what):
+    """An auditor's request list, every line due the same day."""
+    from controller_inbox.demo import _xlsx
+
+    data = _xlsx([["Request", "Due date", "Owner"], *[[item, "2026-12-15", "Dana"] for item in what]])
+    files = [RawAttachment(id="a-pbc", filename="PBC list.xlsx", content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", size_bytes=len(data), content=data)]
+    body = "Please send the items on the PBC list by the dates shown."
+    raw = RawMessage(id="pbc", subject="Year end audit requests", sender_name="Pat Lee", sender_email="pat.lee@otherco.example", received_at=datetime(2026, 11, 18, 15, tzinfo=timezone.utc),
+                     body_text=body, body_preview=body, has_attachments=True, attachments=files, internet_message_id="<pbc@x>", conversation_id="c-pbc", threading={"to": [ME]})
+    process_message(raw, store, settings, now=datetime(2026, 12, 7, 20, tzinfo=timezone.utc))
+
+
+def test_the_lines_of_a_request_list_stay_in_the_files_order(box, store, settings):
+    """A task's id is made up anew each time, and the lines of one list came in another order on every run."""
+    what = ["Trial balance", "Bank statements", "Fixed asset register", "Lease schedule", "Payroll reconciliation", "Inventory count", "Board minutes", "Debt agreements"]
+    _request_list(store, settings, what)
+    for _twice in range(2):
+        said = [row["why"].split(" (")[0] for group in page(store, settings)["open"] if group["key"] == "lists" for row in group["rows"]]
+        assert said == what
+
+
+def test_questions_of_one_day_are_listed_as_they_came(box, store, settings):
+    asked = ["legal fees", "audit fees", "utilities", "rent", "payroll tax", "insurance", "freight", "software"]
+    for n, what in enumerate(asked):
+        box(f"q{9 - n}", "2026-11-19", f"Accrual for {what}", f"Hi Dana,\n\nCan you confirm the accrual for {what}?\n\nPat")
+    # Each came a minute after the one before: the order they were read in says nothing.
+    with store.transaction() as conn:
+        for n in range(len(asked)):
+            conn.execute("UPDATE emails SET received_at = ? WHERE id = ?", (f"2026-11-19T15:{n:02d}:00+00:00", f"q{9 - n}"))
+    said = [row["email_id"] for group in page(store, settings)["open"] if group["key"] == "questions" for row in group["rows"]]
+    assert said == [f"q{9 - n}" for n in range(len(asked))]

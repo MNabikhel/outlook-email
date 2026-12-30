@@ -83,7 +83,7 @@ def test_an_empty_outlook_message_is_said_to_be_empty(store, settings):
     _drop(settings, "empty.msg", b"")
     report: dict = {}
     ingest_folder(store, settings, report=report)
-    assert report["failed"] == [{"file": "empty.msg", "error": EMPTY_FILE}]
+    assert report["failed"] == [{"file": "empty.msg", "error": EMPTY_FILE, "moved": True}]
 
 
 @pytest.mark.parametrize("data", [b"nonsense" * 100, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 600], ids=["junk", "cut-short"])

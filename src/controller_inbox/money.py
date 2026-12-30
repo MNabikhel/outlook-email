@@ -52,9 +52,9 @@ _POINT_CURRENCY = when_used(r"(?i)(?<!R)\$|USD|CAD|CDN|MXN|AUD|NZD|CHF|£|GBP|HK
 # Thousands apart by a space, as in France and the Nordics: "3 480,00". Only with its cents, so "2 500 pcs" isn't one.
 _SPACED = when_used(r"(?<![\d.,])\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?=,\d{2}(?!\d))")
 # Thousands apart by an apostrophe, as in Switzerland: "12'480.00", "CHF 12'480", "12'480.-". Only with its cents or its
-# currency, so feet and inches are none.
+# currency (or "$", "€" or "£" before it), so feet and inches are none.
 _APOSTROPHES = when_used(
-    r"(?<![\w.,'\u2019])\d{1,3}(?:['\u2019]\d{3})+(?=\.(?:\d{2}(?!\d)|[-\u2013\u2014])|\s?CHF\b)|(?:(?<=CHF)|(?<=CHF[ \u00a0])|(?<=Fr\.\s))\d{1,3}(?:['\u2019]\d{3})+(?![\d'\u2019])"
+    r"(?<![\w.,'\u2019])\d{1,3}(?:['\u2019]\d{3})+(?=\.(?:\d{2}(?!\d)|[-\u2013\u2014])|\s?CHF\b)|(?:(?<=CHF)|(?<=CHF[ \u00a0])|(?<=Fr\.\s)|(?<=[$€£])|(?<=[$€£][ \u00a0]))\d{1,3}(?:['\u2019]\d{3})+(?![\d'\u2019])"
 )
 
 
@@ -63,8 +63,19 @@ _APOSTROPHES = when_used(
 _FRANCS = when_used(r"(?<![\w.])S?Fr\.[ \t\u00a0]{0,3}(?=\d{1,3}(?:(?:['\u2019]\d{3})+\.(?:\d\d(?!\d)|[-\u2013\u2014])|\.[-\u2013\u2014]))")
 
 
+# "Total $3 200 due", "Balance: $12 500": thousands apart by a space, after a word that names one sum, and only where the
+# sentence goes on or ends there: at a line's end it may be two columns of a table ("Total $450 300"). Never with cents ("Total: $24 960.00" may be 24 hours and 960.00), nor before a word that may be counted
+# ("$3 200 pcs"): those are left as they are.
+_NAMED_SPACED = when_used(
+    r"(?i)(?<![\w-])((?:total|balance|amount|you owe(?: us| me)?)(?: due| owed| payable)?(?: is| of)?[ \t]{0,3}:?[ \t]{0,3}\$[ \u00a0]?)"
+    r"([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,3})(?=[ \t]{0,3}(?:[.,;!](?!\d)|(?:is )?(?:due|owed|payable|by|USD|CAD)\b))"
+)
+
+
 def with_commas(text: str) -> str:
-    """The text with a Swiss figure's apostrophes written as commas: "12'480.00" is 12,480.00, not 480.00."""
+    """The text with a sum's apostrophes or spaces written as commas, where it is one sum for certain: "12'480.00" is
+    12,480.00, not 480.00, and "Total $3 200 due" is 3,200, not 3."""
+    text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
     return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), _FRANCS.sub("CHF ", text))
 
 
