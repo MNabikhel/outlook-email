@@ -64,6 +64,7 @@ export function createSettings(ctx) {
   let flash = null; // { id, tone, text }: the line under the last change
   let token = 0;
   let wasRunning = false;
+  let askingOutlook = false; // how far the reading of Outlook is, asked now
   let lastFinished = ""; // when the last run ended, as the page last saw it
   let observer = null;
   let root = null; // the page drawn now
@@ -109,6 +110,7 @@ export function createSettings(ctx) {
     checks = null;
     refocus = "";
     root = null;
+    askingOutlook = false;
     wasRunning = ctx.job().state === "running";
     lastFinished = ctx.job().finished_at || "";
     if (data) draw({ keepScroll: false });
@@ -1215,7 +1217,7 @@ export function createSettings(ctx) {
             "div",
             null,
             h("p", null, o.auto ? `Automatic: syncs when CloseDesk starts, then every ${o.interval} minutes while CloseDesk and Outlook are both open.` : "Manual: syncs when you click Sync now."),
-            o.setup.state !== "connected" && (closed || !o.last_error) ? h("p", { id: "set-outlook-now" }, o.setup.said) : null,
+            o.now && (closed || !o.last_error) ? h("p", { id: "set-outlook-now" }, o.now) : null,
             o.last_error && !closed ? h("p", { class: "set-banner-error" }, icon("alert", 14), h("span", null, `Last sync didn't work (${o.last_error_at}): ${o.last_error}`)) : null,
             h("p", { class: "set-help" }, o.last_sync ? `${o.last_error ? "Last sync that worked" : "Last sync"} ${o.last_sync}: ${o.last_result}.` : o.last_error ? "No sync has worked yet." : "Not synced yet.")
           )
@@ -1223,7 +1225,7 @@ export function createSettings(ctx) {
         h("p", { class: "set-help" }, icon("ok", 14), " Read only: CloseDesk copies each email and its attachments into its own folder. Nothing in Outlook is moved, marked read, flagged, changed, deleted or sent."),
         facts([
           ["Outlook", o.account || "Not checked yet"],
-          ["Copied so far", plural(o.copied, "email")],
+          ["Copied so far", h("span", { id: "set-outlook-copied" }, plural(o.copied, "email"))],
           ["Connected", o.consented_label || "Before this version asked"],
         ]),
         h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Meeting notes aren't read.` : "Read with the next sync. Meeting notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
@@ -1569,12 +1571,31 @@ export function createSettings(ctx) {
       if (!running && now.state === "error" && now.about && now.about.kind === "index") flash = { id: "search", tone: "error", text: `Indexing stopped: ${now.error}` };
       return load({ keepScroll: true });
     }
+    if (running && now.stage === "outlook" && $("#set-outlook-now")) outlookNow();
     const bar = running ? $("#set-index-progress") : null;
     if (!bar) return;
     $(".set-progress-label", bar).textContent = now.stage === "indexing" ? `Indexing${now.total ? ` · ${now.done} of ${now.total}` : ""}` : "Processing mail";
     const fill = $(".job-bar > span", bar);
     fill.className = now.total ? "" : "indeterminate";
     fill.style.width = now.total ? `${Math.round((100 * now.done) / now.total)}%` : "30%";
+  }
+
+  /** While Outlook is read (the first time, for many minutes): how far it is, moved along in place. */
+  async function outlookNow() {
+    if (askingOutlook) return;
+    askingOutlook = true;
+    try {
+      const state = await getJSON("/api/setup/outlook");
+      const line = $("#set-outlook-now");
+      if (!data || !line || state.state !== "reading") return;
+      data.outlook = { ...data.outlook, setup: state, now: state.said, copied: state.mail.read };
+      line.textContent = state.said;
+      $("#set-outlook-copied").textContent = plural(state.mail.read, "email");
+    } catch {
+      // the next look says it
+    } finally {
+      askingOutlook = false;
+    }
   }
 
   return { open, goTo, redraw: () => draw(), job };

@@ -495,6 +495,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     store = store or Store(settings.db_path)
     apply_saved_timezone(settings, store)
     vision.apply_saved_mode(settings, store)
+    outlook_sync.keep_to_no(store)  # a database put back by hand has the yes of the day it was copied in it
     local_llm.remember_learned(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
     if saved_context and saved_context.isdigit():
@@ -918,7 +919,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def file_cards(email) -> list[dict]:
         cards = []
         states = semantic.file_states(store, settings, email)
-        locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
+        unchecked = not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email)
+        locked = {att.id for att in email.attachments} if unchecked or fraud.attachments_locked(email) else fraud.held_files(store, email)
         dated = len(store.email_meetings(email.id)) if any(agent.is_invitation(att) for att in email.attachments) else 0
         for index, att in enumerate(email.attachments, start=1):
             text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
@@ -940,6 +942,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
                     "locked": att.id in locked,
+                    "unchecked": unchecked,
                     # What a calendar file too long to put on the calendar whole left out.
                     "left_out": calendar_events.left_out(att, dated) if att.id not in locked else "",
                 }
@@ -1737,7 +1740,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         for row in rows:
             att = SimpleNamespace(**{**row, "extracted_text": row["extracted_text"] or ""})
             row["kind"] = agent.file_kind(att)
-            if not row["held"]:  # what its own page says in place of the text of a file that has none
+            if not row["held"] and not row.get("unchecked"):  # what its own page says in place of the text of a file that has none
                 row["said"] = "" if att.extracted_text.strip() and not why_unreadable(att) else no_text_said(att)
                 row["empty"] = why_unreadable(att) == EMPTY
         return render(

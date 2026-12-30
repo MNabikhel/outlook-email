@@ -65,7 +65,7 @@ from controller_inbox.config import Settings
 from controller_inbox.digest import new_since
 from controller_inbox.extract import extraction_failed
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import CAUTION_FLAGS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_advice, left_out_held, named_for_model, rows_as_model_reads, subject_for_model
+from controller_inbox.fraud import CAUTION_FLAGS, MODEL_WAITS, all_marked, as_model_reads, attachments_locked, caution_for_model, domain_of, doubted, held_among, held_subject, left_out_advice, left_out_held, model_waits, named_for_model, rows_as_model_reads, subject_for_model
 from controller_inbox.local_llm import (
     AskedAgain,
     ContextOverflow,
@@ -75,6 +75,7 @@ from controller_inbox.local_llm import (
     WasThinking,
     ask_again_if_silent,
     HeldSince,
+    NotCheckedYet,
     sending_while_free,
     chat_with_tools,
     chat_load_size,
@@ -3302,6 +3303,9 @@ def answer_stream(
         yield {"type": "step", "text": f"The question is too long: read its first and last {half:,} characters of {len(question):,}"}
         question = f"{question[:half]}\n[… left out …]\n{question[-half:]}"
     typed = question
+    if waits := model_waits(store):  # mail not checked for payment fraud yet: looked up, with no model
+        waits = llm_active(settings)
+        settings = settings.model_copy(update={"llm": False, "vision_mode": "off"})
     day = date.fromisoformat(today) if today else None
     if (dated := asked.day_first_dates(question, str(settings.tz))) != question:
         question = dated
@@ -3551,7 +3555,7 @@ def answer_stream(
         yield {"type": "done"}
         return
     ask_again_if_silent(settings)
-    use_model = llm_active(settings)
+    use_model = llm_active(settings) and not model_waits(store)
     # Any other answer about a bill says how it stands, too: on hold, with an OK, or with figures that don't match.
     standing = bills_asked.beside(store, settings, sources, date.fromisoformat(today)) if today and stands is None and searched.get("listed") is None else {}
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
@@ -3613,6 +3617,8 @@ def answer_stream(
         "away": _away_said(store, sources, today),
     }
     if not use_model:
+        if waits:
+            yield {"type": "mode", "mode": "lookup", "note": f"{MODEL_WAITS} This answer comes from looking things up."}
         yield {"type": "delta", "text": offline_answer(question, sources, **lookup)}
         yield {"type": "done"}
         return
@@ -3741,6 +3747,11 @@ def answer_stream(
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
         ws.call["held"] = ws.turned_held
         yield from _own_first(_model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today), state)
+    except NotCheckedYet:  # a reading of Outlook began while the model was answering
+        yield {"type": "mode", "mode": "lookup", "note": f"{MODEL_WAITS} This answer comes from looking things up."}
+        if state["wrote"]:
+            yield {"type": "revise", "text": ""}
+        yield {"type": "delta", "text": offline_answer(question, sources, model_failed=True, **lookup)}
     except HeldMeanwhile:
         yield {"type": "mode", "mode": "safety", "note": ""}
         yield {"type": "revise" if state["wrote"] else "delta", "text": HELD_MEANWHILE}
@@ -4973,7 +4984,9 @@ def draft_reply(settings: Settings, email: EmailRecord, *, instructions: str = "
     # One with a caution is told nothing but that it came, until the call is made: not "it's in the queue" or "Approved".
     careful = doubted(email) or "carries_held_mail" in email.flags
     ask_again_if_silent(settings)
-    if llm_active(settings):
+    if store is not None and model_waits(store):
+        note = f"This is a starter template. {MODEL_WAITS}"
+    elif llm_active(settings):
         body = re.sub(r"\n{3,}", "\n\n", email.body_text or "").strip()[:2500]
         ask = f"Email from {email.sender_name or email.sender_email}\nSubject: {subject_for_model(email)}\n\n{body}\n\n"
         if instructions.strip():
@@ -5044,6 +5057,8 @@ def _payment_reply(settings: Settings, store: Store, email: EmailRecord, box: di
     if not instructions:
         return reply(email, plain, "facts", note)
     ask_again_if_silent(settings)
+    if model_waits(store):
+        return reply(email, plain, "facts", f"{note} {MODEL_WAITS} What you asked for isn't in it: add it yourself.")
     if not llm_active(settings):
         return reply(email, plain, "facts", f"{note} With no model running, what you asked for isn't in it: add it yourself.")
     theirs = f"Subject: {subject_for_model(email)}\n\n{own_words(email.body_text or '')[:2500]}"

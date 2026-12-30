@@ -93,8 +93,14 @@ def now(store: Store, settings: Settings, job: dict, found: outlook_found.Found 
         # ``done`` is the message being copied now. Those copied before a reading that was cut off count too, so what
         # is said never goes back.
         here, left = answer["mail"]["read"], int(job.get("total") or 0) - int(job.get("done") or 0) + 1
+        at = f" ({int(job.get('done') or 0):,} of {int(job.get('total') or 0):,})" if job.get("total") else ""
         if copying and job.get("note") == outlook_sync.IN_ORDER:
-            return is_("reading", "Your mail is here. CloseDesk is putting it in order, and finishes its checks for payment fraud with it.", percent=100)
+            return is_("reading", f"Your mail is here. CloseDesk is putting it in order{at}, and finishes its checks for payment fraud with it.", percent=100)
+        if copying and job.get("note") == outlook_sync.IN_ORDER_SO_FAR:  # cut off: not all of it is here
+            of = outlook_sync.reading_of(store)
+            some = f" {here:,} of {of:,}" if of > here else ""
+            return is_("reading", f"The mail copied so far{some} is being put in order{at}, and checked for payment fraud. The rest is read after it.",
+                       percent=min(here * 100 // of, 99) if of else None)
         if copying and job.get("total"):
             return is_("reading", f"Reading your mail, the newest first: {here:,} of {here + left:,}. The checks for payment fraud are finished at the end.", percent=here * 100 // (here + left))
         return is_("reading", "Reading Outlook's folders.")

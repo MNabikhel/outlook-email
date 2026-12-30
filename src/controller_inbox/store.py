@@ -1235,9 +1235,10 @@ class Store:
         where = "source = ? AND calendar = ? AND start >= ? AND start <= ? AND uid NOT IN (SELECT value FROM json_each(?))"
         before = {row[0] for row in conn.execute(f"SELECT DISTINCT uid FROM meetings WHERE {where}", window)}
         conn.execute(f"DELETE FROM meetings WHERE {where}", window)
-        # A meeting that doesn't repeat is at one time: read at this one, it was moved from any other it was kept at.
-        conn.executemany("DELETE FROM meetings WHERE uid = ? AND source = ? AND calendar = ? AND recurring = 0",
-                         [(meeting.uid, source, calendar) for meeting in meetings if not meeting.recurring])
+        # A meeting that doesn't repeat is at one time: read at this one, it was moved from any other it was kept at. Two
+        # single dates of somebody's weekly meeting share its id, and are told apart by the day each is for (occurrence).
+        conn.executemany("DELETE FROM meetings WHERE uid = ? AND source = ? AND calendar = ? AND recurring = 0 AND occurrence = ?",
+                         [(meeting.uid, source, calendar, meeting.occurrence) for meeting in meetings if not meeting.recurring])
         for meeting in meetings:
             self._put_meeting(conn, meeting)
         if source == "outlook" and not calendar:
@@ -4371,7 +4372,7 @@ def _shown_meetings(conn: sqlite3.Connection, rows: list[sqlite3.Row], *, outloo
     return out
 
 
-_CLIP = when_used(r"(?im)^X-CLIP(START|END):(\d{8})")
+_CLIP = when_used(r"(?im)^X-CLIP(START|END):(\d{8})(?:T(\d{6}))?")
 _CALENDAR_ID = when_used(r"(?im)^X-WR-RELCALID:\s*(\S+)")
 
 
@@ -4380,7 +4381,7 @@ def _older_files(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> set[str]:
     (Outlook's Save Calendar, Google's export): saved again next month, its meetings are listed as that one has them,
     and one deleted since is gone. The same calendar is one with the same id in the file (X-WR-RELCALID), or, in files
     that give none, the same name and a meeting in both; and from the same sender. Outlook says which days a file is
-    for (X-CLIPSTART, X-CLIPEND): on the days a later one leaves out, the earlier one still counts."""
+    for (X-CLIPSTART, X-CLIPEND: ``_clip_days``): on the days a later one leaves out, the earlier one still counts."""
     ours = [row for row in rows if row["source"] == "invite" and row["calendar"]]
     if not ours:
         return set()
@@ -4398,7 +4399,7 @@ def _older_files(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> set[str]:
             heads[row["email_id"]] = row["head"]
     for one in files:
         head = heads.get(one["email_id"], "")
-        one["days"] = {side.upper(): f"{day[:4]}-{day[4:6]}-{day[6:]}" for side, day in _CLIP.findall(head)}
+        one["days"] = _clip_days(_CLIP.findall(head))
         one["cal_id"] = found.group(1) if (found := _CALENDAR_ID.search(head)) else ""
 
     def same(a: dict, b: dict) -> bool:
@@ -4413,8 +4414,30 @@ def _older_files(conn: sqlite3.Connection, rows: list[sqlite3.Row]) -> set[str]:
     for one in files:
         later[one["email_id"]] = [other for other in files if other is not one and not _held_invite(other)
                                   and (other["received"], other["first_seen"]) > (one["received"], one["first_seen"]) and same(one, other)]
-    return {row["id"] for row in ours for other in later.get(row["email_id"], ())
-            if other["days"].get("START", "") <= row["start"][:10] <= other["days"].get("END", "9999")}
+    return {row["id"] for row in ours for other in later.get(row["email_id"], ()) if _in_clip(row["start"], other["days"])}
+
+
+def _clip_days(found: list[tuple[str, str, str]]) -> dict[str, tuple[str, str]]:
+    """The time a calendar file begins and ends at (``START``, ``END``), each in UTC and as the day that begins there:
+    Outlook writes the midnight of the calendar's own time zone, so "20261001T040000Z" is the end of September 30 in
+    New York, and "20260930T150000Z" is it in Tokyo. A file that gives only days has its last day in it."""
+    out = {}
+    for side, day, clock in found:
+        try:
+            at = datetime.strptime(day + (clock or "000000"), "%Y%m%d%H%M%S")
+        except ValueError:
+            continue
+        if not clock and side.upper() == "END":
+            at += timedelta(days=1)
+        out[side.upper()] = (at.isoformat(), (at + timedelta(hours=12)).date().isoformat())
+    return out
+
+
+def _in_clip(start: str, days: dict[str, tuple[str, str]]) -> bool:
+    """Whether a meeting that starts at ``start`` (UTC; a date, for a whole day) is in the time a file is for."""
+    whole_day = len(start) <= 10
+    begins, ends = days.get("START", ("", ""))[whole_day], days.get("END", ("9999", "9999"))[whole_day]
+    return begins <= start[:19] < ends
 
 
 @dataclass
@@ -5227,6 +5250,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     for name, definition in _schema_columns("meetings"):
         if name not in meeting_cols:
             _add_column(conn, f"ALTER TABLE meetings ADD COLUMN {definition}")
+    if "private" not in meeting_cols and conn.execute("SELECT 1 FROM meetings WHERE source = 'outlook' LIMIT 1").fetchone():
+        # Read by a version that kept the titles of private meetings: read again with the next sync, not within the hour.
+        conn.execute("INSERT OR REPLACE INTO sync_state(key, value) VALUES ('outlook_calendar_again', '1')")
     if not conn.execute("SELECT 1 FROM sync_state WHERE key = 'link_keys_version'").fetchone() and not conn.execute("SELECT 1 FROM emails LIMIT 1").fetchone():
         # A new, empty store files every email under this version's keys as it is read: nothing to file again.
         from controller_inbox.links import KEYS_VERSION

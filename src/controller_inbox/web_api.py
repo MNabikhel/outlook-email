@@ -539,7 +539,7 @@ def register_workspace(
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
             unreadable = why_unreadable(att)
             broken = bool(unreadable)
-            passed_on = card["locked"] and not fraud.attachments_locked(email)
+            passed_on = card["locked"] and not (card["unchecked"] or fraud.attachments_locked(email))
             kept = not card["locked"] and agent.has_original(settings, email, att)
             item = {
                 "n": card["n"],
@@ -549,6 +549,8 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
+                # Shut only until the mail being read is checked for payment fraud: what the page says of it.
+                "unchecked": fraud.LOCKED_FILES_UNCHECKED if card["unchecked"] else "",
                 # What was read from a held email's file is never shown on the email that passes it on.
                 "invoice": "" if passed_on else att.number_label,
                 "amount_label": "" if passed_on else att.extracted_fields.primary_amount_text,
@@ -698,6 +700,8 @@ def register_workspace(
         email = known(email_id)
         if not check_model(settings).active:
             raise HTTPException(409, "Start the local model to have it look for related mail.")
+        if fraud.model_waits(store):
+            raise HTTPException(409, fraud.MODEL_WAITS)
         if fraud.attachments_locked(email):
             raise HTTPException(409, "This email is held as possible payment fraud, so it isn't shown to the model.")
         unanswered: list[str] = []
@@ -1750,7 +1754,11 @@ def register_workspace(
             last = json.loads(store.get_state(outlook_sync.LAST_RESULT_KEY) or "{}")
         except ValueError:
             last = {}
+        # A failure that is over (Outlook is open again, or is being read), or none (it works offline, and was read): the
+        # state says that, and it isn't shown as a sync that didn't work.
         failed = outlook_sync.last_failure(store)
+        now = setup["said"] if failed or setup["state"] != "connected" else ""
+        failed = {} if setup["state"] in ("connected", "reading") else failed
         seen = outlook_sync.calendar_seen(store)
         return {
             **cfg,
@@ -1758,6 +1766,7 @@ def register_workspace(
             "available": setup["state"] == "needs_yes" or (cfg["consent"] and setup["state"] != "not_windows"),
             "why": setup["said"],
             "setup": setup,
+            "now": now,
             "intervals": list(outlook_sync.INTERVALS),
             "day_choices": list(outlook_sync.DAYS),
             "folder_list": outlook_sync.folder_list(store) if cfg["consent"] else [],

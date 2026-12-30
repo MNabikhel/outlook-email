@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import links, outlook_desktop, outlook_found, outlook_pace, outlook_sync, overnight, sort_again, web, web_api
+from controller_inbox import assistant, fraud, links, local_llm, outlook_desktop, outlook_found, outlook_pace, outlook_state, outlook_sync, overnight, sort_again, web, web_api
 from controller_inbox.outlook_desktop import FolderInfo, OutlookError, OutlookSession, Seen
 from controller_inbox.outlook_pace import Pace
 from controller_inbox.store import Store
@@ -717,3 +717,134 @@ def test_checking_outlook_keeps_nothing_when_disconnected_meanwhile(store, outlo
     outlook.folders = lambda: outlook_sync.disconnect(store) or listed()
     outlook_sync.remember_folders(store, outlook)
     assert outlook_sync.folder_list(store) == [] and not store.get_state(outlook_sync.ACCOUNT_KEY)
+
+
+# Not checked for payment fraud yet -----------------------------------------------------------------------------
+
+
+NEW_ACCOUNT = "99887766"
+
+
+def _a_lookalikes_letter_first(outlook: Mailbox) -> None:
+    """A letter from a near copy of a known vendor's address: held only once that vendor's older bills are in too."""
+    for n in range(4):
+        outlook.mail(f"h{n}", f"Invoice HP-10{n}", "Invoice attached. Thank you.", days=27 - n, sender="ap@harborpoint.com",
+                     name="Harborpoint AP", attachments=[bill(f"HP-10{n}", "4,210.00", "Harborpoint Supply")])
+    letter = ["Harborpoint Supply", "Our bank details have changed.", "Please send all payments to our new bank account.", f"Routing 021000021 account {NEW_ACCOUNT}"]
+    outlook.mail("look", "Harborpoint letter for your files", "Please see the attached letter from our finance team before your next payment.", days=0.1,
+                 sender="ap@harborpolnt.com", name="Harborpoint AP", attachments=[("letter.pdf", make_pdf([letter]), PDF)])
+    for n in range(12):
+        outlook.mail(f"news{n}", f"Industry news {n}", "This week in accounting.", days=0.5 * n + 0.5, sender="news@ledgerweekly.com")
+
+
+def _while_reading(outlook: Mailbox, after: int, look) -> None:
+    """``look`` at CloseDesk as it is once ``after`` messages were copied."""
+    copy = outlook.save_copy
+
+    def copying(entry_id, store_id, dest):
+        if len(outlook.copied) == after:
+            look()
+        copy(entry_id, store_id, dest)
+
+    outlook.save_copy = copying
+
+
+def _letter(store):
+    return next(email for email in store.list_emails(limit=-1) if email.subject.startswith("Harborpoint letter"))
+
+
+def _file_pages(email) -> list[str]:
+    return [f"/inbox/{email.id}/files/1/download", f"/inbox/{email.id}/files/1/view", f"/api/mail/{email.id}/files/1", f"/api/mail/{email.id}/files/1/pages/1.png"]
+
+
+def test_files_stay_shut_until_the_mail_is_checked_for_fraud(store, settings, outlook, monkeypatch):
+    monkeypatch.setattr(outlook_sync, "AT_ONCE", 5)
+    _a_lookalikes_letter_first(outlook)
+    client = TestClient(web.create_app(settings, store), headers=PAGE)
+    seen = {}
+
+    def look():
+        email = _letter(store)
+        seen["held"] = fraud.attachments_locked(email)
+        seen["files"] = [client.get(path).status_code for path in _file_pages(email)]
+        seen["mail"] = client.get(f"/api/mail/{email.id}").json()
+        seen["pages"] = client.get("/attachments").text + client.get(f"/inbox/{email.id}").text
+
+    _while_reading(outlook, 10, look)
+    sync(store, settings, outlook)
+    assert seen["held"] is False, "the vendor's own mail isn't in yet, so nothing is wrong with the letter so far"
+    assert seen["files"] == [403] * 4
+    card = seen["mail"]["attachments"][0]
+    assert card["locked"] and "still reading your mail" in card["unchecked"] and NEW_ACCOUNT not in json.dumps(seen["mail"]["attachments"])
+    assert not seen["mail"]["locked"], "it isn't said to be held: that isn't known yet"
+    assert "Routing 021000021" not in seen["pages"] and "finished checking your mail" in seen["pages"]
+    letter = _letter(store)
+    assert fraud.attachments_locked(letter) and [client.get(path).status_code for path in _file_pages(letter)] == [403] * 4
+    other = next(email for email in store.list_emails(limit=-1) if email.subject == "Invoice HP-100")
+    assert client.get(_file_pages(other)[0]).status_code == 200, "the others open once it is done"
+    assert client.get(f"/api/mail/{other.id}").json()["attachments"][0]["unchecked"] == ""
+
+
+def test_the_model_is_asked_nothing_until_the_mail_is_checked_for_fraud(store, settings, outlook, monkeypatch):
+    """Neither the chat, nor a reply, nor anything else that would send mail to it."""
+    import httpx
+
+    sent = []
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: sent.append(k) or (_ for _ in ()).throw(httpx.ConnectError("no")))
+    monkeypatch.setattr(httpx, "stream", lambda *a, **k: sent.append(k) or (_ for _ in ()).throw(httpx.ConnectError("no")))
+    settings = settings.model_copy(update={"llm": True})  # a model is on
+    monkeypatch.setattr(outlook_sync, "AT_ONCE", 5)
+    _a_lookalikes_letter_first(outlook)
+    said = {}
+
+    def look():
+        email = _letter(store)
+        said["chat"] = list(assistant.answer_stream(store, settings, "What does the Harborpoint letter say?", email_id=email.id, today="2026-10-20"))
+        said["reply"] = assistant.draft_reply(settings, email, store=store)["note"]
+        for call in (lambda: local_llm.complete_text(settings, [{"role": "user", "content": email.body_text}]),
+                     lambda: list(local_llm.stream_text(settings, [{"role": "user", "content": email.body_text}]))):
+            with pytest.raises(local_llm.NotCheckedYet):
+                call()
+
+    _while_reading(outlook, 10, look)
+    sync(store, settings, outlook)
+    assert not sent, said["chat"]
+    notes = [event["note"] for event in said["chat"] if event["type"] == "mode"]
+    assert notes, said["chat"]
+    assert "still reading your mail" in notes[-1] and "looking things up" in notes[-1]
+    assert "".join(event["text"] for event in said["chat"] if event["type"] == "delta")
+    assert not [event for event in said["chat"] if event.get("mode") == "model"]
+    assert "still reading your mail" in said["reply"]
+    assert not fraud.model_waits(store)
+
+
+# Outlook closed part way: what is said ------------------------------------------------------------------------------
+
+
+def test_a_reading_cut_off_isnt_said_to_be_done(store, settings, outlook, monkeypatch):
+    monkeypatch.setattr(outlook_sync, "AT_ONCE", 5)
+    monkeypatch.setattr(outlook_found, "look", lambda: outlook_found.Found(True, True, False, False, True, True, ""))
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    for n in range(20):
+        outlook.mail(f"m{n}", f"Report {n}", "Attached.", days=n, sender="ap@northwind.com")
+    outlook.closes_after = 6
+    said = []
+
+    def progress(stage, done, total, note):
+        job = {"state": "running", "stage": stage, "done": done, "total": total, "note": note, "about": {"kind": "outlook"}}
+        said.append((note, outlook_state.now(store, settings, job)))
+
+    @contextmanager
+    def connect(**_options):
+        yield outlook
+
+    monkeypatch.setattr(outlook_desktop, "connect", connect)
+    overnight._sync_outlook(store, settings, True, NOW, progress)
+    assert not [answer for _note, answer in said if "Your mail is here" in answer["said"] or answer["percent"] == 100]
+    ordering = [answer for note, answer in said if note == outlook_sync.IN_ORDER_SO_FAR]
+    assert ordering and all(answer["percent"] == 30 and "copied so far 6 of 20" in answer["said"] for answer in ordering)
+    outlook.closes_after = None
+    said.clear()
+    overnight._sync_outlook(store, settings, True, NOW + timedelta(minutes=5), progress)
+    shares = [answer["percent"] for _note, answer in said if answer["percent"] is not None]
+    assert shares[0] >= 30 and shares == sorted(shares) and shares[-1] == 100

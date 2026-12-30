@@ -507,6 +507,63 @@ def test_mail_from_outlook_comes_back_after_a_copy_is_put_back(desk, store):
     assert sorted(email.subject for email in back.list_emails(limit=100)) == everything
 
 
+def _connected_copy(store, desk) -> Path:
+    from test_calendar_outlook import NOW, Outlook, meeting
+
+    outlook_sync.connect(store, calendar=True)
+    outlook_sync.set_shared_calendars(store, ["AP Team"])
+    outlook_sync.sync_calendar(store, Outlook(meeting("Dentist", "09-24 14:00"), **{"AP Team": [meeting("Payment run", "09-25 14:00")]}), now=NOW)
+    return backups.daily(store, desk)
+
+
+def _meetings(store) -> list[str]:
+    with store.connect() as conn:
+        return sorted(row[0] for row in conn.execute("SELECT subject FROM meetings"))
+
+
+@pytest.mark.parametrize("by", ["CloseDesk", "hand"])
+def test_a_copy_put_back_doesnt_undo_a_disconnect(desk, store, by):
+    """The copy has the yes of the day it was made in it. What was said since is kept beside the database."""
+    copy = _connected_copy(store, desk)
+    outlook_sync.disconnect(store)
+    damage(desk.db_path)
+    if by == "CloseDesk":
+        backups.put_back(desk, copy)
+    else:
+        for path in desk.data_dir.glob("closedesk.db*"):
+            path.unlink()
+        desk.db_path.write_bytes(copy.read_bytes())
+        create_app(desk)
+    back = Store(desk.db_path)
+    assert not outlook_sync.config(back)["consent"] and not outlook_sync.automatic(back)
+    assert not outlook_sync.calendar_on(back) and outlook_sync.shared_calendars(back) == [] and _meetings(back) == []
+    outlook_sync.connect(back, calendar=True)  # a new yes counts, also after the next start
+    outlook_sync.keep_to_no(back)
+    assert outlook_sync.automatic(back) and outlook_sync.calendar_on(back)
+
+
+def test_a_copy_put_back_keeps_a_calendar_off_that_was_turned_off_since(desk, store):
+    copy = _connected_copy(store, desk)
+    outlook_sync.set_shared_calendars(store, [])
+    damage(desk.db_path)
+    backups.put_back(desk, copy)
+    back = Store(desk.db_path)
+    assert outlook_sync.calendar_on(back) and outlook_sync.shared_calendars(back) == [] and _meetings(back) == ["Dentist"]
+    outlook_sync.set_calendar(back, False)
+    damage(desk.db_path)
+    backups.put_back(desk, copy)
+    back = Store(desk.db_path)
+    assert outlook_sync.automatic(back) and not outlook_sync.calendar_on(back) and _meetings(back) == []
+
+
+def test_a_copy_put_back_with_nothing_said_since_goes_on_reading_outlook(desk, store):
+    copy = _connected_copy(store, desk)
+    damage(desk.db_path)
+    backups.put_back(desk, copy)
+    back = Store(desk.db_path)
+    assert outlook_sync.automatic(back) and outlook_sync.shared_calendars(back) == ["AP Team"] and len(_meetings(back)) == 2
+
+
 # The CloseDesk window has nowhere to ask, so it opens the launcher -------------------------------------------------
 
 

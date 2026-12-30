@@ -386,3 +386,117 @@ def test_no_other_calendar_is_read_once_it_is_turned_off_half_way(on, stop):
     outlook.calendar = calendar
     outlook_sync.sync_calendar(on, outlook, now=NOW)
     assert [mailbox for mailbox, _days in outlook.reads] == ["", "AP Team"]
+
+
+def test_a_calendar_file_ends_where_it_says(store, settings, drop):
+    """Outlook gives the end of the last day as the midnight after it, in the time of the calendar: September 30 in New
+    York ends at 4:00 on October 1, UTC. The meetings of October 1 are not in the file."""
+    first = export(("Close call", "20260924T140000Z"), ("Late on the last day", "20261001T020000Z"), ("Payment run", "20261001T140000Z"))
+    whole_day = b"BEGIN:VEVENT\r\nUID:%s\r\nSUMMARY:%s\r\nDTSTART;VALUE=DATE:%s\r\nEND:VEVENT\r\n"
+    days = whole_day % (b"Last day", b"Last day", b"20260930") + whole_day % (b"Quarter begins", b"Quarter begins", b"20261001")
+    drop(first.replace(b"END:VCALENDAR", days + b"END:VCALENDAR"), 0)
+    assert len(listed(store, settings)) == 5
+    later = export(("Close call", "20260924T140000Z"), clip=("20260922", "20261001"))
+    drop(later.replace(b"T000000Z", b"T040000Z"), 10)
+    assert sorted(name for name, *_ in listed(store, settings)) == ["Close call", "Payment run", "Quarter begins"]
+
+
+@pytest.mark.parametrize("head, ends", [
+    ([("END", "20261001", "040000")], ("2026-10-01T04:00:00", "2026-10-01")),  # New York
+    ([("END", "20260930", "150000")], ("2026-09-30T15:00:00", "2026-10-01")),  # Tokyo
+    ([("END", "20260930", "")], ("2026-10-01T00:00:00", "2026-10-01")),  # a day alone: it is in the file
+    ([("END", "20261399", "")], None),
+])
+def test_the_end_of_a_calendar_file_in_each_time_zone(head, ends):
+    from controller_inbox.store import _clip_days
+
+    assert _clip_days(head).get("END") == ends
+
+
+def test_two_single_dates_of_somebodys_weekly_meeting_are_both_kept(on, settings):
+    """Invited to two of its dates alone, they have one id in Outlook, apart from the day in it."""
+    before, after = "040000008200E00074C5B7101A82E008", "0000000010C2C0A5E05CD90100000000000000001000000048A5C1B2D3E4F5A6B7C8D9E0F1A2B3C4"
+    dates = [meeting(f"{before}07EA091C{after}", "09-28 14:00", subject="Vendor review"), meeting(f"{before}07EA0A1C{after}", "10-28 14:00", subject="Vendor review")]
+    outlook = Outlook(*dates)
+    outlook_sync.sync_calendar(on, outlook, now=NOW)
+    assert [day for _name, day, _ in listed(on, settings)] == ["2026-09-28", "2026-10-28"]
+    outlook_sync.sync_calendar(on, outlook, now=NOW + timedelta(minutes=15), near=True)
+    assert [day for _name, day, _ in listed(on, settings)] == ["2026-09-28", "2026-10-28"], "the coming days were read, which the second isn't in"
+    dates[0] |= {"start": "2026-09-29T14:00:00+00:00", "end": "2026-09-29T15:00:00+00:00"}
+    outlook.meetings = dates
+    outlook_sync.sync_calendar(on, outlook, now=NOW + timedelta(minutes=30), near=True)
+    assert [day for _name, day, _ in listed(on, settings)] == ["2026-09-29", "2026-10-28"], "one moved is at its new time only"
+
+
+class Mailboxes(Outlook):
+    """An Outlook with these other mailboxes open: {the name it shows: (its id, its meetings)}."""
+
+    def __init__(self, open_now):
+        super().__init__(**{name: meetings for name, (_id, meetings) in open_now.items()})
+        self.open_now = open_now
+
+    def folders(self):
+        from controller_inbox.outlook_desktop import FolderInfo
+
+        return [FolderInfo("Inbox", "S1", "own", 1, True)] + [FolderInfo(f"{name}/Inbox", one, f"in-{one}", 1, mailbox=name) for name, (one, _) in self.open_now.items()]
+
+    def account(self):
+        return "maya@taz.com"
+
+    def read(self, store, minutes=0):
+        outlook_sync.remember_folders(store, self)
+        outlook_sync.sync_calendar(store, self, now=NOW + timedelta(minutes=minutes))
+
+
+def test_a_yes_to_one_mailboxs_calendar_isnt_one_to_another_with_its_name(on, settings):
+    """Outlook shows two mailboxes as "Chris Lee", told apart by a number here, which goes when one of them is removed."""
+    ap, cfo = ("A", [meeting("Vendor call", "09-24 14:00")]), ("B", [meeting("Board meeting", "09-25 14:00")])
+    both = Mailboxes({"Chris Lee": ap, "Chris Lee (2)": cfo})
+    outlook_sync.remember_folders(on, both)
+    outlook_sync.set_shared_calendars(on, ["Chris Lee"])
+    both.read(on)
+    assert [name for name, *_ in listed(on, settings)] == ["Vendor call"]
+    left = Mailboxes({"Chris Lee": cfo})
+    left.read(on, 120)
+    assert ("Chris Lee", 90) not in left.reads and [name for name, _ in left.reads] == [""]
+    assert "Board meeting" not in [name for name, *_ in listed(on, settings)]
+    assert "isn't the one you ticked" in outlook_sync.shared_read(on)["Chris Lee"]["error"]
+    swapped = Mailboxes({"Chris Lee": cfo, "Chris Lee (2)": ap})
+    swapped.read(on, 240)
+    assert [name for name, *_ in listed(on, settings)] == ["Vendor call"], "it is found by what it is, whatever it is called now"
+    assert not outlook_sync.shared_read(on)["Chris Lee"]["error"]
+    left.read(on, 360)
+    outlook_sync.set_shared_calendars(on, [])
+    outlook_sync.set_shared_calendars(on, ["Chris Lee"])  # unticked, and ticked again: a yes to the one that is there
+    left.read(on, 480)
+    assert [name for name, *_ in listed(on, settings)] == ["Board meeting"]
+
+
+def test_a_calendar_picked_before_its_mailboxs_id_was_known_keeps_to_the_first_read(on, settings):
+    outlook_sync.set_shared_calendars(on, ["Chris Lee"])
+    Mailboxes({"Chris Lee": ("A", [meeting("Vendor call", "09-24 14:00")])}).read(on)
+    assert [name for name, *_ in listed(on, settings)] == ["Vendor call"]
+    Mailboxes({"Chris Lee": ("B", [meeting("Board meeting", "09-25 14:00")])}).read(on, 120)
+    assert "Board meeting" not in [name for name, *_ in listed(on, settings)]
+
+
+def test_a_calendar_an_earlier_version_read_is_read_whole_at_once(tmp_path):
+    """It kept the titles of private meetings: those in the days read are private with the first sync after the update."""
+    import sqlite3
+    from contextlib import closing
+
+    from controller_inbox.store import Store
+
+    path = tmp_path / "old.db"
+    old = Store(path)
+    outlook_sync.connect(old, calendar=True, now=NOW)
+    outlook_sync.sync_calendar(old, Outlook(meeting("Oncology appointment", "09-24 14:00")), now=NOW)
+    assert not outlook_sync.calendar_due(old, NOW + timedelta(minutes=5))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("ALTER TABLE meetings DROP COLUMN private")
+    store = Store(path)
+    assert outlook_sync.calendar_due(store, NOW + timedelta(minutes=5))
+    outlook_sync.sync_calendar(store, Outlook(meeting("Oncology appointment", "09-24 14:00") | {"private": True, "subject": ""}), now=NOW + timedelta(minutes=5))
+    assert not outlook_sync.calendar_due(store, NOW + timedelta(minutes=10))
+    with closing(sqlite3.connect(path)) as conn:
+        assert "Oncology" not in str(conn.execute("SELECT subject FROM meetings").fetchall())

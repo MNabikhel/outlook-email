@@ -61,7 +61,7 @@
           {% if card.chars and not card.locked %}
           <button type="button" class="tiny" data-action="ask-file" data-mode="summary" data-id="{{ email.id }}" data-file="{{ card.att.filename }}">Summarize</button>
           <button type="button" class="tiny ghost" data-action="ask-file" data-id="{{ email.id }}" data-file="{{ card.att.filename }}">Ask…</button>
-          {% elif card.locked %}<small class="muted">locked: possible payment fraud</small>
+          {% elif card.locked %}<small class="muted">{{ 'opens once your mail is checked for payment fraud' if card.unchecked else 'locked: possible payment fraud' }}</small>
           {% elif not card.chars %}<small class="muted">no readable text</small>{% endif %}
         </span>
       </li>

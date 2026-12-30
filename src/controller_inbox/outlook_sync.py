@@ -20,7 +20,7 @@ import json
 import logging
 import shutil
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
@@ -62,9 +62,11 @@ CONSENT_KEY = "outlook_consent"
 CALENDAR_KEY = "outlook_calendar"
 CALENDAR_LAST_KEY = "outlook_calendar_last"
 CALENDAR_READ_KEY = "outlook_calendar_read"  # the days it was read for (``calendar_read``)
+CALENDAR_AGAIN_KEY = "outlook_calendar_again"  # set when a version that kept private meetings' titles read it (store.py)
 CALENDAR_NEAR_KEY = "outlook_calendar_near"  # when the coming days were last read (``sync_calendar``'s ``near``)
 # The other mailboxes' calendars the user picked to be read too (names as in ``FolderInfo.mailbox``): none unless picked.
 SHARED_CALENDARS_KEY = "outlook_shared_calendars"
+SHARED_IDS_KEY = "outlook_shared_ids"  # which mailboxes they are (``_named_now``)
 SHARED_READ_KEY = "outlook_shared_read"  # when each was last read, and why not (``shared_read``)
 CALENDAR_EVERY = timedelta(minutes=60)
 CALENDAR_NEAR = timedelta(days=14)  # read with every sync
@@ -163,12 +165,47 @@ def shared_calendars(store: Store, conn=None) -> list[str]:
 
 
 def set_shared_calendars(store: Store, names: list[str]) -> None:
-    """Read these other mailboxes' calendars too, with the next sync. What was read of one no longer picked goes."""
+    """Read these other mailboxes' calendars too, with the next sync. What was read of one no longer picked goes. Each
+    is kept with the id Outlook has for that mailbox: another one shown under the same name isn't read for it."""
     picked = [name for name in dict.fromkeys(names) if name]
+    before, ids, here = shared_calendars(store), _shared_ids(store), _open_mailboxes(store)
+    _note_no(store, shared=set(before) - set(picked), shared_yes=picked)
+    ids = {name: mailbox for name in picked if (mailbox := (ids.get(name) if name in before else None) or here.get(name))}
     with store.transaction() as conn:
         store.set_state(SHARED_CALENDARS_KEY, json.dumps(picked), conn=conn)
+        store.set_state(SHARED_IDS_KEY, json.dumps(ids), conn=conn)
         store.forget_shared_meetings(keep=picked, conn=conn)
         store.set_state(SHARED_READ_KEY, json.dumps({name: said for name, said in shared_read(store, conn).items() if name in picked}), conn=conn)
+
+
+def _shared_ids(store: Store) -> dict[str, str]:
+    """The id in Outlook of each mailbox whose calendar was picked, by the name it was picked under."""
+    try:
+        ids = json.loads(store.get_state(SHARED_IDS_KEY) or "{}")
+    except ValueError:
+        return {}
+    return ids if isinstance(ids, dict) else {}
+
+
+def _open_mailboxes(store: Store) -> dict[str, str]:
+    """The id of each mailbox Outlook had open when its folders were last listed, by its name there."""
+    return {row["mailbox"]: row["store"] for row in folder_list(store) if row.get("mailbox") and row.get("store") and not row.get("away")}
+
+
+def _named_now(store: Store, name: str) -> str:
+    """What Outlook calls the mailbox picked as ``name`` now: two mailboxes with one name are told apart by a number,
+    which goes to the other when the first is taken out of Outlook. Raises when only another one has that name."""
+    ids, here = _shared_ids(store), _open_mailboxes(store)
+    if name not in ids:
+        if name in here:  # picked before its id was known
+            store.set_state(SHARED_IDS_KEY, json.dumps(ids | {name: here[name]}))
+        return name
+    now = next((called for called, mailbox in here.items() if mailbox == ids[name]), "")
+    if not now and name in here:
+        raise OutlookError(
+            f"The mailbox Outlook shows as {name} now isn't the one you ticked, so its calendar isn't read. To read this one, untick it and tick it again."
+        )
+    return now or name
 
 
 def shared_read(store: Store, conn=None) -> dict[str, dict]:
@@ -228,17 +265,68 @@ def connect(store: Store, *, calendar: bool, now: datetime | None = None) -> Non
     store.set_state(CONSENT_KEY, (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"))
     store.set_state(AUTO_KEY, "1")
     store.set_state(CALENDAR_KEY, "1" if calendar else "0")
+    _note_no(store, mail=False, calendar=not calendar)
     store.set_state(LAST_ERROR_KEY, "")  # a sync that ended after Disconnect isn't this connection's
 
 
 def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays (a long reading that was under way is still put in order); the
     meetings read from its calendar go (they would only go stale); connecting again asks again."""
+    _note_no(store, mail=True, calendar=True, shared=shared_calendars(store))
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_NEAR_KEY, SHARED_CALENDARS_KEY, SHARED_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_NEAR_KEY, SHARED_CALENDARS_KEY, SHARED_IDS_KEY, SHARED_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
+
+
+# What you last said no to (Disconnect, a calendar unticked), beside the database: a copy of the database put back from
+# before has the yes of that day in it. A yes takes it out again.
+NO_FILE = "outlook-no.json"
+
+
+def _said_no(store: Store) -> dict:
+    """``mail``, ``calendar``: whether it was turned off; ``shared``: the other mailboxes' calendars that were."""
+    try:
+        kept = json.loads((store.path.parent / NO_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        kept = {}
+    kept = kept if isinstance(kept, dict) else {}
+    shared = kept.get("shared")
+    return {"mail": bool(kept.get("mail")), "calendar": bool(kept.get("calendar")), "shared": shared if isinstance(shared, list) else []}
+
+
+def _note_no(store: Store, *, mail: bool | None = None, calendar: bool | None = None, shared: Iterable[str] = (), shared_yes: Iterable[str] = ()) -> None:
+    was = _said_no(store)
+    no = {"mail": was["mail"] if mail is None else mail, "calendar": was["calendar"] if calendar is None else calendar,
+          "shared": sorted({*was["shared"], *shared} - set(shared_yes))}
+    if no == was:
+        return
+    path = store.path.parent / NO_FILE
+    try:
+        if not any(no.values()):
+            path.unlink(missing_ok=True)
+            return
+        part = path.with_name(path.name + ".part")
+        part.write_text(json.dumps(no), encoding="utf-8")
+        part.replace(path)
+    except OSError:  # said in the database too; only a copy put back wouldn't know
+        log.warning("Couldn't note what was said about reading Outlook", exc_info=True)
+
+
+def keep_to_no(store: Store) -> None:
+    """When CloseDesk starts, and when a copy of the database is put back: what you said no to since that copy was made
+    stays off, and is asked again before it is read."""
+    no = _said_no(store)
+    if not any(no.values()) or decided(store) in NO_CONSENT:
+        return
+    if no["mail"]:
+        disconnect(store)
+        return
+    if no["calendar"] and calendar_on(store):
+        set_calendar(store, False)
+    elif set(no["shared"]) & set(names := shared_calendars(store)):
+        set_shared_calendars(store, [name for name in names if name not in no["shared"]])
 
 
 # What a trouble with Outlook can be (``outlook_desktop.kind_of``).
@@ -290,9 +378,10 @@ def missing(store: Store) -> list[dict]:
 
 
 def set_calendar(store: Store, on: bool) -> None:
+    _note_no(store, calendar=not on, shared=[] if on else shared_calendars(store))
     store.set_state(CALENDAR_KEY, "1" if on else "0")
     if not on:
-        for key in (CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_NEAR_KEY, SHARED_CALENDARS_KEY, SHARED_READ_KEY):
+        for key in (CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_NEAR_KEY, SHARED_CALENDARS_KEY, SHARED_IDS_KEY, SHARED_READ_KEY):
             store.set_state(key, "")
         store.forget_meetings("outlook")
 
@@ -332,7 +421,7 @@ def remember_folders(store: Store, session) -> list[FolderInfo]:
     infos = session.folders()
     if not _connected(store):
         return infos  # disconnected meanwhile: nothing is kept
-    rows = [{"path": f.path, "depth": f.depth, "inbox": f.inbox, "trash": f.trash, "mailbox": f.mailbox} for f in infos]
+    rows = [{"path": f.path, "depth": f.depth, "inbox": f.inbox, "trash": f.trash, "mailbox": f.mailbox, "store": f.store_id} for f in infos]
     here = {row["path"] for row in rows}
     before = {row["path"]: row for row in _folder_rows(store)}
     picked = config(store)["folders"]
@@ -432,17 +521,18 @@ class _Reading:
 
     began: datetime  # to the second
     unsorted: bool = True  # mail came in since it was last put in order
+    total: int = 0  # how many emails there are once it is through
 
     @classmethod
     def of(cls, store: Store) -> _Reading | None:
         try:
             kept = json.loads(store.get_state(READING_KEY) or "{}")
-            return cls(datetime.fromisoformat(kept["began"]), bool(kept["unsorted"]))
+            return cls(datetime.fromisoformat(kept["began"]), bool(kept["unsorted"]), int(kept.get("total") or 0))
         except (ValueError, KeyError, TypeError):
             return None
 
     def keep(self, store: Store) -> None:
-        store.set_state(READING_KEY, json.dumps({"began": self.began.isoformat(), "unsorted": self.unsorted}))
+        store.set_state(READING_KEY, json.dumps({"began": self.began.isoformat(), "unsorted": self.unsorted, "total": self.total}))
 
     def came(self, received: datetime) -> datetime:
         if received <= self.began:  # two years, in millionths of this second: about a minute each
@@ -450,6 +540,16 @@ class _Reading:
             return self.began + timedelta(microseconds=int(900_000 * share))
         since = (received - self.began) // timedelta(minutes=1)  # it came while the reading was cut off
         return self.began + timedelta(microseconds=min(900_001 + since, 999_999))
+
+
+def unsorted_since(store: Store) -> str:
+    """While a reading the newest first isn't in order yet: since when its mail counts as stored (a stamp), else "".
+    Until then its checks for payment fraud lack the earlier mail they compare with, so an email of it that isn't held
+    may still be: ``fraud.not_checked_yet`` keeps its files shut, and the model is asked nothing (``fraud.model_waits``)."""
+    if not store.get_state(READING_KEY):
+        return ""
+    reading = _Reading.of(store)
+    return reading.began.isoformat() if reading is not None and reading.unsorted else ""
 
 
 _REPLY = when_used(r"^(?:\s*[^\W\d_]{2,4}\s*(?:\[\d+\])?\s*[:\uff1a])+\s*")
@@ -480,19 +580,26 @@ def _newest_first(fresh: list[Seen]) -> list[Seen]:
     return order + sorted(lot, key=lambda one: one.received)
 
 
+def reading_of(store: Store) -> int:
+    """How many emails there are to copy in the long reading under way, those copied already included; 0 for none."""
+    reading = _Reading.of(store)
+    return reading.total if reading is not None else 0
+
+
 IN_ORDER = "Putting your mail in order"
+IN_ORDER_SO_FAR = "Putting the mail copied so far in order"  # the reading was cut off: the rest comes with the next sync
 
 
-def put_in_order(store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None) -> None:
+def put_in_order(store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None, whole: bool = False) -> None:
     """File what a reading the newest first brought as if it had come in its order (``sort_again.put_in_order``). Nothing is
     asked of Outlook. Called when the mail is in, when Outlook closed on the way, and, for a CloseDesk that was closed
-    on the way, before the next sync: so before a model reads any of it."""
+    on the way, before the next sync: so before a model reads any of it. ``whole``: all of it is in."""
     from controller_inbox import sort_again
 
     reading = _Reading.of(store)
     if reading is None or not reading.unsorted:
         return
-    said = (lambda _done, of: on_progress("outlook", of, of, IN_ORDER)) if on_progress else None
+    said = (lambda done, of: on_progress("outlook", done, of, IN_ORDER if whole else IN_ORDER_SO_FAR)) if on_progress else None
     sort_again.put_in_order(store, settings, reading.began.isoformat(), now=now or datetime.now(timezone.utc), on_progress=said)
     replace(reading, unsorted=False).keep(store)
 
@@ -681,7 +788,8 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     if len(fresh) > AT_ONCE and reading is None:
         reading = _Reading(now.astimezone(timezone.utc).replace(microsecond=0))
     if reading is not None and fresh:
-        replace(reading, unsorted=True).keep(store)  # before the first is copied: CloseDesk may be closed at any moment
+        # Before the first is copied: CloseDesk may be closed at any moment.
+        replace(reading, unsorted=True, total=len(store.outlook_items()) + len(fresh)).keep(store)
         fresh = _newest_first(fresh)
     else:
         fresh.sort(key=lambda item: item.received)
@@ -736,7 +844,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             report["new_ids"].append(email_id)
 
     if reading is not None:
-        put_in_order(store, settings, now=now, on_progress=on_progress)
+        put_in_order(store, settings, now=now, on_progress=on_progress, whole=True)
 
     # Outlook says "not found" for a message of a mailbox that isn't open (a shared mailbox gone from the profile, an
     # archive closed or offline) as it does for a deleted one, so nothing is asked about such mail: it stays as it is.
@@ -875,6 +983,8 @@ def calendar_due(store: Store, now: datetime) -> bool:
     """The whole calendar is read at most once an hour: reading it takes Outlook's attention while Outlook is in use.
     (The coming days, a few dozen meetings, are read with every sync.)"""
     last = store.get_state(CALENDAR_LAST_KEY)
+    if store.get_state(CALENDAR_AGAIN_KEY):
+        return True
     if set(shared_calendars(store)) - set(shared_read(store)):
         return True  # a shared calendar just picked isn't left for an hour
     try:
@@ -929,11 +1039,13 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None, near: b
         store.set_state(CALENDAR_LAST_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
         said = {key: getattr(reached, key).astimezone(timezone.utc).isoformat() for key in ("start", "end", "at")}
         store.set_state(CALENDAR_READ_KEY, json.dumps(said | {"whole": whole}), conn=conn)
+        if whole:
+            store.set_state(CALENDAR_AGAIN_KEY, "", conn=conn)
     for name in shared_calendars(store):
         if name not in shared_calendars(store):
             continue  # disconnected, or turned off, while the others were read: not read any more
         try:
-            found = session.calendar(start, end, mailbox=name)
+            found = session.calendar(start, end, mailbox=_named_now(store, name))
         except Exception as exc:  # that mailbox is offline, or shared no more: the others are still read
             if gone(exc):
                 raise

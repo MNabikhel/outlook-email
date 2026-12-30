@@ -186,6 +186,10 @@ class HeldSince(Exception):
     """Mail a question was put together from has been held as possible payment fraud since: it isn't sent (again)."""
 
 
+class NotCheckedYet(HeldSince):
+    """Mail is still being read and checked for payment fraud (``fraud.model_waits``): nothing is sent until it is."""
+
+
 _send_check: ContextVar[Callable[[], bool] | None] = ContextVar("closedesk_send_check", default=None)
 
 
@@ -199,10 +203,16 @@ def sending_while_free(held: Callable[[], bool] | None):
         _send_check.reset(token)
 
 
-def _not_held(held: Callable[[], bool] | None = None) -> None:
-    held = held or _send_check.get()
+def _not_held(settings: Settings) -> None:
+    """Asked before every request that has mail in it: raises when what it was put together from may not be sent."""
+    from controller_inbox.fraud import model_waits
+
+    held = _send_check.get()
     if held is not None and held():
         raise HeldSince
+    store = pay_accounts.store_of(settings)
+    if store is not None and model_waits(store):
+        raise NotCheckedYet
 
 
 _stop_slot: ContextVar[StopSlot | None] = ContextVar("closedesk_stop_slot", default=None)
@@ -1031,7 +1041,7 @@ def _post_chat(post, url: str, payload: dict, settings: Settings, **options) -> 
 
 def _post_chat_once(post, url: str, payload: dict, settings: Settings, **options) -> httpx.Response:
     def send():
-        _not_held()
+        _not_held(settings)
         if hung_up():  # Stop was pressed: nothing more is sent
             raise httpx.ReadError("stopped")
         return post(url, json=payload, headers=auth_headers(settings), **options)
@@ -1869,7 +1879,7 @@ def _stream_once(
     # reading a long prompt isn't taken for a model that stopped.
     timeout = httpx.Timeout(max(settings.llm_timeout, limit or CHAT_TIMEOUT, wait or 0.0), connect=5.0)
     without_probs = without_usage = busy = False
-    _not_held()
+    _not_held(settings)
     with _using(str(payload.get("model")), timeout), _model_http("stream")("POST", url, json=payload, headers=auth_headers(settings), timeout=timeout) as response:
         if response.status_code >= 400:
             response.read()
