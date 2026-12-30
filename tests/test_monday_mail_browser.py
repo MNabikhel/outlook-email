@@ -110,3 +110,56 @@ def test_an_email_put_away_before_it_was_done_is_put_away_again_when_its_bill_is
     for task in tasks:
         client.post(f"/api/tasks/{task}", json={"status": "open"}, headers=PAGE)
     assert _as_is(loaded) == before
+
+
+# ---------- Done in Search ----------
+
+
+def test_done_in_search_goes_on_to_the_next_result_not_done_and_undo_comes_back(site, page, loaded):
+    _many(loaded, 5)
+    for one in ("copy-001", "copy-002", "copy-003", "copy-004"):
+        loaded.set_done(one, one == "copy-002")
+    _ready(page, f"{site}/app/all?q=packing+note")
+    keys = [row.get_attribute("data-key") for row in page.locator("#list .item").all()]
+    assert len(keys) == 5
+    first, *rest = [key for key in keys if key != "copy-002"]
+    page.locator(f'#list .item[data-key="{first}"]').click()
+    page.wait_for_selector(f'.rd[data-email="{first}"]')
+    done = page.locator("#reader").get_by_role("button", name="Done", exact=True)
+    done.click()
+    page.wait_for_selector(f'.rd[data-email="{rest[0]}"]')
+    assert loaded.is_done(first)
+    page.locator(".toast").get_by_role("button", name="Undo", exact=True).click()
+    page.wait_for_selector(f'.rd[data-email="{first}"]')
+    page.locator("#reader").get_by_role("button", name="Done", exact=True).wait_for()
+    page.wait_for_timeout(300)
+    assert not loaded.is_done(first)
+    for key, then in zip([first, *rest], [*rest, None]):
+        page.wait_for_selector(f'.rd[data-email="{key}"]')
+        done.click()
+        page.wait_for_selector(f'.rd[data-email="{then}"]') if then else page.get_by_role("button", name="Undo done").wait_for()
+    page.wait_for_timeout(400)
+    assert loaded.done_ids() >= set(keys)
+
+
+@pytest.mark.parametrize("path", ["/app/all", "/app/all?q=packing+note"])
+def test_a_second_click_where_done_was_does_not_undo_it(site, page, loaded, path):
+    _many(loaded, 1)
+    page.set_viewport_size({"width": 1366, "height": 768})
+    _ready(page, f"{site}{path}")
+    page.locator('#list .item[data-key="copy-000"]').click()
+    page.wait_for_selector('.rd[data-email="copy-000"]')
+    box = page.locator("#reader").get_by_role("button", name="Done", exact=True).bounding_box()
+    spot = (box["x"] + 20, box["y"] + box["height"] / 2)
+    page.mouse.click(*spot)
+    undo = page.get_by_role("button", name="Undo done")
+    undo.wait_for()
+    page.wait_for_timeout(500)
+    page.mouse.click(*spot)  # not a double-click: the second of two slow ones
+    page.wait_for_timeout(700)
+    assert loaded.is_done("copy-000")
+    assert page.locator(".rd-bar").bounding_box()["height"] < 60  # one row: the arrows stay where they were
+    undo.click()  # meant: elsewhere on the button
+    page.locator("#reader").get_by_role("button", name="Done", exact=True).wait_for()
+    page.wait_for_timeout(300)
+    assert not loaded.is_done("copy-000")

@@ -645,6 +645,7 @@ a.fchip:hover { text-decoration: none; }
   border-bottom: 1px solid var(--border);
   min-width: 0;
 }
+.rd-bar > .btn-quiet { padding-inline: 7px; } /* on a laptop, all on one row also when Done says Undo done */
 .rd-bar .trunc { max-width: 40ch; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rd-bar .btn:has(.trunc) { min-width: 0; max-width: 100%; }
 .rd-bar-gap { flex: 1; }

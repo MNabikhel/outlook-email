@@ -1995,6 +1995,17 @@ function setEmailDone(id, done, item = null) {
   const bills = going.filter((x) => x.kind === "bill").length;
   const name = (S.email && S.email.id === id && S.email.subject) || (listed[0] && listed[0].data.subject) || "the email";
   const stays = !going.length && item && item.kind === "mail" ? item : null;
+  // Search keeps what is done in its results: on to the next one that isn't, or the nearest before it.
+  const results = done && stays && spec.q && S.route.emailId === id && !S.route.file ? visible() : [];
+  const at = results.indexOf(stays);
+  const toDo = (x) => x !== stays && !x.done && !needsReview(x);
+  const onto = at < 0 ? null : results.slice(at + 1).find(toDo) || results.slice(0, at).reverse().find(toDo) || null;
+  const goTo = (row) => {
+    S.sel = row.key;
+    updateSelection();
+    if (reader.contains(document.activeElement)) focusList();
+    navigate(mailUrl(row.emailId), { replace: true });
+  };
   let putBack = () => {};
   const show = (value) => {
     if (S.email && S.email.id === id) {
@@ -2011,6 +2022,10 @@ function setEmailDone(id, done, item = null) {
     apply() {
       show(done);
       if (going.length) putBack = leaveAll(going);
+      if (onto) {
+        goTo(onto);
+        putBack = () => S.route.emailId === onto.emailId && !S.route.file && S.list && S.list.spec.key === spec.key && goTo(stays);
+      }
     },
     revert() {
       show(!done);

@@ -49,6 +49,17 @@ export function showPosition(box, ctx) {
   down.disabled = pos.index >= pos.total - 1;
 }
 
+// Where Done was clicked last: Undo done then stands there, and a second click on the same spot isn't meant for it.
+let doneAt = null;
+const again = (event) =>
+  Boolean(doneAt && event.detail && performance.now() - doneAt.when < 1500 && Math.abs(event.clientX - doneAt.x) < 8 && Math.abs(event.clientY - doneAt.y) < 8);
+
+function doneClicked(d, ctx, event) {
+  if (d.done && again(event)) return;
+  doneAt = d.done ? null : { when: performance.now(), x: event.clientX, y: event.clientY };
+  ctx.emailDone(d, !d.done);
+}
+
 function toolbar(d, ctx) {
   const place = h(
     "span",
@@ -63,7 +74,7 @@ function toolbar(d, ctx) {
     ? btn("Review warning", { class: "btn-danger-quiet", title: "Go to the fraud check (e)", dataset: { keep: "done" }, onclick: () => ctx.review() }, "fraud")
     : btn(
         d.done ? "Undo done" : "Done",
-        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once(() => ctx.emailDone(d, !d.done)) },
+        { class: d.done ? "btn-quiet" : "btn-primary", title: d.done ? "Put it back in its list (e)" : "Mark done (e)", dataset: { keep: "done" }, onclick: once((event) => doneClicked(d, ctx, event)) },
         d.done ? "undo" : "check"
       );
   return h(
