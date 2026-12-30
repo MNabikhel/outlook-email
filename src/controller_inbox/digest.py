@@ -59,6 +59,8 @@ _PRIORITY_WEIGHT = {"critical": 60, "high": 40, "medium": 10, "low": 0}
 
 
 ANOTHER_COPY = "Another copy of a bill already here: don't enter it twice"
+# Beside an email whose own task is to check that the invoice is cancelled (actions.py), where it is among those to enter.
+SAYS_CANCELLED = "This email says the invoice is cancelled: check before entering."
 
 
 def digest_window(as_of: date, tz: tzinfo, lookback_days: int = 1) -> tuple[datetime, datetime]:
@@ -181,8 +183,10 @@ def build_digest(
     focus = _focus(as_of, window_emails, open_actions, full, done, store.back_days(), store.asked_ids(), start=start, held=on_hold.line_of_task(store), sooner=asked_for)
     listed = {row["email_id"] for row in focus}
     came = _came_in(window_emails, listed, away, done, as_of)
-    focus = focus if whole else focus[:FOCUS_LIMIT]
-    more = _more(focus, open_actions, today, store.unlooked_ids())
+    # Held mail is said by itself in the headline.
+    on_list = sum(1 for row in focus if row["kind"] != "fraud")
+    focus, past_end = (focus, []) if whole else (focus[:FOCUS_LIMIT], focus[FOCUS_LIMIT:])
+    more = _more(focus, open_actions, today, store.unlooked_ids(), past_end)
     # What needs you is what is on the list, as Today counts it: also filed mail you asked for, or with a task due now.
     by_folder = {name: [e for e in to_do if ("important" if e.id in listed else e.folder or "informational") == name] for name in FOLDER_LABELS}
     newsletters = sum(1 for e in by_folder["informational"] if e.category == DocumentType.NEWSLETTER)
@@ -211,6 +215,10 @@ def build_digest(
     again = {stub.id for action, stub in open_actions if action.id in copied}
     again -= {stub.id for action, stub in open_actions if action.source == "invoice" and action.id not in copied}
     marks = marks | {email_id: ". ".join(part for part in (ANOTHER_COPY, marks.get(email_id, "").rstrip(".")) if part) + "." for email_id in again}
+    for email in invoices:
+        tasks = [action for action in email.actions if action.source == "invoice"]
+        if tasks and all(action.title.startswith("Check cancelled invoice") for action in tasks):
+            marks.setdefault(email.id, SAYS_CANCELLED)
     payload = {
         "date": today,
         "date_long": _long_date(as_of),
@@ -221,7 +229,7 @@ def build_digest(
             "end": _utc_stamp(end),
             "since_label": _long_date(start.date(), short=True),
         },
-        "headline": _headline(kpis, _long_date(start.date(), short=True)),
+        "headline": _headline(kpis, _long_date(start.date(), short=True), on_list),
         "days_to_close": (close_day - as_of).days,
         "close_date": close_day.isoformat(),
         "kpis": kpis,
@@ -428,20 +436,25 @@ def _came_in(window_emails, listed: set[str], away: set[str], done: set[str] | f
     return {"total": len(window_emails), **counts, "filed": filed}
 
 
-def _more(focus: list[dict[str, Any]], open_actions, today: str, unlooked: set[str]) -> dict[str, Any]:
+def _more(focus: list[dict[str, Any]], open_actions, today: str, unlooked: set[str], past_end: list[dict[str, Any]]) -> dict[str, Any]:
     """What still needs the reader and isn't on the list (past its end, or older): how many open tasks, and how many
-    emails in Important with no task that nobody marked done, in words too, for every view to link to where they are."""
+    emails in Important with no task that nobody marked done, in words too, for every view to link to where they are.
+    ``past_end``: the list's rows that were cut off; one with no task is counted too, wherever it is filed (put back on
+    the list from Later, or asked for with "Needs me")."""
     listed = {row["email_id"] for row in focus}
     tasks = [action for action, stub in open_actions if stub.id not in listed]
     overdue = sum(1 for action in tasks if action.late(today))
-    emails = len(unlooked - listed)
+    with_task = {stub.id for _action, stub in open_actions}
+    others = (unlooked - listed) | {row["email_id"] for row in past_end if row["email_id"] not in with_task}
+    where = " in Important" if others <= unlooked else ""
+    emails = len(others)
     also = " more" if focus else ""
     return {
         "tasks": len(tasks),
         "overdue": overdue,
         "emails": emails,
         "tasks_said": f"{len(tasks)}{also} open task{'' if len(tasks) == 1 else 's'}" + (f" ({overdue} overdue)" if overdue else "") if tasks else "",
-        "emails_said": f"{emails}{also} email{'' if emails == 1 else 's'} in Important to look at" if emails else "",
+        "emails_said": f"{emails}{also} email{'' if emails == 1 else 's'}{where} to look at" if emails else "",
     }
 
 
@@ -517,15 +530,21 @@ def _focus_row(email: EmailRecord, kind: str, label: str, score: int, *, action=
     }
 
 
-def _headline(kpis: dict[str, int], since: str) -> str:
+def _headline(kpis: dict[str, int], since: str, on_list: int = 0) -> str:
+    """``on_list``: the emails on the focus list, however long, but those held: said on a day with no new email and no
+    open task, when what came back from Later or was asked for is still there."""
     emails = kpis["emails"]
-    if not emails and not kpis["open_actions"] and not kpis["fraud_alerts"]:
+    if not emails and not kpis["open_actions"] and not kpis["fraud_alerts"] and not on_list:
         return f"Nothing new since {since}, and no open tasks."
     if emails:
         parts = [f"{kpis['need_you']} of {emails} email{'s' if emails != 1 else ''} since {since} need{'s' if kpis['need_you'] == 1 else ''} you"]
     else:
         tasks = kpis["open_actions"]
-        parts = [f"No new email since {since}", f"{tasks} open task{'s' if tasks != 1 else ''}"]
+        parts = [f"No new email since {since}"]
+        if tasks:
+            parts.append(f"{tasks} open task{'s' if tasks != 1 else ''}")
+        elif on_list:
+            parts.append(f"{on_list} email{'s' if on_list != 1 else ''} on your list")
     if kpis["overdue_actions"]:
         parts.append(f"{kpis['overdue_actions']} task{'s' if kpis['overdue_actions'] != 1 else ''} overdue")
     if kpis["fraud_alerts"]:
@@ -693,7 +712,8 @@ def render_markdown(payload: dict[str, Any]) -> str:
             lines.append("")
     lines += [
         "## Snapshot",
-        f"- New emails: {k['emails']} (needs you {k['need_you']}, worth knowing {k['worth_knowing']}, filed {k['filed']})",
+        f"- New emails: {k['emails']} (needs you {k['need_you']}, worth knowing {k['worth_knowing']}, filed {k['filed']}"
+        + (f", done or put away {k['dealt_with']})" if k.get("dealt_with") else ")"),
         f"- Open tasks: {k['open_actions']} ({k['overdue_actions']} overdue, {k['due_today']} due today)",
         *([f"- {_model_said(k, '')}"] if _model_said(k) else []),
         f"- Attachments read: {k['attachments']}",
@@ -803,7 +823,7 @@ def render_html(payload: dict[str, Any]) -> str:
     more = f"<p class='empty'>{_esc(more_said(payload))}</p>" if payload["focus"] and more_said(payload) else ""
     for heading, tasks in _also_due(payload):
         rest = [task for task in tasks if task.get("email_id") not in above]  # one more of an email above is its "+1 more"
-        above.update(task["email_id"] for task in rest)
+        above.update(task["email_id"] for task in rest[:LISTED])  # the others are only counted: not "above"
         if rest:
             left = f"<p class='empty'>…and {len(rest) - LISTED} more in CloseDesk.</p>" if len(rest) > LISTED else ""
             more += f"<h3>{heading} <small>{len(rest)}</small></h3><ul class='list'>" + "".join(
@@ -890,7 +910,7 @@ def render_html(payload: dict[str, Any]) -> str:
   <h2>What came in since {_esc(since)}</h2>
   {new_mail}
   <h2 class="snapshot">Snapshot</h2>
-  <p class="stats">{k['emails']} new emails · {k['open_actions']} open tasks ({k['overdue_actions']} overdue){_model_said(k)}{close_note}</p>
+  <p class="stats">{k['emails']} new email{'' if k['emails'] == 1 else 's'} · {k['open_actions']} open task{'' if k['open_actions'] == 1 else 's'} ({k['overdue_actions']} overdue){_model_said(k)}{close_note}</p>
 </main>
 </body>
 </html>

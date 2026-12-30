@@ -698,8 +698,9 @@ export function digestView(data, { rebuild } = {}) {
       h(
         "div",
         { class: "cards2" },
-        card("Overdue", list(p.overdue_actions, "Nothing overdue.")),
-        card("Due today", list(p.due_today, "Nothing due today.")),
+        // The call about held mail is counted and not listed here: it is in the box above.
+        card("Overdue", list(p.overdue_actions, (p.kpis || {}).overdue_actions ? "Only the check of held email, listed above." : "Nothing overdue.")),
+        card("Due today", list(p.due_today, (p.kpis || {}).due_today ? "Only the check of held email, listed above." : "Nothing due today.")),
         comingUp(p.coming_up || []),
         p.finance || (p.invoices_to_enter || []).length || (p.cash_to_apply || []).length
           ? card("Invoices to enter", list(p.invoices_to_enter, "No new vendor invoices."), h("h2", { class: "rd-h" }, "Cash to apply"), list(p.cash_to_apply, "No remittances."), ...(p.finance ? [h("h2", { class: "rd-h" }, "Close / reconcile"), list(p.close_items, "No close items.")] : []))
