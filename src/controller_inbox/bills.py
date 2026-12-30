@@ -74,6 +74,7 @@ ONE_COUNTED = "Another copy, counted once"
 COPY_OF_DONE = "Another copy of one you marked done: not added up"
 # In every note that says a bill may be paid already: nothing is to hurry it.
 CHECK_PAID = "check it isn't paid already"
+REPLACES = "says it replaces this one"
 # Of one that came after you marked the other done: it is added up, as it may ask for the money again.
 CAME_AFTER_DONE = "You marked an email with this invoice number done: check it isn't paid already"
 MARKS = ("done", "not_bill")
@@ -1628,7 +1629,7 @@ def _say_replaced_by_another_number(store: Store, bills: list[dict[str, Any]], b
                 if (bill["counted"] and bill["_from"] == newer["_from"] and bill["received_at"] < newer["received_at"] and not invoices.other_customer(newer["_for"], bill["_for"])
                         and bill["id"] not in store.different_bills(newer["id"])):
                     came = date.fromisoformat(newer["received_on"])
-                    said = f"{newer['invoice']} of {came:%b} {came.day} says it replaces this one: check which to pay"
+                    said = f"{newer['invoice']} of {came:%b} {came.day} {REPLACES}: check which to pay"
                     bill["note"] = ". ".join(part for part in (bill["note"], said) if part)
 
 

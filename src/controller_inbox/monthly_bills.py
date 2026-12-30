@@ -331,6 +331,18 @@ def by_account(vendor: Vendor) -> list[Vendor]:
     )
 
 
+def unlike(one: Bill, others: Iterable[Bill]) -> str:
+    """What wasn't read in this one that the vendor's other bills have: it may only write of a bill ("your invoice is
+    delayed", "from January it will be $240.00"). "" when it is a bill as the others are."""
+    others = [other for other in others if other.ref != one.ref and not other.statement]
+    if one.statement or one.number or not others:
+        return ""
+    if one.amount is None:
+        return "number or amount" if any(other.number or other.amount is not None for other in others) else ""
+    numbered = sum(1 for other in others if other.number)
+    return "invoice number" if numbered >= 2 and numbered >= len(others) - 1 else ""
+
+
 def is_copy(one: Bill, first: Bill) -> bool:
     """Whether a later bill is surely ``first`` again."""
     if one.statement or first.statement:
@@ -488,13 +500,16 @@ def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement:
         return not any(is_copy(one, first) for first in known)
 
     # Anything of theirs that isn't surely a copy counts: also one that says nothing is due, or that came with a pay app.
-    if any(last.received_at < one.received_at and is_new(one) and not one.not_bill and not one.asks and (one.day <= until or _is_for(one, month)) for one in (vendor.statements if statement else vendor.bills)):
+    new = [one for one in (vendor.statements if statement else vendor.bills) if last.received_at < one.received_at and is_new(one) and not one.not_bill and not one.asks and (one.day <= until or _is_for(one, month))]
+    if any(not unlike(one, history) for one in new):
         return None
     if any(day >= last.day and day <= until and _same(names, vendor.names) for day, names in mail.held):
         return None  # it may be the held one: Fraud check has it, and nothing is said of it here
     late = beat.due + timedelta(days=max(GRACE, beat.late + NEAR))
     read_to = min(today, mail.days[-1]) if mail.days else today
     make = lambda state, why="": Expected(vendor.shown, vendor.names, beat.due, state, why, beat.bills, statement)  # noqa: E731
+    if new:
+        return make("unsure", f"No {unlike(new[-1], history)} was read in what they sent on {_short(new[-1].day)}")
     if why := _doubt(vendor, month, last, until, history, mail, statement):
         return make("unsure", why)
     if read_to <= late:
