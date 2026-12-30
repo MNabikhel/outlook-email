@@ -779,6 +779,8 @@ function renderItems() {
           ? S.meta.outlook_reading ? "Your mail is being read from Outlook." : "No mail yet. Process new mail to fill it."
           : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
           ? "No tasks yet. They show here once your mail is in."
+          : spec.kind === "fraud" && S.list.data.checking
+          ? "Nothing is flagged so far."
           : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`

@@ -77,8 +77,12 @@ def test_connected_to_outlook_no_page_asks_for_files_before_the_first_mail(page,
     monkeypatch.setattr(outlook_found, "look", lambda: outlook_found.Found(True, True, False, False, True, True, ""))
     monkeypatch.setattr(outlook_desktop, "available", lambda: "")
     outlook_sync.connect(store, calendar=False)
+    outlook_sync._Reading(NOW).keep(store)  # as a reading that has just begun leaves it
     with serving(web.create_app(settings, store)) as site:
         page.goto(site + path)
         page.locator("#reader", has_text="Your mail comes from Outlook").wait_for()
         said = page.inner_text("body")
         assert "Save emails from Outlook as files" not in said and "Load sample mailbox" not in said and "No mail yet" not in said
+        page.goto(f"{site}/app/fraud")
+        page.get_by_text("Nothing is flagged so far.").first.wait_for()
+        assert "Nothing is flagged right now" not in page.inner_text("body")
