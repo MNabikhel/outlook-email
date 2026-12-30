@@ -2358,6 +2358,23 @@ class Store:
                     out.setdefault(row["email_id"], {})[row["bill"]] = {"mark": row["mark"], "at": row["at"] or ""}
         return out
 
+    def not_bills(self) -> frozenset[tuple[str, str, str]]:
+        """What you marked not a bill: (email, bill, mark) of every mark on the emails with one, as a mark on one of its
+        bills goes before one on the whole email."""
+        with self.connect() as conn:
+            return frozenset(tuple(row) for row in conn.execute(
+                "SELECT email_id, bill, mark FROM bill_marks WHERE email_id IN (SELECT email_id FROM bill_marks WHERE mark = 'not_bill')"))
+
+    def different_pairs(self) -> frozenset[tuple[str, str]]:
+        """Every two emails you said bring another bill each (``different_bills``)."""
+        with self.connect() as conn:
+            return frozenset(tuple(row) for row in conn.execute("SELECT email_id, other_id FROM copy_answers WHERE answer = 'different'"))
+
+    def all_statement_haves(self) -> frozenset[tuple[str, str]]:
+        """Every invoice you said you have, by its vendor (``statement_haves``)."""
+        with self.connect() as conn:
+            return frozenset(tuple(row) for row in conn.execute("SELECT vendor, invoice FROM statement_have"))
+
     def marked_bill_of(self, action_id: str) -> tuple[str, str] | None:
         """The email and the bill a task was closed with in Bills to pay."""
         with self.connect() as conn:
@@ -4067,6 +4084,11 @@ class Store:
         they were deleted in Outlook (``held_gone``)."""
         with self.connect() as conn:
             return [row[0] for row in conn.execute(f"SELECT id FROM emails WHERE {_HELD_SQL} UNION SELECT email_id FROM held_gone ORDER BY 1")]
+
+    def held_senders(self) -> list[tuple[str, str]]:
+        """Who sent each email held as possible payment fraud and still here: (its id, the address in small letters)."""
+        with self.connect() as conn:
+            return [(row[0], (row[1] or "").lower()) for row in conn.execute(f"SELECT id, sender_email FROM emails WHERE {_HELD_SQL}")]
 
     def held_gone(self, email_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Of these emails, the ones that were held when they were deleted in Outlook: ``files`` and ``texts`` (the

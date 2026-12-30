@@ -11,12 +11,13 @@ fraud, or past due in Bills to pay, in the same sentence. Nothing here changes a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import services
+from controller_inbox import memo, services
 from controller_inbox.clock import clock_time, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.fraud import CAUTION_FLAGS
@@ -36,18 +37,28 @@ _CAUTIONS = CAUTION_FLAGS
 
 # How many early-payment discounts Today names; the rest are on Bills to pay.
 _DISCOUNTS_SHOWN = 3
+# Whether a text, by its hash and the day it came, could make an offer: a yes or no each, so thousands are nothing.
+_OFFERS = memo.LRU(20_000)
+
+
+def _could_offer(text: str, received: date) -> bool:
+    """``discounts.could_offer`` of what a text shows, kept: Today asks it of the same bills each time it is drawn."""
+    from controller_inbox import discounts
+    from controller_inbox.extract import on_show
+
+    key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), received)
+    return _OFFERS.get_or(key, lambda: discounts.could_offer(on_show(text), received))
 
 
 def discounts_soon(store: Store, settings: Settings, as_of: date) -> dict[str, Any]:
     """The discounts for paying early that end within a week, the first first (bills.py says which)."""
     from controller_inbox import bills, discounts
     from controller_inbox.actions import received_day
-    from controller_inbox.extract import on_show
 
     # Working out the bills takes a moment: it isn't done for Today when no bill's own words make an offer. Most mail
     # with a date in it has one of the words a discount could be said with, so the words alone don't tell.
     texts = store.texts_speaking_of(store.unpaid_invoice_ids(), discounts.WORDS)
-    if not any(discounts.could_offer(on_show(text), received_day(came, settings.tz, fallback=as_of)) for came, text in texts):
+    if not any(_could_offer(text, received_day(came, settings.tz, fallback=as_of)) for came, text in texts):
         return {"rows": [], "more": 0}
     found = bills.board(store, settings, as_of)
     soon = sorted(
