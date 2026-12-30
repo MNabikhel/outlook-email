@@ -183,3 +183,13 @@ def test_an_answer_that_quoted_an_email_held_since_is_neither_shown_nor_given_to
     assert "said OK in an email" in given() and "said OK in an email" in shown()
     services.fraud_verdict(store, settings, "fine", "fraud")
     assert "said OK in an email" not in given() and "said OK in an email" not in shown()
+
+
+def test_an_email_the_answer_does_not_quote_is_not_kept_with_it(store, settings):
+    """ "What's due next?" lists the first bill alone: an OK on a later one, held since, has nothing to do with it."""
+    _bill(store, settings, "SE-2203", "900.00", due="January 20, 2027")
+    _mail(store, settings, "fine", "SE-2203", "OK to pay SE-2203.")
+    _bill(store, settings, "SE-2190", "50.00")
+    said, events = ask(store, settings, "what's due next?", before=["bill-SE-2203"])
+    assert "SE-2190" in said and "said OK" not in said, said
+    assert "fine" not in (next(e for e in events if e["type"] == "sources").get("drew_on") or [])
