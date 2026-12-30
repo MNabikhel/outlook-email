@@ -169,8 +169,8 @@ def connect(store: Store, *, calendar: bool, now: datetime | None = None) -> Non
 
 
 def disconnect(store: Store) -> None:
-    """Stop reading Outlook. The mail copied stays (a long reading that was under way is still put in order); the meetings read from its calendar go (they would only go
-    stale); connecting again asks again."""
+    """Stop reading Outlook. The mail copied stays (a long reading that was under way is still put in order); the
+    meetings read from its calendar go (they would only go stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
     for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
@@ -215,10 +215,6 @@ def automatic(store: Store) -> bool:
     """Whether automatic sync is on, and the user agreed."""
     cfg = config(store)
     return cfg["auto"] and cfg["consent"]
-
-
-def first_reading(store):
-    return config(store)["consent"] and not store.get_state(LAST_SYNC_KEY)
 
 
 def missing(store: Store) -> list[dict]:
@@ -419,6 +415,9 @@ def _newest_first(fresh: list[Seen]) -> list[Seen]:
     return order + sorted(lot, key=lambda one: one.received)
 
 
+IN_ORDER = "Putting your mail in order"
+
+
 def put_in_order(store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None) -> None:
     """File what a reading the newest first brought as if it had come in its order (``sort_again.put_in_order``). Nothing is
     asked of Outlook. Called when the mail is in, when Outlook closed on the way, and, for a CloseDesk that was closed
@@ -428,7 +427,7 @@ def put_in_order(store: Store, settings: Settings, *, now: datetime | None = Non
     reading = _Reading.of(store)
     if reading is None or not reading.unsorted:
         return
-    said = (lambda _done, of: on_progress("outlook", of, of, "Putting your mail in order")) if on_progress else None
+    said = (lambda _done, of: on_progress("outlook", of, of, IN_ORDER)) if on_progress else None
     sort_again.put_in_order(store, settings, reading.began.isoformat(), now=now or datetime.now(timezone.utc), on_progress=said)
     replace(reading, unsorted=False).keep(store)
 
@@ -532,6 +531,10 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     known = {f.path for f in infos}
     since = now - timedelta(days=cfg["days"])
     report: dict = {"new": 0, "updated": 0, "moved": 0, "removed": 0, "already": 0, "failed": [], "missing": [], "folders": paths, "new_ids": []}
+    if not _connected(store):  # Disconnected while the folders were listed: their names go again
+        store.set_state(FOLDER_LIST_KEY, "")
+        store.set_state(ACCOUNT_KEY, "")
+        return report
     away = {row["path"]: row["mailbox"] for row in folder_list(store) if row.get("away")}
     for path in cfg["folders"]:
         if path not in known:
@@ -566,6 +569,10 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
                 return _outlook_gone(store, report, now)
             log.warning("Couldn't read the Outlook folder %s", path, exc_info=True)
             report["failed"].append({"folder": path, "error": f"The folder {path} couldn't be read just now ({str(exc)[:200]}).", "kind": kind_of(exc)})
+    if not paths and not report["failed"]:
+        # Nothing to read in what Outlook listed: the main mailbox didn't open, and no folder of another is picked.
+        report["failed"].append({"folder": "Inbox", "kind": "other", "error": "Outlook didn't show your Inbox just now. Look at Outlook: "
+                                 "if it asks for a password or a question is open there, answer it. CloseDesk tries again by itself."})
     if not read and report["failed"]:
         # Not one of the folders could be read: said as a sync that didn't work, not as one that found nothing new.
         report["note"], report["kind"] = report["failed"][0]["error"], report["failed"][0].get("kind", "other")

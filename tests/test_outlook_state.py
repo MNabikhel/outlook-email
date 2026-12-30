@@ -174,7 +174,7 @@ def test_outlook_closed_says_since_when_and_what_to_do(store, settings, computer
     assert state(store, settings)["state"] == "connected"
 
 
-@pytest.mark.parametrize("kind, expected", [("busy", "failed"), ("gone", "failed"), ("offline", "failed"), ("other", "failed"), ("blocked", "blocked")])
+@pytest.mark.parametrize("kind, expected", [("busy", "failed"), ("other", "failed"), ("blocked", "blocked")])
 def test_trouble_is_said_with_since_when(store, settings, computer, kind, expected):
     outlook_sync.connect(store, calendar=False)
     began = datetime.now(timezone.utc) - timedelta(hours=5)
@@ -214,3 +214,41 @@ def test_a_number_no_clock_has_is_refused_in_words(store, settings, computer):
     client = TestClient(web.create_app(settings, store))
     reply = client.post("/api/settings/outlook", headers={**PAGE, "Content-Type": "application/json"}, content='{"interval": 1e999}')
     assert reply.status_code == 400
+
+
+def test_outlook_offline_is_connected_and_says_that_nothing_new_comes(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    store.set_state(outlook_sync.LAST_SYNC_KEY, datetime.now(timezone.utc).isoformat())
+    outlook_sync.note_failure(store, outlook_desktop.WORK_OFFLINE, kind="offline")
+    answer = state(store, settings)
+    assert answer["state"] == "connected" and "offline" in answer["said"]
+
+
+def test_outlook_that_stops_answering_isnt_said_to_be_read_for_ever(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    outlook_sync.note_stuck(store)
+    running = {**IDLE, "state": "running", "stage": "outlook", "about": {"kind": "outlook"}, "done": 3, "total": 9, "note": "Copying from Inbox"}
+    assert state(store, settings, {**running, "step_seconds": 400})["state"] == "failed"
+    assert state(store, settings, {**running, "step_seconds": 2})["state"] == "reading", "it answers again, and reads on"
+
+
+def test_the_ordering_after_the_first_reading_is_said(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    job = {**IDLE, "state": "running", "stage": "outlook", "about": {"kind": "outlook"}, "done": 9, "total": 9, "note": outlook_sync.IN_ORDER}
+    answer = state(store, settings, job)
+    assert answer["state"] == "reading" and answer["percent"] == 100 and "in order" in answer["said"]
+
+
+def test_an_inbox_outlook_doesnt_show_isnt_a_sync_that_worked(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    report = outlook_sync.sync(store, settings, FakeOutlook(folders=()))
+    assert "didn't show your Inbox" in report["note"] and not store.get_state(outlook_sync.LAST_SYNC_KEY)
+    assert state(store, settings)["state"] == "failed"
+
+
+def test_disconnecting_while_the_folders_are_listed_keeps_no_name(store, settings, computer):
+    outlook_sync.connect(store, calendar=False)
+    outlook = FakeOutlook()
+    outlook.account = lambda: outlook_sync.disconnect(store) or "maya@taz.com"
+    assert outlook_sync.sync(store, settings, outlook)["new"] == 0
+    assert not store.get_state(outlook_sync.ACCOUNT_KEY) and not outlook_sync.folder_list(store)

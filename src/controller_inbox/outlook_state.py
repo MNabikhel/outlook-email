@@ -29,6 +29,7 @@ AGAIN = {"id": "again", "label": "Try again"}
 OPEN = {"id": "again", "label": "Open Outlook and read"}
 READ = {"id": "again", "label": "Read now"}
 LOOK = {"id": "again", "label": "Look again"}
+STUCK_SECONDS = 240  # at one message: Outlook isn't answering (``outlook_sync.note_stuck``)
 DROP = {"id": "drop", "label": "Add mail files"}
 
 
@@ -86,21 +87,27 @@ def now(store: Store, settings: Settings, job: dict, found: outlook_found.Found 
 
     trouble = outlook_sync.last_failure(store)
     first = outlook_sync.first_reading(store)
-    if syncing and (first or trouble):
+    if syncing and trouble and trouble["error"] == outlook_sync.STUCK and int(job.get("step_seconds") or 0) >= STUCK_SECONDS:
+        return is_("failed", trouble["error"])
+    if syncing and (first or trouble.get("kind") not in (None, "offline")):
         # ``done`` is the message being copied now. Those copied before a reading that was cut off count too, so what
         # is said never goes back.
         here, left = answer["mail"]["read"], int(job.get("total") or 0) - int(job.get("done") or 0) + 1
+        if copying and job.get("note") == outlook_sync.IN_ORDER:
+            return is_("reading", "Your mail is here. CloseDesk is putting it in order, and finishes its checks for payment fraud with it.", percent=100)
         if copying and job.get("total"):
-            return is_("reading", f"Reading your mail, the newest first: {here:,} of {here + left:,}.", percent=here * 100 // (here + left))
+            return is_("reading", f"Reading your mail, the newest first: {here:,} of {here + left:,}. The checks for payment fraud are finished at the end.", percent=here * 100 // (here + left))
         return is_("reading", "Reading Outlook's folders.")
     since = f" Outlook was last read {format_when(last, settings.tz)}." if last else ""
     if not syncing and found.windows and not found.running:
         return is_("closed", f"Outlook is closed, so no new mail comes in.{since} Open Outlook, and CloseDesk goes on by itself.", OPEN)
-    if trouble and trouble.get("kind") == "closed" and found.running:
+    if trouble and trouble["kind"] in ("closed", "gone") and found.running:
         return is_("connected" if last else "reading", f"Outlook is open again. New mail is read within a minute or two.{since}", READ)
+    if trouble and trouble["kind"] == "offline":  # what Outlook has was read; it gets nothing new just now
+        return is_("connected", f"{trouble['error']}{since}")
     if trouble:
-        began = format_when(trouble.get("since") or trouble.get("at", ""), settings.tz)
-        kind = trouble.get("kind")
+        began = format_when(trouble["since"], settings.tz)
+        kind = trouble["kind"]
         return is_(kind if kind in ("closed", "blocked") else "failed", f"{trouble['error']} Since {began}.{since}", OPEN if kind == "closed" else AGAIN)
     if first:
         said = "Your mail is read once CloseDesk has finished what it is doing now." if busy else "The first reading starts in a minute."
