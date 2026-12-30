@@ -713,6 +713,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
                     kinds[id(bill)] = (rank, said)
 
         unplaced = None
+        paid: list[tuple[list[dict[str, Any]], Said]] = []  # the bills it says are paid
         for said in note.said:
             if said.kind == "ok":
                 # "OK to pay Harbor Rental", from the one who holds their bills: an OK for each they hold.
@@ -734,8 +735,15 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
                     tell([*about, *(bill for bill in pool if _in_talk(note, bill))], said, _RANKS["doubt"])
             elif said.doubt:
                 tell(_on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)], said, _RANKS["doubt"])
+            elif said.paid:
+                about = _on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)]
+                if not _another_invoice(said.words, about, today) and not any(_LETTERED.fullmatch(token) for token in _numbers_beside(_HASH.sub(" ", said.words), about)):
+                    paid.append((about, said))
             elif said.kind == "wrote":
                 tell(_named_in(said.clause, note, pool, today) or _by_sum(note, pool, today), said, _RANKS["wrote"])
+        for about, said in paid:
+            # It takes back an OK from an earlier email, not the one this email gives the bill.
+            tell([bill for bill in about if kinds.get(id(bill), (0, None))[0] != _RANKS["ok"]], said, _RANKS["doubt"])
         if unplaced and not any(rank == _RANKS["hold"] for rank, _said in kinds.values()) and note.id not in settled:
             asks.append(unplaced)
         if note.own:

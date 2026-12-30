@@ -1220,3 +1220,38 @@ def test_an_ok_does_not_outlive_word_that_it_is_paid(store, settings):
     _mail(store, settings, "ok", "Payment run", "OK to pay TCC-20418.", days=3)
     _mail(store, settings, "paid", "Payment run", "TCC-20418 has been paid.", sender=CARLA, days=2)
     assert _states(store, settings) == {"TCC-20418": "wrote"}
+
+
+def _ok_then(store, settings, words):
+    _bill(store, settings)
+    _mail(store, settings, "ok", "Payment run", "OK to pay TCC-20418.", days=3)
+    _mail(store, settings, "later", "Re: Invoice TCC-20418", words, sender=CARLA, days=2, answers="bill-TCC-20418")
+    return _states(store, settings)
+
+
+@pytest.mark.parametrize("words", [
+    "TCC-20418 has been paid.", "TCC-20418 was paid on 12/28.", "I paid this.", "We paid this one by check.", "Paid with my card yesterday.",
+    "Paid by check #4471 on 12/15.", "This one is paid.", "It's been paid.", "This invoice was paid last week.", "That went on my Amex.",
+])
+def test_an_ok_does_not_outlive_a_later_word_that_it_is_done(store, settings, words):
+    assert _ok_then(store, settings, words) == {"TCC-20418": "wrote"}
+
+
+@pytest.mark.parametrize("words", [
+    "TCC-20418 is paid by ACH.", "This one is paid by check.", "Our September invoice was paid on 10/3.", "The deposit invoice was paid last month.",
+    "Every invoice is paid this way.", "Paid by Friday gets 2% off.", "No need to pay it early.", "No need to pay this until January.",
+    "Paid in full is required before they ship.", "Paid on or before 12/30 it is 2% less.", "I doubt this one has been paid.", "Invoice 20111 has been paid.",
+    "TCC-20111 was paid yesterday.", "The last one has been paid.", "This is paid on receipt.",
+])
+def test_an_ok_stands_beside_what_does_not_say_this_bill_is_paid(store, settings, words):
+    assert _ok_then(store, settings, words) == {"TCC-20418": "ok"}
+
+
+@pytest.mark.parametrize("words", [
+    "OK to pay TCC-20418. It is paid by ACH.", "OK to pay TCC-20418. This one is paid by check.", "OK to pay TCC-20418. I paid this vendor's last one.",
+    "OK to pay TCC-20418. This one has been paid.",
+])
+def test_the_email_that_gives_the_ok_does_not_take_it_back_by_speaking_of_paying(store, settings, words):
+    _bill(store, settings)
+    _mail(store, settings, "ok", "Payment run", words, days=2)
+    assert _states(store, settings) == {"TCC-20418": "ok"}

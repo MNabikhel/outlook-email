@@ -111,6 +111,8 @@ _CORRECTED = when_used(
 )
 # One that is asked for, promised or ruled out: "if you need a corrected invoice", "this is not a corrected invoice".
 _NOT_YET = when_used(r"\b(?:if|when|once|unless|until|not|never|no|need\w*|request\w*|require\w*|will|would|can|could|should|may|ask\w*|wait\w*|any)\b|n't\b|\?", re.I)
+# Beside a corrected one named by its number alone: still to come, or done away with.
+_ONLY_SPOKEN_OF = when_used(r"\b(?:\w{1,30}['\u2019]ll|shall|going\s+to|to\s+follow|follow(?:s|ing)|coming|soon|later|tomorrow|next\s+\w{1,20}|yet|still|cancel\w*|void\w*|withdr[ae]w\w*|rescind\w*|retract\w*|ignore\w*|disregard\w*|wrong)\b", re.I)
 _RETAINAGE = when_used(r"\b(?:retainage|retention)\b", re.I)
 # The number in "this invoice replaces HS-4042": the one whose place it takes.
 _REPLACES = when_used(
@@ -956,9 +958,18 @@ def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
     said = [invoice.file_name.replace("_", " "), *(line for line in paper if len(line) <= 80)]
     if not email.extracted.several:  # else which of them it is about can't be told
         said += [email.subject, *(pay_sentences.sentences(pay_sentences.typed(email.body_text or "")[:4000]) if own else ())]
-    # "Corrected TC-101 attached": with this invoice's own number, the word "invoice" isn't needed.
-    by_number = re.compile(rf"\b(?:corrected|revised|amended)\s+(?:#\s?)?(?:{cancelled.pattern(invoice.number).pattern})", re.I) if len(invoice.number) >= 3 else None
-    return any((_CORRECTED.search(one) or by_number and by_number.search(one)) and not _NOT_YET.search(one) for one in said)
+    if any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said):
+        return True
+    return len(invoice.number) >= 3 and any(_presents(one, invoice.number) for one in said)
+
+
+def _presents(sentence: str, number: str) -> bool:
+    """Whether a sentence puts this invoice forward as the corrected one by its number alone: "Corrected TC-101",
+    "Here is the revised TC-101", "corrected TC-101 attached". One that only speaks of it ("work added after the revised
+    TC-101") does not, nor one that asks, promises, cancels or says to ignore it."""
+    named = rf"(?:corrected|revised|amended)\s+(?:#\s?)?(?:{cancelled.pattern(number).pattern})"
+    found = re.search(rf"^\W*(?:(?:attached\s+is|here\s+is|here['\u2019]s)\s+(?:(?:the|a|an|our|your)\s+)?)?{named}|\b{named}\s+attached\b", sentence, re.I)
+    return bool(found) and not _NOT_YET.search(sentence) and not _ONLY_SPOKEN_OF.search(sentence)
 
 
 def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozenset[str]:
