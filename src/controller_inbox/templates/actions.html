@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_nothing.html" import nothing %}
 {% from "_copy.html" import copy_note %}
 {% block title %}Tasks · CloseDesk{% endblock %}
 {% block heading %}Tasks{% endblock %}
@@ -13,6 +14,9 @@
   <p class="muted">{{ overdue_count }} overdue · open items stay here until you mark them done.</p>
   <a class="ghost" href="/export/actions.csv" download>Download all tasks as a spreadsheet (CSV)</a>
 </section>
+{% if not rows %}
+{{ nothing("No tasks here.") }}
+{% else %}
 <section class="table-wrap">
   <table class="mail">
     <thead>
@@ -51,13 +55,12 @@
           <small class="why">{{ action.detail }}</small>
           {{ copy_note(copied.get(action.id)) }}
         </td>
-        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small>{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small class="muted">{% if key %}<a class="sender" href="/vendor/{{ key | key_in_path }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
-      {% else %}
-      <tr><td colspan="6" class="muted">No tasks here.</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </section>
+{% endif %}
 {% endblock %}

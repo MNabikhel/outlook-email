@@ -16,7 +16,7 @@
 <article class="detail">
   <header class="detail-head">
     <div>
-      <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
+      <span class="pill {{ email.importance.value }}{{ ' on-held' if email is held }}">{{ email.importance.value | label_imp }}</span>
       <h2>{{ email.titled }}</h2>
       <p>{% if vendor_links.sender %}<a href="/vendor/{{ vendor_links.sender | key_in_path }}" title="All that is known of this vendor">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
       {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
@@ -26,8 +26,10 @@
   {% if check.level != 'none' or check.held %}<div id="fraud">{{ say(fraud_said) }}{% include "_fraud_panel.html" %}</div>{% endif %}
   {% include "_same_bill.html" %}
   {% with known_class="panel" %}{% include "_known.html" %}{% endwith %}
-  {% include "_mail_tools.html" %}
+  <div class="detail-actions">
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
+  {% include "_mail_tools.html" %}
+  </div>
 
   {# A hold, an OK or a credit is seen before the bill is worked on; with none, the card only offers to add one. #}
   {% set wrote = namespace(any=false) %}{% for bill in paying %}{% if bill.said or bill.hold or bill.ok or bill.wrote or bill.credit %}{% set wrote.any = true %}{% endif %}{% endfor %}

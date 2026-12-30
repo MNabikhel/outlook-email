@@ -120,7 +120,7 @@ export function createSettings(ctx) {
     return h(
       "div",
       { class: "page" },
-      h("div", { class: "page-inner narrow" }, h("p", { class: "kicker" }, "Settings"), h("h1", { class: "page-title" }, "The settings didn't load."), h("p", { class: "lede" }, message), h("p", null, h("button", { type: "button", class: "btn", onclick: () => open() }, icon("refresh", 14), "Try again")))
+      h("div", { class: "page-inner narrow" }, h("h1", { class: "page-title" }, "The settings didn't load."), h("p", { class: "lede" }, message), h("p", null, h("button", { type: "button", class: "btn", onclick: () => open() }, icon("refresh", 14), "Try again")))
     );
   }
 
@@ -1472,7 +1472,7 @@ export function createSettings(ctx) {
       h(
         "div",
         { class: "page-inner set-layout" },
-        h("header", { class: "set-head" }, h("p", { class: "kicker" }, "Settings"), h("h1", { class: "page-title" }, "Settings and setup"), h("p", { class: "lede" }, "How CloseDesk gets and reads your mail on this computer, and how it looks.")),
+        h("header", { class: "set-head" }, h("h1", { class: "page-title" }, "Settings and setup"), h("p", { class: "lede" }, "How CloseDesk gets and reads your mail on this computer, and how it looks.")),
         nav(),
         main
       )

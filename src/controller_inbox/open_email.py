@@ -34,15 +34,18 @@ def in_short(email: EmailRecord, today: date, left: dict | None = None) -> str:
 
 
 def summary(email: EmailRecord, left: dict | None = None) -> str:
-    """Its summary, unless that is only the category, invoice, amount and due day, which stand above it already."""
+    """Its summary, without the category, invoice, amount and due day at its start, which stand above it already."""
     if left:
         return left["summary"]
     said = {DOCUMENT_LABELS.get(email.category, ""), email.extracted.invoice_label, email.extracted.primary_amount_text}
     if email.due_day:
         said.add(f"due {day_words(email.due_day)}")
     parts = (email.summary or "").split(" · ")
-    if not fraud.attachments_locked(email) and not email.asked_about and len(parts) > 2 and all(part in said for part in parts):
-        return ""
+    if not fraud.attachments_locked(email) and not email.asked_about and len(parts) > 2 and all(part in said for part in parts[:-1]):
+        # "AP invoice · INV-10482 · $12,850.00 · due Oct 5, 2026. Possible duplicate": what comes after the facts stays.
+        last, _, rest = parts[-1].partition(". ")
+        if parts[-1] in said or last in said:
+            return "" if parts[-1] in said else rest
     return email.summary or ""
 
 

@@ -429,3 +429,20 @@ def test_what_the_keyboard_reaches_going_back_up_is_not_under_the_bar(site, page
         if covered:
             hidden.append(covered)
     assert hidden == []
+
+
+def test_in_a_low_window_the_message_starts_on_the_first_screen(site, page):
+    """A 1366x768 laptop at 200%: the buttons and "4 of 13" are one row, and a bill's message starts under its task."""
+    page.set_viewport_size({"width": 683, "height": 384})
+    page.goto(f"{site}/app/mail/{INVOICE}")
+    page.wait_for_selector(".rd-pos:not([hidden]) .rd-pos-text:text-matches('of')")
+    rows = page.evaluate("[...document.querySelectorAll('.rd-bar > :not([hidden], .rd-bar-gap)')].map(one => { const box = one.getBoundingClientRect(); return Math.round(box.top + box.height / 2); })")
+    assert max(rows) - min(rows) <= 2, rows
+    page.get_by_role("button", name="Open in Outlook").wait_for()  # a sign to look at, words to hear
+    first = page.evaluate("(() => { const all = document.createRange(); all.selectNodeContents(document.querySelector('.rd-body')); return all.getClientRects()[0].bottom; })()")
+    assert first < 384, first
+    # A held email's warning is whole on that screen too.
+    page.goto(f"{site}/app/mail/demo-bec-wire")
+    warning = page.locator(".rd-alert.danger")
+    warning.wait_for()
+    assert warning.evaluate("one => one.getBoundingClientRect().bottom") < 384

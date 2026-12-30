@@ -1,7 +1,7 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, claim, release, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, stateSaid, askFirst, claim, release, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, keepThisOne, saw, kept } from "./kept.js";
@@ -76,10 +76,10 @@ function toolbar(d, ctx) {
         ? btn("Bring back", { class: "btn-quiet", title: `Put away until ${d.later}: bring it back now`, onclick: () => ctx.later(d, "") }, "undo")
         : btn("Later", { class: "btn-quiet", title: "Put it away until a day you pick (l)", "aria-haspopup": "dialog", onclick: () => ctx.later(d) }, "later"),
     btn("Ask", { class: "btn-quiet", title: "Ask CloseDesk about this email", onclick: () => ctx.ask("What does this email need from me?", d.id) }, "chat"),
-    btn("Draft reply", { class: "btn-quiet", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
+    btn("Draft reply", { class: "btn-quiet", title: "Draft a reply", onclick: (event) => draftReply(d, event.currentTarget.closest(".rd")) }, "pen"),
     // Held as possible fraud, or with a held email's files in it: it doesn't open in a mail app, where its links and
     // files would work.
-    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: () => openOriginal(d) }, "mail"),
+    d.original_locked ? null : btn("Open in Outlook", { class: "btn-quiet rd-outlook", title: d.has_original ? "Open the original file with your mail app" : "Opens a copy of this email in your mail app", "data-once": true, onclick: () => openOriginal(d) }, "mail"),
     d.original_locked || d.original_downloads === false ? null : h("a", { class: "btn btn-quiet", href: `${mailPath(d.id)}/original`, download: true, title: d.has_original ? "Download original" : "Download .eml" }, icon("download", 15), h("span", { class: "hide-narrow" }, "Download")),
     h("span", { class: "rd-bar-gap" }),
     place
@@ -94,7 +94,7 @@ function header(d) {
     h(
       "div",
       { class: "rd-tags" },
-      h("span", { class: `pill imp-${d.importance}` }, `${d.importance_label} · ${d.score}`),
+      h("span", { class: `pill imp-${d.importance}`, title: `Priority ${d.score} of 100. Why: further down.` }, d.importance_label),
       h("span", { class: "rd-tag" }, d.category_label),
       d.folder ? h("span", { class: "rd-tag" }, d.folder.charAt(0).toUpperCase() + d.folder.slice(1)) : null,
       d.done ? h("span", { class: "rd-tag ok" }, icon("check", 12), "Done") : null,
@@ -332,7 +332,7 @@ function facts(d, ctx) {
   return h(
     "div",
     { class: "rd-grid2" },
-    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
+    section(d.locked || d.caution ? "Why it was flagged" : "Why it is here", {}, reasons, h("p", { class: "muted small" }, `Priority ${d.score} of 100`), lesson, flags.length ? h("div", { class: "rd-flags" }, flags.map((flag) => h("span", { class: `flag flag-${flag}` }, flag === "payment_caution" ? "Check before paying" : flag.replace(/_/g, " ")))) : null),
     rows.length
       ? section(
           "What was read from it",
@@ -627,7 +627,7 @@ function coding(d, ctx) {
       : h("p", { class: "muted" }, c.codebook_size ? `None of your ${c.codebook_size} cost codes is written on this invoice, ${c.others && c.others.length ? "and none is chosen for you. The possible ones are below." : "and no description matches what was bought."}` : c.warnings.length ? c.warnings.join(" ") : ["Your cost code workbook is empty. Fill it in from ", h("a", { href: "/app/coding", dataset: { nav: "" } }, "AP coding"), ", and this invoice is checked against it."]),
     c.others && c.others.length && c.status !== "confirmed" ? h("p", { class: "small" }, "Also possible: ", c.others.map((item, i) => [i ? ", " : "", h("code", { class: "cost-code" }, item.code), ` ${item.description || ""}`, item.named ? ` (${item.source})` : ""])) : null,
     c.unlisted && c.unlisted.length ? h("p", { class: "note" }, "The invoice gives ", c.unlisted.join(", "), c.unlisted.length > 1 ? ", which aren't in the workbook." : ", which isn't in the workbook.") : null,
-    h(
+    (c.status === "confirmed" || !c.codes.length) && !picker ? null : h(
       "div",
       { class: "row-actions" },
       c.status !== "confirmed" && c.codes.length ? btn(c.codes.length > 1 ? "Confirm codes" : "Confirm code", { class: "btn-primary btn-sm", onclick: () => save({ shown: c.codes.map((item) => item.code) }) }, "check") : null,
@@ -1305,6 +1305,9 @@ function payApp(d, ctx) {
 
 export function emailView(d, ctx) {
   const wrote = d.paying.some((bill) => bill.said.length || bill.hold || bill.ok || bill.wrote || bill.credit);
+  // A warning of the fraud check is a box with the rest to act on; one that found nothing is background.
+  const check = fraudPanel(d, ctx);
+  const warns = !check.matches("details");
   return h(
     "article",
     { class: "rd", dataset: { email: d.id } },
@@ -1330,11 +1333,10 @@ export function emailView(d, ctx) {
         attachments(d, ctx),
         coding(d, ctx),
         wrote ? null : payingCard(d, ctx),
-        facts(d, ctx),
-        related(d, ctx),
-        fraudPanel(d, ctx),
+        warns ? check : null,
         findings(d, ctx),
-        correction(d, ctx)
+        // Where it all comes from: lighter than what is to be read and done above it.
+        h("div", { class: "rd-back" }, facts(d, ctx), related(d, ctx), warns ? null : check, correction(d, ctx))
       )
     )
   );
@@ -2413,6 +2415,6 @@ export function fileView(data, tab, ctx) {
 
 /** A message in place of what couldn't be shown, with Try again when trying again can help, or another way on. */
 export function errorView(message, retry, onward = null) {
-  return h("div", { class: "rd-empty" }, icon("alert", 28), h("p", null, message), retry ? btn("Try again", { class: "btn-sm", onclick: retry }, "refresh") : onward);
+  return h("div", { class: "rd-empty" }, icon("alert", 28), stateSaid(message), retry ? btn("Try again", { class: "btn-sm", onclick: retry }, "refresh") : onward);
 }
 

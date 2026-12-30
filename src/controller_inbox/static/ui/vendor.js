@@ -9,6 +9,7 @@ export const vendorUrl = (key) => `/app/vendor/${enc(key)}`;
 /** A vendor's name as a link to its page; the plain name when the server gave no page for it. */
 export const vendorLink = (key, text) => (key ? h("a", { href: vendorUrl(key), dataset: { nav: "" }, title: "All that is known of this vendor (v)" }, text) : text);
 
+/** ``title``: its words, or its words and what stands at the other end of the line. */
 const section = (title, ...children) => h("section", { class: "rd-sec" }, h("h2", { class: "rd-h" }, title), ...children);
 const andMore = (n) => (n ? h("li", { class: "muted" }, `and ${n} more`) : null);
 const list = (rows, more, draw) => h("ul", { class: "plain-list" }, rows.map((row) => h("li", null, draw(row))), andMore(more));
@@ -35,7 +36,7 @@ function billRow(bill) {
 function owed(v) {
   const earlier = [...v.old, ...v.earlier];
   return section(
-    "Owed now",
+    ["Owed now", h("a", { class: "rd-h-aside", href: "/app/bills", dataset: { nav: "" } }, "Bills to pay")],
     h("p", { class: "vd-owed" }, v.owed.line),
     v.owed.weeks.length ? h("p", null, v.owed.weeks.map((week, i) => [i ? " · " : "", h("span", { class: week.late ? "vd-late" : null }, `${week.label} `, h("b", null, week.total))])) : null,
     v.owed.more.map((line) => h("p", null, line)),
@@ -50,8 +51,7 @@ function owed(v) {
           h("summary", null, `Earlier bills (${earlier.length}${v.earlier_more ? `, and ${v.earlier_more} before them` : ""})`),
           h("ul", { class: "vd-earlier" }, earlier.map((bill) => h("li", null, h("span", null, bill.came), " ", mailLink(bill.id, bill.number), " ", h("b", null, bill.amount), " ", h("span", { class: "muted" }, bill.state))))
         )
-      : null,
-    h("p", null, h("a", { href: "/app/bills", dataset: { nav: "" } }, "Bills to pay"))
+      : null
   );
 }
 

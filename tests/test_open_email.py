@@ -24,7 +24,7 @@ def test_the_line_under_the_sender(store, client):
     data = client.get("/api/mail/demo-inv-10482").json()
     assert data["to"] == ["ap@taz.com", "maya@taz.com", "sam@taz.com"] and data["in_short"] == "INV-10482 · $12,850.00 · due Mon Oct 5"
     assert data["summary"] == "", "it only said the same again"
-    assert "Possible duplicate" in client.get("/api/mail/demo-inv-10482-dup").json()["summary"]
+    assert client.get("/api/mail/demo-inv-10482-dup").json()["summary"] == "Possible duplicate — check before posting.", "the rest stands above"
     for path in ("/inbox/demo-inv-10482", "/inbox/demo-inv-10482/preview"):
         page = client.get(path).text
         assert "to ap@taz.com, +2</span>" in page and '<p class="in-short">INV-10482 · $12,850.00 · due Mon Oct 5</p>' in page

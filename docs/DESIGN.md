@@ -13,6 +13,16 @@ and `static/app.css` (the classic pages).
   look:** high importance, due soon, a check to make, a figure that differs. Neither is used as decoration.
 - Colour never carries the meaning alone: a word or a shape says it too.
 - Figures line up (tabular numerals), with their currency when there is more than one.
+- A list or page with nothing on it, or that couldn't load: an icon, what is so in bold, what to do, a button if one helps
+  (`dom.js` `stateSaid`). Words are never made quiet by fading them; `--muted` and `--faint` are readable everywhere.
+- One order on every page: what needs the person first (a payment warning before anything), then the figures and the work,
+  then what explains it, quieter and further down. A sentence stands on a page once.
+- Quiet facts are plain text with " · " between them. A filled label is for what must be looked at: fraud, caution, a day
+  that is near. One filled button to a group.
+- A card's heading is sentence case, the same size everywhere. The edge of a row says its importance; on Bills to pay it
+  says its day: red overdue or held, amber this week, none after that.
+- On paper: black on white in either theme, no buttons, no row cut in two.
+- Movement is short (under a fifth of a second), shows what changed, and is off for people who ask for less of it.
 - Everything works at the larger text sizes, in a small window, and by keyboard alone, with the focus always visible.
 
 **Behaviour**
