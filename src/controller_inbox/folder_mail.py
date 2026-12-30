@@ -84,6 +84,8 @@ def ingest_folder(
     sample_checked = False
     stopped = ""
     blocked: list[str] = []  # why CloseDesk couldn't keep a message's files, one for each message
+    stuck_read: list[str] = []  # read, and still in the drop folder: the move didn't happen
+    stuck_unread: list[str] = []  # the same, for files that couldn't be read
     for index, (path, sidecars) in enumerate(batches, start=1):
         if should_stop and should_stop():
             stopped = _stopped_said(len(batches) - index + 1, "You clicked Stop.")
@@ -116,6 +118,7 @@ def ingest_folder(
                 # A path that leads nowhere was noted just before CloseDesk was closed, ahead of the move.
                 unplaced = existing is not None and not (existing.source_path and os.path.exists(existing.source_path))
                 _file_away(store, settings, path, owned, raw.id if unplaced else "")
+                stuck_read += _still_in_place(owned)
                 continue
             if raw.id in seen:
                 records = [item for item in records if item.id != raw.id]
@@ -154,13 +157,16 @@ def ingest_folder(
                     restore_sample(store, settings, report, now)
                 break
             log.warning("Couldn't read %s", path.name, exc_info=True)
-            report["failed"].append({"file": path.name, "error": str(exc)[:300]})
             unread_files.note(store, path.name, exc, _quarantine(settings, owned, exc))
+            stayed = _still_in_place(owned)
+            stuck_unread += stayed
+            report["failed"].append({"file": path.name, "error": str(exc)[:300], "moved": path.name not in stayed})
             if cleared:
                 sample_checked = restore_sample(store, settings, report, now)
             continue
         # Stored, so on the board: what goes wrong from here is logged, and the file isn't reported unreadable.
         archived = _file_away(store, settings, path, owned, record.id)
+        stuck_read += _still_in_place(owned)
         if archived:
             record.source_path = str(archived)
         records.append(record)
@@ -170,7 +176,8 @@ def ingest_folder(
             report["already_read"] += 1
     reading.end(whole=not stopped)
     kept_out = _stopped_said(len(blocked), blocked[0]) if blocked else ""
-    report["left"] = " ".join(filter(None, [kept_out, stopped, left_said(alone, report["waiting"][len(alone):])]))
+    stuck = stuck_said(settings, stuck_read, stuck_unread)
+    report["left"] = " ".join(filter(None, [kept_out, stopped, stuck, left_said(alone, report["waiting"][len(alone):])]))
     if not stopped:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         # Not ``last_sync_at``: that is the Graph cursor, and a folder import must not move it.
@@ -273,6 +280,35 @@ def left_said(alone: list[str], in_use: list[str]) -> str:
     if in_use:
         one = len(in_use) == 1
         said.append(f"{_named_few(in_use)} {'is' if one else 'are'} still being copied or open in another program, and {'is' if one else 'are'} read next time.")
+    return " ".join(said)
+
+
+def _still_in_place(paths: list[Path]) -> list[str]:
+    """The names of the files that are still where they were after they should have been moved."""
+    return [path.name for path in paths if os.path.exists(path)]
+
+
+def stuck_said(settings: Settings, read: list[str], unread: list[str]) -> str:
+    """The files a run couldn't move out of the drop folder, and what to check, or ""."""
+    if not read and not unread:
+        return ""
+    said, folders = [], []
+    if read:
+        said.append(f"CloseDesk read {_named_few(read)} but couldn't move {'it' if len(read) == 1 else 'them'} out of the drop folder.")
+        folders.append(settings.inbox_processed)
+    if unread:
+        one = len(unread) == 1
+        said.append(
+            f"{_named_few(unread)} couldn't be read and couldn't be moved to the folder for such files either: "
+            f"{'it is' if one else 'they are'} still in the drop folder."
+        )
+        folders.append(settings.inbox_failed)
+    them = "it" if len(read) + len(unread) == 1 else "them"
+    checked = ", ".join(map(str, [settings.inbox_incoming, *folders]))
+    said.append(
+        f"Check that these folders and the files in them aren't read-only ({checked}), that no other program has {them} open and that "
+        f"your security software isn't blocking CloseDesk. CloseDesk tries again on the next run."
+    )
     return " ".join(said)
 
 
