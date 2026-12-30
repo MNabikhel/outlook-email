@@ -1,5 +1,5 @@
 /* Waiting for an answer, in both chats (chat.js, and static/app.js through classic.js): what is said when the model
-   takes longer than it should, why it does, and Stop. */
+   takes longer than it should, why it does, and Stop; and which full answers that came later were said already. */
 
 import { getJSON, postJSON } from "./api.js";
 
@@ -95,4 +95,33 @@ export function watchAnswer(answer, paint) {
       answer.waiting = "";
     },
   };
+}
+
+// The full answers that came while the person was elsewhere, and were said or seen: once in all of the browser's windows.
+const TOLD_KEY = "closedesk-chat-told";
+const toldHere = new Set(); // no storage: once in this window
+function toldList() {
+  try {
+    return JSON.parse(localStorage.getItem(TOLD_KEY)) || [];
+  } catch (error) {
+    return [];
+  }
+}
+
+export const wasTold = (id) => toldHere.has(id) || toldList().includes(id);
+
+export function markTold(id) {
+  if (wasTold(id)) return;
+  toldHere.add(id);
+  try {
+    localStorage.setItem(TOLD_KEY, JSON.stringify([...toldList(), id].slice(-100)));
+  } catch (error) {
+    /* private mode */
+  }
+}
+
+/** True for the one window that is to say it: two may see the same answer at the same moment. */
+export async function firstToTell(id) {
+  const first = () => !wasTold(id) && (markTold(id), true);
+  return navigator.locks ? navigator.locks.request(TOLD_KEY, first) : first();
 }
