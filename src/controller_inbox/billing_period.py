@@ -35,6 +35,17 @@ _OF_MONTH = when_used(
     r"\b(?:for\s+the\s+month(?:\s+of)?|(?:billing|service|rental)\s+(?:month|period)|month\s+of\s+service|" + _WORK + _DONE + r"(?:\s+(?:for|in|during)(?:\s+the\s+month\s+of)?)?|(?:fees?|retainer)\s+for)"
     + _GAP + r"(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?(?!\s*[-/,]?\s*\d)", re.I)
 _MONTHS_WORK = when_used(r"\b(?P<month>" + _MONTH + r")\b\.?,?(?:\s+(?P<year>20\d{2}))?\s+(?:monthly\s+)?(?:rent(?:al)?|services?|usage|retainer|hours|cleaning|lease)\b(?!\s+(?:increase|start|begin|change))", re.I)
+# "Rent - December 2026", "Charges for December 2026", "Service period: 12/2026": plainer ways to name the month. Read
+# only where nothing above names a time, with the year, and only as a whole line: the same words in a sentence
+# ("Thank you for your payment of charges for November 2026") or before a range say something else.
+_SUM = r"(?:(?:[$\u00a3\u20ac]|(?:USD|CAD|AUD|NZD|GBP|EUR)(?![A-Za-z]))\s?\d[\d,]{0,12}(?:\.\d{2})?|\d[\d,]{0,12}\.\d{2}(?:\s?(?:USD|CAD|AUD|NZD|GBP|EUR))?)"
+_PLAINLY = when_used(
+    r"(?:monthly\s+)?(?P<said>(?:(?:rent(?:al)?|services?|service\s+fees?|storage|retainer|cleaning|usage|lease)\s*[-\u2013\u2014]|charges\s+for)\s*(?P<month>" + _MONTH + r")\b\.?,?\s+(?P<year>20\d{2})"
+    r"|(?:service|billing|rental|usage)\s+(?:period|month)\b" + _GAP + r"(?P<number>0?[1-9]|1[0-2])\s*/\s*(?P<of>20\d{2}))"
+    r"\.?(?:[\s:|\u2013\u2014-]{0,12}" + _SUM + r")?", re.I)
+# A line over it that speaks of money of an earlier time: the month under it is that time's.
+_EARLIER = when_used(r"\b(?:past|previous|prior|last|unpaid|overdue|outstanding|arrears|owing|owed|balance|forward(?:ed)?|brought|carried|paid|received|payment(?!\s+(?:terms|due)\b)|late\s+(?:fee|charge))\b|\bb/f\b", re.I)
+_RANGE_GOES_ON = when_used(r"(?:to|through|thru|until|and|&|-|\u2013|\u2014)\s*(?:" + _MONTH + r")\b", re.I)
 # "Previous billing period", "payment period", "warranty period": another time than the one this bill is for.
 _ANOTHER = when_used(r"\b(?:previous|prior|last|next|grace|warranty|guarantee|notice|payment|pay|trial|retention|dispute|return|discount|contract|agreement|policy|tax|same)\s+(?:year'?s\s+)?$", re.I)
 # "Services rendered 12/29/2026": the one day of the work, beside those ``invoices._work_day`` knows.
@@ -122,12 +133,29 @@ def _between(first: str, last: str, received: date, day_first: bool) -> tuple[da
     return start, end
 
 
+def _plain_lines(text: str) -> list[tuple[date, str]]:
+    """The months that lines of their own name (``_PLAINLY``), with the words of each."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    found: list[tuple[date, str]] = []
+    above = ""  # the last line that isn't itself one of these: what a list of them is under
+    for at, line in enumerate(lines):
+        match = _PLAINLY.fullmatch(line) if len(line) <= 120 else None
+        if match is None:
+            above = line
+            continue
+        if _EARLIER.search(above) or (at + 1 < len(lines) and _RANGE_GOES_ON.match(lines[at + 1])):
+            continue
+        number = int(match["number"]) if match["number"] else _NAMES[match["month"][:3].lower()]
+        found.append((date(int(match["year"] or match["of"]), number, 1), _said(match["said"])))
+    return found
+
+
 def read(text: str, received: date) -> Period | None:
     """The time a bill's paper says it is for; None when it names none, ``UNCLEAR`` when it names several that aren't
     all in one month."""
     text = (text or "")[:_MOST]
     low = text.lower()
-    if not any(word in low for word in ("period", "service", "week end", "w/e", "month", "rent", "work", "labor", "labour", "usage", "hours", "retainer", "cleaning", "lease", "through", "fee", "time", "date")):
+    if not any(word in low for word in ("period", "service", "week end", "w/e", "month", "rent", "work", "labor", "labour", "usage", "hours", "retainer", "cleaning", "lease", "through", "fee", "time", "date", "storage", "charges")):
         return None
     day_first = reads_day_first(text)
     found: list[Period] = []
@@ -157,6 +185,11 @@ def read(text: str, received: date) -> Period | None:
             month = _near(int(match["year"] or 0), _NAMES[match["month"][:3].lower()], 15, received)
             if month:
                 add(match, month.replace(day=1), month_last(month))
+    plain = [] if found else _plain_lines(text)
+    if len({month for month, _words in plain}) == 1:  # two months: not clear enough to say
+        month, words = plain[0]
+        if -_LONGEST <= (month_last(month) - received).days <= _LONGEST:
+            found.append(Period(month, month_last(month), words))
     if not found:
         return None
     if len({(one.first, one.last) for one in found}) == 1:
