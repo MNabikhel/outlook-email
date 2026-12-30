@@ -74,8 +74,8 @@ _HELD = _any_of(
     rf"(?:what(?:['’]s|\s+is)|which\s+{_MAIL}\s+(?:are|is)|is\s+anything|{_SHOW}(?:what(?:['’]s|\s+is)|(?:the\s+)?{_MAIL}))\s+(?:being\s+)?held\s+{_FRAUD}(?:\W+(?:and\s+)?why)?",
     # A held email is one held as possible fraud; a bill is on hold.
     rf"(?:what\s+(?:do|does|did)\s+|what(?:['’]s|\s+is)\s+in\s+|{_SHOW})(?:the\s+|that\s+)?held\s+{_MAIL}(?:\s+say)?",
-    rf"which\s+{_MAIL}\s+(?:are|is)\s+(?:being\s+)?held",
 )
+_WHICH_HELD = _any_of(rf"which\s+{_MAIL}\s+(?:are|is)\s+(?:being\s+)?held")  # asked of the bills on hold as well, when there are any
 
 
 @dataclass
@@ -102,7 +102,7 @@ def answer(store: Store, settings: Settings, question: str, day: date, *, open_e
         return _done(store, settings, day, " ".join(when.lower().split()))
     if _FILED.match(question):
         return _filed(store, settings, day)
-    if _HELD.match(question):
+    if _HELD.match(question) or (_WHICH_HELD.match(question) and not bills.board(store, settings, day)["on_hold"]["count"]):
         return _held(store)
     if _MONTH_END.match(question):
         return _month_end(store, settings, day)
