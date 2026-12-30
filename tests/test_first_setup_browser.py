@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 
 import pytest
 
@@ -416,3 +417,94 @@ def test_a_click_on_all_mail_with_none_is_the_set_up_too(page, url):  # noqa: F8
     page.locator(".setup").wait_for()
     page.get_by_role("link", name=re.compile("^Today")).first.click()
     assert page.locator(".setup").count() == 1
+
+
+# Adding saved emails with classic Outlook on the computer, coming back to it, and what stays on the page ----------------
+
+
+@pytest.mark.parametrize("view", ["/app", "/"])
+def test_with_saved_emails_the_calendar_waits_for_outlook_and_outlook_can_still_be_connected(page, there, url, view):  # noqa: F811
+    """"Show my meetings" was offered, and answered "Connect Outlook first", with no button for that anywhere."""
+    page.goto(url + view)
+    page.get_by_text("Add emails yourself instead").click()
+    _choose(page, ("dana.eml", MAIL))
+    _step(page, "mail").get_by_text("1 email is in.").wait_for()
+    page.get_by_role("button", name="Get the model").wait_for()
+    assert _step(page, "calendar").count() == 0 and there.sent == []
+    there.then = lambda name, body: there.outlook.update(state="connected", action=None, mail={"on": True, "read": 3})
+    page.get_by_text("Connect Outlook as well").click()
+    page.wait_for_timeout(3500)  # looked at again meanwhile: it stays unfolded
+    page.get_by_role("button", name="Connect Outlook").click()
+    page.get_by_role("button", name="Show my meetings").wait_for()
+    assert there.sent == [("outlook", {"do": "connect", "calendar": False})]
+
+
+def test_a_calendar_not_read_yet_isnt_said_to_be_there(page, there, url):  # noqa: F811
+    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 3}, calendar={"on": True, "read": False, "said": first_setup.CALENDAR_NOT_READ})
+    page.goto(url + "/app/setup")
+    page.get_by_text("next reading of Outlook").wait_for()
+    said = _step(page, "calendar").inner_text()
+    assert "Agreed" in said and "Done" not in said and "meetings show" not in said
+    there.outlook["calendar"] = {"on": True, "read": True, "said": ""}
+    _step(page, "calendar").get_by_text("Your meetings show on Today").wait_for()
+    assert "Done" in _step(page, "calendar").inner_text()
+
+
+def test_the_line_on_today_while_the_first_mail_is_read_has_the_way_back_and_no_stray_sign(page, url, app, store, settings, monkeypatch):  # noqa: F811
+    first_setup.whose(store, settings)
+    _drop(settings)
+    run_overnight(store, settings)
+    over = threading.Event()
+    app.state.job.start(lambda progress: over.wait(60) and None)
+    try:
+        page.goto(url + "/app")
+        line = page.locator("#setup-line:visible").first
+        line.wait_for()
+        assert line.inner_text().strip() == first_setup.READING
+        first_setup._keep(store, calendar="", closed=False)
+        monkeypatch.setattr(first_setup, "left", lambda *a, **k: ["calendar"])
+        page.reload()
+        line.get_by_role("link", name="Go on with the set-up").wait_for()
+        assert "your calendar" in line.inner_text()
+    finally:
+        over.set()
+
+
+@pytest.mark.parametrize("files", [[], [("ok.eml", MAIL)]])
+def test_the_classic_page_keeps_saying_what_wasnt_added_when_another_file_cant_be_read(page, there, url, files):  # noqa: F811
+    there.outlook.update(state="not_windows", action=None)  # so the model is still to be answered
+    page.goto(url + "/")
+    page.locator(".su-drop").wait_for()
+    _choose(page, ("bad.msg", "not a message"), ("budget.xlsx", "x"), *files)
+    page.locator("#not-read .not-read", has_text="bad.msg").wait_for()
+    page.wait_for_timeout(2500)
+    assert page.get_by_text("budget.xlsx isn't an email").is_visible() and page.locator(".setup").count() == 1
+    page.locator("#not-read").get_by_role("button", name="Take off Today").click()
+    page.locator(".not-read").wait_for(state="detached")
+
+
+@pytest.mark.parametrize("name", ["Other folders, or further back", "Add emails yourself"])
+def test_the_keys_stay_on_a_link_or_a_fold_while_the_step_is_drawn_again(page, there, url, name):  # noqa: F811
+    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 0})
+    page.goto(url + "/app")
+    part = _step(page, "mail").locator("a, summary", has_text=name)
+    part.wait_for()
+    page.wait_for_timeout(500)
+    part.focus()
+    for read in range(1, 4):  # something in the step changes at each look
+        there.outlook.update(mailboxes=[str(read)])
+        page.wait_for_timeout(3200)
+        assert page.evaluate("document.activeElement.textContent") == name
+
+
+def test_the_side_bar_marks_today_on_the_first_page(page, there, url):  # noqa: F811
+    there.outlook.update(state="not_windows", action=None)
+    page.goto(url + "/app")
+    page.locator(".setup .su-drop").wait_for()
+    page.wait_for_timeout(1500)
+    marked = page.locator(".rail-item[aria-current=page]")
+    assert marked.all_inner_texts()[0].startswith("Today")
+    _choose(page, ("dana.eml", MAIL))
+    page.get_by_text("1 email is in.").wait_for()
+    page.wait_for_timeout(3500)  # the model is still to be answered: the set-up stays, with mail there now
+    assert page.locator(".setup").count() == 1 and marked.all_inner_texts()[0].startswith("Today")

@@ -334,7 +334,7 @@ def register_workspace(
         sorting = services.sort_offer(store, snapshot)
         not_read = services.not_read(store, settings)
         # Today's quiet line for someone new: their first mail is still being read, or what is left of the first set-up.
-        setting_up = first_setup.reminder(store, settings, model_ready=model.active, working=snapshot["state"] == "running")
+        setting_up = first_setup.reminder(store, settings, model_ready=model.active, working=first_setup.first_reading(snapshot))
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -1888,7 +1888,10 @@ def register_workspace(
         must_be_connected()
         on = _yes(data.get("on"))
         outlook_sync.set_calendar(store, on)
-        return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook."}
+        if on and _yes(data.get("now")):
+            read_calendar_soon()
+        return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook.",
+                "job": job.snapshot()}
 
     @api.post("/settings/outlook")
     def settings_outlook(data: dict = Depends(json_body)):
@@ -1938,6 +1941,27 @@ def register_workspace(
         except RunBusy:
             message = "Another run was processing mail, so Outlook wasn't synced. It syncs next time."
             return {"kind": "outlook", "message": message, "outlook": {}, "quiet": auto}
+
+    reading_calendar = threading.Lock()
+
+    def read_calendar_soon() -> None:
+        """The first set-up's yes to the calendar: Outlook is read now, or as soon as the run under way is over (it can be
+        past the calendar's turn already, with the model reading)."""
+
+        def wanted() -> bool:
+            return not getattr(app.state, "update_asked", False) and outlook_sync.calendar_on(store) and outlook_sync.calendar_read(store) is None
+
+        def start() -> bool:
+            return job.start(outlook_job, about={"kind": "outlook"})
+
+        def wait() -> None:
+            with reading_calendar:
+                while wanted() and not start():
+                    time.sleep(1)
+
+        if outlook_desktop.available() or not wanted() or start() or reading_calendar.locked():
+            return
+        threading.Thread(target=wait, name="calendar-soon", daemon=True).start()
 
     @api.post("/outlook/sync")
     def outlook_sync_now():

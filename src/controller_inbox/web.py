@@ -688,7 +688,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             sort_offer=services.sort_offer(store, job.snapshot()),
             model_tip=model_choice.recommendation(settings, store),
             not_read=services.not_read(store, settings),
-            setup=first_setup.reminder(store, settings, model_ready=check_model(settings).active, working=job.snapshot()["state"] == "running"),
+            setup=first_setup.reminder(store, settings, model_ready=check_model(settings).active, working=first_setup.first_reading(job.snapshot())),
         )
 
     @app.post("/setup/close")

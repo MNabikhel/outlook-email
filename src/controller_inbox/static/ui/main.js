@@ -917,7 +917,7 @@ function loadMore(spec) {
   return ensureList(spec.key, { force: true, quiet: true }).finally(() => buttons.forEach(release));
 }
 
-const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
+const navId = () => (S.route && S.route.list ? listSpec(S.route.list).nav : S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
 
 /* ---------- Moving and opening ---------- */
 

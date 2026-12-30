@@ -20,16 +20,17 @@ const MODEL_BUSY = ["starting", "downloading", "loading"];
 // The stages of a run that bring mail in; after them it is read more closely, and Today has it already.
 const BRINGS_MAIL = ["starting", "updating", "waiting", "outlook", "importing"];
 
-/** Where each step stands: [{ id, state }], state one of "done", "busy" (goes on by itself), "later" ("Not now") and
-    "open". A step that can't be taken on this computer isn't listed. ``again``: one put off, opened again just now. */
+/** Where each step stands: [{ id, state }], state one of "done", "agreed" (yes was said, and nothing has come of it yet),
+    "busy" (goes on by itself), "later" ("Not now") and "open". A step that can't be taken on this computer isn't listed. ``again``: one put off, opened again just now. */
 export function stepsOf({ setup, outlook, model }, again = "") {
   const steps = [];
   const running = setup.job.state === "running";
   const broken = ["blocked", "failed"].includes(outlook.state);
   const on = outlook.mail.on;
   steps.push({ id: "mail", state: setup.own ? (running && BRINGS_MAIL.includes(setup.job.stage) ? "busy" : "done") : on && !broken ? "busy" : "open" });
-  if (on || canConnect(outlook))
-    steps.push({ id: "calendar", state: outlook.calendar.on ? "done" : setup.answers.calendar === "later" && again !== "calendar" ? "later" : "open" });
+  // Someone who adds saved emails instead of connecting Outlook isn't asked for its calendar.
+  if (on || (canConnect(outlook) && !setup.own))
+    steps.push({ id: "calendar", state: outlook.calendar.on ? (outlook.calendar.read === false ? "agreed" : "done") : setup.answers.calendar === "later" && again !== "calendar" ? "later" : "open" });
   if (model.state !== "off")
     // (A download with a button to go on with it is paused: a question again.)
     steps.push({ id: "model", state: ["ready", "elsewhere"].includes(model.state) ? "done" : MODEL_BUSY.includes(model.state) && !(model.action && model.action.id === "download") ? "busy" : setup.answers.model === "later" && again !== "model" ? "later" : "open" });
@@ -202,11 +203,9 @@ export function createSetup(ctx) {
 
   const calendarOn = () =>
     press("calendar", "calendar", async () => {
-      await send("outlook", { do: "calendar_on" }, async () => {
-        await postJSON("/api/settings/outlook/calendar", { on: true });
-        // With the mail still on its way, the meetings come after it by themselves.
-        if (now.setup.job.state !== "running") await postJSON("/api/outlook/sync").catch(() => null);
-      });
+      // Read now, or by itself after the run under way.
+      const reply = await send("outlook", { do: "calendar_on" }, () => postJSON("/api/settings/outlook/calendar", { on: true, now: true }));
+      if (reply && reply.job) ctx.job(reply.job);
       if (now.setup.answers.calendar !== "yes") await postJSON("/api/setup", { step: "calendar", answer: "yes" });
       again = "";
     });
@@ -321,7 +320,8 @@ export function createSetup(ctx) {
   const button = (name, label, onclick, { main = false, busy = "" } = {}) =>
     h("button", { type: "button", class: `su-btn ${main ? "su-main" : ""}`, dataset: { su: name }, "aria-disabled": doing || adding ? "true" : null, onclick: () => doing || adding || onclick() }, doing === name ? busy || "One moment…" : label);
   const buttons = (...all) => h("div", { class: "su-actions" }, ...all);
-  const link = (href, text) => h("a", { href, dataset: ctx.home === "/app" ? { nav: "" } : {} }, text);
+  // (Named, as every part the keys can be on is: ``draw`` puts them back on the same one.)
+  const link = (name, href, text) => h("a", { href, dataset: { su: name, ...(ctx.home === "/app" ? { nav: "" } : {}) } }, text);
   const words = (step) => (said[step] ? h("p", { class: `su-said ${said[step].tone}`, role: "status" }, said[step].tone === "error" ? icon("alert", 14) : null, h("span", null, said[step].text)) : null);
 
   /** A bar with what is under way over it. ``percent``: null while it can't be told. */
@@ -359,26 +359,15 @@ export function createSetup(ctx) {
         stands ? h("p", null, outlook.said) : null,
         stands && outlook.action && outlook.action.id !== "drop" ? buttons(button(outlook.action.id, outlook.action.label, () => outlookAction(outlook.action))) : null,
         stands && !setup.own ? null : progress || h("p", null, nothing ? "Outlook is connected, and no mail was found there yet." : `${plural(setup.own, "email is", "emails are")} in.`),
-        outlook.mail.on ? h("p", { class: "su-quiet" }, `CloseDesk copies ${setup.copies}. `, link(`${ctx.settings}#set-outlook`, "Other folders, or further back")) : null,
+        outlook.mail.on ? h("p", { class: "su-quiet" }, `CloseDesk copies ${setup.copies}. `, link("folders", `${ctx.settings}#set-outlook`, "Other folders, or further back")) : null,
         words("mail"),
-        nothing ? more("Add emails yourself", ways()) : outlook.mail.on ? null : more("Add more mail", ways()),
+        nothing ? more("ways", "Add emails yourself", ways()) : outlook.mail.on ? null : more("ways", "Add more mail", ways()),
+        canConnect(outlook) ? more("connect", "Connect Outlook as well", h("div", { class: "su-ways" }, ...connecting())) : null,
         nothing ? sample() : null,
       ];
     }
     if (progress) return [progress, words("mail")];
-    if (canConnect(outlook))
-      return [
-        h("p", null, `${none}CloseDesk copies your mail and its attachments from Outlook on this computer (${setup.copies}), and keeps them up to date while it is open.`),
-        outlook.state === "closed" && outlook.said ? h("p", null, outlook.said) : null,
-        h("ul", { class: "su-list" },
-          h("li", null, h("b", null, "It only reads."), " Nothing in Outlook is changed, moved, marked read, deleted or sent."),
-          h("li", null, "Mail you delete in Outlook is removed from CloseDesk too."),
-          h("li", null, "If Outlook asks whether to allow access, choose ", h("b", null, "Allow"), ".")),
-        words("mail"),
-        buttons(button("connect", outlook.action.label, () => outlookAction(outlook.action), { main: true, busy: "Connecting…" })),
-        more("Add emails yourself instead", ways()),
-        sample(),
-      ];
+    if (canConnect(outlook)) return [...connecting(none, true), more("ways", "Add emails yourself instead", ways()), sample()];
     // "drop": mail comes in as files here, which is what stands below.
     const press = outlook.action && outlook.action.id !== "drop" ? outlook.action : null;
     const why = outlook.state === "not_windows" ? "On this computer you add the emails yourself. A few are enough to begin with." : outlook.said || "";
@@ -388,6 +377,21 @@ export function createSetup(ctx) {
       words("mail"),
       ways(!press),
       sample(),
+    ];
+  }
+
+  /** Outlook on this computer, not connected yet: what connecting it does, and the button. */
+  function connecting(none = "", main = false) {
+    const { setup, outlook } = now;
+    return [
+      h("p", null, `${none}CloseDesk copies your mail and its attachments from Outlook on this computer (${setup.copies}), and keeps them up to date while it is open.`),
+      outlook.state === "closed" && outlook.said ? h("p", null, outlook.said) : null,
+      h("ul", { class: "su-list" },
+        h("li", null, h("b", null, "It only reads."), " Nothing in Outlook is changed, moved, marked read, deleted or sent."),
+        h("li", null, "Mail you delete in Outlook is removed from CloseDesk too."),
+        h("li", null, "If Outlook asks whether to allow access, choose ", h("b", null, "Allow"), ".")),
+      main ? words("mail") : null,
+      buttons(button(outlook.action.id, outlook.action.label, () => outlookAction(outlook.action), { main, busy: "Connecting…" })),
     ];
   }
 
@@ -401,12 +405,12 @@ export function createSetup(ctx) {
         buttons(button("choose", "Choose emails…", () => pick.click(), { main })),
         h("p", { class: "su-quiet" }, "To save one in the new Outlook, right-click it and choose Save as. In Outlook on the web, right-click it and choose Download.")),
       h("details", { class: "su-folder", open: true },
-        h("summary", null, "Or use the drop folder"),
+        h("summary", { dataset: { su: "fold-folder" } }, "Or use the drop folder"),
         h("p", null, "Emails you put in this folder are read by themselves while this page is open: ", h("code", null, now.setup.drop_folder)),
         buttons(button("folder", "Open the drop folder", openFolder), button("process", "Process new mail", processNow))));
   }
 
-  const more = (label, body) => h("details", { class: "su-more", dataset: { su: "more" } }, h("summary", null, label), body);
+  const more = (name, label, body) => h("details", { class: "su-more", dataset: { fold: name } }, h("summary", { dataset: { su: `fold-${name}` } }, label), body);
   const sample = () =>
     now.setup.emails
       ? h("p", { class: "su-quiet" }, "What you see now is sample mail. It goes as soon as your own comes in.")
@@ -415,7 +419,7 @@ export function createSetup(ctx) {
 
   function calendarBody(state) {
     const { outlook } = now;
-    if (state === "done") return [h("p", null, outlook.calendar.said || "Your meetings show on Today and on the Calendar page."), words("calendar")];
+    if (state === "done" || state === "agreed") return [h("p", null, outlook.calendar.said || "Your meetings show on Today and on the Calendar page."), words("calendar")];
     if (state === "later") return [laterLine("calendar", "Your Outlook calendar isn't read.")];
     return [
       h("p", null, "Your meetings can stand beside your mail. CloseDesk reads when, where and with whom, not the notes in them, and changes nothing."),
@@ -448,7 +452,7 @@ export function createSetup(ctx) {
 
   const TITLES = { mail: "Your mail", calendar: "Your calendar", model: "The local model (optional)" };
   const BODIES = { mail: mailBody, calendar: calendarBody, model: modelBody };
-  const STANDS = { done: "Done", later: "Not now", busy: "Under way" };
+  const STANDS = { done: "Done", agreed: "Agreed", later: "Not now", busy: "Under way" };
 
   function draw() {
     if (!now) return;
@@ -466,7 +470,7 @@ export function createSetup(ctx) {
       const row = parts.querySelector(`[data-step="${step.id}"]`) || h("li", { dataset: { step: step.id } });
       const mark = JSON.stringify([index, step.state, waits, said[step.id], doing, adding, again, step.id === "mail" ? [now.setup, now.outlook, stale()] : step.id === "calendar" ? now.outlook.calendar : now.model]);
       keep(row, mark, () => {
-        const openMore = Boolean(row.querySelector(".su-more[open]"));
+        const unfolded = [...row.querySelectorAll(".su-more[open]")].map((fold) => fold.dataset.fold);
         const built = [
           h("div", { class: "su-head" },
             h("span", { class: "su-no", "aria-hidden": "true" }, step.state === "done" ? icon("check", 14) : String(index + 1)),
@@ -475,8 +479,7 @@ export function createSetup(ctx) {
           waits ? null : h("div", { class: "su-body" }, ...BODIES[step.id](step.state)),
         ];
         row.className = `su-step ${waits ? "waits" : step.state}`;
-        const fold = built[1] && built[1].querySelector(".su-more");
-        if (fold && openMore) fold.open = true;
+        for (const fold of built[1] ? built[1].querySelectorAll(".su-more") : []) if (unfolded.includes(fold.dataset.fold)) fold.open = true;
         return built;
       });
       return row;
@@ -547,7 +550,7 @@ export function setupLine(reminder, { href, close }) {
   if (!reminder) return null;
   return h("div", { class: "su-line", id: "setup-line" },
     h("p", null, reminder.said),
-    reminder.left.length && h("div", { class: "su-actions" },
+    !reminder.left.length ? null : h("div", { class: "su-actions" },
       h("a", { class: "su-btn", href, dataset: { nav: "" } }, "Go on with the set-up"),
       h("button", { type: "button", class: "su-link", onclick: (event) => close(event.currentTarget) }, "Don't remind me")));
 }

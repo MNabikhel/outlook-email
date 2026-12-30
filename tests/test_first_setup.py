@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import threading
+import time
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
@@ -12,6 +14,7 @@ from controller_inbox.cli import load_sample
 from controller_inbox.overnight import run_overnight
 from helpers import PAGE
 from test_first_screen import MAIL, _drop
+from test_outlook_sync import FakeOutlook
 
 
 @pytest.fixture
@@ -214,3 +217,96 @@ def test_another_website_cant_add_mail(store, settings):
 def test_the_classic_first_page_has_the_same_set_up(api):
     page = api.get("/").text
     assert "/static/ui/setup.js" in page and 'action="/demo/reload"' in page  # and what works without scripts
+
+
+def test_someone_who_adds_saved_emails_isnt_asked_for_outlooks_calendar(api, store, settings, outlook_here):
+    """"Show my meetings" could only be answered with "Connect Outlook first"."""
+    assert "calendar" in api.get("/api/setup").json()["left"]
+    _drop(settings)
+    run_overnight(store, settings)
+    assert "calendar" not in api.get("/api/setup").json()["left"]
+    outlook_sync.connect(store, calendar=False)
+    assert "calendar" in api.get("/api/setup").json()["left"]
+
+
+def test_a_step_seen_done_is_never_asked_again(store, settings, outlook_here, a_model_could):
+    first_setup.whose(store, settings)
+    _drop(settings)
+    run_overnight(store, settings)
+    outlook_sync.connect(store, calendar=True)  # in Settings, not in the set-up
+    assert first_setup.reminder(store, settings, model_ready=True) is None
+    outlook_sync.set_calendar(store, False)
+    assert first_setup.reminder(store, settings, model_ready=False) is None, "LM Studio is closed the next morning"
+    assert first_setup.state(store)["calendar"] == first_setup.state(store)["model"] == "yes"
+
+
+def test_what_is_seen_done_is_kept_for_no_one_who_used_closedesk_before(store, settings):
+    _drop(settings)
+    run_overnight(store, settings)
+    first_setup.left(store, settings, model_ready=True)
+    assert not store.get_state(first_setup.KEY)
+
+
+def test_while_the_first_mail_is_read_what_is_left_is_named_with_the_way_back(store, settings, a_model_could):
+    first_setup.whose(store, settings)
+    _drop(settings)
+    run_overnight(store, settings)
+    said = first_setup.reminder(store, settings, model_ready=False, working=True)
+    assert said["left"] == ["model"] and said["said"].startswith(first_setup.READING) and "the local model" in said["said"]
+
+
+@pytest.mark.parametrize(("about", "reads"), [(None, True), ({"kind": "startup"}, True), ({"kind": "outlook"}, True), ({"kind": "index"}, False), ({"kind": "vision"}, False)])
+def test_only_a_run_that_brings_mail_reads_the_first_mail(about, reads):
+    assert first_setup.first_reading({"state": "running", "about": about}) is reads
+    assert not first_setup.first_reading({"state": "done", "about": about})
+
+
+def _outlook(monkeypatch):
+    class Counting(FakeOutlook):
+        reads = 0
+
+        def calendar(self, start, end):
+            Counting.reads += 1
+            return outlook_desktop.CalendarRead([])
+
+    @contextmanager
+    def connect(**_how):
+        yield Counting()
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", connect)
+    return Counting
+
+
+def _until(true, seconds: float = 20) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if true():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_a_yes_to_the_calendar_during_a_run_is_read_after_it(store, settings, monkeypatch):
+    """The run was past the calendar's turn (the model was reading): nothing was read, and the set-up said Done."""
+    settings.ensure_data_dir()
+    app = web.create_app(settings, store)
+    api = TestClient(app, headers=PAGE)
+    outlook = _outlook(monkeypatch)
+    outlook_sync.connect(store, calendar=False)
+    over = threading.Event()
+    assert app.state.job.start(lambda progress: over.wait(20) and None)
+    assert api.post("/api/settings/outlook/calendar", json={"on": True, "now": True}).status_code == 200
+    shown = api.get("/api/setup").json()["outlook"]["calendar"]
+    assert shown["on"] and not shown["read"] and "next reading" in shown["said"] and outlook.reads == 0
+    over.set()
+    assert _until(lambda: api.get("/api/setup").json()["outlook"]["calendar"]["read"])
+    assert outlook.reads == 1 and api.get("/api/setup").json()["outlook"]["calendar"]["said"] == ""
+
+
+def test_the_calendar_is_read_for_nobody_who_didnt_connect_outlook(store, settings, monkeypatch):
+    settings.ensure_data_dir()
+    api = TestClient(web.create_app(settings, store), headers=PAGE)
+    outlook = _outlook(monkeypatch)
+    assert api.post("/api/settings/outlook/calendar", json={"on": True, "now": True}).status_code == 409
+    assert outlook.reads == 0 and not outlook_sync.calendar_on(store)

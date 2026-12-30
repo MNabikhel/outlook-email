@@ -2,9 +2,10 @@
 calendar, the local model). ``static/ui/setup.js`` draws it, in the workspace and on the classic first page alike.
 
 What the person answered is kept here, once, so that nothing is asked twice: not after a reload, in a second window or
-in the other view. Whether a step is *done* is never kept: it is looked at each time (is there mail, is the calendar
-read, does a model answer), so a step finishes by itself however it came about, and one left open can be picked up
-later. Someone who already used CloseDesk when this came is never sent through it (``whose``).
+in the other view. Whether a step is *done* is looked at each time (is there mail, is the calendar read, does a model
+answer), so a step finishes by itself however it came about, and one left open can be picked up later. One seen done
+counts as answered from then on (``_seen_done``): LM Studio closed the next morning, or the calendar turned off in
+Settings, isn't asked about again. Someone who already used CloseDesk when this came is never sent through it (``whose``).
 
 This module only reads and remembers. Connecting Outlook, loading the sample and reading the drop folder are what the
 rest of CloseDesk already does (web_api.py, services.py).
@@ -33,6 +34,10 @@ NOT_MAIL = (
 )
 TOO_LARGE = "{name} is over 150 MB, so it wasn't added here. Put it in the drop folder instead."
 READING = "CloseDesk is still reading your first mail. More comes onto this page by itself until it is done."
+# The runs that bring mail in or read what came (``about``'s kind; "" is Process new mail): their first mail comes in with
+# one of them. Any other (a scan read again, the search's index) brings nothing.
+BRINGS_MAIL = ("", "startup", "outlook")
+CALENDAR_NOT_READ = "CloseDesk hasn't read your calendar yet. Your meetings come with the next reading of Outlook."
 EMPTY = "{name} is empty: nothing was saved in it. Save it from Outlook again, then add the new copy."
 
 
@@ -94,40 +99,57 @@ def close(store: Store, settings: Settings) -> None:
     _keep(store, closed=True)
 
 
+def _seen_done(store: Store, settings: Settings, *, model_ready: bool) -> None:
+    """A step that finished by itself, or in Settings, was answered: kept once, for someone the set-up is for."""
+    kept = state(store)
+    done = {"calendar": outlook_sync.calendar_on(store), "model": model_ready}
+    said = {step: "yes" for step, yes in done.items() if yes and not kept[step]}
+    if said and whose(store, settings) == "new":
+        _keep(store, **said)
+
+
+def first_reading(job: dict) -> bool:
+    """Whether the run under way (a job's snapshot) brings mail in or reads what came."""
+    return job["state"] == "running" and ((job.get("about") or {}).get("kind") or "") in BRINGS_MAIL
+
+
 def left(store: Store, settings: Settings, *, model_ready: bool | None = None) -> list[str]:
     """The steps still to be answered, in their order. One that can't be done here isn't one: the calendar needs classic
-    Outlook, and the model can be turned off for the whole of CloseDesk."""
+    Outlook, connected (someone who adds saved emails instead isn't asked for it), and the model can be turned off for the whole of CloseDesk."""
+    if model_ready is None:
+        model_ready = settings.llm_mode != "off" and check_model(settings).active
+    _seen_done(store, settings, model_ready=model_ready)
     kept = state(store)
-    found = [] if store.real_mail_count() else ["mail"]
-    if not kept["calendar"] and not outlook_desktop.available() and not outlook_sync.calendar_on(store):
+    own = store.real_mail_count()
+    found = [] if own else ["mail"]
+    if not kept["calendar"] and not outlook_desktop.available() and (outlook_sync.config(store)["consent"] or not own):
         found.append("calendar")
-    if not kept["model"] and settings.llm_mode != "off":
-        if model_ready is None:
-            model_ready = check_model(settings).active
-        if not model_ready:
-            found.append("model")
+    if not kept["model"] and settings.llm_mode != "off" and not model_ready:
+        found.append("model")
     return found
 
 
 def reminder(store: Store, settings: Settings, *, model_ready: bool, working: bool = False) -> dict | None:
     """Today's quiet line for someone new: that their first mail is still being read (``working``: CloseDesk is at it),
-    so that a Today with little on it isn't taken for all there is; then what is left of the set-up, for someone who left
+    so that a Today with little on it isn't taken for all there is; and what is left of the set-up, for someone who left
     it part way. None for anyone else."""
     if whose(store, settings) != "new":
         return None
     kept = state(store)
+    reading = ""
     if not kept["read"] and store.real_mail_count():
         if working:
-            return {"left": [], "said": READING}
-        _keep(store, read=True)  # said for the first mail only, not each morning
-    if kept["closed"]:
-        return None
+            reading = READING
+        else:
+            _keep(store, read=True)  # said for the first mail only, not each morning
     steps = left(store, settings, model_ready=model_ready)
-    if not steps:
-        return None
+    if kept["closed"] or not steps:
+        return {"left": [], "said": reading} if reading else None
     named = {"mail": "your own mail", "calendar": "your calendar", "model": "the local model"}
     words = [named[step] for step in steps]
     said = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+    if reading:
+        return {"left": steps, "said": f"{reading} Still to set up, meanwhile or later: {said}."}
     sample = "This is invented sample mail, on the sample's own day. " if store.only_sample() else ""
     return {"left": steps, "said": f"{sample}Still to set up, when it suits you: {said}."}
 
@@ -180,13 +202,15 @@ def outlook_now(store: Store, *, running: dict | None = None) -> dict:
     why = outlook_desktop.available()
     cfg = outlook_sync.config(store)
     read = len(store.outlook_items())
+    on = outlook_sync.calendar_on(store)
+    read_already = outlook_sync.calendar_read(store) is not None
     shown = {
         "state": "needs_yes",
         "said": "",
         "action": {"id": "connect", "label": "Connect Outlook"},
         "percent": None,
         "mail": {"on": cfg["consent"], "read": read},
-        "calendar": {"on": outlook_sync.calendar_on(store), "said": ""},
+        "calendar": {"on": on, "read": read_already, "said": CALENDAR_NOT_READ if on and not read_already else ""},
         "mailboxes": [],
     }
     if why:

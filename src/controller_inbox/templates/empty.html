@@ -4,7 +4,7 @@
 {% block body %}
 <link rel="stylesheet" href="/static/ui/setup.css?v={{ static_version }}"/>
 {% if job.state != 'running' %}{% include "_job.html" %}{% endif %}
-{% include "_not_read.html" %}
+<div id="not-read">{% include "_not_read.html" %}</div>
 {# The first set-up, as in the workspace (static/ui/setup.js), which takes the place of what is here. Without scripts, or
    until they run, this is how to begin. #}
 <div id="first-setup">
@@ -28,8 +28,17 @@
 {% block after_scripts %}
 <script type="module">
   import { createSetup } from "/static/ui/setup.js";
+  import { h, replace } from "/static/ui/dom.js";
 
   let unread = null;
+  // As _not_read.html has them.
+  const notRead = (row) => h("section", { class: "panel not-read" },
+    h("h2", null, row.title), h("p", null, row.text),
+    row.items.length ? h("ul", null, ...row.items.map((item) => h("li", null, h("strong", null, item.title), " ", h("small", null, item.text)))) : null,
+    row.files_to ? h("form", { method: "post", action: "/files-not-read/ok", class: "not-read-do" },
+      h("input", { type: "hidden", name: "to", value: row.files_to }),
+      h("button", { type: "button", class: "ghost", dataset: { action: "open-failed" } }, "Open the folder"), " ",
+      h("button", { type: "submit", title: "The files stay in their folder." }, "Take off Today")) : null);
   const place = document.getElementById("first-setup");
   const setup = createSetup({
     home: "/",
@@ -38,11 +47,12 @@
     notRead: null,
     go: (url) => location.assign(url),
     job() {},
-    // What couldn't be read is named by this page itself, over the set-up: another file, and it is loaded again.
-    looked(now, busy) {
+    // What couldn't be read is named by this page itself, over the set-up. (Drawn, not loaded again: what the set-up just
+    // said, such as which files weren't added, would go with the page.)
+    looked(now) {
       const seen = JSON.stringify(now.not_read);
-      if (unread === null) unread = seen;
-      else if (seen !== unread && !busy) location.reload();
+      if (unread !== null && seen !== unread) replace(document.getElementById("not-read"), now.not_read.map(notRead));
+      unread = seen;
     },
     // This page's own button, which says "Loading the sample…" and keeps the keys as every classic button does.
     sampleForm: place.querySelector('form[action="/demo/reload"]'),
