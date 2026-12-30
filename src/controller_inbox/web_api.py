@@ -1345,7 +1345,14 @@ def register_workspace(
             tasks = services.mark_done(store, email_id, done)
         # Put away until later before it was done: away again, until that day.
         until = "" if done else later.shown(store, email_id, board_date())
-        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "call": done and store.call_left(email_id), "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "keep": bool(bills_off) and not fraud.attachments_locked(store.get_email(email_id)), "call": done and store.call_left(email_id), "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+
+    @api.post("/mail/{email_id}/keep-to-pay")
+    def mail_keep_to_pay(email_id: str):
+        """Its bills, taken off Bills to pay by marking it done, are to pay again; its tasks stay done."""
+        with service_errors():
+            tasks = services.keep_to_pay(store, email_id)
+        return {"ok": True, "tasks": tasks, "counts": store.counts()}
 
     @api.post("/tasks/{action_id}")
     def task_status(action_id: str, data: dict = Depends(json_body)):

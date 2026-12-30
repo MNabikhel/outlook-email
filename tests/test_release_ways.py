@@ -34,7 +34,7 @@ CAN_RELEASE = {
 # What they file again stays held (sort_again keeps every hold).
 CANNOT_RELEASE = {
     # one email
-    "/inbox/{email_id}/done", "/api/mail/{email_id}/done", "/inbox/{email_id}/later", "/api/mail/{email_id}/later",
+    "/inbox/{email_id}/done", "/api/mail/{email_id}/done", "/api/mail/{email_id}/keep-to-pay", "/inbox/{email_id}/later", "/api/mail/{email_id}/later",
     "/inbox/{email_id}/copy", "/api/mail/{email_id}/copy", "/inbox/{email_id}/needs-me", "/api/mail/{email_id}/needs-me",
     "/inbox/{email_id}/index", "/inbox/{email_id}/findings/clear", "/api/mail/{email_id}/findings/clear",
     "/inbox/{email_id}/open", "/inbox/{email_id}/draft", "/inbox/{email_id}/coding/confirm",

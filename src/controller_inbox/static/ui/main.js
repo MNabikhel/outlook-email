@@ -1882,8 +1882,9 @@ function onItsWay(work) {
 
 /** Say what was done, with Undo: the button, or z, also once the message has gone (again, the one before it).
     ``act`` undoes it and gives whether it could; null when CloseDesk didn't answer, and it can be tried again. ``short``: what was done, without what is no longer true once it is
-    undone (its bill stays, the email is done too). */
-function undoable(said, act, ms = 6500, short = said) {
+    undone (its bill stays, the email is done too). ``also``: another button beside Undo; when what it ``run``s gives
+    a new message (``said``, ``act``), that one's Undo is of the whole step, in this one's place. */
+function undoable(said, act, ms = 6500, short = said, also = null) {
   const mine = { short };
   mine.act = () => {
     const at = S.undo.indexOf(mine);
@@ -1895,7 +1896,13 @@ function undoable(said, act, ms = 6500, short = said) {
       })
     );
   };
-  mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
+  const run = async () => {
+    const now = await also.run();
+    if (!now) return;
+    S.undo = S.undo.filter((one) => one !== mine);
+    undoable(now.said, now.act, undefined, short);
+  };
+  mine.close = toast(said, { action: "Undo", ms, onAction: mine.act, also: also && { label: also.label, run: () => onItsWay(run()) } });
   mine.button = undoShown();
   S.undo = [...S.undo, mine].slice(-UNDO_KEPT);
 }
@@ -1922,7 +1929,7 @@ async function undoOne() {
 /** What an undo gives when it failed. */
 const notUndone = (error) => (unanswered(error) ? null : false);
 
-async function optimistic({ apply, revert, request, undo, message, short, item, changed = null }) {
+async function optimistic({ apply, revert, request, undo, message, short, item, changed = null, also = null }) {
   apply();
   let result;
   // A second click or key while the first is on its way does nothing (doneItem).
@@ -1951,7 +1958,7 @@ async function optimistic({ apply, revert, request, undo, message, short, item, 
       toast(error.message, { tone: "error" });
       return notUndone(error);
     }
-  }, undefined, short);
+  }, undefined, short, also && also(result));
 }
 
 /** An email changed here: read again when it is the one open, or still on its way (that answer may be from before). */
@@ -2025,7 +2032,41 @@ function setEmailDone(id, done, item = null) {
       emailChanged(id);
       if (bills) poll(); // the totals beside the list
     },
+    also: (result) => (done && !bills && result.keep ? { label: result.bills === 1 ? "Keep it to pay" : "Keep them to pay", run: () => keepToPay(id, name, result.bills, () => (show(false), putBack())) } : null),
   });
+}
+
+/** An email marked done took its bills off Bills to pay, and they are only entered, not paid: they are to pay again, and
+    its tasks stay done, as when those are ticked. ``putBack``: its rows, for the Undo, which undoes Done as well. */
+async function keepToPay(id, name, bills, putBack) {
+  const now = (result) => {
+    afterChange(result.counts);
+    emailChanged(id);
+    refreshLists();
+  };
+  let kept;
+  try {
+    kept = await postJSON(`/api/mail/${enc(id)}/keep-to-pay`);
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+    return null;
+  }
+  now(kept);
+  return {
+    said: `${bills === 1 ? "Its bill is" : `Its ${bills} bills are`} on Bills to pay again${kept.tasks.length ? `, and the ${kept.tasks.length === 1 ? "task stays" : "tasks stay"} done` : ""}: ${stop(called(name))}`,
+    act: async () => {
+      try {
+        let back = kept;
+        for (const task of kept.tasks) back = await postJSON(`/api/tasks/${enc(task)}`, { status: "open" });
+        putBack();
+        now(back);
+        return true;
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+        return notUndone(error);
+      }
+    },
+  };
 }
 
 function setTask(actionId, status, item = null) {

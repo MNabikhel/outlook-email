@@ -342,6 +342,24 @@ def mark_done(store: Store, email_id: str, done: bool) -> int:
     return store.set_done(email_id, done)
 
 
+def keep_to_pay(store: Store, email_id: str) -> list[str]:
+    """An email marked done brings a bill that is entered and not paid: it isn't done any more, so its bill is to pay
+    again, and the tasks closed with it stay done, as when they are ticked one by one. Which tasks those are."""
+    email = store.get_email(email_id)
+    if email is None:
+        raise Missing(email_id)
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="bill-held")
+    if not store.is_done(email_id) or not store.bringing_invoices([email_id]):
+        raise Invalid(notice="done-changed")
+    ticked = {task.id for task in email.actions if task.status == ActionStatus.DONE}
+    store.set_done(email_id, False)
+    closed = [task.id for task in store.get_email(email_id).actions if task.id in ticked and task.status != ActionStatus.DONE]
+    for task in closed:
+        store.finish_task(task)
+    return closed
+
+
 def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: str, today: date) -> dict:
     """One bill of Bills to pay marked "done" or "not_bill" (a receipt, a quote, an invoice of our own), or put back
     (""). ``bill`` is which of the email's (its ``key``; "" when it has one).
