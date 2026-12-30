@@ -65,8 +65,6 @@ def talk(wrenfield, monkeypatch):
     return Talk(TestClient(web.create_app(settings, store)))
 
 
-
-
 # With an email open ------------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize(("question", "email"), [("when must he start", "HIRE"), ("when must i sign", "LETTER"), ("how much of this is overdue", "RENT")])

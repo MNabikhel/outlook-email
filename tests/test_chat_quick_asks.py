@@ -182,6 +182,31 @@ def test_only_the_open_ones(talk):
     assert "none is marked done" in said and set(talk.ids) == {"OAK", "BRK"} and "$7,570.00" in said
 
 
+@pytest.fixture
+def on_hold(fernhill, monkeypatch):
+    """Oakline's bill, due after Brookside's, and Brookside's put on hold."""
+    settings, store = fernhill
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_more: NOW.date())
+    bill = next(bill for group in bills.board(store, settings, NOW.date())["groups"] for bill in group["bills"] if bill["id"] == "BRK")
+    services.mark_paying(store, settings, bill["id"], bill["key"], "hold", NOW.date(), reason="short shipped")
+    yield Talk(TestClient(web.create_app(settings, store)))
+    services.mark_paying(store, settings, bill["id"], bill["key"], "undo", NOW.date())
+
+
+def test_only_the_open_ones_of_a_list_with_one_on_hold(on_hold):
+    on_hold("what bills do we have")
+    said = on_hold("just the unpaid ones")
+    assert set(on_hold.ids) == {"OAK", "BRK"} and "none is marked done" in said, said
+    assert "short shipped" in said and "Without the one on hold, that is $6,420.00." in said and "$7,570.00" not in said, said
+
+
+@pytest.mark.parametrize("question", ["which bill is due first", "whats the next bill due"])
+def test_the_bill_due_first_says_which_on_hold_is_due_sooner(on_hold, question):
+    said = on_hold(question)
+    assert said.startswith("**Oakline Lumber**") and set(on_hold.ids) == {"OAK", "BRK"}, said
+    assert "On hold, and due by then too: **Brookside Electric**, BE-208 $1,150.00" in said and said.count("Brookside") == 1, said
+
+
 # As it was meant -----------------------------------------------------------------------------------------------------------
 
 def test_slips_are_put_right_and_names_are_not(loaded):

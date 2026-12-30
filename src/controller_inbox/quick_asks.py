@@ -292,15 +292,19 @@ def _due_first(it: Asked) -> Told | None:
     elif not re.search(r"\b(?:bill|invoice|payment|pay|paid)s?\b", it.question, _I):
         return None  # "what is due first?": any deadline
     if not rows:
-        return Told("No bill with a due date is waiting in Bills to pay.")
+        held = " that isn't on hold" if any(bill["hold"] and bill["due"] for bill in _rows(it)) else ""
+        return Told(f"No bill with a due date is waiting in Bills to pay{held}.")
     soonest = min(bill["due"] for bill in rows)
     first = [bill for bill in rows if bill["due"] == soonest]
     after = sorted((bill for bill in rows if bill["due"] > soonest), key=lambda bill: bill["due"])[:1]
-    emails, numbers = _cited(it, [*first[:8], *after])
+    # One on hold isn't the one to pay first, but it isn't left out without a word.
+    kept = [bill for bill in _rows(it) if bill["hold"] and bill["due"] and bill["due"] <= soonest and (not of_those or bill["id"] in set(it.before))][:3]
+    emails, numbers = _cited(it, [*first[:8], *after, *kept])
     late = " It is already overdue." if soonest < it.day.isoformat() else ""
     said = [f"{'- ' if len(first) > 1 else ''}{_bill_said(bill, numbers[bill['id']], it.day)}" for bill in first[:8]]
     said[-1] += f".{late}" if len(first) == 1 else ""
-    return Told("\n".join([*(["Due first, on the same day:"] if len(first) > 1 else []), *said, *(f"After that: {_bill_said(bill, numbers[bill['id']], it.day)}." for bill in after)]), emails)
+    return Told("\n".join([*(["Due first, on the same day:"] if len(first) > 1 else []), *said, *(f"After that: {_bill_said(bill, numbers[bill['id']], it.day)}." for bill in after),
+                           *(f"On hold, and due by then too: {_bill_said(bill, numbers[bill['id']], it.day)}." for bill in kept)]), emails)
 
 
 _BILLS_HERE = _whole(
@@ -345,8 +349,8 @@ _ONLY_UNPAID = _whole(r"(?:(?:just|only|show(?:\s+me)?|which(?:\s+(?:of\s+(?:the
 
 
 def _last_bills(it: Asked) -> list[dict[str, Any]]:
-    """The bills of the last answer, when every email it cites brings one."""
-    rows = [bill for bill in _rows(it) if bill["id"] in set(it.before) and bills.is_owed(bill)]
+    """The bills of the last answer, when every email it cites brings one to pay: one on hold is open too."""
+    rows = [bill for bill in _rows(it) if bill["id"] in set(it.before) and (bills.is_owed(bill) or bill["hold"])]
     return rows if rows and {bill["id"] for bill in rows} == set(it.before) else []
 
 
@@ -356,7 +360,11 @@ def _still_open(it: Asked) -> Told | None:
         return None
     emails, numbers = _cited(it, rows)
     lead = "It is still open in Bills to pay: it isn't marked done." if len(rows) == 1 else f"{'Both' if len(rows) == 2 else f'All {len(rows)}'} are still open in Bills to pay: none is marked done."
-    return Told("\n".join([f"{lead} CloseDesk knows only the mail, not your bank.", *(f"- {_bill_said(bill, numbers[bill['id']], it.day)}" for bill in rows), f"They add up to {' and '.join(bills.totals(rows))}." if len(rows) > 1 else ""]).strip(), emails)
+    owed = [bill for bill in rows if bills.is_owed(bill)]
+    held = "one" if len(rows) - len(owed) == 1 else len(rows) - len(owed)
+    sums = " and ".join(bills.totals(owed)) if len(rows) > 1 else ""
+    added = [f"Without the {held} on hold, that is {sums}." if held else f"They add up to {sums}."] if sums else []
+    return Told("\n".join([f"{lead} CloseDesk knows only the mail, not your bank.", *(f"- {_bill_said(bill, numbers[bill['id']], it.day)}" for bill in rows), *added]), emails)
 
 
 _ADD_THEM = _whole(r"(?:(?:please|now|then|can\s+you|could\s+you)\s+)*(?:add|sum|total|tally|tot)\s+(?:(?:them|those|these|that|it|the\s+(?:bills|invoices|amounts|numbers))\s*)?(?:all\s*)?(?:up|together)?(?:\s+(?:all|together|for\s+(?:me|us)))*",
