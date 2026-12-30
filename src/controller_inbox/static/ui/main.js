@@ -2317,6 +2317,12 @@ function bringUp(target) {
   target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
 }
 
+/** A screenful on (1) or back (-1) in what is open, less the button bar over it and a line or two to go on from. */
+function readOn(way) {
+  const bar = $(".rd-bar", reader);
+  reader.scrollBy({ top: way * Math.max(80, reader.clientHeight - (bar ? bar.offsetHeight : 0) - 40) });
+}
+
 /** The keys go on from here: a part of the page that isn't a control itself, or a closed part's line, opened. */
 function takeKeys(target) {
   if (target.tagName === "DETAILS") {
@@ -3011,6 +3017,13 @@ document.addEventListener("keydown", (event) => {
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
   switch (key) {
+    case "PageDown":
+    case "PageUp":
+    case " ":
+      // With an email open, these read on in it, though the keys are still on the list: that would move instead.
+      if (!S.route || !S.route.emailId || !inList || onControl) return;
+      event.preventDefault();
+      return readOn(key === "PageUp" || (key === " " && event.shiftKey) ? -1 : 1);
     case "j":
       event.preventDefault();
       return move(1);
