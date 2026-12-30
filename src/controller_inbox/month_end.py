@@ -228,7 +228,7 @@ def _expected(store: Store, settings: Settings, page: dict[str, Any], month: dat
         page["too_little"] = f"CloseDesk needs three months of mail before {page['name']} to tell who is missing. The mail here starts {day_words(days[0].isoformat())}."
     elif days[-1] < min(today, billing_period.month_last(month) + timedelta(days=monthly_bills.GRACE)) - timedelta(days=3):
         page["stops"] = f"The mail here ends {_short(days[-1])}. Read new mail to see who is missing after that."
-    if page["over"] and page["waiting"]:
+    if page["waiting"] and page["over"]:
         page["not_yet"] = _not_yet(page["waiting"], today)
     # A file nobody can place (from the scanner, a colleague, or dropped in) may be any of these bills.
     if page["expected"]:
