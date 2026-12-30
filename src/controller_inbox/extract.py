@@ -1213,7 +1213,7 @@ def _currencies(marked: list[tuple[float, str]], text: str, firm: set[str]) -> d
     other figures are marked with; a "$" alone is Canadian (or Mexican, Australian) only when the document says so."""
     stated = {_CURRENCY_WORDS.get(re.sub(r"\s+", " ", word).upper(), word.upper()) for m in _STATED_CURRENCY.finditer(text) for word in m.groups() if word}
     said = stated.pop() if len(stated) == 1 else ""
-    # A sum with no mark is in rand or ringgit only when one of those is under a total label or has its thousands.
+    # A sum with no mark is in rand or ringgit only when one of those is under a total label, or two have their thousands.
     marks = {mark for _amount, mark in marked if mark and (mark not in _RAND_CODES or mark in firm)}
     otherwise = {f"{amount:.2f}" for amount, mark in marked if mark and mark not in _RAND_CODES}
     unmarked = said or (marks.pop() if len(marks) == 1 else "")
@@ -1260,6 +1260,19 @@ def labelled_figures(text: str) -> set[int]:
     """Where each figure that stands right after a total or amount label starts, its currency mark included."""
     found = {_figure_start(m, 1) for m in AMOUNT_WORDS_RE.finditer(text)}
     return found | {m.start("figure") for pattern in (OWED_RE, _TOTAL_RE, _FINAL_RE, _PLEASE_RE) for m in pattern.finditer(text)}
+
+
+def prints_a_sum(text: str) -> bool:
+    """Whether a figure with a currency mark stands in the text. "R12.01" is a release, unless a total label names it."""
+    labelled: set[int] | None = None
+    for match in AMOUNT_RE.finditer(text):
+        before = _MARK_BEFORE.search(text, match.start(), match.start(1))
+        if not before or before.group(1) not in {"R", "RM"} or _WITH_THOUSANDS.search(match.group(1)):
+            return True
+        labelled = labelled_figures(text) if labelled is None else labelled
+        if _figure_start(match, 1) in labelled:
+            return True
+    return bool(AMOUNT_AFTER_RE.search(text))
 
 
 def parse_amount(raw: str) -> float | None:
@@ -2738,6 +2751,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     # a revision, a section or a room ("Version R12.01").
     firm: set[str] = set()
     stray: set[int] = set()
+    apart: dict[str, int] = {}
     if any(mark in _RAND_CODES for *_found, mark in read):
         labelled = labelled_figures(text) | {_figure_start(m, 2) for m in in_cells}
         for match, group, _amount, mark in read:
@@ -2745,8 +2759,13 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
                 continue
             before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
             sign = before.group(1) if before else ""  # "ZAR" and "MYR" written out are never a reference
-            if sign not in {"R", "RM"} or _figure_start(match, group) in labelled or _WITH_THOUSANDS.search(match.group(group)):
+            at = _figure_start(match, group)
+            if sign not in {"R", "RM"} or at in labelled:
                 firm.add(mark)
+            elif _WITH_THOUSANDS.search(match.group(group)):
+                # One "Unit R 1,250.00" says nothing of the sums with no mark; two do.
+                if apart.setdefault(mark, at) != at:
+                    firm.add(mark)
             else:
                 stray.add(_figure_start(match, group))
     for match, group, amount, mark in read:

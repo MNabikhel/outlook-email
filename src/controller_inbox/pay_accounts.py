@@ -43,7 +43,13 @@ _MOVED = when_used(
     r"we\s+(?:have\s+)?(?:sent|paid|deposited|transferred)|withdrawal|deposited\s+(?:in)?to|transfer(?:red)?\s+from|(?:payment|remittance)\s+advice)\b",
     re.IGNORECASE,
 )
+# "Please email remittance advice to ...", on a form that asks for the money.
+_SEND_ADVICE = when_used(r"\b(?:e-?mail|send|fax|forward)\s+(?:(?:us|a|an|the|all|any|your|copies\s+of)\s+){0,3}(?:payment|remittance)\s+advices?\b", re.IGNORECASE)
 _NEAR = 160  # characters
+
+
+def _tells_of_payment(text: str) -> bool:
+    return bool(_MOVED.search(_SEND_ADVICE.sub(" ", text)))
 
 
 def endings(text: str) -> list[str]:
@@ -63,7 +69,7 @@ def endings(text: str) -> list[str]:
         high = text.find("\n", end)
         high = text.find("\n", high + 1) if high >= 0 else -1
         around = text[low : min(end + _NEAR, high if high >= 0 else len(text))]
-        if _MOVED.search(around):
+        if _tells_of_payment(around):
             continue
         if match["iban"] or _ROUTING.search(around):
             beside[match["last4"]] = True
@@ -87,7 +93,7 @@ def given(email: EmailRecord, own: str, *, leave_out: Iterable[str] = ()) -> lis
         if att.id in left_out or att.document_type in not_asking or (att.extracted_text or "").startswith(ATTACHED_MAIL):
             continue
         # A "new remittance form" is filed as a remittance advice. An advice tells of money paid; a form asks for it.
-        if att.document_type == DocumentType.REMITTANCE_ADVICE and _MOVED.search(att.extracted_text or ""):
+        if att.document_type == DocumentType.REMITTANCE_ADVICE and _tells_of_payment(att.extracted_text or ""):
             continue
         if got := endings(att.extracted_text):
             found.append(got)
@@ -248,7 +254,7 @@ _GIVEN_AS_NEW = when_used(
 _THE_NUMBER = when_used(r"(?:[*xX•]{2,12}[\s-]?)?\d{2,17}$")
 _YOURS = when_used(r"\byour\s+(?:[\w'-]+\s+){0,3}?(?:account|acct)\b", re.IGNORECASE)
 # A thank-you, a payment that is missing, one not to send, or a number only to be quoted asks for nothing to be paid there.
-_NO_ASK = when_used(r"\b(?:thank\w*|received|find\s+your|not\s+due|do\s+not|don'?t|quot(?:e|ing)|reference|billed)\b", re.IGNORECASE)
+_NO_ASK = when_used(r"\b(?:thank(?:s|\s+you)\s+(?:(?:very|so)\s+much\s+)?for|received|find\s+your|not\s+due|do\s+not|don'?t|quot(?:e|ing)|reference|billed)\b", re.IGNORECASE)
 
 
 def _to_pay_elsewhere(upto: str, sentence: str) -> bool:

@@ -164,3 +164,24 @@ def test_a_bill_said_in_words_shows_the_whole_sum(words, amount):
 @pytest.mark.parametrize("words", ["Please pay $1,20,000 by October 30.", "Please pay R 1 200.00 by October 30.", "Please remit R 450.00."])
 def test_a_sum_that_cannot_be_read_whole_is_not_shown_in_part(words):
     assert plain_bills.in_mail("Work", words, colleague=False, as_of=DAY) is None
+
+
+def test_the_point_of_rs_is_no_decimal_point():
+    csv = 'Vendor,Amount\nAsha,"Rs.1,200.50"\nBala,"Rs.2,300.25"\n'
+    found = table_lookup.answer(extract_text_from_bytes("bills.csv", "", csv.encode()), "what is the total amount?")
+    assert found and "3,500.75" in table_lookup.render(found)
+
+
+def test_one_unit_r_makes_no_bill_a_rand_bill():
+    found = extract_fields("Rent Unit R 1,250.00\nLate fee 50.00\nTotal due: 1,300.00\n", as_of=DAY)
+    assert found.payable == 1300.0 and found.currency_of(1300.0) != "ZAR"
+    rand = extract_fields("Labour R 1,250.00\nParts R 2,000.00\nTotal due: 3,250.00\n", as_of=DAY)
+    assert rand.currency_of(3250.0) == "ZAR"
+
+
+def test_a_release_number_beside_the_word_invoice_is_no_sum():
+    from controller_inbox.classify import _names_no_bill, only_mentions_an_invoice
+
+    body = "Our invoice module moves to R12.01 over the weekend."
+    assert _names_no_bill("Weekend release", body) and only_mentions_an_invoice("Weekend release", body)
+    assert not _names_no_bill("Weekend work", "Our invoice comes to R 1,200.00 for the weekend.")

@@ -2673,7 +2673,7 @@ def _places(sample: str) -> int:
     figure = _LEADING_FIGURE.match(sample)
     if figure and _EUROPEAN.fullmatch(figure.group(4)):
         return len(figure.group(4).rsplit(",", 1)[1]) if "," in figure.group(4) else 0
-    m = re.search(r"\.(\d+)", sample)
+    m = re.search(r"\.(\d+)", figure.group(4) if figure else sample)  # the point of "Rs." is no decimal point
     return len(m.group(1)) if m else 0
 
 

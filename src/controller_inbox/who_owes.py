@@ -227,18 +227,19 @@ def due_to_us(own: str) -> bool:
     return bool(_DUE_TO_US.search(_straight(own)))
 
 
-# A customer: "we've sent payment of $5,000 for your invoice 2001". Money wired "to your account" may be a loan, so it says nothing.
+# A customer: "we've sent payment of $5,000 for your invoice 2001". Money wired "to your account" may be a loan, so it says nothing;
+# nor does one "scheduled" or "processed", as a vendor says of a sum it will draw itself.
 _PAID_YOURS = when_used(
-    r"\b(?:we|i)(?:'ve|\s+have)?\s+(?:(?:just|now|already)\s+)?(?:sent|wired|released|issued|initiated|mailed|made|processed|scheduled|remitted)\s+"
+    r"\b(?:we|i)(?:'ve|\s+have)?\s+(?:(?:just|now|already)\s+)?(?:sent|wired|released|issued|mailed|made|remitted)\s+"
     r"(?:(?:a|the|your)\s+)?(?:payment|check|cheque|ach|wire|transfer|remittance)(?:\s+(?:of|for)\s+\$[\d,.]+)?\s+(?:for|on|of|against|toward)\s+your\s+(?:invoice|inv)\b|"
-    r"\b(?:payment|check|cheque|ach|wire|transfer)\s+(?:for|on|of)\s+your\s+(?:invoice|inv)\b(?:[^.!?\n]|\.(?=\d)){0,60}?\b(?:has\s+been|was)\s+(?:sent|issued|released|made|mailed|scheduled|initiated|processed)\b",
+    r"\b(?:payment|check|cheque|ach|wire|transfer)\s+(?:for|on|of)\s+your\s+(?:invoice|inv)\b(?:[^.!?\n]|\.(?=\d)){0,60}?\b(?:has\s+been|was)\s+(?:sent|issued|released|made|mailed)\b",
     re.IGNORECASE,
 )
 
 
 # They paid it for you, or want it repaid: "we paid your invoice from the county, please reimburse us". That is a bill.
 _PAID_FOR_YOU = when_used(
-    r"\breimburs\w*|\brepay\w*|\brefund\s+(?:us|me)\b|\byou\s+(?:still\s+)?owe\s+(?:us|me)\b|\bsettle\s+(?:up\s+)?with\s+(?:us|me)\b|\bon\s+your\s+behalf\b|\b(?:pay|send|paid)\s+(?:us|me)\s+back\b|"
+    r"\breimburs\w*|\brepay\w*|\brefund\s+(?:us|me)\b|\byou\s+(?:still\s+)?owe\s+(?:us|me)\b|\bwill\s+be\s+(?:drafted|drawn|debited|charged|withdrawn)\b|\bsettle\s+(?:up\s+)?with\s+(?:us|me)\b|\bon\s+your\s+behalf\b|\b(?:pay|send|paid)\s+(?:us|me)\s+back\b|"
     # "... to the county for you": not "the remittance is attached for you".
     r"\b(?:paid|payment)\b[^!?\n]{0,80}?(?<!attached)(?<!enclosed)\s+for\s+you\b(?!\s+to\b)|"
     r"\byour\s+(?:invoice|inv)\s+from\s+(?:the\s+)?(?!(?:\d|last\b|jan|feb|mar|apr|may|june?\b|july?\b|aug|sep|oct|nov|dec))[a-z]",

@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from controller_inbox import plain_bills
+from controller_inbox import plain_bills, who_owes
 from test_plain_bills import drop, eml, rows
 
 SENT = date(2026, 10, 12)
@@ -83,6 +83,7 @@ def test_a_customer_saying_they_paid_you_brings_no_bill(store, settings, body):
     "Invoice 2001 for $5,000.00 is attached. We sent it last week; please pay by Friday.",
     "We sent you invoice 2001 for $5,000.00. Payment is due October 30.",
     "We sent a statement for your invoice 2001, $5,000.00, past due. Please remit.",
+    "We have made the ACH for your invoice 2001 automatic. $5,000.00 is due and will be debited on October 30.",
 ])
 def test_a_vendor_asking_to_be_paid_is_still_a_bill(store, settings, body):
     drop(store, settings, eml("Invoice 2001", body, sender="Lou Varga <lou@vargatrades.example>"))
@@ -266,3 +267,11 @@ def test_a_handle_a_grant_or_a_form_asks_for_no_money(body):
 ])
 def test_a_handle_beside_the_sum_or_an_ask_still_asks(body, amount):
     assert owed(body) == amount
+
+
+@pytest.mark.parametrize("body", [
+    "We have scheduled the ACH for your invoice 2001. $5,000.00 will be drafted on October 30.",
+    "We've made the payment for your invoice 2001 automatic: $640.00 will be debited on October 30.",
+])
+def test_a_vendor_drawing_its_own_payment_owes_you_nothing(body):
+    assert not who_owes.owed_to_you("Invoice 2001", body)

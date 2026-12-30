@@ -854,12 +854,12 @@ _INVOICE_WORDS_RE = when_used(r"\b(?:invoices?|rechnung|factur[ea]|factuur|fattu
 def brings_an_invoice(subject: str, body: str) -> bool:
     """Whether an email's own words bring an invoice, beside words of another kind (a contract's "Net 30 terms", a
     purchase order's "Invoice to:"): they number it, say it is here, or give an amount and when it is due."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, INVOICE_BARE_RE, INVOICE_RE, in_english
+    from controller_inbox.extract import INVOICE_BARE_RE, INVOICE_RE, in_english, prints_a_sum
 
     own = _NO_INVOICE_YET_RE.sub(" ", in_english(f"{normalize_text(subject)}\n{own_words(normalize_text(body))}"))
     if INVOICE_RE.search(own) or INVOICE_BARE_RE.search(own) or _NAMED_INVOICE_RE.search(own) or _SENDS_INVOICE_RE.search(own):
         return True
-    return bool(_BILLS_RE.search(own) and (AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own)))
+    return bool(_BILLS_RE.search(own) and prints_a_sum(own))
 
 
 def only_mentions_an_invoice(subject: str, body: str, *, colleague: bool = False, own_file: bool = False) -> bool:
@@ -867,12 +867,12 @@ def only_mentions_an_invoice(subject: str, body: str, *, colleague: bool = False
     for a payment, a colleague writing about one ("can you hold invoice 88213?"), or a note that names no number, no
     amount and nothing due ("all invoices must be entered by December 29"). ``colleague``: it came from the user's own
     company, and isn't a forward. ``own_file``: it has files, which say for themselves what they are."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, ATTACHMENT_MENTION_RE, INVOICE_BARE_RE, INVOICE_RE, in_english
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE, INVOICE_BARE_RE, INVOICE_RE, in_english, prints_a_sum
 
     subject, body = normalize_text(subject), normalize_text(body)
     own = in_english(f"{subject}\n{own_words(body)}")
     number = INVOICE_RE.search(own) or INVOICE_BARE_RE.search(own) or _NAMED_INVOICE_RE.search(own)
-    amount = AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own)
+    amount = prints_a_sum(own)
     billed = _BILLS_RE.search(own) or mail_words.charge_failed(subject, own) or mail_words.SUM_DUE.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
     if AUTO_REPLY_RE.search(subject):
         return True
@@ -1548,13 +1548,13 @@ _PAYING = when_used(r"\b(?:pay|payable|payment|remit|due\s+(?:date|by|on|upon)|c
 def _names_no_bill(subject: str, own: str) -> bool:
     """Whether an outsider's email that uses an invoice's words names no invoice, no sum but a price for one of something,
     nothing owed, and doesn't say that one is here either."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, INVOICE_BARE_RE, INVOICE_RE
+    from controller_inbox.extract import INVOICE_BARE_RE, INVOICE_RE, prints_a_sum
 
     said = _A_RATE.sub(" ", f"{subject}\n{own}")
     if INVOICE_RE.search(said) or INVOICE_BARE_RE.search(said) or _NAMED_INVOICE_RE.search(said) or _OWED_WORDS.search(said) or _BILL_IS.search(said):
         return False
     naming = [part for part in mail_words.sentences(said)[:400] if _BILL_WORD.search(part)]
-    if AMOUNT_RE.search(said) or AMOUNT_AFTER_RE.search(said):
+    if prints_a_sum(said):
         # An accountant's questions, with sums in them: "I need the invoices" is all it says of any.
         return bool(naming) and all(_NEEDS_INVOICES.search(part) for part in naming) and not _PAYING.search(said)
     return not any(_HERE_OR_OWED.search(part) for part in naming)
@@ -1564,7 +1564,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
     """What an email is when its words use an invoice's (or a statement's, a tax form's) without bringing one: a thank-you,
     a customer about an invoice of ours, a quote, a receipt, a bill that pays itself, a parcel's notice, a vendor asking
     when it is paid. ``scores`` are of its words alone; a file that is an invoice speaks for itself."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, ATTACHMENT_MENTION_RE
+    from controller_inbox.extract import ATTACHMENT_MENTION_RE, prints_a_sum
 
     kinds = {item.document_type for item in attachments}
     says = {reason for item in attachments for reason in item.reasons}
@@ -1580,7 +1580,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
         return only(DocumentType.INTERNAL_FYI, "A thank-you that asks for nothing")
     if colleague and mail_words.wants_money_back(own) and not kinds & {DocumentType.EXPENSE_REPORT}:
         scores[DocumentType.EXPENSE_REPORT] = (86, [BACK_PAY], [])
-        if AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or re.search(r"(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)", own):
+        if prints_a_sum(own) or re.search(r"(?<![\d/.,-])\d[\d,]*\.\d\d(?!\d)", own):
             scores[DocumentType.AP_INVOICE] = (87, [BACK_PAY], [])
         return
     if not colleague and DocumentType.AP_INVOICE not in scores and (mail_words.charges_you(subject, own) or mail_words.says_what_to_pay(own) or mail_words.sends_a_bill(own) or (
@@ -1661,7 +1661,7 @@ def _settle_mail(scores: dict, subject: str, own: str, attachments: list[Classif
             return only(DocumentType.NOTIFICATION, "A receipt: it is paid already")
         if DocumentType.AP_INVOICE not in kinds and mail_words.pays_itself(own):
             return only(DocumentType.NOTIFICATION, "It pays itself")
-        bare = not (AMOUNT_RE.search(own) or AMOUNT_AFTER_RE.search(own) or _BILLS_RE.search(own) or ATTACHMENT_MENTION_RE.search(own))
+        bare = not (prints_a_sum(own) or _BILLS_RE.search(own) or ATTACHMENT_MENTION_RE.search(own))
         if not attachments and bare and mail_words.tracks_a_parcel(own):
             return only(DocumentType.NOTIFICATION, "A parcel on its way")
         if not attachments and bare and not re.search(r"\d", f"{subject} {own}") and mail_words.leans_on_you(subject, own):
@@ -2207,9 +2207,9 @@ _INVOICE_SENT = when_used(r"(?i)\b(?:sent|sending|send|enclosed|here\s+is|here['
 
 def _has_a_figure(text: str) -> bool:
     """Whether a text names an invoice number or a sum."""
-    from controller_inbox.extract import AMOUNT_AFTER_RE, AMOUNT_RE, AMOUNT_WORDS_RE, INVOICE_BARE_RE, INVOICE_RE
+    from controller_inbox.extract import AMOUNT_WORDS_RE, INVOICE_BARE_RE, INVOICE_RE, prints_a_sum
 
-    return any(found.search(text) for found in (INVOICE_RE, INVOICE_BARE_RE, AMOUNT_RE, AMOUNT_AFTER_RE, AMOUNT_WORDS_RE))
+    return prints_a_sum(text) or any(found.search(text) for found in (INVOICE_RE, INVOICE_BARE_RE, AMOUNT_WORDS_RE))
 
 
 def _sent_with_a_meeting(filename: str, text: str) -> bool:

@@ -27,10 +27,14 @@ def _history(store, settings):
         _mail(store, settings, f"450{n}", f"Invoice 450{n} for $1,20{n}.00 is attached, due 10/30/2026.", days=n - 40)
 
 
-def test_the_account_on_a_remittance_form_is_one_to_check(store, settings):
+@pytest.mark.parametrize("paper", [
+    b"Remit to: account 4410029981 routing 021000021",
+    b"Remit to: account 4410029981 routing 021000021. Please email remittance advice to ar@northwind-supply.example.",
+])
+def test_the_account_on_a_remittance_form_is_one_to_check(store, settings, paper):
     _history(store, settings)
     email = _mail(store, settings, "form", "Attached is our new remittance form. Please sign and return.",
-                  files=[("remit_form.txt", b"Remit to: account 4410029981 routing 021000021")])
+                  files=[("remit_form.txt", paper)])
     assert "payment_caution" in email.flags
     assert store.fraud_check("form")["level"] == "caution"
 
@@ -47,6 +51,7 @@ def test_news_of_a_payment_made_is_left_alone(store, settings, paper):
 
 @pytest.mark.parametrize("body", [
     "Kindly note the new account for your payment: 4410029981.",
+    "Kindly note the new account for your payment: 4410029981, thank you.",
     "Before you pay, please take note of the updated account: 4410029981.",
     "Please send the funds to Harbor Trust instead, account 4410029981.",
     "Please use another bank account for this payment: 4410029981.",
@@ -60,6 +65,7 @@ def test_a_new_account_to_pay_with_no_bank_word_is_one_to_check(store, settings,
 @pytest.mark.parametrize("body", [
     "We've set up your new account 4410029981. Payment is due in 30 days as before.",
     "Your new account number is 4410029981, please quote it when you pay.",
+    "Thank you for your payment to the new account 4410029981.",
     "Please note the new PO 4410029981 on your payment.",
     "Payment for job 4410029981 was received, thank you.",
     "Please pay invoice 4410029981 instead of the draft.",
