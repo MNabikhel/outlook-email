@@ -930,31 +930,43 @@ def _parts(att: AttachmentRecord, received: date) -> list[Invoice]:
 
 # The label of an invoice's own number, and of its total with the sum the line ends on. Not "Previous invoice number", nor a
 # subtotal.
-_ITS_NUMBER = when_used(r"(?i)(?<![\w-])(?P<before>[a-z]{2,20}\s)?invoice\s?(?:number|num|no\.?|#)(?![a-z])(?:[^|:\n]{0,24}[:|])?\s{0,3}(?P<number>[\w./-]{1,40})")
+_ITS_NUMBER = when_used(r"(?i)(?<![\w-])(?P<before>[a-z]{2,20}[ \t])?(?P<label>invoice\s?(?:number|num|no\.?|#)(?![a-z])(?:[^|:\n]{0,24}[:|])?)\s{0,3}(?P<number>[\w./-]{1,40})")
 _ITS_TOTAL = when_used(
     r"(?i)(?<![\w-])(?P<label>(?:invoice\s|grand\s)?total(?:\s(?:amount\s)?due)?|amount\sdue|balance\sdue)(?:\s?[:|]\s?(?:[\w./-]{1,40}[^|:\n]{0,60}:\s)?|\s)(?:US|CA)?[$\u20ac\u00a3]?\s?(?P<sum>\d{1,3}(?:,\d{3}){0,3}\.\d\d)(?![\d.,])")
-_ANOTHERS = {"previous", "prior", "original", "last", "old", "related", "replaces", "corrected", "credited", "reference", "ref", "customer", "vendor", "supplier"}
+_ANOTHERS = {"previous", "prior", "original", "last", "old", "related", "replaces", "corrected", "credited", "reference", "ref", "customer", "vendor", "supplier",
+            "your", "our", "parent", "master", "deposit", "credit", "paid", "earlier", "against", "for", "of", "on", "to", "from", "with", "per", "see", "and"}
 
 
 @lru_cache(maxsize=256)
 def _side_by_side(text: str, numbers: tuple[str, ...]) -> tuple[str, ...]:
     """The numbers of the invoices one page holds, when they couldn't be told apart (beside each other, or slips the PDF
-    reader takes for one table). Only when that is certain: each number has the label of an invoice's number, one and the
-    same label of a total has a different sum for each of them, and no sum is what the others come to."""
+    reader takes for one table). Only when that is certain: each number has the label of an invoice's number, written the
+    same way, one and the same label of a total has a different sum for each of them, and no sum is what the others come
+    to. The numbers stand on one line, or each has its total before the next number: an invoice that only names another
+    ("credit from invoice # 7650") has them otherwise."""
     from controller_inbox.documents import PAGE_MARKER_RE
 
     for page in PAGE_MARKER_RE.split(text[: bill_lines.MOST]):
         page = page or ""
-        labelled = {invoice_key(found["number"].strip(".,")) for found in _ITS_NUMBER.finditer(page) if (found["before"] or "").strip().lower() not in _ANOTHERS}
-        here = tuple(number for number in numbers if invoice_key(number) in labelled)
-        if not 2 <= len(here) <= 20 or len(here) != len(numbers):
+        # Where each number first stands, by how its label is written.
+        labelled: dict[str, dict[str, int]] = {}
+        for found in _ITS_NUMBER.finditer(page):
+            if (found["before"] or "").strip().lower() not in _ANOTHERS:
+                written = " ".join(found["label"].strip(" :|").split())
+                labelled.setdefault(written, {}).setdefault(invoice_key(found["number"].strip(".,")), found.start("label"))
+        at = next((sorted(of[invoice_key(number)] for number in numbers) for of in labelled.values() if all(invoice_key(number) in of for number in numbers)), [])
+        if not 2 <= len(at) <= 20:
             continue
-        sums: dict[str, set[float]] = {}
+        one_line = "\n" not in page[at[0] : at[-1]]
+        sums: dict[str, list[tuple[int, float]]] = {}
         for found in _ITS_TOTAL.finditer(page):
-            sums.setdefault(" ".join(found["label"].lower().split()), set()).add(float(found["sum"].replace(",", "")))
-        for its in sums.values():
-            if len(its) == len(here) and 0 not in its and not (len(its) > 2 and round(2 * max(its), 2) == round(sum(its), 2)):
-                return here
+            sums.setdefault(" ".join(found["label"].lower().split()), []).append((found.start(), float(found["sum"].replace(",", ""))))
+        for places in sums.values():
+            its = {figure for _place, figure in places}
+            if len(its) != len(numbers) or 0 in its or (len(its) > 2 and round(2 * max(its), 2) == round(sum(its), 2)):
+                continue
+            if one_line or all(any(first < place < then for place, _figure in places) for first, then in zip(at, at[1:])):
+                return numbers
     return ()
 
 

@@ -9,6 +9,7 @@ import pytest
 
 from controller_inbox import bills, invoices
 from controller_inbox.config import Settings
+from controller_inbox.documents import extract_document
 from controller_inbox.extract import extract_fields
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.store import Store
@@ -66,6 +67,31 @@ def test_a_page_of_three_invoices_that_cannot_be_told_apart_says_so(store: Store
     assert bill["amount"] is None and said in bill["note"], "one of their totals would be a guess"
     assert said in next(task.detail for task in email.actions if task.source == "invoice")
     assert email.extracted.payable is None
+
+
+def test_two_columns_of_labels_and_figures_say_so_too():
+    """The slips as the PDF reader gives them with their facts in a column: a [facts] block for each."""
+    items = []
+    for n, (number, total, due) in enumerate(THREE):
+        top = 745 - n * 235
+        items += [Text(50, top, "Harbor Steel Supply", size=12, bold=True), *(Text(50, top - 20 - k * 12, line, size=8) for k, line in enumerate(PROSE))]
+        for k, (label, value) in enumerate([("Invoice #", number), ("Invoice date", "12/01/2026"), ("Due date", due), ("Amount due", total)]):
+            items += [Text(380, top - k * 13, label, size=9), Text(480, top - k * 13, value, size=9)]
+    text = extract_document("invoices.pdf", "application/pdf", build_pdf([items]))
+    assert "[facts]" in text and invoices._side_by_side(text, tuple(number for number, _total, _due in THREE))
+
+
+@pytest.mark.parametrize("text", [
+    "Invoice number: HS-7701\nThank you for your payment of invoice # HS-7650.\nLabor total: $500.00\nMaterial total: $750.00\nTotal due: $1,250.00",
+    "Invoice No. HS-7701\nDeposit invoice no. HS-7650\nContract total: $5,000.00\nPhase total: $2,000.00\nAmount due: $1,250.00",
+    "Invoice # HS-7701\nTotal: $1,350.00\nLess credit against Invoice # HS-7650\nTotal: $1,250.00\nAmount due: $1,250.00",
+    "INVOICE # HS-7701\nLINKED TO SERVICE INVOICE # HS-7650\nSub total: $1,150.00\nTotal: $1,250.00",
+])
+def test_an_invoice_that_names_another_keeps_its_amount(store: Store, settings: Settings, text: str):
+    _put(settings, "one", "Invoice HS-7701", "Please see the attached.", files=(("invoice.txt", ("text", "plain"), text.encode()),))
+    [email] = ingest_folder(store, settings, now=NOW)
+    [bill] = _shown(store, settings)
+    assert (bill["amount"], email.extracted.payable) == (1250.0, 1250.0) and "seems to hold" not in bill["note"]
 
 
 @pytest.mark.parametrize("text", [
