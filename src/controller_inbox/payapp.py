@@ -24,7 +24,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
-from controller_inbox import company
+from controller_inbox import company, trouble
 from controller_inbox.documents import HIDDEN_TEXT_RE
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields, Importance
 from controller_inbox.money import fmt_money, symbol_for
@@ -580,9 +580,13 @@ def known(store: Store, settings: Settings, *, near=None) -> list[PayApp]:
     marks = store.bill_marks(list(emails))
     ours = company.ours(store, settings) if emails else ()
     for email in emails.values():
-        if fraud.attachments_locked(email) or _no_bill(email):
-            continue
-        mine = of(email, settings, ours=ours, hidden=fraud.held_files(store, email, near=near))
+        try:
+            if fraud.attachments_locked(email) or _no_bill(email):
+                continue
+            mine = of(email, settings, ours=ours, hidden=fraud.held_files(store, email, near=near))
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            continue  # its files may be a held email's: none of them is taken for a pay app
         out += [one for one in mine if marks.get(email.id, {}).get(one.key, {}).get("mark") != "not_bill"]
     return sorted(out, key=lambda one: one.received_at, reverse=True)
 

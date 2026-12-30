@@ -18,7 +18,7 @@ from collections.abc import Collection
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import asked_numbers, bills, company, fraud, links, mail_words, payapp
+from controller_inbox import asked_numbers, bills, company, fraud, links, mail_words, payapp, trouble
 from controller_inbox.asked_numbers import Named, same_number
 from controller_inbox.classify import AUTOMATED_SENDERS, own_words
 from controller_inbox.config import Settings
@@ -231,6 +231,16 @@ def known(store: Store, settings: Settings, email: EmailRecord, today: date) -> 
         "colleague": asked.colleague,
         "foot": " ".join([*foot, "CloseDesk can't see what has been paid."]),
     }
+
+
+def to_show(store: Store, settings: Settings, email: EmailRecord, today: date) -> dict[str, Any] | None:
+    """``known`` for the email's page, which opens without the box when the email's words can't be gone through: Bills to
+    pay says "open it to check" of just that email."""
+    try:
+        return known(store, settings, email, today)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return None
 
 
 def _lines(asked: _Asked, numbers: list[Named], on_bills: set[str]) -> list[dict[str, Any]]:

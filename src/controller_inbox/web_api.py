@@ -659,7 +659,7 @@ def register_workspace(
             "board_day": today.isoformat(),
             "said": pay_word.said_in(store, settings, email),
             # What is known about the invoices it asks to be paid for (payment_questions.py), or null.
-            "known": payment_questions.known(store, settings, email, today),
+            "known": payment_questions.to_show(store, settings, email, today),
             # The other email with the same invoice number, and what differs (same_bill.py), or null.
             "copy": same_bill.view(store, settings, email, today),
             "statement": statements.check(store, settings, email, today),

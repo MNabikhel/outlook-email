@@ -1056,7 +1056,11 @@ def _credits(store: Store, settings: Settings, pool: list[dict[str, Any]], today
             brought = [(att.extracted_fields, (att.extracted_text or "")[:60_000]) for att in email.attachments if att.document_type == DocumentType.CREDIT_MEMO]
         for fields, text in brought:
             own = links.number_key(fields.credit_number)
-            written = links._numbers_written(_unlabelled(text))
+            try:
+                written = links._numbers_written(_unlabelled(text))
+            except Exception as exc:
+                trouble.in_one_email(email.id, exc)
+                written = set()  # the numbers read as it came are still known
             named = ({links.number_key(number) for number in fields.invoice_numbers} | (wanted & written)) - {own, ""}
             if not named:
                 continue

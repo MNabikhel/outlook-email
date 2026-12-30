@@ -19,7 +19,7 @@ from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
-from controller_inbox import bills, company, fraud, invoices, links, memo, pay_accounts, senders, statements, vendors
+from controller_inbox import bills, company, fraud, invoices, links, memo, pay_accounts, senders, statements, trouble, vendors
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
@@ -90,8 +90,12 @@ def _index(store: Store, ours: Collection[str]) -> Index:
             if head.id not in bodies:
                 continue
             head.body_text = bodies[head.id]
-            head.quoted = vendors.passed_on(head, ours)[0]
             found.passed.add(head.id)
+            try:
+                head.quoted = vendors.passed_on(head, ours)[0]
+            except Exception as exc:
+                trouble.in_one_email(head.id, exc)
+                continue  # whose it is can't be told
         key = vendors.of_mail(head, ours, found.sent)
         if not key or head.id in theirs and (key in held_only or _PASSES_HELD & set(head.flags)):
             continue

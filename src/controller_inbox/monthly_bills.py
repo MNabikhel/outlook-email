@@ -254,7 +254,11 @@ def statement_of(store: Store, settings: Settings, email: EmailRecord, today: da
     """A vendor's statement, sent by the vendor itself."""
     if fraud.attachments_locked(email) or company.colleague(email, ours) is not False or not email.sender_email:
         return None
-    own = fraud.as_model_reads(store, email, near=near)
+    try:
+        own = fraud.as_model_reads(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        own = replace(email, subject="", body_text="", attachments=[])  # that a statement came is all that is known
     vendor, goes_by = _whose(email, email.sender_name or email.sender_email, False, "", ours)
     if not goes_by:
         return None

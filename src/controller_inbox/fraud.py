@@ -25,7 +25,7 @@ from functools import lru_cache
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 
-from controller_inbox import company, pay_accounts, pay_scams, trick_shapes
+from controller_inbox import company, pay_accounts, pay_scams, trick_shapes, trouble
 from controller_inbox.held_text import HeldText, begins, carried, held_texts, text_key
 from controller_inbox.classify import (
     AUTOMATED_SENDERS,
@@ -1657,7 +1657,11 @@ def hide_held_copies(store: "Store", rows: list[dict]) -> None:
             continue
         if row["email_id"] not in locked:
             email = store.get_email(row["email_id"])
-            locked[row["email_id"]] = held_files(store, email) if email is not None else set()
+            try:
+                locked[row["email_id"]] = held_files(store, email) if email is not None else set()
+            except Exception as exc:
+                trouble.in_one_email(row["email_id"], exc)
+                locked[row["email_id"]] = {att.id for att in email.attachments}  # any of them may be the held one's
         if row["id"] in locked[row["email_id"]]:
             row.update(held=True, extracted_text=None)
 

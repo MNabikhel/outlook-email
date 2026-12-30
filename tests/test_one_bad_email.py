@@ -405,3 +405,147 @@ def test_another_message_of_a_copier_that_reuses_its_message_id_stays_named(stor
     first, second = _with_message_id("scan-1", "Scan from the copier", minutes=90), _with_message_id("scan-2", "Scan from the copier", minutes=20)
     ingest_mailbox(_Mailbox([first, second], {"scan-1"}), store, settings, received_after=NOW - timedelta(days=2), now=NOW)
     assert store.has_email("scan-2") and "An email in Microsoft 365 couldn't be read" in str(services.not_read(store, settings))
+
+
+# --- One email that fails takes none of the pages that go through all of them ------------------------------------------
+
+
+def _fails_for(monkeypatch: pytest.MonkeyPatch, module: object, name: str, *ids: str) -> None:
+    """The reader ``name`` fails on the emails ``ids``, and reads the others."""
+    real = getattr(module, name)
+
+    def reader(*args, **kwargs):
+        if any(getattr(one, "id", None) in ids for one in args):
+            raise RuntimeError("no reading of this one")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, reader)
+    memo.clear_all()
+
+
+def _pages(store: Store, settings: Settings, *more: str) -> dict[str, int]:
+    client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"}, raise_server_exceptions=False)
+    return {page: code for page in ("/", "/bills", "/bills.csv", "/month-end", "/api/bills", "/attachments", *more) if (code := client.get(page).status_code) != 200}
+
+
+def _file_bill(store: Store, settings: Settings, msg_id: str, number: str, total: str, *, words: str = "", **more):
+    return _came(store, settings, msg_id, f"Invoice {number}", "ar@harborsteel.example", "Please see the attached.", ((f"{number}.txt", f"{_invoice(number, total)}\n{words}".encode()),), **more)
+
+
+def test_a_held_email_that_fails_stops_no_page_and_its_forward_is_still_known(store: Store, settings: Settings, monkeypatch):
+    from controller_inbox import classify
+
+    _held_and_passed_on(store, settings)
+    _file_bill(store, settings, "fine", "AB-1", "$1,200.00")
+    real = classify.own_words
+    monkeypatch.setattr(classify, "own_words", lambda body, *rest, **more: 1 / 0 if body.startswith(OLSEN[:20]) else real(body, *rest, **more))
+    memo.clear_all()
+    page = bills.board(store, settings, TODAY)
+    assert [bill["id"] for bill in _shown(store, settings)] == ["fine"] and page["totals"] == ["$1,200.00"]
+    assert [bill["id"] for bill in page["held"]] == ["o1"]
+    assert _pages(store, settings) == {}
+    _file_bill(store, settings, "next", "AB-2", "$75.00")  # and new mail is still read
+    assert bills.board(store, settings, TODAY)["totals"] == ["$1,275.00"]
+
+
+APPLICATION = """APPLICATION AND CERTIFICATE FOR PAYMENT
+APPLICATION NO: 4
+PERIOD TO: 12/31/2026
+1. ORIGINAL CONTRACT SUM $100,000.00
+2. Net change by Change Orders $0.00
+3. CONTRACT SUM TO DATE $100,000.00
+4. TOTAL COMPLETED & STORED TO DATE $40,000.00
+5. RETAINAGE $4,000.00
+6. TOTAL EARNED LESS RETAINAGE $36,000.00
+7. LESS PREVIOUS CERTIFICATES FOR PAYMENT $27,000.00
+8. CURRENT PAYMENT DUE $9,000.00
+9. BALANCE TO FINISH $64,000.00"""
+
+
+def test_a_pay_app_or_statement_that_may_pass_on_held_mail_stops_no_page(store: Store, settings: Settings, monkeypatch):
+    _held_and_passed_on(store, settings)
+    _file_bill(store, settings, "fine", "AB-1", "$1,200.00")
+    _came(store, settings, "app", "Pay app 4", "ar@subco.example", "Please see the attached.", (("app4.txt", APPLICATION.encode()),))
+    _came(store, settings, "stmt", "Statement of account", "ar@stmtco.example", "Please see the attached.", (("statement.txt", b"STATEMENT OF ACCOUNT\nInvoice | Date | Amount\nST-1 | 11/01/2026 | $100.00\nST-2 | 12/01/2026 | $200.00\nTotal due: $300.00"),))
+    _came(store, settings, "talk", "Lunch on Friday", "kim@taz.example", "Shall we have lunch on Friday?")
+    assert store.pay_app_emails() == ["app"]
+    assert {bill["id"]: bill["amount"] for bill in _shown(store, settings)} == {"fine": 1200.0, "app": 9000.0}
+    _fails_for(monkeypatch, fraud, "_held_in", "app", "stmt", "talk", "j1")
+    page = bills.board(store, settings, TODAY)
+    assert page["totals"] == ["$1,200.00"]
+    assert {bill["id"]: bill["amount"] for bill in _shown(store, settings)} == {"fine": 1200.0, "app": None, "j1": None}
+    assert _pages(store, settings) == {}
+
+
+def test_the_excerpt_of_a_held_file_stays_hidden_when_its_forward_fails(store: Store, settings: Settings, monkeypatch):
+    _held_and_passed_on(store, settings)
+    _fails_for(monkeypatch, fraud, "_held_in", "j1")
+    rows = [{"id": att.id, "email_id": "j1", "filename": att.filename, "sha256": att.sha256, "extracted_text": att.extracted_text, "held": False} for att in store.get_email("j1").attachments]
+    fraud.hide_held_copies(store, rows)
+    assert [(row["held"], row["extracted_text"]) for row in rows] == [(True, None)]
+
+
+def test_a_later_email_of_the_vendor_that_fails_is_named_on_the_bill(store: Store, settings: Settings, monkeypatch):
+    from controller_inbox import cancelled
+
+    _file_bill(store, settings, "one", "AB-1", "$1,200.00")
+    _came(store, settings, "off", "Invoice AB-1", "ar@harborsteel.example", "Invoice AB-1 was cancelled. Please disregard it.", minutes=5)
+    note = lambda: next(bill["note"] for bill in _shown(store, settings) if bill["id"] == "one")  # noqa: E731
+    assert "it was cancelled" in note()
+    _fails_for(monkeypatch, cancelled, "says", "off")
+    assert "couldn't go through their email of Dec 22" in note() and "open it before paying" in note()
+    assert _pages(store, settings) == {}
+
+
+def test_a_receipt_that_fails_is_named_on_the_bill(store: Store, settings: Settings, monkeypatch):
+    _file_bill(store, settings, "one", "AB-1", "$1,200.00", days=3)
+    _came(store, settings, "got", "Payment received", "ar@harborsteel.example", f"We received your payment of $1,200.00 for invoice AB-1 {MARK} on December 22.", minutes=5)
+    note = lambda: next(bill["note"] for bill in _shown(store, settings) if bill["id"] == "one")  # noqa: E731
+    assert "that they received $1,200.00" in note()
+    _fails_on_mark(monkeypatch, (bills, "_says_got"))
+    memo.clear_all()
+    assert "couldn't go through their email of Dec 22" in note()
+
+
+def test_a_credit_memo_that_fails_is_still_said_on_its_invoice(store: Store, settings: Settings, monkeypatch):
+    from controller_inbox import links
+
+    _file_bill(store, settings, "one", "AB-1", "$1,200.00")
+    _came(store, settings, "credit", "Credit memo CM-17", "ar@harborsteel.example", "Please see the attached.",
+          (("CM-17.txt", f"CREDIT MEMO\nCredit memo number: CM-17\nInvoice number: AB-1\nTotal credit: $200.00\n{MARK}".encode()),), minutes=5)
+    line = lambda: next(bill["credit"] for bill in _shown(store, settings) if bill["id"] == "one")  # noqa: E731
+    was = line()
+    assert "CM-17" in was["line"]
+    _fails_on_mark(monkeypatch, (links, "_numbers_written"))
+    memo.clear_all()
+    assert line() == was
+
+
+def test_a_done_invoice_that_fails_stops_no_page(store: Store, settings: Settings, monkeypatch):
+    _file_bill(store, settings, "old", "AB-1", "$1,200.00", words=MARK, days=3)
+    services.mark_done(store, "old", True)
+    _file_bill(store, settings, "again", "AB-1", "$1,200.00")
+    _fails_on_mark(monkeypatch, (invoices, "made_out_to"))
+    memo.clear_all()
+    page = bills.board(store, settings, TODAY)
+    assert page["totals"] == [] and "one you marked done" in _shown(store, settings)[0]["note"]
+
+
+def test_a_colleagues_forward_that_fails_leaves_the_pages_of_the_other_emails(store: Store, settings: Settings, monkeypatch):
+    _file_bill(store, settings, "fine", "AB-1", "$1,200.00")
+    quoted = "From: Lumen <billing@lumen.example>\nSent: Monday, December 21, 2026 9:00 AM\nTo: Jamie\nSubject: Invoice AB-2\n\nPlease see the attached."
+    _came(store, settings, "fw", "FW: Invoice AB-2", "jamie@taz.example", f"Pat, please pay. {MARK}\n\n{quoted}", (("AB-2.txt", _invoice("AB-2", "$75.00").encode()),))
+    _fails_on_mark(monkeypatch, (invoices, "forwarded_from"))
+    memo.clear_all()
+    assert _pages(store, settings, "/inbox/fine", "/api/mail/fine", "/inbox/fw", "/api/mail/fw", "/api/vendors") == {}
+
+
+def test_the_email_that_the_page_says_to_open_does_open(store: Store, settings: Settings, monkeypatch):
+    from controller_inbox import mail_words
+
+    _came(store, settings, "one", "Invoice AB-1", "ar@harborsteel.example", f"{_invoice('AB-1', '$1,200.00')}\n{MARK}")
+    _fails_on_mark(monkeypatch, (mail_words, "unwrap"))
+    memo.clear_all()
+    [bill] = _shown(store, settings)
+    assert bills.NOT_READ_AGAIN in bill["note"]
+    assert _pages(store, settings, "/inbox/one", "/api/mail/one") == {}

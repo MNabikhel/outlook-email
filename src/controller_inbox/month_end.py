@@ -250,7 +250,15 @@ def _without_passed_on(store: Store, rows: list[dict[str, Any]], since: date, ne
     emails = store.get_emails([row["id"] for row in rows if row["day"] >= since])
     for row in rows:
         email = emails.get(row["id"])
-        if email is None or (own := fraud.as_model_reads(store, email, near=near)) is email:
+        if email is None:
+            continue
+        try:
+            own = fraud.as_model_reads(store, email, near=near)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            row["unread"], row["unknown"], row["text"], row["answers"] = "", "", "", True  # any of it may be held mail's
+            continue
+        if own is email:
             continue
         files = {att.filename for att in own.attachments}
         row["unread"], row["unknown"] = (name if name in files else "" for name in (row["unread"], row["unknown"]))
@@ -409,7 +417,13 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         came = received_day(email.received_at, settings.tz, fallback=today)
         if not month <= came <= end:
             continue
-        own = fraud.as_model_reads(store, email, near=near)
+        try:
+            own = fraud.as_model_reads(store, email, near=near)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)  # what it asks may be a held email's words: only that it is here is said
+            groups["questions"].append(_row("open", email.id, "", email.sender_name or email.sender_email or "(unknown sender)", day=came.isoformat(), came=_short(came), why="CloseDesk couldn't go through this email again: open it to check"))
+            shown.add(task.email_id)
+            continue
         if own is not email and not any(one.id == task.id for one in own.actions):
             continue  # only the held email's words asked for it
         if task.source == "list":  # each line is its own thing to do, with its own day

@@ -948,6 +948,16 @@ def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]
                             bill["discount"] = None
 
 
+def _say_look_at(bill: dict[str, Any], email: EmailRecord, settings: Settings, today: date) -> None:
+    """That a later email of the bill's own sender may say it was cancelled or paid, but couldn't be gone through."""
+    from controller_inbox.actions import received_day
+
+    came = received_day(email.received_at, settings.tz, fallback=today)
+    said = f"CloseDesk couldn't go through their email of {came:%b} {came.day}, which may be about this bill: open it before paying"
+    if said not in bill["note"]:
+        bill["note"] = ". ".join(part for part in (bill["note"], said) if part)
+
+
 def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
     """A bill its own sender wrote later is cancelled says so. It stays on the list and in the total: you decide."""
     from controller_inbox.actions import received_day
@@ -965,7 +975,12 @@ def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]]
         for email in sorted(store.get_emails(ids).values(), key=lambda one: one.received_at or ""):
             if fraud.attachments_locked(email) or _place(email.sender_email) != bill["_from"] or (email.received_at or "") <= (bill["received_at"] or ""):
                 continue
-            said = cancelled.says(number, email)
+            try:
+                said = cancelled.says(number, email)
+            except Exception as exc:
+                trouble.in_one_email(email.id, exc)
+                _say_look_at(bill, email, settings, today)
+                continue
             if said is not None:
                 last = email if said else None
         if last is not None:
@@ -1025,20 +1040,25 @@ def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]],
             if (fraud.attachments_locked(email) or cancelled._DOUBTED & set(email.flags) or _place(email.sender_email) != bill["_from"]
                     or (email.reply_to and _place(email.reply_to) != bill["_from"]) or (email.received_at or "") <= (bill["received_at"] or "")):
                 continue
-            typed = own_words(email.body_text or "")
-            if _DIDNT_CLEAR.search(typed):
+            try:
+                typed = own_words(email.body_text or "")
+                if _DIDNT_CLEAR.search(typed):
+                    continue
+                came = received_day(email.received_at, settings.tz, fallback=today)
+                received = date.fromisoformat(bill["received_on"])
+                said = any(_says_got(one, figure, received, came) for one in re.split(r"(?<=[.!?])\s+|\n", typed))
+                named = len(bill["invoice"]) >= 3 and cancelled.pattern(bill["invoice"]).search(typed)
+                # By the account alone, with the same sum billed a while before: it may well be that one they were paid.
+                earlier = any(
+                    one["counted"] and one["_from"] == bill["_from"] and one["amount"] == bill["amount"]
+                    and (received - date.fromisoformat(one["received_on"])).days >= 20 for one in bills
+                )
+                about = named or (not earlier and any(
+                    re.search(rf"(?<![\d-]){number}(?![\d-])", ours) for number in _ACCOUNT.findall(typed)))
+            except Exception as exc:
+                trouble.in_one_email(email.id, exc)
+                _say_look_at(bill, email, settings, today)
                 continue
-            came = received_day(email.received_at, settings.tz, fallback=today)
-            received = date.fromisoformat(bill["received_on"])
-            said = any(_says_got(one, figure, received, came) for one in re.split(r"(?<=[.!?])\s+|\n", typed))
-            named = len(bill["invoice"]) >= 3 and cancelled.pattern(bill["invoice"]).search(typed)
-            # By the account alone, with the same sum billed a while before: it may well be that one they were paid.
-            earlier = any(
-                one["counted"] and one["_from"] == bill["_from"] and one["amount"] == bill["amount"]
-                and (received - date.fromisoformat(one["received_on"])).days >= 20 for one in bills
-            )
-            about = named or (not earlier and any(
-                re.search(rf"(?<![\d-]){number}(?![\d-])", ours) for number in _ACCOUNT.findall(typed)))
             if said and about:
                 money = fmt_money(bill["amount"], symbol=symbol_for(bill["currency"]))
                 bill["paid_word"] = f"They wrote on {came:%b} {came.day} that they received {money}"  # on its task too (on_hold.py)
@@ -1371,7 +1391,12 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     every_done = store.done_invoices() if by_number else []
     known = [one for one in every_done if one[0] in by_number or one[0] in before or _first_number(one[0]) in before]
     talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
-    named = {one.id: {name for att in one.attachments if (name := invoices.made_out_to(att.extracted_text or "", ours))} for one in store.get_emails([row[3] for row in known]).values()}
+    named: dict[str, set[str]] = {}
+    for one in store.get_emails([row[3] for row in known]).values():
+        try:
+            named[one.id] = {name for att in one.attachments if (name := invoices.made_out_to(att.extracted_text or "", ours))}
+        except Exception as exc:
+            trouble.in_one_email(one.id, exc)
     for number, address, sha256, email_id in known:
         if email_id not in talk:
             done[number].append((_place(address), sha256, named.get(email_id, set())))
