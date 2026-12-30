@@ -1155,6 +1155,7 @@ const ctx = {
     if (next) {
       S.sel = next.key;
       if (i >= S.rows) renderItems(); // its row is drawn too
+      updateSelection(); // and in sight
       navigate(mailUrl(next.emailId), { replace: true });
     } else if (dir > 0 && keptCount(shown) > shown.length) {
       // Past the rows sent so far: the next page of them first.
@@ -1808,6 +1809,7 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     if (typeof now.data.total === "number") now.data.total += by;
     if (now.data.filters) now.data.filters.all += by;
   };
+  const onto = wasOpen && !stay && next && next.emailId !== item.emailId ? next.emailId : "";
   let timer = 0;
   const drop = async () => {
     timer = 0;
@@ -1815,7 +1817,10 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     const now = list.items.indexOf(item);
     if (now >= 0) list.items.splice(now, 1);
     if (pressed) await pressed;
-    if (S.list === list) renderItems();
+    if (S.list !== list) return;
+    renderItems();
+    // Done on the open email: the list follows to the one that opens. A row done under the pointer moves nothing.
+    if (onto && S.sel === next.key) updateSelection();
   };
   item.leaving = true;
   counted(list, -1);
@@ -1828,7 +1833,6 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     timer = setTimeout(drop, 170);
     updateSelection(false);
   } else drop();
-  const onto = wasOpen && !stay && next && next.emailId !== item.emailId ? next.emailId : "";
   if (onto) {
     // The keys were on the email that goes (its Done button): on the list, not nowhere.
     if (reader.contains(document.activeElement)) focusList();
