@@ -180,7 +180,7 @@ jobs:
           path: ${{ runner.temp }}/closedesk-window
           if-no-files-found: ignore
 
-  # The last kind of Intel Mac GitHub has. About sixteen minutes.
+  # The last kind of Intel Mac GitHub has. About fifteen minutes.
   mac-intel:
     runs-on: macos-15-intel
     timeout-minutes: 60
