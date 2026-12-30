@@ -1757,6 +1757,12 @@ class Store:
     def marker(self) -> str:
         """Changes whenever an email is filed, marked done, put away or read again, or a task is ticked, also when one
         change makes up for another in the counts (one task done and another reopened)."""
+        mail = self._until_changed(_counted, ("marker",), self._mail_marker)
+        with self.connect() as conn:  # not among what gives another word (``_NOT_FOR_BILLS``)
+            month = conn.execute("SELECT COUNT(*), total(rowid * length(ticked_at || note)) FROM month_marks").fetchone()
+        return repr([*mail, tuple(month)])
+
+    def _mail_marker(self) -> tuple:
         with self.connect() as conn:
             mail = conn.execute(
                 "SELECT total(rowid * (1 + (COALESCE(done_at, '') != ''))), total(rowid * COALESCE(julianday(NULLIF(later_until, '')), 0)),"
@@ -1767,9 +1773,7 @@ class Store:
             tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
             bills = conn.execute("SELECT COUNT(*), total(rowid * length(mark)) FROM bill_marks").fetchone()
             paying = conn.execute("SELECT COUNT(*), total(n) FROM pay_marks").fetchone()
-        with self.connect() as conn:
-            month = conn.execute("SELECT COUNT(*), total(rowid * length(ticked_at || note)) FROM month_marks").fetchone()
-        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying), tuple(month)])
+        return tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying)
 
     def count_mentions(self, terms: list[str], *, sender: bool = False, categories: Iterable[str] = (), held: bool | None = None) -> int:
         """How many emails have every one of ``terms`` as a word of their subject, sender, summary or text (their files
@@ -2171,6 +2175,9 @@ class Store:
 
     def holds_marker(self) -> str:
         """Changes when anything does that says which bills are on hold, or which task is for one (on_hold.py)."""
+        return self._until_changed(_counted, ("holds_marker",), self._holds_marker)
+
+    def _holds_marker(self) -> str:
         with self.connect() as conn:
             return self.invoices_marker() + repr([tuple(conn.execute(sql).fetchone()) for sql in (
                 "SELECT COUNT(*), MAX(n) FROM pay_marks",
@@ -2204,6 +2211,9 @@ class Store:
     def invoices_marker(self) -> str:
         """Changes when mail comes or goes, is held or filed as something else, or when what was read in a file does:
         whatever can change what a statement check finds. Ticking a task or marking an email done doesn't."""
+        return self._until_changed(_counted, ("invoices_marker",), self._invoices_marker)
+
+    def _invoices_marker(self) -> str:
         with self.connect() as conn:
             return repr([tuple(conn.execute(sql).fetchone()) for sql in (
                 "SELECT COUNT(*), total(rowid), MAX(received_at), total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(category, '')))),"
@@ -2473,6 +2483,9 @@ class Store:
         return {str(number) for row in rows for number in (_loads(row["extracted"], {}) or {}).get("invoice_numbers") or []}
 
     def counts(self) -> dict[str, int]:
+        return dict(self._until_changed(_counted, ("counts",), self._counts))
+
+    def _counts(self) -> dict[str, int]:
         # One pass over the emails; each sum counts what a COUNT(*) ... WHERE <condition> would.
         def n(condition: str) -> str:
             return f"COALESCE(SUM(CASE WHEN {condition} THEN 1 ELSE 0 END), 0)"
@@ -2793,6 +2806,9 @@ class Store:
 
     def coding_counts(self) -> dict[str, int]:
         """How many invoices each list of AP coding has (``cost_codings``)."""
+        return dict(self._until_changed(_counted, ("coding_counts",), self._coding_counts))
+
+    def _coding_counts(self) -> dict[str, int]:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
@@ -3547,9 +3563,13 @@ class Store:
 
     def later_days(self) -> dict[str, str]:
         """Every email put away: the day it comes back, by its id."""
-        with self.connect() as conn:
-            rows = conn.execute("SELECT id, later_until FROM emails WHERE COALESCE(later_until, '') != '' ORDER BY later_until, received_at DESC")
-            return {row["id"]: row["later_until"] for row in rows.fetchall()}
+
+        def look() -> dict[str, str]:
+            with self.connect() as conn:
+                rows = conn.execute("SELECT id, later_until FROM emails WHERE COALESCE(later_until, '') != '' ORDER BY later_until, received_at DESC")
+                return {row["id"]: row["later_until"] for row in rows.fetchall()}
+
+        return dict(self._until_changed(_counted, ("later_days",), look))
 
     def back_days(self) -> dict[str, str]:
         """Every email that came back from later and isn't dealt with yet: the day it came back, by its id."""
@@ -3583,9 +3603,12 @@ class Store:
 
     def done_ids(self) -> set[str]:
         """Every email marked done."""
-        with self.connect() as conn:
-            rows = conn.execute("SELECT id FROM emails WHERE COALESCE(done_at, '') != ''").fetchall()
-        return {row["id"] for row in rows}
+
+        def look() -> frozenset[str]:
+            with self.connect() as conn:
+                return frozenset(row["id"] for row in conn.execute("SELECT id FROM emails WHERE COALESCE(done_at, '') != ''").fetchall())
+
+        return set(self._until_changed(_counted, ("done_ids",), look))
 
     def all_done_times(self) -> dict[str, str]:
         """Every email marked done: when it was, by its id."""
@@ -5124,8 +5147,8 @@ def _shows_amount(extracted: str, category: str) -> bool:
 
 
 _shown_amounts = memo.LRU(30_000)
-# What a search found and what the quick filters count, until something changes (``Store._until_changed``).
-_found, _counted = memo.LRU(8), memo.LRU(32)
+# What a search found, and what was counted, until something changes (``Store._until_changed``).
+_found, _counted = memo.LRU(8), memo.LRU(64)
 
 
 def _like_escape(text: str) -> str:
@@ -5282,7 +5305,7 @@ _NOT_FOR_BILLS = frozenset({
     "outlook_items", "outlook_dropped", "requests_gone", "month_marks",
 })
 # And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
-_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest")
+_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest", "cost_codes_none_in")
 
 # What changes with a mark (done, on hold, put away, a cost code) and leaves the mail as it was read: these tables, and
 # these columns of ``emails``.

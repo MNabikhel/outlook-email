@@ -299,8 +299,7 @@ def coding_counts(store: Store, settings: Settings) -> dict:
     """How many invoices each list of AP coding has, and whether they all wait for the first codes in the workbook
     (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
     counts = store.coding_counts()
-    book = cost_codes.load(settings)
-    return {**counts, "waiting": not book.codes and not book.failed and not counts["suggested"]}
+    return {**counts, "waiting": not counts["suggested"] and cost_codes.without_codes(store, settings)}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:

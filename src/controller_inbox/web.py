@@ -1699,7 +1699,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         on_hold.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        overdue = [action for action, _email in store.list_actions(status="open") if action.late(today.isoformat())]
+        overdue = [action for action, _email in (rows if status == "open" else store.list_actions(status="open")) if action.late(today.isoformat())]
         return render(
             request,
             "actions.html",
