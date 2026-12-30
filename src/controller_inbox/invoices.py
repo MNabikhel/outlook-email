@@ -159,6 +159,8 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
     amount, how = plain_bills.amount_said(text)
     if how != "owed" or amount is None:
         amount = own_amount(fields, text, plain=True)
+        if not fields.invoice_numbers and amount in bills_in_blocks.of_rows(text):
+            amount = None  # one row's of a table of several invoices, printed again as what is left of it
     fields = replace(fields, payable=amount, payable_in_file=False, amount_unsure=amount is None)
     return fields if fields.taught else _with_its_number(fields, text, received or date.today())  # "Invoice 3301 has been paid. Invoice 3309 for $216.00 is due"
 

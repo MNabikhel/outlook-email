@@ -93,6 +93,13 @@ def test_a_row_with_nothing_left_is_no_bill_and_the_others_are(store, settings):
     assert shown(store, settings, table(lines, "\t")) == [("3301", 480, "2026-09-30"), ("3309", 2275, "2026-10-15")]
 
 
+def test_what_is_left_of_one_row_is_never_what_they_all_come_to(store, settings):
+    """A statement's rows aren't told apart, and the largest is printed twice: as its amount and as what is left of it."""
+    lines = [["Invoice", "Date", "Amount", "Balance"], ["3301", "09/01/2026", "$480.00", "$480.00"], ["3309", "09/05/2026", "$2,275.00", "$2,275.00"]]
+    drop(store, settings, eml("Statement", f"Your statement:\n\n{table(lines, '  ')}\n\nPlease pay the open balances."))
+    assert [bill["amount"] for bill in rows(store, settings)] == [None]
+
+
 def test_a_table_nobody_is_asked_to_pay_is_no_bill(store, settings):
     drop(store, settings, eml("Invoices", "We will pay these on Friday:\n\nInvoice  Amount\n3301  480.00\n3309  2,275.00\n"))
     assert rows(store, settings) == []

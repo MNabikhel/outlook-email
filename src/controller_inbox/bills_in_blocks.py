@@ -162,6 +162,15 @@ def rows_written_out(text: str) -> str:
     return without_their_headings(_rows_as_blocks(text, least=1)) if _INVOICE_OVER.search(text) else text
 
 
+def of_rows(text: str) -> set[float]:
+    """What is left to pay of each invoice of a table that says so beside its amount. Empty for one row, and for no such table."""
+    if not _INVOICE_OVER.search(text):
+        return set()
+    lines = text.split("\n")
+    tables = (_table_at(lines, n)[0] for n in range(len(lines)))
+    return {_in_a_cell(row.partition("Amount due: ")[2].partition("\n")[0]) for rows in tables if len(rows) > 1 for row in rows if "Amount due: " in row}
+
+
 def without_their_headings(text: str) -> str:
     """The text without the headings of its tables of invoices: read as one line, "Balance  Due" over "3301  $4,480.00" would
     say that 3,301 is due."""
