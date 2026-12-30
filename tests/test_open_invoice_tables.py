@@ -116,3 +116,25 @@ def test_one_that_an_older_version_stored_with_its_number_as_the_amount_is_mende
     while teach.bills_read_again(store, settings):
         pass
     assert [(bill["invoice"], bill["amount"]) for bill in rows(store, settings)] == [("3301", 480), ("3309", 2275)]
+
+
+@pytest.mark.parametrize("paid", [("$0.00", "$0.00"), ("", ""), ("-", "-"), ("$100.00", "09/02/2026")])
+@pytest.mark.parametrize("over", ["Paid", "Payments", "Credits"])
+def test_what_was_paid_alone_beside_the_balance(store, settings, over, paid):
+    """More is left than was paid of a bill nobody has paid yet, and nothing or a dash says that too."""
+    lines = [["Invoice", over, "Balance due"], ["3301", paid[0], "$900.00"], ["3309", paid[1], "$450.00"]]
+    assert [(number, amount) for number, amount, _due in shown(store, settings, table(lines, " | "))] == [("3301", 900), ("3309", 450)]
+
+
+@pytest.mark.parametrize("sign", ["", "$"])
+def test_a_dash_for_nothing_paid_loses_no_row(store, settings, sign):
+    lines = [["Invoice", "Amount", "Paid", "Balance"], *([number, f"{sign}{sum_}", "-" if number == "3310" else f"{sign}0.00", f"{sign}{sum_}"] for number, sum_ in (("3301", "900.00"), ("3309", "450.00"), ("3310", "90.00")))]
+    assert [(number, amount) for number, amount, _due in shown(store, settings, table(lines, " | "))] == [("3301", 900), ("3309", 450), ("3310", 90)]
+
+
+@pytest.mark.parametrize("last", [["3310", "90.00", "Yes", "90.00"], ["3310", "90.00", "0.00", "?"], ["3310", "", "", "see note"]])
+def test_a_row_that_cant_be_read_leaves_none_of_them_out_unsaid(last):
+    """The rows above it became bills of their own, and that one was gone without a word."""
+    lines = [["Invoice", "Amount", "Paid", "Balance"], ["3301", "900.00", "0.00", "900.00"], ["3309", "450.00", "0.00", "450.00"], last]
+    text = table(lines, " | ")
+    assert bills_in_blocks._rows_as_blocks(text) == text

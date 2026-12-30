@@ -78,3 +78,37 @@ def test_a_failed_download_that_no_longer_says_how_far_it_was_keeps_the_last_fig
     pc.at_wait = wait
     keeper.do("download")
     _says_the_disk(finish(keeper)["said"], 1e9)
+
+
+@pytest.mark.parametrize("again", ["again", "started anew"])
+def test_one_that_no_longer_says_how_far_it_was_goes_on_with_room_for_the_rest(keeper, pc, empty, again):  # noqa: F811
+    """1.2 of 4.0 GB were there and 3.5 GB are free: taken as nothing there, it was refused however often it was tried."""
+    _breaks_off(keeper, pc, int(1e9))
+    keeper.do("download")
+    finish(keeper)
+    pc.at_wait, pc.free, pc.a_look = lambda: None, int(3.5e9), 1e9
+    kept = {}
+    for name, job in pc.jobs.items():
+        kept[name] = job.pop("downloaded_bytes")
+    asked = pc.download
+
+    def goes_on(model):
+        for name, job in pc.jobs.items():
+            job.setdefault("downloaded_bytes", kept[name])
+        return asked(model)
+
+    pc.download = goes_on
+    if again == "started anew":
+        keeper = type(keeper)(keeper.settings, keeper.store, sleep=pc.wait, clock=pc.clock)
+    keeper.do("again")
+    assert finish(keeper)["state"] == "ready" and len(pc.asked_for) == 2
+
+
+def test_one_that_no_longer_says_it_still_has_the_last_figure_when_there_is_no_room(keeper, pc, empty):  # noqa: F811
+    _breaks_off(keeper, pc, int(1e9))
+    keeper.do("download")
+    finish(keeper)
+    for job in pc.jobs.values():
+        del job["downloaded_bytes"]
+    keeper.do("again")
+    _says_the_disk(finish(keeper)["said"], 1e9)

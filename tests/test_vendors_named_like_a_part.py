@@ -38,3 +38,13 @@ def test_an_ok_counts(store, settings, vendor, number, words):
 )
 def test_a_part_of_a_bill_is_still_only_a_part(words):
     assert {said.kind for said in pay_sentences.read("Re: Invoice 3301", words)} <= {"wrote"}
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["OK to pay. Deposit 10k now.", "OK to pay. Missing freight invoice CF-9.", "OK to pay. Less tax invoice 3301.", "OK to pay. Credit freight 15th.", "OK to pay. Without tax invoice 3301.",
+     "OK to pay less freight invoice CF-9", "OK to pay. Send Freight invoice CF-9.", "OK to pay. Fuel 10k to follow", "OK TO PAY. MISSING FREIGHT INVOICE CF-9"],
+)
+def test_a_word_of_caution_beside_it_is_still_seen(words):
+    """What stood before "freight invoice CF-9" was left out as a vendor's name, whatever it was."""
+    assert "ok" not in {said.kind for said in pay_sentences.read("Re: Invoice 3301", words)}

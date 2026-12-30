@@ -81,6 +81,8 @@ _SUM_COLUMN = when_used(r"(?:invoice\s+|open\s+)?(?:amount|balance|total|sum)(?:
 # What is left of each, beside what it came to at first or what was paid of it: "Invoice | Amount | Paid | Balance".
 _LEFT_COLUMN = when_used(r"(?:open|remaining|outstanding)(?:\s+(?:amount|balance))?|(?:balance|amount)(?:\s+(?:due|open|owed|owing|remaining|outstanding|to\s+pay))|balance", re.IGNORECASE)
 _BEFORE_COLUMN = when_used(r"(?:(?:original|invoice|total|billed)\s+)?(?:amount|amt\.?|total)|original|billed|(?:amount\s+)?paid|payments?|received|credits?", re.IGNORECASE)
+_PAID_COLUMN = when_used(r"(?:amount\s+)?paid|payments?|received|credits?", re.IGNORECASE)
+_NOTHING_PAID = when_used(r"[-\u2013\u2014]?|\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}")  # left empty, a dash, or the day of a payment
 _TOTAL_CELL = when_used(r"(?:grand\s+)?totals?:?", re.IGNORECASE)
 _DUE_COLUMN = when_used(r"(?:due|pay\s+by)(?:\s+(?:date|by|on))?", re.IGNORECASE)
 _INVOICE_OVER = when_used(r"(?:^|\t|\||[ ]{2})[ ]?(?:invoice|inv)\b[^\n\t|]{0,12}(?:\t|\||$)|^[ ]{0,20}(?:invoice|inv)\b[^\n]{0,12}[ ]{2}|[ ]{2}(?:invoice|inv)\b[^\n]{0,12}[ ]{2}", re.IGNORECASE | re.MULTILINE)
@@ -107,7 +109,12 @@ def _sum_columns(heads: list[str]) -> tuple[int, list[int]] | None:
 
 
 def _in_a_cell(cell: str) -> float:
-    return float(parse_amount(cell) or 0)
+    return float(parse_amount(cell) or 0) if _SUM_CELL.fullmatch(cell) else 0.0
+
+
+def _is_a_row(cells: list[str], heads: list[str], number: int) -> bool:
+    """Whether a line under the heading is another invoice of the table, also when what it says can't be read."""
+    return len(cells) > number and bool(_NUMBER_CELL.fullmatch(cells[number])) and (len(cells) == len(heads) or any(_SUM_CELL.fullmatch(cell) for cell in cells))
 
 
 def _table_at(lines: list[str], n: int) -> tuple[list[str], int, str]:
@@ -118,12 +125,14 @@ def _table_at(lines: list[str], n: int) -> tuple[list[str], int, str]:
     if len(heads) < 2 or len(named) != 1 or (columns := _sum_columns(heads)) is None:
         return [], n + 1, ""
     (number,), (left, before) = named, columns
+    paid = [at for at in before if _PAID_COLUMN.fullmatch(heads[at])]
+    came_to = [at for at in before if at not in paid]
     end, blocks, sums, total = n + 1, [], [], ""
     while end < len(lines):
         cells = _cells(lines[end])
-        if len(cells) == len(heads) and _NUMBER_CELL.fullmatch(cells[number]) and all(_SUM_CELL.fullmatch(cells[at]) for at in (left, *before)):
+        if len(cells) == len(heads) and _NUMBER_CELL.fullmatch(cells[number]) and all(_SUM_CELL.fullmatch(cells[at]) or (at in paid and _NOTHING_PAID.fullmatch(cells[at])) for at in (left, *before)):
             values = [_in_a_cell(cells[at]) for at in (left, *before)]
-            if before and values[0] > max(values[1:]):
+            if came_to and values[0] > max(_in_a_cell(cells[at]) for at in came_to):
                 return [], n + 1, ""  # more left than there was: the columns say something else
             said = [f"{'Due date' if _DUE_COLUMN.fullmatch(head) else 'Amount due' if at == left and before else head}: {cell}" for at, (head, cell) in enumerate(zip(heads, cells, strict=True)) if at != number and at not in before]
             if values[0] or not before:  # one with nothing left is paid
@@ -132,12 +141,14 @@ def _table_at(lines: list[str], n: int) -> tuple[list[str], int, str]:
         elif before and sums and _TOTAL_CELL.fullmatch(cells[0]):
             printed = [_in_a_cell(cell) for cell in cells[1:] if _SUM_CELL.fullmatch(cell)]
             comes_to = dict(zip((left, *before), (round(sum(column), 2) for column in zip(*sums, strict=True)), strict=True))
-            if printed != [comes_to[at] for at in sorted(comes_to)]:
+            if printed not in ([comes_to[at] for at in sorted(comes_to)], [comes_to[at] for at in sorted(comes_to) if at not in paid or comes_to[at]]):
                 break
             total = f"Total due: {comes_to[left]:,.2f}"
             end += 1
             break
         elif lines[end].strip(" \t|-=+"):
+            if _is_a_row(cells, heads, number):
+                return [], n + 1, ""  # the rows above it would be told apart, and it would be gone without a word
             break
         end += 1
     return blocks, end, total

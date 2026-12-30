@@ -614,7 +614,7 @@ class Keeper:
         """Have LM Studio download the model, and say how far it is until it is in. True once it is. LM Studio keeps
         what it has when it is closed or the internet goes, and asked again it goes on from there; so does this, for as
         long as the person's yes is kept (``DOWNLOAD_KEY``)."""
-        name, job, got, percent = wanted["name"], str(wanted.get("job") or ""), -1, None
+        name, job, got, percent = wanted["name"], str(wanted.get("job") or ""), _number(wanted.get("got")) or -1, None
         moved = asked = looked = time.monotonic()
         ask, sent, paused_at = not job, False, None
         if job:  # from before CloseDesk closed: one the person has since stopped in LM Studio isn't started again
@@ -625,7 +625,7 @@ class Keeper:
             if wanted.get("paused"):  # it goes on again, there or here
                 wanted = {**wanted, "paused": False}
                 self._keep_download(wanted)
-            if ask and (short := _no_room(wanted, answer)):  # tried again, and there is still no room
+            if ask and (short := _no_room(wanted, answer, max(got, 0))):  # tried again, and there is still no room
                 return self._ends("failed", short, about="download")
         self._say("downloading", f"Asking LM Studio for {name}.", STOP, percent=percent)
         while True:
@@ -673,7 +673,11 @@ class Keeper:
                 total = _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9
                 if have != got:
                     got, moved = have, now
-                percent = min(99, int(100 * have / total))
+                if (now_at := min(99, int(100 * have / total))) != percent:
+                    percent = now_at
+                    if have:  # kept with it, for a try after this one: LM Studio may not say it then
+                        wanted = {**wanted, "got": int(have)}
+                        self._keep_download(wanted)
                 far = f"{_gb(have / 1e9)[:-3]} of {_gb(total / 1e9)}"
                 if status == "paused":
                     moved = now
@@ -684,7 +688,7 @@ class Keeper:
                         self._trouble["percent"] = percent
                         return False
                     self._say("downloading", f"The download of {name} is paused in LM Studio, at {far}.", GO_ON, percent=percent)
-                elif (status == "failed" or now - moved > STILL_SECONDS) and (short := _no_room(wanted, {**answer, "downloaded_bytes": have})):
+                elif (status == "failed" or now - moved > STILL_SECONDS) and (short := _no_room(wanted, answer, have)):
                     return self._ends("failed", short, about="download")
                 elif status == "failed" or now - moved > STILL_SECONDS:
                     self._say("downloading", f"The download of {name} stands still at {far}. It goes on by itself once the internet is back.", STOP, percent=percent)
@@ -859,10 +863,12 @@ def _loading(model: str) -> str:
     return f"Loading {model or 'the model'} in LM Studio. This can take a minute or two."
 
 
-def _no_room(wanted: dict, answer: dict) -> str:
-    """That the disk has no room for the rest of a download, as LM Studio's ``answer`` says how far it is; "" when it has,
-    or that can't be told. LM Studio itself doesn't say why one failed."""
-    have, total, free = _number(answer.get("downloaded_bytes")), _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9, lm_studio.free_space()
+def _no_room(wanted: dict, answer: dict, last: float) -> str:
+    """That the disk has no room for the rest of a download, as LM Studio's ``answer`` says how far it is, or else as it was
+    ``last`` seen; "" when it has, or that can't be told. LM Studio itself doesn't say why one failed."""
+    if not last and "downloaded_bytes" not in answer:
+        return ""  # all of it may be there already
+    have, total, free = _number(answer.get("downloaded_bytes")) or last, _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9, lm_studio.free_space()
     needed = total - have + SPARE
     if free is None or free >= needed:
         return ""
