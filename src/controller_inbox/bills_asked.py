@@ -14,7 +14,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from controller_inbox import asked, bills, fraud, payapp
+from controller_inbox import asked, bills, fraud, pay_word, payapp
 from controller_inbox.config import Settings
 from controller_inbox.clock import day_words, parse_stamp
 from controller_inbox.models import DocumentType, EmailRecord
@@ -94,13 +94,21 @@ class Stands:
     but: str = ""  # "not from Summit"
     checks: dict[str, list[str]] = field(default_factory=dict)  # by email, what comparing its pay app says
     written: list[dict[str, Any]] = field(default_factory=list)  # for "ok" with none: bills a colleague wrote about
+    wrote: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # what reads as an approval and isn't counted as an OK (pay_word.approvals)
+
+    def wrote_of(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        """The latest approvals written of a bill, and what was written of it since, when that may take them back."""
+        found = self.wrote.get(f"{row['id']}|{row['key']}", [])[-2:]
+        since = row.get("wrote")
+        return found + [since] if found and since and since["email_id"] not in {one["email_id"] for one in found} and row["said"][-1]["email_id"] == since["email_id"] else found
 
     @property
     def ids(self) -> list[str]:
         """The emails the answer draws on: the bills', then those that say to hold or pay them."""
         shown = self.rows[:MOST]
         words = [one["email_id"] for row in shown for one in (row.get("hold"), row.get("ok")) if one and one["email_id"]]
-        words += [row["wrote"]["email_id"] for row in self.written[:MOST] if row["wrote"]["email_id"]]
+        words += [one["email_id"] for row in shown for one in self.wrote_of(row)] if self.wrote else []
+        words += [one["email_id"] for row in self.written[:MOST] for one in self.wrote_of(row) or [row["wrote"]] if one["email_id"]]
         return list(dict.fromkeys([*(row["id"] for row in shown), *words]))[: MOST + 1]
 
     @property
@@ -263,7 +271,8 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
         "but": lambda row: bills.is_owed(row) or bool(row["hold"]),
     }[kind]
     wanted = [row for row in rows if fits(row) and not (kind == "ok" and row["hold"] and _NOT_HOLD.search(question))]
-    written = [row for row in rows if row.get("wrote")] if kind == "ok" and not wanted else []
+    approved = pay_word.approvals(store, settings, rows, board, today) if kind in ("ok", "no_ok") else {}
+    written = [row for row in rows if row.get("wrote") or f"{row['id']}|{row['key']}" in approved] if kind == "ok" and not wanted else []
     if (asks_which or kind == "copy") and (wanted or not named or kind == "copy"):
         rows, named = wanted, False
     if kind != "copy":  # a bill that came twice is one bill: its copy isn't a second one on hold, or with an OK
@@ -272,7 +281,7 @@ def look(store: Store, settings: Settings, question: str, today: date, *, about:
     out = Stands(kind, sorted(rows, key=lambda row: row["due"] or "9999"), named, board)
     out.said = " and ".join(part.said for part in (limit, window) if part is not None)
     out.but = but
-    out.written = written
+    out.written, out.wrote = written, approved
     if kind == "check" and named:
         for email in store.get_emails(out.ids).values():
             cards = payapp.view(store, settings, email)
@@ -293,10 +302,16 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
     also_is = "".join(f" and {'is' if one or not rows else 'are'} {said}" for said in (stands.said, stands.but) if said)
     lines: list[str] = []
 
+    def quoted(one: dict[str, Any]) -> str:
+        return one["line"] + (f" [{numbers[one['email_id']]}]" if one["email_id"] in numbers else "")
+
     def listed(head: str, some: list[dict[str, Any]]) -> None:
         if some:
+            head = head.strip()
             lines.append(head)
-            lines.extend(_bill_line(row, numbers) for row in some)
+            for row in some:
+                lines.append(_bill_line(row, numbers))
+                lines.extend(f"  - {quoted(one)}" for one in (stands.wrote_of(row) if stands.kind in ("ok", "no_ok") and not row["hold"] and not row["ok"] else []))
 
     if stands.named:
         shown = rows[:MOST]
@@ -314,22 +329,26 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
                 listed(f"{note if not lines else ''} {word(fine + rest)} not on hold:".strip(), fine + rest)
             else:
                 listed(f"{note if not lines else ''} {'This bill has' if len(fine) == 1 else 'These bills have'} an OK:".strip(), fine)
-                listed(f"{note if not lines else ''} No OK was found in your mail, or noted by you, for {'this bill' if len(rest) == 1 else 'these bills'}:".strip(), rest)
+                for some in ([row for row in rest if stands.wrote_of(row)], [row for row in rest if not stands.wrote_of(row)]):
+                    this = "this bill" if len(some) == 1 else "these bills"
+                    # "Grady 1177 is approved, my fault for sitting on it" isn't counted as an OK, but it was written.
+                    listed(f"{note if not lines else ''} CloseDesk didn't find an OK " + (f"it can count for {this}, but a colleague wrote:" if some and stands.wrote_of(some[0]) else f"in your mail, or noted by you, for {this}:"), some)
     else:
         some, none = {
             "but": (f"{those} {'is' if one else 'are'} {fell[5:]}:", f"No bill to pay is {fell[5:]}."),
             "copy": (f"{'This may be a copy' if one else f'These {len(rows)} may be copies'} of a bill that came before{fell}:", f"No bill in Bills to pay was found to be a copy of another{fell}."),
             "hold": (f"{those} {'is' if one else 'are'} on hold{fell}:", f"No bill is on hold{fell}."),
             "not_hold": (f"{those} {'is' if one else 'are'} not on hold{fell}:", f"No bill to pay was found that is not on hold{fell}."),
-            "ok": (f"{those} {'has' if one else 'have'} an OK{also_is}:", f"No bill has an OK{also_is}, in your mail or noted by you."),
-            "no_ok": (f"{those} {'has' if one else 'have'} no OK yet{also_is}:", f"No bill is still without an OK{fell}."),
+            "ok": (f"{those} {'has' if one else 'have'} an OK{also_is}:", f"CloseDesk didn't find a bill that has an OK{also_is}, in your mail or noted by you."),
+            "no_ok": (f"CloseDesk didn't find an OK yet for {'this bill' if one else f'these {len(rows)} bills'}{f', which {also_is[5:]}' if also_is else ''}:", f"No bill is still without an OK{fell}."),
             "check": (f"{'This pay app has' if one else f'These {len(rows)} pay apps have'} figures that don't match{also_is}:", f"No pay app has figures known not to match{fell}."),
         }[stands.kind]
         lines.append(f"{note} {some if rows else none}")
         if stands.kind == "ok" and not rows:
             # "Checked out, OK to pay it" isn't counted as an OK with more said beside it, but it was written.
-            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {row['wrote']['line']}{_away(row)}" for row in stands.written[:MOST]]
-        lines += [_bill_line(row, numbers) for row in rows[:MOST]]
+            lines += [f"- **{row['vendor']}** · {' '.join(part for part in (row['invoice'], row['amount_label']) if part)}: {'; '.join(quoted(one).rstrip('.') for one in stands.wrote_of(row) or [row['wrote']])}{_away(row)}" for row in stands.written[:MOST]]
+        for row in rows[:MOST]:
+            lines += [_bill_line(row, numbers), *(f"  - {quoted(one)}" for one in (stands.wrote_of(row) if stands.kind == "no_ok" else []))]
         if len(rows) > MOST:
             lines.append(f"The first {MOST} are listed: Bills to pay, in the left menu, has them all.")
         waits = sum(bool(row["hold"]) for row in rows) if stands.kind == "but" else 0
