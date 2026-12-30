@@ -3,7 +3,9 @@ quick to open in a large mailbox. Counted in work done, not in seconds."""
 
 from __future__ import annotations
 
+import time
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -176,3 +178,112 @@ def test_new_mail_works_out_only_the_new_bills(filled, settings, monkeypatch):
     assert worked == ["TR-1004"]
     listed = [one for group in second["groups"] for one in group["bills"]]
     assert len(listed) == 5 and all(one["vendor"] != "changed by the caller" for one in listed)
+
+
+# After an update: the bills stored by the version before are read again beside the pages (teach.bills_read_again).
+
+
+@pytest.fixture
+def stored_before(store, settings):
+    """Twelve bills with no amount, as an older version left them, and the page as it was opened."""
+    from controller_inbox import teach
+
+    settings.mailbox = "dana.reed@horizongoods.example"
+    for n in range(12):
+        bill(store, settings, n)
+    for n in range(12):
+        store.change_email(f"bill{n}", lambda email: (setattr(email.extracted, "amounts", []), setattr(email.extracted, "payable", None))[0])
+    store.set_state("figures_read", "13:all")
+    return SimpleNamespace(store=store, settings=settings, client=TestClient(create_app(settings, store), headers=PAGE), read=lambda **more: teach.bills_read_again(store, settings, **more),
+                           amounts=lambda: [store.get_email(f"bill{n}").extracted.primary_amount for n in range(12)])
+
+
+def _during(monkeypatch, at, what):
+    """``what`` happens just after the ``at``-th bill was read again, before it is saved."""
+    from controller_inbox import teach
+
+    real, seen = teach.bill_read_again, []
+
+    def read(*args):
+        out = real(*args)
+        seen.append(args[2].id)
+        what(len(seen)) if at is None else what() if len(seen) == at else None
+        return out
+
+    monkeypatch.setattr(teach, "bill_read_again", read)
+    return seen
+
+
+def test_pages_stay_kept_while_old_bills_are_read_again(stored_before, worked_out, monkeypatch):
+    it = stored_before
+    for page in ("/api/bills", "/api/focus") * 2:
+        it.client.get(page)
+    before, notes = len(worked_out), []
+    _during(monkeypatch, None, lambda _n: notes.append(it.client.get("/api/bills").json()["totals"]))
+    while it.read():
+        pass
+    assert len(worked_out) == before and set(map(str, notes)) == {str(notes[0])}  # each look, as before any was read again
+    assert it.client.get("/api/bills").json()["totals"] != notes[0] and it.amounts() == [100.0 + n for n in range(12)]
+    assert len(worked_out) == before + 1
+
+
+def test_a_page_goes_before_the_next_old_bill(stored_before, monkeypatch):
+    from controller_inbox import pages_first
+
+    asked = []
+    monkeypatch.setattr(pages_first, "give_way", lambda: asked.append(1))
+    assert stored_before.read() == 12 and len(asked) >= 12
+
+
+@pytest.mark.parametrize("batch", [500, 5])
+def test_what_you_do_while_old_bills_are_read_again_stays(stored_before, monkeypatch, batch):
+    it = stored_before
+
+    def click():
+        services.mark_bill(it.store, it.settings, "bill1", "email", "done", TODAY)  # read, not saved yet
+        it.store.set_later("bill9", "2026-12-28")
+        it.store.set_trust("sender", "ar@x.example", "safe", source="you")
+
+    _during(monkeypatch, 4, click)
+    while it.read(batch=batch):
+        pass
+    assert it.store.is_done("bill1") and "bill9" in it.store.later_days() and it.amounts() == [100.0 + n for n in range(12)]
+    assert {item.status.value for item in it.store.get_email("bill1").actions} == {"done"}
+
+
+def test_closed_half_way_the_rest_is_read_at_the_next_start(stored_before, monkeypatch):
+    it = stored_before
+    assert it.read(batch=5) == 5
+    with monkeypatch.context() as patched:
+        _during(patched, 3, lambda: (_ for _ in ()).throw(KeyboardInterrupt))  # closed
+        with pytest.raises(KeyboardInterrupt):
+            it.read(batch=5)
+    assert it.amounts()[:5] == [100.0 + n for n in range(5)] and it.amounts()[5:] == [None] * 7
+    while it.read():
+        pass
+    assert it.amounts() == [100.0 + n for n in range(12)]
+
+
+def test_a_run_with_little_time_saves_what_it_read(stored_before):
+    """The start's reading of new mail gives it a few seconds (links.catch_up)."""
+    it = stored_before
+    assert it.read(until=time.monotonic()) == 1 and it.amounts()[:2] == [100.0, None]
+
+
+def test_one_that_cant_be_saved_takes_no_other_with_it(stored_before, monkeypatch):
+    it, real = stored_before, Store._file_keys
+    monkeypatch.setattr(Store, "_file_keys", lambda self, conn, email: 1 / 0 if email.id == "bill3" else real(self, conn, email))
+    while it.read():
+        pass
+    assert it.amounts() == [None if n == 3 else 100.0 + n for n in range(12)]
+
+
+def test_a_click_meanwhile_doesnt_have_them_saved_one_by_one(stored_before, monkeypatch):
+    from controller_inbox import teach
+
+    it, saves, real = stored_before, [], teach._saved_together
+    _during(monkeypatch, 4, lambda: it.store.set_trust("sender", "ar@x.example", "safe", source="you"))
+    monkeypatch.setattr(teach, "_saved_together", lambda store, emails, said: saves.append(len(emails)) or real(store, emails, said))
+    monkeypatch.setattr(it.store, "change_email", lambda *args: pytest.fail("saved alone"))
+    assert it.read() == 12
+    assert saves[:2] == [12, 12] and it.amounts() == [100.0 + n for n in range(12)]

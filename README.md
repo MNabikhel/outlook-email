@@ -628,6 +628,8 @@ src/controller_inbox/
   doctor.py         The self-check: `controller_inbox doctor`, or `CloseDesk --check`
   shared_folder.py  Two computers and one folder: the warning for a synced folder or network drive, the refusal while another has it open
   trouble.py        A full disk or a database in use, told from a file that can't be read and said in plain words
+  now_apart.py      An email read again that brings more bills than were listed from it: your mark stays with the one you
+                    saw, and the others are to pay
   sort_again.py     Sort my mail again: after an update, the mail an older version read is read as this one reads it,
                     from what is stored, keeping what you did with it (asked once on Today; a button in Settings)
   backups.py        A copy of the database once a day (the newest 7, in data/backups), Settings → Backups → Back up now,

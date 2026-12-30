@@ -19,7 +19,7 @@ from datetime import date, datetime
 from functools import wraps
 from typing import Any, TypeVar
 
-from controller_inbox import cost_codes, fraud, memo, sort_again, vision
+from controller_inbox import cost_codes, fraud, memo, now_apart, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
 from controller_inbox.classify import month_end
 from controller_inbox.clock import day_words, format_when
@@ -565,7 +565,7 @@ def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool, done_too: bool 
         if task.source not in ("invoice", "bionic"):
             return False
         named = bool(invoice.number) and re.search(rf"(?<![\w-]){re.escape(invoice.number)}(?![\w-])", task.title, re.I) is not None
-        asks = re.search(r"(?i)^(?:please\s+)?(?:code|enter|post|process|record|pay|book)\b", task.title) is not None
+        asks = now_apart.ASKS_TO_ENTER.search(task.title) is not None
         return asks and (named or (alone and re.search(r"(?i)\b(?:invoice|bill)\b", task.title) is not None))
 
     return [task.id for task in email.actions if (done_too or task.status != ActionStatus.DONE) and its(task)]

@@ -261,7 +261,7 @@ WHERE = {
     "pipeline.rescore_stored": "refile",
     "reading.apply_bionic_reading": "tool reads",
     "sort_again._one": "sort again",
-    "store.change_email": "bills", "teach.bills_read_again": "bills", "teach.refile": "teach",
+    "store.change_email": "bills", "teach.bills_read_again": "bills", "teach._saved_together": "bills", "teach.refile": "teach",
     "fraud.check_read": "read as fraud", "same_bill.answer": "two bills", "teach.pages_read": "pages read",
 }
 WRITES = {"upsert_email", "change_email", "rescore_stored", "refile_checked", "reassess_email", "_check_and_file"}

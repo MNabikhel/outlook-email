@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import math
 import re
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date
@@ -30,7 +31,7 @@ from controller_inbox import trouble
 from controller_inbox.actions import tasks_before
 from controller_inbox.extract import names_the_amount_due, own_due_days, own_numbers, parse_due_date, says_left_to_pay
 from controller_inbox.money import POINT, THREE_DECIMALS, fmt_money, parse_amount, with_thousandths
-from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, DocumentType, ExtractedFields
+from controller_inbox.models import TAUGHT_LISTS, ActionItem, ActionStatus, Changed, DocumentType, ExtractedFields
 from controller_inbox.patterns import when_used
 
 if TYPE_CHECKING:
@@ -877,7 +878,12 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
     merged.account_last4 = list(dict.fromkeys([*before.account_last4, *merged.account_last4]))
     merged.mentions_routing_or_account = before.mentions_routing_or_account or merged.mentions_routing_or_account
     merged.mentions_attachment = before.mentions_attachment or merged.mentions_attachment
-    if merged.payable is None and before.payable is not None and not before.payable_in_file and not merged.several and not before.several and not before.taught.get("total"):
+    told = None
+    if email.category == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
+        told = invoices.of_words(merged, email.subject, email.body_text, anchor)
+    if told is not None and told.several:
+        merged = told  # also where one of them was all that was read before
+    elif merged.payable is None and before.payable is not None and not before.payable_in_file and not merged.several and not before.several and not before.taught.get("total"):
         # What a bill in plain words says is owed, and by when (plain_bills.py): in its own text, which hasn't changed.
         owed = before.payable
         if money.with_commas(email.body_text) != email.body_text and (bill := plain_bills.in_mail(email.subject, email.body_text, colleague=False, as_of=anchor)):
@@ -885,8 +891,8 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
         merged.payable, merged.amount_unsure = owed, False
         merged.amounts = list(dict.fromkeys([owed, *merged.amounts]))[:8]
         merged.due_dates = merged.due_dates or list(before.due_dates)
-    elif email.category == DocumentType.AP_INVOICE and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments):
-        merged = invoices.of_words(merged, email.subject, email.body_text, anchor)
+    elif told is not None:
+        merged = told
     # The email's taught fields are its files' (what you showed beats what was learnt), put first in its lists.
     for field, entry in dict(merged.taught).items():
         if entry.get("value"):
@@ -898,12 +904,20 @@ def email_read_again(email: EmailRecord, anchor: date) -> ExtractedFields:
 FIGURES_VERSION = "14"
 
 
-def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
+# How many bills are read again before they are saved together, and for how long at most (seconds). Each save makes the pages
+# work everything out afresh: with one for every bill they never came to rest, and with none till the end, closing CloseDesk
+# meanwhile would lose it all.
+READ_TOGETHER, TOGETHER_FOR = 500, 20.0
+
+
+def bills_read_again(store: Store, settings, *, batch: int = READ_TOGETHER, until: float | None = None) -> int:
     """Bills stored by an older version get their numbers, totals and days due as this one reads them, from the text
     kept, ``batch`` at a time, oldest first; resumes where the last call stopped. Their tasks to enter them and their
-    summary say the same. How they were filed, and everything you did with them, stays; one held as possible payment
-    fraud is left as it is. Returns how many emails were looked at."""
-    from controller_inbox import fraud, payapp
+    summary say the same. How they were filed, and everything you did with them, stays (of an email that brings more bills
+    than were listed: now_apart.py); one held as possible payment fraud is left as it is. A page asked for meanwhile goes
+    first, and those read are saved in one go, by ``until`` (``time.monotonic``) if not all are. Returns how many emails were
+    looked at."""
+    from controller_inbox import fraud, pages_first, payapp
 
     def read(email: EmailRecord) -> bool:
         if fraud.attachments_locked(email):
@@ -920,15 +934,69 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
             "SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')) ORDER BY e.rowid LIMIT ?",
             (int(after) if version == FIGURES_VERSION and after.isdecimal() else 0, batch),
         ).fetchall()
-    for _rowid, email_id in rows:
+    stop = min(time.monotonic() + TOGETHER_FOR, until if until is not None else math.inf)
+    said = store.said_by_user()  # before any is read
+    looked: list[tuple[int, str]] = []
+    changed: list[EmailRecord] = []
+    for rowid, email_id in rows:
+        if looked and time.monotonic() >= stop:
+            break
+        pages_first.give_way()
+        looked.append((rowid, email_id))
         try:
-            email = store.change_email(email_id, read)
-            if email is not None:
-                payapp.settle(store, settings, email)
+            if (email := store.get_email(email_id)) is not None and read(email):
+                changed.append(email)
         except Exception as exc:
             trouble.in_one_email(email_id, exc)  # it stays as it was read, and the others are read again
-    store.set_state("figures_read", f"{FIGURES_VERSION}:{rows[-1][0] if rows else 'all'}")
-    return len(rows)
+    again = _saved_together(store, changed, said)
+    for _ in range(3):  # you clicked something meanwhile: read once more, and still saved in one go
+        if not again:
+            break
+        said, changed = store.said_by_user(), []
+        for email_id in again:
+            pages_first.give_way()
+            try:
+                if (email := store.get_email(email_id)) is not None and read(email):
+                    changed.append(email)
+            except Exception as exc:
+                trouble.in_one_email(email_id, exc)
+        again = _saved_together(store, changed, said)
+    for email_id in again:
+        pages_first.give_way()
+        try:
+            store.change_email(email_id, read)
+        except Exception as exc:
+            trouble.in_one_email(email_id, exc)
+    for email in store.get_emails([email_id for _rowid, email_id in looked]).values():
+        try:
+            payapp.settle(store, settings, email)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+    store.set_state("figures_read", f"{FIGURES_VERSION}:{looked[-1][0] if looked else 'all'}")
+    return len(looked)
+
+
+def _saved_together(store: Store, emails: list[EmailRecord], said: str) -> list[str]:
+    """Save emails that were read again in one go. Which are to be read once more, as they are now: those you did something
+    with meanwhile, and all of them when you said something of a sender or an email since ``said``."""
+    if not emails:
+        return []
+    with store.transaction() as conn:
+        if store.said_by_user(conn=conn) != said:
+            return [email.id for email in emails]
+        again = []
+        for email in emails:
+            conn.execute("SAVEPOINT one_email")
+            try:
+                store.upsert_email(email, conn=conn)
+            except Exception as exc:
+                conn.execute("ROLLBACK TO one_email")
+                if isinstance(exc, Changed):
+                    again.append(email.id)
+                else:
+                    trouble.in_one_email(email.id, exc)
+            conn.execute("RELEASE one_email")
+    return again
 
 
 def bill_read_again(store: Store, settings, email: EmailRecord) -> EmailRecord:
