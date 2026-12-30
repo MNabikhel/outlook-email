@@ -266,3 +266,27 @@ def test_a_message_stays_while_the_keys_are_on_it_though_the_pointer_left(site, 
     page.keyboard.press("Enter")
     page.wait_for_timeout(500)
     assert loaded.done_ids() == set()
+
+
+def test_a_reply_closed_comes_back_with_z_once_its_message_has_gone(site, page, loaded):
+    """Its words were gone for good with the message, and Draft reply started a new one."""
+    _ready(page, f"{site}/app/mail/{APPROVAL}")
+    text = page.locator(".draft .draft-text")
+    page.get_by_role("button", name="Draft reply").click()
+    page.wait_for_function("() => document.querySelector('.draft .draft-text')?.value")
+    text.fill("We accrued 42,000. Tom")
+    page.get_by_role("button", name="Close the draft").click()
+    page.locator(".toast", has_text="Reply draft closed.").get_by_role("button", name="Dismiss").click()
+    page.locator(".toast").wait_for(state="detached")
+    # An email marked done since: z takes back the last one first.
+    page.keyboard.press("e")
+    page.locator(".toast", has_text="Marked done").wait_for()
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Undone: Marked done").wait_for()
+    assert not text.count() and not loaded.done_ids()
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Undone: Reply draft closed: ").wait_for()
+    if page.locator(".rd").get_attribute("data-email") != APPROVAL:
+        page.goto(f"{site}/app/mail/{APPROVAL}")
+    text.wait_for()
+    assert text.input_value() == "We accrued 42,000. Tom"

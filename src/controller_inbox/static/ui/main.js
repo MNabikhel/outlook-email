@@ -5,7 +5,7 @@
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
-import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept, undoWith } from "./reader.js";
 import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -1949,6 +1949,9 @@ async function optimistic({ apply, revert, request, undo, message, short, item, 
     }
   }, undefined, short);
 }
+
+// A reply closed with its × comes back like what was marked done, for as long as the page is open.
+undoWith((said, act, subject) => undoable(said, async () => (act(), true), 10000, stop(`Reply draft closed: ${called(subject)}`)));
 
 /** An email changed here: read again when it is the one open, or still on its way (that answer may be from before). */
 function emailChanged(id) {

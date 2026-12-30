@@ -1081,14 +1081,18 @@ function replyBox(d, { open = false } = {}) {
   if (!box) {
     const left = kept(d.id, name);
     if (!left && !open) return null;
-    box = newReply(d.id, name, left || {});
+    box = newReply(d.id, name, left || {}, d.subject);
     replies.set(key, box);
   }
   box.hold(d.locked);
   return box;
 }
 
-function newReply(id, name, left) {
+// How a closed reply is brought back: the message's Undo, and in the workspace z as well, like Done (main.js).
+let offerUndo = (said, act) => toast(said, { action: "Undo", ms: 10000, onAction: act });
+export const undoWith = (offer) => (offerUndo = offer);
+
+function newReply(id, name, left, subject) {
   const key = `${name}:${id}`;
   const text = h("textarea", { class: "draft-text", rows: "8", "aria-label": "Reply draft" });
   const askFor = h("input", { type: "text", maxlength: "300", placeholder: "Optional: what should it say? (e.g. yes, Friday)", "aria-label": "What the reply should say" });
@@ -1124,9 +1128,9 @@ function newReply(id, name, left) {
     typed = true;
     changed();
   };
-  // Back where it belongs, when its email is the one shown.
+  // Back where it belongs, when its email is the one shown. Held as possible fraud since, that has a box of its own.
   const place = () => {
-    const head = document.querySelector(`.rd[data-email="${CSS.escape(id)}"] .rd-head`);
+    const head = document.querySelector(`.rd[data-email="${CSS.escape(id)}"]${name === "reply" ? ":not([data-locked])" : ""} .rd-head`);
     if (head) head.after(box);
   };
   const close = () => {
@@ -1138,13 +1142,13 @@ function newReply(id, name, left) {
     const start = view && [...view.querySelectorAll("button")].find((one) => one.textContent.trim() === "Draft reply");
     if (start) start.focus({ preventScroll: true });
     if (!text.value.trim()) return;
-    toast("Reply draft closed.", { action: "Undo", ms: 10000, onAction: () => {
+    offerUndo("Reply draft closed.", () => {
       // Another one started since goes the same way, with its own Undo.
       if (replies.has(key)) replies.get(key).shut();
       replies.set(key, box);
       changed();
       place();
-    } });
+    }, subject);
   };
 
   const box = h(
@@ -1307,7 +1311,7 @@ export function emailView(d, ctx) {
   const wrote = d.paying.some((bill) => bill.said.length || bill.hold || bill.ok || bill.wrote || bill.credit);
   return h(
     "article",
-    { class: "rd", dataset: { email: d.id } },
+    { class: "rd", dataset: d.locked ? { email: d.id, locked: "" } : { email: d.id } },
     toolbar(d, ctx),
     h(
       "div",
