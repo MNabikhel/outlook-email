@@ -310,6 +310,10 @@ def test_on_a_phone_the_keys_are_never_behind_the_sum_and_the_page_to_print_can_
     _run_of(page, 100)
     page.goto(url + "/pay-run/1")
     assert page.locator("tbody td b").first.bounding_box()["height"] < 45 and not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
+    # Each amount is in sight without a move sideways, beside its own vendor.
+    for row in page.locator("tbody tr").all():
+        vendor, amount = row.locator("td b").first.bounding_box(), row.locator("td.num").bounding_box()
+        assert amount["x"] >= vendor["x"] + vendor["width"] and amount["x"] + amount["width"] <= 360 and abs(amount["y"] - row.bounding_box()["y"]) < 8
 
 
 @pytest.mark.parametrize("answer", ["saved", "refused"])

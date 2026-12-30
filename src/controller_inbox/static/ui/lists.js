@@ -73,6 +73,18 @@ export const startsWords = (text, words) =>
     })
   );
 
+/** Over a group of bills: which it is and what it adds up to, in lines short enough for the narrowest list, so that no
+    amount is cut ("+ CA$12,345,6…"): a sum that has no room in a line starts the next. */
+function headed(group) {
+  const lines = [""];
+  [...(group.totals.length ? [`${group.label} ·`] : [group.label]), ...group.totals.map((sum, i) => (i < group.totals.length - 1 ? `${sum} +` : sum))].forEach((part) => {
+    const on = lines.at(-1);
+    if (on && on.length + part.length >= 30) lines.push(part);
+    else lines[lines.length - 1] = on ? `${on} ${part}` : part;
+  });
+  return lines.join("\n");
+}
+
 const asMail = (listKey) => (d) => ({ key: d.id, emailId: d.id, kind: "mail", data: d, text: mailText(d), done: Boolean(d.done), listKey });
 
 /** What a list key ("today", "folder:important", "search:acme", "tasks:open", ...) means. */
@@ -190,7 +202,7 @@ export function listSpec(key) {
       items: (data) =>
         [
           ...data.held.map((d) => ({ ...d, group: "held", heading: "Do not pay" })),
-          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "", run: (data.in_runs || {})[`${d.id}#${d.key || ""}`] || 0, heading: [group.label, group.totals.join(" + ")].filter(Boolean).join(" · ") }))),
+          ...data.groups.flatMap((group) => group.bills.map((d) => ({ ...d, warned: d.warned ? data.warned : "", run: (data.in_runs || {})[`${d.id}#${d.key || ""}`] || 0, heading: headed(group) }))),
         ].map((d) => ({
           key: `${d.id}#${d.key || ""}`,
           emailId: d.id,
@@ -544,6 +556,7 @@ export function rowEl(item, spec, { selected, open, onDone, onNotBill }) {
       id: rowId(item.key),
       // ``heading``: a bill's group and what it adds up to, drawn over the first row of the group (app.css).
       dataset: d.heading ? { key: item.key, heading: d.heading } : { key: item.key },
+      style: d.heading?.includes("\n") ? `--head-lines: ${d.heading.split("\n").length}` : null,
       role: "option",
       "aria-selected": selected ? "true" : "false",
     },

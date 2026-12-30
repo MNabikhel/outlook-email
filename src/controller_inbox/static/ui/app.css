@@ -1234,7 +1234,7 @@ mark { background: color-mix(in srgb, var(--imp-high) 35%, transparent); color: 
 .page-inner { max-width: 940px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
 .page-inner.narrow { max-width: 720px; }
 .kicker { margin: 0; font-size: calc(13px * var(--size)); font-weight: 600; color: var(--muted); }
-.page-title { margin: 0; font-size: calc(22px * var(--size)); line-height: 1.3; font-weight: 650; letter-spacing: -0.015em; text-wrap: balance; }
+.page-title { margin: 0; font-size: calc(22px * var(--size)); line-height: 1.3; font-weight: 650; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: break-word; }
 .lede { margin: -4px 0 0; color: var(--text-2); max-width: 70ch; }
 /* A model that fits this computer better than the one answering (Today, Settings): loaded only on the user's click. */
 /* After an update, whether to sort the mail again (Today): a quiet line, not a warning. */
@@ -2050,10 +2050,10 @@ dialog.update-ask progress { width: 100%; }
 /* Over the first bill of each group: which it is and what it adds up to. Drawn from the row itself, so the keys, the
    chosen row and a filtered or shortened list need nothing for it. */
 .kind-bill { --head-h: 0px; flex-wrap: wrap; }
-.kind-bill:is(:nth-child(1 of .in-held), :nth-child(1 of .in-overdue), :nth-child(1 of .in-this_week), :nth-child(1 of .in-next_week), :nth-child(1 of .in-after), :nth-child(1 of .in-undated), :nth-child(1 of .in-hold), :nth-child(1 of .in-old)) { --head-h: calc(28px * var(--size)); }
+.kind-bill:is(:nth-child(1 of .in-held), :nth-child(1 of .in-overdue), :nth-child(1 of .in-this_week), :nth-child(1 of .in-next_week), :nth-child(1 of .in-after), :nth-child(1 of .in-undated), :nth-child(1 of .in-hold), :nth-child(1 of .in-old)) { --head-h: calc((8px + 20px * var(--head-lines, 1)) * var(--size)); }
 .kind-bill:is(:nth-child(1 of .in-held), :nth-child(1 of .in-overdue), :nth-child(1 of .in-this_week), :nth-child(1 of .in-next_week), :nth-child(1 of .in-after), :nth-child(1 of .in-undated), :nth-child(1 of .in-hold), :nth-child(1 of .in-old))::after {
   content: attr(data-heading); order: -1; flex: 0 0 100%; box-sizing: border-box; height: var(--head-h); padding: 0 14px;
-  line-height: calc(var(--head-h) - 1px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  line-height: calc((var(--head-h) - 1px) / var(--head-lines, 1)); overflow: hidden; text-overflow: ellipsis; white-space: pre;
   border-bottom: 1px solid var(--border); background: var(--surface-2);
   font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums;
 }

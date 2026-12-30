@@ -63,3 +63,34 @@ def test_the_amounts_are_whole_in_the_classic_table(filled, ours, page, size):  
             assert not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1"), width
             # The columns beside it still hold their own words.
             assert page.evaluate("[...document.querySelectorAll('table.bills td.words')].filter((el) => el.scrollWidth > el.clientWidth + 1).length") == 0, width
+
+
+def test_several_currencies_are_whole_over_the_list_and_in_the_title(filled, ours, page):  # noqa: F811
+    """What a week adds up to stands over its bills in the list: "+ CA$12,345,6…" would be another amount."""
+    now = datetime.now(ours.tz)
+    for number, amount, days in (("CA-1", "CA$12,345,678.90", -3), ("KW-1", "KWD 1,234,567.500", -2), ("GB-1", "£1,250,000.00", 25), ("EU-1", "€205,222,333.49", 1)):
+        process_message(
+            RawMessage(id=number, subject=f"Invoice {number}", sender_name=f"Vendor {number}", sender_email=f"ar@{number.lower()}.example", received_at=now - timedelta(days=5),
+                       body_text=f"Invoice number: {number}\nTotal due: {amount}\nDue date: {now + timedelta(days=days):%m/%d/%Y}", body_preview="", has_attachments=False, internet_message_id=f"<{number}@x>"),
+            filled, ours, now=now,
+        )
+    # A row draws what is over it (::after): the same words in the same letters, measured beside it.
+    cut = """() => [...document.querySelectorAll('.kind-bill')].filter((row) => getComputedStyle(row, '::after').content.startsWith('"')).map((row) => {
+      const drawn = getComputedStyle(row, '::after'), copy = document.createElement('div');
+      for (const name of ['font', 'fontVariantNumeric', 'padding', 'lineHeight', 'whiteSpace', 'boxSizing']) copy.style[name] = drawn[name];
+      Object.assign(copy.style, { position: 'absolute', left: 0, top: 0, width: 'max-content' });
+      copy.textContent = row.dataset.heading; document.body.append(copy);
+      const need = [copy.offsetWidth, copy.offsetHeight]; copy.remove();
+      return [row.dataset.heading, need[0] - parseFloat(drawn.width), need[1] - parseFloat(drawn.height)];
+    }).filter(([, wide, high]) => wide > 1 || high > 1)"""
+    title = "() => [...document.querySelectorAll('.page-title, .bills-total')].filter((el) => el.checkVisibility() && el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent)"
+    for size in ("normal", "larger"):
+        appearance.save(filled, text_size=size)
+        with serving(web.create_app(ours, filled)) as base:
+            page.goto(f"{base}/app/bills")
+            page.wait_for_selector(".kind-bill")
+            for width in (1440, 1100, 920, 901, 390):
+                page.set_viewport_size({"width": width, "height": 900})
+                assert page.evaluate("getComputedStyle(document.querySelector('.kind-bill'), '::after').content") != "none"
+                assert page.evaluate(cut) == [], (size, width)
+                assert page.evaluate(title) == [], (size, width)
