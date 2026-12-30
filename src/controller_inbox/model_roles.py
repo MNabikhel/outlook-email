@@ -47,9 +47,9 @@ def chat_row(status: ModelStatus) -> dict:
         context = f" with {token_context(status.context_length)}" if status.context_length else ""
         row["status"] = f"Loaded{context}."
     elif status.reachable:
-        row["status"] = "No model loaded: load one in LM Studio (Qwen3.5 9B)."
+        row["status"] = "No model loaded: answers come from looking things up."
     else:
-        row["status"] = "LM Studio's server isn't answering: answers come from looking things up."
+        row["status"] = "Not running: answers come from looking things up."
     return row
 
 

@@ -8,7 +8,7 @@ import pytest
 
 from controller_inbox import bills, fraud, later, services, today
 from controller_inbox.digest import FOCUS_LIMIT, build_digest
-from controller_inbox.models import RawMessage
+from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.store import Store
 from helpers import unwatched
@@ -52,7 +52,7 @@ def new_mail(store, settings, name="late", body="Could you send me the signed le
 
 def test_today_counts_the_whole_list_and_the_digest_keeps_its_seven(stand, loaded, settings, as_of_now):
     found = stand()
-    assert found["line"] == "13 left today. 1 is held as possible payment fraud."
+    assert found["line"] == "13 left on today's list. 1 is held as possible payment fraud."
     assert (found["left"], found["total"], found["dealt_with"], found["finished"]) == (13, 13, 0, False)
     assert len(rows(loaded, settings)) == 13
     saved = build_digest(loaded, as_of=DAY, generated_at=as_of_now, tz=settings.tz)
@@ -62,11 +62,11 @@ def test_today_counts_the_whole_list_and_the_digest_keeps_its_seven(stand, loade
 def test_an_email_due_later_this_week_counts_when_it_is_new_and_on_its_day(store, settings):
     new_mail(store, settings, "pbc", "Please send the PBC list by Friday, September 25, 2026.", datetime(2026, 9, 21, 15, tzinfo=timezone.utc))
     said = lambda on: today.board(store, settings, on, services.digest_now(store, settings, on, whole=True))  # noqa: E731
-    assert said(DAY)["line"].startswith("1 left today.")
+    assert said(DAY)["line"].startswith("1 left on today's list.")
     assert said(date(2026, 9, 24))["line"] == "Nothing needs you today. 1 is due in the next 7 days."
     assert "pbc" in rows(store, settings, date(2026, 9, 24)), "still on the list"
-    assert said(date(2026, 9, 25))["line"].startswith("1 left today.")
-    assert said(date(2026, 9, 28))["line"] == "1 left today. 1 is overdue."
+    assert said(date(2026, 9, 25))["line"].startswith("1 left on today's list.")
+    assert said(date(2026, 9, 28))["line"] == "1 left on today's list. 1 is overdue."
 
 
 def test_an_undated_request_from_days_ago_is_named_and_does_not_keep_the_day_open(store, settings):
@@ -173,14 +173,14 @@ def test_the_day_is_done_when_nothing_is_left_and_undo_takes_that_back(stand, lo
     found = stand()
     assert found["finished"] and found["lead"] == "That's today done." and "12 dealt with, 1 put away." in found["rest"]
     loaded.set_done("demo-inv-10482", False)
-    assert stand()["lead"] == "1 left today."
+    assert stand()["lead"] == "1 left on today's list."
     loaded.set_done("demo-inv-10482", True)
     assert stand()["finished"]
     new_mail(loaded, settings)
     loaded.set_state("sample", "")
     assert stand()["lead"] == "New since you finished: 1."
     today.needs_me(loaded, "demo-newsletter", True, DAY)
-    assert stand()["lead"] == "2 left today.", "asked for, not new"
+    assert stand()["lead"] == "2 left on today's list.", "asked for, not new"
 
 
 def test_a_day_done_says_first_what_is_still_held(stand, loaded, settings, tick):
@@ -354,7 +354,7 @@ def test_the_workspace_says_what_a_tick_did_and_lists_every_row(client, loaded):
 
 def test_classic_today_does_it_all_without_a_script(client, loaded):
     page = client.get("/").text
-    assert "13 left today." in page and "and 6 more after these" in page and "18 came in since Mon Sep 21: 13 need you, 5 filed." in page
+    assert "13 left on today&#39;s list." in page and "and 6 more after these" in page and "18 came in since Mon Sep 21: 13 need you, 5 filed." in page
     assert page.count('class="focus-item') == 13
     same = {"origin": "http://testserver"}
     ids = client.get("/api/focus", headers={"X-CloseDesk": "1"}).json()["today"]["came_in"]["closable"]
@@ -389,7 +389,7 @@ def test_today_opens_when_the_day_cannot_be_written_down(stand, loaded, monkeypa
         raise sqlite3.OperationalError("database or disk is full")
 
     monkeypatch.setattr(loaded, "set_state", full)
-    assert stand()["line"].startswith("13 left today.")
+    assert stand()["line"].startswith("13 left on today's list.")
 
 
 def test_a_held_email_whose_task_is_ticked_is_named_and_not_counted_as_dealt_with(stand, loaded, settings, tick):
@@ -397,7 +397,7 @@ def test_a_held_email_whose_task_is_ticked_is_named_and_not_counted_as_dealt_wit
     for action in _open(loaded, "demo-bec-wire"):
         tick(action.id)
     found = stand()
-    assert found["line"] == "12 left today. 1 more is held as possible payment fraud." and found["dealt_with"] == 0
+    assert found["line"] == "12 left on today's list. 1 more is held as possible payment fraud." and found["dealt_with"] == 0
     clear(loaded, settings)
     assert stand()["line"] == "That's today done, but 1 email is still held as possible payment fraud. 12 dealt with."
 
@@ -406,3 +406,27 @@ def test_what_is_held_on_the_list_and_off_it_is_said_once():
     from controller_inbox.today import first_line
 
     assert first_line(12, held=1, held_off=1)[1] == "2 are held as possible payment fraud."
+
+
+def test_mail_with_a_file_that_could_not_be_read_is_not_marked_done_with_the_others(store, settings):
+    """An office scanner's email with a damaged scan may be a bill: Informational's button took it with the newsletters."""
+    now = datetime(2026, 9, 22, 13, 0, tzinfo=timezone.utc)
+
+    def mail(id, subject, body, sender, days, files=()):
+        process_message(RawMessage(
+            id=id, subject=subject, sender_name=sender.split("@")[0], sender_email=sender, received_at=now - timedelta(days=days),
+            body_text=body, body_preview="", has_attachments=bool(files), attachments=list(files), internet_message_id=f"<{id}@x>",
+        ), store, settings, now=now)
+
+    scan = [RawAttachment(id="x", filename="scan.pdf", content_type="application/pdf", size_bytes=9, content=b"%PDF-broken")]
+    for age, days in (("old", 20), ("new", 0)):
+        mail(f"news-{age}", "Weekly newsletter", "Our weekly news. Unsubscribe.", "news@press.example", days)
+        mail(f"scan-{age}", "Scan", "", "scan@ourco.example", days, scan)
+    ids = [email.id for email in store.list_emails(limit=-1)]
+    assert {store.get_email(one).folder for one in ids} == {"informational"}
+    came = today.board(store, settings, now.date(), services.digest_now(store, settings, now.date(), whole=True))["came_in"]
+    assert "scan-new" in {item["id"] for item in came["filed"]} and "scan-new" not in came["closable"]
+    assert "a file that couldn't be read" in came["kept_said"]
+    # A folder's list is read without what the files say: that one couldn't be read is still known, and so it is once read.
+    assert today.closable(store, store.list_emails(folder="informational", brief=True)) == {"news-new", "news-old"}
+    assert sorted(today.mark_filed_done(store, settings, now.date(), ids, folder=True)) == ["news-new", "news-old"]

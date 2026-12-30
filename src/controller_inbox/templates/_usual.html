@@ -1,0 +1,2 @@
+{# The earlier bills that an amount is well away from (usual.py), each a link to its email. #}
+{% macro earlier_bills(unusual) %}<ul class="usual-bills">{% for one in unusual.earlier %}<li><span>{{ one.day_label }}</span> <a href="/inbox/{{ one.id }}">{{ one.number or "No number" }}</a> <span>{{ one.amount_label }}</span></li>{% endfor %}{% if unusual.more %}<li>and {{ unusual.more }} more</li>{% endif %}</ul>{% endmacro %}

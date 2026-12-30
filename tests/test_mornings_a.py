@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi.testclient import TestClient
@@ -61,7 +63,7 @@ def test_the_bills_page_says_whose_each_bill_is_once_two_customers_are_billed(st
     _waste(store, settings, DENTAL)
     found = bills.board(store, settings, TODAY)
     assert sorted(bill["billed_to"] for group in found["groups"] for bill in group["bills"]) == [BAKERY, DENTAL]
-    assert "billed_to\r\n" in bills.as_csv(found) and f",{DENTAL}\r\n" in bills.as_csv(found)
+    assert sorted(row["billed_to"] for row in csv.DictReader(io.StringIO(bills.as_csv(found).lstrip("\ufeff")))) == [BAKERY, DENTAL]
 
 
 def test_the_chat_says_what_is_to_pay_for_one_customer(store, settings, monkeypatch):

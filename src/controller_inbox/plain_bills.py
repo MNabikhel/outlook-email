@@ -29,8 +29,9 @@ _MARK = r"(?:USD\s?\$?|US\$|\$)\s?"
 _NUMBER = r"\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}(?:\.\d\d)?"
 # Rupees, lakhs and all ("Rs. 1,20,000"), and rand and ringgit with their cents ("R 4,500.00"): the mark is read with the
 # figure, so that no part of one is taken for the sum.
+# Sums in thousandths ("KWD 10.125") as ``money.with_thousandths`` writes them.
 _MARKED = (
-    r"(?:(?-i:(?<![A-Za-z])Rs\.?|₹)\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|" + _NUMBER + r")|"
+    r"(?:(?:(?-i:" + "|".join(money.THREE_DECIMALS) + r")\s?)?\d{1,15}" + money.POINT + r"\d{3}|(?-i:(?<![A-Za-z])Rs\.?|₹)\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|" + _NUMBER + r")|"
     r"(?<![A-Za-z])INR\s?(?:\d{1,2}(?:,\d{2}){1,6},\d{3}(?:\.\d\d)?|\d{1,3}(?:,\d{3})+(?:\.\d\d)?|\d{1,7}\.\d\d)|"
     r"(?-i:(?<![A-Za-z0-9.])(?:RM|R))[ \u00a0]?(?:\d{1,3}(?:,\d{3})+|\d{2,7})\.\d\d)"
 )
@@ -120,6 +121,8 @@ _OF_AN_ORDER = when_used(r"\border\s+total\b|\bpro[\s-]?forma\s+(?:is\s+)?(?:att
 
 
 def _value(raw: str) -> float:
+    if money.POINT in raw:
+        return round(float(money.parse_amount(raw) or 0), 3)
     return round(float(re.sub(r"[^\d.]", "", re.sub(r"^\D+", "", raw))), 2)  # the point of "Rs." is no decimal point
 
 
@@ -239,14 +242,33 @@ def _with_its_fee(text: str, called: set[float], ask: float) -> bool:
     return round(ask - owed, 2) in {_value(found.group("sum")) for found in _EVERY_SUM.finditer(text)}
 
 
+# "The remaining balance on your $1,000.00 invoice is $600.00": the first sum only says which invoice it is.
+THAT_INVOICE = when_used(
+    r"\b(balance)\s+(?:on|of|for|from|against)\s+(?:your|the|our|this)\s+(?:original\s+)?"
+    r"(?:(?P<a>[$\u20ac\u00a3]\s?\d[\d,.]{0,14})\s+(?:invoice|bill)|(?:invoice|bill)\s+(?:of|for)\s+(?P<b>[$\u20ac\u00a3]\s?\d[\d,.]{0,14}))(?=\s+(?:is|comes\s+to|stands\s+at)\s+(?:now\s+|still\s+)?[$\u20ac\u00a3]\s?\d)",
+    re.IGNORECASE,
+)
+
+
 def amount_owed(text: str) -> float | None:
     """What a text says is owed: the sum it calls so, else its total, else the only sum in it. None when two could be meant."""
     return amount_said(text)[0]
 
 
 def amount_said(text: str) -> tuple[float | None, str]:
-    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is)."""
-    whole = money.with_commas(_straight(text)[:MOST])
+    """The amount owed, and how it is known: "owed" (it is called so), "total", or "only" (the only sum there is). None for
+    what may be only a part of a sum ("Total: 24 960.00")."""
+    from controller_inbox.bills_in_blocks import rows_written_out, without_their_headings
+
+    amount, how = _amount_said(without_their_headings(text))
+    if amount is None and (rows := rows_written_out(text)) != text:
+        amount, how = _amount_said(rows)
+    cut = money.cut_sums(money.with_commas(_straight(text)[:MOST]))
+    return (None, "") if amount in cut or (len(cut) > 1 and how != "owed") else (amount, how)
+
+
+def _amount_said(text: str) -> tuple[float | None, str]:
+    whole = THAT_INVOICE.sub(r"\1", money.with_commas(_straight(text)[:MOST]))
     texts = [whole, _joined(whole)] if "\n" in whole else [whole]
 
     def some(*patterns: re.Pattern[str]) -> list[float]:
@@ -438,7 +460,7 @@ _ASKS_FOR_MONEY = when_used(r"\b(?:pay|paid|(?<!you )checks?|cheques?|payment|ba
 class PlainBill:
     """A bill that is only said: what is owed, and whether it is a statement or a reminder of one."""
 
-    amount: float
+    amount: float | None  # None for a total of which only a part may be read ("Total: $24 960.00")
     reminds: bool = False
     due: str = ""  # the day it is wanted by, when asked_sums.py read it, with the number it goes by
     number: str = ""
@@ -583,8 +605,8 @@ def no_bill_yet(own: str) -> bool:
     return bool(_AUDITORS.search(text)) or not _NAMES_A_BILL.search(text)
 
 
-# "Balance: $145.00" on a line of its own: a bill's, also over "leave us a review".
-_SUM_LINE = when_used(r"^[^\S\n]*(?:total\s+)?(?:balance|(?:amount|balance|total)\s+due)\b[^:\n$]{0,20}:[^\S\n]*\$\s?\d", re.IGNORECASE | re.MULTILINE)
+# "Balance: $145.00" on a line of its own, "Please pay this amount: $813.13": a bill's, also over "leave us a review".
+_SUM_LINE = when_used(r"^[^\S\n]*(?:please\s+pay\s+this\s+amount|(?:total\s+)?balance|(?:total\s+)?(?:amount|balance|total)\s+due)\b[^:\n$]{0,20}:[^\S\n]*\$\s?\d", re.IGNORECASE | re.MULTILINE)
 
 
 # "The deposit is paid, the balance of X is due": what is paid is the deposit, and the balance is still a bill.
@@ -625,6 +647,15 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
     amount, how = amount_said(text)
     if amount is None and re.search(r"\$\s?\d", subject):
         amount, how = amount_said(subject)
+    if amount is None and _A_PREMIUM.search(subject):
+        amount, how = amount_said(f"{subject}\n{text}")  # "Your premium is due", over "Minimum due: $612.00"
+    if amount is None and as_of and (asked or _wants_paying(text)):
+        from controller_inbox.bills_in_blocks import told_apart
+
+        if rows := told_apart(own, as_of):  # "Please pay these:" over a table of invoices that writes no "$"
+            return PlainBill(round(sum(row.amount for row in rows), 3), reminds(subject, own), min((row.due for row in rows if row.due), default=None), several=len(rows))
+    if amount is None and (asked or _wants_paying(text)) and money.cut_sums(money.with_commas(text)):
+        return PlainBill(None, reminds(subject, own))
     if amount is None or (how == "only" and _YOUR_CHOICE.search(said) and not _WORK_DONE.search(text)) or not (asked or _wants_paying(text, how)):
         return None
     return PlainBill(amount, reminds(subject, own))
@@ -694,7 +725,7 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
     wanted = said and mail_asks.wants_it_paid(subject, text, own)
     if said and not wanted and not asked_sums.leaves_it_to_you(own):
         return None
-    under = re.sub(r"(?im)^\W*(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b[^\n]*$", "", under)
+    under = re.sub(r"(?im)^\W{0,200}(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b[^\n]*$", "", under)
     subject, under = re.sub(r"(?i)^(?:\W*(?:fwd?|fw)\s*:)+\s*", "", subject), own_words(under)
     return (of_mail(subject, under, asked=wanted, as_of=as_of) if wanted or not said else None) or _asked(subject, under, as_of)
 
@@ -702,10 +733,13 @@ def in_mail(subject: str, body: str, *, colleague: bool, as_of: date | None = No
 def with_bill(fields: ExtractedFields, bill: PlainBill, own: str, *, as_of: date) -> ExtractedFields:
     """An email's fields with the sum it says is owed, unless its papers or you say another, and the day it wants it by."""
     if not fields.taught.get("total") and (bill.laid_out or fields.payable is None or not fields.invoice_numbers):
+        if bill.amount is None:
+            return replace(fields, payable=None, amount_unsure=True)
         others = [amount for amount in fields.amounts if amount != bill.amount]
+        amounts = others if others and bill.several and not bill.laid_out else [bill.amount, *others]  # what several come to is printed nowhere
         from controller_inbox import part_payments
 
-        fields = replace(part_payments.marked(fields, bill.amount), payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=[bill.amount, *others][:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
+        fields = replace(part_payments.marked(fields, bill.amount), payable=bill.amount, payable_in_file=False, amount_unsure=False, amounts=amounts[:8], not_owed=[amount for amount in fields.not_owed if amount != bill.amount], several=bill.several)
     if bill.number and not fields.invoice_numbers:
         fields = replace(fields, invoice_numbers=[bill.number])
     if bill.due and not fields.taught.get("due_date"):

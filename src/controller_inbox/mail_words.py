@@ -29,6 +29,7 @@ _WRAPPED = when_used(r"(?m)^(?P<line>[^\n]{58,}[^\s.!?:;])[ \t]*\n(?=[ \t]*(?![-
 _REST = r"(?:[^.?!\n]|\.(?=\d))"
 
 
+@lru_cache(maxsize=16)  # one email is asked many things, each of the same words
 def unwrap(text: str) -> str:
     """The text with the line breaks a mail program put into its sentences taken out."""
     return _WRAPPED.sub(lambda match: match.group("line") + " ", text or "")
@@ -377,6 +378,8 @@ _IF_THEN_SEND = when_used(
 )
 
 
+# Asked of the same few sentences for how an email is filed, scored and what its tasks are: the last ones are kept.
+@lru_cache(maxsize=128)
 def asks_for_something(sentence: str) -> bool:
     """Whether a sentence asks the reader to do a piece of work: "please book the entry", "go ahead and post it", "I need
     the lease schedule". Not a courtesy ("please find attached", "if you have any questions, please call")."""
@@ -810,7 +813,7 @@ _A_STATEMENT = when_used(r"(?:[a-z]+\s+)?statement(?:\s+of\s+account)?", re.IGNO
 _MAY_BE_A_CHOICE = when_used(r"[\s*=|<>~-]{0,20}(?-i:[Pp]aid)\s+(?i:(?:by|with|via)\s+(?:check|cheque|cash|(?:(?:credit|debit)\s+)?card))[\s.]*")
 
 
-def _stamp_line(text: str) -> tuple[str, bool]:
+def stamp_line(text: str) -> tuple[str, bool]:
     """The line of a bill that says it is paid, and whether it may only be a choice of how to pay; ("", False) for none."""
     lines = [line for line in (line.strip() for line in (text or "")[:60_000].split("\n")) if line and len(line) <= 200]
     a_list = any(_A_STATEMENT.fullmatch(line) for line in lines)
@@ -856,14 +859,17 @@ def stamped_paid(text: str) -> bool:
     """Whether a bill is stamped as paid: "PAID", "PAID IN FULL", or "Paid by" a card, check or bank payment, on a line
     of its own under the total or over it (a stamp is often read before what it is stamped across). Not when a balance
     other than the whole is printed, or the line above is about a deposit or an earlier bill. A statement's "PAID" is
-    one of its rows', and counts only as a stamp under its total that says how it was paid."""
-    said, unsure = _stamp_line(text)
-    return bool(said) and not unsure
+    one of its rows', and counts only as a stamp under its total that says how it was paid. Nor when several invoices are
+    written out and it stands under some of them alone."""
+    from controller_inbox import bills_in_blocks
+
+    said, unsure = stamp_line(text)
+    return bool(said) and not unsure and not bills_in_blocks.paid_alone(text)
 
 
 def may_be_paid(text: str) -> str:
     """The line of a bill that may say it is paid, or may be how to pay it ("Paid by check"); else ""."""
-    said, unsure = _stamp_line(text)
+    said, unsure = stamp_line(text)
     return said if unsure else ""
 
 
@@ -954,6 +960,28 @@ _PAY_US = when_used(
     re.IGNORECASE,
 )
 _A_SUM = when_used(r"[$€£]\s?" + _NOT_ZERO)
+
+
+# "Pay this amount: $418.20", "Total to pay $418.20", "Rechnungsbetrag EUR 1.234,00", "Net à payer : 1 234,00 €": the sum a bill asks for by a
+# name that no quote or order uses, so it is a bill though it never says "invoice".
+_IN_MONEY = r"(?:(?:[A-Z]{0,3}[$€£]|(?<![A-Z])(?:USD|EUR|GBP|CAD|CHF))\s?" + _NOT_ZERO + r"|(?!0+[.,]0+(?!\d))\d{1,3}(?:[., \u00a0\u202f]?\d{3}){0,4}(?:[.,]\d\d)?\s?(?:€|(?:EUR|CHF|USD|GBP|CAD)\b))"
+# Paid already, taken by itself, or on a paper of another kind: a receipt, a payslip, an offer, an order. In English these are
+# told by their own rules. Read with and without its accents ("Payé le 3 septembre"); "noch nicht bezahlt" and "muss bezahlt werden" say the opposite.
+_NOT_TO_PAY = (
+    r"(?<!nicht )\bbezahlt\b(?! werden)|\b(?:beglichen|abgebucht|eingezogen|lastschrift|quittung|kassenbon|(?:lohn|gehalts|entgelt)abrechnung|angebot|(?:bestell|auftrags)best[äa]e?tigung)\b|"
+    r"(?<!non )(?<!pas )(?<![êe]tre )\b(?:(?:pay|r[ée]gl|acquitt|pr[ée]lev)[ée]s?|(?:r[ée]gl|acquitt|pr[ée]lev)[ée]es?|pay[ée]es?\s+(?:le|par))\b(?!\s+avant)|\b(?:pr[ée]l[èe]vement|re[çc]u|devis|bulletin\s+de\s+paie)\b|"
+    r"(?<!no )(?<!ser )\b(?:pagad[oa]|cobrad[oa])\b|\b(?:domiciliad[oa]|recibo|presupuesto|n[óo]mina)\b|(?<!non )(?<!essere )\bpagat[oa]\b|\b(?:ricevuta|preventivo|busta\s+paga)\b|(?<!niet )\bbetaald\b(?! worden)|\b(?:offerte|loonstrook|kassabon)\b|"
+    r"(?:^|\n)[ \t]*(?:your[ \t]+|sales[ \t]+|cash[ \t]+)?receipt\b(?![ \t]+of\b)|"
+    # What is bought or worked for, and not billed: a shop's basket, an order form, a timesheet, an order paid by card.
+    r"\b(?:your|shopping)\s+(?:cart|basket|checkout)\b|\bcheck\s?out\s+now\b|(?:^|\n)[ \t]*(?:(?:weekly|signed)[ \t]+)?(?:order\s+form|time\s?sheet)\b|"
+    r"\b(?:vielen\s+)?dank\s+f[\u00fcu]e?r\s+(?:ihre|deine)\s+bestellung\b|\bzahlungsart\s*:\s*(?:kreditkarte|paypal)|\bgracias\s+por\s+(?:su|tu)\s+(?:pedido|compra)\b|\bpago\s+con\s+tarjeta\b"
+)
+SUM_TO_PAY = when_used(
+    r"\A(?![\s\S]{0,12000}?(?:" + _NOT_TO_PAY + r"))[\s\S]{0,12000}?"
+    r"\b(?:pay\s+this\s+amount|(?:total|amount|sum)\s+to\s+pay|rechnungsbetrag|zahlbetrag|zu\s+zahlen(?:der\s+(?:gesamt)?betrag)?|(?:montant|net|total|somme|solde)\s+(?:ttc\s+)?[àa]\s+payer|"
+    r"(?:total|importe|saldo)\s+a\s+pagar|(?:totale|importo)\s+da\s+pagare|(?:totaal\s+)?te\s+(?:betalen|voldoen))(?:\s+(?:is|von))?[\s:|=-]{0,20}" + _IN_MONEY + r"(?![\d.,]{0,20}\s?\?)",
+    re.IGNORECASE,
+)
 
 
 def asks_to_be_paid(own: str) -> bool:
@@ -1197,6 +1225,8 @@ def _asks_when(part: str) -> bool:
                 or ("?" in part or re.search(_KNOW_IF, part, re.IGNORECASE)) and _ASKED_OF_A_NUMBER.search(part))
 
 
+# Asked several times of the email being read, and for each bill read of the vendor's mail that brought no file.
+@lru_cache(maxsize=32)
 def asks_when_paid(subject: str, own: str) -> bool:
     """Whether the email asks when an invoice will be paid, or if it has been: "When can we expect payment?", "Could you
     let me know the status of payment?", "any news on this one?" under "Invoice 2231"."""
@@ -1450,7 +1480,7 @@ _WENT_THROUGH = (
 _BEHIND = when_used(
     r"\b" + _THING + r"\b" + _REST + r"{0,80}?\b(?:has|have|was|were|is|are|been)\s+(?:(?:been|now|successfully|already|all)\s+){0,3}" + _WENT_THROUGH + r"\b|"
     r"\b" + _THING + r"\s+(?:(?:successfully|now)\s+)?(?:processed|completed?|confirmation|accepted|submitted|filed)\b(?!\s+(?:by|before|the|your|and\s+return)\b)|"
-    r"^\W*(?:completed|confirmed|accepted|delivered|processed)\s*:",
+    r"^\W{0,200}(?:completed|confirmed|accepted|delivered|processed)\s*:",
     re.IGNORECASE | re.MULTILINE,
 )
 _NOT_BEHIND = when_used(r"\b(?:not|never|until|unless|once|when|before|if|must|should|to\s+be|will|cannot|can't|n't|re-?submit\w*|rejected|incomplete)\b", re.IGNORECASE)

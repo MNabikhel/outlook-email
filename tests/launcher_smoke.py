@@ -1256,6 +1256,8 @@ def main() -> int:
     # printed as "?", not a crash of the test after CloseDesk did its part.
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(errors="replace")
+    # The CloseDesk started here never opens the LM Studio of the computer that runs this.
+    os.environ["CONTROLLER_INBOX_LLM"] = "false"
     if "--window" in sys.argv[1:]:
         return window_check()
     work = Path(tempfile.mkdtemp(prefix="closedesk smoke "))

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 from datetime import date, datetime, timedelta, timezone
 from email.message import EmailMessage
 
@@ -39,6 +40,16 @@ def _shown(store: Store, settings: Settings) -> list[dict]:
 
 
 MARK = "zebrawood"
+
+
+def _forget() -> None:
+    """Nothing read before is kept, as after CloseDesk was started: neither a page nor the words of one email."""
+    memo.clear_all()
+    for name, module in list(sys.modules.items()):
+        if name.startswith("controller_inbox."):
+            for one in list(vars(module).values()):
+                if callable(clear := getattr(one, "cache_clear", None)):
+                    clear()
 
 
 def _fails_on_mark(monkeypatch: pytest.MonkeyPatch, *places: tuple[object, str]) -> None:
@@ -215,7 +226,7 @@ def _cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
         return real(email, received)
 
     monkeypatch.setattr(invoices, "of_email", of_email)
-    memo.clear_all()  # as after a start: what was read before is not to stand in for it
+    _forget()  # as after a start: what was read before is not to stand in for it
 
 
 def test_a_forward_of_a_held_invoice_that_fails_is_no_bill(store: Store, settings: Settings, monkeypatch):
@@ -242,7 +253,7 @@ def test_when_it_cannot_be_told_whether_it_passes_on_held_mail_nothing_of_it_is_
     _held_and_passed_on(store, settings)
     real = fraud.as_model_reads
     monkeypatch.setattr(fraud, "as_model_reads", lambda store, email, **kwargs: 1 / 0 if email.id == "j1" else real(store, email, **kwargs))
-    memo.clear_all()
+    _forget()
     page = bills.board(store, settings, TODAY)
     [bill] = _shown(store, settings)
     assert (bill["id"], bill["invoice"], bill["amount"], bill["amount_label"], bill["due"], bill["counted"], bill["file"]) == ("j1", "", None, "", "", False, "")
@@ -296,7 +307,7 @@ def test_a_bill_that_fails_can_be_marked_by_its_own_buttons(store: Store, settin
     else:
         real = bills._vendor
         monkeypatch.setattr(bills, "_vendor", lambda email, invoice, *rest: 1 / 0 if MARK in invoice.text else real(email, invoice, *rest))
-        memo.clear_all()
+        _forget()
     [bill] = _shown(store, settings)
     assert (bill["key"], bill["amount"], bill["counted"]) == (was["key"], None, False) and bills.NOT_READ_AGAIN in bill["note"]
     client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"}, raise_server_exceptions=False)
@@ -336,7 +347,7 @@ def test_an_unread_email_is_named_wherever_a_hold_in_it_would_count(store: Store
     assert {bill["invoice"]: bool(bill["hold"]) for bill in _shown(store, settings)} == {"AB-1": True, "AB-2": False}, "read, it holds the bill"
     real = pay_word.read
     monkeypatch.setattr(pay_word, "read", lambda subject, body: 1 / 0 if MARK in body else real(subject, body))
-    memo.clear_all()
+    _forget()
     [ask] = bills.board(store, settings, TODAY)["asks"]
     assert ask["id"] == "hold" and "Open it to see whether it holds a payment" in ask["line"]
     services.mark_paying(store, settings, "hold", "", "not", TODAY)
@@ -420,7 +431,7 @@ def _fails_for(monkeypatch: pytest.MonkeyPatch, module: object, name: str, *ids:
         return real(*args, **kwargs)
 
     monkeypatch.setattr(module, name, reader)
-    memo.clear_all()
+    _forget()
 
 
 def _pages(store: Store, settings: Settings, *more: str) -> dict[str, int]:
@@ -439,7 +450,7 @@ def test_a_held_email_that_fails_stops_no_page_and_its_forward_is_still_known(st
     _file_bill(store, settings, "fine", "AB-1", "$1,200.00")
     real = classify.own_words
     monkeypatch.setattr(classify, "own_words", lambda body, *rest, **more: 1 / 0 if body.startswith(OLSEN[:20]) else real(body, *rest, **more))
-    memo.clear_all()
+    _forget()
     page = bills.board(store, settings, TODAY)
     assert [bill["id"] for bill in _shown(store, settings)] == ["fine"] and page["totals"] == ["$1,200.00"]
     assert [bill["id"] for bill in page["held"]] == ["o1"]
@@ -503,7 +514,7 @@ def test_a_receipt_that_fails_is_named_on_the_bill(store: Store, settings: Setti
     note = lambda: next(bill["note"] for bill in _shown(store, settings) if bill["id"] == "one")  # noqa: E731
     assert "that they received $1,200.00" in note()
     _fails_on_mark(monkeypatch, (bills, "_says_got"))
-    memo.clear_all()
+    _forget()
     assert "couldn't go through their email of Dec 22" in note()
 
 
@@ -517,7 +528,7 @@ def test_a_credit_memo_that_fails_is_still_said_on_its_invoice(store: Store, set
     was = line()
     assert "CM-17" in was["line"]
     _fails_on_mark(monkeypatch, (links, "_numbers_written"))
-    memo.clear_all()
+    _forget()
     assert line() == was
 
 
@@ -526,7 +537,7 @@ def test_a_done_invoice_that_fails_stops_no_page(store: Store, settings: Setting
     services.mark_done(store, "old", True)
     _file_bill(store, settings, "again", "AB-1", "$1,200.00")
     _fails_on_mark(monkeypatch, (invoices, "made_out_to"))
-    memo.clear_all()
+    _forget()
     page = bills.board(store, settings, TODAY)
     # What it came to isn't known now, so the later one is still added up, and says to check.
     assert page["totals"] == ["$1,200.00"] and "You marked an email with this invoice number done" in _shown(store, settings)[0]["note"]
@@ -537,7 +548,7 @@ def test_a_colleagues_forward_that_fails_leaves_the_pages_of_the_other_emails(st
     quoted = "From: Lumen <billing@lumen.example>\nSent: Monday, December 21, 2026 9:00 AM\nTo: Jamie\nSubject: Invoice AB-2\n\nPlease see the attached."
     _came(store, settings, "fw", "FW: Invoice AB-2", "jamie@taz.example", f"Pat, please pay. {MARK}\n\n{quoted}", (("AB-2.txt", _invoice("AB-2", "$75.00").encode()),))
     _fails_on_mark(monkeypatch, (invoices, "forwarded_from"))
-    memo.clear_all()
+    _forget()
     assert _pages(store, settings, "/inbox/fine", "/api/mail/fine", "/inbox/fw", "/api/mail/fw", "/api/vendors") == {}
 
 
@@ -546,7 +557,7 @@ def test_the_email_that_the_page_says_to_open_does_open(store: Store, settings: 
 
     _came(store, settings, "one", "Invoice AB-1", "ar@harborsteel.example", f"{_invoice('AB-1', '$1,200.00')}\n{MARK}")
     _fails_on_mark(monkeypatch, (mail_words, "unwrap"))
-    memo.clear_all()
+    _forget()
     [bill] = _shown(store, settings)
     assert bills.NOT_READ_AGAIN in bill["note"]
     assert _pages(store, settings, "/inbox/one", "/api/mail/one") == {}
@@ -597,7 +608,7 @@ def test_month_end_opens_when_whose_bill_it_is_cannot_be_told(store: Store, sett
     _file_bill(store, settings, "fine", "AB-2", "$75.00")
     real = senders.many_senders
     monkeypatch.setattr(senders, "many_senders", lambda email, *rest: 1 / 0 if any(MARK in (att.extracted_text or "") for att in email.attachments) else real(email, *rest))
-    memo.clear_all()
+    _forget()
     assert month_end.board(store, settings, TODAY, TODAY.replace(day=1))
     assert _pages(store, settings) == {}
 
@@ -616,7 +627,7 @@ def test_a_bill_that_trips_the_matching_takes_no_hold_with_it(store: Store, sett
     assert was == {"AB-1": True, "AB-2": True, "AB-3": False}
     real = pay_word._vendor_words
     monkeypatch.setattr(pay_word, "_vendor_words", lambda bill, *rest: 1 / 0 if odd in bill["subject"] else real(bill, *rest))
-    memo.clear_all()
+    _forget()
     page = bills.board(store, settings, TODAY)
     shown = {bill["invoice"]: bill for bill in _shown(store, settings)}
     assert {number: bool(bill["hold"]) for number, bill in shown.items()} == was and page["asks"] == []
@@ -633,7 +644,7 @@ def test_many_bills_that_trip_the_matching_take_no_hold_with_them(store: Store, 
         _came(store, settings, f"h{n}", f"AB-{n + 10}", f"mike{n}@taz.example", f"Dana, please hold payment on invoice AB-{n + 10}.", minutes=5)
     real = pay_word._vendor_words
     monkeypatch.setattr(pay_word, "_vendor_words", lambda bill, *rest: 1 / 0 if MARK in bill["subject"] else real(bill, *rest))
-    memo.clear_all()
+    _forget()
     page = bills.board(store, settings, TODAY)
     shown = _shown(store, settings)
     assert len(shown) == 8 and all(bill["hold"] for bill in shown) and page["asks"] == []
@@ -644,7 +655,7 @@ def test_an_email_that_trips_the_matching_is_the_one_that_is_unread(store: Store
     _three_with_holds(store, settings)
     real = pay_word._named_in
     monkeypatch.setattr(pay_word, "_named_in", lambda text, note, *rest: 1 / 0 if note.id == "hold0" else real(text, note, *rest))
-    memo.clear_all()
+    _forget()
     page = bills.board(store, settings, TODAY)
     assert [(ask["id"], ask["unread"]) for ask in page["asks"]] == [("hold0", True)]
     assert {bill["invoice"]: bool(bill["hold"]) for bill in _shown(store, settings)} == {"AB-1": False, "AB-2": True, "AB-3": False}
@@ -657,7 +668,7 @@ def test_the_chat_does_not_call_an_email_it_could_not_read_a_hold(store: Store, 
     _three_with_holds(store, settings)
     real = pay_word.read
     monkeypatch.setattr(pay_word, "read", lambda subject, body: 1 / 0 if "AB-1" in body else real(subject, body))
-    memo.clear_all()
+    _forget()
     question = "Which bills are on hold?"
     said = bills_asked.answer("", bills_asked.look(store, settings, question, TODAY), {})
     assert "also asked to hold a payment" not in said
@@ -683,7 +694,7 @@ def test_an_emails_own_page_opens_whatever_fails_beside_it(store: Store, setting
         "related": (links, "related"), "facts": (bills, "read_facts"), "code": (cost_codes, "refresh"), "left": (bills, "left_to_pay")}[place]
     _file_bill(store, settings, "one", "AB-1", "$1,200.00", words="The words of the file")
     monkeypatch.setattr(module, name, lambda *args, **kwargs: 1 / 0)
-    memo.clear_all()
+    _forget()
     pages = _own_pages(_client(store, settings), "one")
     assert "Please see the attached." in pages["/inbox/one"] and "Please see the attached." in pages["/api/mail/one"]
     assert "part of what this page shows of it is missing" in pages["/api/mail/one"]
@@ -746,7 +757,7 @@ def test_a_bill_that_fails_says_so_beside_what_you_marked_done(store: Store, set
         return done
 
     monkeypatch.setattr(bills, "_mark_copies", another_note)
-    memo.clear_all()
+    _forget()
     notes = {bill["id"]: bill["note"] for bill in _shown(store, settings)}
     assert "Another note" in notes["one"] and bills.NOT_READ_AGAIN in notes["one"] and bills.NOT_READ_AGAIN not in notes["two"]
 
@@ -785,7 +796,7 @@ def test_marking_an_email_as_fraud_works_when_one_that_passes_it_on_fails(store:
         assert "27,615" not in client.get("/api/tasks").text and "27,615" not in str({**client.get("/api/mail/j1").json(), "body": "", "related": ""})
         assert bills.board(store, settings, TODAY)["totals"] == []
         assert "couldn't tell whether this passes on" in store.get_email("j1").summary
-    memo.clear_all()
+    _forget()
     services.fraud_verdict(store, settings, "o1", "safe", now=NOW)  # once it can be read, the next verdict files it again
     assert store.get_email("j1").extracted.payable == 27615.30 and "carries_held_mail" not in store.get_email("j1").flags
 
@@ -798,7 +809,7 @@ def test_your_verdict_on_an_email_that_fails_is_taken(store: Store, settings: Se
     client = _client(store, settings)
     assert "1,200" in client.get("/api/tasks").text
     _fails_on_mark(monkeypatch, (classify, "own_words"))
-    memo.clear_all()
+    _forget()
     fraud.record_fraud_verdict(store, settings, "odd", verdict="fraud", scope=scope, now=NOW)
     assert set(store.held_ids()) == {"odd"} and bills.board(store, settings, TODAY)["totals"] == []
     assert "Code and enter" not in client.get("/api/tasks").text

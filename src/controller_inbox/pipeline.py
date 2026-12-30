@@ -18,6 +18,7 @@ from controller_inbox.config import Settings
 from controller_inbox.documents import MAX_TEXT, cap
 from controller_inbox.extract import (
     ATTACHMENT_MENTION_RE,
+    bank_numbers,
     explode_archives,
     extract_fields,
     extract_text_from_bytes,
@@ -82,17 +83,19 @@ def process_message(
     *,
     as_of=None,
     now: datetime | None = None,
+    came: datetime | None = None,
 ) -> EmailRecord:
-    """Read a message and store it, or what another copy of it adds."""
+    """Read a message and store it, or what another copy of it adds. ``came``: when it counts as stored, for mail that
+    isn't read in the order it came (a first reading of Outlook, the newest first); ``now`` when not given."""
     with long_scans.mail_coming_in():
         while True:
             try:
-                return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc))
+                return _read_message(raw, store, settings, mailbox, as_of=as_of, now=now or datetime.now(timezone.utc), came=came)
             except Changed:  # you showed a value on one of its files while another copy was read: read with that
                 continue
 
 
-def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime) -> EmailRecord:
+def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Mailbox | None, *, as_of, now: datetime, came: datetime | None = None) -> EmailRecord:
     existing = store.get_email(raw.id)
     if existing is not None and existing.model_status in KEEP_READINGS and not raw.attachments:
         return existing
@@ -323,7 +326,7 @@ def _read_message(raw: RawMessage, store: Store, settings: Settings, mailbox: Ma
         conversation_id=raw.conversation_id,
         internet_message_id=raw.internet_message_id,
         writeback_status=writeback_status,
-        created_at=now.isoformat(),
+        created_at=(came or now).isoformat(),
         reply_to=raw.reply_to,
         attachments=att_records,
         actions=actions,
@@ -618,11 +621,11 @@ def _file_record(raw: RawMessage, raw_att, anchor, ours: Collection[str]) -> tup
     fields = extract_fields(f"{raw_att.filename}\n{text}", as_of=anchor, extra_vendor=_vendor_hint(raw))
     # The masked text holds no bank number to read, so a bank letter's account is read before masking. Only its
     # last four are kept; every other field comes from the masked text, so no whole number is stored.
-    bank = extract_fields(unmasked[:MAX_TEXT], as_of=anchor)
+    last4, names_account = bank_numbers(unmasked[:MAX_TEXT])
     fields = replace(
         fields,
-        account_last4=bank.account_last4,
-        mentions_routing_or_account=fields.mentions_routing_or_account or bank.mentions_routing_or_account,
+        account_last4=last4,
+        mentions_routing_or_account=fields.mentions_routing_or_account or names_account,
     )
     fields = payapp.with_pay_app(fields, raw_att.filename, text)
     classified = _classify_file(raw, raw_att.filename, raw_att.content_type, text, raw_att.size_bytes or len(raw_att.content), ours)
@@ -683,6 +686,7 @@ def merged_files(
     """An email's fields: what its own text says (``fields``) and what each file adds, with the number it goes by
     first. A credit memo goes by its own number, unless it came with an invoice. The amount is what its invoice files
     come to (``invoices.sum_up``); ``before`` are the files that ``fields`` hold already."""
+    files = invoices.in_full(files, fields.invoice_numbers)
     every = [*((att, att.document_type) for att in before or []), *files]
     billed = any(document_type == DocumentType.AP_INVOICE for _att, document_type in every)
     for att, document_type in files:
@@ -1659,7 +1663,7 @@ def score_again(
         conversation=conversation,
         holders=holders,
         copies=numbers.earlier(email, holders) if numbers else None,
-        read_at=email.created_at,
+        read_at=numbers.read_at(email) if numbers else email.created_at,
         record=email,
         owed=owed,
         me=me,

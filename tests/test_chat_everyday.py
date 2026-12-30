@@ -598,7 +598,9 @@ def test_the_model_is_given_the_mail_that_came_in_and_nothing_a_held_email_says(
     assert [email.id for email in seen["emails"]] == LAST_WEEK
     assert "8 emails arrived last week:" in seen["past"] and "held as possible payment fraud" in seen["past"]
     sent = str(assistant.build_messages("what came in last week?", seen["emails"], notes=seen["past"], budget=60_000))
-    assert "Updated bank details" in sent and "****0021" not in sent and "keep this confidential" not in sent
+    # Its sender picked its subject too, so the list the model reads names it only as held (docs/SECURITY.md).
+    assert "**Held as possible payment fraud**" in seen["past"] and "Updated bank details" not in sent
+    assert "****0021" not in sent and "keep this confidential" not in sent
 
 
 @pytest.mark.parametrize("question", [
@@ -786,7 +788,7 @@ def test_a_vendor_left_out_is_left_out(talk, question, ids):
 @pytest.mark.parametrize("question", ["what isn't approved yet?", "What hasn't been approved?", "which are not approved?", "anything not approved?", "which bills are not approved?"])
 def test_what_has_no_ok_is_not_what_has_one(talk, question):
     said = talk(question)
-    assert "no OK yet" in said and "TC" not in talk.ids, said
+    assert "didn't find an OK yet" in said and "TC" not in talk.ids, said
 
 
 @pytest.mark.parametrize(("question", "ids"), [

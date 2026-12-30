@@ -26,11 +26,11 @@ from __future__ import annotations
 import base64
 import binascii
 import re
-from collections.abc import Iterable
+from collections.abc import Generator, Iterable
 from datetime import datetime
 from email.utils import getaddresses
 
-from controller_inbox.fraud import attachments_locked, held_files
+from controller_inbox.fraud import attachments_locked, files_kept_back
 from controller_inbox.models import AttachmentRecord, EmailRecord
 from controller_inbox.patterns import when_used
 
@@ -194,6 +194,13 @@ def conversation_members(store, email_id: str, threading: dict | None, message_i
     """The stored emails in the same conversation as an email (stored or still being read), not the email itself."""
     mine = conversation_keys(threading, message_id, conversation_id)
     return set(_conversation(store, email_id, mine)) - {email_id} if mine else set()
+
+
+def members_of_each(store, emails: list) -> dict[str, set[str]]:
+    """``conversation_members`` of each of these emails, asked for together: as many questions to the database as one has."""
+    mine = {email.id: conversation_keys(email.threading, email.internet_message_id, email.conversation_id) for email in emails}
+    found = _conversations(store, {email_id: its for email_id, its in mine.items() if its})
+    return {email_id: set(found.get(email_id, ())) - {email_id} for email_id in mine}
 
 
 def conversation_of_keys(store, values) -> set[str]:
@@ -390,6 +397,41 @@ def _conversation(store, email_id: str, mine: list[tuple[str, str]]) -> list[str
     """The emails in ``email_id``'s conversation, followed out to its ends: those replying to it or to what it replies to
     (their In-Reply-To / References name the same Message-ID), those it replies to, and those sharing Outlook's or
     Microsoft 365's conversation."""
+    return _conversations(store, {email_id: mine})[email_id]
+
+
+def _conversations(store, wanted: dict[str, list[tuple[str, str]]]) -> dict[str, list[str]]:
+    """``_conversation`` of several emails, each by itself: what they ask of the database at the same moment is asked once."""
+    out: dict[str, list[str]] = {}
+    walks = {email_id: _walk(email_id, mine) for email_id, mine in wanted.items()}
+    asked: dict[str, tuple[str, list[str]]] = {}
+
+    def on(email_id: str, answer: dict | None) -> None:
+        try:
+            asked[email_id] = walks[email_id].send(answer)
+        except StopIteration as over:
+            out[email_id] = over.value
+
+    for email_id in walks:
+        on(email_id, None)
+    while asked:
+        now, answers = dict(asked), {}
+        asked.clear()
+        for what in {what for what, _of in now.values()}:
+            every = list(dict.fromkeys(one for its, of in now.values() if its == what for one in of))
+            if what == "senders":
+                answers[what] = {head.id: head.sender_email.strip().lower() for head in store.email_heads(every)}
+            elif what.startswith("keys of "):
+                answers[what] = store.link_values_by_email(every, what.removeprefix("keys of "))
+            else:
+                answers[what] = store.emails_with_keys(what, every, exclude="", common=MAX_CONVERSATION)
+        for email_id, (what, of) in now.items():
+            on(email_id, {one: answers[what][one] for one in of if one in answers[what]})
+    return out
+
+
+def _walk(email_id: str, mine: list[tuple[str, str]]) -> Generator[tuple[str, list[str]], dict, list[str]]:
+    """One email's conversation, followed for ``_conversations``: it hands out what it wants to know next, and is given it."""
     found = {email_id}
     refs = [value for kind, value in mine if kind == "thread"]
     owns = [value for kind, value in mine if kind == "msg"]
@@ -402,21 +444,20 @@ def _conversation(store, email_id: str, mine: list[tuple[str, str]]) -> list[str
         if (not refs and not owns) or len(found) > MAX_CONVERSATION:
             break
         seen |= {("thread", value) for value in refs} | {("msg", value) for value in owns}
-        cap = MAX_CONVERSATION
-        hits = store.emails_with_keys("thread", refs + owns, exclude="", common=cap)  # replies to these, or siblings
+        hits = yield "thread", refs + owns  # replies to these, or siblings
         # What they reply to. A Message-ID that several emails from one sender carry (a copier gives every scan one)
         # names none of them: a reply to one scan doesn't make all the scans one conversation. Carried by emails of
         # different senders, all are kept: one of them claims another's id, which is marked (``_participation``).
-        parents = store.emails_with_keys("msg", refs, exclude="", common=cap)
+        parents = yield "msg", refs
         shared = {other for ids in parents.values() if len(ids) > 1 for other in ids}
-        senders = {head.id: head.sender_email.strip().lower() for head in store.email_heads(sorted(shared))} if shared else {}
+        senders = (yield "senders", sorted(shared)) if shared else {}
         hits.update({f"msg:{k}": v for k, v in parents.items() if len(v) == 1 or len({senders.get(i, i) for i in v}) > 1})
         new_ids = {other for ids in hits.values() for other in ids} - found
         if not new_ids:
             break
         found |= new_ids
-        refs = store.link_values_of(sorted(new_ids), "thread")
-        owns = store.link_values_of(sorted(new_ids), "msg")
+        refs = list({value for values in (yield "keys of thread", sorted(new_ids)).values() for value in values})
+        owns = list({value for values in (yield "keys of msg", sorted(new_ids)).values() for value in values})
     return sorted(found)
 
 
@@ -476,7 +517,8 @@ def _participation(thread: list) -> tuple:
     roots = [record for record in order if record.id not in forged and not (set(parents(record)) & set(owns))] or order
     # The first stored started it. Only among those stored at the same moment does it count which one someone else,
     # from another domain, answered: two emails answering each other, from one sender, prove nothing.
-    tied = [record for record in roots if _arrival(record)[0] == _arrival(roots[0])[0]]
+    # Within one second is one moment: a first reading of Outlook tells its mail apart by less (outlook_sync._Reading).
+    tied = [record for record in roots if _arrival(record)[0][:19] == _arrival(roots[0])[0][:19]]
 
     def answered_by_another(record) -> bool:
         mid = norm_id(record.internet_message_id)
@@ -588,7 +630,7 @@ def catch_up(store, settings, *, limit: int = 20_000, seconds: float | None = No
         headers += done
     while currencies < limit and (deadline is None or time.monotonic() < deadline) and (done := store.read_currencies(batch=500)):
         currencies += done
-    while figures < limit and (deadline is None or time.monotonic() < deadline) and (done := teach.bills_read_again(store, settings)):
+    while figures < limit and (deadline is None or time.monotonic() < deadline) and (done := teach.bills_read_again(store, settings, until=deadline)):
         figures += done
     return {"filed": filed, "headers": headers}
 
@@ -711,7 +753,7 @@ def trace(store, email: EmailRecord) -> dict:
     here = next(i for i, record in enumerate(ordered) if record.id == email.id)
     start = max(0, min(here - MAX_TRACE // 2, len(ordered) - MAX_TRACE))
     steps = ordered[start : start + MAX_TRACE]
-    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps, set().union(*(held_files(store, record) for record in steps))),
+    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps, set().union(*(files_kept_back(store, record) for record in steps))),
             "new_domains": newcomers & {record.id for record in steps}}
 
 
@@ -744,7 +786,7 @@ def _names_payment(text: str) -> bool:
 def versions(emails: list[EmailRecord], left_out: set[str] = frozenset()) -> list[dict]:
     """For each file sent more than once with different contents along a matter, each version against the one
     before: its name, the emails, and what changed (``changes``). A held email's files are left out, also where
-    another email passes them on (``left_out``: their ids, ``fraud.held_files``)."""
+    another email passes them on (``left_out``: their ids, ``fraud.files_kept_back``)."""
     by_stem: dict[str, list[tuple[EmailRecord, AttachmentRecord]]] = {}
     for record in sorted(emails, key=lambda r: r.received_at or ""):
         if attachments_locked(record):

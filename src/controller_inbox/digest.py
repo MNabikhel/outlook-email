@@ -120,7 +120,7 @@ def build_digest(
         limit=-1,  # every email in the window, so the counts are right however busy the mailbox (SQLite: no limit)
         brief=True,
     )
-    total_emails = store.counts()["emails"]
+    counted = store.counts()
     today = as_of.isoformat()
     # A bill asked for sooner than it falls due goes by its own day once the day asked for has gone by.
     open_actions = store.list_actions(status="open")
@@ -165,7 +165,7 @@ def build_digest(
     # except a payment-change warning whose phone check is still open, which stays in them.
     # Mail put away until later (later.py) leaves them the same way, and is back on its day.
     away = set(store.later_days())
-    done = store.done_ids() | away
+    done = marked | away
     to_do = [e for e in window_emails if _needs_you(e, done)]
     other_critical = [e for e in to_do if e.importance == Importance.CRITICAL and e.id not in alert_ids]
     high = [e for e in window_emails if e.importance in {Importance.CRITICAL, Importance.HIGH}]
@@ -196,7 +196,7 @@ def build_digest(
     close_day = month_end(as_of)
     kpis = {
         "emails": len(window_emails),
-        "total_emails": total_emails,
+        "total_emails": counted["emails"],
         "need_you": came["need_you"],
         "dealt_with": len(window_emails) - len(to_do),
         "worth_knowing": len(by_folder["informational"]),
@@ -205,7 +205,7 @@ def build_digest(
         "open_actions": len(open_actions),
         "overdue_actions": late,
         "due_today": now_due,
-        "fraud_alerts": store.counts()["fraud_alerts"],  # all that is held, as the menu counts it
+        "fraud_alerts": counted["fraud_alerts"],  # all that is held, as the menu counts it
         "attachments": sum(len(e.attachments) for e in window_emails),
         # Held mail is never read by the model, so it isn't waiting for it (as Store.counts has it).
         "waiting_on_bionic": sum(1 for e in window_emails if e.model_status == "script_draft" and not attachments_locked(e)),
@@ -861,32 +861,33 @@ def render_html(payload: dict[str, Any]) -> str:
   <meta name="viewport" content="width=device-width, initial-scale=1"/>
   <title>CloseDesk digest {payload['date']}</title>
   <style>
-    body {{ font-family: Georgia, 'Times New Roman', serif; background:#f4f1ea; color:#1b241b; margin:0; }}
+    body {{ font-family: Georgia, 'Times New Roman', serif; background:#f6f4ef; color:#18283b; margin:0; line-height:1.4; }}
     main {{ max-width: 760px; margin: 0 auto; padding: 32px 20px 64px; overflow-wrap: anywhere; }}
     h1 {{ font-size: 28px; margin: 0 0 4px; }}
-    .lede {{ color:#4c584c; margin: 0 0 20px; font-size: 18px; }}
-    h2 {{ font-size:19px; border-bottom:1px solid #d9d1c3; padding-bottom:6px; margin-top:30px; }}
+    .lede {{ color:#4b5767; margin: 0 0 20px; font-size: 18px; }}
+    h2 {{ font-size:19px; border-bottom:1px solid #d8cfbd; padding-bottom:6px; margin-top:30px; }}
     h3 {{ font-size:15px; margin: 18px 0 4px; font-family: system-ui, sans-serif; }}
-    h3 small {{ color:#6a746a; font-weight: normal; }}
+    h3 small {{ color:#4b5767; font-weight: normal; }}
     ul.list, ol.focus {{ list-style:none; padding:0; margin: 0; }}
     ul.list li {{ padding:3px 0; margin:0; font-size:15px; }}
-    ul.list li span, ol.focus span {{ color:#4c584c; font-size:13px; font-family: system-ui, sans-serif; }}
+    ul.list li span, ol.focus span {{ color:#4b5767; font-size:13px; font-family: system-ui, sans-serif; }}
     ol.focus span {{ display:block; }}
     ol.focus li {{ display:flex; gap:10px; padding:5px 0; margin:0; border-bottom:1px solid #e6dfd2; }}
     ol.focus li > div {{ min-width: 0; }}
-    .rank {{ font-size: 17px; min-width: 22px; color:#1f5130; }}
-    .tag {{ display:inline-block; margin-left:8px; font-style:normal; font-size:12px; font-family: system-ui, sans-serif;
-            padding:1px 8px; border-radius: 10px; background:#e7efe5; color:#1f5130; }}
-    .empty {{ color:#6a746a; font-style:italic; }}
-    .alert {{ padding:4px 14px 10px; margin-top: 16px; }}
+    .rank {{ font-size: 17px; min-width: 22px; color:#1b365d; }}
+    .tag {{ display:inline-block; margin-left:8px; font-style:normal; font-size:12.5px; font-weight:600; font-family: system-ui, sans-serif;
+            padding:1px 8px; border-radius: 4px; background:#dfe6f0; color:#1b365d; }}
+    .empty {{ color:#4b5767; font-style:italic; }}
+    .alert {{ padding:4px 16px 12px; margin-top: 16px; border-radius: 8px; }}
 {COLORS_CSS}
     .alert h2 {{ margin-top: 12px; }}
     .alert ul.list li, .alert ul.list li span {{ color: inherit; }}
-    .stats {{ color:#4c584c; font-family: system-ui, sans-serif; font-size: 13px; }}
+    .stats {{ color:#4b5767; font-family: system-ui, sans-serif; font-size: 13px; }}
     /* A normal day on one sheet. */
     @media print {{
       @page {{ margin: 12mm 14mm; }}
-      body {{ background:none; }}
+      body {{ background:none; color:#000; }}
+      .lede, .empty, .stats, h3 small, ul.list li span, ol.focus span {{ color:#333; }}
       main {{ max-width:none; padding:0; }}
       h1 {{ font-size:20px; }}
       .lede {{ font-size:14px; margin-bottom:8px; }}
@@ -899,7 +900,7 @@ def render_html(payload: dict[str, Any]) -> str:
       .alert h2 {{ margin-top:6px; }}
       .empty {{ font-size:12px; margin:2px 0; }}
       .snapshot {{ display:none; }}
-      .stats {{ font-size:11px; margin:10px 0 0; padding-top:4px; border-top:1px solid #d9d1c3; }}
+      .stats {{ font-size:11px; margin:10px 0 0; padding-top:4px; border-top:1px solid #d8cfbd; }}
     }}
   </style>
 </head>

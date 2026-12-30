@@ -13,6 +13,7 @@
         <b>{% if row.ticked %}<span class="month-check" aria-hidden="true">✓</span> {% endif %}{% if row.email_id %}<a href="/inbox/{{ row.email_id }}">{{ row.vendor }}</a>{% else %}{{ row.vendor }}{% endif %}</b>{% if row.amount %} <span class="month-amount">{{ row.amount }}</span>{% endif %}
         {% if row.facts %}<small>{{ row.facts }}</small>{% endif %}
         {% if row.why %}<small class="month-why">{{ row.why }}</small>{% endif %}
+        {% if row.stands %}<small class="month-why">{{ row.stands }}</small>{% endif %}
         {% if row.earlier %}<small>{{ row.earlier_said }}: {% for one in row.earlier %}<a href="/inbox/{{ one.email_id }}" title="Came {{ one.day }}">{{ one.label }}</a>{% if one.label != one.day %} ({{ one.day }}){% endif %}{{ ', ' if not loop.last }}{% endfor %}</small>{% endif %}
         {% if row.held_names %}<small class="month-why">{{ row.held_names }}. <a href="/fraud">Open Fraud check</a></small>{% endif %}
         {% if row.changed %}<small class="month-changed">{{ row.changed }}</small>{% endif %}
@@ -39,11 +40,12 @@
 {% if found.empty %}
 <section class="panel"><h3>No mail read yet</h3><p>This page is made from the mail CloseDesk has read. <a href="/">Get started</a></p></section>
 {% else %}
-<p class="lede">From mail up to {{ found.read_to }}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook.{% if found.count %} {{ found.ticked }} of {{ found.count }} ticked. <a href="/month-end.csv?month={{ found.month }}" download>Download as a spreadsheet (CSV)</a>{% endif %}</p>
+<p class="lede">From mail up to {{ found.read_to }}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook.</p>
+{% if found.count %}<p class="month-count"><span>{{ found.ticked }} of {{ found.count }} ticked</span> <a class="ghost" href="/month-end.csv?month={{ found.month }}" download>Download as a spreadsheet (CSV)</a></p>{% endif %}
 {% if found.held %}<p class="lede">{{ found.held }} email{{ ' is' if found.held == 1 else 's are' }} held as possible payment fraud and left out. <a href="/fraud">Open Fraud check</a></p>{% endif %}
 {% for note in found.notes %}<p class="lede">{{ note }}</p>{% endfor %}
 {% for section in found.sections %}
-<section class="panel month-section" id="month-{{ section.key }}">
+<section class="panel month-section{% if not section.count and not section.rows and not section.folds and not section.unread and not section.to_pay %} is-none{% endif %}" id="month-{{ section.key }}">
   <h3>{{ section.title }} <small>{{ section.count }}</small></h3>
   {% if section.about %}<p class="muted">{{ section.about }}</p>{% endif %}
   {% if section.to_pay %}<p class="muted">{{ section.to_pay }} <a href="/bills">Bills to pay</a></p>{% endif %}

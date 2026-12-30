@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import re
 import shutil
 import sys
 import threading
+from pathlib import Path
 
 from controller_inbox.patterns import when_used
 
@@ -33,14 +35,28 @@ def engine_name() -> str:
     return ""
 
 
+def on_its_way() -> bool:
+    """Whether the launcher still tries to add the OCR reader by itself: its download was stopped (no internet at the first
+    start, say). scripts/launch.py keeps that beside the set-up (its STATE and AGAIN_KEY)."""
+    try:
+        kept = json.loads((Path(sys.prefix) / "closedesk-setup.json").read_text(encoding="utf-8"))
+        return "ocr" in kept["again"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def missing_note(version: tuple[int, int] | None = None, *, why_only: bool = False) -> str:
     """What Settings says when no OCR engine is found: what to do, with nothing to type (``why_only``: without the
     first sentence, for a line that already says scans aren't read). The launcher adds the OCR reader where it is built
-    for the Python (not yet 3.13 or newer), trying once for each set-up; a new set-up (no .venv folder) tries again."""
+    for the Python (not yet 3.13 or newer), trying once for each set-up; a new set-up (no .venv folder) tries again. One
+    whose download was stopped comes by itself (``on_its_way``)."""
     version = version or sys.version_info[:2]
     if version >= (3, 13):
         why = ("The OCR reader isn't built for this version of Python yet. It works with Python 3.11 and 3.12: install "
                "Python 3.12.10 (the last 3.12 with an installer on python.org), delete the .venv folder in the CloseDesk folder and open CloseDesk again.")
+    elif on_its_way():
+        why = ("The OCR reader's download didn't get through. CloseDesk tries by itself, once a day, and adds it when you "
+               "open CloseDesk again after that.")
     else:
         why = ("The OCR reader couldn't be added on this computer. To try again, delete the .venv folder in the "
                "CloseDesk folder and open CloseDesk again.")

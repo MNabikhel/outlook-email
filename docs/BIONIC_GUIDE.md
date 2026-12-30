@@ -38,8 +38,8 @@ Copy `.env.example` to `.env` if you want to change paths or the timezone. The d
 ## 2. Start the local model
 
 1. Install [LM Studio](https://lmstudio.ai/) and download a model you are willing to leave running overnight. A model that follows JSON instructions matters more than a huge one — a 3B–8B *instruct* model (Qwen 2.5, Llama 3.x, Phi) is plenty. Reasoning models (Qwen3.x, DeepSeek-R1, gpt-oss) work too: CloseDesk asks LM Studio to turn thinking off for filing (LM Studio 0.4.8 or newer), gives them room to think when it can't, and reads the answer even when LM Studio puts it in `reasoning_content`. If several models are downloaded, CloseDesk uses the one that is loaded.
-2. Load the model.
-3. Start the local server. The default address CloseDesk expects is `http://127.0.0.1:1234/v1`.
+2. Open CloseDesk. It opens LM Studio, starts its server at `http://127.0.0.1:1234/v1` and loads the model by itself; **Settings → Local model** says how far it is.
+3. For a run at night without CloseDesk open, leave LM Studio open: the overnight run uses its server, and doesn't open LM Studio itself.
 4. Check it: `python -m controller_inbox llm-check`. It lists the loaded model, times one sample reading, and estimates how long the waiting queue will take.
 
 Nothing else to configure: `CONTROLLER_INBOX_LLM=auto` (the default) uses the model whenever the server has one loaded. Set `CONTROLLER_INBOX_LLM_MODEL` to a specific id only when you want to pin one, `CONTROLLER_INBOX_LLM_BASE_URL=http://127.0.0.1:11434/v1` for Ollama, or `CONTROLLER_INBOX_LLM=false` to never use a model.

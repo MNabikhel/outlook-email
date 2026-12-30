@@ -386,6 +386,15 @@ def _updated_to(store) -> dict[str, str]:
     return {key: str(value) for key, value in said.items()} if isinstance(said, dict) else {}
 
 
+def updated_at(store, *, conn=None) -> str:
+    """When CloseDesk first opened as this version, after another one; "" when it isn't known."""
+    try:
+        said = json.loads(store.get_state(UPDATED_KEY, conn=conn) or "{}")
+    except ValueError:
+        return ""
+    return str(said.get("at") or "") if isinstance(said, dict) else ""
+
+
 def note_version(store) -> None:
     """As CloseDesk opens: when it opens as another version than the last time (updated, by Update or CloseDesk-Update),
     when, for Setup to say under it. The first opening of a copy isn't an update."""

@@ -1,4 +1,6 @@
 {% extends "base.html" %}
+{% from "_address.html" import address %}
+{% from "_nothing.html" import nothing %}
 {% from "_copy.html" import copy_note %}
 {% block title %}AP coding · CloseDesk{% endblock %}
 {% block heading %}AP coding{% endblock %}
@@ -45,6 +47,10 @@
   </form>
 </section>
 
+{% if not rows %}
+{% set none_here = "No AP invoice matches “" ~ coding_q ~ "”." if coding_q else "Nothing waiting: every AP invoice is confirmed." if status == "review" and coding_counts.all else "No AP invoices here yet." %}
+{{ nothing(none_here) }}
+{% else %}
 <section class="table-wrap">
   <table class="mail coding-table">
     <thead>
@@ -52,7 +58,7 @@
         <th>Received</th>
         <th>From</th>
         <th>Invoice</th>
-        <th>Amount</th>
+        <th class="num">Amount</th>
         <th>Cost code</th>
         <th>Status</th>
       </tr>
@@ -61,10 +67,10 @@
       {% for row in rows %}
       <tr data-email="{{ row.email_id }}">
         <td class="nowrap">{{ row.received_at | shortdt }}</td>
-        <td class="words">{% set key = sender_page(row.email_id) %}{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ row.sender_name or row.sender_email }}</a>{% else %}{{ row.sender_name or row.sender_email }}{% endif %}<br/><small class="muted">{{ row.sender_email if row.sender_name else '' }}</small></td>
+        <td class="words">{% set key = sender_page(row.email_id) %}{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ row.sender_name or row.sender_email }}</a>{% else %}{{ row.sender_name or row.sender_email }}{% endif %}<br/><small class="muted">{{ address(row.sender_email if row.sender_name) }}</small></td>
         <td class="words"><a href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a>{% if row.extracted.invoice_label %}<br/><small class="muted">{{ row.extracted.invoice_label }}</small>{% endif %}{{ copy_note(copied.get(row.email_id)) }}</td>
-        <td class="nowrap">{{ row.extracted.primary_amount_text or '—' }}</td>
-        <td class="words">
+        <td class="nowrap num">{{ row.extracted.primary_amount_text or '—' }}</td>
+        <td class="words{% if not row.codes %} empty{% endif %}">
           {% for item in row.codes %}
           <div class="coding-cell"><code class="cost-code">{{ item.code }}</code> {{ item.description }}<small class="muted">{{ item.source }}</small></div>
           {% else %}
@@ -73,11 +79,10 @@
         </td>
         <td>{% set state = 'waiting' if coding_counts.waiting and row.status == 'unmatched' else row.status %}<span class="coding-state {{ state }}">{{ {'waiting': 'Waiting for your codes', 'confirmed': 'Confirmed', 'suggested': 'Suggested', 'unmatched': 'No code found'}[state] }}</span></td>
       </tr>
-      {% else %}
-      <tr><td colspan="6" class="muted">{% if coding_q %}No AP invoice matches “{{ coding_q }}”.{% elif status == 'review' and coding_counts.all %}Nothing waiting: every AP invoice is confirmed.{% else %}No AP invoices here yet.{% endif %}</td></tr>
       {% endfor %}
     </tbody>
   </table>
   {% with shown = rows | length %}{% include "_pages.html" %}{% endwith %}
 </section>
+{% endif %}
 {% endblock %}

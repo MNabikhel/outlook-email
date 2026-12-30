@@ -13,9 +13,13 @@ import json
 import logging
 import re
 import threading
+import time
+from collections.abc import Callable
 from datetime import date, datetime
+from functools import wraps
+from typing import Any, TypeVar
 
-from controller_inbox import cost_codes, fraud, sort_again, vision
+from controller_inbox import cost_codes, fraud, memo, now_apart, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
 from controller_inbox.classify import month_end
 from controller_inbox.clock import day_words, format_when
@@ -82,6 +86,11 @@ def meetings_on(store: Store, settings: Settings, first: date, last: date) -> li
     return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if _meeting_overlaps(meeting, first, last)]
 
 
+def own_meetings(meetings: list[dict]) -> list[dict]:
+    """Those (as ``meetings_on`` gives them) that are the user's: not on a calendar shared with them."""
+    return [meeting for meeting in meetings if not (meeting.get("source") == "outlook" and meeting.get("calendar"))]
+
+
 def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
     """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
     if not meeting["all_day"]:
@@ -97,6 +106,11 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
     from controller_inbox.overnight import GRAPH_NOTE_KEY
 
     found = []
+    lacked, gaps = outlook_sync.gaps_said(store), outlook_sync.gaps(store)
+    folders = [gap for gap in gaps if not gap["mail"]]
+    if folders:
+        title = f"The folder {folders[0]['name']} in Outlook couldn't be read" if len(folders) == 1 else f"{len(folders)} folders in Outlook couldn't be read"
+        found.append({"title": title, "text": lacked, "items": [{"title": gap["name"], "text": gap["error"]} for gap in folders[:MOST_NOT_READ]]})
     rows = outlook_sync.missing(store)
     if rows:
         one = len(rows) == 1
@@ -105,7 +119,7 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
         found.append(
             {
                 "title": "An email in Outlook couldn't be read" if one else f"{len(rows)} emails in Outlook couldn't be read",
-                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. Each sync tries again.{more}",
+                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. Each sync tries again.{more}{f' {lacked}' if lacked and not folders else ''}",
                 "items": items,
             }
         )
@@ -303,18 +317,26 @@ def _say_which_to_check(store: Store, payload: dict) -> None:
             item["caution"] = fraud.doubted(emails[email_id])
 
 
+def files_waiting(store: Store, settings: Settings, job: dict) -> int:
+    """How many dropped files wait to be read; none while a run is reading them."""
+    from controller_inbox.folder_mail import waiting_files
+
+    return 0 if job["state"] == "running" else waiting_files(store, settings)
+
+
 def mail_mark(store: Store, settings: Settings) -> str:
-    """Changes with the mail, what was done with it and its cost codes: a classic list left open asks whether it is still
+    """Changes with the mail, what was done with it, its cost codes and what waits in the drop folder: a classic list left open asks whether it is still
     as it was written (static/app.js: followDay)."""
-    return hashlib.sha256(repr([store.marker(), coding_counts(store, settings)]).encode()).hexdigest()[:12]
+    from controller_inbox.folder_mail import waiting_files
+
+    return hashlib.sha256(repr([store.marker(), fraud.model_waits(store), coding_counts(store, settings), waiting_files(store, settings)]).encode()).hexdigest()[:12]
 
 
 def coding_counts(store: Store, settings: Settings) -> dict:
     """How many invoices each list of AP coding has, and whether they all wait for the first codes in the workbook
     (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
     counts = store.coding_counts()
-    book = cost_codes.load(settings)
-    return {**counts, "waiting": not book.codes and not book.failed and not counts["suggested"]}
+    return {**counts, "waiting": not counts["suggested"] and cost_codes.without_codes(store, settings)}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
@@ -356,6 +378,42 @@ def mark_done(store: Store, email_id: str, done: bool) -> int:
     return store.set_done(email_id, done)
 
 
+T = TypeVar("T")
+
+# What is said about a bill is worked out from the others of its email, or of its payment run, and then written: one
+# change at a time, or two windows miss what the other just did.
+BILLS_LOCK = threading.RLock()
+
+
+def one_at_a_time(change: Callable[..., T]) -> Callable[..., T]:
+    @wraps(change)
+    def alone(*args: Any, **named: Any) -> T:
+        with BILLS_LOCK:
+            return change(*args, **named)
+
+    return alone
+
+
+@one_at_a_time
+def keep_to_pay(store: Store, email_id: str) -> list[str]:
+    """An email marked done brings a bill that is entered and not paid: it isn't done any more, so its bill is to pay
+    again, and the tasks closed with it stay done, as when they are ticked one by one. Which tasks those are."""
+    email = store.get_email(email_id)
+    if email is None:
+        raise Missing(email_id)
+    if fraud.attachments_locked(email):
+        raise Invalid(notice="bill-held")
+    if not store.is_done(email_id) or not store.bringing_invoices([email_id]):
+        raise Invalid(notice="done-changed")
+    ticked = {task.id for task in email.actions if task.status == ActionStatus.DONE}
+    store.set_done(email_id, False)
+    closed = [task.id for task in store.get_email(email_id).actions if task.id in ticked and task.status != ActionStatus.DONE]
+    for task in closed:
+        store.finish_task(task)
+    return closed
+
+
+@one_at_a_time
 def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: str, today: date) -> dict:
     """One bill of Bills to pay marked "done" or "not_bill" (a receipt, a quote, an invoice of our own), or put back
     (""). ``bill`` is which of the email's (its ``key``; "" when it has one).
@@ -376,8 +434,8 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     found = {one.key: one for one in bills.of_email(store, settings, email, today)}
     bill = bill or (next(iter(found)) if len(found) == 1 else "")
 
-    def close(key: str, how: str) -> int:
-        return store.mark_bill(email_id, key, how, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
+    def close(key: str, how: str, at: str = "") -> int:
+        return store.mark_bill(email_id, key, how, at=at, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
 
     marks = store.bill_marks([email_id]).get(email_id, {})
     if WHOLE_EMAIL in marks and WHOLE_EMAIL not in found:  # marked before its files were read as invoices
@@ -392,12 +450,12 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     others = [key for key in found if key != bill]
     if not mark:
         tasks = 0
-        if store.is_done(email_id):
+        if at := store.done_day(email_id):
             tasks = store.set_done(email_id, False)
             email = store.get_email(email_id) or email
             for key in others:
                 if key not in marks:
-                    close(key, "done")  # marked done with the email: only this one is to pay again
+                    close(key, "done", at)  # marked done with the email: only this one is to pay again
         tasks += store.unmark_bill(email_id, bill)
         _settle_pay_app(store, settings, email_id)
         return {"mark": "", "email_done": False, "tasks": tasks, "left": 0}
@@ -413,6 +471,24 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     return {"mark": mark, "email_done": finished, "tasks": tasks, "left": len(left)}
 
 
+def put_bill_back(store: Store, settings: Settings, email_id: str, bill: str, today: date) -> dict:
+    """Put back on a list of bills marked done: the bill is to pay again, so each other copy of it that is still done, and
+    would keep it out of the total, is put back too. ``with``: which those were, for Undo. The Undo of one Done puts back
+    that one alone (``mark_bill``)."""
+    from controller_inbox import bills
+
+    said = mark_bill(store, settings, email_id, bill, "", today)
+    back: list[dict[str, str]] = []
+    while len(back) < 50:
+        rows = [one for group in bills.board(store, settings, today)["groups"] for one in group["bills"] if one["id"] == email_id and bill in ("", one["key"])]
+        copy = next((one["done_copy"] for one in rows if one["done_copy"]), None)
+        if copy is None or (one := {"id": copy[0], "bill": copy[1]}) in back:
+            break
+        said["tasks"] += mark_bill(store, settings, copy[0], copy[1], "", today)["tasks"]
+        back.append(one)
+    return {**said, "with": back}
+
+
 def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
     """A pay app that is no bill replaces none, and none is compared with it: the tasks of the others say so."""
     from controller_inbox import payapp
@@ -421,6 +497,7 @@ def _settle_pay_app(store: Store, settings: Settings, email_id: str) -> None:
         payapp.settle(store, settings, email)
 
 
+@one_at_a_time
 def mark_paying(
     store: Store, settings: Settings, email_id: str, bill: str, state: str, today: date,
     *, who: str = "", day: str = "", reason: str = "", note_id: str = "",
@@ -493,7 +570,7 @@ def _tasks_to_enter(email: EmailRecord, invoice, *, alone: bool, done_too: bool 
         if task.source not in ("invoice", "bionic"):
             return False
         named = bool(invoice.number) and re.search(rf"(?<![\w-]){re.escape(invoice.number)}(?![\w-])", task.title, re.I) is not None
-        asks = re.search(r"(?i)^(?:please\s+)?(?:code|enter|post|process|record|pay|book)\b", task.title) is not None
+        asks = now_apart.ASKS_TO_ENTER.search(task.title) is not None
         return asks and (named or (alone and re.search(r"(?i)\b(?:invoice|bill)\b", task.title) is not None))
 
     return [task.id for task in email.actions if (done_too or task.status != ActionStatus.DONE) and its(task)]
@@ -516,24 +593,31 @@ OLD_CLEARED = "old_bills_cleared"
 
 
 def old_bills_cleared(store: Store, today: date) -> list[dict[str, str]]:
-    """Those of them that are still done: one you have put back or marked otherwise since is left as it is."""
+    """Those of them that are still done as they were marked then: one you have put back or marked otherwise since is left
+    as it is, also when it was marked done again, by hand or by a payment run."""
     try:
         kept = json.loads(store.get_state(OLD_CLEARED) or "{}")
     except ValueError:
         return []
     if kept.get("day") != today.isoformat():
         return []
-    marks = store.bill_marks([one["id"] for one in kept["bills"]])
+    since = _done_since(store, kept["bills"])
+    return [one for one, at in zip(kept["bills"], since) if at and one.get("at", at) == at]
 
-    def done(one: dict) -> bool:
-        mark = marks.get(one["id"], {}).get(one["bill"], {}).get("mark")
-        return mark == "done" or mark is None and store.is_done(one["id"])
 
-    return [one for one in kept["bills"] if done(one)]
+def _done_since(store: Store, marked: list[dict[str, str]]) -> list[str]:
+    """When each of these bills was marked done, by itself or with its email; "" for one that isn't."""
+    marks = store.bill_marks([one["id"] for one in marked])
+    out = []
+    for one in marked:
+        mark = marks.get(one["id"], {}).get(one["bill"])
+        out.append(store.done_day(one["id"]) if mark is None else mark["at"] if mark["mark"] == "done" else "")
+    return out
 
 
 def keep_old_bills(store: Store, marked: list[dict[str, str]], today: date) -> None:
-    before = [one for one in old_bills_cleared(store, today) if one not in marked]
+    marked = [{**one, "at": at} for one, at in zip(marked, _done_since(store, marked)) if at]
+    before = [one for one in old_bills_cleared(store, today) if (one["id"], one["bill"]) not in {(new["id"], new["bill"]) for new in marked}]
     store.set_state(OLD_CLEARED, json.dumps({"day": today.isoformat(), "bills": [*before, *marked]}))
 
 
@@ -633,11 +717,24 @@ def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
     who = who.strip().lower().lstrip("@").strip(".")
     if not who:
         return False
-    for email in store.list_emails(held=True, limit=-1):  # every one, however old
-        sender = (email.sender_email or "").lower()
-        if email.id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
+    for email_id, sender in _held_senders(store):
+        if email_id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
             return True
     return False
+
+
+def _held_senders(store: Store) -> tuple[tuple[str, str], ...]:
+    """The id and the sender's address of every held email, however old. Kept until the mail changes: each email opened asks
+    twice, and held mail is read whole for it."""
+
+    def read() -> tuple[tuple[str, str], ...]:
+        return tuple((email.id, (email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=-1))
+
+    mail = store.bills_word()[1]
+    return _HELD_SENDERS.get_or((str(store.path), mail), read) if mail else read()
+
+
+_HELD_SENDERS = memo.LRU(2)
 
 
 def held_with(store: Store, email) -> dict[str, bool]:
@@ -830,21 +927,31 @@ def restore_findings(store: Store, email_id: str, token: str) -> str:
     return "findings-back"
 
 
-# How long after new mail is read the month-end page is worked out: the pages that reload just then go first.
+# How long after new mail is read the month-end page is worked out, and what each vendor usually charges: the pages that
+# reload just then go first.
 MONTH_END_AFTER = 10.0
 # And the vendor links of an open email, which are quicker and wanted sooner.
 LINKS_AFTER = 1.0
 
 
 def _month_end_later(store: Store, settings: Settings) -> None:
-    from controller_inbox import month_end, vendor_page
+    from controller_inbox import month_end, usual, vendor_page
 
     links = threading.Timer(LINKS_AFTER, lambda: vendor_page.index(store, settings))  # the first email opened wants them
     links.daemon = True
     links.start()
-    timer = threading.Timer(MONTH_END_AFTER, lambda: month_end.ready(store, settings, board_day(store, settings)))
+
+    def ahead() -> None:
+        month_end.ready(store, settings, board_day(store, settings))
+        usual.ready(store, settings, board_day(store, settings))  # and what Bills to pay compares its bills with
+
+    timer = threading.Timer(MONTH_END_AFTER, ahead)
     timer.daemon = True
     timer.start()
+
+
+READ_AGAIN = 30.0  # between two tries while a run of the overnight schedule is on
+READ_WAIT = 3600.0  # the longest the reading with a model that has just got ready waits for another to end
 
 
 def start_processing(store: Store, settings: Settings, job) -> str:
@@ -863,6 +970,47 @@ def start_processing(store: Store, settings: Settings, job) -> str:
     if job.start(run):
         return "processing"
     return "busy-vision" if (job.snapshot()["about"] or {}).get("kind") == "vision" else "busy"
+
+
+def read_with_model(store: Store, settings: Settings, job) -> None:
+    """The local model has just got ready (model_ready.py): the mail filed without it meanwhile is read with it, once
+    what the page's background job is doing is done. Nothing is copied from Outlook for it."""
+    from controller_inbox.overnight import RunBusy, run_overnight
+
+    busy = [False]
+
+    def run(progress):
+        busy[0] = False
+        try:
+            return run_overnight(
+                store, settings, on_progress=progress, vision_minutes=0, sync_graph=False, sync_outlook=False, start_outlook=False,
+                should_stop=lambda: job.stopping, page_ahead=False,
+            )
+        except RunBusy as exc:  # the overnight schedule's run, which may be past its reading
+            busy[0] = True
+            return {"kind": "outlook", "quiet": True, "message": str(exc)}
+
+    until = time.monotonic() + READ_WAIT
+    while time.monotonic() < until:
+        waited = False
+        while job.snapshot()["state"] == "running" and time.monotonic() < until:
+            waited = True
+            time.sleep(1)
+        done = job.snapshot()["result"] or {}
+        if waited and not busy[0]:
+            if job.stopping:
+                return  # Stop: the person wants none of it now
+            if done.get("model") and not done.get("model_note"):
+                return  # that run read it with the model already, to its end
+        if busy[0]:
+            time.sleep(READ_AGAIN)
+        if not store.counts()["waiting_on_bionic"]:
+            return
+        if job.start(run, about={"kind": "startup", "auto": True}):
+            while job.snapshot()["state"] == "running" and time.monotonic() < until:
+                time.sleep(1)
+            if not busy[0]:
+                return
 
 
 def start_sorting(store: Store, settings: Settings, job) -> str:

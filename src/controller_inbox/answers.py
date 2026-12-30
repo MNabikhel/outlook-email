@@ -32,13 +32,16 @@ class AnswerLog:
 
     def __init__(self) -> None:
         self.text = ""
-        self.data: dict = {"sources": [], "steps": [], "notes": [], "drew_on": []}
+        # "whole": ``drew_on`` has every email it is written from. An earlier version left some out (``chats._names_held``).
+        self.data: dict = {"sources": [], "steps": [], "notes": [], "drew_on": [], "whole": True}
 
     def take(self, event: dict) -> None:
         kind = event.get("type")
         if kind == "sources":
             self.data["sources"] = event.get("sources") or []
             self.data["mode"] = event.get("mode", "")
+            if event.get("part"):  # looked up, and not the whole answer (waiting_questions.py)
+                self.data["part"] = True
             # The emails it is written from beside its sources (``chats._turn_cites_locked_mail``).
             self.data["drew_on"] = list(dict.fromkeys([*self.data["drew_on"], *(event.get("drew_on") or [])]))
             if event.get("warning"):
@@ -62,6 +65,8 @@ class AnswerLog:
             self.data["checks"] = event.get("items") or []
         elif kind == "context":
             self.data["context"] = event.get("text", "")
+        elif kind in ("waiting", "asked"):  # the question waits for the model, or would (waiting_questions.py)
+            self.data[kind] = event.get("kept") or {}
         elif kind == "mode":
             self.data["mode"] = event.get("mode", "")
             self.data["note"] = event.get("note", "")
@@ -86,6 +91,8 @@ class Answer:
         self.finished = False  # it was written to its end
         self.ended = False  # nothing more is taken: finished, failed or stopped, and saved
         self.asked = False  # its question is saved, and it is being written
+        self.late = False  # to a question that waited for the model: no page reads it as it is written
+        self.over = threading.Event()  # set once it has ended
         self.keep = True  # False: its conversation is being deleted, so nothing is saved
         self._lock = threading.RLock()
         self._lines: list[str] = []
@@ -101,7 +108,8 @@ class Answer:
                 self.finished = True
                 return True
             self.log.take(event)
-            self._say(event)
+            if event.get("type") != "asked":
+                self._say({key: value for key, value in event.items() if key != "kept"})
             return True
 
     def _say(self, event: dict) -> None:
@@ -112,7 +120,7 @@ class Answer:
         for wake in list(self._readers):
             wake()
 
-    def end(self, save: Callable[[str, dict], None], forget: Callable[[], None]) -> None:
+    def end(self, save: Callable[[str, dict], dict | None], forget: Callable[[], None]) -> None:
         """Save what was said, marked when it was stopped partway, and let the page go. Only the first call does
         anything: an answer that was stopped is saved then, not once the model's call breaks off."""
         with self._lock:
@@ -128,7 +136,9 @@ class Answer:
                     self.log.data["failed"] = True
                 if self.keep:
                     try:
-                        save(self.log.text or "(No answer came.)", self.log.data)
+                        said = save(self.log.text or "(No answer came.)", self.log.data)
+                        if said:  # the rest of it comes later
+                            self._say(said)
                     except Exception as exc:  # shown on screen, but not in the conversation: the page is told
                         logging.getLogger(__name__).warning("Couldn't save an answer: %s", exc)
                         why = trouble.said(exc) or f"({type(exc).__name__})"
@@ -136,6 +146,7 @@ class Answer:
             finally:
                 forget()
                 self.ended = True
+                self.over.set()
                 if self._alone is not None:
                     self._alone.cancel()
                 self._say({"type": "done"})
@@ -178,10 +189,11 @@ class Answer:
 
 
 class Answers:
-    """The answers being written, by conversation. ``save(chat_id, text, data)`` keeps a finished or stopped one.
+    """The answers being written, by conversation. ``save(chat_id, text, data)`` keeps a finished or stopped one,
+    and gives the page one more event before it ends, or None.
     ``work``: what CloseDesk has under way, which each is part of until it has ended (under_way.py)."""
 
-    def __init__(self, save: Callable[[str, str, dict], None], work: Work | None = None) -> None:
+    def __init__(self, save: Callable[[str, str, dict], dict | None], work: Work | None = None) -> None:
         self._save = save
         self._work = work or Work()
         self._lock = threading.Lock()
@@ -192,17 +204,20 @@ class Answers:
         with self._lock:
             return chat_id in self._running
 
-    def begin(self, chat_id: str, ask: str = "") -> Answer:
+    def begin(self, chat_id: str, ask: str = "", *, late: bool = False) -> Answer:
         """A place for a new answer in ``chat_id``. Raises ``Busy`` when one is being written there, or a few are
-        elsewhere: a small local model writes them one after another."""
+        elsewhere: a small local model writes them one after another. ``late``: to a question that waited for the
+        model, whose own word ``chat_id`` is then; it goes behind the answers a page waits for, and is in no one's way."""
         with self._lock:
             if chat_id in self._running:
                 raise Busy("The answer to the question before is still being written. Ask again once it is there, or stop it.")
-            if len(self._running) >= AT_ONCE:
-                raise Busy(f"{len(self._running)} answers are still being written in other conversations. Ask again once one is done.")
-            if not self._work.begin("answer"):
+            asked = sum(not one.late for one in self._running.values())
+            if asked >= AT_ONCE or (late and self._running):
+                raise Busy(f"{asked} answers are still being written in other conversations. Ask again once one is done.")
+            if not self._work.begin("late" if late else "answer"):
                 raise Busy(STOPPING)
             answer = self._running[chat_id] = Answer(chat_id, ask)
+            answer.late = late
             if ask and ask in self._stopped:
                 answer.hang_up.now()
         return answer
@@ -212,7 +227,7 @@ class Answers:
         with self._lock:
             if self._running.get(answer.chat_id) is answer:
                 del self._running[answer.chat_id]
-                self._work.end("answer")
+                self._work.end("late" if answer.late else "answer")
 
     def write(self, answer: Answer, first: dict, events: Callable[[], Iterable[dict[str, Any]]]) -> None:
         """Write the answer from ``events()`` in a thread of its own, ``first`` before them."""

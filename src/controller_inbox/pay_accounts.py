@@ -459,11 +459,17 @@ def messages_without_held(settings: Settings, messages: list[dict[str, Any]]) ->
     return [{**message, "content": [next(cleaned) for _part in message["content"]]} if isinstance(message.get("content"), list) else next(cleaned) for message in messages]
 
 
-def _known(settings: Settings) -> _Known | None:
+def store_of(settings: Settings) -> Store | None:
+    """The database these settings are for, where only the settings are at hand; None when there is none."""
     from controller_inbox.store import Store
 
     path = Path(settings.db_path)
-    return _Known(_STORES.get_or(path, lambda: Store(path))) if path.exists() else None
+    return _STORES.get_or(path, lambda: Store(path)) if path.exists() else None
+
+
+def _known(settings: Settings) -> _Known | None:
+    store = store_of(settings)
+    return _Known(store) if store is not None else None
 
 
 def _without(text: str, known: _Known | None) -> str:

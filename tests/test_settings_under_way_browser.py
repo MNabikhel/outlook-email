@@ -105,6 +105,7 @@ def test_an_index_that_stops_says_so_where_it_was_started(settings, loaded, page
     with serving(web.create_app(settings, loaded)) as base:
         page.set_viewport_size(WIDE)
         page.goto(f"{base}/app/settings")
+        page.click(".set-fold > summary")
         page.click("#set-search button:has-text('Index all mail now')")
         page.wait_for_selector("#set-search [data-status='search'].error:has-text('Indexing stopped: the search model stopped answering.')")
         page.wait_for_selector(".toast.error:has-text('Indexing stopped:')")

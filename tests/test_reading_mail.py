@@ -303,6 +303,42 @@ def test_a_tax_form_is_still_known_by_its_number(name):
     assert classify_document(filename=name, extracted_text="", has_text=False).document_type == DocumentType.TAX_DOCUMENT
 
 
+def _numbered(number: str) -> str:
+    return f"Summit Concrete Supply\nINVOICE\nInvoice number: {number}\nInvoice date: November 6, 2026\nDue date: December 6, 2026\nTotal due: $8,607.00"
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("SC-1099.pdf", _numbered("SC-1099")),
+        ("sc_1099.pdf", _numbered("SC-1099")),
+        ("1099.pdf", _numbered("1099")),
+        ("Invoice 1099.pdf", _numbered("1099")),
+        ("Invoice_No_941.pdf", _numbered("941")),
+        ("KF-941.pdf", _numbered("KF-941")),
+    ],
+)
+def test_a_file_named_by_its_own_invoice_number_is_no_tax_form(name, text):
+    found = classify_document(filename=name, extracted_text=text, has_text=True)
+    assert found.document_type == DocumentType.AP_INVOICE and "tax" not in found.flags
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("1099.pdf", ""),  # a scan nothing was read from
+        ("1099.pdf", _numbered("SC-20")),  # another number than the invoice's: what it is named for stands
+        ("1099 Summit.pdf", _numbered("SC-1099")),
+        ("1099-4471.pdf", "Form 1099-NEC\nNonemployee Compensation 2026\nAccount number: 1099-4471\nPayer: Ridgeline Builders LLC"),
+        ("1099-4471.pdf", "1099-NEC 2026\nInvoice number: 1099-4471\nDepartment of the Treasury"),
+        ("941.pdf", "Form 941 Employer's Quarterly Federal Tax Return\nInternal Revenue Service"),
+        ("W-9.pdf", "Request for Taxpayer Identification Number and Certification"),
+    ],
+)
+def test_a_real_tax_form_is_filed_as_one_whatever_number_it_has(name, text):
+    assert classify_document(filename=name, extracted_text=text, has_text=bool(text)).document_type == DocumentType.TAX_DOCUMENT
+
+
 @pytest.mark.parametrize(
     ("name", "text"),
     [

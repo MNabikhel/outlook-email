@@ -2288,6 +2288,11 @@ def _sub_label(label: str, piece: str, n: int) -> str:
 LAYOUT_MARK_RE = when_used(r"^\s*\[(?:heading|facts|table|notes|columns)(?: [^\]\n]{0,40})?\]\s*$", re.I)
 
 
+def without_marks(text: str) -> str:
+    """The text of a file as a person reads it: none of the labels its page was read with."""
+    return "\n".join(line for line in text.split("\n") if not LAYOUT_MARK_RE.match(line))
+
+
 def opening(text: str, limit: int) -> str:
     """How a file starts, for the card that shows it: its words, without the labels its page was read with."""
     lines = [line for line in text[: limit * 3].splitlines() if not LAYOUT_MARK_RE.match(line)]
@@ -2316,8 +2321,7 @@ def shown_parts(text: str) -> list[dict[str, str]]:
         if sheet:
             more = re.search(r" (?:rows \d+–\d+|\(cont\. \d+\))$", sheet[2])
             label = _sheet_said(sheet[1], sheet[1] in hidden, more[0] if more else "")
-        body = "\n".join(line for line in part.text.split("\n") if not LAYOUT_MARK_RE.match(line))
-        shown.append({"label": label, "text": body})
+        shown.append({"label": label, "text": without_marks(part.text)})
     return shown
 
 

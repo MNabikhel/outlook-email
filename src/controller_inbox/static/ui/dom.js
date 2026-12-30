@@ -231,7 +231,7 @@ export const release = (button) => button.removeAttribute("aria-disabled");
 
 /* Toasts: one line, an optional action (Undo), gone after a few seconds. */
 
-export function toast(message, { action = "", onAction = null, ms = 4000, tone = "" } = {}) {
+export function toast(message, { action = "", onAction = null, also = null, ms = 4000, tone = "" } = {}) {
   const box = document.getElementById("toasts");
   if (!box) return () => {};
   // An error has the warning sign as well as its red.
@@ -247,6 +247,8 @@ export function toast(message, { action = "", onAction = null, ms = 4000, tone =
       h("button", { type: "button", class: "toast-action", onclick: () => { close(); onAction(); } }, action)
     );
   }
+  // Beside it, a second thing to do about what was done (``also``: its label and what it runs).
+  if (also) item.append(h("button", { type: "button", class: "toast-action", onclick: () => { close(); also.run(); } }, also.label));
   // One message at a time: this one takes the last one's place. What went wrong stays its time, and so does an Undo until
   // the next thing that can be undone.
   for (const old of [...box.children]) if (!old.classList.contains("error") && (action || !old.querySelector(".toast-action"))) old.remove();
@@ -265,6 +267,13 @@ export function toast(message, { action = "", onAction = null, ms = 4000, tone =
   }
   wait();
   return close;
+}
+
+/** The words of a page or a list with nothing on it: its first sentence, what is so, in bold on a line of its own, and
+    what to do about it under it (app.css, .state-said). */
+export function stateSaid(text) {
+  const [, first, rest] = /^(.*?[.?!”]) (?=\p{Lu})(.*)$/su.exec(String(text)) || [null, text, ""];
+  return h("p", { class: "state-said" }, h("b", null, first), rest ? " " : null, rest ? h("span", null, rest) : null);
 }
 
 /* Skeletons shown while a pane loads. */

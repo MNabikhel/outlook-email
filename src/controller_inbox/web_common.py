@@ -36,6 +36,7 @@ NOTICES = {
     # Not the classic Inbox and folder lists: they show the importance in a column either way.
     "text-size": "Saved. The workspace and the classic pages on this computer now have text of this size.",
     "importance-words": "Saved. The workspace's lists and digest on this computer, and Today and the digest on the classic pages, now look this way.",
+    "lm-studio": "Saved. It counts from the next time LM Studio is started.",
     "context": "Saved. If the model in LM Studio is loaded with less, the next question reloads it with this context.",
     "context-off": "Saved. CloseDesk now uses the model as LM Studio loaded it.",
     "context-reloaded": "Saved.",
@@ -59,7 +60,7 @@ NOTICES = {
     "trust-there": "That name is on the list again already.",
     "needs-me": "It is on Today until you mark it done.",
     "needs-me-back": "Put back: it is filed as it was.",
-    "digest-written": "Today's digest is written again.",
+    "digest-written": "Today's digest is written.",
     "files-seen": "Taken off Today. The files stay in their folder.",
     "sample-loaded": "The sample mailbox is loaded.",
     "filed-done": "Marked done: the filed emails you looked over. Undo is on the line they came from, until tomorrow.",

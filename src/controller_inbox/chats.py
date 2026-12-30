@@ -181,9 +181,15 @@ def _files(store: Store, chat_id: str) -> list[dict[str, Any]]:
     return [row for row in rows if row not in held]
 
 
-def chat_mail(store: Store, chat_id: str) -> EmailRecord | None:
-    """The conversation's files as a stand-in email, so the assistant reads them like any attachment."""
-    rows = _files(store, chat_id)
+def files_now(store: Store, chat_id: str) -> list[list[str]]:
+    """The conversation's files by name and content, for a question answered later (``chat_mail``)."""
+    return [[row["filename"], row["sha256"] or ""] for row in _files(store, chat_id)]
+
+
+def chat_mail(store: Store, chat_id: str, *, only: list[list[str]] | None = None) -> EmailRecord | None:
+    """The conversation's files as a stand-in email, so the assistant reads them like any attachment. ``only``: those
+    there when the question was asked (``files_now``), less any removed or held since."""
+    rows = [row for row in _files(store, chat_id) if only is None or [row["filename"], row["sha256"] or ""] in only]
     if not rows:
         return None
     email_id = f"{PREFIX}{chat_id}"
@@ -235,7 +241,8 @@ def shown_turns(store: Store, chat_id: str) -> list[dict[str, Any]]:
                     file["n"] = now.get(file.get("name"), 0)
     for place, turn in enumerate(turns):
         if turn["role"] == "assistant" and _held_since(store, turn):
-            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": []}
+            turns[place] = {"role": "assistant", "text": _since_words(store, turn), "at": turn["at"], "mode": "safety", "sources": [],
+                            **{key: turn[key] for key in ("waiting", "late") if key in turn}}
             continue
         if turn.get("checks"):
             turn["checks"] = answer_check.check_items(turn["checks"])
@@ -275,9 +282,26 @@ def _held_since(store: Store, turn: dict[str, Any]) -> bool:
     cards = [card for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("id") and not card.get("fraud")]
     # And not a lookup answer about mail that already carried held mail: it was worked out knowing that (``held_before``).
     apart = [card["id"] for card in cards if card.get("held_left_out") or card.get("held_before")]
-    if any(attachments_locked(email) for email in store.get_emails(apart).values()):
+    if any(attachments_locked(email) for email in store.get_emails(apart).values()) or _names_held(store, turn):
         return True
     return drew_on_held(store, [*(card["id"] for card in cards if card["id"] not in apart), *(turn.get("drew_on") or [])])
+
+
+def _names_held(store: Store, turn: dict[str, Any]) -> bool:
+    """For an answer looked up by an earlier version, which didn't keep every email it drew on (Month-end's, a payment
+    run's): whether it says a name, a number or an amount that a held email has. It can't be told that these aren't that
+    email's, so it is left out, and the question can be asked again. Not one held already when it was asked."""
+    if "whole" in turn or turn.get("mode") != "lookup" or turn.get("role", "assistant") != "assistant" or not (held := store.held_ids()):
+        return False
+    text = " ".join((turn.get("text") or "").casefold().split())
+    then = {card.get("id") for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("fraud")}
+    for email in store.get_emails([one for one in held if one not in then]).values():
+        fields = email.extracted
+        for said in (email.sender_name, *fields.invoice_numbers, *(f"{amount:,.2f}" for amount in fields.amounts)):
+            said = " ".join((said or "").casefold().split())
+            if len(said) >= 4 and re.search(rf"(?<!\w){re.escape(said)}(?!\w)", text):
+                return True
+    return False
 
 
 def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:
@@ -321,7 +345,10 @@ def _turn_cites_locked_mail(store: Store, turn: dict[str, Any]) -> bool:
         return True
     if turn.get("mode") == "model" and "drew_on" not in turn and not cards and store.held_ids():
         return True  # written from the focus list by an earlier version, which didn't keep whose tasks were on it
-    return drew_on_held(store, [*(card["id"] for card in cards if not card.get("held_left_out")), *(turn.get("drew_on") or [])])
+    if _names_held(store, turn) or drew_on_held(store, [card["id"] for card in cards if card.get("subject_held") and not card.get("held_left_out")]):
+        return True
+    # With the subject of a held email in it, too, which a plain "Will do" to that email has.
+    return drew_on_held(store, [*(card["id"] for card in cards if not card.get("held_left_out") and not card.get("subject_held")), *(turn.get("drew_on") or [])], subjects=True)
 
 
 def drawn_on(turns: list[dict[str, Any]]) -> list[str]:
@@ -329,7 +356,7 @@ def drawn_on(turns: list[dict[str, Any]]) -> list[str]:
     ids: dict[str, None] = {}
     for turn in turns:
         cards = [card for card in turn.get("sources") or [] if isinstance(card, dict)]
-        ids.update(dict.fromkeys([str(card.get("id") or "") for card in cards if not card.get("held_left_out") and not card.get("fraud")]))
+        ids.update(dict.fromkeys([str(card.get("id") or "") for card in cards if not card.get("held_left_out") and not card.get("subject_held") and not card.get("fraud")]))
         ids.update(dict.fromkeys(turn.get("drew_on") or []))
     return [one for one in ids if one and one != "calendar"]
 
@@ -356,6 +383,20 @@ def last_cited(turns: list[dict[str, Any]]) -> list[str]:
         if named:
             return [str(card.get("id") or "") for card in named if not card.get("chat") and not card.get("calendar")]
     return []
+
+
+def asked_in_place(turns: list[dict[str, Any]], question: str, place: Any) -> int | None:
+    """The place in ``turns`` of the question "Try again" asks again, which stood at ``place`` on the page: the place it
+    was first asked at, so that a follow-up ("when is it due?") goes on from what stood above it then. None when it
+    isn't asked again. Where something else is at that place, the same words stand for it; asked more than once, or not
+    at all, nothing above is taken for what it was about (0)."""
+    if place is None:
+        return None
+    asked = [n for n, turn in enumerate(turns) if turn["role"] == "user" and turn["text"] == question]
+    if type(place) is not int or place not in asked:
+        firsts = {turns[n].get("again_of", n) for n in asked}
+        return firsts.pop() if len(firsts) == 1 else 0
+    return turns[place].get("again_of", place)
 
 
 LOCKED_ANSWER = "(An earlier answer here drew on an email now held as possible payment fraud, so it is left out.)"

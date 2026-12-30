@@ -4,6 +4,7 @@ Playwright's Chromium."""
 
 from __future__ import annotations
 
+import json
 import threading
 from contextlib import contextmanager
 
@@ -157,6 +158,20 @@ def test_a_calendar_box_that_couldnt_be_saved_shows_what_is_saved(settings, conn
         assert not page.is_checked("#set-outlook-calendar")
 
 
+def test_another_mailboxs_calendar_is_offered_unticked_once_the_own_one_is_read(settings, connected, page):
+    rows = [{"path": f"{box}/Inbox".lstrip("/"), "depth": 0, "inbox": not box, "trash": False, "mailbox": box} for box in ("", "AP Team")]
+    connected.set_state(outlook_sync.FOLDER_LIST_KEY, json.dumps(rows))
+    with serving(web.create_app(settings, connected)) as base:
+        _settings(page, base)
+        assert page.locator(".set-shared-calendar").count() == 0
+        page.check("#set-outlook-calendar")
+        page.wait_for_selector(".set-shared-calendar:has-text('Read the calendar of AP Team')")
+        assert not page.is_checked("#set-outlook-shared-0") and outlook_sync.shared_calendars(connected) == []
+        page.check("#set-outlook-shared-0")
+        page.wait_for_selector("text=The calendar of AP Team is read with the next sync.")
+        assert outlook_sync.shared_calendars(connected) == ["AP Team"] and page.is_checked("#set-outlook-shared-0")
+
+
 def test_no_folder_ticked_is_not_saved_as_the_inbox_without_a_word(settings, connected, page):
     with serving(web.create_app(settings, connected)) as base:
         _advanced(page, base)
@@ -196,6 +211,7 @@ def test_the_keyboard_stays_on_the_button_pressed(settings, connected, page, but
     with serving(web.create_app(settings, connected)) as base:
         _settings(page, base)
         page.click("#set-outlook-more > summary")
+        page.click(".set-fold > summary")
         page.focus(button)
         pressed = page.evaluate("(document.activeElement.closest('section') || {}).id")
         page.keyboard.press("Enter")
@@ -272,3 +288,93 @@ def test_the_classic_page_says_it_is_done_without_losing_what_is_typed(settings,
         page.get_by_text("signed in to Microsoft 365 as maya@taz.com").wait_for()
         assert other.input_value() == "half a wo" and page.locator(".sign-in-code").count() == 0
         assert page.get_by_text("needs you to sign in again").count() == 0
+
+
+# How the reading of Outlook stands, on its card -------------------------------------------------------------------
+
+
+@pytest.fixture
+def mailbox(monkeypatch, store):
+    """An Outlook with mail, open; ``mailbox.trouble``: what connecting to it raises."""
+    from controller_inbox import outlook_found
+    from outlook_standin import Mailbox
+
+    box = Mailbox()
+    box.trouble, box.is_open = None, True
+
+    @contextmanager
+    def connect(**_kwargs):
+        if box.trouble:
+            raise box.trouble
+        yield box
+
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    monkeypatch.setattr(outlook_desktop, "connect", connect)
+    monkeypatch.setattr(outlook_found, "look", lambda: outlook_found.Found(True, True, False, False, box.is_open, True, ""))
+    outlook_sync.connect(store, calendar=False)
+    return box
+
+
+def test_the_card_goes_on_saying_how_far_the_first_reading_is(settings, store, page, mailbox):
+    """It said "1 of 40" until all of it was read."""
+    from datetime import datetime, timezone
+
+    for n in range(40):
+        mailbox.mail(f"m{n}", f"Report {n}", "Attached.", days=0, sender="ap@northwind.com")
+        mailbox.messages[f"m{n}"]["received"] = datetime.now(timezone.utc)
+    begun, held, copy = threading.Event(), threading.Event(), mailbox.save_copy
+
+    def save_copy(*args):
+        if len(mailbox.copied) in (1, 20):
+            (begun if len(mailbox.copied) == 1 else held).wait(30)
+        copy(*args)
+
+    mailbox.save_copy = save_copy
+    with serving(web.create_app(settings, store)) as base:
+        _settings(page, base)
+        try:
+            page.click("#set-outlook-sync")
+            page.wait_for_function("() => /: 1 of 40/.test(document.querySelector('#set-outlook-now')?.textContent || '')", timeout=20000)
+            page.wait_for_timeout(2000)  # the page has read itself again after the run began
+            begun.set()
+            page.wait_for_function("() => /: 20 of 40/.test(document.querySelector('#set-outlook-now')?.textContent || '')", timeout=20000)
+            assert page.inner_text("#set-outlook-copied") == "20 emails"
+        finally:
+            begun.set()
+            held.set()
+        page.wait_for_function("() => document.querySelector('#set-outlook-copied')?.textContent === '40 emails' && !document.querySelector('#set-outlook-sync').disabled", timeout=30000)
+
+
+def test_an_outlook_set_to_work_offline_isnt_a_sync_that_didnt_work(settings, store, page, mailbox):
+    mailbox.is_offline = outlook_desktop.WORK_OFFLINE
+    outlook_sync.sync(store, settings, mailbox)
+    with serving(web.create_app(settings, store)) as base:
+        _settings(page, base)
+        said = page.inner_text("#set-outlook-banner")
+        assert "Work Offline" in said and "didn't work" not in said, said
+        assert "error" not in page.get_attribute("#set-outlook-banner", "class")
+
+
+def test_outlook_opened_again_isnt_said_to_be_closed(settings, store, page, mailbox):
+    from controller_inbox import overnight
+
+    outlook_sync.sync(store, settings, mailbox)
+    mailbox.trouble, mailbox.is_open = outlook_desktop.OutlookUnavailable(outlook_desktop.CLOSED, "closed"), False
+    overnight.outlook_run(store, settings)
+    with serving(web.create_app(settings, store)) as base:
+        _settings(page, base)
+        assert "Outlook is closed" in page.inner_text("#set-outlook-banner")
+        mailbox.is_open = True
+        _settings(page, base)
+        said = page.inner_text("#set-outlook-banner")
+        assert "Outlook is open again" in said and "isn't open" not in said and "didn't work" not in said, said
+
+
+def test_a_sync_that_didnt_work_is_still_said(settings, store, page, mailbox):
+    from controller_inbox import overnight
+
+    mailbox.trouble = outlook_desktop.OutlookUnavailable("Outlook didn't answer.", "other")
+    overnight.outlook_run(store, settings)
+    with serving(web.create_app(settings, store)) as base:
+        _settings(page, base)
+        assert "Last sync didn't work" in page.inner_text("#set-outlook-banner")

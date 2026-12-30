@@ -138,11 +138,25 @@ def test_done_and_put_away_mail_leaves_the_lists_of_what_came_in(loaded, setting
     assert f"### Needs you ({after['kpis']['need_you']})" in saved["markdown"]
 
 
+def test_the_category_under_the_subject_and_todays_count_follow_a_change(client, loaded):
+    """The pages keep what they worked out until something changes: asked for before and after each change here."""
+    under = lambda: re.search(r'data-email="demo-inv-10482".*?kind-under">([^<]*)', client.get("/inbox").text, re.S).group(1)  # noqa: E731
+    left = lambda: re.search(r'<p class="headline">(\d+) left on today', client.get("/").text).group(1)  # noqa: E731
+    assert (under(), left()) == ("AP invoice", "13")
+    loaded.set_done("demo-inv-10482", True)
+    assert left() == "12"
+    loaded.set_done("demo-inv-10482", False)
+    assert left() == "13"
+    data = {"category": "purchase_order", "reason": "It is our own order, sent back to us"}
+    assert client.post("/inbox/demo-inv-10482/correct", data=data, headers={"origin": "http://testserver"}).status_code == 303
+    assert under() == "Purchase order"
+
+
 def test_today_and_the_digest_say_one_number_of_emails_that_need_you(client, loaded):
     loaded.set_done("demo-inv-10482", True)
     client.post("/digest/rebuild")
     today, digest = client.get("/").text, client.get("/digest").text
-    left = re.search(r'<p class="headline">(\d+) left today', today).group(1)
+    left = re.search(r'<p class="headline">(\d+) left on today', today).group(1)
     assert re.search(r"(\d+) need you, 1 done, ", today).group(1) == left, "all of them came in since the last day"
     headline = re.search(r'<p class="headline">(\d+) of \d+ emails', digest).group(1)
     assert re.search(r'Needs you <small class="muted">(\d+)</small>', digest).group(1) == headline and "1 done or put away" in digest

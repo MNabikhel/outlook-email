@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -189,10 +189,10 @@ def of_email(store: Store, settings: Settings, email: EmailRecord, today: date, 
         return ()
     try:
         own = fraud.as_model_reads(store, email, near=near)
+        key = (email.id, (hash(_print_of(own)), own is email, frozenset(ours), str(settings.tz), settings.mailbox))
     except Exception as exc:
         trouble.in_one_email(email.id, exc)
         return _read(store, settings, email, today, near, ours)
-    key = (email.id, (hash(_print_of(own)), own is email, frozenset(ours), str(settings.tz), settings.mailbox))
     if (kept := _FACTS.get(key)) is None:
         kept = _read(store, settings, email, today, near, ours)
         if not any(one.not_again for one in kept):  # those go by what you marked too
@@ -217,7 +217,7 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
 
 
 def _facts(settings: Settings, email: EmailRecord, own: EmailRecord, one: invoices.Invoice, came: date, today: date, ours: Collection[str], asks: bool) -> Bill:
-    bill = bills._bill(own, one, came, today, settings, ours)
+    bill = bills._bill(own, one, came, today, settings, ours, bare=True)
     short = bool(bill.get("_short"))  # as Bills to pay has it: none of its words, and it is here all the same
     if short:
         one, email, own = bills.in_short(one), bills.emptied(email), bills.emptied(own)
@@ -252,10 +252,11 @@ def statement_of(store: Store, settings: Settings, email: EmailRecord, today: da
         return None
     try:
         own = fraud.as_model_reads(store, email, near=near)
+        vendor, goes_by = _whose(email, email.sender_name or email.sender_email, False, "", ours)
     except Exception as exc:
         trouble.in_one_email(email.id, exc)
         own = email = bills.emptied(email)  # that a statement came is all that is known
-    vendor, goes_by = _whose(email, email.sender_name or email.sender_email, False, "", ours)
+        vendor, goes_by = _whose(email, email.sender_name or email.sender_email, False, "", ours)
     if not goes_by:
         return None
     paper = "\n".join(att.extracted_text or "" for att in own.attachments if att.document_type == DocumentType.VENDOR_STATEMENT and att.extracted_text != fraud.HELD_FILE)
@@ -328,7 +329,11 @@ def by_vendor(every: Iterable[Bill]) -> list[Vendor]:
 
 def account_of(one: Bill) -> str:
     """The last four digits of the one account a bill names; "" when it names none, or more than one."""
-    found = _accounts_in(one.paper)
+    try:
+        found = _accounts_in(one.paper)
+    except Exception as exc:
+        trouble.in_one_email(one.id, exc)
+        return ""
     return found.pop() if len(found) == 1 else ""
 
 
@@ -353,6 +358,18 @@ def by_account(vendor: Vendor) -> list[Vendor]:
     return [Vendor(vendor.names, [one for one in vendor.bills if found[one.ref] in (account, "")], [], account) for account in sorted(months)] + (
         [Vendor(vendor.names, [], vendor.statements)] if vendor.statements else []
     )
+
+
+def unlike(one: Bill, others: Iterable[Bill]) -> str:
+    """What wasn't read in this one that the vendor's other bills have: it may only write of a bill ("your invoice is
+    delayed", "from January it will be $240.00"). "" when it is a bill as the others are."""
+    others = [other for other in others if other.ref != one.ref and not other.statement]
+    if one.statement or one.number or not others:
+        return ""
+    if one.amount is None:
+        return "number or amount" if any(other.number or other.amount is not None for other in others) else ""
+    numbered = sum(1 for other in others if other.number)
+    return "invoice number" if numbered >= 2 and numbered >= len(others) - 1 else ""
 
 
 def is_copy(one: Bill, first: Bill) -> bool:
@@ -485,6 +502,7 @@ class Expected:
     why: str
     based_on: tuple[Bill, ...]
     statement: bool = False
+    unread: bool = False  # "waiting" only because no mail has been read since: by today it would be late
 
 
 def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement: bool = False) -> Expected | None:
@@ -512,17 +530,20 @@ def expected(vendor: Vendor, month: date, today: date, mail: Mail, *, statement:
         return not any(is_copy(one, first) for first in known)
 
     # Anything of theirs that isn't surely a copy counts: also one that says nothing is due, or that came with a pay app.
-    if any(last.received_at < one.received_at and is_new(one) and not one.not_bill and not one.asks and (one.day <= until or _is_for(one, month)) for one in (vendor.statements if statement else vendor.bills)):
+    new = [one for one in (vendor.statements if statement else vendor.bills) if last.received_at < one.received_at and is_new(one) and not one.not_bill and not one.asks and (one.day <= until or _is_for(one, month))]
+    if any(not unlike(one, history) for one in new):
         return None
     if any(day >= last.day and day <= until and _same(names, vendor.names) for day, names in mail.held):
         return None  # it may be the held one: Fraud check has it, and nothing is said of it here
     late = beat.due + timedelta(days=max(GRACE, beat.late + NEAR))
     read_to = min(today, mail.days[-1]) if mail.days else today
     make = lambda state, why="": Expected(vendor.shown, vendor.names, beat.due, state, why, beat.bills, statement)  # noqa: E731
+    if new:
+        return make("unsure", f"No {unlike(new[-1], history)} was read in what they sent on {_short(new[-1].day)}")
     if why := _doubt(vendor, month, last, until, history, mail, statement):
         return make("unsure", why)
     if read_to <= late:
-        return make("waiting")
+        return replace(make("waiting"), unread=today > late)
     for before, after in zip(mail.days, mail.days[1:]):
         if (after - before).days > NO_MAIL and after > beat.due - timedelta(days=NEAR) and before < beat.due + timedelta(days=NEAR):
             return make("unsure", f"No mail at all was read between {_short(before)} and {_short(after)}")

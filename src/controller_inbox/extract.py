@@ -7,6 +7,7 @@ import re
 import zipfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from functools import lru_cache
 from html import unescape
 from typing import Iterable
 
@@ -89,8 +90,9 @@ def _listed_invoices(text: str) -> list[tuple[int, str]]:
 # After a label that says a number follows ("Invoice Number", "Invoice No.", "Invoice #", "Invoice ID"), the number is
 # whatever stands there with a digit in it, whole: "17", "26-1187", "1YX4-KKQ1-4VJN", "SI/26/0118".
 _LABELLED_ID = r"(?=[A-Z0-9#/.-]{0,40}\d)(?:[A-Z]{1,4}#)?[A-Z0-9]{1,30}(?:[/.-](?=[A-Z0-9/.-]{0,30}\d)[A-Z0-9]{1,30}){0,5}(?:" + _A_SUFFIX + r")?(?![A-Z0-9]|[.,/-]\d)"
+# At most so many signs before the "#": each of a line of thousands could be the one.
 _LABELLED_RE = when_used(
-    _INVOICE_WORD + r"[\s#:._-]*(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*(" + _LABELLED_ID + ")",
+    _INVOICE_WORD + r"[\s#:._-]{0,200}(?:(?:reference|ref\.?)\s+)?(?:number(?![^\W_])|num(?![^\W_])|(?:nr|no)(?=[\s.:#_]|\d)|n(?=\.)|id\b|ref(?:erence)?\b|#)\.?[\s#:._-]*+(" + _LABELLED_ID + ")",
     re.IGNORECASE,
 )
 # What may stand after such a label and is no number of an invoice: a date, a phone number, an amount, "2 of 3", "4th".
@@ -188,7 +190,7 @@ _OTHER_MARK = (
     r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|" + _RAND + r"|"
     r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
     # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
-    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:" + _LAKH_GROUPS + r"(?:\.[0-9]{2})?|[0-9]{1,3}(?:[.,'][0-9]{3}){1,8}(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2})(?![\w]|[.,]\d))"
+    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:[0-9]{1,15}" + money.POINT + r"[0-9]{3}|" + _LAKH_GROUPS + r"(?:\.[0-9]{2})?|[0-9]{1,3}(?:[.,'][0-9]{3}){1,8}(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2})(?![\w]|[.,]\d))"
 )
 _KNOWN_CODE = r"USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF"
 _CODE = r"(?:" + _KNOWN_CODE + r"|(?-i:" + money.MORE_CODES + r"))"
@@ -197,32 +199,36 @@ _MORE_AFTER = r"(?-i:(?!(?:TRY|PHP|COP|AED|GHS|RON)\b[^\S\n]*[A-Z0-9])(?:" + mon
 _CODE_AFTER = r"(?:" + _KNOWN_CODE + r"|" + _MORE_AFTER + r")"
 # On the next line, a code belongs to the figure above only when it stands alone there: "HKD Trading Ltd" is a name.
 _ALONE_BELOW = r"\s*(?=(?-i:" + money.MORE_CODES + r")[^\S\n]*(?:\n|\Z))"
+# A sum in thousandths, as ``money.with_thousandths`` writes it.
+_THOUSANDTHS = r"[0-9]{1,15}" + money.POINT + r"[0-9]{3}"
 # "3 480,00": thousands apart by a space, read only with its cents.
 _SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2}"
 _MARK = r"(?:USD\s?\$|USD|US\$|" + _OTHER_MARK + r"|\$|EUR|€|GBP|£)"
 # After a currency mark, cents are optional ("$48,000"). Not followed by a further digit group,
 # so "$1,2345" is not read as $1.
 AMOUNT_RE = when_used(
-    r"(?<!\w)" + _MARK + r"\s*(" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
+    r"(?<!\w)(?=[^\s\d|:,.()-])" + _MARK + r"\s*(" + _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
     + _EU_FIGURE
     + r")(?![\w]|[.,]\d)"
 )
 # Without a currency mark a bare whole number ("total 3 items") is not an amount: it needs
 # thousands separators or cents.
-_BARE_FIGURE = _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
+_BARE_FIGURE = _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
 _TOTAL_FIGURE = _LAKHS_TOTAL + r"|" + _BARE_FIGURE  # the same, after a total label
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
-AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
+AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(?=[0-9])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
+# A run of blanks keeps all it took ("*+") wherever two of them may stand side by side: else a label over a page of empty
+# lines is tried with every way to share them out, which takes minutes. What comes next never starts with a blank.
 AMOUNT_WORDS_RE = when_used(
     r"\b(?:amount(?:\s+(?:due|payable|owed|owing))?|total(?:\s+(?:amount|invoice))?(?:\s+(?:due|payable|amount))?|balance(?:\s+(?:due|owed|owing))?|grand\s+total|"
-    r"net\s+(?:due|payable)|please\s+pay)\s*(?:\(" + _CODE + r"\)\s*)?[:\-]?\s*" + _MARK + r"?\s*"
+    r"net\s+(?:due|payable)|please\s+pay)\s*+(?:\(" + _CODE + r"\)\s*+)?[:\-]?\s*+" + _MARK + r"?\s*+"
     r"(" + _TOTAL_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
 # A table row read from a file ("Qty: Amount Due | Price: not listed | Ext: 250.00"): the label is one cell and
 # its amount the next filled one, as the Page tab reads it.
 AMOUNT_CELL_RE = when_used(
-    r":\s*((?:amount|total|balance)(?:\s+due)?|grand\s+total|net\s+due\s+this\s+(?:request|application|draw))\s*(?:\|[^|:\n]*:\s*not listed\s*)*\|[^|:\n]*:\s*" + _MARK + r"?\s*"
+    r":\s*+((?:amount|total|balance)(?:\s+due)?|grand\s+total|net\s+due\s+this\s+(?:request|application|draw))\s*+(?:\|[^|:\n]*:\s*+not listed\s*+)*\|[^|:\n]*:\s*+" + _MARK + r"?\s*+"
     r"(" + _TOTAL_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -231,7 +237,7 @@ AMOUNT_CELL_RE = when_used(
 _SHEET_OWED_RE = when_used(
     r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|net[ \t]+due[ \t]+this[ \t]+(?:request|application|draw)|invoice[ \t]+total|grand[ \t]+total|total[ \t]*\(?(?:£|€|\$|gbp\b)\)?)[ \t]*:?[ \t]*"
     r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
-    r"(" + _NOT_DOLLARS + _LAKH_GROUPS + r"(?:\.[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
+    r"([0-9]{1,15}" + money.POINT + r"[0-9]{3}|" + _NOT_DOLLARS + _LAKH_GROUPS + r"(?:\.[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
@@ -291,7 +297,7 @@ _DUE_DAY = (
     + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|(?<!days of )today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
 )
 # "Past due since October 15" counts only for the bill it is said of (_late_since), and is no day to do a task by.
-DUE_RE = when_used(r"\b(?:(?P<owed>(?:past[ \t-]+due|overdue)\s+since|" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
+DUE_RE = when_used(r"\b(?:(?P<owed>(?:past[ \t-]+due|overdue)\s+since|" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*+[:\-]?\s*+" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # What a sentence that asks says ("I need it before the 5th"), and what one that promises or expects does ("we will ship
 # it by Friday", "expected to arrive by Dec 23"), which sets the reader no day.
 _ASKING = when_used(r"(?i)\b(?:please|kindly|needs?|must|has\s+to|have\s+to|can\s+you|could\s+you|would\s+you|will\s+you|requires?|required|remember|make\s+sure|let\s+(?:me|us)\s+know|if|unless|deadline)\b")
@@ -305,7 +311,7 @@ _PROMISED = when_used(
     r"(?:be\s+)?(?:arriv\w*|ship\w*|deliver\w*|land|reach|there|ready|done|complete\w*|released|posted|sent|paid))\b"
 )
 # What a request says ("send it before Friday"), where "before" is a deadline too.
-_ASKED_RE = when_used(r"\b(?:" + _OWED_BY + "|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
+_ASKED_RE = when_used(r"\b(?:" + _OWED_BY + "|" + _ASKED_BY + r"|before)\s*+[:\-]?\s*+" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # "Completed by December 4", "were shipped by Friday": when something was done. Not "must be received by", nor
 # "needed by", which ask.
 _WAS_DONE = when_used(r"(?i)\b(?:was|were|been)\s+(?:\w+ly\s+)?\w+\s*$")
@@ -317,13 +323,13 @@ _NOT_FOR_THE_BILL = when_used(r"(?i)\b(?:disput\w*|return\w*|claims?|report\w*|n
 _DISCOUNT = when_used(r"(?i)\bdiscount\b|\d\s*%\s*off\b|\bto\s+save\b")
 
 # What a figure on an invoice is called when it is what is to be paid. "Previous balance due" isn't.
-_FIGURE = _MARK + r"\s*(?:" + _SPACED_FIGURE + r"|" + _LAKHS_TOTAL + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _TOTAL_FIGURE
+_FIGURE = _MARK + r"\s*(?:" + _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS_TOTAL + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _TOTAL_FIGURE
 _LABEL_END = (
-    r"[ \t]*(?:\([^()\n]{1,14}\)[ \t]*)?(?:(?:is|of|now|today)\b[ \t]*){0,2}"
-    r"(?:(?:by|on|before)\b[^:$€£|\n]{4,28}?)?[:=\-\u2013]?\s*"
+    r"[ \t]*+(?:\([^()\n]{1,14}\)[ \t]*+)?(?:(?:is|of|now|today)\b[ \t]*+){0,2}"
+    r"(?:(?:by|on|before)\b[^:$€£|\n]{4,28}?)?[:=\-\u2013]?\s*+"
 )
 OWED_RE = when_used(
-    r"(?<![\w-])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
+    r"(?<![\w-])(?=[abcilmnoprt])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
     r"(?P<label>(?:(?:total|net|current|invoice|outstanding|remaining|new|account)\s+){0,3}"
     r"(?:(?:amount|balance|total|payment|premium)\s+(?:now\s+)?(?:due|payable|owing|owed|outstanding)(?:[ \t]+by[ \t]+you)?|(?:amount|total|balance)\s+to\s+(?:pay|be\s+paid)|net\s+(?:due|payable)(?:\s+this\s+(?:request|application|draw))?|(?:retainage|retention)\s+now\s+(?:due|payable)|now\s+(?:payable|to\s+pay))"
     r"|(?:please\s+)?pay\s+this\s+amount)" + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?![\w]|[.,]\d)",
@@ -333,7 +339,7 @@ _ANY_DATE_SAID = r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|" + _MONTH + 
 # "Please remit $900.00 by October 1, 2026": the day that goes with the sum asked for.
 _PLEASE_BY = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}please[ \t]+(?:pay|remit)[ \t]+(?P<figure>" + _FIGURE + r")[ \t]+by[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # "Total due $412.87 on 2027-01-08": the sum that is due and, straight after it, the day.
-_DUE_ON = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?:total|amount|balance)[ \t]+due[ \t]*:?[ \t]*(?P<figure>" + _FIGURE + r")[ \t]+(?:on|by)[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
+_DUE_ON = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?:total|amount|balance)[ \t]+due[ \t]*+:?[ \t]*+(?P<figure>" + _FIGURE + r")[ \t]+(?:on|by)[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # A row of a schedule that says it is paid: its day is nobody's to pay by.
 _PAID_ROW = when_used(r"\(paid\)|\|[ \t]*(?:[^|:\n]{0,30}:[ \t]*)?paid(?:[ \t]+in[ \t]+full)?[ \t]*(?=\||$)", re.IGNORECASE)
 # "TOTAL AMOUNT TO PAY | $212.50": the same label and its sum, in two cells of a row of their own.
@@ -342,7 +348,7 @@ _TO_PAY_ROW = when_used(r"^[ \t]*(?:(?:total[ \t]+)?amount[ \t]+to[ \t]+(?:pay|b
 # Not "For rush delivery please remit $40.00".
 # After a dash too when the sum stands in the next box: "PREPAID & ADD - PLEASE PAY | USD 412.60".
 _PLEASE_RE = when_used(
-    r"(?:(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b|(?<= [-\u2013\u2014] )please\s+(?:pay|remit)\b(?=[ \t]*\|))[ \t]*\|?"
+    r"(?:(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b|(?<= [-\u2013\u2014] )please\s+(?:pay|remit)\b(?=[ \t]*\|))[ \t]*+\|?"
     + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$|[ \t]+by[ \t]+(?:" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -366,13 +372,13 @@ _MORE_FIGURES = when_used(r"[ \t|]*(?:" + _MARK + r"?[ \t]*\d|(?:lbs?|kgs?|hrs?|
 _WHOLE_BALANCE_RE = when_used(r"\b(?:new|statement|current|closing|ending|outstanding|total|account)\s+balance\b", re.IGNORECASE)
 # "Purchases over $10,000 need two signatures": a limit, no amount of anything.
 _LIMIT_RE = when_used(
-    r"\b(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of|discount\s+of)\s+(?=" + _MARK + r"?\s*\d)",
+    r"\b(?=[abdefgilmotu])(?:over|above|under|below|exceed(?:s|ing)?|(?:more|less|greater|fewer)\s+than|at\s+least|up\s+to|in\s+excess\s+of|threshold(?:\s+of)?|limit\s+of|discount\s+of)\s+(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
 )
 # Insurance cover, a deductible or a credit limit ("Each occurrence | $1,000,000"): how far someone is covered or may
 # borrow, never a sum to pay. Left out of the amounts unless the same figure is also printed as something else.
 _COVER_RE = when_used(
-    r"\b(?:each\s+(?:occurrence|accident|claim)|per\s+occurrence|general\s+aggregate|comp/op\s+agg|policy\s+limit|(?:coverage|liability)\s+limit|limits?\s+of\s+(?:liability|insurance)|"
+    r"\b(?=[cdeglmps])(?:each\s+(?:occurrence|accident|claim)|per\s+occurrence|general\s+aggregate|comp/op\s+agg|policy\s+limit|(?:coverage|liability)\s+limit|limits?\s+of\s+(?:liability|insurance)|"
     r"combined\s+single\s+limit|med(?:ical)?\s+exp(?:ense)?|damage\s+to\s+rented\s+premises|personal\s*(?:&|and)\s*adv(?:ertising)?\s+injury|sum\s+insured|credit\s+(?:limit|line))"
     r"\b(?:\s*\([^)\n]{0,30}\))?(?:\s*(?:limit|amount|of|is|[:|=\u2013-]))*\s*(?=" + _MARK + r"?\s*\d)|(?<!tax )(?<!tax-)\bdeductible\s*[:|]\s*(?=" + _MARK + r"?\s*\d)",
     re.IGNORECASE,
@@ -380,12 +386,14 @@ _COVER_RE = when_used(
 # Not tried from inside a run of figures that no comma, point or space breaks within three: what matches there matches
 # from the run's start, and trying each place took minutes on a very long run.
 _COVER_AFTER_RE = when_used(r"(?!(?<=[0-9])[0-9](?![0-9]{0,2}[ \u00a0\u202f,.]))(?P<figure>" + _FIGURE + r")\s*(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
+# What each of its matches ends in, looked for first: it is tried at every figure, and nearly no text has one.
+_SAYS_COVER = when_used(r"(?:each|per)\s+(?:occurrence|accident)\b", re.IGNORECASE)
 # A certificate of insurance shows a contractor's cover and asks for nothing.
 _CERTIFICATE_RE = when_used(r"^\W{0,9}(?:acord\W{1,4})?certificate\s+of\s+(?:(?:liability|property)\s+)?insurance\W*(?:\||$|date\b)", re.IGNORECASE | re.MULTILINE)
 _BILLS_RE = when_used(r"\b(?:invoice|premium\s+due|amount\s+due|balance\s+due|total\s+due)\b", re.IGNORECASE)
 # Figures that are not what is owed, however large, by what they are called.
 _NOT_OWED_RE = when_used(
-    r"\b(?:credit\s+(?:limit|line)|limit\s+of\s+liability|available\s+credit|(?:previous|prior|opening|last|policy)\s+(?:statement\s+)?balance|"
+    r"\b(?=[abcdeijloprsty])(?:credit\s+(?:limit|line)|limit\s+of\s+liability|available\s+credit|(?:previous|prior|opening|last|policy)\s+(?:statement\s+)?balance|"
     r"balance\s+(?:brought\s+)?forward|payments?\s+received|last\s+payment|amount\s+paid|paid\s+to\s+date|deposits?\s+(?:received|paid)|"
     r"less:?\s+(?:deposits?|payments?|retainage|prepayments?)|year[\s-]+to[\s-]+date|ytd|"
     # What a job comes to, beside what this invoice asks for: "Contract price", "Completed to date", "Budget".
@@ -416,12 +424,15 @@ _COLUMNS = (
     (r"(?:(?:total|invoice)\s+)?(?:amount|balance)(?:\s+due)?|(?:grand\s+)?total(?:\s+amount)?(?:\s+due)?", _FIGURE),
     (r"(?:payment\s+)?terms", r"net\s*-?\s*\d+(?:\s+days)?|due\s+(?:up)?on\s+receipt|\d+/\d+,?\s+net\s+\d+"),
 )
+# Where a label can start: not in a word nor after "#", and at one of the letters they start with. Looked at first, as the
+# labels themselves were tried at every letter of every text, which took half the time of reading its tables.
+_LABEL_STARTS = r"\b(?=[abcdginoprsty])(?<!#)"
 _COLUMN_LABELS = tuple(when_used(label, re.IGNORECASE) for label, _under in _COLUMNS)
 
 
 def _value_patterns(before: str) -> tuple[re.Pattern[str], ...]:
     """A value of each column, after ``before``: made once, as every file and email is read with them."""
-    return tuple(re.compile(before + "(" + under + r")(?![\w/]|[.,]\d)", re.IGNORECASE) for _label, under in _COLUMNS)
+    return tuple(when_used(before + "(" + under + r")(?![\w/]|[.,]\d)", re.IGNORECASE) for _label, under in _COLUMNS)
 
 
 _VALUE_NEXT = _value_patterns(r"[\s|]*")
@@ -435,7 +446,7 @@ _BOXES = tuple((when_used(label, re.IGNORECASE), when_used(under, re.IGNORECASE)
 # The rows that say what an invoice is: a number or a day it is due. Any other table is left alone.
 _SAYS_WHICH = when_used(r"(?:invoice|inv\.?|bill|pro)\s*(?:#|no\.?|number|id)|.*\bdue\b.*|pay(?:able)?\s+by", re.IGNORECASE)
 # The words of headings that aren't known, between those that are: "Invoice # Customer Invoice Date Due Date Amount".
-_ONE_HEADING = when_used(r"(?<![\w#])(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)", re.IGNORECASE)
+_ONE_HEADING = when_used(_LABEL_STARTS + r"(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)", re.IGNORECASE)
 _HEADING_WORDS = when_used(r"(?:[\s|]+[A-Z][A-Za-z.&/#()'-]{0,20}(?!\w)){0,3}[\s|]+")
 # A total's label alone in a cell, its figure in a later one: "(empty) | (empty) | Invoice Total | 4,862.13".
 _TOTAL_CELL = when_used(
@@ -444,7 +455,7 @@ _TOTAL_CELL = when_used(
 _MONEY_CELL = when_used(r"(?:" + _MARK + r"\s*)?-?(?:" + _FIGURE + r")(?:(?<=,\d\d)\s?\$)?", re.IGNORECASE)
 # What may follow such a label in its cell: "Balance due by 12/28/2026", "Total in USD".
 _LABEL_DAY = when_used(r"\s+(?:by|on|before)\s+(?:" + _ANY_DATE + r")$", re.IGNORECASE)
-_HEADINGS = when_used(r"(?<![\w#])(?:(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)[:\s|]+){2,8}", re.IGNORECASE)
+_HEADINGS = when_used(_LABEL_STARTS + r"(?:(?:" + "|".join(label for label, _under in _COLUMNS) + r")(?!\w)[:\s|]+){2,8}", re.IGNORECASE)
 # A label and its value alone in a row, as a file's block of them reads: "Balance payable | $2,118.40". The cells may be
 # named after the worksheet's ("A3: Due date | B3: 2027-01-08") or the block's first row ("Ref #: Pay by | KP-1: 11/15/2026").
 _PAIR = when_used(r"^(?:[^|:\n]{1,60}:[ \t]*)?([A-Za-z][A-Za-z.# /-]{2,40}?)[ \t]*:?[ \t]*\|[ \t]*(?:[^|:\n]{1,60}:[ \t]*)?([^|\n:]{1,60})$", re.MULTILINE)
@@ -500,6 +511,7 @@ _SECRET_LABEL_END = r"(?:\s*\([^()\n]{1,20}\))?(?:\s+is\b)?[\s#:\-\u2013]*"
 # ("IBAN GB29 NWBK 6016 1331 9268 19"). Only a number beside its label is masked, so invoice and PO numbers,
 # phone numbers, dates and amounts stay as written.
 BANK_SECRET_RE = when_used(
+    r"\b(?=[acdimrsv])(?:"
     r"\b(?P<routing>(?:routing|aba)(?:\s+(?:number|no\.?|#))?|sort\s+code)" + _SECRET_LABEL_END
     + r"(?:\d{6,9}\b|\d{3}[ -]\d{3}[ -]\d{3}(?![\d-])|\d{2}[ -]\d{2}[ -]\d{2}(?![\d-]))|"
     r"\b(?P<account>(?:account|acct\.?|a/c)(?:\s+(?:number|no\.?|#))?)" + _SECRET_LABEL_END
@@ -507,7 +519,7 @@ BANK_SECRET_RE = when_used(
     r"\b(?P<iban>iban)" + _SECRET_LABEL_END
     + r"[A-Z]{2}\d{2}(?:[A-Z0-9]{10,30}\b|(?:[ -][A-Z0-9]{4}){2,7}(?:[ -][A-Z0-9]{1,3})?\b)|"
     r"\b(?P<card>(?:(?:credit|debit)\s+)?card|visa|mastercard|amex)(?:\s+(?:number|no\.?|#))?" + _SECRET_LABEL_END
-    + r"(?:\d{12,19}\b|" + _grouped(12) + r")",
+    + r"(?:\d{12,19}\b|" + _grouped(12) + r"))",
     re.IGNORECASE,
 )
 
@@ -799,7 +811,10 @@ def _read_bytes(filename: str, content_type: str, data: bytes) -> str:
         if name.endswith((".ics", ".vcs")) or "calendar" in ctype:
             # An invitation is kept whole: its meetings are read again from it overnight, after an update and when
             # a hold is cleared, and a sample cut short of its END:VEVENT holds no meeting.
-            return decode_text(data)[:400_000]
+            # Of a private meeting in somebody's calendar, only its time.
+            from controller_inbox.calendar_events import without_private
+
+            return decode_text(without_private(data))[:400_000]
         if name.endswith(".rtf") or "rtf" in ctype:
             return cap(_rtf_text(data, hidden_words="marked"))
         if "html" in ctype or name.endswith((".html", ".htm")):
@@ -1264,7 +1279,7 @@ def labelled_figures(text: str) -> set[int]:
 
 def prints_a_sum(text: str) -> bool:
     """Whether a figure with a currency mark stands in the text. "R12.01" is a release, unless a total label names it."""
-    labelled: set[int] | None = None
+    text, labelled = money.with_thousandths(text), None
     for match in AMOUNT_RE.finditer(text):
         before = _MARK_BEFORE.search(text, match.start(), match.start(1))
         if not before or before.group(1) not in {"R", "RM"} or _WITH_THOUSANDS.search(match.group(1)):
@@ -1276,9 +1291,10 @@ def prints_a_sum(text: str) -> bool:
 
 
 def parse_amount(raw: str) -> float | None:
-    """An amount as ExtractedFields keeps it: a float, to the cent (see ``money.parse_amount``)."""
+    """An amount as ExtractedFields keeps it: a float, to the cent, or to the thousandth in a currency that has
+    them (see ``money.parse_amount``)."""
     amount = money.parse_amount(raw)
-    return None if amount is None else round(float(amount), 2)
+    return None if amount is None else round(float(amount), 3 if money.POINT in money.with_thousandths(raw) else 2)
 
 
 def _month_day(year: int, month: int, day: int) -> date | None:
@@ -1687,7 +1703,7 @@ _BILLS_OWN_DATE = when_used(
     r"([a-z]{3,9}\.?[ \t]+\d{1,2},?[ \t]+\d{4}|\d{1,2}[ \t]+[a-z]{3,9}\.?[ \t]+\d{4}|\d{4}-\d\d-\d\d|\d{1,2}/\d{1,2}/\d{2,4})(?=[ \t]*(?:\||$))"
 )
 # Said of the bill in hand, not as a rule about late accounts.
-_IS_LATE = when_used(r"(?i)(?:\b(?:is|now)\s+(?:\d+\s+days?\s+)?(?:past[ \t-]+due|overdue)\b|^\W*(?:past[ \t-]+due|overdue)\W*$)", re.MULTILINE)
+_IS_LATE = when_used(r"(?i)(?:\b(?:is|now)\s+(?:\d+\s+days?\s+)?(?:past[ \t-]+due|overdue)\b|^\W{0,200}(?:past[ \t-]+due|overdue)\W*$)", re.MULTILINE)
 
 
 def _this_bills_day(day: str, raw: str, text: str, *, as_of: date, day_first: bool) -> str:
@@ -1723,7 +1739,7 @@ _FOR_THE_MONEY = when_used(r"\b(?:pay\w*|paid|remit\w*|settl\w+|money|cheques?|c
 _SINCE = when_used(r"(?i)\bsince\b")
 _OTHER_DAY_TO_PAY = when_used(r"(?i)\bnet[ \t-]*\d{1,3}\b|\bdue\s+(?:date|on|by|upon)\b|(?<!amount )(?<!balance )(?<!total )\bdue\s*:|\b(?:is|are|falls|was)\s+(?:due|payable)\b|\bpay(?:able|ment)?\s+(?:by|within)\b")
 _NOT_THIS_ONE = when_used(r"(?i)n't\b|\?|\b(?:other|others|another|account|accounts|nothing|none|no|not|never|previous|prior|earlier|last|if|when|any|balance|statement)\b|[$€£]\s?0(?:\.00)?(?![\d.])")
-_CALLED = when_used(r"(?i)\b(?:invoice|inv|bill)\b\.?[ \t]*(?:number|no\b\.?|num\b\.?|#)?[ \t]*[:#]?[ \t]*([a-z]{0,6}-?\d[\w-]*)")
+_CALLED = when_used(r"(?i)\b(?:invoice|inv|bill)\b\.?[ \t]*+(?:number|no\b\.?|num\b\.?|#)?[ \t]*+[:#]?[ \t]*+([a-z]{0,6}-?\d[\w-]*)")
 
 
 def _late_since(text: str, match: re.Match[str]) -> bool:
@@ -1855,7 +1871,7 @@ def due_days_listed(text: str, *, as_of: date, day_first: bool = False) -> list[
 def _cells(line: str) -> list[tuple[str, str]]:
     """A row of a table read from a file, each cell with the heading the reader put before it ("Due Date: 13/01/2027"),
     or, on a worksheet, its column ("B5 (Terms): Net 30")."""
-    cells = [(name.strip(), value.strip()) for name, _colon, value in (cell.strip().rpartition(": ") for cell in re.split(r"[|\t]", line))]
+    cells = [(name.strip(), value.strip()) for name, _colon, value in (cell.strip().rpartition(": ") for cell in line.replace("\t", "|").split("|"))]
     return [(place.group(1), value) if (place := _SHEET_CELL.fullmatch(name)) else (name, value) for name, value in cells]
 
 
@@ -1868,9 +1884,13 @@ _BESIDE = tuple((when_used(label, re.IGNORECASE), when_used(under, re.IGNORECASE
 ))
 
 
+_BESIDE_STARTS = frozenset("cCyYpPiI\u0130\u0131bBnNdD")
+
+
 def _labels_beside(row: list[str]) -> list[str]:
     """The labels of a row with their values in the next cell, as pairs."""
-    pairs = zip((label.rstrip(" :") for label in row), row[1:])
+    # First by the letter a label starts with ("\u0130" and "\u0131" are an "i" to a pattern): most cells hold no label.
+    pairs = ((label.rstrip(" :"), value) for label, value in zip(row, row[1:]) if label[:1] in _BESIDE_STARTS)
     return [f"{label}: {value}" for label, value in pairs if any(known.fullmatch(label) and kind.fullmatch(value) for known, kind in _BESIDE)]
 
 
@@ -1879,6 +1899,8 @@ def _boxes_read(heads: list[tuple[str, str]], under: list[tuple[str, str]], more
     is the row after them: with another number or day in the same place it is a list, which names no one invoice."""
     if len(heads) != len(under) or len(heads) < 2 or any(a[0] != b[0] for a, b in zip(heads, under)):
         return []
+    if not any(_SAYS_WHICH.fullmatch(label.rstrip(" :").partition(":")[0]) or label.rstrip(" :").lower().endswith((" due", "by", "on")) for _name, label in heads):
+        return []  # nothing in it can say which invoice it is (the last lines here)
     out, whole = [], []  # ``whole``: where a sum without cents was put
     for n, ((_name, label), (_same, value)) in enumerate(zip(heads, under)):
         label = label.rstrip(" :")
@@ -1916,15 +1938,21 @@ def _gross(figures: list[str]) -> str | None:
     return figures[big] if min(values) > 0 and abs(values[big] - rest) < 0.005 else None
 
 
+# One of these is in every label of a total (``_TOTAL_CELL``), and in every heading of a tax column.
+_TOTAL_WORD = when_used(r"total|amount|balance|net|now|pay|remit", re.IGNORECASE)
+_TAX_WORD = when_used(r"tax|vat|gst|hst", re.IGNORECASE)
+_CODE_AT_END = when_used(r"(?:\s+in)?\s*\(?\b(" + _CODE + r")\)?$", re.IGNORECASE)
+
+
 def _total_read(row: list[tuple[str, str]], *, taxed: bool = False) -> list[str]:
     """The total a row of a table ends in, when it is the only figure after its label: "Invoice Total: 4,862.13". In a
     table with a tax column, the gross of net, tax and gross."""
     for n, (_name, label) in enumerate(row):
         label = label.rstrip(" :")
-        if len(label) > 80:  # no label, and slow to search
+        if len(label) > 80 or not _TOTAL_WORD.search(label):  # no label, and slow to search
             continue
         label = _LABEL_DAY.sub("", label)
-        code = re.search(r"(?:\s+in)?\s*\(?\b(" + _CODE + r")\)?$", label, re.IGNORECASE)
+        code = _CODE_AT_END.search(label)
         label = label[: code.start()] if code else label
         if len(label) > 40 or not _TOTAL_CELL.fullmatch(label):
             continue
@@ -1956,7 +1984,7 @@ def _table_rows(text: str) -> str:
         out.append(line)
         if rows[n]:
             out += _boxes_read(rows[above], rows[n], rows[n + 1] if n + 1 < len(rows) else []) if n and rows[above] else []
-            taxed = taxed or any(_TAX_HEADING.fullmatch(cell.rstrip(" :")) for pair in rows[n] for cell in pair)
+            taxed = taxed or _TAX_WORD.search(line) is not None and any(_TAX_HEADING.fullmatch(cell.rstrip(" :")) for pair in rows[n] for cell in pair)
             out += _total_read(rows[n], taxed=taxed)
             beside = _labels_beside([value for _name, value in rows[n]])
             if not (n and rows[n - 1] and [name for name, _value in rows[n - 1]] == [name for name, _value in rows[n]]):
@@ -2038,19 +2066,28 @@ _PRO_NUMBER = when_used(r"(?:^|[|:])[ \t]*PRO[ \t]+(?:number|no\.?|#)[ \t]*\|[ \
 _UNDERSCORED = when_used(r"(?<![^\W_])(invoice|bill|issue|due)_(date|number)(?![^\W_])", re.IGNORECASE)
 
 
+# A sheet's columns of dates, when every row has the same one: "C2 (due date): 2026-12-31".
+_SHEET_DAYS = {label: when_used(rf"(?i)(?<![\w])[A-Z]{{1,3}}\d{{1,7}} \({label}\):[ \t]*(\d{{4}}-\d{{2}}-\d{{2}})[ \t]*(?=\||$)", re.MULTILINE) for label in ("invoice date", "due date")}
+_NOTICE_DATE = when_used(r"(?i)^notice[ \t]+date")
+
+
 def _said_as_pairs(text: str) -> list[str]:
     """Lines of "label: value" for what a file's reader set apart from its label."""
-    found = [f"{m.group(1)}: {m.group(2)}" for pattern in (_LABEL_THEN_HEADED, _HEADED_PAIR, _LABEL_OVER_MARKER) for m in pattern.finditer(text)]
-    # A sheet's columns of dates, when every row has the same one: "C2 (due date): 2026-12-31".
-    for label in ("invoice date", "due date"):
-        days = {m.group(1) for m in re.finditer(rf"(?i)(?<![\w])[A-Z]{{1,3}}\d{{1,7}} \({label}\):[ \t]*(\d{{4}}-\d{{2}}-\d{{2}})[ \t]*(?=\||$)", text, re.MULTILINE)}
+    # Each pattern only where the mark it needs is in the text at all: most emails have none of them.
+    cells, marked, named = "|" in text, "[" in text, "):" in text
+    found = [f"{m.group(1)}: {m.group(2)}" for pattern, there in ((_LABEL_THEN_HEADED, cells), (_HEADED_PAIR, cells), (_LABEL_OVER_MARKER, marked)) if there
+             for m in pattern.finditer(text)]
+    for label, pattern in _SHEET_DAYS.items() if named else ():
+        days = {m.group(1) for m in pattern.finditer(text)}
         if len(days) == 1:
             found.append(f"{label.capitalize()}: {days.pop()}")
-    found += [f"Invoice number: {m.group(1)}" for pattern in (_STACKED_NUMBERS, _PRO_NUMBER) for m in pattern.finditer(text)]
+    found += [f"Invoice number: {m.group(1)}" for pattern in (_STACKED_NUMBERS, _PRO_NUMBER) if cells for m in pattern.finditer(text)]
     # "Notice date" is the date of the notice that asks, which is its own.
-    return [re.sub(r"(?i)^notice[ \t]+date", "Date", line) for line in dict.fromkeys(found)]
+    return [_NOTICE_DATE.sub("Date", line) for line in dict.fromkeys(found)]
 
 
+# A bill's text is asked for this way again and again while the bill is worked out: a few are kept.
+@lru_cache(maxsize=4)
 def _one_row_tables(text: str) -> str:
     """The text with a run of headings and the one row under it written as pairs ("Bill date: 12/05/2026 / Due date:
     01/04/2027"), and a worksheet's label and value cells likewise, so each date and number is read as what it is."""
@@ -2066,7 +2103,8 @@ def _one_row_tables(text: str) -> str:
             at = under.end()
         return at, "\n".join(out)
 
-    text = _UNDERSCORED.sub(r"\1 \2", text)
+    if "_" in text:
+        text = _UNDERSCORED.sub(r"\1 \2", text)
     apart = _said_as_pairs(text)
     pieces, done = [], 0
     for run in _HEADINGS.finditer(text):
@@ -2083,6 +2121,8 @@ def _one_row_tables(text: str) -> str:
             value = f"{float(value):,.2f}"  # a worksheet's figure as it is kept: "4800", "4800.5"
         return f"{label}: {value}"
 
+    if "|" not in text:
+        return "\n".join([text, *apart])
     text = _PAIR.sub(pair, text)
     cells = [f"{m.group(1)}: {m.group(2).strip()}" for m in _LABEL_CELL.finditer(text)]
     return "\n".join([text, *cells, *apart])
@@ -2399,7 +2439,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 # What a statement comes to, by the lines that say so. At nothing, the sums listed above it are not owed.
 _STATEMENT_HEAD = when_used(r"(?i)\bstatement\b(?!\s+of\s+work)")
 _BALANCE_SAID = when_used(
-    r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*[:=|]?\s*" + _MARK + r"?\s*(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
+    r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*+[:=|]?\s*+" + _MARK + r"?\s*+(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
 )
 
 _PAID_IN = when_used(r"(?i)\b(?:payments?|paid|credits?)\b[^\n\d]{0,40}\d")
@@ -2409,6 +2449,8 @@ _DUE_ON_A_DAY = when_used(r"(?i)\bdue\b[^\n$]{0,12}?(?:\d{1,2}[/-]\d|\d{4}-\d|\b
 def _settled_statement(text: str) -> bool:
     """A statement whose last balance is 0.00. It says what it is before its first sum: a bill that mentions a statement
     further down is none, nor is one with a day to pay by. And it lists what was paid, or nothing shows why none is left."""
+    if not _STATEMENT_HEAD.search(text[:400]):
+        return False
     first = AMOUNT_RE.search(text)
     if not _STATEMENT_HEAD.search(text[: min(400, first.start() if first else 400)]) or _DUE_ON_A_DAY.search(text) or not _PAID_IN.search(text):
         return False
@@ -2419,8 +2461,8 @@ def _settled_statement(text: str) -> bool:
 # A German, French, Spanish or Italian supplier's invoice, by its own word for one. Its labels and months are put in
 # English before the text is read, so its number, total and due date are found as an English one's are.
 # "Total TTC" (with all taxes), "Net à payer" and "Gesamtbetrag" say which language it is on their own.
-_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|factuur|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b)", re.IGNORECASE)
-_NUMBER_SIGN = r"(?:\s*[-:]?\s*(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
+_FOREIGN_INVOICE = when_used(r"\b(?:rechnung|facture|factura|fattura|factuur|(?:total|montant)\s+ttc\b|net\s+[àa]\s+payer\b|gesamtbetrag\b|gesamtsumme\b|bruttobetrag\b|zahlbetrag\b|zu\s+zahlende[rn]?\s)", re.IGNORECASE)
+_NUMBER_SIGN = r"(?:\s*+[-:]?\s*+(?:nr\.?|nummer|n\.?[°ºo]\.?|num[ée]ro|n[úu]m(?:ero)?\.?|numero))?"
 _NOT_IN_FULL = when_used(r"\d\s?%|skonto|escompte|descuento|sconto|rabais|remise|(?<!ohne )abzug|acompte|anzahlung|anticipo|acconto", re.IGNORECASE)
 _NO_DISCOUNT = when_used(r"(?:pas\s+d['\u2019]|aucun\s+|sans\s+|kein\s+|sin\s+|senza\s+|nessuno\s+)(?:escompte|skonto|descuento|sconto|rabais|remise)", re.IGNORECASE)
 
@@ -2443,8 +2485,8 @@ _FOREIGN_WORDS = (
     (when_used(r"\b(?:rechnungsdatum|date\s+(?:de\s+(?:la\s+)?facture|de\s+facturation|d['\u2019][ée]mission)|fecha\s+(?:de\s+(?:la\s+)?(?:factura|emisi[óo]n))|data\s+(?:fattura|di\s+emissione))\b", re.IGNORECASE), "invoice date"),
     (when_used(r"(?<![^\n|])[ \t]{0,20}\b(?:datum|fecha|data)(?=[ \t]{0,20}[:|][ \t]{0,20}\d)", re.IGNORECASE), "date"),
     # "Facture d'acompte 26-1147", "Factura de exportación E N.º 0002-31": the kind of invoice, and its letter, before its number.
-    (when_used(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*:?\s*(?!\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2})(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
-    (when_used(r"\b(?:rechnungs|facture|factura|fattura)" + _NUMBER_SIGN[:-1] + r"\s*:?\s*(?=\|)", re.IGNORECASE), "invoice no. "),  # alone in its cell
+    (when_used(r"\b(?:rechnungs?|(?:facture|factura|fattura)(?:\s{1,9}(?:d['\u2019]\s?|de\s{1,3}|di\s{1,3})[^\W\d_]{3,14}(?![^\W_]))?(?:\s{1,9}[A-E](?=\s{1,9}n))?)" + _NUMBER_SIGN + r"\s*+:?\s*+(?!\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2})(?=[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    (when_used(r"\b(?:rechnungs|facture|factura|fattura)" + _NUMBER_SIGN[:-1] + r"\s*+:?\s*+(?=\|)", re.IGNORECASE), "invoice no. "),  # alone in its cell
     (when_used(r"\b(?:(?:acompte|solde|montant|reste|somme|net|total)(?:[ \t]{1,9}(?:\d{1,3}[ \t]?%|ttc|d[ûu]))?[ \t]{1,9}(?:[àa][ \t]{1,9}(?:payer|r[ée]gler)(?![ \t]{1,9}avant)|d[ûu])(?!\w)|"
                 r"saldo\s+(?:pendiente|a\s+pagar)|importe\s+a\s+pagar)", re.IGNORECASE), "total due"),
     # "Règlement à 30 jours", "Zahlbar innerhalb von 14 Tagen", "Pago a 30 días". The days of a discount have another word before them.
@@ -2456,7 +2498,7 @@ _FOREIGN_WORDS = (
     (when_used(r"(?<!\w)(?:f[äa]llig(?:keit(?:sdatum)?)?(?:\s+(?:am|bis))?|zahlbar\s+bis(?:\s+zum)?|bis\s+(?:sp[äa]testens\s+)?zum|[àa]\s+(?:r[ée]gler|payer)\s+avant\s+le|"
                 r"(?:date\s+d['’]\s?)?[ée]ch[ée]ance(?:\s+le)?|(?:con\s+|fecha\s+de\s+)?vencimiento(?:\s+el)?|vence\s+el|(?:data\s+di\s+)?scadenza)\s*:?\s*(?=[\d|])", re.IGNORECASE), "due "),
     (when_used(r"\bfactuurdatum\b", re.IGNORECASE), "invoice date"),
-    (when_used(r"\bfactuur(?:[ \t]{0,3}(?:nummer|nr\.?))[ \t]*:?[ \t]*(?=\|?[ \t]*[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    (when_used(r"\bfactuur(?:[ \t]{0,3}(?:nummer|nr\.?))[ \t]*+:?[ \t]*+(?=\|?[ \t]*+[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
     (when_used(r"\b(?:vervaldatum|uiterste[ \t]{1,9}betaaldatum)\b[ \t]*:?[ \t]*(?=[\d|])", re.IGNORECASE), "due "),
     (when_used(r"\b(?:totaal[ \t]{1,9})?te[ \t]{1,9}(?:voldoen|betalen)\b(?=[ \t]*[:|]?[ \t]*(?:€|EUR|\d))", re.IGNORECASE), "total due"),
 )
@@ -2657,11 +2699,13 @@ def on_show(text: str) -> str:
 
 # A line padded out with blanks, or a page of empty lines: each label's pattern would go over them again from every place.
 _LONG_BLANK = when_used(r"([^\S\n]{40})[^\S\n]+|(\n{8})\n+")
+# The same for empty lines that hold a space or two, as an email's page writes them ("<div>&nbsp;</div>").
+_BLANK_LINES = when_used(r"\n(?:[^\S\n]*+\n){8,}+")
 
 
 def without_long_blanks(text: str) -> str:
-    """The text with at most 40 spaces, or 8 line ends, one after another."""
-    return _LONG_BLANK.sub(r"\1\2", text)
+    """The text with at most 40 spaces, or 8 line ends, one after another, whether or not those lines hold spaces."""
+    return _BLANK_LINES.sub("\n" * 8, _LONG_BLANK.sub(r"\1\2", text))
 
 
 # "Qty 3 500,00 €" is three at 500,00, not three thousand five hundred: neither is read.
@@ -2709,7 +2753,8 @@ _WHOLE_TOTAL_SPACED = when_used(
 )
 
 
-def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
+def _laid_out(text: str) -> tuple[str, str]:
+    """A text as its fields are read from it, and what else of it only names bank numbers."""
     text = without_long_blanks(text)
     hidden = as_typed = ""
     if " hidden]\n" in text:
@@ -2724,6 +2769,33 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     if reads_as_credit(text):
         text = _IN_BRACKETS.sub(r"\1\2", text)  # a credit memo's figures are taken off: "Credit Total (405.94)"
     text = _SHEET_ONE_DECIMAL.sub(r"\g<1>0", _one_row_tables(text))
+    return text, f"\n{hidden}\n{as_typed}"
+
+
+def _bank_numbers(whole: str) -> tuple[list[str], bool]:
+    """The last four digits of the bank numbers in a text laid out, and whether it names any."""
+    last4: list[str] = []
+    mentions_account = False
+    numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(whole)) + list(ROUTING_RE.finditer(whole)) if not is_ledger_account(m)]
+    # The bank numbers that are masked are bank numbers here too: an IBAN or account number written in groups
+    # ("DE89 3704 0044 0532 0130 00"), or after a dash. Its label holds no digits, so the match's digits are the number's.
+    numbers += [m.group(0) for m in BANK_SECRET_RE.finditer(whole) if not m.group("card") and not (m.group("account") and is_ledger_account(m))]
+    for number in numbers:
+        mentions_account = True
+        digits = re.sub(r"\D", "", number)
+        if len(digits) >= 4:
+            last4.append(digits[-4:])
+    return _unique(last4)[:6], mentions_account
+
+
+def bank_numbers(text: str) -> tuple[list[str], bool]:
+    """``extract_fields``' ``account_last4`` and ``mentions_routing_or_account`` alone."""
+    text, besides = _laid_out(text)
+    return _bank_numbers(f"{text}{besides}")
+
+
+def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -> ExtractedFields:
+    text, besides = _laid_out(text)
     invoices = _invoice_numbers(text, as_of=as_of)
     invoices += [v for v in _unique(_normalize_id(m.group(1)) for m in INVOICE_BARE_RE.finditer(text)) if v not in invoices]
     invoices = invoices or _unique(_normalize_id(m.group(1)) for m in _PRO_RE.finditer(text))
@@ -2738,7 +2810,8 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     marked: list[tuple[float, str]] = []  # every figure read, with the currency it is marked with
     in_cells = [*AMOUNT_CELL_RE.finditer(text), *_SHEET_OWED_RE.finditer(text)]
     cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
-    figures = [(m, 1) for pattern in (AMOUNT_RE, AMOUNT_WORDS_RE, AMOUNT_AFTER_RE) for m in pattern.finditer(text)] + [(m, 2) for m in in_cells]
+    named = list(AMOUNT_WORDS_RE.finditer(text))
+    figures = [(m, 1) for found in (AMOUNT_RE.finditer(text), named, AMOUNT_AFTER_RE.finditer(text)) for m in found] + [(m, 2) for m in in_cells]
     placed: list[tuple[int, float]] = []
     read = []
     for match, group in figures:
@@ -2769,14 +2842,15 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
             placed.append((_figure_start(match, group), amount))
     # "Legal invoices over $10,000": a limit, and no amount of the email's when that is all it is.
     limits = {m.end() for pattern in (_LIMIT_RE, _COVER_RE) for m in pattern.finditer(text)}
-    limits |= {m.start("figure") for m in _COVER_AFTER_RE.finditer(text)}
+    if _SAYS_COVER.search(text):
+        limits |= {m.start("figure") for m in _COVER_AFTER_RE.finditer(text)}
     held = {amount for at, amount in placed if at not in limits}
     amounts = _unique(amount for amount, _mark in marked if amount in held)
     # A long schedule (an aging, a statement) prints its grand total after the first eight amounts kept: the
     # largest amount labelled as a total is kept too, so the schedule's amount is its total, not its first row's.
     # Only a label that says "Total" counts here, not "Amount due" or "Balance due" (``due=False``).
     totals = [
-        parse_amount(_marked(m, 1)) for m in AMOUNT_WORDS_RE.finditer(text) if is_total_label(text[m.start() : m.start(1)], due=False)
+        parse_amount(_marked(m, 1)) for m in named if is_total_label(text[m.start() : m.start(1)], due=False)
     ]
     totals += [parse_amount(raw) for label, raw in cells if is_total_label(label, due=False)]
     total = max((amount for amount in totals if amount is not None and 0.01 <= amount <= MAX_AMOUNT), default=None)
@@ -2790,6 +2864,10 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         invoices = _notice_number(text)
     if payable is not None and payable not in amounts[:8]:
         amounts = [payable, *[amount for amount in amounts if amount != payable]]
+    cut = money.cut_sums(text)
+    if cut and (payable is None or payable in cut):
+        # "Total: 24 960.00": a count and a sum, or one sum. Neither part is shown as what it comes to.
+        payable, amounts = None, _unique([*amounts[: 8 - len(cut)], *sorted(cut)])
     if payable is None:
         amounts = _without_periods(text, amounts, placed)
     if payable is None and _CERTIFICATE_RE.search(text) and not _BILLS_RE.search(text):
@@ -2809,29 +2887,19 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     vendors = _unique(m.group(1).strip(" \t-,.") for m in VENDOR_RE.finditer(text))
     if extra_vendor:
         vendors = _unique([extra_vendor, *vendors])
-    last4: list[str] = []
-    mentions_account = False
-    whole = f"{text}\n{hidden}\n{as_typed}"
-    numbers = [m.group(1) for m in list(ACCOUNT_RE.finditer(whole)) + list(ROUTING_RE.finditer(whole)) if not is_ledger_account(m)]
-    # The bank numbers that are masked are bank numbers here too: an IBAN or account number written in groups
-    # ("DE89 3704 0044 0532 0130 00"), or after a dash. Its label holds no digits, so the match's digits are the number's.
-    numbers += [m.group(0) for m in BANK_SECRET_RE.finditer(whole) if not m.group("card") and not (m.group("account") and is_ledger_account(m))]
-    for number in numbers:
-        mentions_account = True
-        digits = re.sub(r"\D", "", number)
-        if len(digits) >= 4:
-            last4.append(digits[-4:])
+    last4, mentions_account = _bank_numbers(f"{text}{besides}")
     return ExtractedFields(
         invoice_numbers=invoices[:8],
         po_numbers=pos[:8],
         amounts=amounts[:8],
         payable=payable,
+        amount_unsure=payable is None and bool(cut) and cut.issuperset(amounts),
         not_owed=[amount for amount in not_owed if amount in amounts[:8]],
         credit_number=credit,
         currencies={key: code for key, code in _currencies(marked, text, firm).items() if key in {f"{amount:.2f}" for amount in amounts[:8]}},
         due_dates=due_dates[:6],
         vendor_candidates=vendors[:6],
-        account_last4=_unique(last4)[:6],
+        account_last4=last4,
         mentions_routing_or_account=mentions_account,
         mentions_attachment=bool(ATTACHMENT_MENTION_RE.search(text)),
     )

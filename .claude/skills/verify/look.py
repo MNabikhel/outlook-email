@@ -23,8 +23,8 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 
 CLASSIC = ("/", "/inbox", "/folder/important", "/later", "/actions", "/attachments", "/bills", "/month-end", "/coding", "/fraud", "/digest",
            "/digests", "/settings", "/chat/window")
-WORKSPACE = ("/app", "/app/all", "/app/folder/important", "/app/tasks", "/app/later", "/app/bills", "/app/month-end", "/app/fraud", "/app/coding",
-             "/app/digest", "/app/calendar", "/app/settings")
+WORKSPACE = ("/app", "/app/all", "/app/folder/important", "/app/tasks", "/app/later", "/app/bills", "/app/pay-run", "/app/month-end", "/app/fraud", "/app/coding",
+             "/app/digest", "/app/calendar", "/app/settings", "/app/setup")
 SIZES = {"desktop": (1440, 900), "small": (900, 700)}
 
 # The page itself, or a part of it that scrolls up and down, with something in it cut off at the side. (The classic
@@ -49,14 +49,14 @@ def look(shots: Path | None, dark: bool, large: bool, only: str) -> list[str]:
     from controller_inbox import appearance
     from controller_inbox.config import load_settings
     from controller_inbox.fraud import attachments_locked, domain_of
-    from controller_inbox.pipeline import ingest_demo
+    from controller_inbox.cli import load_sample
     from controller_inbox.store import Store
     from controller_inbox.web import create_app
     from liveserver import chromium_path, serving
 
     settings = load_settings()
     store = Store(settings.db_path)
-    ingest_demo(store, settings)
+    load_sample(store, settings)
     if large:
         appearance.save(store, text_size="larger")  # as Settings does
     emails = store.list_emails(limit=500)

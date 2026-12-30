@@ -2,22 +2,26 @@
    from /api. Moving around changes the address (so Back works and a link reopens the same email) without
    reloading the page. */
 
-import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
+import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, stateSaid, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
-import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept, undoWith } from "./reader.js";
 import { typedAbout } from "./kept.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, clearFolder, fraudCheckLink, meetingsCard, getStarted, notRead, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
+import { createSetup } from "./setup.js";
+import { railLines, standing, underWay } from "./standing.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
 import { traceView } from "./trace.js";
 import { vendorUrl, vendorView } from "./vendor.js";
 import { calendarView, isDay, rangeOf } from "./calendar.js";
 import { monthEndView, unsaved } from "./month_end.js";
+import { chooseView, runView } from "./pay_run.js";
 import { OTHER_HERE, SLOW, askOnOpening, isMine, waitForCloseDesk } from "./update_ask.js";
 // In the CloseDesk window, what leaves CloseDesk opens where it would from a browser.
 import { pageLoaded } from "./in_window.js";
+import { chooseMail, setUpMailDrop } from "./drop_mail.js";
 
 const enc = encodeURIComponent;
 const root = document.documentElement;
@@ -40,6 +44,8 @@ const S = {
   sel: null, // selected row key
   at: -1, // where that row stood, for the keys to go on from when it has gone
   gone: "", // the open email whose row has gone from the list, while the row chosen is the one after it
+  goneLast: "", // the row chosen then, when it is the one before it: the one that went was the last
+  opening: null, // r or f pressed while its email is still opening: {key, id, typed}
   rows: 500, // how many of the list's rows are drawn (ROWS_DRAWN)
   top: 0, // where a list gone back to was scrolled, until its rows are here
   places: new Map(), // list key -> where it was left, for the browser's Back
@@ -80,10 +86,15 @@ function parse() {
   else if (first === "fraud") route.list = "fraud";
   else if (first === "bills") route.list = "bills";
   else if (first === "coding") route.list = `coding:${q.get("status") || "review"}`;
-  else if (first === "digest" || first === "settings") route.list = null;
+  else if (["digest", "settings", "setup"].includes(first)) route.list = null;
   else if (first === "month-end") {
     route.list = null;
     route.month = q.get("month") || "";
+  }
+  else if (first === "pay-run") {
+    route.list = null;
+    route.run = /^\d{1,9}$/.test(q.get("run") || "") ? Number(q.get("run")) : null;
+    route.change = q.get("change") === "1";
   }
   else if (first === "calendar") {
     route.list = null;
@@ -116,6 +127,7 @@ function classicUrl() {
   if (view === "vendor") return `/vendor/${enc(S.route.vendor)}`;
   if (view === "digest") return date ? "/digests" : "/digest";
   if (view === "month-end") return `/month-end${S.route.month ? `?month=${enc(S.route.month)}` : ""}`;
+  if (view === "pay-run") return "/bills";
   if (key === "search") return `/inbox?q=${enc(list.slice(7))}`;
   if (view === "folder") return `/folder/${enc(value)}${list.endsWith(":done") ? "?done=1" : ""}`;
   if (view === "tasks") return `/actions?status=${enc(value)}`;
@@ -212,13 +224,58 @@ function updateRail(active) {
     }
   }
   if (!meta) return;
+  // Drawn again only when what it says has changed, so that the keys stay on the row they are on.
+  const foot = JSON.stringify([meta.finance, meta.days_to_close, classicUrl(), meta.closedesk && meta.closedesk.label]);
+  if (foot === S.railFoot) return railStand();
+  S.railFoot = foot;
   replace(
     $("#rail-foot"),
-    h("a", { class: `rail-chip model ${meta.model.active ? "on" : "off"}`, href: "/app/settings", dataset: { nav: "" }, title: meta.model.describe }, h("span", { class: "dot" }), h("span", { class: "rail-label" }, `Local model ${meta.model.label}`)),
+    h("div", { class: "rail-stand", id: "rail-stand", role: "group", "aria-label": "What is connected" }),
     meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_label || meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
     h("a", { class: "rail-item rail-classic", href: classicUrl(), title: "This page in the classic CloseDesk pages" }, icon("classic", 17), h("span", { class: "rail-label" }, "Classic view")),
     meta.closedesk ? h("span", { class: "rail-version rail-label", title: meta.closedesk.label }, meta.closedesk.label) : null
   );
+  railStand();
+}
+
+/* ---------- What is connected ---------- */
+
+/** The mail, the calendar and the local model as they stand now, a line each (standing.js). */
+const standingNow = () => standing(S.meta && S.meta.standing, S.setup);
+
+function railStand() {
+  const box = $("#rail-stand");
+  const lines = standingNow();
+  const said = JSON.stringify(lines);
+  if (!box || (box.dataset.said === said && box.children.length)) return;
+  const on = box.contains(document.activeElement) ? document.activeElement.dataset.stand : "";
+  box.dataset.said = said;
+  replace(box, railLines(lines));
+  if (on) $(`[data-stand="${on}"]`, box)?.focus({ preventScroll: true });
+}
+
+/** Ask how the model stands, where CloseDesk answers that: once a minute, and every few seconds while something is on
+    its way. The chat asks (model_state.js), and tells the side bar and Settings what it hears: one look for them all. */
+async function askSetup() {
+  clearTimeout(S.setupTimer);
+  if (S.updating) return;
+  await chat.lookAtModel();
+  askSetupLater();
+}
+
+/** How the model stands, as the chat was told just now; null: what the state of the workspace says of it is shown. */
+function modelIs(view) {
+  const before = JSON.stringify(standingNow());
+  S.setup = { ...S.setup, model: view };
+  if (JSON.stringify(standingNow()) === before) return;
+  railStand();
+  if (S.route && S.route.view === "settings") settings.stand();
+}
+
+/** One question to come at a time, whoever set the last one. */
+function askSetupLater(wait = document.hidden ? 120000 : underWay(standingNow()) ? 3000 : 60000) {
+  clearTimeout(S.setupTimer);
+  S.setupTimer = setTimeout(askSetup, wait);
 }
 
 function toggleRail() {
@@ -245,8 +302,15 @@ function fitTop() {
   const top = $("#top");
   if (!top) return;
   for (const name of TIGHT) top.removeAttribute(name);
+  top.removeAttribute("data-short");
+  // The search box says what it is for before the bar says how many emails are sorted (All mail says that too).
+  const words = $(".palette-text", top);
+  if (words && words.clientWidth && words.scrollWidth > words.clientWidth + 1) top.setAttribute("data-short", "");
+  // By where the last button ends, to the part of a pixel: the bar's own width counts whole pixels, and lets one pass.
+  const ends = top.getBoundingClientRect().right - parseFloat(getComputedStyle(top).paddingRight) + 0.1;
+  const last = [...top.children].filter((part) => part.offsetWidth).pop();
   for (const name of TIGHT) {
-    if (top.scrollWidth <= top.clientWidth + 1) return;
+    if (top.scrollWidth <= top.clientWidth && (!last || last.getBoundingClientRect().right <= ends)) return;
     top.setAttribute(name, "");
   }
 }
@@ -257,8 +321,8 @@ function renderTop() {
   replace(
     $("#top-date"),
     h("b", null, meta.today_long),
-    h("span", { class: "muted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
-    meta.is_sample ? h("span", { class: "chip faint sample" }, "sample mailbox") : null
+    h("span", { class: meta.finance ? "muted" : "muted sorted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
+    meta.is_sample ? h("a", { class: "chip faint sample", href: "/app/setup", dataset: { nav: "" }, title: "Invented mail, on its own day. Click to use your own." }, "sample mailbox") : null
   );
   // A newer CloseDesk is ready: a small link to Settings, where its Update button is ("Update…" where the top bar is
   // tight: heard whole all the same).
@@ -400,12 +464,16 @@ function applyAppearance(look, { mine = false } = {}) {
   if (mine) S.lookSeq += 1;
   const shown = () => [root.dataset.colors, root.dataset.importanceWords, root.dataset.textSize].join("|");
   const before = shown();
+  // Settings gets longer or shorter with the text: the choice just made stays where it was on the screen.
+  const choice = mine ? $("#set-appearance-text-normal", reader) : null;
+  const was = choice ? choice.getBoundingClientRect().top : 0;
   if (look.colors === "color-blind") root.dataset.colors = "color-blind";
   else delete root.dataset.colors;
   if (look.importance_words) root.dataset.importanceWords = "on";
   else delete root.dataset.importanceWords;
   if (look.text_size) root.dataset.textSize = look.text_size;
   else delete root.dataset.textSize;
+  if (choice) reader.scrollTop += choice.getBoundingClientRect().top - was;
   // Changed elsewhere while Settings is open here: its boxes say so.
   if (!mine && before !== shown() && S.route && S.route.view === "settings") settings.redraw();
 }
@@ -636,7 +704,7 @@ function renderItems() {
   if (!body) return;
   const { spec, items, error } = S.list;
   if (error) {
-    replace(body, h("div", { class: "list-empty" }, icon("alert", 22), h("p", null, error), h("button", { type: "button", class: "btn btn-sm", onclick: () => ensureList(spec.key, { force: true }) }, "Try again")));
+    replace(body, h("div", { class: "list-empty" }, icon("alert", 24), stateSaid(error), h("button", { type: "button", class: "btn btn-sm", onclick: () => ensureList(spec.key, { force: true }) }, "Try again")));
     return;
   }
   if (!items) {
@@ -685,10 +753,11 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, todayActions)] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : (empty && ONE_PANE.matches) || (spec.kind === "focus" && setupInList()) ? [getStarted(S.meta, todayActions)] : empty ? [] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
+  const clear = spec.folder && !spec.done && whole ? clearFolder(items, todayActions) : null;
   // What still needs the reader and isn't on Today's list (past its end, or older): counted, with where it is.
   const also = spec.kind === "focus" && whole ? alsoWaiting(S.list.data.more) : null;
   const more =
@@ -708,7 +777,7 @@ function renderItems() {
     const none =
       !items.length && S.filter === "all"
         ? empty
-          ? "No mail yet."
+          ? S.meta.outlook_reading ? "Your mail is being read from Outlook." : "No mail yet."
           : spec.kind === "coding" && !S.list.data.counts.all
           ? "No AP invoices here yet."
           : spec.kind === "focus" && S.list.data.today.finished
@@ -716,16 +785,18 @@ function renderItems() {
           : also
           ? "Nothing new needs you."
           : spec.folder && S.meta && !S.meta.counts.emails
-          ? "No mail yet. Process new mail to fill it."
+          ? S.meta.outlook_reading ? "Your mail is being read from Outlook." : "No mail yet. Process new mail to fill it."
           : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
           ? "No tasks yet. They show here once your mail is in."
+          : spec.kind === "fraud" && S.list.data.checking
+          ? "Nothing is flagged so far."
           : spec.empty
         : S.query.trim()
           ? `Nothing ${more ? `in the first ${items.length}` : "here"} matches. Press Enter in the box to search all mail.`
           : "Nothing matches this filter.";
     // The last row went with the keys on it (brought back from Later, say): they go to the list's heading.
     const held = body.contains(document.activeElement);
-    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), h("p", null, none)), more, foot);
+    replace(body, top, h("div", { class: "list-empty" }, icon(spec.kind === "focus" ? "ok" : "all", 24), stateSaid(none)), more, foot);
     const heading = held && $("h1", listPane);
     if (heading) takeKeys(heading);
     drawPosition();
@@ -756,7 +827,7 @@ function renderItems() {
     : undrawn > 0
     ? h("div", { class: "list-more" }, `Showing ${S.rows} of ${shown.length} · `, h("button", { type: "button", class: "btn btn-sm", onclick: drawMore }, "Show more"))
     : more;
-  replace(body, top, ul, rest, rest === more ? null : also, foot);
+  replace(body, top, clear, ul, rest, rest === more ? null : also, foot);
   // A list gone back to is where it was left, once its rows are here.
   body.scrollTop = S.top || scrolled;
   S.top = 0;
@@ -878,6 +949,8 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     renderItems();
     updateRail(navId());
     if (S.route && !S.route.emailId && S.route.list) showOverview();
+    // Bills to pay came before every amount was compared (usual.py): asked for again until all are.
+    if (data.compared === false) setTimeout(() => token === S.listToken && ensureList(spec.key, { force: true, quiet: true }), 3000);
   } catch (error) {
     if (token !== S.listToken) return S.list;
     if (S.list.loading) {
@@ -916,7 +989,8 @@ function loadMore(spec) {
   return ensureList(spec.key, { force: true, quiet: true }).finally(() => buttons.forEach(release));
 }
 
-const navId = () => (S.route && !S.route.list && ["digest", "settings", "calendar", "month-end"].includes(S.route.view) ? S.route.view : S.list ? listSpec(S.list.spec.key).nav : "");
+const railOf = (view) => (view === "pay-run" ? "bills" : view);
+const navId = () => (S.route && S.route.list ? listSpec(S.route.list).nav : S.route && !S.route.list && ["digest", "settings", "setup", "calendar", "month-end", "pay-run"].includes(S.route.view) ? railOf(S.route.view) : S.list ? listSpec(S.list.spec.key).nav : "");
 
 /* ---------- Moving and opening ---------- */
 
@@ -934,7 +1008,12 @@ function move(dir) {
   const reading = S.route && S.route.emailId && !S.route.file;
   let from = shown.findIndex((item) => item.key === S.sel);
   // The row of the email being read has gone (its last task was ticked): the row chosen is the one after it, and next.
-  if (from >= 0 && dir > 0 && reading && !stepTimer && S.gone === S.route.emailId && shown[from].emailId !== S.gone) from -= 1;
+  const gone = from >= 0 && reading && !stepTimer && S.gone === S.route.emailId && shown[from].emailId !== S.gone;
+  if (gone && S.sel === S.goneLast) {
+    // It was the last one: up to the row chosen, and nothing is below but what wasn't sent yet.
+    if (dir > 0 && from === shown.length - 1) return moreBelow();
+    if (dir < 0) from += 1;
+  } else if (gone && dir > 0) from -= 1;
   else if (from < 0 && S.email) from = shown.findIndex((item) => item.emailId === S.email.id);
   // The row chosen went some other way: on from where it stood.
   if (from < 0 && S.sel && S.at >= 0) from = dir > 0 ? S.at - 1 : S.at;
@@ -962,6 +1041,9 @@ function openSelected() {
   if (item) navigate(mailUrl(item.emailId));
 }
 
+/** Whether the open email was opened from a page that lists mail of its own: it goes back there, not on in a list. */
+const fromAPage = () => ["/app/month-end", "/app/vendor/", "/app/pay-run"].some((page) => openedFrom().startsWith(page));
+
 function closeEmail() {
   if (!S.route) return;
   if (S.route.file && S.email) {
@@ -976,7 +1058,7 @@ function closeEmail() {
     return navigate(`/app/mail/${enc(S.route.traceId)}`);
   }
   if (S.route.view === "vendor" && openedFrom()) return history.back(); // to the email, bill or answer it was opened from
-  if (["vendor", "calendar", "settings", "digest", "month-end"].includes(S.route.view)) {
+  if (["vendor", "calendar", "settings", "setup", "digest", "month-end", "pay-run"].includes(S.route.view)) {
     // The back arrow on a page of its own: to the list left open behind it.
     return backToList();
   }
@@ -984,7 +1066,7 @@ function closeEmail() {
     // Opened from the daily digest: back to it, where it was being read.
     if (openedFrom().startsWith("/app/digest")) return history.back();
     // Opened from the month's list or a vendor's page: back to it, where it was being read.
-    if (["/app/month-end", "/app/vendor/"].some((page) => openedFrom().startsWith(page))) return history.back();
+    if (fromAPage()) return history.back();
     // Opened from a meeting: back to the calendar, with the meeting open.
     if (openedFrom().startsWith("/app/calendar")) return navigate(openedFrom());
     navigate(S.list ? S.list.spec.url : "/app");
@@ -1059,7 +1141,7 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
 
 /** What the reading pane shows, as its place is remembered: an email, the digest of a day, a whole matter, or the page
     beside a list, whatever has changed on it since. "" for the others. */
-const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+const placeOf = (key) => (/^(email|digest|trace|vendor|pay-run):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
 
 /** How to give the keys back after ``at``'s page is drawn over: to the same control, else to the page's heading. On
     another page only links, the arrows to the next one and the calendar's own buttons count as the same: never a
@@ -1067,10 +1149,11 @@ const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key
 function keysAcross(at, samePage) {
   const same = samePage || at.matches("a[href], summary, .rd-pos button, .cal-bar button") ? keysIn() : null;
   const file = (S.shown.match(/^file:.*:(\d+):[^:]*$/) || [])[1];
+  if (!file) S.byPicture = at.matches(".file-thumb");
   return () => {
-    // Back from a file: on the link that opened it.
-    const opened = file && $(`.file-actions a[href*="/file/${file}"]`, reader);
-    if (opened) return opened.focus({ preventScroll: true });
+    // Back from a file: on what opened it, its picture or the link under it, brought in sight if it isn't.
+    const opened = file && ((S.byPicture && $(`.file-thumb[href*="/file/${file}"]`, reader)) || $(`.file-actions a[href*="/file/${file}"]`, reader));
+    if (opened) return opened.focus();
     if (!same || !same()) takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
   };
 }
@@ -1105,17 +1188,20 @@ function showOverview() {
   const { spec, data } = S.list;
   document.title = `${spec.title(data)} · CloseDesk`;
   const failed = !data && S.list.error;
-  const key = `overview:${spec.key}:${data ? "data" : failed ? "failed" : "none"}:${S.meta ? S.meta.version : ""}`;
+  const key = `overview:${spec.key}:${data ? "data" : failed ? "failed" : "none"}:${S.meta ? S.meta.version : ""}${data && data.compared === false ? ":comparing" : ""}`;
   if (S.shown === key) return;
-  if (!data) return setReader(failed ? h("div") : skeletonReader(), key, { animate: false });
+  if (!data) return setReader(failed ? emptyReader("Nothing to show yet. It comes here once the list has loaded.", false) : skeletonReader(), key, { animate: false });
   // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.
   const again = { same: S.shown.startsWith(`overview:${spec.key}:data:`) };
-  if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
+  if (ONE_PANE.matches && (setupInList() || (S.meta && !S.meta.counts.emails))) setReader(h("div"), key, again);
+  else if (spec.kind === "focus") setReader(todayView(data, S.meta, todayActions), key, again);
   else if (spec.kind === "fraud") setReader(fraudView(data), key, again);
   else if (spec.kind === "coding") setReader(codingView(data, { openCodes, check: checkCoding }), key, again);
   else if (spec.kind === "bill") setReader(billsView(data, { clearOld: clearOldBills, show: showGroup, putBack: putBillBack, pay: payMark }), key, again);
-  // With no mail at all there is none to choose: how to bring it in.
-  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails) setReader(getStarted(S.meta, todayActions), key, again);
+  // With no mail at all there is none to choose: how to bring it in. (One pane shows it in the list, or not at all.)
+  else if (spec.kind === "mail" && !spec.q && S.meta && !S.meta.counts.emails && !ONE_PANE.matches) setReader(getStarted(S.meta, todayActions), key, again);
+  // Nothing in the list: no email to choose, and no keys to move with.
+  else if (!S.list.items.length) setReader(emptyReader(spec.q ? `${spec.empty.split("”. ")[0]}”. An email you choose in a list opens on this side.` : "Nothing to read here. An email you choose in a list opens on this side.", false), key, again);
   else setReader(emptyReader(spec.q ? foundSaid(data.filters ? data.filters.all : data.total, spec) : "Choose an email to read it here."), key, again);
 }
 
@@ -1139,15 +1225,25 @@ function openIndex(shown) {
   return i >= 0 ? i : shown.findIndex((item) => item.emailId === S.email.id);
 }
 
+/** The row that took the place of the open email's, which went with its last task while a reply is being written on it
+    (past the last one, when it was the last); -1 when its own is there. */
+function afterGone(shown) {
+  if (!S.email || S.gone !== S.email.id || openIndex(shown) >= 0) return -1;
+  const at = shown.findIndex((item) => item.key === S.sel);
+  return at >= 0 && S.sel === S.goneLast ? at + 1 : at;
+}
+
 const ctx = {
   position() {
     const shown = visible();
-    return { index: openIndex(shown), total: keptCount(shown) };
+    return { index: openIndex(shown), next: afterGone(shown), total: keptCount(shown) };
   },
   step(dir) {
     const shown = visible();
     let i = openIndex(shown);
-    if (i < 0) return;
+    const place = afterGone(shown);
+    if (place >= 0) i = dir > 0 ? place - 1 : place; // Next is the row that took its place
+    else if (i < 0) return;
     // Past the other rows of the same email, to the next email.
     do i += dir;
     while (shown[i] && shown[i].emailId === S.email.id);
@@ -1155,6 +1251,7 @@ const ctx = {
     if (next) {
       S.sel = next.key;
       if (i >= S.rows) renderItems(); // its row is drawn too
+      updateSelection(); // and in sight
       navigate(mailUrl(next.emailId), { replace: true });
     } else if (dir > 0 && keptCount(shown) > shown.length) {
       // Past the rows sent so far: the next page of them first.
@@ -1167,6 +1264,11 @@ const ctx = {
   later: (d, until) => (until === undefined ? askLater(d.id) : setLater(d.id, until)),
   taskStatus: (task, status) => setTask(task.id, status),
   ask: (question, emailId) => chat.ask(question, emailId),
+  // Asked, and the keys in the box for the next question about it.
+  askHere: (question, emailId) => {
+    chat.ask(question, emailId);
+    chat.open();
+  },
   prefill: (text) => chat.prefill(text),
   closeEmail,
   fileUrl: (n, tab) => fileUrl(S.email.id, n, tab),
@@ -1285,8 +1387,17 @@ function showGone(id) {
   setReader(goneView(id), "error");
 }
 
+/** An email or file CloseDesk didn't answer for is opened by itself, ``again``, once it answers (poll), while its message
+    is still what the pane shows. Gives the pane's key. */
+function whenBack(error, again) {
+  if (!unanswered(error)) return "error";
+  S.openAgain = again;
+  return "unanswered";
+}
+
 async function showEmail(id, file, tab) {
   const token = ++S.emailToken;
+  if (S.opening && S.opening.id !== id) S.opening = null; // r or f was for another email
   const have = S.email && S.email.id === id && S.staleEmail !== id ? S.email : null;
   if (S.staleEmail === id) S.staleEmail = "";
   let skeleton = 0;
@@ -1302,7 +1413,9 @@ async function showEmail(id, file, tab) {
       clearTimeout(skeleton);
       if (token === S.emailToken) {
         const again = () => showEmail(id, file, tab);
-        setReader(error.status === 404 ? goneView(id) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), "error");
+        S.opening = null;
+        chat.setScope(null); // it isn't on the screen, and the one before it isn't either
+        setReader(error.status === 404 ? goneView(id) : errorView(inSentence(error, (why) => `Couldn't open it (${why}).`), again), whenBack(error, again));
       }
       return null;
     }
@@ -1324,6 +1437,7 @@ async function showEmail(id, file, tab) {
     if (S.shown !== `email:${d.id}`) drawEmail();
     focusOpened(d.id);
   }
+  if (S.opening && token === S.emailToken) nowOpen(d.id);
   return d;
 }
 
@@ -1341,8 +1455,11 @@ async function showFile(d, n, tab, token) {
         // (its fraud check, where it can be marked safe).
         const held = error.status === 403;
         const back = h("a", { class: "btn btn-sm", href: mailUrl(d.id), dataset: { nav: "", focus: held ? "fraud" : "heading" } }, held ? "See the fraud check" : "Back to the email");
-        setReader(errorView(error.message, null, back), "error");
-      } else setReader(errorView(error.message, () => showFile(d, n, tab, token)), "error");
+        setReader(errorView(error.message, null, back), held ? `shut:${key}` : "error");
+      } else {
+        const again = () => showFile(d, n, tab, token);
+        setReader(errorView(error.message, again), whenBack(error, again));
+      }
       return;
     }
     if (token !== S.emailToken) return;
@@ -1369,7 +1486,7 @@ function redrawEmail() {
   else if (file && S.shown.startsWith(`file:${id}:`) && (locked || attachments.some((one) => one.n === file && one.locked))) {
     S.files.delete(`${id}:${file}`);
     showFile(S.email, file, S.route.tab, S.emailToken);
-  }
+  } else if (file && S.shown === `shut:${id}:${file}`) showFile(S.email, file, S.route.tab, S.emailToken); // open now, or shut for another reason
 }
 
 /** The open email again, after a run or a change made elsewhere: drawn again only when something in it changed. What was
@@ -1459,7 +1576,7 @@ async function rebuildDigest(button) {
   if (!claim(button)) return;
   try {
     await postJSON("/api/digest/rebuild");
-    toast("Today's digest is written again.");
+    toast("Today's digest is written.");
     if (S.route.view === "digest") showDigest(S.route.date);
   } catch (error) {
     toast(error.message, { tone: "error" });
@@ -1474,6 +1591,18 @@ whenSlow(() => toast("CloseDesk is still working on that. No need to press it ag
 
 const settings = createSettings({
   classicUrl,
+  standing: standingNow,
+  stood(lines) {
+    if (!S.meta) return;
+    S.meta.standing = lines;
+    railStand();
+  },
+  // Settings asks how the model stands more often than the side bar does: what it was told counts for both.
+  modelStands(view) {
+    askSetupLater(); // put off while Settings asks
+    chat.modelTold(view);
+  },
+  openSetting: (id) => navigate(`/app/settings#set-${id}`),
   appearance: () => ({
     theme: theme(),
     railCollapsed: root.dataset.rail === "collapsed",
@@ -1506,6 +1635,7 @@ const settings = createSettings({
     if (S.list) ensureList(S.list.spec.key, { force: true, quiet: true });
     clearTimeout(S.poll);
     S.poll = setTimeout(poll, 300);
+    askSetup();
   },
 });
 
@@ -1564,8 +1694,10 @@ async function vendorSelected() {
 }
 
 let calendarPage = null;
+let calendarMeetings = ""; // those on show, to tell whether a sync changed them
 
-function showCalendar(route) {
+/** ``quiet``: looked at again after a sync, and drawn again only when its meetings changed. */
+function showCalendar(route, { quiet = false } = {}) {
   document.title = "Calendar · CloseDesk";
   if (!["day", "week", "month"].includes(route.calView) || (route.date && !isDay(route.date))) {
     // An address edited by hand ("date=abc", "date=2026-11"): the calendar's own day and view instead.
@@ -1585,6 +1717,10 @@ function showCalendar(route) {
         // date): the board's are asked for. A month's six weeks hold the day either side, so they are compared whole.
         return navigate(`/app/calendar?${new URLSearchParams({ view: route.calView, date: data.today })}`, { replace: true });
       }
+      const meetings = JSON.stringify(data.meetings);
+      if (quiet && meetings === calendarMeetings) return;
+      calendarMeetings = meetings;
+      const at = quiet && calendarPage && calendarPage.contains(document.activeElement) ? document.activeElement.dataset.id : "";
       calendarPage = calendarView(data, route, {
         navigate,
         // A meeting opened here goes into the address without drawing the calendar again.
@@ -1597,10 +1733,11 @@ function showCalendar(route) {
         getJSON,
       });
       setReader(calendarPage, key, { animate: !S.shown.startsWith("calendar:") });
-      if (route.meeting) calendarPage.focusMeeting();
+      if (route.meeting && !quiet) calendarPage.focusMeeting();
+      if (at) calendarPage.querySelector(`.cal-chip[data-id="${CSS.escape(at)}"]`)?.focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted()) setReader(errorView(error.message, () => showCalendar(route)), "error");
+      if (wanted() && !quiet) setReader(errorView(error.message, () => showCalendar(route)), "error");
     });
 }
 
@@ -1641,7 +1778,7 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
       // A note or tick on its way: asked again, so an answer from before it isn't drawn over it.
       if (quiet && (saves !== monthSaves || sending.size)) return void setTimeout(() => wanted() && showMonthEnd(route, { again, quiet }), 1000);
       // With no mail the page is Get started, which also names the files that couldn't be read: one taken off changes it.
-      const drawn = JSON.stringify(data.empty ? [data, S.meta && S.meta.not_read] : data);
+      const drawn = JSON.stringify(data.empty ? [data, S.meta && [S.meta.not_read, S.meta.outlook_reading]] : data);
       if (quiet && drawn === drawnFrom) return;
       drawnFrom = drawn;
       if (data.empty) return setReader(getStarted(S.meta, todayActions), key);
@@ -1681,6 +1818,143 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
     });
 }
 
+// What is ticked for a run and not saved yet, by the run it is for: kept through a look at a bill and a reload. One begun
+// before the run was changed somewhere else is dropped: the run's own bills are ticked.
+const TICKS_KEY = (n) => `closedesk-pay-run:${n || "new"}`;
+const runDrafts = new Map();
+function draftOf(data) {
+  if (!runDrafts.has(data.n)) {
+    let kept = null;
+    try {
+      kept = JSON.parse(sessionStorage.getItem(TICKS_KEY(data.n)));
+    } catch (error) {
+      /* no room to keep it, or none kept */
+    }
+    if (kept) runDrafts.set(data.n, { was: kept.was, day: kept.day, ticks: new Map(kept.ticks), lost: new Map(kept.lost) });
+  }
+  if (runDrafts.get(data.n)?.was !== data.made_of) {
+    const chosen = data.groups.flatMap((group) => group.bills).filter((row) => row.chosen);
+    runDrafts.set(data.n, {
+      was: data.made_of,
+      day: runDrafts.get(data.n)?.day || "",
+      ticks: new Map(chosen.map((row) => [`${row.id}#${row.bill}`, [row.amount_label, [row.vendor, row.invoice].filter(Boolean).join(" ")]])),
+      lost: new Map(data.gone.map((one) => [one.key, one.name])),
+    });
+  }
+  return runDrafts.get(data.n);
+}
+function keepDraft(n, draft) {
+  try {
+    if (draft) sessionStorage.setItem(TICKS_KEY(n), JSON.stringify({ ...draft, ticks: [...draft.ticks], lost: [...draft.lost] }));
+    else sessionStorage.removeItem(TICKS_KEY(n));
+  } catch (error) {
+    /* it stays on the page */
+  }
+  if (!draft) runDrafts.delete(n);
+}
+
+/** Where a row of the page is on the screen, the one under the pointer or else the first in sight: returns how to put it
+    there again once the page is drawn with others above it. */
+function rowInPlace() {
+  const top = reader.getBoundingClientRect().top;
+  const rows = [...reader.querySelectorAll(".pr-row")];
+  const row = reader.querySelector(".pr-row:hover") || rows.find((el) => el.getBoundingClientRect().bottom > top);
+  if (!row) return () => {};
+  const was = row.getBoundingClientRect().top;
+  return () => {
+    const now = [...reader.querySelectorAll(".pr-row")].find((el) => el.dataset.key === row.dataset.key);
+    if (now) reader.scrollTop += now.getBoundingClientRect().top - was;
+  };
+}
+
+/** From choosing a run's bills to the run: back to its own page, when that is where they came from. */
+const toRun = (n) => (openedFrom() === `/app/pay-run?run=${n}` ? history.back() : navigate(`/app/pay-run?run=${n}`, { replace: true }));
+const seeRun = (n) => h("button", { type: "button", class: "btn btn-sm", onclick: () => toRun(n) }, `See payment run ${n}`);
+
+/** The payment runs (pay_run.js): choosing bills, or one run. ``again`` and ``quiet`` as for the Month-end page. */
+function showPayRun(route, { again = false, quiet = false } = {}) {
+  const choosing = !route.run || route.change;
+  const key = `pay-run:${route.run || ""}:${choosing}`;
+  document.title = `${route.run ? `Payment run ${route.run}` : "Make a payment run"} · CloseDesk`;
+  if (S.shown !== key) setReader(skeletonReader(), "", { animate: false });
+  const wanted = () => S.route === route || (S.route.view === "pay-run" && S.route.run === route.run && S.route.change === route.change);
+  return getJSON(choosing ? `/api/pay-runs${route.run ? `?run=${route.run}` : ""}` : `/api/pay-runs/${route.run}`)
+    .then((data) => {
+      if (!wanted()) return;
+      const drawn = JSON.stringify(data);
+      if (quiet && S.shown === key && drawn === drawnFrom) return;
+      drawnFrom = drawn;
+      const at = reader.contains(document.activeElement) ? document.activeElement : null;
+      const row = at?.closest(".pr-row")?.dataset.key;
+      const draft = choosing ? draftOf(data) : null;
+      const redraw = () => wanted() && S.shown === key && showPayRun(route, { again: true });
+      const page = choosing
+        ? chooseView(data, { draft, keep: () => runDrafts.get(data.n) === draft && keepDraft(data.n, draft), save: (bills) => savePayRun(route, bills, data.made_of), undoable, again: redraw })
+        : runView(data, { act: (what, button) => changePayRun(route, data, what, button), settled: () => performance.now() - runActed < 700 });
+      const inPlace = again && S.shown === key ? rowInPlace() : null;
+      setReader(page, key, { same: again && S.shown === key });
+      if (inPlace && quiet) inPlace();
+      const same = row && [...reader.querySelectorAll(".pr-row")].find((el) => el.dataset.key === row);
+      if (same && !reader.contains(document.activeElement)) (same.querySelector("input:not(:disabled)") || same.querySelector("a"))?.focus({ preventScroll: true });
+    })
+    .catch((error) => {
+      if (!wanted() || quiet) return;
+      // The bills of a run that isn't open any more can't be changed, however often it is tried: on to the run itself.
+      const closed = choosing && route.run && error.status === 400;
+      setReader(closed ? errorView(error.message, null, seeRun(route.run)) : missingView(error, () => showPayRun(route)), "error");
+    });
+}
+
+async function savePayRun(route, bills, was) {
+  // They may have gone on to something else while it was saved: that stays on the screen.
+  const here = () => S.route.view === "pay-run" && S.route.run === route.run && S.route.change === route.change;
+  try {
+    const { n } = await onItsWay(postJSON("/api/pay-runs", { run: route.run, bills, was }));
+    keepDraft(route.run, null);
+    billsChanged();
+    // Changed from the run's own page: back to it, so that Back leaves it at once.
+    if (here() && route.run && openedFrom() === `/app/pay-run?run=${n}`) history.back();
+    else if (here()) navigate(`/app/pay-run?run=${n}`, { replace: Boolean(route.run) });
+    else toast(`Payment run ${n} is saved. Open it from Bills to pay, Make a payment run.`, { ms: 6000 });
+    return true;
+  } catch (error) {
+    toast(error.message, { tone: "error", ms: 8000 });
+    if (error.status === 400 && here()) showPayRun(route, { again: true });
+    return false;
+  }
+}
+
+const runUndo = new Map(); // of each run, how to take away the Undo that was last offered for it
+let runActed = -Infinity; // when a run was last marked: the page is drawn again under the pointer then
+/** Mark a run paid, set it aside, or take either back. */
+async function changePayRun(route, run, what, button) {
+  if (button && !claim(button)) return true;
+  const redraw = async () => {
+    if (S.route.view !== "pay-run") return;
+    runActed = performance.now();
+    await showPayRun(S.route, { again: true });
+    runActed = performance.now();
+  };
+  try {
+    const result = await onItsWay(postJSON(`/api/pay-runs/${run.n}/${what}`, { seen: run.seen }));
+    billsChanged(result.counts);
+    // Put back on the page, or changed again: the message from before no longer says how the run is, nor can z undo it.
+    runUndo.get(run.n)?.();
+    runUndo.delete(run.n);
+    const others = (n) => (n ? ` ${plural(n, "other")} stayed as ${n === 1 ? "it was" : "they were"}: the run says why.` : "");
+    if (what === "paid") runUndo.set(run.n, undoable(`${plural(result.marked, "bill")} marked paid.${others(result.left)}`, () => changePayRun(route, run, "unpaid"), 10000, `${plural(result.marked, "bill")} marked paid.`));
+    else if (what === "aside") runUndo.set(run.n, undoable(`Payment run ${run.n} is set aside. Its bills are still to pay.`, () => changePayRun(route, run, "open"), undefined, `Payment run ${run.n} set aside.`));
+    else if (what === "unpaid") toast(`${plural(result.back, "bill")} put back to pay.${result.left ? ` ${result.left} stayed as ${result.left === 1 ? "it was" : "they were"}: marked again since, or gone.` : ""}`, { ms: 6000 });
+    await redraw();
+    return true;
+  } catch (error) {
+    if (button) release(button);
+    toast(error.message, { tone: "error", ms: 8000 });
+    if (error.status === 400) redraw();
+    return notUndone(error);
+  }
+}
+
 function showSettings() {
   document.title = "Settings · CloseDesk";
   settings.open();
@@ -1688,12 +1962,79 @@ function showSettings() {
 
 /* ---------- Rendering what the address says ---------- */
 
+/** A window this narrow shows the list or what is read, not both (app.css): the first set-up stands in the list then. */
+const ONE_PANE = matchMedia("(max-width: 900px)");
+ONE_PANE.addEventListener("change", () => {
+  if (!S.route || !S.meta || S.meta.counts.emails) return;
+  S.shown = "";
+  if (S.list && S.list.data) renderItems();
+  sync();
+});
+
+/** Today, with no mail at all, is the first set-up on a page of its own. */
+const firstPage = (route) => Boolean(!ONE_PANE.matches && route.list === "today" && !route.emailId && S.meta && !S.meta.counts.emails);
+
+/** The first set-up: at its own address (from Settings, and Today's line for one left part way), and in Today's place
+    while there is no mail. */
+function showSetup() {
+  document.title = "Get started · CloseDesk";
+  if (S.shown === "setup") return;
+  setReader(getStarted(S.meta, todayActions), "setup");
+}
+
+let setupPage = null;
+/** It is in the list, in a narrow window, and somebody is at it: the first email coming in doesn't take it away. */
+const setupInList = () => Boolean(setupPage && listPane.contains(setupPage.node));
+/** One set-up for as long as it shows, so that what was pressed on it isn't lost when the page is drawn again. */
+function setup() {
+  if (!setupPage)
+    setupPage = createSetup({
+      home: "/app",
+      settings: "/app/settings",
+      title: "Get started",
+      sample: (button) => loadSample({ currentTarget: button }),
+      notRead: (rows) => notRead(rows, todayActions),
+      // The first email is in: this page has to know before Today can be opened.
+      model: chat.model,
+      looked(setup) {
+        if (!S.meta) return;
+        // What is connected is said in the side bar too, beside this page: the same, as of the same look.
+        S.meta.standing = setup.standing;
+        railStand();
+        if (setup.emails && !S.meta.counts.emails) poll();
+      },
+      go: async (url) => {
+        // Today is there only once this page knows of the mail. A look already on its way may be from before it came.
+        for (let tries = 0; tries < 30 && !(S.meta && S.meta.counts.emails); tries += 1) {
+          await poll();
+          if (S.polling) await new Promise((done) => setTimeout(done, 100));
+        }
+        S.cache.clear();
+        S.shown = "";
+        setupPage = null;
+        navigate(url, { replace: true });
+        if (S.list && S.list.data) renderItems();
+      },
+      job(job) {
+        if (!S.meta) return;
+        S.jobSeq += 1;
+        S.meta.job = { ...job, stage_label: STARTED[(job.about || {}).kind] || "Starting" };
+        renderTop();
+        clearTimeout(S.poll);
+        S.poll = setTimeout(poll, 600);
+      },
+    });
+  setupPage.start();
+  return setupPage.node;
+}
+
 /** The panes the address asks for. A page of its own (``true``) has no list beside it. */
 function shape(route) {
-  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
+  const doc = ["digest", "settings", "setup", "trace", "vendor", "calendar", "month-end", "pay-run"].includes(route.view) || firstPage(route);
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
+  $(".skip").textContent = doc ? "Skip to the page" : "Skip to the mail list";
   return doc;
 }
 
@@ -1705,14 +2046,19 @@ async function sync() {
   S.returning = S.back;
   S.route = route;
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
-  if (!route.emailId) S.emailToken += 1;
+  if (!route.emailId) {
+    S.emailToken += 1;
+    S.opening = null;
+  }
   const doc = shape(route);
-  $(".top-back").hidden = !(route.emailId || doc);
+  $(".top-back").hidden = !(route.emailId || doc) || firstPage(route);
   fitTop(); // the way back takes room from the rest
   if (doc) {
     S.email = null;
     chat.setScope(null);
-    updateRail(route.view);
+    updateRail(route.list ? listSpec(route.list).nav : railOf(route.view));
+    if (route.view === "setup" || route.list) return showSetup(); // Today, with no mail yet
+    if (route.view === "pay-run") return showPayRun(route);
     if (route.view === "trace") return showTrace(route.traceId);
     if (route.view === "vendor") return showVendor(route.vendor);
     if (route.view === "calendar") return showCalendar(route);
@@ -1804,6 +2150,7 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     if (typeof now.data.total === "number") now.data.total += by;
     if (now.data.filters) now.data.filters.all += by;
   };
+  const onto = wasOpen && !stay && next && next.emailId !== item.emailId ? next.emailId : "";
   let timer = 0;
   const drop = async () => {
     timer = 0;
@@ -1811,24 +2158,30 @@ function leave(item, { stay = false, whole = false, place = -1 } = {}) {
     const now = list.items.indexOf(item);
     if (now >= 0) list.items.splice(now, 1);
     if (pressed) await pressed;
-    if (S.list === list) renderItems();
+    if (S.list !== list) return;
+    renderItems();
+    // Done on the open email: the list follows to the one that opens. A row done under the pointer moves nothing.
+    if (onto && S.sel === next.key) updateSelection();
   };
   item.leaving = true;
   counted(list, -1);
   // The keys are on the next row at once: pressed again while this one fades, they act on that.
   // Also when no row was chosen (Done was clicked further down): the first row would be chosen, and scrolled to.
   if (!S.sel || S.sel === item.key) S.sel = next ? next.key : null;
-  if (wasOpen && stay) S.gone = item.emailId;
+  if (wasOpen && stay) {
+    S.gone = item.emailId;
+    S.goneLast = next && shown.indexOf(next) < i ? next.key : "";
+  }
   if (li && !reducedMotion()) {
     li.classList.add("leaving");
     timer = setTimeout(drop, 170);
     updateSelection(false);
   } else drop();
-  const onto = wasOpen && !stay && next && next.emailId !== item.emailId ? next.emailId : "";
   if (onto) {
     // The keys were on the email that goes (its Done button): on the list, not nowhere.
     if (reader.contains(document.activeElement)) focusList();
-    navigate(mailUrl(onto), { replace: true });
+    if (fromAPage()) history.back();
+    else navigate(mailUrl(onto), { replace: true });
   }
   return () => {
     // Put back before it had gone (the change was refused at once): it doesn't go after all.
@@ -1874,8 +2227,10 @@ function onItsWay(work) {
 
 /** Say what was done, with Undo: the button, or z, also once the message has gone (again, the one before it).
     ``act`` undoes it and gives whether it could; null when CloseDesk didn't answer, and it can be tried again. ``short``: what was done, without what is no longer true once it is
-    undone (its bill stays, the email is done too). */
-function undoable(said, act, ms = 6500, short = said) {
+    undone (its bill stays, the email is done too). ``also``: another button beside Undo; when what it ``run``s gives
+    a new message (``said``, ``act``), that one's Undo is of the whole step, in this one's place. Returns how to take it
+    all back: the message, and what z would undo. */
+function undoable(said, act, ms = 6500, short = said, also = null) {
   const mine = { short };
   mine.act = () => {
     const at = S.undo.indexOf(mine);
@@ -1887,13 +2242,23 @@ function undoable(said, act, ms = 6500, short = said) {
       })
     );
   };
-  mine.close = toast(said, { action: "Undo", ms, onAction: mine.act });
+  const run = async () => {
+    const now = await also.run();
+    if (!now) return;
+    S.undo = S.undo.filter((one) => one !== mine);
+    undoable(now.said, now.act, undefined, short);
+  };
+  mine.close = toast(said, { action: "Undo", ms, onAction: mine.act, also: also && { label: also.label, run: () => onItsWay(run()) } });
   mine.button = undoShown();
   S.undo = [...S.undo, mine].slice(-UNDO_KEPT);
+  return () => {
+    mine.close();
+    S.undo = S.undo.filter((one) => one !== mine);
+  };
 }
 
 // Not one on its way out: z pressed twice at once is two of them.
-const undoShown = () => [...document.querySelectorAll("#toasts .toast:not(.leaving) .toast-action")].find((button) => button.textContent === "Undo") || null;
+const undoShown = () => [...document.querySelectorAll("#toasts .toast:not(.leaving) .toast-action")].find((button) => button.textContent === "Undo" && !("swapped" in button.dataset)) || null;
 
 /** One after the other: the last thing done, also when it is still on its way, and only then the one before it. */
 function undoLast() {
@@ -1914,7 +2279,7 @@ async function undoOne() {
 /** What an undo gives when it failed. */
 const notUndone = (error) => (unanswered(error) ? null : false);
 
-async function optimistic({ apply, revert, request, undo, message, short, item, changed = null }) {
+async function optimistic({ apply, revert, request, undo, message, short, item, changed = null, also = null }) {
   apply();
   let result;
   // A second click or key while the first is on its way does nothing (doneItem).
@@ -1943,8 +2308,16 @@ async function optimistic({ apply, revert, request, undo, message, short, item, 
       toast(error.message, { tone: "error" });
       return notUndone(error);
     }
-  }, undefined, short);
+  }, undefined, short, also && also(result));
 }
+
+// A reply closed with its × comes back like what was marked done, for as long as the page is open.
+// One that such an Undo put away has its own on its message alone: with z the two would only take turns.
+undoWith((said, act, subject, swapped) => {
+  if (!swapped) return undoable(said, async () => (act(), true), 10000, stop(`Reply draft closed: ${called(subject)}`));
+  toast(said, { action: "Undo", ms: 10000, onAction: act });
+  undoShown().dataset.swapped = "";
+});
 
 /** An email changed here: read again when it is the one open, or still on its way (that answer may be from before). */
 function emailChanged(id) {
@@ -1980,6 +2353,17 @@ function setEmailDone(id, done, item = null) {
   const bills = going.filter((x) => x.kind === "bill").length;
   const name = (S.email && S.email.id === id && S.email.subject) || (listed[0] && listed[0].data.subject) || "the email";
   const stays = !going.length && item && item.kind === "mail" ? item : null;
+  // Search keeps what is done in its results: on to the next one below that isn't. After the last it stays, and e undoes it.
+  const results = done && stays && spec.q && S.route.emailId === id && !S.route.file ? visible() : [];
+  const at = results.indexOf(stays);
+  const toDo = (x) => x !== stays && !x.done && !needsReview(x);
+  const onto = (at >= 0 && results.slice(at + 1).find(toDo)) || null;
+  const goTo = (row) => {
+    S.sel = row.key;
+    updateSelection();
+    if (reader.contains(document.activeElement)) focusList();
+    navigate(mailUrl(row.emailId), { replace: true });
+  };
   let putBack = () => {};
   const show = (value) => {
     if (S.email && S.email.id === id) {
@@ -1996,6 +2380,10 @@ function setEmailDone(id, done, item = null) {
     apply() {
       show(done);
       if (going.length) putBack = leaveAll(going);
+      if (onto) {
+        goTo(onto);
+        putBack = () => S.route.emailId === onto.emailId && !S.route.file && S.list && S.list.spec.key === spec.key && goTo(stays);
+      }
     },
     revert() {
       show(!done);
@@ -2010,14 +2398,50 @@ function setEmailDone(id, done, item = null) {
       }
     },
     undo: () => postJSON(`/api/mail/${enc(id)}/done`, { done: !done }),
-    message: (result) => (done ? doneSaid(result, name, bills) : result.message || "Back in its list."),
+    message: (result) => (done ? doneSaid(result, name, bills) : result.message || stop(`Back in its list: ${called(name)}`)),
     short: stop(`${done ? "Marked done" : "Put back in its list"}: ${called(name)}`),
     // Its open tasks were done with it, or are open again: the open email shows them.
     changed() {
       emailChanged(id);
+      refreshPage(); // the run it was opened from, gone back to: its sum is another now
       if (bills) poll(); // the totals beside the list
     },
+    also: (result) => (done && !bills && result.keep ? { label: result.bills === 1 ? "Keep it to pay" : "Keep them to pay", run: () => keepToPay(id, name, result.bills, () => (show(false), putBack())) } : null),
   });
+}
+
+/** An email marked done took its bills off Bills to pay, and they are only entered, not paid: they are to pay again, and
+    its tasks stay done, as when those are ticked. ``putBack``: its rows, for the Undo, which undoes Done as well. */
+async function keepToPay(id, name, bills, putBack) {
+  const now = (result) => {
+    afterChange(result.counts);
+    emailChanged(id);
+    refreshPage(); // the run it was opened from: the bill counts there again
+    refreshLists();
+  };
+  let kept;
+  try {
+    kept = await postJSON(`/api/mail/${enc(id)}/keep-to-pay`);
+  } catch (error) {
+    toast(error.message, { tone: "error" });
+    return null;
+  }
+  now(kept);
+  return {
+    said: `${bills === 1 ? "Its bill is" : `Its ${bills} bills are`} on Bills to pay again${kept.tasks.length ? `, and the ${kept.tasks.length === 1 ? "task stays" : "tasks stay"} done` : ""}: ${stop(called(name))}`,
+    act: async () => {
+      try {
+        let back = kept;
+        for (const task of kept.tasks) back = await postJSON(`/api/tasks/${enc(task)}`, { status: "open" });
+        putBack();
+        now(back);
+        return true;
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+        return notUndone(error);
+      }
+    },
+  };
 }
 
 function setTask(actionId, status, item = null) {
@@ -2128,6 +2552,20 @@ const filedDone = (ids, button) =>
     (done) => `${plural(done.ids.length, "email")} marked done.`
   );
 
+/** The same from a folder's list. ``kept``: how many of the others stay, and why. */
+const folderDone = (ids, button, kept) => {
+  const again = () => {
+    refreshLists();
+    if (S.email && ids.includes(S.email.id)) emailChanged(S.email.id);
+  };
+  return onToday(
+    button,
+    () => postJSON("/api/today/filed/done", { ids, folder: true }).finally(again),
+    (done) => postJSON("/api/today/filed/done", { undo: done.ids }).finally(again),
+    (done) => (done.ids.length === ids.length ? `${plural(done.ids.length, "email")} marked done.${kept}` : `${plural(done.ids.length, "email")} marked done. The others changed since, and stay here.`)
+  );
+};
+
 /** Put back those marked done together, while the day lasts: the message with Undo goes after a few seconds. */
 async function undoFiled(button) {
   if (!claim(button)) return;
@@ -2143,7 +2581,20 @@ async function undoFiled(button) {
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
+/** Today's line on the set-up is put away for good: Settings still has it. */
+async function setupClose(button) {
+  if (!claim(button)) return;
+  try {
+    await postJSON("/api/setup", { close: true });
+    toast("The set-up stays in Settings, under Getting mail in.", { ms: 6000 });
+  } catch (error) {
+    release(button);
+    toast(error.message, { tone: "error" });
+  }
+  await poll();
+}
+
+const todayActions = { setup, setupClose, processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, folderDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
 
 /* ---------- Bills to pay ---------- */
 
@@ -2183,7 +2634,10 @@ function billsChanged(counts) {
 }
 
 // What a bill is called in a message: its number or file, else whose it is, so that one can be told from the next.
-const billName = (bill) => bill.invoice || bill.file || (bill.vendor && !bill.vendor.startsWith("Vendor not read") ? `The bill from ${bill.vendor}` : "The bill");
+const billName = (bill) => {
+  const from = bill.vendor && !bill.vendor.startsWith("Vendor not read") ? ` from ${bill.vendor}` : "";
+  return `${bill.invoice || bill.file || "The bill"}${from}`;
+};
 
 /** One bill marked "done" or "not_bill", and only that one: another in the same email stays to pay, and says so.
     The email is marked done with its last. */
@@ -2212,7 +2666,21 @@ async function putBillBack(bill, button) {
   if (button && button.getAttribute("aria-disabled")) return;
   if (button) button.setAttribute("aria-disabled", "true");
   try {
-    billsChanged((await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "" })).counts);
+    // Pressed on its list, its other copies marked done come back with it (one still done would keep it out of the total).
+    const put = await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: "", copies: Boolean(button) });
+    billsChanged(put.counts);
+    // Said, and off again with Undo. Without a button it is an Undo itself.
+    if (button) undoable(`${billName(bill)} is back on Bills to pay.`, async () => {
+      try {
+        let off = await postJSON("/api/bills/mark", { id: bill.id, bill: bill.key, mark: bill.mark });
+        for (const copy of put.with) off = await postJSON("/api/bills/mark", { ...copy, mark: "done" });
+        billsChanged(off.counts);
+        return true;
+      } catch (error) {
+        toast(error.message, { tone: "error" });
+        return notUndone(error);
+      }
+    }, undefined, `${billName(bill)} put back.`);
     // Pressed from the keys, its button goes with it: on to the restored row, where Enter only opens it. Never to the
     // next Put back.
     if (button && button.matches(":focus-visible") && S.list?.spec.kind === "bill") {
@@ -2274,6 +2742,8 @@ async function setLater(id, until, { undo = false, putBack = null, saved = null 
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
   const rows = goes && S.list.items ? S.list.items.filter((x) => x.emailId === id && !x.leaving) : [];
+  const row = S.list && S.list.items ? S.list.items.find((x) => x.emailId === id) : null;
+  const name = (S.email && S.email.id === id && S.email.subject) || (row && row.data.subject) || "";
   const back = rows.length ? leaveAll(rows) : null;
   // Undone: its rows are back where they stood, and it is the email open again if the next one still is (leave).
   if (putBack) putBack();
@@ -2282,7 +2752,9 @@ async function setLater(id, until, { undo = false, putBack = null, saved = null 
   if (!goes && spec) ensureList(spec.key, { force: true });
   if (S.email && S.email.id === id) reloadEmail();
   if (undo) return toast(result.message), false; // it says so itself
-  undoable(result.message, () => setLater(id, result.was, { undo: true, putBack: back }), 8000);
+  // Which email it was goes after its first sentence: "Put away until Mon Dec 7: Bank reconciliation."
+  const said = name ? result.message.replace(/\.(?= |$)/, () => stop(`: ${called(name)}`)) : result.message;
+  undoable(said, () => setLater(id, result.was, { undo: true, putBack: back }), 8000);
 }
 
 /** What the keys act on: the email being read (``email``), with its row in the list when it has one there, or else the
@@ -2307,10 +2779,21 @@ function showCheck(said = "") {
 
 /** Scrolled to the top of what shows it: in the reading pane, under the button bar, which stays there and is one to
     three rows tall. */
-function bringUp(target) {
+function bringUp(target, { smooth = true } = {}) {
   const bar = $(".rd-bar", reader);
   if (bar && reader.contains(target)) target.style.scrollMarginTop = `${bar.offsetHeight + 8}px`;
-  target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  target.scrollIntoView({ behavior: reducedMotion() || !smooth ? "auto" : "smooth", block: "start" });
+}
+
+/** What is folded away around ``target`` (and ``target`` itself) is opened, so that it shows. */
+function openAround(target) {
+  for (let part = target.closest("details"); part; part = part.parentElement.closest("details")) part.open = true;
+}
+
+/** A screenful on (1) or back (-1) in what is open, less the button bar over it and a line or two to go on from. */
+function readOn(way) {
+  const bar = $(".rd-bar", reader);
+  reader.scrollBy({ top: way * Math.max(80, reader.clientHeight - (bar ? bar.offsetHeight : 0) - 40) });
 }
 
 /** The keys go on from here: a part of the page that isn't a control itself, or a closed part's line, opened. */
@@ -2360,14 +2843,83 @@ function doneSelected() {
   return doneItem(item);
 }
 
+/** The open email's Draft reply button, by its key. On a held one it writes the same advice to verify by phone. */
+function replyToOpen(typed = null) {
+  const { email } = underKeys();
+  if (!email) return S.route.emailId ? onceOpen("r") : toast("Open the email first, then press r to draft a reply.");
+  if (S.route.file) navigate(mailUrl(email.id));
+  draftReply(email, $(".rd", reader), typed);
+}
+
+/** r or f on an email that is still opening: done once it is here (``nowOpen``). */
+function onceOpen(key) {
+  const { item } = underKeys();
+  const id = stepTimer ? item && item.emailId : S.route.emailId;
+  if (!id || (!stepTimer && ["error", "unanswered"].includes(S.shown))) return toast("This email isn't open.");
+  S.opening = { key, id, typed: "" };
+}
+
+/** What r or f waited for, when it is this email's; dropped when another one opened. */
+function nowOpen(id) {
+  const asked = S.opening;
+  S.opening = null;
+  if (!asked || asked.id !== id) return;
+  if (asked.key === "f") openFirstFile();
+  else replyToOpen(asked.typed);
+}
+
+/** A key pressed while r waits: a word of the reply, and never one of the list's keys (e is Done there). Gives whether
+    it was taken. Another key goes on as ever, and what waited is dropped. */
+function typedAhead(event) {
+  if (S.opening.key === "r") {
+    if (event.key === "Backspace") S.opening.typed = S.opening.typed.slice(0, -1);
+    else if (event.key === "Enter") S.opening.typed += "\n";
+    else if (event.key.length === 1) S.opening.typed += event.repeat && event.key === "r" && !S.opening.typed ? "" : event.key;
+    else {
+      if (event.key !== "Shift" && event.key !== "CapsLock") S.opening = null;
+      return false;
+    }
+    event.preventDefault();
+    return true;
+  }
+  if (!event.repeat && event.key !== "Shift") S.opening = null;
+  return false;
+}
+
+/** The first file of the open email that can be looked at here, as a click on it opens it. */
+function openFirstFile() {
+  const { email } = underKeys();
+  if (!email) return S.route.emailId ? onceOpen("f") : toast("Open the email first, then press f for its first file.");
+  if (S.route.file) return toast("A file is open already. Esc goes back to its email.");
+  const link = $(".file-thumb, .file-actions > a[data-nav]", reader);
+  if (link) {
+    link.focus({ preventScroll: true }); // the keys come back here from the file
+    return link.click();
+  }
+  if (toReview(email)) return toast(CHECK_FIRST);
+  toast(email.attachments.length ? "This email's files can't be shown here." : "This email has no files.");
+}
+
 /* ---------- Live status ---------- */
 
 /** The dot on Ask CloseDesk: filled while a local model runs, a ring when none does, and words on hover. They start
     with what the button does: on a narrow window it shows only its icon. Its name stays "Ask CloseDesk" (app.html). */
 function modelDot(model) {
+  if (chat.modelKnown()) return; // the chat says it, with more than yes or no (modelDotAs)
   const button = $("#chat-btn");
+  button.classList.remove("getting");
   button.classList.toggle("live", model.active);
   button.title = model.active ? "Ask CloseDesk: local model running" : "Ask CloseDesk: no local model running";
+}
+
+/** The same as the line at the top of the chat says (model_state.js): half filled while the model gets ready. */
+function modelDotAs(as, view) {
+  modelIs(view);
+  if (!as) return S.meta && modelDot(S.meta.model);
+  const button = $("#chat-btn");
+  button.classList.toggle("live", as.dot === "live");
+  button.classList.toggle("getting", as.dot === "getting");
+  button.title = as.title;
 }
 
 /** The CloseDesk shortcut was just added, or couldn't be: said once, long enough to read. */
@@ -2416,16 +2968,24 @@ async function poll() {
     updateRail(navId());
     chat.setModel(meta.model);
     modelDot(meta.model);
-    if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) finished(meta.job);
+    chat.tellAnswered(meta.chat);
+    if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) {
+      finished(meta.job);
+      askSetup();
+    }
+    if (JSON.stringify(before && before.standing) !== JSON.stringify(meta.standing) && S.route && S.route.view === "settings") settings.stand(meta.standing);
     S.looked = Date.now();
     if (before && before.version !== meta.version) refreshData();
     if (before && (before.today !== meta.today || before.tz !== meta.tz)) newDay(before.today, meta.today);
     if (S.route && S.route.view === "settings") settings.job(meta.job);
+    if (S.shown === "unanswered") S.openAgain();
   } catch (error) {
     /* offline for a moment: try again later */
   } finally {
     S.polling = false;
   }
+  chat.sayDays();
+  chat.lookAtModel(); // also when CloseDesk didn't answer: the line doesn't go on saying it is ready
   const running = S.meta && S.meta.job.state === "running";
   clearTimeout(S.poll);
   S.poll = setTimeout(poll, S.askAgain ? 50 : document.hidden ? 60000 : running ? 1500 : 15000);
@@ -2512,11 +3072,17 @@ function refreshData() {
   S.files.clear();
   refreshLists();
   refreshEmail();
-  // The two pages made from the mail that are neither a list nor an email.
+  refreshPage();
+}
+
+/** The pages made from the mail that are neither a list nor an email, as they are now. */
+function refreshPage() {
   if (S.route?.view === "month-end" && S.shown.startsWith("month-end:")) {
     keepMonth();
     showMonthEnd(S.route, { again: true, quiet: true });
-  } else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
+  } else if (S.route?.view === "pay-run" && S.shown.startsWith("pay-run:")) showPayRun(S.route, { again: true, quiet: true });
+  else if (S.route?.view === "vendor" && S.shown.startsWith("vendor:")) showVendor(S.route.vendor, { again: true, quiet: true });
+  else if (S.route?.view === "calendar" && S.shown.startsWith("calendar:")) showCalendar(S.route, { quiet: true });
 }
 
 /** Midnight passed with the page open (or the laptop slept through it): the pages with days in them that aren't a list or
@@ -2534,6 +3100,7 @@ function newDay(was, today) {
     showMonthEnd(S.route, { again: true });
   }
   else if (S.route.view === "trace") showTrace(S.route.traceId);
+  else if (S.route.view === "pay-run") showPayRun(S.route, { again: true });
   else if (S.route.view === "vendor") showVendor(S.route.vendor, { again: true });
 }
 
@@ -2609,6 +3176,8 @@ function finished(job) {
     }
     return;
   }
+  // CloseDesk looked in the drop folder by itself, and there was nothing to tell.
+  if (result.quiet && job.about && job.about.auto) return;
   // Only the drop folder's files are counted: with new mail from Outlook (said next), "No new files." would say nothing
   // new came in, so a count of none is left out then, or said as the drop folder's when dropped files were already
   // filed, as in the launcher window (cli.files_read_said). Files already filed are said, so someone who just dropped
@@ -2621,9 +3190,10 @@ function finished(job) {
   // Files still in the drop folder (waiting for their message, or open in another program): why, or "No new files."
   // would leave the person who just put them there guessing.
   const left = result.files_left ? ` ${result.files_left}` : "";
+  const calendar = result.calendar_note ? ` ${result.calendar_note}` : ""; // what a calendar file dropped in brought
   const gone = result.sample_note ? ` ${result.sample_note}` : "";
   const halted = result.stop_note ? ` ${result.stop_note}` : ""; // what Stop left for next time
-  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${left}${halted}`;
+  const processed = `${read ? `Processed. ${read}` : "Processed."}${gone}${calendar}${left}${halted}`;
   const synced = result.outlook_message ? ` ${result.outlook_message}` : "";
   // Microsoft 365 couldn't be read (it needs a sign-in, say): why, or the rest would read as all done.
   const cloud = result.graph_note ? ` ${result.graph_note}` : "";
@@ -2637,7 +3207,10 @@ function finished(job) {
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped || cloud);
-  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted ? 12000 : 6000 });
+  // Nothing was there to read, and no Outlook brings any: where mail goes, for someone who doesn't know yet.
+  const nowhere = result.ingested === 0 && !already && !left && !brought && !synced && !cloud && S.route && S.route.view !== "setup" && !firstPage(S.route);
+  const how = nowhere ? { action: "How to add mail", onAction: () => navigate("/app/setup") } : {};
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted || calendar || nowhere ? 12000 : 6000, ...how });
   // A file that can't be read is moved aside, not retried: which, and Today says why and what to do.
   toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }
@@ -2775,8 +3348,26 @@ async function processMail() {
   }
 }
 
+// Mail files dropped on the page, or picked with a button.
+let adding = null; // takes "Adding 3 files…" away
+const saidOfMail = (text, { wrong = false, busy = false } = {}) => {
+  if (adding) adding();
+  const close = toast(text, { tone: wrong ? "error" : "", ms: busy ? 120000 : wrong ? 15000 : 6000 });
+  adding = busy ? close : null;
+};
+setUpMailDrop({
+  say: saidOfMail,
+  added(reply, text, { wrong }) {
+    saidOfMail(text, { wrong });
+    if (reply.job && S.meta && S.meta.job.state !== "running") jobStarted(reply.job, "Starting");
+    clearTimeout(S.poll);
+    S.poll = setTimeout(poll, 600);
+  },
+});
+
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
+  if (S.setupTimer) askSetupLater(document.hidden ? undefined : 0);
 });
 // Back at a laptop that slept with this window in front: nothing was hidden, and the next check may be a while away.
 window.addEventListener("focus", () => {
@@ -2799,6 +3390,7 @@ const chat = createChat({
   root: $("#chat"),
   visionRead: (emailId, n) => visionRead(emailId, n),
   modelChanged: () => poll(),
+  onModel: modelDotAs,
   onToggle(open) {
     coverPage();
     const button = $("#chat-btn");
@@ -2839,6 +3431,21 @@ function aboutOpen() {
   ].filter(Boolean);
 }
 
+/** To a page, by the keyboard. On a page of its own (Month-end, Settings) the keys go to its title once it is drawn:
+    the list they were on is out of sight there, and the side bar's links come before anything on the page. */
+function goByKeys(url) {
+  if (!/^\/app\/(calendar|month-end|pay-run|digest|settings)\b/.test(url)) return navigate(url);
+  const give = () => takeKeys($(".rd-subject, .cal-title, .page-title", reader) || reader);
+  document.activeElement?.blur();
+  S.lostKeys = give;
+  navigate(url);
+  // Drawn at once, or shown already: nothing is left that would give them back.
+  if (!$(".sk-reader", reader) && document.activeElement === document.body) {
+    S.lostKeys = null;
+    give();
+  }
+}
+
 /** The keys that go to a page: "g t" for Today. */
 const goKeys = (url) => {
   const found = Object.entries(GO).find(([, to]) => to === url);
@@ -2852,11 +3459,14 @@ const overlays = createOverlays({
   ask: (question) => chat.ask(question),
   openMail: (id) => navigate(mailUrl(id)),
   openVendor: (key) => navigate(vendorUrl(key)),
+  openSetting: (id) => navigate(`/app/settings#set-${id}`),
   commands: () => [
-    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => navigate(item.url) })),
+    ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => goByKeys(item.url) })),
+    { label: "Payment runs", icon: "bills", keywords: "make a payment run pay bills together approve", run: () => goByKeys("/app/pay-run") },
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
-    { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light", run: () => setTheme(isDark() ? "light" : "dark") },
+    { label: "Add mail files", icon: "plus", keywords: "drop import eml msg upload calendar zip", run: chooseMail },
+    { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light mode", run: () => setTheme(isDark() ? "light" : "dark") },
     { label: root.dataset.colors === "color-blind" ? "Turn off colors for color blindness" : "Turn on colors for color blindness", icon: "eye", keywords: "color colour blind red orange green", run: toggleColors },
     { label: root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar", icon: "sidebar", keywords: "rail sidebar", keys: "[", run: toggleRail },
     { label: "Keyboard shortcuts", icon: "help", keywords: "keys help", keys: "?", run: () => overlays.help() },
@@ -2897,8 +3507,9 @@ document.addEventListener("click", (event) => {
     const target = document.getElementById(href.slice(1));
     if (target) {
       event.preventDefault();
-      if (target.tagName === "DETAILS") target.open = true;
-      bringUp(target);
+      openAround(target);
+      // Settings is long: a page still sliding moves the button away from under the pointer.
+      bringUp(target, { smooth: S.route?.view !== "settings" });
       // The keys go on from there; on a page of its own (Settings, the digest) there is no list to skip to.
       takeKeys(target === listPane && !target.offsetParent ? reader : target);
     }
@@ -2923,6 +3534,8 @@ document.addEventListener("click", (event) => {
     const id = decodeURIComponent(mail[1]);
     S.focus = { emailId: id, at: anchor.dataset.focus || (S.route && S.route.view === "trace" && S.route.traceId === id ? "matter" : "heading") };
   }
+  // Enter on a link of the side bar.
+  if (event.detail === 0 && $("#rail").contains(anchor)) return goByKeys(url.pathname + url.search + url.hash);
   navigate(url.pathname + url.search + url.hash, { replace: "replace" in anchor.dataset });
 });
 
@@ -2996,6 +3609,7 @@ document.addEventListener("keydown", (event) => {
   // A chat button still receives letter keys. Don't let them change mail behind the chat.
   if (chatCovers() || $("#chat").contains(event.target)) return;
   if (isTyping(event.target) || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (S.opening && typedAhead(event)) return;
   // Caps Lock makes a "J" of the j key: the same key.
   const key = event.key.length === 1 && !event.shiftKey ? event.key.toLowerCase() : event.key;
   if (goPending) {
@@ -3004,7 +3618,7 @@ document.addEventListener("keydown", (event) => {
     if (GO[key]) {
       event.preventDefault();
       const nowhere = document.activeElement === document.body;
-      navigate(GO[key]);
+      goByKeys(GO[key]);
       // The keys were nowhere: on the page gone to they are on its list (now, or once its rows are here).
       if (nowhere && !ws.classList.contains("doc")) keysToList();
     }
@@ -3013,11 +3627,18 @@ document.addEventListener("keydown", (event) => {
   // The calendar's own keys: t today, d / w / m the view, ← / → back and on.
   if (S.route && S.route.view === "calendar" && calendarPage && calendarPage.isConnected && calendarPage.keys(event)) return;
   // On a full page (the digest, Setup), the list behind it is hidden: its keys mustn't act on it.
-  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v"].includes(key)) return;
+  if (ws.classList.contains("doc") && ["j", "k", "ArrowDown", "ArrowUp", "Enter", "o", "e", "l", "v", "r", "f"].includes(key)) return;
   const inList = listPane.contains(document.activeElement) || document.activeElement === document.body;
   // A control or a focusable box in the reader (the Page tab's boxes, a table) takes Enter itself; the list doesn't.
   const onControl = event.target.closest && event.target.closest('a, button, summary, [role=tab], [role=button], [tabindex="0"]:not([role=listbox])');
   switch (key) {
+    case "PageDown":
+    case "PageUp":
+    case " ":
+      // With an email open, these read on in it, though the keys are still on the list: that would move instead.
+      if (!S.route || !S.route.emailId || !inList || onControl) return;
+      event.preventDefault();
+      return readOn(key === "PageUp" || (key === " " && event.shiftKey) ? -1 : 1);
     case "j":
       event.preventDefault();
       return move(1);
@@ -3049,6 +3670,12 @@ document.addEventListener("keydown", (event) => {
     case "v":
       event.preventDefault();
       return vendorSelected();
+    case "r":
+      event.preventDefault();
+      return event.repeat ? undefined : replyToOpen();
+    case "f":
+      event.preventDefault();
+      return event.repeat ? undefined : openFirstFile();
     case "/": {
       const search = $(".list-search", listPane);
       event.preventDefault();
@@ -3104,6 +3731,8 @@ async function boot() {
   replace($(".top-back"), icon("back", 17));
   replace($(".chat-icon"), icon("chat", 16));
   replace($(".process-icon"), icon("refresh", 16));
+  replace($("#add-mail-btn"), icon("plus", 16));
+  chat.lookAtModel();
   shape(parse()); // before CloseDesk answers, so no column is drawn and then taken away
   try {
     S.meta = await getJSON("/api/state");
@@ -3119,6 +3748,8 @@ async function boot() {
   updateRail("");
   chat.setModel(S.meta.model);
   modelDot(S.meta.model);
+  askSetup();
+  chat.tellAnswered(S.meta.chat);
   await sync();
   // Loaded again by a button pressed on the page before: the keys start at this page's heading, not at nothing.
   if (keysWereAsked() && document.activeElement === document.body) takeKeys($(".rd-subject, .page-title", reader) || reader);

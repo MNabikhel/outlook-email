@@ -41,7 +41,7 @@
 .xl-tabs { display: flex; gap: 2px; padding: 0 6px; border-top: 1px solid #d0d7de; background: #f3f3f3; overflow-x: auto; }
 .xl-tab { flex: none; padding: 5px 12px; border: 0; border-bottom: 3px solid transparent; background: none; color: #444; font: 12.5px "Segoe UI", Arial, sans-serif; cursor: pointer; }
 .xl-tab.on { border-bottom-color: #217346; background: #fff; color: #217346; font-weight: 600; }
-.xl-tab.hidden-sheet { font-style: italic; opacity: 0.7; }
+.xl-tab.hidden-sheet { font-style: italic; color: #616161; }
 .xl-paper { display: none; }
 .xl-empty, .xl-more { margin: 10px; color: #57606a; }
 
@@ -58,12 +58,12 @@
 /* PowerPoint, text and zip previews (preview.js). */
 .slides { display: flex; flex-direction: column; gap: 14px; }
 .slide { position: relative; padding: 26px 30px 20px; border: 1px solid var(--border); border-radius: var(--radius); background: #fff; color: #1f2328; box-shadow: 0 1px 3px rgb(0 0 0 / 0.08); font: 14px/1.5 Calibri, "Segoe UI", Arial, sans-serif; }
-.slide.hidden-slide { opacity: 0.7; }
-.slide-n { position: absolute; top: 8px; right: 12px; color: #6e7781; font-size: 11.5px; }
+.slide.hidden-slide { background: #f3f3f3; border-style: dashed; color: #57606a; }
+.slide-n { position: absolute; top: 8px; right: 12px; color: #57606a; font-size: 11.5px; }
 .slide-title { margin: 0 0 10px; font-size: 20px; line-height: 1.25; }
 .slide-p, .slide-li { margin: 0 0 6px; white-space: pre-wrap; }
 .slide .doc-table td { color: #1f2328; border-color: #d0d7de; }
-.slide-pics { margin: 8px 0 0; color: #6e7781; }
+.slide-pics { margin: 8px 0 0; color: #57606a; }
 .slide-notes { margin-top: 10px; padding-top: 8px; border-top: 1px dashed #d0d7de; color: #57606a; font-size: 13px; }
 .slide-notes summary { cursor: pointer; }
 .text-file { margin: 0; max-height: calc(100vh - 260px); overflow: auto; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); font: 12.5px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }

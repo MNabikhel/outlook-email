@@ -111,6 +111,15 @@ def _fresh_model_memory():
 
 
 @pytest.fixture(autouse=True)
+def _every_bill_is_compared(monkeypatch):
+    """Bills to pay stops waiting for the earlier bills after a moment (usual.py): on a slow computer that is no test's
+    to find out. The test of it sets its own."""
+    from controller_inbox import usual
+
+    monkeypatch.setattr(usual, "PATIENCE", 60.0, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _a_pc_without_a_graphics_card(monkeypatch):
     """Tests size models for the same computer whatever runs them (a Mac in CI, a PC with a graphics card): a PC
     whose memory is the one a model runs in. A test for a Mac or a card says so."""
@@ -139,6 +148,16 @@ def _no_wait_for_a_file_that_isnt_being_copied(monkeypatch):
     from controller_inbox import folder_mail
 
     monkeypatch.setattr(folder_mail, "SETTLE_PROBE_SECONDS", 0)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_lm_studio(monkeypatch):
+    """Settings asks how LM Studio stands, and a test never looks for the one on the computer running it. A test of
+    the looking itself says where to look; tests/stand_in_lm_studio.py puts a made-up one there."""
+    from controller_inbox import lm_studio
+
+    look = lm_studio.look
+    monkeypatch.setattr(lm_studio, "look", lambda **where: look(**where) if where else lm_studio.Place("", ""))
 
 
 _connect = socket.create_connection
@@ -307,6 +326,27 @@ cost_codes._write_template, cost_codes._read_workbook = _blank.make, _blank.read
 
 
 AS_OF_NOW = datetime(2026, 9, 22, 12, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture(autouse=True)
+def _no_question_waits_on_after_its_test(monkeypatch):
+    """A test that leaves a question waiting for the model leaves the thread that waits with it: it would be answered in
+    a later test, by that one's model."""
+    from controller_inbox.waiting_questions import Waiting
+
+    made: list[Waiting] = []
+    begin = Waiting.__init__
+
+    def noted(self, *args, **kwargs):
+        begin(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(Waiting, "__init__", noted)
+    yield
+    for waiting in made:
+        waiting.close()
+        if (thread := waiting._thread) is not None:
+            thread.join(5)
 
 
 @pytest.fixture

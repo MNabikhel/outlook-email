@@ -9,6 +9,7 @@
   <script src="/static/ui/theme.js?v={{ ui_version }}"></script>
   <link rel="stylesheet" href="/static/ui/app.css?v={{ ui_version }}"/>
   <link rel="stylesheet" href="/static/ui/preview.css?v={{ ui_version }}"/>
+  <link rel="stylesheet" href="/static/ui/setup.css?v={{ ui_version }}"/>
   <script type="importmap">{{ import_map | tojson }}</script>
   <script type="module" src="/static/ui/main.js?v={{ ui_version }}"></script>
 </head>
@@ -38,14 +39,15 @@
       <div class="top-job" id="top-job" role="status" aria-live="polite"></div>
       <button type="button" class="palette-btn" data-cmd="palette" aria-label="Search or jump (Ctrl K)">
         <span class="palette-icon" aria-hidden="true"></span>
-        <span class="palette-text">Search mail, jump to a folder, or ask…</span>
+        <span class="palette-text">Search, or ask a question…</span>
         <kbd class="palette-kbd">Ctrl K</kbd>
       </button>
       <div class="top-tools">
+        <button type="button" class="icon-btn" data-action="add-mail-files" id="add-mail-btn" aria-label="Add mail files" title="Add mail files (or drop them anywhere on the page)"></button>
         <button type="button" class="btn btn-quiet" data-cmd="process" id="process-btn" aria-label="Process new mail" title="Process new mail"><span class="process-icon" aria-hidden="true"></span><span class="process-label">Process new mail</span></button>
         <button type="button" class="icon-btn" data-cmd="theme" id="theme-btn" aria-label="Switch to dark theme" title="Theme"></button>
         <button type="button" class="icon-btn" data-cmd="help" aria-label="Keyboard shortcuts" title="Keyboard shortcuts ( ? )"></button>
-        <button type="button" class="btn btn-chat" data-cmd="chat" id="chat-btn" aria-label="Ask CloseDesk" aria-controls="chat" aria-expanded="false">
+        <button type="button" class="btn btn-chat" data-cmd="chat" id="chat-btn" aria-label="Ask CloseDesk" aria-keyshortcuts="c" aria-controls="chat" aria-expanded="false">
           <span class="chat-icon" aria-hidden="true"></span><span class="chat-label">Ask CloseDesk</span><span class="dot" aria-hidden="true"></span>
         </button>
       </div>

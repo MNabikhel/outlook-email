@@ -16,7 +16,7 @@
 <article class="detail">
   <header class="detail-head">
     <div>
-      <span class="pill {{ email.importance.value }}">{{ email.importance.value | label_imp }}</span>
+      <span class="pill {{ email.importance.value }}{{ ' on-held' if email is held }}">{{ email.importance.value | label_imp }}</span>
       <h2>{{ email.titled }}</h2>
       <p>{% if vendor_links.sender %}<a href="/vendor/{{ vendor_links.sender | key_in_path }}" title="All that is known of this vendor">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}{% if email.sender_name and email.sender_email %} &lt;{{ email.sender_email }}&gt;{% endif %} · {{ email.received_at | shortdt }}{% if sent_to %} · <span title="{{ sent_to | join(', ') }}">to {{ sent_to[0] }}{% if sent_to | length > 1 %}, +{{ sent_to | length - 1 }}{% endif %}</span>{% endif %}</p>
       {% if in_short %}<p class="in-short">{{ in_short }}</p>{% endif %}
@@ -27,11 +27,13 @@
   {% if check.level != 'none' or check.held %}<div id="fraud">{{ say(fraud_said) }}{% include "_fraud_panel.html" %}</div>{% endif %}
   {% include "_same_bill.html" %}
   {% with known_class="panel" %}{% include "_known.html" %}{% endwith %}
-  {% include "_mail_tools.html" %}
+  <div class="detail-actions">
   {% with back="/inbox/" ~ email.id %}{% include "_done.html" %}{% endwith %}
+  {% include "_mail_tools.html" %}
+  </div>
 
-  {# A hold, an OK or a credit is seen before the bill is worked on; with none, the card only offers to add one. #}
-  {% set wrote = namespace(any=false) %}{% for bill in paying %}{% if bill.said or bill.hold or bill.ok or bill.wrote or bill.credit %}{% set wrote.any = true %}{% endif %}{% endfor %}
+  {# A hold, an OK, a credit or an unusual amount is seen before the bill is worked on; with none, the card only offers to add one. #}
+  {% set wrote = namespace(any=false) %}{% for bill in paying %}{% if bill.unusual or bill.said or bill.hold or bill.ok or bill.wrote or bill.credit %}{% set wrote.any = true %}{% endif %}{% endfor %}
   {% for app in pay_apps %}{% include "_pay_app.html" %}{% endfor %}
   {% if wrote.any %}{% include "_paying_panel.html" %}{% endif %}
   <section class="panel">
@@ -98,7 +100,7 @@
           {% endif %}
         </p>
         {% if card.locked %}
-        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).' }}</p>
+        <p class="muted small">{{ 'Text not shown while the email is held.' if locked else 'Not shown or downloaded until CloseDesk has finished checking your mail for payment fraud.' if card.unchecked else 'From an email held as possible payment fraud: not shown, downloaded or read by Ask CloseDesk until you have checked by phone and pressed Not fraud on that email (or on this one, once that email is no longer in your mail).' }}</p>
         {% else %}
         <pre class="clip">{{ (att.extracted_text | opening(320)) if card.chars else card.no_text }}</pre>
         {% if card.left_out %}<p class="small">{{ card.left_out }}</p>{% endif %}

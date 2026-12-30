@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import re
 import threading
@@ -172,6 +173,46 @@ def test_a_later_bill_dated_in_the_month_says_so(filled, box, settings):
     box("gr", "2026-12-02", "Invoice GR-77", "Invoice number: GR-77\nInvoice date: November 30, 2026\nAmount due: $410.00\nDue date: December 28, 2026", ("Granite Rentals", "ar@graniterentals.example"))
     (row,) = page(filled, settings)["late"]
     assert row["why"].startswith("Dated Nov 30")
+
+
+def test_a_later_bill_is_not_said_to_leave_out_its_time_when_no_words_on_it_were_found(filled, box, settings):
+    """The bill may say so in words CloseDesk doesn't know: only its date is a fact."""
+    box("gr", "2026-12-02", "Invoice GR-77", "Invoice number: GR-77\nInvoice date: November 30, 2026\nWork through the last day of the month\nAmount due: $410.00\nDue date: December 28, 2026", ("Granite Rentals", "ar@graniterentals.example"))
+    found = page(filled, settings)
+    assert found["late"][0]["why"] == "Dated Nov 30"
+    (section,) = [one for one in month_end.view(found)["sections"] if one["key"] == "late"]
+    assert section["about"] == "Bills that came after November ended and say they are for it or are dated in it, paid or not."
+
+
+@pytest.fixture
+def rent(box, store):
+    """Granite Rentals bills on the 27th; its November bill isn't here."""
+    every_day(box)
+    for month in ("08", "09", "10"):
+        bill(box, "GR", f"2026-{month}-27", "$5,570.00")
+    return store
+
+
+def test_none_is_not_said_to_be_missing_while_one_has_not_come(rent, box, settings):
+    said = lambda month, today: month_end.view(page(rent, settings, month, today))["sections"][0]["empty"]  # noqa: E731
+    assert said(NOV, date(2026, 12, 2)) == "1 monthly bill isn't in your mail yet and isn't a week late: see Not due yet."
+    for month in ("08", "09", "10"):
+        bill(box, "BC", f"2026-{month}-28", "$1,210.00")
+    assert said(NOV, date(2026, 12, 2)) == "2 monthly bills aren't in your mail yet and aren't a week late: see Not due yet."
+    # The mail here ends Dec 4: weeks later nothing says that they aren't late, only that no mail was read since.
+    for today in (TODAY, date(2026, 12, 20)):
+        assert said(NOV, today) == "2 monthly bills aren't in your mail yet: see Not due yet. The mail here ends Dec 4. Read new mail to see whether they came."
+    box("last", "2026-12-07", "Lunch", "Notes from today. Nothing needed.")
+    assert names(page(rent, settings, NOV, TODAY)["expected"]) == ["Granite Rentals", "Brightline Cleaning"]  # the week's rule stays
+    assert said(NOV, date(2026, 11, 28)) == "No monthly vendor is missing."  # the month isn't over
+
+
+def test_both_views_say_that_a_bill_has_not_come(rent, settings, monkeypatch):
+    monkeypatch.setattr(services, "local_today", lambda *_args, **_more: date(2026, 12, 2))
+    client = TestClient(create_app(settings, rent))
+    words = "1 monthly bill isn't in your mail yet and isn't a week late: see Not due yet."
+    assert words in html.unescape(client.get("/month-end?month=2026-11").text)
+    assert client.get("/api/month-end?month=2026-11", headers=PAGE).json()["sections"][0]["empty"] == words
 
 
 # Still open --------------------------------------------------------------------------------------------------------

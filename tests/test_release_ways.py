@@ -34,7 +34,7 @@ CAN_RELEASE = {
 # What they file again stays held (sort_again keeps every hold).
 CANNOT_RELEASE = {
     # one email
-    "/inbox/{email_id}/done", "/api/mail/{email_id}/done", "/inbox/{email_id}/later", "/api/mail/{email_id}/later",
+    "/inbox/{email_id}/done", "/api/mail/{email_id}/done", "/api/mail/{email_id}/keep-to-pay", "/inbox/{email_id}/later", "/api/mail/{email_id}/later",
     "/inbox/{email_id}/copy", "/api/mail/{email_id}/copy", "/inbox/{email_id}/needs-me", "/api/mail/{email_id}/needs-me",
     "/inbox/{email_id}/index", "/inbox/{email_id}/findings/clear", "/api/mail/{email_id}/findings/clear",
     "/inbox/{email_id}/open", "/inbox/{email_id}/draft", "/inbox/{email_id}/coding/confirm",
@@ -46,12 +46,17 @@ CANNOT_RELEASE = {
     "/today/filed/done", "/api/today/filed/done", "/actions/{action_id}/complete", "/actions/{action_id}/reopen",
     "/api/tasks/{action_id}", "/bills/pay", "/api/bills/pay", "/bills/{email_id}/mark", "/api/bills/mark",
     "/bills/old/done", "/api/bills/old/done", "/month-end/mark", "/api/month-end/mark",
+    # the first set-up: its answers, and an email put into the drop folder (read as any other there)
+    "/api/setup", "/api/setup/mail", "/setup/close",
+    # a payment run marks bills done or puts them back, and held mail can't be in one
+    "/api/pay-runs", "/api/pay-runs/{n}/{act}",
     # reading and sorting mail again
     "/sort-again", "/api/sort-again", "/process", "/api/process", "/process/stop", "/api/process/stop", "/folder/ingest",
     "/api/outlook/sync", "/demo/reload", "/api/settings/sample", "/digest/rebuild", "/api/digest/rebuild",
     # chat
     "/chat", "/chat/stop", "/chat/wait", "/chat/step-back", "/chats", "/chats/{chat_id}/step-back-closed",
     "/chats/{chat_id}/delete", "/chats/{chat_id}/files", "/chats/{chat_id}/files/{n}/delete", "/chats/{chat_id}/files/restore",
+    "/chat/waiting/stop", "/chat/waiting/told",  # "Don't wait", and an answer that was seen: change only what the chat keeps with its own answer
     # Undo of a removal that changes nothing about who is trusted
     "/inbox/{email_id}/findings/restore", "/api/mail/{email_id}/findings/restore", "/api/mail/{email_id}/files/{n}/pages/{p}/fixes/restore",
     # files, settings, set-up
@@ -65,7 +70,12 @@ CANNOT_RELEASE = {
     "/settings/shortcut", "/api/settings/shortcut", "/settings/colors", "/api/settings/colors", "/settings/text-size",
     "/api/settings/text-size", "/settings/profile", "/api/settings/profile", "/api/settings/outlook",
     "/api/settings/outlook/connect", "/api/settings/outlook/disconnect", "/api/settings/outlook/calendar",
-    "/api/settings/outlook/check",
+    "/api/settings/outlook/check", "/api/setup/outlook",
+    # files dropped on the page: put in the drop folder, and read as that folder is
+    "/api/mail/drop",
+    # the local model getting ready (it reads the mail that waits as Process new mail does, held mail left out:
+    # test_model_ready_faults.py)
+    "/settings/lm-studio", "/api/settings/lm-studio", "/api/setup/model",
 }
 
 

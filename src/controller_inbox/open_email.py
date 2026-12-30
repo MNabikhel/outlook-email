@@ -30,7 +30,7 @@ class Page:
     ``paying``: the bills it brings. When one can't be gone through again the page gives no figure either, as Bills to pay doesn't."""
 
     def __init__(self, store, settings, email: EmailRecord, today: date):
-        from controller_inbox import bills, cost_codes
+        from controller_inbox import bills, cost_codes, pay_run, usual
 
         self.email, self.note = email, ""
         try:
@@ -46,6 +46,9 @@ class Page:
         if paying is None or any(bills.NOT_READ_AGAIN in bill["note"] for bill in paying):
             self.email, self.note = _with_no_figure(self.email), self.note or PART_LEFT_OUT
         self.paying: list[dict[str, Any]] = paying or []
+        # The payment run each is in, and what the vendor's bills before say of it. A bill is shown without either too.
+        self.paying = self.part(lambda: pay_run.with_runs(store, self.paying), self.paying)
+        self.part(lambda: usual.attach(store, settings, self.paying, today))
 
     def part(self, work: Callable[[], Any], instead: Any = None) -> Any:
         try:
@@ -82,15 +85,18 @@ def in_short(email: EmailRecord, today: date, left: dict | None = None) -> str:
 
 
 def summary(email: EmailRecord, left: dict | None = None) -> str:
-    """Its summary, unless that is only the category, invoice, amount and due day, which stand above it already."""
+    """Its summary, without the category, invoice, amount and due day at its start, which stand above it already."""
     if left:
         return left["summary"]
     said = {DOCUMENT_LABELS.get(email.category, ""), email.extracted.invoice_label, email.extracted.primary_amount_text}
     if email.due_day:
         said.add(f"due {day_words(email.due_day)}")
     parts = (email.summary or "").split(" · ")
-    if not fraud.attachments_locked(email) and not email.asked_about and len(parts) > 2 and all(part in said for part in parts):
-        return ""
+    if not fraud.attachments_locked(email) and not email.asked_about and len(parts) > 2 and all(part in said for part in parts[:-1]):
+        # "AP invoice · INV-10482 · $12,850.00 · due Oct 5, 2026. Possible duplicate": what comes after the facts stays.
+        last, _, rest = parts[-1].partition(". ")
+        if parts[-1] in said or last in said:
+            return "" if parts[-1] in said else rest
     return email.summary or ""
 
 

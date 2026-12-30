@@ -17,7 +17,7 @@ export function monthEndView(data, { save, say, notes, open }) {
   const month = (to, words) => h("a", { class: "btn btn-sm", href: `/app/month-end?month=${enc(to)}`, dataset: { nav: "" } }, words);
   const said = h("p", { class: "sr-only", role: "status" });
   const done = h("span", { class: "month-done" });
-  const count = (ticked, all) => replace(done, `${ticked} of ${all} ticked. `);
+  const count = (ticked, all) => replace(done, h("b", null, `${ticked} of ${all}`), " ticked");
   count(data.ticked, data.count);
 
   function row(d) {
@@ -35,8 +35,9 @@ export function monthEndView(data, { save, say, notes, open }) {
         "div",
         { class: "month-words" },
         h("b", null, d.email_id ? mail(d.email_id, d.vendor) : d.vendor),
-        d.facts ? h("small", null, d.facts) : null,
+        d.facts ? h("small", { class: "month-facts" }, d.facts) : null,
         d.why ? h("small", { class: "month-why" }, d.why) : null,
+        d.stands ? h("small", { class: "month-why" }, d.stands) : null,
         d.earlier.length ? h("small", null, `${d.earlier_said}: `, inLine(d.earlier.map((one) => [mail(one.email_id, one.label, `Came ${one.day}`), one.label === one.day ? "" : ` (${one.day})`]))) : null,
         d.held_names ? h("small", { class: "month-why" }, `${d.held_names}. `, h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Open Fraud check")) : null,
         changed,
@@ -138,7 +139,10 @@ export function monthEndView(data, { save, say, notes, open }) {
       rows(one.rows)
     );
   };
+  // One with nothing in it is a line on the page, not a box: what there is to work through stands out.
+  const nothing = (one) => !one.count && !one.rows.length && !one.folds.length && !one.unread.length && !one.to_pay;
   const section = (one) =>
+    nothing(one) ? h("section", { class: "month-section month-nothing", id: `month-${one.key}` }, h("h2", { class: "rd-h" }, `${one.title} (0)`), h("p", null, [one.empty, one.about].filter(Boolean).join(" "))) :
     h(
       "section",
       { class: "card month-section", id: `month-${one.key}` },
@@ -189,9 +193,10 @@ export function monthEndView(data, { save, say, notes, open }) {
       h(
         "p",
         { class: "lede" },
-        `From mail up to ${data.read_to}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook. `,
-        data.count ? [done, h("a", { href: `/month-end.csv?month=${enc(data.month)}`, download: true }, "Download as a spreadsheet (CSV)")] : null
+        `From mail up to ${data.read_to}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook.`
       ),
+      data.count ? h("div", { class: "month-top" }, done, h("a", { class: "btn btn-sm", href: `/month-end.csv?month=${enc(data.month)}`, download: true }, icon("download", 14), "Download as a spreadsheet (CSV)")) : null,
+      data.finance === false ? h("p", { class: "muted small" }, "To see the days left to month-end on every page, choose Finance & accounting in ", h("a", { href: "/app/settings#set-profile", dataset: { nav: "" } }, "Settings → Kind of inbox"), ".") : null,
       data.held ? h("p", { class: "month-held" }, icon("fraud", 14), ` ${plural(data.held, "email")} ${data.held === 1 ? "is" : "are"} held as possible payment fraud and left out. `, h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Open Fraud check")) : null,
       data.notes.map((words) => h("p", { class: "month-held" }, icon("info", 14), ` ${words}`)),
       said,

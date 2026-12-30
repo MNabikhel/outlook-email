@@ -125,7 +125,8 @@ def test_new_mail_redraws_a_vendors_page_and_keeps_the_fold_and_the_place(page, 
         page.set_viewport_size({"width": 1366, "height": 400})
         page.goto(f"{base}/app/vendor/{SUMMIT}")
         page.wait_for_selector(".vendor details")
-        page.locator(".vendor details summary").click()
+        for fold in page.locator(".vendor details summary").all():  # their earlier bills, and what they charged
+            fold.click()
         where = "[...document.querySelectorAll('#reader, .vendor .rd-scroll')].map(el => el.scrollTop)"
         page.evaluate("for (const el of document.querySelectorAll('#reader, .vendor .rd-scroll')) el.scrollTop = 120")
         before = page.evaluate(where)
@@ -133,7 +134,7 @@ def test_new_mail_redraws_a_vendors_page_and_keeps_the_fold_and_the_place(page, 
         mail(store, ours, "SE-2241", "780.00", days=2, due="09/18/2026")
         awake(page)
         page.wait_for_selector(".vendor :text('SE-2241')", timeout=30000)
-        assert page.locator(".vendor details").first.evaluate("el => el.open")
+        assert page.locator(".vendor details").evaluate_all("all => all.length === 2 && all.every(el => el.open)")
         assert page.evaluate(where) == before
 
 

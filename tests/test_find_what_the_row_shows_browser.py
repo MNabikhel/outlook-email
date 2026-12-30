@@ -13,8 +13,8 @@ def _ready(page, url):
 
 @pytest.mark.parametrize(
     "where, shown",
-    [("/app/coding?status=all", ".chip-num"), ("/app", ".item-amount"), ("/app/bills", ".item-row1 .tag"), ("/app/tasks", ".item-row1 .item-when"),
-     ("/app/all", ".item-meta .chip:has-text('Due')")],
+    [("/app/coding?status=all", ".item-amount"), ("/app", ".item-amount"), ("/app/bills", ".item-row1 .tag"), ("/app/tasks", ".item-row1 .item-when"),
+     ("/app/all", ".item-meta .item-due")],
 )
 def test_the_filter_keeps_the_row_whose_sum_or_due_day_is_typed(site, page, where, shown):
     _ready(page, f"{site}{where}")

@@ -18,6 +18,7 @@ import json
 import logging
 import platform
 import re
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -30,14 +31,16 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import Match
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
-    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
+    agent, appearance, backups, bills, calendar_events, company, connections, cost_codes, documents, first_setup, fixes, fraud, later, learn, link_judge, links, local_llm, mail_drop, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_state, outlook_sync, page_details, page_view, pay_run, pay_word, payapp, payment_questions,
+    same_bill, semantic, senders, services, shortcut, sort_again, starters, statements, table_finder, table_lookup, trouble, unread_files, updates, usual, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import DOCUMENT_LABELS, FOLDER_LABELS, IMPORTANCE_LABELS, ActionItem, ActionStatus, EmailRecord, amount_on_lists
+from controller_inbox.outlook_pace import Pace, outlook_is_open
 from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.clock import clock_time, day_words, effective_timezone, format_when, now_words, offset_label, on_daylight_time, set_timezone, zone_name
@@ -271,6 +274,9 @@ def table_json(table: table_lookup.Table, number: int) -> dict[str, Any]:
     }
 
 
+NO_RUN = "That payment run isn't here."
+
+
 @contextmanager
 def service_errors(*, missing: str = "That email isn't here any more.") -> Iterator[None]:
     """A service's ``Missing`` as a 404 saying ``missing``, and its ``Invalid`` as a 400 saying why (its notice's
@@ -318,6 +324,11 @@ def register_workspace(
     def answer(notice: str) -> dict[str, Any]:
         return {"ok": True, "message": NOTICES[notice]}
 
+    def setup_answers() -> list[str]:
+        """The parts that say how their set-up stands at /api/setup/<part>."""
+        asked = [(name, {"type": "http", "method": "GET", "path": f"/api/setup/{name}", "headers": []}) for name in ("model", "outlook")]
+        return [name for name, scope in asked if any(route.matches(scope)[0] is Match.FULL for route in app.routes)]
+
     def meta() -> dict[str, Any]:
         sample = store.only_sample()
         today = board_date(sample)  # first: what comes back today is in the counts
@@ -332,6 +343,11 @@ def register_workspace(
         # Whether to sort the mail an older version read again, asked once after an update.
         sorting = services.sort_offer(store, snapshot)
         not_read = services.not_read(store, settings)
+        files_waiting = services.files_waiting(store, settings, snapshot)
+        # Today's quiet line for someone new: their first mail is still being read, or what is left of the first set-up.
+        stands = app.state.model_ready.known(model)
+        setting_up = first_setup.reminder(store, settings, model_ready=model.active, model=stands, working=first_setup.first_reading(snapshot))
+        first_read = outlook_state.first_read(store, settings, snapshot)
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -344,10 +360,16 @@ def register_workspace(
                 "describe": model.describe(),
                 "where": model.where,
             },
+            # The mail, the calendar and the model in a line each.
+            "standing": connections.lines(store, settings, stands, snapshot),
             "models": model_roles.models_in_use(settings, status=model),
+            "chat": app.state.waiting.view(),
             "model_tip": tip,
             "sort_again": sorting,
             "not_read": not_read,
+            # Dropped files the next run has to read: only how many.
+            "files_waiting": files_waiting,
+            "setup": setting_up,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
@@ -360,7 +382,9 @@ def register_workspace(
             "drop_folder": str(settings.inbox_incoming),
             "failed_folder": str(settings.inbox_failed),
             # Classic Outlook can be read on this computer, or a Microsoft 365 connection is set up.
-            "outlook_ready": not outlook_desktop.available() or settings.graph_configured,
+            "outlook_ready": not outlook_state.cant_connect(store)[0] or settings.graph_configured,
+            # Connected, and its first reading isn't through: how that stands, in words, else "".
+            "outlook_reading": first_read,
             "folders": [{"key": key, "label": label} for key, label in FOLDER_LABELS.items()],
             "categories": [{"value": key.value, "label": label} for key, label in DOCUMENT_LABELS.items()],
             # The colors and importance words chosen in Settings, so a page left open follows a change made elsewhere.
@@ -368,7 +392,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, files_waiting, setting_up, fraud.model_waits(store), bool(first_read)], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -394,7 +418,7 @@ def register_workspace(
         return JSONResponse({
             "headline": payload["headline"],
             # How many are left for the day, whether it is done, and where the mail that came in went (today.py).
-            "today": today_page.board(store, settings, today, payload),
+            "today": today_page.board(store, settings, today, payload, files_waiting=services.files_waiting(store, settings, job.snapshot())),
             "date_long": payload["date_long"],
             "since_label": payload["window"]["since_label"],
             "kpis": payload["kpis"],
@@ -403,8 +427,13 @@ def register_workspace(
             "alerts": payload["critical_alerts"],
             "coming_up": payload["coming_up"],
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
-            "meetings_today": services.meetings_on(store, settings, today, today),
+            "meetings_today": services.own_meetings(services.meetings_on(store, settings, today, today)),
         })
+
+    @api.get("/chat/starters")
+    def chat_starters(view: str = "", email_id: str = ""):
+        """The first questions Ask CloseDesk offers beside this page, or this email: ``{"label", "question"}`` each."""
+        return starters.starters(store, settings, board_date(), view=view, email_id=email_id)
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)
@@ -428,10 +457,10 @@ def register_workspace(
             "tz": getattr(settings.tz, "key", str(settings.tz)),
             "meetings": services.meetings_on(store, settings, first, last),
             "source": {
-                "outlook_available": not outlook_desktop.available(),
+                "outlook_available": not outlook_state.cant_connect(store)[0],
                 "connected": cfg["consent"],
                 "calendar": cfg["calendar"],
-                "calendar_last": format_when(store.get_state(outlook_sync.CALENDAR_LAST_KEY) or "", settings.tz),
+                "calendar_last": format_when(at.isoformat() if (at := outlook_sync.calendar_seen(store)) else "", settings.tz),
                 # Only the sample mailbox is loaded: its meetings are the sample calendar's, not from any invitation.
                 "sample": store.only_sample(),
             },
@@ -481,24 +510,26 @@ def register_workspace(
             if folder not in FOLDER_LABELS:
                 raise HTTPException(status_code=404, detail="Unknown folder")
             filters = dict(folder=folder, done=bool(done), q=q or None, only=only or None)
-            emails = store.list_emails(**filters, order="score", limit=limit, offset=offset)
+            emails = store.list_emails(**filters, order="score", limit=limit, offset=offset, brief=True)
             items = [mail_card(email, settings.tz, today, done=bool(done)) for email in emails]
-            return {"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
+            if folder in today_page.CLEARED_FOLDERS and not done:  # those one button marks done together
+                clear = today_page.closable(store, emails)
+                items = [item | {"closable": item["id"] in clear} for item in items]
+            return JSONResponse({"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]})
         if q:
             cost_codes.refresh_if_changed(store, settings)
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
-        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset)
-        done_ids = store.done_ids() if emails else set()
-        away = store.later_days() if emails else {}
+        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset, brief=True)
+        done_ids, away = store.done_or_away([email.id for email in emails])
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
-        return {"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"}
+        return JSONResponse({"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"})  # as in ``focus``
 
     @api.get("/later")
     def put_away_mail():
         """The emails put away until a day (later.py), the first to come back first."""
         today = board_date()
         away = store.later_days()
-        emails = store.get_emails(list(away))
+        emails = store.get_emails(list(away), brief=True)
         items = [mail_card(emails[key], settings.tz, today, done=False, back_on=day) for key, day in away.items() if key in emails]
         return {"items": items, "total": len(items), "title": "Later"}
 
@@ -531,14 +562,14 @@ def register_workspace(
         today = board_date()
         page = open_email.Page(store, settings, known(email_id), today)
         email, part, paying = page.email, page.part, page.paying
-        original_locked = fraud.why_original_locked(store, email)
+        original_locked = part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN)
 
         def file_shown(card: dict[str, Any]) -> dict[str, Any]:
             att = card["att"]
             # A damaged file has no text and no pages to show; it can still be downloaded to check it.
             unreadable = why_unreadable(att)
             broken = bool(unreadable)
-            passed_on = card["locked"] and not fraud.attachments_locked(email)
+            passed_on = card["locked"] and not (card["unchecked"] or fraud.attachments_locked(email))
             kept = not card["locked"] and agent.has_original(settings, email, att)
             item = {
                 "n": card["n"],
@@ -548,6 +579,8 @@ def register_workspace(
                 **file_type(att),
                 # A held email's file: on it, or passed on by this one, whose other files are shown as usual.
                 "locked": card["locked"],
+                # Shut only until the mail being read is checked for payment fraud: what the page says of it.
+                "unchecked": fraud.LOCKED_FILES_UNCHECKED if card["unchecked"] else "",
                 # What was read from a held email's file is never shown on the email that passes it on.
                 "invoice": "" if passed_on else att.number_label,
                 "amount_label": "" if passed_on else att.extracted_fields.primary_amount_text,
@@ -600,12 +633,12 @@ def register_workspace(
             "body": email.body_text or "",
             # What is said under the subject, and whether only its first lines show at first (open_email.py).
             "to": open_email.sent_to(email),
-            "summary": open_email.summary(email, left),
-            "in_short": open_email.in_short(email, today, left),
+            "summary": part(lambda: open_email.summary(email, left), ""),
+            "in_short": part(lambda: open_email.in_short(email, today, left), ""),
             "long": open_email.is_long(email.body_text or ""),
             "reasons": [reason for reason in email.importance_reasons if reason],
             # The correction of another email that this one is filed by, which can be taken back here (learn.py).
-            "lesson": learn.lesson_view(store, email),
+            "lesson": part(lambda: learn.lesson_view(store, email)),
             "corrected_by_you": learn.corrected_by_you(email),
             "fields": {
                 "invoices": fields.invoice_numbers,
@@ -665,7 +698,7 @@ def register_workspace(
             "copy": part(lambda: same_bill.view(store, settings, email, today)),
             "statement": part(lambda: statements.check(store, settings, email, today)),
             "findings": [
-                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in services.findings(store, email)
+                {**row, "when": format_when(row.get("at") or "", settings.tz)} for row in part(lambda: services.findings(store, email), [])
             ],
             "related": part(lambda: related_json(email, today), {"thread": [], "groups": [], "can_look": False, "thread_size": 0}),
         }
@@ -699,6 +732,8 @@ def register_workspace(
         email = known(email_id)
         if not check_model(settings).active:
             raise HTTPException(409, "Start the local model to have it look for related mail.")
+        if fraud.model_waits(store):
+            raise HTTPException(409, fraud.MODEL_WAITS)
         if fraud.attachments_locked(email):
             raise HTTPException(409, "This email is held as possible payment fraud, so it isn't shown to the model.")
         unanswered: list[str] = []
@@ -1189,6 +1224,8 @@ def register_workspace(
         return {
             "flagged": flagged,
             "counts": store.flagged_counts(),
+            # Said over the counts while mail is still being read and checked, or some can't be read, else "".
+            "checking": fraud.not_all_checked(store),
             "log": log,
             "high_at": fraud.HIGH_AT,
             "caution_at": fraud.CAUTION_AT,
@@ -1254,6 +1291,7 @@ def register_workspace(
     @api.get("/vendor/{key:path}")
     def vendor(key: str):
         """All that is known of one vendor (vendor_page.py)."""
+        on_hold.refresh(store, settings)  # which of its tasks enter another copy of a bill
         found = vendor_page.page(store, settings, key, board_date())
         if found is None:
             raise HTTPException(404, vendor_page.NOBODY)
@@ -1262,7 +1300,42 @@ def register_workspace(
     @api.get("/bills")
     def bills_to_pay():
         """The AP invoices not marked done, by when they are due, with what each week adds up to (bills.py)."""
-        return {**bills.board(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store)}
+        found = bills.board(store, settings, board_date())
+        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], board_date())
+        return {**found, "compared": compared, "owed_to": bills.owed_to(found), "lately": bills.lately(store, settings, board_date()), "warned": bills.WARNED, "older": sort_again.older_said(store), "in_runs": pay_run.in_runs(store)}
+
+    @api.get("/pay-runs")
+    def pay_run_choices(run: int | None = None):
+        """The bills to choose from for a payment run (or to change which the open ``run`` has), and the runs there are (pay_run.py)."""
+        with service_errors(missing=NO_RUN):
+            return pay_run.choices(store, settings, board_date(), run)
+
+    @api.get("/pay-runs/{n}")
+    def one_pay_run(n: int):
+        with service_errors(missing=NO_RUN):
+            return pay_run.view(store, settings, board_date(), n)
+
+    @api.post("/pay-runs")
+    def save_pay_run(data: dict = Depends(json_body)):
+        """Make a run, or change an open one: ``{"bills": [{"id", "bill", "amount_label"}], "run": its number or null, "was": its made_of on the page}``."""
+        n = data.get("run")
+        with service_errors(missing=NO_RUN):
+            return {"ok": True, "n": pay_run.save(store, settings, board_date(), data.get("bills"), n if n is None or type(n) is int else -1, was if isinstance(was := data.get("was"), str) else None)}
+
+    @api.post("/pay-runs/{n}/{act}")
+    def change_pay_run(n: int, act: str, data: dict = Depends(json_body)):
+        """"paid": mark its bills done, with ``seen`` from the page; "unpaid" undoes that. "aside" puts it away, "open" takes it up again."""
+        said: dict[str, Any] = {}
+        with service_errors(missing=NO_RUN):
+            if act == "paid":
+                said = pay_run.mark_paid(store, settings, board_date(), n, str(data.get("seen") or ""))
+            elif act == "unpaid":
+                said = pay_run.undo_paid(store, settings, board_date(), n)
+            elif act in ("aside", "open"):
+                pay_run.set_aside(store, n, undo=act == "open")
+            else:
+                raise HTTPException(404, "There is no such step.")
+        return {"ok": True, **said, "counts": store.counts()}
 
     @api.post("/bills/old/done")
     def old_bills_done(data: dict = Depends(json_body)):
@@ -1275,16 +1348,21 @@ def register_workspace(
 
     @api.post("/bills/mark")
     def mark_bill(data: dict = Depends(json_body)):
-        """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``."""
+        """One bill done, not a bill, or put back: ``{"id": its email, "bill": its key, "mark": "done"|"not_bill"|""}``.
+        ``copies`` with Put back: the other copies of it marked done come back too, and ``with`` says which."""
         with service_errors(missing="That email isn't here any more."):
-            said = services.mark_bill(store, settings, str(data.get("id") or ""), str(data.get("bill") or ""), str(data.get("mark") or ""), board_date())
+            email_id, bill, mark = (str(data.get(name) or "") for name in ("id", "bill", "mark"))
+            if data.get("copies") is True and not mark:
+                said = services.put_bill_back(store, settings, email_id, bill, board_date())
+            else:
+                said = services.mark_bill(store, settings, email_id, bill, mark, board_date())
         return {"ok": True, **said, "call": said["email_done"] and store.call_left(str(data["id"])), "counts": store.counts()}
 
     @api.get("/month-end")
     def month_end_page(month: str = ""):
         """What to look at before a month is closed: not here yet, came later, still open (month_end.py)."""
         today = board_date()
-        return month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today)))
+        return {**month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today))), "finance": active_profile(settings, store) == "finance"}
 
     @api.post("/month-end/mark")
     def mark_month_end(data: dict = Depends(json_body)):
@@ -1347,7 +1425,14 @@ def register_workspace(
             tasks = services.mark_done(store, email_id, done)
         # Put away until later before it was done: away again, until that day.
         until = "" if done else later.shown(store, email_id, board_date())
-        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "call": done and store.call_left(email_id), "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+        return {"ok": True, "done": done, "tasks": tasks, "bills": bills_off, "keep": bool(bills_off) and not fraud.attachments_locked(store.get_email(email_id)), "call": done and store.call_left(email_id), "counts": store.counts(), **({"message": f"Put away until {until} again."} if until else {})}
+
+    @api.post("/mail/{email_id}/keep-to-pay")
+    def mail_keep_to_pay(email_id: str):
+        """Its bills, taken off Bills to pay by marking it done, are to pay again; its tasks stay done."""
+        with service_errors():
+            tasks = services.keep_to_pay(store, email_id)
+        return {"ok": True, "tasks": tasks, "counts": store.counts()}
 
     @api.post("/tasks/{action_id}")
     def task_status(action_id: str, data: dict = Depends(json_body)):
@@ -1383,7 +1468,7 @@ def register_workspace(
     @api.post("/today/filed/done")
     async def filed_done(request: Request):
         """Mark done the filed emails the page showed (``ids``), or put back the ones it marked (``undo``: their ids, or true for
-        all of today's)."""
+        all of today's). ``folder``: they are from a folder's list, not from Today's line."""
         data = await json_body(request)
         undo, ids = data.get("undo"), data.get("ids")
         if undo is True or isinstance(undo, list):
@@ -1391,7 +1476,7 @@ def register_workspace(
                 today_page.undo_filed(store, board_date(), None if undo is True else [str(one) for one in undo])
             return {"ok": True, "ids": [], "counts": store.counts()}
         wanted = [str(one) for one in ids] if isinstance(ids, list) else []
-        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted), "counts": store.counts()}
+        return {"ok": True, "ids": today_page.mark_filed_done(store, settings, board_date(), wanted, folder=data.get("folder") is True), "counts": store.counts()}
 
     @api.post("/mail/{email_id}/fraud")
     def mail_fraud(email_id: str, data: dict = Depends(json_body)):
@@ -1451,6 +1536,75 @@ def register_workspace(
         started = services.start_processing(store, settings, job) == "processing"
         return {"ok": True, "started": started, "job": job.snapshot()}
 
+    # The first set-up (static/ui/setup.js, first_setup.py). What Outlook and the local model are doing is asked at
+    # /api/setup/outlook and /api/setup/model; "outlook" and "model" here are what is known without them.
+
+    def setup_view() -> dict[str, Any]:
+        snapshot = job.snapshot()
+        counts = store.counts()
+        real = store.real_mail_count()
+        answers = first_setup.state(store)
+        model = check_model(settings)
+        stands = app.state.model_ready.known(model)
+        waiting, mark = first_setup.waiting(store, settings)
+        return {
+            "whose": first_setup.whose(store, settings),
+            "answers": {step: answers[step] for step in ("calendar", "model")},
+            "left": first_setup.left(store, settings, model_ready=model.active, model=stands),
+            "emails": counts["emails"],
+            "own": real,
+            "waiting": waiting,
+            "waiting_mark": mark,
+            "drop_folder": str(settings.inbox_incoming),
+            "copies": first_setup.copies(store),
+            "outlook": first_setup.outlook_now(store, settings, snapshot),
+            "model": stands,
+            # The side bar's lines as of this look, which stand beside the page.
+            "standing": connections.lines(store, settings, stands, snapshot),
+            "not_read": services.not_read(store, settings),
+            "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+        }
+
+    @api.get("/setup")
+    def setup_now():
+        # Which of the steps' own addresses this CloseDesk answers, so that the page asks for no other.
+        return {**setup_view(), "has": setup_answers()}
+
+    @api.post("/setup")
+    def setup_answer(data: dict = Depends(json_body)):
+        """An answer to the calendar's or the model's step ({"step", "answer": "later", "yes" or ""}), or
+        {"close": true}: Today stops mentioning the set-up."""
+        if _yes(data.get("close")):
+            first_setup.close(store, settings)
+        else:
+            try:
+                first_setup.answer(store, settings, str(data.get("step") or ""), str(data.get("answer") or ""))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+            if data.get("step") == "model" and data.get("answer") == "later":
+                app.state.model_ready.not_now()
+        return setup_view()
+
+    @api.post("/setup/mail")
+    async def setup_mail(request: Request, name: str = ""):
+        """One file added on the set-up (its bytes are the body), saved into the drop folder as one added anywhere else is
+        (mail_drop.py). Reading what lies there is /api/process."""
+        with tempfile.SpooledTemporaryFile(max_size=8_000_000) as data:
+            size = 0
+            try:
+                async for part in request.stream():
+                    size += len(part)
+                    if size > mail_drop.MAX_ONE:
+                        break
+                    data.write(part)
+                data.seek(0)
+            except OSError as exc:  # kept on the disk while it comes in
+                raise HTTPException(status_code=507, detail=trouble.said(exc, settings.data_dir) or "The file couldn't be saved. Try again.") from exc
+            path, why = await run_in_threadpool(mail_drop.save, settings, name or "file", data, size)
+        if path is None:
+            raise HTTPException(status_code=400, detail=why)
+        return {"ok": True, "file": path.name}
+
     @api.post("/sort-again")
     def sort_mail_again(data: dict = Depends(json_body)):
         """Today's question whether to sort the mail an older version read again ({answer: "yes" or "no"}), and
@@ -1480,6 +1634,7 @@ def register_workspace(
         counts = store.counts()
         snapshot = job.snapshot()
         return {
+            "standing": connections.lines(store, settings, app.state.model_ready.known(model), snapshot),
             "appearance": appearance.current(store),
             "profile": {"current": active_profile(settings, store), "choices": [{"value": key, "label": label} for key, label in PROFILES.items()]},
             "timezone": {
@@ -1503,6 +1658,8 @@ def register_workspace(
                 "loaded": list(model.loaded if model.lm_studio else model.models),
                 "server": "LM Studio" if model.lm_studio else "the model server",
             },
+            # LM Studio getting ready by itself, and the two choices about it (model_ready.py).
+            "lm_studio": app.state.model_ready.choices(),
             "models": model_roles.models_in_use(settings, status=model),
             # The context and the wait CloseDesk chose for the model answering (model_fit), with the user's own wait.
             "fit": model_fit.describe(store, settings, model),
@@ -1529,6 +1686,7 @@ def register_workspace(
             "ocr_engine": ocr.engine_name(),
             "ocr_missing": "" if ocr.engine_name() else ocr.missing_note(),
             "folders": {
+                "inbox": str(settings.inbox_incoming.parent),
                 "incoming": str(settings.inbox_incoming),
                 "attachments": str(settings.inbox_attachments),
                 "processed": str(settings.inbox_processed),
@@ -1539,7 +1697,7 @@ def register_workspace(
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "graph_sign_in": app.state.graph_sign_in.view(store, settings),
-            "outlook": outlook_state(),
+            "outlook": outlook_settings(),
             "corrections": store.correction_count(),
             "corrections_file": str(settings.training_path),
             "lessons": [{**row, "when": format_when(row["created_at"], settings.tz)} for row in learn.lessons_view(store)],
@@ -1661,6 +1819,28 @@ def register_workspace(
             raise HTTPException(status_code=409, detail=f"{NOTICES[notice]} {setup['chat_problem']()}".strip())
         return saved(notice)
 
+    # The local model getting ready by itself (model_ready.py): how it stands, and its one button.
+
+    @api.get("/setup/model")
+    def setup_model():
+        return app.state.model_ready.view()
+
+    @api.post("/setup/model")
+    def setup_model_do(data: dict = Depends(json_body)):
+        try:
+            return app.state.model_ready.do(str(data.get("do") or ""), str(data.get("name") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @api.post("/settings/lm-studio")
+    def settings_lm_studio(data: dict = Depends(json_body)):
+        """Whether CloseDesk opens LM Studio by itself (``auto``), and with its window (``window``)."""
+        chosen = {name: data[name] for name in ("auto", "window") if name in data}
+        if not chosen or not all(isinstance(value, bool) for value in chosen.values()):
+            raise HTTPException(status_code=400, detail="Say whether CloseDesk opens LM Studio, or whether with its window.")
+        app.state.model_ready.choose(**chosen)
+        return saved("lm-studio")
+
     @api.post("/settings/chat-model/keep")
     def settings_keep_chat_model(data: dict = Depends(json_body)):
         """Keep the model answering when another was suggested: it isn't suggested against again."""
@@ -1746,28 +1926,38 @@ def register_workspace(
 
     # Classic Outlook, read only (outlook_desktop.py, outlook_sync.py).
 
-    def outlook_state() -> dict[str, Any]:
-        why = outlook_desktop.available()
+    def outlook_settings() -> dict[str, Any]:
+        setup = outlook_state.now(store, settings, job.snapshot())
         cfg = outlook_sync.config(store)
         try:
             last = json.loads(store.get_state(outlook_sync.LAST_RESULT_KEY) or "{}")
         except ValueError:
             last = {}
+        # A failure that is over (Outlook is open again, or is being read), or none (it works offline, and was read): the
+        # state says that, and it isn't shown as a sync that didn't work.
         failed = outlook_sync.last_failure(store)
+        now = setup["said"] if failed or setup["state"] != "connected" or outlook_sync.gaps(store) else ""
+        failed = {} if setup["state"] in ("connected", "reading") else failed
+        seen = outlook_sync.calendar_seen(store)
         return {
             **cfg,
-            "available": not why,
-            "why": why,
+            # Connected before, the card stays whatever is found now: it says what is wrong, and Disconnect is on it.
+            # So too on a computer without Windows, while a reading that was cut off waits for a Disconnect.
+            "available": setup["state"] == "needs_yes" or (cfg["consent"] and (setup["state"] != "not_windows" or bool(outlook_sync.unsorted_since(store)))),
+            "why": setup["said"],
+            "setup": setup,
+            "now": now,
             "intervals": list(outlook_sync.INTERVALS),
             "day_choices": list(outlook_sync.DAYS),
-            "folder_list": outlook_sync.folder_list(store),
-            "account": store.get_state(outlook_sync.ACCOUNT_KEY) or "",
+            "folder_list": outlook_sync.folder_list(store) if cfg["consent"] else [],
+            "account": (store.get_state(outlook_sync.ACCOUNT_KEY) or "") if cfg["consent"] else "",
             "last_sync": format_when(store.get_state(outlook_sync.LAST_SYNC_KEY) or "", settings.tz),
             "last_result": outlook_sync.describe(last) if last else "",
             "last_error": failed.get("error", ""),
             "last_error_at": format_when(failed.get("at", ""), settings.tz),
             "copied": len(store.outlook_items()),
-            "calendar_last": format_when(store.get_state(outlook_sync.CALENDAR_LAST_KEY) or "", settings.tz),
+            "calendar_last": format_when(seen.isoformat() if seen else "", settings.tz),
+            "shared": outlook_sync.shared_choices(store),
             "consented_label": format_when(cfg["consented_at"], settings.tz) if cfg["consented_at"] else "",
         }
 
@@ -1775,22 +1965,61 @@ def register_workspace(
         if not outlook_sync.config(store)["consent"]:
             raise HTTPException(status_code=409, detail="Connect Outlook first: CloseDesk reads Outlook only once you agree.")
 
+    def outlook_agreed(calendar: bool) -> bool:
+        """The person pressed Connect: CloseDesk reads their mail (and calendar, when they said yes to it too) from
+        Outlook from now on. Returns whether the first reading started at once. Refused where there is no Outlook to
+        read, so that no yes is kept for one that comes later."""
+        state, why = outlook_state.cant_connect(store)
+        if state and state != "blocked":  # a rule that may block it: tried, now that they asked for it
+            raise HTTPException(status_code=409, detail=why)
+        if outlook_sync.config(store)["consent"]:  # pressed twice, or in two windows: the calendar's yes isn't taken back
+            if calendar:
+                outlook_sync.set_calendar(store, True)
+        else:
+            outlook_sync.connect(store, calendar=calendar)
+        started = job.start(outlook_job, about={"kind": "outlook"})
+        if calendar and not started:
+            read_calendar_soon()
+        return started
+
     @api.post("/settings/outlook/connect")
     def settings_outlook_connect(data: dict = Depends(json_body)):
         """The user agreed in the prompt: CloseDesk reads their mail (and calendar, when ticked) from Outlook."""
-        why = outlook_desktop.available()
-        if why:
-            raise HTTPException(status_code=409, detail=why)
         if not _yes(data.get("agreed")):
             raise HTTPException(status_code=400, detail="Agree to the prompt to connect Outlook.")
-        outlook_sync.connect(store, calendar=_yes(data.get("calendar")))
-        started = job.start(outlook_job, about={"kind": "outlook"})
+        started = outlook_agreed(_yes(data.get("calendar")))
         return {
             "ok": True,
             "message": "Connected. CloseDesk is copying your mail from Outlook now, and keeps it up to date while it's open."
             if started else "Connected. Your mail is copied from Outlook once the run in progress finishes.",
             "job": job.snapshot(),
         }
+
+    @api.get("/setup/outlook")
+    def setup_outlook():
+        """How the connection to Outlook stands (outlook_state.py, and Microsoft 365 where the mail
+        comes from there). Asking opens nothing and reads no mail."""
+        return first_setup.outlook_now(store, settings, job.snapshot())
+
+    @api.post("/setup/outlook")
+    def setup_outlook_do(data: dict = Depends(json_body)):
+        """What a person pressed on the set-up pages: "connect" is their yes to reading their mail (``calendar``: to
+        their calendar too), "calendar_on" and "calendar_off" the calendar's alone, "again" tries again. Before the
+        yes, "again" only looks at what is on this computer."""
+        do = data.get("do")
+        if do == "connect":
+            outlook_agreed(data.get("calendar") is True)
+        elif do in ("calendar_on", "calendar_off"):
+            must_be_connected()
+            outlook_sync.set_calendar(store, do == "calendar_on")
+            if do == "calendar_on":
+                read_calendar_soon()
+        elif do == "again":
+            if outlook_sync.config(store)["consent"] and outlook_state.cant_connect(store)[0] in ("", "blocked"):
+                job.start(outlook_job, about={"kind": "outlook"})
+        else:
+            raise HTTPException(status_code=400, detail="Choose what to do with Outlook.")
+        return first_setup.outlook_now(store, settings, job.snapshot())
 
     @api.post("/settings/outlook/disconnect")
     def settings_outlook_disconnect():
@@ -1824,10 +2053,22 @@ def register_workspace(
 
     @api.post("/settings/outlook/calendar")
     def settings_outlook_calendar(data: dict = Depends(json_body)):
+        """The calendar's own yes; with ``of``, that other mailbox's calendar, each a yes of its own too."""
         must_be_connected()
-        on = _yes(data.get("on"))
+        on, of = _yes(data.get("on")), data.get("of")
+        if of is not None:
+            if not outlook_sync.calendar_on(store):
+                raise HTTPException(status_code=409, detail="Tick Read my calendar too first.")
+            if of not in [row["name"] for row in outlook_sync.shared_choices(store)]:
+                raise HTTPException(status_code=400, detail="That calendar isn't open in Outlook. Choose from the list.")
+            others = [name for name in outlook_sync.shared_calendars(store) if name != of]
+            outlook_sync.set_shared_calendars(store, [*others, of] if on else others)
+            return {"ok": True, "message": f"The calendar of {of} is read with the next sync." if on else f"The calendar of {of} is no longer read."}
         outlook_sync.set_calendar(store, on)
-        return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook."}
+        if on and _yes(data.get("now")):
+            read_calendar_soon()
+        return {"ok": True, "message": "Your Outlook calendar is read with your mail." if on else "The calendar is no longer read from Outlook.",
+                "job": job.snapshot()}
 
     @api.post("/settings/outlook")
     def settings_outlook(data: dict = Depends(json_body)):
@@ -1842,6 +2083,8 @@ def register_workspace(
                 folders=[str(path)[:400] for path in folders][:200] if isinstance(folders, list) else [],
                 subfolders=_yes(data.get("subfolders", True)),
             )
+        except OverflowError:
+            raise HTTPException(status_code=400, detail="Choose from the lists.") from None
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc) or "Choose from the lists.") from None
         auto = outlook_sync.config(store)["auto"]
@@ -1878,6 +2121,27 @@ def register_workspace(
             message = "Another run was processing mail, so Outlook wasn't synced. It syncs next time."
             return {"kind": "outlook", "message": message, "outlook": {}, "quiet": auto}
 
+    reading_calendar = threading.Lock()
+
+    def read_calendar_soon() -> None:
+        """The first set-up's yes to the calendar: Outlook is read now, or as soon as the run under way is over (it can be
+        past the calendar's turn already, with the model reading)."""
+
+        def wanted() -> bool:
+            return not getattr(app.state, "update_asked", False) and outlook_sync.calendar_on(store) and outlook_sync.calendar_read(store) is None
+
+        def start() -> bool:
+            return job.start(outlook_job, about={"kind": "outlook"})
+
+        def wait() -> None:
+            with reading_calendar:
+                while wanted() and not start():
+                    time.sleep(1)
+
+        if outlook_desktop.available() or not wanted() or start() or reading_calendar.locked():
+            return
+        threading.Thread(target=wait, name="calendar-soon", daemon=True).start()
+
     @api.post("/outlook/sync")
     def outlook_sync_now():
         why = outlook_desktop.available()
@@ -1890,20 +2154,23 @@ def register_workspace(
         return {"ok": True, "started": True, "message": "Syncing Outlook. New mail shows up as it's copied.", "job": job.snapshot()}
 
     def outlook_ticker() -> None:
-        """While CloseDesk is open: sync when automatic sync is on and its interval has passed. A sync that couldn't
-        run (Outlook closed, another run) is tried again after the interval, not every check."""
-        tried: float | None = None  # when this CloseDesk last tried; None: not yet, so the first check syncs
+        """While CloseDesk is open: sync when automatic sync is on and its interval has passed, and sooner when the last
+        one didn't work or the computer slept (outlook_pace.py). It never starts Outlook."""
+        pace = Pace()
         while True:
             time.sleep(OUTLOOK_TICK_SECONDS)
             try:
                 if getattr(app.state, "update_asked", False):  # stopping to update: the job wouldn't start anyway
                     return
-                if outlook_desktop.available() or not outlook_sync.due(store):
+                pace.look()
+                if pace.stuck(outlook_sync.asking()):
+                    outlook_sync.note_stuck(store)
+                if outlook_desktop.available() or not outlook_sync.automatic(store) or job.snapshot()["state"] == "running":
                     continue
-                interval = outlook_sync.config(store)["interval"] * 60
-                if (tried is not None and time.monotonic() - tried < interval) or job.snapshot()["state"] == "running":
+                trouble_now = outlook_sync.last_failure(store).get("kind", "")
+                if not pace.go(due=outlook_sync.due(store), trouble=trouble_now, interval=outlook_sync.config(store)["interval"] * 60, is_open=outlook_is_open):
                     continue
-                tried = time.monotonic()
+                pace.tried()
                 job.start(lambda progress: outlook_job(progress, auto=True), about={"kind": "outlook", "auto": True})
             except Exception:  # the next check tries again
                 log.warning("Automatic Outlook sync check failed", exc_info=True)

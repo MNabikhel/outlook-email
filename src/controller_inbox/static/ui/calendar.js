@@ -79,7 +79,7 @@ export function calendarView(data, route, ctx) {
   const view = VIEWS.some(([v]) => v === route.calView) ? route.calView : "week";
   const date = route.date || data.today;
   const go = (nextView, nextDate) => ctx.navigate(`/app/calendar?${new URLSearchParams({ view: nextView, date: nextDate })}`);
-  const panel = h("aside", { class: "cal-panel", "aria-live": "polite", "aria-label": "Meeting" }, h("p", { class: "muted small" }, "Choose a meeting to see its details and the mail about it."));
+  const panel = h("aside", { class: "cal-panel", "aria-live": "polite", "aria-label": "Meeting" });
   // The open meeting is in the address, so coming back from its mail (Esc, Back) opens it again.
   const open = (meeting) => {
     for (const chipEl of page.querySelectorAll(".cal-chip")) {
@@ -89,7 +89,18 @@ export function calendarView(data, route, ctx) {
       else chipEl.removeAttribute("aria-current");
     }
     if (ctx.remember) ctx.remember(`/app/calendar?${new URLSearchParams({ view, date, meeting: meeting.id })}`);
-    showMeeting(panel, meeting, ctx);
+    showMeeting(panel, meeting, { ...ctx, close });
+  };
+  // Back to the list of what is coming, with the keys on the meeting that was open.
+  const close = () => {
+    const chipEl = page.querySelector(".cal-chip.open");
+    if (chipEl) {
+      chipEl.classList.remove("open");
+      chipEl.removeAttribute("aria-current");
+    }
+    if (ctx.remember) ctx.remember(`/app/calendar?${new URLSearchParams({ view, date })}`);
+    drawAgenda(panel, data, view, date, open);
+    if (chipEl) chipEl.focus({ preventScroll: true });
   };
   let page = null;
   const bar = h(
@@ -102,7 +113,7 @@ export function calendarView(data, route, ctx) {
     h("span", { class: "rd-bar-gap" }),
     h(
       "div",
-      { class: "seg", role: "group", "aria-label": "Show" },
+      { class: "cal-views", role: "group", "aria-label": "Show" },
       VIEWS.map(([key, label]) => h("button", { type: "button", class: `seg-btn${key === view ? " on" : ""}`, "aria-pressed": String(key === view), title: `${label} (${key[0]})`, onclick: () => go(key, date) }, label))
     )
   );
@@ -116,6 +127,7 @@ export function calendarView(data, route, ctx) {
     keys[key]();
     return true;
   };
+  drawAgenda(panel, data, view, date, open);
   // Arriving with a meeting in the address (from Today, an answer, or back from its mail): it opens, and keys go to
   // it once the page is on screen.
   const meeting = route.meeting ? data.meetings.find((m) => m.id === route.meeting) : null;
@@ -130,6 +142,42 @@ export function calendarView(data, route, ctx) {
   return page;
 }
 
+/** Beside the calendar while no meeting is chosen: the next ones in the days shown, from today on, their names whole. */
+function drawAgenda(panel, data, view, date, open) {
+  const [first, last] = rangeOf(view, date);
+  const days = [];
+  let left = 8;
+  for (let day = first; day <= last && left > 0; day = addDays(day, 1)) {
+    if (dayText(day) < data.today && dayText(last) >= data.today) continue; // a week gone by shows its own
+    const meetings = onDay(data.meetings, day).slice(0, left);
+    left -= meetings.length;
+    if (meetings.length) days.push([day, meetings]);
+  }
+  replace(
+    panel,
+    h("p", { class: "muted small", style: { margin: 0 } }, "Choose a meeting to see its details and the mail about it."),
+    days.map(([day, meetings]) => [
+      h("p", { class: "cal-agenda-day" }, dayText(day) === data.today ? `Today, ${fmt(day, { weekday: "short", month: "short", day: "numeric" })}` : fmt(day, { weekday: "short", month: "short", day: "numeric" })),
+      h(
+        "ul",
+        { class: "cal-agenda" },
+        meetings.map((m) =>
+          h(
+            "li",
+            null,
+            h(
+              "button",
+              { type: "button", class: `cal-agenda-row${m.cancelled ? " cancelled" : ""}`, onclick: () => open(m) },
+              h("span", { class: "cal-time" }, m.all_day ? "All day" : timeLabel(m.start)),
+              h("span", { class: "cal-agenda-name" }, m.subject, m.cancelled ? h("span", { class: "sr-only" }, " (cancelled)") : null)
+            )
+          )
+        )
+      ),
+    ])
+  );
+}
+
 function sourceNote(source) {
   if (source.calendar && !source.calendar_last) {
     return h("p", { class: "cal-note muted small" }, icon("info", 13), " Your Outlook calendar hasn't been read yet: it's read with the next sync. Meeting invitations in your mail show here meanwhile.");
@@ -139,22 +187,22 @@ function sourceNote(source) {
   }
   if (source.sample) {
     // Only the sample mailbox is loaded: these meetings came with it, not from invitations in anyone's mail.
-    return h("p", { class: "cal-note muted small" }, icon("info", 13), " The sample calendar. Your own meetings show here once your mail is in.");
+    return h("p", { class: "cal-note muted small" }, icon("info", 13), h("span", null, "The sample calendar. ", h("a", { href: "/app/settings#set-calendar", dataset: { nav: "" } }, "Connect your own calendar"), ", or add mail: meetings from invitations in it show here."));
   }
   if (source.outlook_available) {
     return h(
       "p",
       { class: "cal-note muted small" },
-      "Showing the meetings from invitations in your mail. ",
-      h("a", { href: "/app/settings#set-outlook", dataset: { nav: "" } }, source.connected ? "Turn on Read my calendar too" : "Connect Outlook"),
-      " to see your whole Outlook calendar here."
+      h("span", null, "Showing the meetings from invitations in your mail. ",
+      h("a", { href: source.connected ? "/app/settings#set-calendar" : "/app/settings#set-outlook", dataset: { nav: "" } }, source.connected ? "Turn on Read my calendar too" : "Connect Outlook"),
+      " to see your whole Outlook calendar here.")
     );
   }
   return h("p", { class: "cal-note muted small" }, "Showing the meetings from invitations in your mail (drop folder). Reading Outlook's calendar directly needs classic Outlook on Windows.");
 }
 
 function chip(meeting, open, { time = true } = {}) {
-  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.off_calendar ? " · not on your Outlook calendar" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
+  const said = `${meetingTime(meeting)} · ${meeting.subject}${meeting.location ? ` · ${meeting.location}` : ""}${meeting.source === "outlook" && meeting.calendar ? ` · on the calendar of ${meeting.calendar}` : ""}${meeting.cancelled ? " (cancelled)" : ""}${meeting.off_calendar ? " · not on your Outlook calendar" : ""}${meeting.caution ? `. ${meeting.caution}` : ""}`;
   return h(
     "button",
     {
@@ -187,7 +235,7 @@ function monthGrid(data, date, open, showDay) {
       cells.push(
         h(
           "td",
-          { class: `cal-cell${day.getUTCMonth() !== month ? " other" : ""}${dayText(day) === data.today ? " today" : ""}` },
+          { class: `cal-cell${day.getUTCMonth() !== month ? " other" : ""}${meetings.length < 3 ? " roomy" : ""}${dayText(day) === data.today ? " today" : ""}` },
           h("button", { type: "button", class: "cal-daynum", "aria-label": fmt(day, { weekday: "long", month: "long", day: "numeric" }) + (meetings.length ? `, ${plural(meetings.length, "meeting")}` : ""), onclick: () => showDay(day) }, String(day.getUTCDate())),
           ...shown.map((m) => chip(m, open)),
           meetings.length > 3 ? h("button", { type: "button", class: "cal-more", onclick: () => showDay(day) }, `+${meetings.length - 3} more`) : null
@@ -198,7 +246,9 @@ function monthGrid(data, date, open, showDay) {
   }
   // A phone shows the weekdays as one letter.
   const head = WEEKDAYS.map(([long, short]) => h("th", { scope: "col", abbr: long }, h("span", { class: "cal-wd" }, short), h("span", { class: "cal-wd-1", "aria-hidden": "true" }, short[0])));
-  return h("table", { class: "cal-month" }, h("thead", null, h("tr", null, head)), h("tbody", null, ...rows));
+  // A weekend with no meetings gives its room to the working days.
+  const cols = WEEKDAYS.map((_, i) => h("col", { class: i > 4 && !Array.from({ length: 6 }, (__, w) => addDays(first, w * 7 + i)).some((day) => onDay(data.meetings, day).length) ? "off" : null }));
+  return h("table", { class: "cal-month" }, h("colgroup", null, cols), h("thead", null, h("tr", null, head)), h("tbody", null, ...rows));
 }
 
 function timeGrid(data, view, date, open) {
@@ -212,50 +262,57 @@ function timeGrid(data, view, date, open) {
   const ends = spans.map(([, end]) => end);
   const from = Math.min(7 * 60, ...starts.map((m) => Math.floor(m / 60) * 60));
   const to = Math.max(19 * 60, ...ends.map((m) => Math.ceil(m / 60) * 60));
-  const hourPx = 48;
+  // As tall as the window has room for, so a meeting holds its name; never under 48 px an hour, more with larger text.
+  const size = Number(getComputedStyle(document.documentElement).getPropertyValue("--size")) || 1;
+  const hourPx = Math.round(Math.min(72, Math.max(48, (window.innerHeight - 220) / ((to - from) / 60) / size)) * size);
+  // Saturday and Sunday are narrow while nothing is on them.
+  const off = (day) => view === "week" && [0, 6].includes(day.getUTCDay()) && !onDay(data.meetings, day).length && dayText(day) !== data.today;
+  const gridTemplateColumns = `56px ${days.map((day) => (off(day) ? `minmax(${Math.round(56 * size)}px, 0.5fr)` : "minmax(0, 1fr)")).join(" ")}`;
   const hours = [];
   for (let m = from; m < to; m += 60) hours.push(m);
   const head = h(
     "div",
-    { class: "cal-days-head", style: { gridTemplateColumns: `56px repeat(${days.length}, minmax(0, 1fr))` } },
+    { class: "cal-days-head", style: { gridTemplateColumns } },
     h("span", null),
-    ...days.map((day) => h("div", { class: `cal-dayhead${dayText(day) === data.today ? " today" : ""}` }, h("span", { class: "muted small" }, fmt(day, { weekday: "short" })), h("b", null, String(day.getUTCDate()))))
+    ...days.map((day) => h("div", { class: `cal-dayhead${dayText(day) === data.today ? " today" : ""}` }, h("span", { class: "muted small" }, fmt(day, { weekday: "short" })), h("b", null, String(day.getUTCDate())), dayText(day) === data.today ? h("span", { class: "cal-today small" }, "Today") : null))
   );
   const allDay = h(
     "div",
-    { class: "cal-allday", style: { gridTemplateColumns: `56px repeat(${days.length}, minmax(0, 1fr))` } },
+    { class: "cal-allday", style: { gridTemplateColumns } },
     h("span", { class: "muted small" }, "All day"),
     ...days.map((day) => h("div", { class: "cal-allday-cell" }, onDay(data.meetings, day).filter((m) => m.all_day).map((m) => chip(m, open))))
   );
   const columns = days.map((day) => {
     const meetings = onDay(timed, day);
-    // A short meeting is drawn taller than it lasts (20 px at least), so the next one goes beside it, not over it.
-    const lanes = layout(meetings, (22 / hourPx) * 60);
+    // A short meeting is drawn taller than it lasts (20 px at least, more with larger text), so the next one goes beside it, not over it.
+    const lanes = layout(meetings, ((20 * size + 2) / hourPx) * 60);
     // A list of the day's meetings, each a button in its place on the day.
     return h(
       "ul",
-      { class: `cal-col${dayText(day) === data.today ? " today" : ""}`, style: { height: `${((to - from) / 60) * hourPx}px` }, "aria-label": fmt(day, { weekday: "long", month: "long", day: "numeric" }) },
+      { class: `cal-col${dayText(day) === data.today ? " today" : ""}${off(day) ? " off" : ""}`, style: { height: `${((to - from) / 60) * hourPx}px` }, "aria-label": fmt(day, { weekday: "long", month: "long", day: "numeric" }) },
       ...meetings.map((m) => {
         const [start, end] = minutesOn(m, dayText(day));
         const top = ((start - from) / 60) * hourPx;
-        const height = Math.max(20, ((Math.min(end, to) - start) / 60) * hourPx - 2);
+        const height = Math.max(20 * size, ((Math.min(end, to) - start) / 60) * hourPx - 2);
         const { lane, of } = lanes.get(m.id);
         const block = chip(m, open, { time: true });
         block.classList.add("cal-block");
-        if (height < 40) block.classList.add("short"); // time and title on one line
+        if (height < 36 * size) block.classList.add("short"); // time and title on one line
         // Lines of title that fit the block's height; the last one ends in "…".
-        else block.style.setProperty("--cal-lines", String(Math.max(1, Math.floor((height - 22) / 15))));
+        else block.style.setProperty("--cal-lines", String(Math.max(1, Math.floor((height - 22 * size) / (15 * size)))));
         return h("li", { class: "cal-slot", style: { top: `${top}px`, height: `${height}px`, left: `calc(${(lane / of) * 100}% + 2px)`, width: `calc(${100 / of}% - 4px)` } }, block);
       })
     );
   });
   const grid = h(
     "div",
-    { class: "cal-grid", style: { gridTemplateColumns: `56px repeat(${days.length}, minmax(0, 1fr))` } },
+    { class: "cal-grid", style: { gridTemplateColumns } },
     h("div", { class: "cal-hours" }, hours.map((m) => h("div", { class: "cal-hour", style: { height: `${hourPx}px` } }, timeLabel(`0000-00-00T${String(m / 60).padStart(2, "0")}:00`)))),
     ...columns
   );
-  return h("div", { class: `cal-week view-${view}` }, head, allDay, grid);
+  const week = h("div", { class: `cal-week view-${view}` }, head, allDay, grid);
+  week.style.setProperty("--cal-hour", `${hourPx}px`);
+  return week;
 }
 
 /** Meetings at the same time side by side: each gets a lane, and every meeting in a cluster the cluster's lanes.
@@ -297,7 +354,7 @@ async function showMeeting(panel, meeting, ctx) {
     meeting.location ? ["Where", meeting.location] : null,
     meeting.organizer ? ["Organizer", meeting.organizer] : null,
     meeting.attendees.length ? ["With", meeting.attendees.join(", ")] : null,
-    ["From", meeting.source === "outlook" ? "Your Outlook calendar" : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}${meeting.off_calendar ? ". It isn't on your Outlook calendar." : ""}`],
+    ["From", meeting.source === "outlook" ? (meeting.calendar ? `The calendar of ${meeting.calendar}, open in your Outlook` : "Your Outlook calendar") : meeting.calendar && !meeting.sender ? `The calendar file you dropped in, ${meeting.calendar}` : meeting.source === "demo" ? "The sample calendar" : `An invitation emailed by ${meeting.sender || "someone"}${meeting.off_calendar ? ". It isn't on your Outlook calendar." : ""}`],
   ].filter(Boolean);
   const list = h("div", { class: "cal-related" }, h("p", { class: "muted small" }, "Looking for the mail about it…"));
   const ask = h(
@@ -309,7 +366,12 @@ async function showMeeting(panel, meeting, ctx) {
   // replace() leaves out what is null (a meeting with no caution), where replaceChildren would write "null".
   replace(
     panel,
-    h("h2", { class: "cal-panel-title", tabindex: "-1" }, meeting.subject, meeting.cancelled ? h("span", { class: "tag tag-fraud" }, "Cancelled") : null, meeting.recurring ? h("span", { class: "tag" }, "Repeats") : null),
+    h(
+      "div",
+      { class: "cal-panel-head" },
+      h("h2", { class: "cal-panel-title", tabindex: "-1" }, meeting.subject, meeting.cancelled ? h("span", { class: "tag tag-fraud" }, "Cancelled") : null, meeting.recurring ? h("span", { class: "tag" }, "Repeats") : null),
+      h("button", { type: "button", class: "icon-btn", title: "Close", "aria-label": "Close this meeting", onclick: ctx.close }, icon("x", 16))
+    ),
     meeting.caution ? h("p", { class: "tag tag-due_soon cal-caution-note" }, icon("alert", 13), " ", meeting.caution) : null,
     h("dl", { class: "cal-facts" }, ...facts.flatMap(([k, v]) => [h("dt", null, k), h("dd", null, v)])),
     ask,
@@ -336,7 +398,7 @@ async function showMeeting(panel, meeting, ctx) {
               )
             )
           )
-        : h("p", { class: "muted small" }, "No mail near its date names this meeting, and its people wrote nothing in the two working days before it.")
+        : h("p", { class: "muted small" }, meeting.private ? "It is marked private: CloseDesk shows only its time." : "No mail near its date names this meeting, and its people wrote nothing in the two working days before it.")
     );
   } catch (error) {
     list.replaceChildren(h("p", { class: "muted small" }, error.message));

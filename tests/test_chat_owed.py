@@ -311,7 +311,7 @@ def test_the_late_one_of_the_last_answer(talk):
 @pytest.mark.parametrize("question", ["did mike approve summit", "did Mike Reyes sign off on the Summit bills?", "has mike ok'd summit"])
 def test_whether_someone_approved_a_vendor_is_whether_it_has_an_ok(talk, question):
     said = talk(question)
-    assert "No OK was found in your mail" in said and set(talk.ids) == {"S1", "S2"}, said
+    assert "CloseDesk didn't find an OK in your mail" in said and set(talk.ids) == {"S1", "S2"}, said
 
 
 @pytest.mark.parametrize("question", ["who is over 90 days", "which customers are past 60 days?"])
@@ -321,8 +321,8 @@ def test_who_is_late_paying_us_is_in_the_aging(talk, question):
 
 
 def test_the_words_around_an_ok_and_a_day(talk):
-    assert "No bill has an OK and is due this week" in talk("which approved bills are due this week")
-    assert "No bill has an OK" in talk("total approved bills")
+    assert "CloseDesk didn't find a bill that has an OK and is due this week" in talk("which approved bills are due this week")
+    assert "CloseDesk didn't find a bill that has an OK" in talk("total approved bills")
 
 
 @pytest.mark.parametrize("question, first", [("when did we last hear from Harbor?", "STMT"), ("last email from summit", "S2"), ("latest from lakeside", "L2"), ("most recent message from Harbor Steel", "STMT")])

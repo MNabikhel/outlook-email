@@ -2,38 +2,69 @@
 {% block title %}Get started · CloseDesk{% endblock %}
 {% block heading %}Get started{% endblock %}
 {% block body %}
-{% include "_job.html" %}
-{% include "_not_read.html" %}
+<link rel="stylesheet" href="/static/ui/setup.css?v={{ static_version }}"/>
+{% if job.state != 'running' %}{% include "_job.html" %}{% endif %}
+<div id="not-read">{% include "_not_read.html" %}</div>
+{# The first set-up, as in the workspace (static/ui/setup.js), which takes the place of what is here. Without scripts, or
+   until they run, this is how to begin. #}
+<div id="first-setup">
 <article class="panel hero">
-  <h2>Three steps to your first focus digest</h2>
-  <div class="steps">
-    <div class="step">
-      <b>1</b>
-      <h3>Get mail out of Outlook</h3>
-      {% include "_export_help.html" %}
-    </div>
-    <div class="step">
-      <b>2</b>
-      <h3>Turn on the local model (optional)</h3>
-      <p>Open LM Studio, load a small instruct model, and start the local server. CloseDesk finds it on its own.</p>
-      {% if model.mode != 'off' and not model.reachable %}
-      <p class="model-line off">No local model is running right now. That's fine; you can add one any time.</p>
-      {% else %}
-      <p class="model-line {{ 'on' if model.active else 'off' }}">{{ model.describe() }}</p>
-      {% endif %}
-      <p class="muted">No model? Mail is still sorted, summarized, and searchable, and the digest still works. The model adds written summaries, chat answers, and reply drafts.</p>
-    </div>
-    <div class="step">
-      <b>3</b>
-      <h3>Process</h3>
-      <form method="post" action="/process">
-        <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
-      </form>
-      <p class="muted">Or try it first with the sample mailbox. It is removed the first time you process your own mail.</p>
-      <form method="post" action="/demo/reload">
-        <button class="ghost" type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
-      </form>
-    </div>
-  </div>
+  {% if outlook_reading %}
+  <h2>Your mail comes from Outlook</h2>
+  <p>CloseDesk is connected to Outlook. Your mail shows here by itself, the newest first: there is nothing to save or add.</p>
+  <p>{{ outlook_reading }} <a data-full href="/app/settings#set-outlook">Settings, Sync inbox</a></p>
+  {% else %}
+  <h2>No mail yet</h2>
+  {% if job.state == 'running' %}<p role="status"><b>{{ 'Loading a model in LM Studio' if job.stage == 'model' else 'Reading your mail' }}.</b> {{ job.note }}</p>{% endif %}
+  {% include "_export_help.html" %}
+  {% if model.mode != 'off' and not model.reachable %}
+  <p>No local model is running right now. That's fine; you can add one any time. Mail is sorted, searched and checked for fraud without it.</p>
+  {% endif %}
+  <form method="post" action="/process">
+    <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
+  </form>
+  <p class="muted">Or look around first with invented mail. It is removed the first time you process your own mail.</p>
+  <form method="post" action="/demo/reload">
+    <button class="su-btn" type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
+  </form>
+  {% endif %}
 </article>
+</div>
+{% endblock %}
+{% block after_scripts %}
+<script type="module">
+  import { createSetup } from "/static/ui/setup.js";
+  import { h, replace } from "/static/ui/dom.js";
+
+  let unread = null;
+  // As _not_read.html has them.
+  const notRead = (row) => h("section", { class: "panel not-read" },
+    h("h2", null, row.title), h("p", null, row.text),
+    row.items.length ? h("ul", null, ...row.items.map((item) => h("li", null, h("strong", null, item.title), " ", h("small", null, item.text)))) : null,
+    row.files_to ? h("form", { method: "post", action: "/files-not-read/ok", class: "not-read-do" },
+      h("input", { type: "hidden", name: "to", value: row.files_to }),
+      h("button", { type: "button", class: "ghost", dataset: { action: "open-failed" } }, "Open the folder"), " ",
+      h("button", { type: "submit", title: "The files stay in their folder." }, "Take off Today")) : null);
+  const place = document.getElementById("first-setup");
+  const setup = createSetup({
+    home: "/",
+    settings: "/app/settings",
+    title: null,
+    notRead: null,
+    model: window.CloseDeskPage?.model,
+    go: (url) => location.assign(url),
+    job() {},
+    // What couldn't be read is named by this page itself, over the set-up. (Drawn, not loaded again: what the set-up just
+    // said, such as which files weren't added, would go with the page.)
+    looked(now) {
+      const seen = JSON.stringify(now.not_read);
+      if (unread !== null && seen !== unread) replace(document.getElementById("not-read"), now.not_read.map(notRead));
+      unread = seen;
+    },
+    // This page's own button (none while Outlook's mail is on its way), which says "Loading the sample…" and keeps the keys as every classic button does.
+    sampleForm: place.querySelector('form[action="/demo/reload"]'),
+  });
+  place.replaceChildren(setup.node);
+  setup.start();
+</script>
 {% endblock %}

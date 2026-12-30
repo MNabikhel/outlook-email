@@ -1,4 +1,6 @@
 {% extends "base.html" %}
+{% from "_address.html" import address %}
+{% from "_nothing.html" import nothing %}
 {% block title %}{{ heading }} · CloseDesk{% endblock %}
 {% block heading %}{{ heading }}{% endblock %}
 {% block body %}
@@ -30,6 +32,9 @@
 {% if vendors_found %}<p class="lede">Vendor: {% for one in vendors_found %}<a href="/vendor/{{ one.key | key_in_path }}">{{ one.name }}</a>{% if one.name != one.where %} <span class="muted">{{ one.where }}</span>{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}</p>{% endif %}
 {# Where every row is of one category, the column saying it is left out. #}
 {% set one_kind = emails | length > 1 and emails | map(attribute='category') | unique | list | length == 1 %}
+{% if not emails %}
+{{ nothing('Nothing marked done yet.' if showing_done else 'Nothing in this folder needs you.' if folder_name is defined else 'No mail yet. Process new mail to fill it.' if heading == 'All mail' else 'No mail matches this filter.') }}
+{% else %}
 <section class="table-wrap">
   <table class="mail{{ ' one-kind' if one_kind }}">
     <thead>
@@ -40,8 +45,8 @@
         <th>From</th>
         <th>Subject / why it flagged</th>
         <th class="col-kind">Category</th>
-        <th>Amount</th>
-        <th>Files</th>
+        <th class="num">Amount</th>
+        <th class="num">Files</th>
       </tr>
     </thead>
     <tbody>
@@ -70,10 +75,11 @@
         <td class="nowrap">{{ email.received_at | shortdt }}</td>
         <td class="words">
           {% set key = sender_page(email.id) %}<div class="from">{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name or email.sender_email }}</a>{% else %}{{ email.sender_name or email.sender_email }}{% endif %}</div>
-          <small>{{ email.sender_email }}</small>
+          <small class="muted">{{ address(email.sender_email) }}</small>
         </td>
         <td class="words long">
           <a class="subj" href="/inbox/{{ email.id }}">{{ email.titled }}</a>
+          <small class="muted kind-under">{{ email.category.value | label_doc }}</small>
           {# Who waits is in the line under the subject; the cautions are said in words. #}
           {% set flags = email.flags | reject('in', ['needs_model', 'asks_you', 'act_by', 'call_this_number', 'release_fee', 'own_reply_outside', 'favour_asked'] + (['call_first'] if 'call_this_number' in email.flags or 'release_fee' in email.flags or 'own_reply_outside' in email.flags else [])) | list %}
           {% if flags %}
@@ -104,11 +110,9 @@
           {% endif %}
         </td>
         <td class="col-kind">{{ email.category.value | label_doc }}</td>
-        <td class="nowrap">{{ email.amount_shown }}</td>
+        <td class="nowrap num">{{ email.amount_shown }}</td>
         <td data-label="Files"{% if not email.attachments %} class="empty"{% endif %}>{{ email.attachments | length }}</td>
       </tr>
-      {% else %}
-      <tr><td colspan="{{ 8 if folder_name is defined else 7 }}" class="muted">{{ 'Nothing marked done yet.' if showing_done else 'Nothing in this folder needs you.' if folder_name is defined else 'No mail yet. Process new mail to fill it.' if heading == 'All mail' else 'No mail matches this filter.' }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -116,4 +120,5 @@
   <p class="muted list-more">Showing {{ emails | length }} of {{ total }}{% if more_url %} · <a href="{{ more_url }}">Show 200 more</a>{% endif %} · or search to narrow.</p>
   {% endif %}
 </section>
+{% endif %}
 {% endblock %}

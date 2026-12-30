@@ -6,10 +6,12 @@ from __future__ import annotations
 import csv
 import io
 import json
+import re
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from fastapi.testclient import TestClient
 
 from controller_inbox import bills, cancelled, fraud, invoices, on_hold, services
 from controller_inbox.demo import make_pdf
@@ -17,6 +19,7 @@ from controller_inbox.extract import currencies_in, extract_fields
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, ExtractedFields, Importance, RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.teach import with_taught
+from controller_inbox.web import create_app
 from helpers import PAGE
 
 TODAY = date(2026, 9, 22)  # a Tuesday
@@ -565,7 +568,7 @@ def test_the_done_invoices_are_looked_up_once_however_many_bills_there_are(store
         assert bills.board(store, settings, TODAY)["count"] == sum(1 for n in range(1, stop) if n % 4)
         return len(asked)
 
-    assert lookups(1, 7) == lookups(7, 40) <= 22
+    assert lookups(1, 7) == lookups(7, 40) <= 25  # one of them: whether Outlook's mail is still being read, one: which bills are in a payment run, and one: those found since you marked another
 
 
 # Whose bill it is ------------------------------------------------------------------------------------------
@@ -1117,3 +1120,183 @@ def test_another_months_bill_less_an_advance_is_no_rest_of_the_first(store, sett
     _mail(store, settings, "first", "Invoice 4419", "Invoice 4419\nTotal due: $3,150.00\nDue date: December 28, 2026", sender=vendor, days=6)
     _mail(store, settings, "second", "Invoice 4419", words, sender=vendor, days=1)
     assert _page(store, settings)[0]["totals"] == [total]
+
+
+# Marked done lately ------------------------------------------------------------------------------------
+
+
+def _lately(store, settings, today=TODAY):
+    return bills.lately(store, settings, today)
+
+
+def _done_on(store, email_id, day):
+    store.set_done(email_id, True)
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET done_at = ? WHERE id = ?", (f"{day.isoformat()}T15:00:00+00:00", email_id))
+
+
+def test_a_bill_marked_done_is_found_and_put_back_from_bills_to_pay(store, settings):
+    """Once the message with Undo had gone, only the end of Tasks, Done had it."""
+    emails = {number: _bill(store, settings, number, f"Amount due: ${n}0.00") for n, number in enumerate(("L-1001", "L-1002", "L-1003"), 1)}
+    assert _lately(store, settings)["bills"] == []
+    _done_on(store, emails["L-1001"].id, TODAY - timedelta(days=3))
+    _done_on(store, emails["L-1002"].id, TODAY - timedelta(days=1))
+    _done_on(store, emails["L-1003"].id, TODAY - timedelta(days=bills.LATELY_DAYS + 2))  # too long ago
+    found = _lately(store, settings)
+    assert [bill["invoice"] for bill in found["bills"]] == ["L-1002", "L-1001"]
+    assert found["said"].startswith(f"What you marked done since {bills.day_label(TODAY - timedelta(days=bills.LATELY_DAYS), TODAY)}.")
+
+    _mark(store, settings, found["bills"][0], "")
+    assert list(_to_pay(store, settings)) == ["L-1002"] and [bill["invoice"] for bill in _lately(store, settings)["bills"]] == ["L-1001"]
+
+
+def test_held_mail_and_what_is_no_bill_are_not_among_the_bills_marked_done(store, settings):
+    held, bill, other = (_bill(store, settings, number, "Amount due: $10.00") for number in ("L-2001", "L-2002", "L-2003"))
+    for email in (held, bill, other):
+        _done_on(store, email.id, TODAY)
+    assert len(_lately(store, settings)["bills"]) == 3
+    with store.connect() as conn:
+        conn.execute("UPDATE emails SET flags = '[\"fraud_risk\"]' WHERE id = ?", (held.id,))
+    store.mark_bill(other.id, bills.of_email(store, settings, other, TODAY)[0].key, "not_bill", tasks=[])
+    assert [row["invoice"] for row in _lately(store, settings)["bills"]] == ["L-2002"]
+
+
+def test_the_bills_marked_done_stay_a_short_list_that_says_how_far_back_it_goes(store, settings, monkeypatch):
+    monkeypatch.setattr(bills, "MOST_LATELY", 2)
+    for n in range(1, 4):
+        _done_on(store, _bill(store, settings, f"L-300{n}", "Amount due: $10.00").id, TODAY - timedelta(days=n))
+    found = _lately(store, settings)
+    assert [bill["invoice"] for bill in found["bills"]] == ["L-3001", "L-3002"]
+    assert found["said"].startswith(f"The last 2 you marked done, back to {bills.day_label(TODAY - timedelta(days=2), TODAY)}.")
+
+
+def _paper(name, text):
+    content = make_pdf([text.split("\n")])
+    return RawAttachment(id=name, filename=name, content_type="application/pdf", size_bytes=len(content), content=content)
+
+
+def _twice(store, settings, number="C-1001", file="C-1001.pdf"):
+    """One bill sent twice: the same file, three days apart."""
+    text = f"Harbor Packaging\nINVOICE\nInvoice number: {number}\nInvoice date: September 1, 2026\nAmount due: $500.00\nDue date: October 5, 2026"
+    return [_bill(store, settings, number, "Invoice attached.", days=days, files=[_paper(file, text)]) for days in (5, 2)]
+
+
+def test_a_bill_that_came_twice_is_marked_done_once_and_put_back_whole(store, settings):
+    """Each copy had its row, and one put back stayed out of the total for the other, still done."""
+    first, again = _twice(store, settings)
+    for email in (first, again):
+        _mark(store, settings, next(bill for group in bills.board(store, settings, TODAY)["groups"] for bill in group["bills"] if bill["id"] == email.id), "done")
+    (row,) = _lately(store, settings)["bills"]
+    assert row["came"] == 2 and row["note"] == "Came 2 times: one bill, put back together"
+
+    said = services.put_bill_back(store, settings, row["id"], row["key"], TODAY)
+    assert [one["id"] for one in said["with"]] == [({first.id, again.id} - {row["id"]}).pop()]
+    assert bills.board(store, settings, TODAY)["totals"] == ["$500.00"] and _lately(store, settings)["bills"] == []
+
+    # The Undo of the last Done puts back that one alone.
+    for email in (first, again):
+        store.set_done(email.id, True)
+    services.mark_bill(store, settings, again.id, "", "", TODAY)
+    assert store.is_done(first.id) and not store.is_done(again.id)
+
+
+def test_put_back_on_either_page_brings_the_copies(store, settings, monkeypatch):
+    monkeypatch.setattr(services, "local_today", lambda *_a, **_k: TODAY)
+    client = TestClient(create_app(settings, store))
+    client.headers.update(PAGE)
+    first, again = _twice(store, settings)
+
+    def put_back():
+        for email in (first, again):
+            store.set_done(email.id, True)
+        return client.get("/api/bills").json()["lately"]["bills"][0]
+
+    row = put_back()
+    said = client.post("/api/bills/mark", json={"id": row["id"], "bill": row["key"], "mark": "", "copies": True}).json()
+    assert len(said["with"]) == 1 and client.get("/api/bills").json()["totals"] == ["$500.00"]
+    row = put_back()
+    form = re.search(rf'<form method="post" action="/bills/{re.escape(row["id"])}/mark">.*?</form>', client.get("/bills").text, re.S)[0]
+    fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)"', form))
+    client.post(f"/bills/{row['id']}/mark", data={**fields, "mark": ""})
+    assert client.get("/api/bills").json()["totals"] == ["$500.00"]
+
+
+def test_a_reminder_marked_done_is_not_listed_while_its_bill_is_to_pay(store, settings):
+    """R-77 was in the total and under "Marked done lately, none is in the totals" at once."""
+    text = "Harbor Packaging\nINVOICE\nInvoice number: R-77\nInvoice date: September 1, 2026\nAmount due: $500.00\nDue date: October 5, 2026"
+    bill = _bill(store, settings, "R-77", "Invoice attached.", days=9, files=[_paper("R-77.pdf", text)])
+    reminder = _bill(store, settings, "R-77", "This is a reminder that it is still unpaid.\nAmount due: $500.00", subject="Reminder: invoice R-77 is unpaid")
+    store.set_done(reminder.id, True)
+    assert bills.board(store, settings, TODAY)["totals"] == ["$500.00"] and _lately(store, settings)["bills"] == []
+    # The bill done as well: one row, and put back it is to pay.
+    store.set_done(bill.id, True)
+    (row,) = _lately(store, settings)["bills"]
+    services.put_bill_back(store, settings, row["id"], row["key"], TODAY)
+    assert bills.board(store, settings, TODAY)["totals"] == ["$500.00"] and _lately(store, settings)["bills"] == []
+
+
+def test_a_bill_done_before_another_copy_came_stays_among_those_marked_done(store, settings):
+    first, again = _twice(store, settings)
+    _done_on(store, first.id, TODAY - timedelta(days=4))  # before the second came
+    assert bills.board(store, settings, TODAY)["totals"] == ["$500.00"]
+    assert [bill["id"] for bill in _lately(store, settings)["bills"]] == [first.id]
+
+
+def test_another_months_bill_under_one_account_number_stays_to_pay(store, settings):
+    """Both count while they are to pay; marking August done took September out of the total."""
+    for days, month, due in ((40, "August", "September 25"), (5, "September", "October 5")):
+        text = f"Harbor Packaging\nINVOICE\nInvoice number: ACCT-5521\nInvoice date: {month} 1, 2026\nAmount due: $500.00\nDue date: {due}, 2026"
+        _bill(store, settings, "ACCT-5521", "Invoice attached.", days=days, files=[_paper(f"{month}.pdf", text)])
+    assert bills.board(store, settings, TODAY)["totals"] == ["$1,000.00"]
+    store.set_done("b-ACCT-5521-40-1", True)
+    assert bills.board(store, settings, TODAY)["totals"] == ["$500.00"]
+    store.set_done("b-ACCT-5521-5-1", True)
+    assert len(_lately(store, settings)["bills"]) == 2
+    said = services.put_bill_back(store, settings, "b-ACCT-5521-5-1", "", TODAY)
+    assert said["with"] == [] and bills.board(store, settings, TODAY)["totals"] == ["$500.00"]
+
+
+@pytest.mark.browser
+def test_a_bill_marked_done_by_mistake_is_put_back_after_a_reload_in_both_views(site, page):
+    page.goto(f"{site}/app/bills")
+    page.wait_for_selector(".item")
+    rows = page.locator(".item").count()
+    page.locator(".item:has-text('Harbor Packaging')").hover()
+    page.locator(".item:has-text('Harbor Packaging') .item-done").click()
+    page.wait_for_selector(".bills-overview .done-lately", state="attached")
+    page.reload()
+    page.wait_for_selector(".bills-overview .done-lately")
+    assert page.locator(".item").count() == rows - 1 and not page.locator(".bills-overview .done-lately li").first.is_visible()
+    page.click(".bills-overview .done-lately summary")
+    page.click(".bills-overview .done-lately li:has-text('Harbor Packaging') button:has-text('Put back')")
+    page.wait_for_selector(".item:has-text('Harbor Packaging')")
+    assert page.locator(".item").count() == rows and page.locator(".done-lately").count() == 0
+
+    page.goto(f"{site}/bills")
+    with page.expect_navigation():
+        page.click("tr:has-text('Harbor Packaging') button:text-is('Done')")
+    page.goto(f"{site}/bills")
+    page.click("#bills-lately summary")
+    with page.expect_navigation():
+        page.click("#bills-lately tr:has-text('Harbor Packaging') button:has-text('Put back')")
+    assert page.locator("#bills-lately").count() == 0 and page.locator("tr:has-text('Harbor Packaging')").count() == 1
+
+
+@pytest.mark.browser
+def test_a_bill_that_came_twice_goes_back_to_pay_and_off_again_as_one(site, page, loaded, settings):
+    text = "Harbor Packaging\nINVOICE\nInvoice number: C-1001\nInvoice date: September 1, 2026\nAmount due: $500.00\nDue date: October 5, 2026"
+    ids = {_bill(loaded, settings, "C-1001", "Invoice attached.", days=days, files=[_paper("C-1001.pdf", text)]).id for days in (5, 2)}
+    for one in ids:
+        loaded.set_done(one, True)
+    page.goto(f"{site}/app/bills")
+    lately = page.locator(".bills-overview .done-lately")
+    lately.locator("summary").click()
+    row = lately.locator("li", has_text="C-1001")
+    row.wait_for()
+    assert row.count() == 1 and "came 2 times" in row.inner_text()
+    row.get_by_role("button", name="Put back").click()
+    page.locator(".toast", has_text="C-1001 from Harbor Packaging is back on Bills to pay.").wait_for()
+    assert not ids & loaded.done_ids()
+    page.locator(".toast").get_by_role("button", name="Undo", exact=True).click()
+    page.wait_for_timeout(700)
+    assert ids <= loaded.done_ids()

@@ -298,10 +298,10 @@ def test_reading_a_page_again_sends_nothing_once_the_mail_is_held(store, setting
     sent = []
 
     def transcribe(*_args, **_kwargs):
-        local_llm._not_held()  # as every send does, the second try of a page included
+        local_llm._not_held(settings)  # as every send does, the second try of a page included
         sent.append(1)
         record_fraud_verdict(store, settings, "p1", verdict="fraud")
-        local_llm._not_held()
+        local_llm._not_held(settings)
         sent.append(2)
         return "read"
 

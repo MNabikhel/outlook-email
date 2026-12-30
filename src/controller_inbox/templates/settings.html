@@ -5,6 +5,7 @@
   "timezone": ["timezone"],
   "text-size": ["text-size"],
   "colors": ["colors", "importance-words"],
+  "lm-studio": ["lm-studio"] if lm_studio.shown else [],
   "chat-model": ["chat-model", "chat-model-failed", "chat-model-busy", "chat-model-kept"] if chat_choice else [],
   "model-wait": ["model-wait", "model-wait-auto", "model-wait-refused"] if model_fit else [],
   "context-line": ["step-back", "step-back-refused"] if context_line.shown else [],
@@ -19,6 +20,17 @@
 {% block heading %}Settings{% endblock %}
 {% block body %}
 {# The mail first, then how the pages look, this copy, and the local model, which nobody needs, last: as in the workspace. #}
+{# How things stand, a line each (connections.py), and the way to each part of this long page. #}
+<section class="standing" id="standing" aria-label="How things stand">
+  <ul class="stand-list">
+    {% for line in standing %}
+    <li class="{{ line.state }}" id="stand-{{ line.id }}"><b>{{ line.label }}</b> <span>{{ line.said }}</span>{% if line.action or line.id == 'model' %} <a{% if not line.action %} hidden{% endif %} href="{{ {'mail': {'add': '#getting-mail', 'sign-in': '#outlook'}.get(line.action.id, '/app/settings#set-outlook'), 'calendar': '/app/settings#set-outlook' if line.action.id == 'sync' else '/app/settings#set-calendar', 'model': '#local-model'}[line.id] }}">{{ line.action.label if line.action }}</a>{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <nav class="jump" aria-label="Settings sections">
+    <span>Go to</span> <a href="#outlook">Your mail</a> <a href="/app/settings#set-calendar">Your calendar</a> <a href="#local-model">The local AI model</a> <a href="#text-size">How it looks</a> <a href="#timezone">Time zone</a> <a href="#kind">Kind of inbox</a> <a href="#backups">Backups</a> <a href="#update">Version</a> <a href="#vision">Reading scans</a>
+  </nav>
+</section>
 <article class="panel" id="outlook">
   <h3>Sync inbox</h3>
   <p><b>Classic Outlook (Windows):</b> CloseDesk can copy your mail from it by itself, and your calendar if you like. It only reads: nothing in Outlook is changed. <a href="/app/settings#set-outlook">Connect it, or change how it syncs, in the workspace →</a></p>
@@ -40,8 +52,9 @@
   <p>Microsoft 365 sign-in (for new Outlook or Outlook on the web) isn't set up on this computer: it needs an app your IT team registers for CloseDesk, and it would only read your mail. Ask IT if you need it. The drop folder works without it.</p>
   {% endif %}
 </article>
-<article class="panel">
+<article class="panel" id="getting-mail">
   <h3>Getting mail in (no Outlook add-in or IT approval needed)</h3>
+  <p><a href="/app/setup">Add emails from this page, or open the first set-up again</a></p>
   {% include "_export_help.html" %}
   <form method="post" action="/process">
     <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
@@ -136,7 +149,7 @@
   </form>
 </section>
 <section class="panel profile-card">
-  <h3>What kind of inbox is this?</h3>
+  <h3 id="kind">What kind of inbox is this?</h3>
   <form method="post" action="/settings/profile" class="profile-form">
     {% for key, label in profiles.items() %}
     <label class="choice {{ 'on' if profile == key else '' }}">
@@ -168,14 +181,14 @@
 <section class="panel" id="backups">
   <h3>Backups</h3>
   <p>Once a day CloseDesk copies its database: your mail as filed, tasks, corrections and settings. If the database is ever damaged, CloseDesk says so and asks whether to put the newest copy back.</p>
-  <p>Last copy: <b>{{ backup.last or 'none yet (the first is made once your own mail is in)' }}</b>. The newest {{ backup.keep }}, one a day, are kept in <code>{{ backup.folder }}</code>.</p>
+  <p>Last daily copy: <b>{{ backup.last or 'none yet (the first is made once your own mail is in)' }}</b>. The newest {{ backup.keep }}, one a day, are kept in <code>{{ backup.folder }}</code>.</p>
   {% if backup.problem %}<p class="notice" role="status">{{ backup.problem }}</p>{% endif %}
-  <p><b>Back up now</b> downloads one zip to keep somewhere else: the database, your settings file (<code>.env</code>, with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The messages and attachments themselves stay in the <code>inbox</code> folder and aren't in it.</p>
+  <p><b>Back up now</b> downloads one zip to keep somewhere else: the database, your settings file (<code>.env</code>, with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The emails and attachments as files are not in it. To keep those too, copy the <code>inbox</code> folder in CloseDesk's folder to the same place.</p>
   <p class="muted">Mail held as possible payment fraud stays held in a copy. An email or conversation deleted since stays in the copies made before, until newer ones replace them.</p>
   <p class="coding-buttons"><a class="ghost" href="/backup.zip" download>Back up now</a></p>
 </section>
 <section class="panel" id="update">
-  <h3>This copy</h3>
+  <h3>Version and check</h3>
   <p><b>{{ closedesk.label }}</b></p>
   {% if closedesk.newer %}
   <p class="notice">{{ closedesk.message }}</p>
@@ -224,14 +237,81 @@
   {% if shortcut_said and shortcut_said.said %}<p class="{{ 'notice' if shortcut_said.ok else 'warn-box' }}" role="status">{{ shortcut_said.said }}</p>{% endif %}
   {% endif %}
 </section>
-<section class="panel llm-card">
+<section class="panel llm-card" id="local-model">
   <h3>Local model</h3>
-  {% if model.mode != 'off' and not model.reachable %}
-  <p class="model-line off">No local model is running. That's fine: sorting, summaries, tasks, the digest, search, and <b>Ask CloseDesk</b> all work without one.</p>
-  <p>To add one later: open <a href="https://lmstudio.ai/" rel="noopener">LM Studio</a>, load a small instruct model (3B–8B), and click <b>Start server</b> on the Developer tab. CloseDesk finds it on its own.</p>
-  <p class="muted"><small>Tried {{ model.base_url }}: {{ model.error }}</small></p>
-  {% else %}
-  <p class="model-line {{ 'on' if model.active else 'off' }}">{{ model.describe() }}</p>
+  {% if model.mode == 'off' or model.active %}
+  <p class="model-line {{ 'on' if model.active else 'off' }}" data-model-settled>{{ model.describe() }}</p>
+  {% endif %}
+  {% if model.mode != 'off' %}
+  {# How the model stands now, with its one button: kept true in place by model_line.js, as in the workspace. Hidden
+     while the line above says all of it. #}
+  <div class="model-line model-live off" id="model-live"{% if model.active %} hidden{% endif %}>
+    <p data-model-said id="model-said" role="status" aria-live="polite" tabindex="-1">No local model is running.</p>
+    <div class="model-progress" data-model-progress hidden>
+      <div class="model-bar" role="progressbar" aria-label="Downloading the model" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+      <span data-model-percent aria-hidden="true"></span>
+    </div>
+    <button type="button" data-model-do hidden></button>
+    <button type="button" class="ghost" data-model-show hidden>Show it on this page</button>
+    <p class="model-wrong" data-model-wrong role="alert"></p>
+    <p class="model-without">Sorting, summaries, tasks, the digest, search, and <b>Ask CloseDesk</b> all work without one.</p>
+    <p class="muted" data-model-tried>{% if model.error %}<small>Tried {{ model.base_url }}: {{ model.error }}</small>{% endif %}</p>
+  </div>
+  <script type="module">
+    import { modelLine } from "/static/ui/model_line.js";
+    import { modelStands } from "/static/ui/standing.js";
+    const box = document.querySelector("#model-live");
+    const settled = document.querySelector("[data-model-settled]"); // "Local model ready: ...", when one answered
+    const show = box.querySelector("[data-model-show]");
+    show.addEventListener("click", () => location.reload());
+    modelLine(box, {
+      changed(view, before) {
+        const ready = view.state === "ready";
+        // The side bar and the line on top say the same, as of the same look.
+        const line = modelStands({ said: "", action: null }, view);
+        const chip = document.querySelector('.stand-box [href="/settings#local-model"]');
+        chip.className = `model-chip stand ${line.state}`;
+        chip.title = line.said;
+        chip.querySelector("b").textContent = line.word;
+        const top = document.querySelector("#stand-model");
+        top.className = line.state;
+        top.querySelector("span").textContent = line.said;
+        const go = top.querySelector("a");
+        go.hidden = !line.action;
+        if (line.action) go.textContent = line.action.label;
+        go.onclick = () => { // the model's own button, pressed where what comes of it is said
+          const button = box.querySelector("[data-model-do]");
+          if (!button.hidden && button.textContent === go.textContent) button.click();
+        };
+        box.querySelector("[data-model-do]").classList.toggle("ghost", Boolean(view.action) && view.action.id === "stop_download");
+        if (settled) {
+          box.hidden = ready || view.state === "elsewhere";
+          settled.hidden = !box.hidden;
+          return;
+        }
+        // It has just got ready: the page is loaded again with its models, unless someone is using it.
+        show.hidden = !ready;
+        if (ready && before && before.state !== "ready" && !window.CloseDeskPage?.inUse() && document.activeElement === document.body) location.reload();
+      },
+    }).start();
+  </script>
+  {% endif %}
+  {% if lm_studio.shown %}
+  <form method="post" action="/settings/lm-studio" class="profile-form color-form" id="lm-studio">
+    {{ say("lm-studio") }}
+    {# What the boxes showed when the page was drawn, as under Colors: only a box changed on it is saved. #}
+    <input type="hidden" name="auto_was" value="{{ '1' if lm_studio.auto else '0' }}" autocomplete="off"/>
+    <input type="hidden" name="window_was" value="{{ '1' if lm_studio.window else '0' }}" autocomplete="off"/>
+    <label class="choice"><input type="checkbox" name="auto" value="1" autocomplete="off" {{ 'checked' if lm_studio.auto }}/>
+      <span><b>Open LM Studio when CloseDesk opens</b> <small class="muted">CloseDesk opens it, starts its server and loads the model, and opens it again once if it stops during the day. It stays open when you close CloseDesk.</small></span></label>
+    <label class="choice"><input type="checkbox" name="window" value="1" autocomplete="off" {{ 'checked' if lm_studio.window }}/>
+      <span><b>Show LM Studio's window</b> <small class="muted">Without its window it is out of the way, but only the Task Manager (Activity Monitor on a Mac) can close it.</small></span></label>
+    <button type="submit" aria-label="Save how LM Studio opens">Save</button>
+  </form>
+  <details class="model-no-window">
+    <summary>LM Studio runs, but its window doesn't open</summary>
+    <p>It was started hidden. On Windows press Ctrl+Shift+Esc, choose LM Studio and press End task, then press Start LM Studio here. On a Mac, quit it in Activity Monitor, then press Start LM Studio here.</p>
+  </details>
   {% endif %}
   <table class="models-table" id="models">
     <caption>Models CloseDesk uses</caption>
@@ -401,7 +481,7 @@
     <h4>Reading scans with the model's vision</h4>
     {{ say("vision") }}
     {% if not vision_setup.reachable %}
-    <p class="muted small">No model server is answering, so scans are read with OCR only. Start LM Studio's server to read them with a model as well.</p>
+    <p class="muted small">No local model is running, so scans are read with OCR only. Start it under <a href="#local-model">Local model</a> to read them with a model as well.</p>
     {% elif vision_setup.missing %}
     <p class="muted small">The model chosen to read pages, <b>{{ vision_setup.missing }}</b>, isn't in LM Studio now or can't look at pictures, so scans are read with OCR only. Choose another one below, or Automatic.</p>
     {% elif vision_setup.sees and vision_setup.mode == 'off' %}
@@ -462,6 +542,8 @@
     <span class="muted"><small>A model loaded in LM Studio with less is reloaded with this on the next question, and one CloseDesk loaded with more is reloaded with it now. A model too big for that is loaded with the most this computer fits. Other servers: set the context length there.</small></span>
   </form>
   <p><a href="/settings?recheck=1">Check again</a></p>
+  <details>
+  <summary>How CloseDesk uses the model</summary>
   <p>CloseDesk first reads the text, amounts and dates itself and files the email. The model is then given that text, never the files, and writes the category, folder, a one-line summary, and tasks. The most important mail is read first.</p>
   <p>In <b>Ask CloseDesk</b>, the model reads the text pulled from attachments (PDF pages, workbook cells and formulas, Word drafts with tracked changes, slides) and can open other emails and their files to answer. It notes what it finds and checks its answer against those notes. Files on an email flagged as possible fraud are never given to it.</p>
   <p>Guard rails that hold even with a small model:</p>
@@ -471,6 +553,7 @@
     <li>A due date the model made up is dropped. A task due this week keeps the email in Important.</li>
     <li>If the server stops answering, the run stops asking and the mail stays filed from the draft.</li>
   </ul>
+  </details>
   <p class="muted">Mode: <b>{{ model.mode }}</b> ({{ settings.llm_base_url }}). <code>auto</code> uses a model whenever LM Studio's server is running; with it stopped, CloseDesk files the mail without one.</p>
 </section>
 {% endblock %}

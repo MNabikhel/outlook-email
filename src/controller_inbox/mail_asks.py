@@ -232,7 +232,7 @@ def hands_on(subject: str, body: str, own: str) -> bool:
     said = _straight(own)
     if not under or len(said.split()) > 30 or _NOT_TO_PAY.search(said) or mail_words.says_nothing_is_wanted("", said):
         return False
-    under = re.sub(r"(?im)^\W*(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b.*$", "", under)
+    under = re.sub(r"(?im)^\W{0,200}(?:from|to|cc|sent|date|subject|begin forwarded.*|-+\s*(?:forwarded|original).*)\b.*$", "", under)
     return bool(mail_words.requests(under) or mail_words.open_question(under) or mail_words.duty("", under) or mail_words.owes_by_a_day(under) or mail_words.states_a_bill(under))
 
 

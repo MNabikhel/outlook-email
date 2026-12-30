@@ -340,7 +340,7 @@ def make_zip(store: Store, settings: Settings) -> tuple[Path, str]:
                 if leftover is not None:
                     with suppress(OSError):  # Windows, while an antivirus reads it: ``_tidy`` removes it later
                         leftover.unlink(missing_ok=True)
-    said = f"{target.name} is made. Keep it where you would keep your mail."
+    said = f"{target.name} is made. Look for it in your Downloads folder. Keep it where you would keep your mail."
     if left_out:
         said += f" {' and '.join(left_out)} couldn't be read, so it isn't in it: close it in Excel, then back up again."
     return target, said
@@ -508,7 +508,7 @@ SINCE = (
     "reads comes back with the next sync. The rest is kept as files, to drop into inbox/incoming again: mail you have since "
     "moved or deleted in Outlook is in inbox/processed/outlook, what you dropped in is in inbox/processed, by day (drop in "
     "the day's whole folder, so each message keeps its files), and what couldn't be read is in inbox/failed. Mail that is "
-    "in CloseDesk already isn't added twice."
+    "in CloseDesk already isn't added twice. Outlook, or a calendar, that you have disconnected since stays disconnected."
 )
 
 
@@ -564,6 +564,7 @@ def ask(settings: Settings, copy: Path, *, answer: Callable[[str], str] = input,
 def put_back(settings: Settings, copy: Path) -> Path:
     """Put ``copy`` in the damaged database's place. That one is kept beside it (with SQLite's own files beside it, which
     belong to it alone); returns where. Raises, with everything as it was, when it can't be done."""
+    from controller_inbox import outlook_sync
     from controller_inbox.overnight import run_lock
 
     database = settings.db_path
@@ -581,6 +582,10 @@ def put_back(settings: Settings, copy: Path) -> Path:
         finally:
             _discard(ready)
     (folder(settings) / _NOTE).unlink(missing_ok=True)
+    try:  # a Disconnect since the copy was made isn't in it; looked up at every start too (web.create_app)
+        outlook_sync.keep_to_no(Store(database))
+    except (sqlite3.Error, OSError):
+        log.warning("Couldn't look up what was said about reading Outlook", exc_info=True)
     return aside
 
 

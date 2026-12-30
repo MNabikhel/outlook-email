@@ -39,6 +39,7 @@ from controller_inbox import file_kinds, long_scans, memo, ocr, tables
 from controller_inbox.documents import MARKER_RE, MAX_PDF_PAGES, PAGE_MARKER_RE
 from controller_inbox.local_llm import (
     HeldSince,
+    NotCheckedYet,
     sending_while_free,
     CutShort,
     EmptyReply,
@@ -207,7 +208,7 @@ def why_not_reader(settings: Settings, model: str | None = None) -> str:
         return ""
     status = check_model(settings)
     if not status.reachable:
-        return "LM Studio's server isn't answering."
+        return "The local model isn't running."
     chosen = (settings.vision_model or "").strip()
     if chosen and chosen != "auto":
         if chosen not in status.vision_models:
@@ -1901,7 +1902,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
                 continue
             first = stored[page]["first"]
         current = _as_now(store, email)
-        if current is None or fraud.attachments_locked(current) or att.id in fraud.held_files(store, current):
+        if current is None or fraud.attachments_locked(current) or att.id in fraud.files_kept_back(store, current):
             result.held = current is not None
             break  # held since the read began (a fraud verdict, a reported domain): no more of its pages are sent
         if on_progress:
@@ -1913,6 +1914,9 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
             # Asked before every send, a page read a second time included: it may be held while the first is read.
             with sending_while_free(lambda: (now := _as_now(store, email)) is None or fraud.attachments_locked(now)):
                 raw_reading = transcribe(settings, png, model=model, confidence=sure)
+        except NotCheckedYet:  # mail began to come in from Outlook: the rest of the pages later
+            result.stopped = True
+            break
         except HeldSince:
             result.held = True
             break
@@ -2062,7 +2066,7 @@ def files_to_read(
     model = reading_model(settings)
     upgrade = trusted_reader(model)
     out = []
-    held = fraud.held_files(store, email)  # a held email's files that this one passes on
+    held = fraud.files_kept_back(store, email)  # a held email's files that this one passes on
     for position, att in enumerate(email.attachments, start=1):
         if att.id in held or not readable_file(att.filename) or (not doubtful and not looks_scanned(att)):
             continue
@@ -2317,14 +2321,16 @@ def offer(store: Store, settings: Settings, email: EmailRecord, att: AttachmentR
         reason = "Only PDFs and pictures can be read with the vision model."
     elif fraud.attachments_locked(email):
         reason = LOCKED
-    elif att.id in fraud.held_files(store, email):
+    elif att.id in fraud.files_kept_back(store, email):
         reason = LOCKED_COPY
+    elif fraud.model_waits(store):
+        reason = fraud.MODEL_WAITS
     elif settings.vision_mode == "off":
         reason = "Reading scans with the vision model is turned off in Settings."
     elif not can_render():
         reason = "The page renderer isn't installed. Open CloseDesk again (double-click it) to add it."
     elif not check_model(settings).reachable:
-        reason = "No model server is answering. Start LM Studio's server to read scans both ways."
+        reason = "No local model is running. Start it in Settings → Local model to read scans both ways."
     elif settings.vision_model and not available(settings):
         reason = (
             f"The model chosen in Settings to read pages ({settings.vision_model}) isn't in LM Studio now, or can't look "

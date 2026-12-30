@@ -12,7 +12,7 @@ from controller_inbox.trick_shapes import NOT_A_BILL
 
 # How mail is read: raised when new rules read it differently enough that people should be asked whether to have the
 # mail they have sorted again (sort_again.py). Each email keeps the number it was read under.
-READING_VERSION = 4
+READING_VERSION = 5
 
 
 class DocumentType(str, Enum):
@@ -277,8 +277,10 @@ class ExtractedFields:
     def from_dict(cls, data: dict[str, Any] | None) -> "ExtractedFields":
         if not data:
             return cls()
-        allowed = {item.name for item in fields(cls)}
-        return cls(**{key: data[key] for key in allowed if key in data})
+        return cls(**{key: data[key] for key in _FIELD_NAMES if key in data})
+
+
+_FIELD_NAMES = tuple(item.name for item in fields(ExtractedFields))  # asked once: a list reads hundreds of these
 
 
 def _merge_taught(first: dict, second: dict) -> dict:
@@ -434,6 +436,8 @@ class EmailRecord:
     done_with: tuple = field(default=(), compare=False, repr=False)
     # A mark of how it was filed when it was loaded (``Store.upsert_email``); none on one that was just read.
     read_as: bytes = field(default=b"", compare=False, repr=False)
+    # On the copy a model is given (``fraud.as_model_reads``): its subject is one held as possible payment fraud came with.
+    subject_held: bool = field(default=False, compare=False, repr=False)
 
     @property
     def titled(self) -> str:

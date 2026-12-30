@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import os
@@ -42,8 +43,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, drop_watch, first_setup, fraud, graph_sign_in, later, learn, links, local_llm, mail_drop, model_choice, model_fit, model_ready, model_roles, month_end, ocr,
+    on_hold, outlook_state, outlook_sync, pay_run, pay_word, payapp, open_email, pages_first, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, usual, vendor_page, version, vision, waiting_questions,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -73,7 +74,7 @@ from controller_inbox.overnight import GRAPH_NOTE_KEY
 from controller_inbox.profile import active_profile, set_profile
 from controller_inbox.services import Invalid, Missing
 from controller_inbox.store import Store
-from controller_inbox.web_api import register_workspace, ui_import_map, written_at
+from controller_inbox.web_api import page_only, register_workspace, ui_import_map, written_at
 from controller_inbox.web_common import (
     EMPTY,
     DOWNLOADABLE,
@@ -110,6 +111,7 @@ def _shortdt(context, value) -> str:
 
 templates.env.filters["shortdt"] = _shortdt
 templates.env.filters["opening"] = documents.opening
+templates.env.filters["without_marks"] = documents.without_marks
 # A vendor's key in a link: a "/" of its own is encoded too, or a browser drops "/./" and opens another vendor.
 templates.env.filters["key_in_path"] = lambda key: quote(key, safe="~@")
 
@@ -258,7 +260,8 @@ class LocalHostOnly:
 
 
 class DatabaseKept:
-    """One request asks the database dozens of questions: it stays open from the first to the last."""
+    """One request asks the database dozens of questions: it stays open from the first to the last. And the page goes
+    before what CloseDesk does beside it (pages_first.py)."""
 
     def __init__(self, app, store: Store) -> None:
         self.app = app
@@ -268,8 +271,14 @@ class DatabaseKept:
         if scope["type"] != "http" or scope["path"].startswith("/static/"):
             await self.app(scope, receive, send)
             return
-        with self.store.kept_open():
-            await self.app(scope, receive, send)
+        made = pages_first.begin()
+        late = asyncio.get_running_loop().call_later(pages_first.LONGEST, made)
+        try:
+            with self.store.kept_open():
+                await self.app(scope, receive, send)
+        finally:
+            late.cancel()
+            made()
 
 
 def _no_framing(send):
@@ -359,6 +368,10 @@ class BackupDownload(FileResponse):
         finally:
             if begun:
                 self.work.end("backup")
+
+
+# The steps that say how far they are with nothing in hand a page may be waiting for (the check of the statements does).
+GIVES_WAY = {"importing", "rereading", "sorting"}
 
 
 class ProcessJob:
@@ -463,6 +476,8 @@ class ProcessJob:
             if (stage, done) != (self.stage, self.done):  # a new step; a note said again (with its wait) is the same
                 self._since = self.clock()
             self.stage, self.done, self.total, self.note = stage, done, total, note
+        if stage in GIVES_WAY:
+            pages_first.give_way()  # between two emails or files: a page asked for meanwhile is made first
 
     def forget(self) -> None:
         """Put the last run's result away, so no page goes on showing it."""
@@ -495,7 +510,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     store = store or Store(settings.db_path)
     apply_saved_timezone(settings, store)
     vision.apply_saved_mode(settings, store)
+    outlook_sync.keep_to_no(store)  # a database put back by hand has the yes of the day it was copied in it
     local_llm.remember_learned(store)
+    pay_run.settle_all(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
     if saved_context and saved_context.isdecimal():
         set_min_context(settings, int(saved_context), starting=True)
@@ -512,8 +529,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     job = ProcessJob()
     app.state.job = job
     app.state.graph_sign_in = graph_sign_in.SignIn()  # the Microsoft 365 sign-in asked for in Settings
+    # The local model getting ready by itself: LM Studio opened, its server started, a model loaded (begun by cli._serve).
+    app.state.model_ready = model_ready.Keeper(settings, store, on_ready=lambda: services.read_with_model(store, settings, job))
     # What requests have under way (an answer, a file, a backup), which closing CloseDesk would cut off.
     work = app.state.work = under_way.Work()
+    # Mail dropped on a page, and files put into the drop folder while CloseDesk is open (started by cli._serve).
+    app.state.drop_watch = drop_watch.DropWatch(store, settings, job, closing=lambda: bool(getattr(app.state, "update_asked", False)))
+    mail_drop.add_routes(app, settings, work, [Depends(page_only)], app.state.drop_watch.read_now)
     # This start of CloseDesk (/health says it): a page waiting for CloseDesk to start again after Update now knows a
     # start that came back as the same version (the update didn't finish) from this one, however quick it was.
     app.state.run = secrets.token_hex(8)
@@ -552,6 +574,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         today = board_date(sample)  # first: what comes back today is in the counts
         counts = store.counts()
         profile = active_profile(settings, store)
+        model = check_model(settings)
         base_job = job.snapshot()
         base = {
             "request": request,
@@ -565,7 +588,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             "graph_configured": settings.graph_configured,
             "graph_note": (store.get_state(GRAPH_NOTE_KEY) or "") if settings.graph_configured else "",
             "outlook_connected": bool(outlook_sync.routes(store, settings)),
-            "model": check_model(settings),
+            "model": model,
+            "standing": connections.lines(store, settings, app.state.model_ready.known(model), job.snapshot()),
             "job": base_job,
             "inbox_incoming": str(settings.inbox_incoming),
             "inbox_attachments": str(settings.inbox_attachments),
@@ -671,13 +695,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, all: int = 0):
         if not store.list_emails(limit=1):
-            return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
+            return render(request, "empty.html", page="home", outlook_reading=outlook_state.first_read(store, settings, job.snapshot()), not_read=services.not_read(store, settings))
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True, wait=False)
+        model = check_model(settings)
         return render(
             request,
             "morning.html",
-            day=today_page.board(store, settings, today, payload),
+            day=today_page.board(store, settings, today, payload, files_waiting=services.files_waiting(store, settings, job.snapshot())),
             copied=services.focus_copies(store, settings, today, payload["focus"]),
             first_rows=FOCUS_LIMIT,
             # A mailbox with thousands of open tasks made this page five megabytes: the first of them, and a link to all.
@@ -688,7 +713,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             sort_offer=services.sort_offer(store, job.snapshot()),
             model_tip=model_choice.recommendation(settings, store),
             not_read=services.not_read(store, settings),
+            setup=first_setup.reminder(
+                store, settings, model_ready=model.active, model=app.state.model_ready.known(model), working=first_setup.first_reading(job.snapshot()),
+            ),
         )
+
+    @app.post("/setup/close")
+    def setup_close():
+        """Today stops mentioning the first set-up (Settings still has it)."""
+        first_setup.close(store, settings)
+        return RedirectResponse("/", status_code=303)
 
     @app.post("/sort-again")
     def sort_mail_again(answer: str = Form("")):
@@ -738,7 +772,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         }
         limit = max(1, min(limit, MAX_PAGE_ROWS))
         board_date()  # what comes back today is back in its list, also when this is the first page opened today
-        emails = store.list_emails(folder=name, order="score", done=bool(done), limit=limit)
+        emails = store.list_emails(folder=name, order="score", done=bool(done), limit=limit, brief=True)
         return render(
             request,
             "inbox.html",
@@ -832,7 +866,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             cost_codes.refresh_if_changed(store, settings)
         limit = max(1, min(limit, MAX_PAGE_ROWS))
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q or None)
-        emails = store.list_emails(**filters, limit=limit)
+        emails = store.list_emails(**filters, limit=limit, brief=True)
         return render(
             request,
             "inbox.html",
@@ -862,24 +896,24 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="inbox",
             email=email,
             done=store.is_done(email.id),
-            lesson=learn.lesson_view(store, email),
+            lesson=part(lambda: learn.lesson_view(store, email)),
             known=part(lambda: payment_questions.known(store, settings, email, board_date())),
             copy=part(lambda: same_bill.view(store, settings, email, board_date())),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email, left),
-            in_short=open_email.in_short(email, board_date(), left),
+            summary=part(lambda: open_email.summary(email, left), ""),
+            in_short=part(lambda: open_email.in_short(email, board_date(), left), ""),
             long=open_email.is_long(email.body_text or ""),
             coding=part(lambda: cost_codes.with_named(store, codebook, services.coding_of(store, email), paying)),
             codebook=codebook,
             pay_apps=part(lambda: payapp.view(store, settings, email), []),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
-            original_locked=fraud.why_original_locked(store, email),
+            original_locked=part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN),
             check=fraud_view(email),
             others_held=services.held_with(store, email),
             files=part(lambda: file_cards(email), []),
             locked=fraud.attachments_locked(email),
-            findings=services.findings(store, email),
+            findings=part(lambda: services.findings(store, email), []),
             tasks=on_hold.titled(store, email.actions),
             copied=part(lambda: bills.copies(store, settings, board_date(), email.actions), {}),
             paying=paying,
@@ -906,7 +940,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         verdict = "safe" if "fraud_cleared" in email.flags else "fraud" if "fraud_confirmed" in email.flags else ""
         # Held by what you taught about its sender: the check may have found nothing, and the panel says so.
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
-        return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
+        held, said, short = fraud.attachments_locked(email), "", ""
+        if not held and fraud.not_checked_yet(store, email):
+            said, short = fraud.NOTHING_FOUND_YET, "Not checked yet"
+        elif not held and (part := outlook_sync.part_read(store)) and part.has(email):
+            said, short = fraud.PART_CHECKED, "Not compared with all your mail"
+        return {**saved, "verdict": verdict, "held": held, "held_reason": taught, "not_checked": said, "not_checked_short": short}
 
     def drawn(email, att) -> str:
         """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or
@@ -921,7 +960,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     def file_cards(email) -> list[dict]:
         cards = []
         states = semantic.file_states(store, settings, email)
-        locked = {att.id for att in email.attachments} if fraud.attachments_locked(email) else fraud.held_files(store, email)
+        unchecked = not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email)
+        locked = {att.id for att in email.attachments} if unchecked or fraud.attachments_locked(email) else fraud.held_files(store, email)
         dated = len(store.email_meetings(email.id)) if any(agent.is_invitation(att) for att in email.attachments) else 0
         for index, att in enumerate(email.attachments, start=1):
             text = "" if why_unreadable(att) else att.extracted_text or ""  # a damaged file's is only the error
@@ -943,6 +983,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
                     "no_text": no_text_said(att),
                     # A held email's file, on it or passed on by this one: named, not shown, opened or downloaded.
                     "locked": att.id in locked,
+                    "unchecked": unchecked,
                     # What a calendar file too long to put on the calendar whole left out.
                     "left_out": calendar_events.left_out(att, dated) if att.id not in locked else "",
                 }
@@ -984,6 +1025,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             marked=marked,
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
+            waits=bool(locked) and not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email),
             downloadable=Path(seen).suffix.lower() in DOWNLOADABLE and kept,
             viewable=not locked and Path(seen).suffix.lower() in agent.VIEWABLE and kept and not empty,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
@@ -1098,7 +1140,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             page="fraud",
             frees={(row["kind"], row["value"]) for row in entries if row["verdict"] == "fraud" and services.held_from(store, row["kind"], row["value"])},
             # Trusting one of these can let held mail go, so the page asks first.
-            held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000)})),
+            held_domains=" ".join(sorted({fraud.domain_of((email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=1000, brief=True)})),
             configured=settings.trusted_domain_list,
             domains=[row for row in entries if row["kind"] == "domain"],
             senders=[row for row in entries if row["kind"] == "sender"],
@@ -1109,6 +1151,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             ],
             flagged=fraud.flagged(store, limit=pages["page_size"], offset=pages["offset"]),
             flagged_counts=flagged_counts,
+            checking=fraud.not_all_checked(store),
             **pages,
             log=store.fraud_log(limit=60),
             high_at=fraud.HIGH_AT,
@@ -1180,17 +1223,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             known=part(lambda: payment_questions.known(store, settings, email, board_date())),
             copy=part(lambda: same_bill.view(store, settings, email, board_date())),
             sent_to=open_email.sent_to(email),
-            summary=open_email.summary(email, left),
-            in_short=open_email.in_short(email, board_date(), left),
+            summary=part(lambda: open_email.summary(email, left), ""),
+            in_short=part(lambda: open_email.in_short(email, board_date(), left), ""),
             long=open_email.is_long(email.body_text or ""),
             coding=part(lambda: services.coding_of(store, email)),
             codebook=cost_codes.load(settings),
             back=_local_path(next, "/"),
-            lesson=learn.lesson_view(store, email),
+            lesson=part(lambda: learn.lesson_view(store, email)),
             done=store.is_done(email.id),
             has_original=original_path(email) is not None,
             original_downloads=original_downloads(original_path(email)),
-            original_locked=fraud.why_original_locked(store, email),
+            original_locked=part(lambda: fraud.why_original_locked(store, email), fraud.LOCKED_NOT_KNOWN),
             files=part(lambda: file_cards(email), []),
             locked=fraud.attachments_locked(email),
             page_note=shown.note,
@@ -1205,7 +1248,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.post("/drop-folder/open")
     def drop_folder_open(request: Request):
         """Open the drop folder on the computer running CloseDesk, to drag mail into."""
-        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. Drag your mail into it, then click Process new mail.")
+        return open_folder(request, settings.inbox_incoming, "Opened the drop folder. What you put into it is read within a minute, or at once when you click Process new mail.")
 
     @app.post("/files-not-read/open")
     def files_not_read_open(request: Request):
@@ -1298,7 +1341,116 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     # The answers being written now. A page that opens one of their conversations (another tab, or the page loaded
     # again) shows that it is, and the answer once it is there.
-    writing = app.state.answers = answers.Answers(lambda chat_id, text, data: store.add_chat_turn(chat_id, "assistant", text, data), work)
+    writing = app.state.answers = answers.Answers(lambda key, text, data: save_answer(key, text, data), work)
+
+    def model_state() -> str:
+        """How the local model is, as GET /api/setup/model says; "" when it couldn't be told."""
+        try:
+            return str(app.state.model_ready.view()["state"])
+        except Exception as exc:
+            logging.getLogger(__name__).warning("The model's state couldn't be told: %s", type(exc).__name__)
+            return ""
+
+    def save_answer(key: str, text: str, data: dict) -> dict | None:
+        """Keeps an answer. What the page is told besides: that its question waits, when the model went away with it."""
+        if waiting.waits(key):  # the full answer to a question that waited
+            waiting.save(key, text, data)
+            return None
+        kept, told = data.get("waiting"), None
+        if kept is None and not text.endswith(answers.STOPPED) and waiting_questions.model_failed(data) and data.get("asked") and model_state() and not waiting.model_there():
+            kept = data["asked"]  # the model went away with it: the whole of it comes later
+            told = {"type": "waiting", "id": kept["id"]}
+            text = waiting_questions.said_plainly(text)
+        data = {name: value for name, value in data.items() if name not in ("asked", "waiting", "part")}
+        store.add_chat_turn(key, "assistant", text, {**data, "waiting": kept} if kept else data)
+        if kept:
+            waiting.add(key, kept)
+        return told
+
+    def answer_late(token: str, turn: dict) -> answers.Answer | None:
+        """Begins the full answer to a question that waited, from the mail as it is now. The day, the conversation above
+        it and its files are those it was asked with."""
+        chat_id, kept = turn["chat_id"], turn["waiting"]
+        saved = store.chat_turns(chat_id)
+        place = next((n for n, one in enumerate(saved) if (one.get("waiting") or {}).get("id") == token), None)
+        if place is None:
+            return None
+        about = kept.get("about") or ([kept["email_id"]] if kept.get("email_id") else [])
+        if about and not store.get_emails(about):
+            waiting.give_up(token, waiting_questions.EMAIL_GONE, again=False)
+            return None
+        answer = writing.begin(token, late=True)
+        try:
+            above = saved[max(0, place - 1)].get("again_of", max(0, place - 1))
+            events = answer_events(chat_id, kept["question"], saved[:above], kept.get("email_id") or None, asked=kept)
+        except BaseException:
+            writing.drop(answer)
+            raise
+        writing.write(answer, {"type": "chat", "id": chat_id, "title": ""}, events)
+        return answer
+
+    waiting = app.state.waiting = waiting_questions.Waiting(store, settings, model_state, answer_late)
+
+    def looked_up(events, kept: dict):
+        """A question asked while the model isn't there: what can be looked up, at once, and whether the rest waits."""
+        part = False
+        for event in events:
+            if event.get("type") == "sources":
+                part = bool(event.pop("part", False))
+                if (about := event.pop("about", None)) and kept:
+                    kept = {**kept, "about": about}
+            if event.get("type") == "delta":
+                event = {**event, "text": waiting_questions.said_plainly(event["text"])}
+            if event.get("type") == "done" and part and kept:
+                if waiting.checking():  # a model that runs isn't asked either, and why is said
+                    yield {"type": "mode", "mode": "lookup", "note": f"{fraud.MODEL_WAITS} This answer comes from looking things up."}
+                yield {"type": "waiting", "id": kept["id"], "kept": kept}
+            yield event
+
+    def answer_events(chat_id: str, question: str, saved: list[dict], email_id: str | None, *, asked: dict | None = None, model: str = "", had_files: bool = True, again: bool = False):
+        """What an answer needs, gathered now, and the function that then writes it. ``saved``: the conversation before
+        the question. ``asked``: what was kept of one that waited (``Waiting.new``). ``model``: whether the model is there
+        (``Waiting.now``), "" to find out. ``again``: "Try again" under an earlier answer; ``had_files``: whether that
+        one read the files added to the chat."""
+        drew_on: list[str] = []  # what the earlier answers the model is given were written from
+        history = chats.history_for_model(store, saved, drew_on=drew_on)
+        uploads = chats.chat_mail(store, chat_id, only=asked.get("files") if asked else None)
+        past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
+        if asked:
+            before = asked.get("before") or []
+        else:
+            before = chats.last_cited(saved)
+            if uploads is not None and had_files and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
+                before = []  # files added since the last answer: the question is about those
+        as_of = date.fromisoformat(asked["day"]) if asked and asked.get("day") else board_date()
+        now = services.digest_now(store, settings, as_of)
+        without = model in ("waits", "never")
+        kept = waiting.new(question, email_id, before, day=as_of.isoformat(), files=chats.files_now(store, chat_id)) if model in ("waits", "ready") else {}
+
+        def events():
+            with store.kept_open():  # in the thread that writes it, from its first question to the last
+                if model == "ready":
+                    yield {"type": "asked", "kept": kept}
+                written = answer_stream(
+                    store,
+                    settings.model_copy(update={"llm": False}) if without else settings,
+                    question,
+                    history=history,
+                    email_id=email_id,
+                    focus=now["focus"],
+                    more=more_said(now),
+                    today=as_of.isoformat(),
+                    uploads=uploads,
+                    past=past,
+                    before=before,
+                    only=asked["about"] if asked and asked.get("about") and asked["about"] != [email_id] else None,
+                    earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
+                    drew_on=drew_on,
+                    **({"asked_again": True} if again else {}),
+                )
+                yield from looked_up(written, kept if model == "waits" else {}) if without else written
+
+        return events
 
     def start_answer(data: dict, question: str) -> answers.Answer:
         """Saves the question and gathers what its answer needs, then starts writing it."""
@@ -1309,41 +1461,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         try:
             store.create_chat(chat_id)
             saved = store.chat_turns(chat_id)
-            drew_on: list[str] = []  # what the earlier answers the model is given were written from
-            history = chats.history_for_model(store, saved, drew_on=drew_on)
             if not saved:
                 store.touch_chat(chat_id, title=chats.title_for(question))
-            store.add_chat_turn(chat_id, "user", question)
-            uploads = chats.chat_mail(store, chat_id)
-            past = chats.past_context(store, question, exclude=chat_id, drew_on=drew_on)
-            before = chats.last_cited(saved)
-            if uploads is not None and not any(card.get("chat") for turn in saved[-1:] for card in turn.get("sources") or []):
-                before = []  # files added since the last answer: the question is about those
-            email_id = str(data.get("email_id") or "") or None
-            as_of = board_date()
-            now = services.digest_now(store, settings, as_of)
+            # With the email it is about ("" for all mail), so that "Try again" asks about the same one later too, and
+            # with the place it was first asked at, when it is asked again.
+            again = chats.asked_in_place(saved, question, data.get("again"))
+            store.add_chat_turn(chat_id, "user", question, {"email_id": str(data.get("email_id") or ""), **({} if again is None else {"again_of": again})})
+            had_files = again is None or any(card.get("chat") for turn in saved[again + 1 : again + 2] for card in turn.get("sources") or [])
+            events = answer_events(chat_id, question, saved[:again], str(data.get("email_id") or "") or None, model=waiting.now(), had_files=had_files, again=again is not None)
             first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
         except BaseException:
             writing.drop(answer)
             raise
-
-        def events():
-            with store.kept_open():  # in the thread that writes it, from its first question to the last
-                yield from answer_stream(
-                    store,
-                    settings,
-                    question,
-                    history=history,
-                    email_id=email_id,
-                    focus=now["focus"],
-                    more=more_said(now),
-                    today=as_of.isoformat(),
-                    uploads=uploads,
-                    past=past,
-                    before=before,
-                    earlier=[(turn["text"], chats.last_cited(saved[:place])) for place, turn in enumerate(saved) if turn["role"] == "user"],
-                    drew_on=drew_on,
-                )
 
         writing.write(answer, first, events)
         return answer
@@ -1375,6 +1504,18 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         data = await json_body(request)
         chat_id, ask = str(data.get("chat_id") or ""), str(data.get("ask") or "")[:64]
         return JSONResponse({"stopped": await run_in_threadpool(writing.stop, chat_id, ask)})
+
+    @app.post("/chat/waiting/stop")
+    def chat_waiting_stop(request: Request, data: dict = Depends(json_body)):
+        """The chat's "Don't wait": the question isn't given to the model any more, and what was looked up stays."""
+        require_page(request)
+        return JSONResponse({"stopped": waiting.drop(str(data.get("id") or "")[:64])})
+
+    @app.post("/chat/waiting/told")
+    def chat_waiting_told(request: Request, data: dict = Depends(json_body)):
+        """A page showed the full answer that came, or said that it did: no other page has to."""
+        require_page(request)
+        return JSONResponse({"told": waiting.told(str(data.get("id") or "")[:64])})
 
     @app.post("/chat/wait")
     def chat_wait(request: Request, data: dict = Depends(json_body)):
@@ -1425,13 +1566,29 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             raise HTTPException(status_code=404, detail="That conversation isn't saved here.")
         return found
 
+    def waiting_states(turns: list[dict]) -> dict[int, str]:
+        """How each of these turns' waiting questions stands, by the turn's place."""
+        tokens = {place: (turn.get("waiting") or {}).get("id") for place, turn in enumerate(turns)}
+        return {place: waiting.state_of(token) for place, token in tokens.items() if token}
+
     @app.get("/chats/{chat_id}")
     def chat_show(chat_id: str):
         found = known_chat(chat_id)
         # Asked before the turns are read: an answer that ends in between is among them, not still to come.
         being_answered = writing.writing(chat_id)
+        turns = chats.shown_turns(store, chat_id)
+        states = waiting_states(turns)
+        if any(state == "over" and not turns[place]["waiting"].get("over") for place, state in states.items()):
+            turns = chats.shown_turns(store, chat_id)  # answered since they were read
+            states = waiting_states(turns)
+        for place, state in states.items():
+            kept = turns[place]["waiting"]
+            if state == "over" and being_answered and not kept.get("over"):
+                state = "waiting"  # saved this moment
+            turns[place]["waiting"] = {"id": kept["id"], "state": state, "email_id": kept.get("email_id") or None,
+                                       **({"why": kept.get("why", ""), "again": kept.get("again", True)} if state == "over" else {})}
         return JSONResponse(
-            {**found, "turns": chats.shown_turns(store, chat_id), "files": chats.file_cards(store, chat_id), "answering": being_answered}
+            {**found, "turns": turns, "files": chats.file_cards(store, chat_id), "answering": being_answered}
         )
 
     @app.post("/chats/{chat_id}/step-back-closed")
@@ -1447,6 +1604,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         require_page(request)
         known_chat(chat_id)
         writing.stop(chat_id, keep=False)
+        waiting.forget_chat(chat_id)
         chats.delete(store, settings, chat_id)
         return JSONResponse({"ok": True})
 
@@ -1579,6 +1737,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/vendor/{key:path}", response_class=HTMLResponse)
     def vendor(request: Request, key: str):
         """All that is known of one vendor (vendor_page.py)."""
+        on_hold.refresh(store, settings)  # which of its tasks enter another copy of a bill
         found = vendor_page.page(store, settings, key, board_date())
         if found is None:
             raise HTTPException(404, vendor_page.NOBODY)
@@ -1587,7 +1746,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/bills", response_class=HTMLResponse)
     def bills_page(request: Request):
         today = board_date()
-        return render(request, "bills.html", page="bills", found=bills.board(store, settings, today), warned=bills.WARNED,
+        found = bills.board(store, settings, today)
+        compared = usual.attach_in_time(store, settings, [bill for group in found["groups"] for bill in group["bills"]], today)
+        return render(request, "bills.html", page="bills", found=found, compared=compared, owed_to=bills.owed_to(found), lately=bills.lately(store, settings, today), warned=bills.WARNED, in_runs=pay_run.in_runs(store),
                       older=sort_again.older_said(store), cleared=len(services.old_bills_cleared(store, today)))
 
     @app.post("/bills/pay")
@@ -1610,11 +1771,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return RedirectResponse(_with_notice(next, "/bills", notice, anchor), status_code=303)
 
     @app.post("/bills/{email_id}/mark")
-    def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form("")):
-        """Done, Not a bill or Put back, on one row."""
+    def mark_bill(email_id: str, bill: str = Form(""), mark: str = Form(""), copies: str = Form("")):
+        """Done, Not a bill or Put back, on one row. ``copies``: put back with its other copies marked done, not an Undo."""
         notice = {"done": "bill-done", "not_bill": "bill-off"}.get(mark, "bill-back")
         with service_errors(invalid=400, back=lambda why: _with_notice("/bills", "/bills", why)):
-            said = services.mark_bill(store, settings, email_id, bill, mark, board_date())
+            said = services.mark_bill(store, settings, email_id, bill, mark, board_date()) if mark or not copies else services.put_bill_back(store, settings, email_id, bill, board_date())
         along = f"&closed={said['tasks']}" if mark == "done" and said["tasks"] else ""
         if mark == "done" and said["email_done"] and store.call_left(email_id):  # as from the inbox (``mark_done``)
             along += "&call=1"
@@ -1637,6 +1798,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             content="\ufeff" + bills.as_csv(bills.board(store, settings, board_date())),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-bills.csv"},
+        )
+
+    def run_shown(n: int) -> dict:
+        try:
+            return pay_run.view(store, settings, board_date(), n)
+        except services.Missing:
+            raise HTTPException(status_code=404, detail="That payment run isn't here.") from None
+
+    @app.get("/pay-run/{n}", response_class=HTMLResponse)
+    def pay_run_print(request: Request, n: int):
+        """A payment run on one page, to print or save for whoever approves it (pay_run.py)."""
+        return templates.TemplateResponse(request, "pay_run.html", {"run": run_shown(n)}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/pay-run/{n}/list.csv")
+    def pay_run_csv(n: int):
+        return Response(
+            content="\ufeff" + pay_run.as_csv(run_shown(n)),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=closedesk-payment-run-{n}.csv"},
         )
 
     @app.get("/month-end", response_class=HTMLResponse)
@@ -1708,7 +1888,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         on_hold.refresh(store, settings)
         rows = store.list_actions(status=status if status != "all" else None)
         # Open tasks due before today, on every tab: the Done tab lists none of them.
-        overdue = [action for action, _email in store.list_actions(status="open") if action.late(today.isoformat())]
+        overdue = [action for action, _email in (rows if status == "open" else store.list_actions(status="open")) if action.late(today.isoformat())]
         return render(
             request,
             "actions.html",
@@ -1743,7 +1923,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         for row in rows:
             att = SimpleNamespace(**{**row, "extracted_text": row["extracted_text"] or ""})
             row["kind"] = agent.file_kind(att)
-            if not row["held"]:  # what its own page says in place of the text of a file that has none
+            if not row["held"] and not row.get("unchecked"):  # what its own page says in place of the text of a file that has none
                 row["said"] = "" if att.extracted_text.strip() and not why_unreadable(att) else no_text_said(att)
                 row["empty"] = why_unreadable(att) == EMPTY
         return render(
@@ -1830,6 +2010,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             ocr_engine=ocr.engine_name(),
             ocr_missing=ocr.missing_note(),
             models=model_roles.models_in_use(settings, status=model),
+            lm_studio=app.state.model_ready.choices(),
             chat_choice=model_roles.chat_choices(settings, model),
             model_tip=model_choice.recommendation(settings, store, model),
             chat_problem=chat_switch["problem"] if request.query_params.get("notice") == "chat-model-failed" else "",
@@ -1937,7 +2118,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             progress("indexing", 0, 0, "")
             indexed = semantic.index_mail(store, settings, on_progress=lambda i, n, _name: progress("indexing", i, n, ""))
             if indexed < 0:
-                raise RuntimeError("the search model stopped answering. Check that LM Studio's server is running, then index again.")
+                raise RuntimeError("the search model stopped answering. Check the model in Settings → Local model, then index again.")
             return {"kind": "index", "indexed": indexed}
 
         return "indexing" if job.start(run, about={"kind": "index"}) else "busy"
@@ -1970,6 +2151,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return "sample-blocked"
         job.forget()  # what the last run did was to the mail that is gone
         return ""
+
+    @app.post("/settings/lm-studio")
+    def save_lm_studio(auto: str = Form(""), window: str = Form(""), auto_was: str = Form(""), window_was: str = Form("")):
+        """Setup's two boxes about LM Studio. As with the colors, only a box changed on the page is saved."""
+        ticked = {"auto": auto in ("1", "on"), "window": window in ("1", "on")}
+        was = {"auto": auto_was, "window": window_was}
+        app.state.model_ready.choose(**{name: on for name, on in ticked.items() if was[name] != ("1" if on else "0")})
+        return RedirectResponse("/settings?notice=lm-studio#lm-studio", status_code=303)
 
     @app.post("/settings/chat-model")
     def save_chat_model(model: str = Form(...), next: str = Form("")):

@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-from controller_inbox.money import MORE_CODES, SIGNS_OF, VAGUE
+from controller_inbox.money import DINARS, MORE_CODES, SIGNS_OF, VAGUE, by_code
 from controller_inbox.patterns import plain_letters, when_used
 
 # A month as a question writes it ("Oct", "Sept.", "October"), not a word that starts the same ("marketing", "decision").
@@ -865,11 +865,12 @@ class Amount:
         if self.currency is None or self.currency == currency:
             return True
         # "¥" on a bill may be the yen asked about, and "kr" the Danish ones.
-        return currency in VAGUE.get(self.currency, ()) or self.currency in VAGUE.get(currency, ())
+        # "Dinars" with no country are any of them.
+        return (self.currency == "dinars" and currency in DINARS) or currency in VAGUE.get(self.currency, ()) or self.currency in VAGUE.get(currency, ())
 
 
 _SIGNS = {"$": "", "us$": "", "usd": "", "ca$": "CAD", "cad": "CAD", "€": "EUR", "eur": "EUR", "£": "GBP", "gbp": "GBP",
-          "a$": "AUD", "nz$": "NZD", "mx$": "MXN", "aud": "AUD", "nzd": "NZD", "mxn": "MXN", "chf": "CHF", "yen": "JPY", "yuan": "CNY", "rand": "ZAR", "¥": "¥",
+          "a$": "AUD", "nz$": "NZD", "mx$": "MXN", "aud": "AUD", "nzd": "NZD", "mxn": "MXN", "chf": "CHF", "yen": "JPY", "yuan": "CNY", "rand": "ZAR", "dinar": "dinars", "dinars": "dinars", "¥": "¥",
           **{code.lower(): "CNY" if code == "RMB" else code for code in MORE_CODES.split("|")}, **{sign.lower(): code for sign, code in SIGNS_OF.items()}}
 # The signs and codes a question's figure can be written with, the longest first ("HK$" before "$").
 _SIGNED = "|".join(sorted((re.escape(sign) for sign in _SIGNS if not sign.isalpha() or not sign.isascii()), key=len, reverse=True))
@@ -878,7 +879,7 @@ _NUMBER = r"\d+(?:,\d{3})*(?:\.\d+)?(?![\d,]*\d)"
 _TIMES = r"\s?(?:k|m|mm|thousand|million|grand)\b"
 _FIGURE = (
     rf"(?:(?:{_SIGNED}|(?:{_CODED})\b)\s*{_NUMBER}(?:{_TIMES})?(?![a-z]|\s*%)|"
-    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|yen|yuan|rand|{_CODED})\b|{_NUMBER}{_TIMES}|"
+    rf"{_NUMBER}(?:{_TIMES})?\s*(?:dollars|bucks|euros?|pounds|yen|yuan|rand|(?:(?:kuwaiti|bahraini|jordanian|tunisian|libyan|iraqi)\s+)?dinars?|omani\s+rials?|{_CODED})\b|{_NUMBER}{_TIMES}|"
     # Not "over 30 days", "more than 100 emails", "under 10%", "above 2/3" or a code that starts with figures.
     rf"{_NUMBER}"
     r"(?![a-z]|/\d|-\d+-|\s*(?:%|percent\b|(?:business\s+|working\s+)?(?:days?|weeks?|months?|years?|hours?|hrs?|minutes?|mins?|seconds?|e-?mails?|messages?|pages?|"
@@ -914,7 +915,7 @@ _MONEY_WORDS = when_used(
 def _figure(text: str, question: str) -> tuple[float, str | None, str] | None:
     """A figure as (its value, its currency, its "k" or "million"): "$5,000", "5k", "10,000", "2.5 million"; None for
     one that isn't money: a small bare number, or a year."""
-    match = re.fullmatch(r"(?P<sign>\D*?)\s*(?P<number>\d[\d,]*(?:\.\d+)?)\s*(?P<times>k|mm?|thousand|million|grand)?\s*(?P<word>[a-z]+)?", text.strip(), re.I)
+    match = re.fullmatch(r"(?P<sign>\D*?)\s*(?P<number>\d[\d,]*(?:\.\d+)?)\s*(?P<times>(?:k|mm?|thousand|million|grand)\b)?\s*(?P<word>[a-z]+)?", by_code(text).strip(), re.I)
     if match is None:
         return None
     number, times = match.group("number"), (match.group("times") or "").lower()
@@ -975,7 +976,9 @@ def amount(question: str) -> Amount | None:
 def _shown(value: float, currency: str | None) -> str:
     from controller_inbox.money import fmt_money, symbol_for
 
-    return fmt_money(value, symbol=symbol_for(currency or "")).removesuffix(".00")
+    if currency == "dinars":
+        return fmt_money(value, symbol="").removesuffix(".00") + " dinars"
+    return fmt_money(value, symbol=symbol_for(currency or "")).removesuffix(".000").removesuffix(".00")
 
 
 def limits_typed(question: str) -> str:
@@ -1054,6 +1057,10 @@ _CAME_IN = when_used(
 THEY = when_used(r"\b(?:did|have|has)\s+(?:they|he|she)\b", re.I)  # whoever sent the open email
 THEY_SENT = when_used(r"\bdid\s+(?!(?:i|we|you)\b)[^?.!]{1,60}?\s(?:send|e-?mail|write|forward)\b|(?<!\bi\s)(?<!\bwe\s)(?<!\byou\s)(?<!['\u2019]ve\s)(?<!\bi\shave\s)(?<!\bwe\shave\s)\b(?:sent|e-?mailed)(?:\s+(?:me|us|in|over))?\b", re.I)
 _THE_MAIL = r"(?:e-?mails?|mail|messages?)"
+# "Email Dana that the gloves come Jan 11": something to tell her, and a day still to come. No mail is asked for.
+_SAID_TO = when_used(r"^\W*(?:(?:please|pls|can\s+you|could\s+you)\s+){0,3}(?:e-?mail|message|text|write|tell|remind|let)\s+(?!from\b|to\s+me\b|me\b|us\b)(?:[\w'’.-]+\s+){1,4}?(?:that\s+(?!(?:came|come|arrived?|was|were|is|are|got|has|have)\b)|saying\b|to\s+say\b)", re.I)
+_STILL_TO_COME = when_used(r"(?<!\bto\s)\b(?:come|arrive)\b(?!\s+(?:in|through)\b)", re.I)
+_ASKS_WHAT_CAME = when_used(r"\b(?:did|didn['’]?t|has|have|hasn['’]?t|haven['’]?t|had|came|arrived|received|got|sent|e-?mailed)\b|['’]ve\b|^\W*(?:(?:and|so|ok|okay)\W+){0,3}(?:what|which|any|anything|how\s+many|show|list|find|all)\b", re.I)
 _THE_BILLS = r"(?:invoices?|bills)"
 _NEW_SINCE = when_used(r"\b(?:new|anything|everything|what['\u2019]?s\s+(?:new|come))\b", re.I)
 # "How much did we receive last week?" and "payments received" ask for money, "did this come yesterday?" for one email.
@@ -1190,6 +1197,8 @@ def came(question: str, today: date) -> Came | None:
 
 def _came_as_read(text: str, today: date) -> Came | None:
     """``came`` of a question in the words it is read by."""
+    if _SAID_TO.match(text) or _STILL_TO_COME.search(text) and not _ASKS_WHAT_CAME.search(text):
+        return None
     if on_a_document(text) or names_due(text) or _MISSED_THINGS.search(text) or (_NOT_MAIL.search(text) and not re.search(rf"\b{_THE_MAIL}\b", text, re.I)):
         return None
     text = _OF_THE_DAY.sub(lambda match: f"{text_of(match)} ", text) if (of_day := _OF_THE_DAY.search(text)) else text

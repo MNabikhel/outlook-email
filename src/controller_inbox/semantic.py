@@ -17,22 +17,23 @@ import time
 from array import array
 from collections.abc import Callable
 from datetime import datetime
+from importlib.util import find_spec
 from itertools import islice
 from typing import Any
 
 import httpx
 
-try:
-    import numpy as np
-except ImportError:
-    np = None
-
 from controller_inbox import documents, memo, pay_accounts
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, subject_for_model
+from controller_inbox.fraud import attachments_locked, for_the_model, held_neighbours, model_waits, subject_for_model
 from controller_inbox.local_llm import auth_headers, http_method, lm_studio_root
 from controller_inbox.models import AttachmentRecord, EmailRecord
+from controller_inbox.patterns import module_when_used
 from controller_inbox.store import Store
+
+# Loaded the first time vectors are compared: most of what CloseDesk opened to start was numpy, and without an
+# embedding model none of it is used.
+np = module_when_used("numpy") if find_spec("numpy") else None
 
 EMBED_CHARS = 1_500
 SHORT_CHARS = 350  # of a text the model refuses whole: 512 tokens of nothing but figures is about this
@@ -230,7 +231,7 @@ def index_mail(
     """Store vectors for emails and file sections that don't have one for their current text (all mail, or
     ``emails``). Returns how many were added, or -1 when the embedding model stopped answering. A text the model
     won't take isn't added, and is tried again the next time."""
-    if not embedding_model(settings):
+    if not embedding_model(settings) or model_waits(store):  # mail not checked for payment fraud yet: at a later run
         return 0
     if emails is not None:
         return _index(store, settings, emails, on_progress)
@@ -261,7 +262,7 @@ def _waiting(store: Store, settings: Settings) -> int:
     """How many texts of all the mail have no vector yet, for the bar at the top."""
     have = store.embedding_keys(embedding_model(settings))
     near = held_neighbours(store)
-    return sum(have.get(key) != text_key for email in store.every_email() for key, text_key in _item_keys(as_model_reads(store, email, near=near)))
+    return sum(have.get(key) != text_key for email in store.every_email() if (given := for_the_model(store, email, near=near)) is not None for key, text_key in _item_keys(given))
 
 
 def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progress: Callable[[int, int, str], None] | None) -> int:
@@ -276,7 +277,9 @@ def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progr
     for email in emails:
         indexed.add(email.id)
         # A reply quoting held mail is indexed by its own words (fraud.as_model_reads), as ``coverage`` counts it.
-        for key, text in _items(as_model_reads(store, email, near=near)):
+        if (given := for_the_model(store, email, near=near)) is None:
+            continue
+        for key, text in _items(given):
             items[key] = (email.id, text)
     # Sections a file no longer has (or files the email no longer has) would still be found by search.
     stale = [key for key, (email_id, _size) in owners.items() if email_id in indexed and key not in items]
@@ -294,8 +297,8 @@ def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progr
         held, near = now, held_neighbours(store)
         texts: dict[str, tuple[str, str]] = {}
         for email_id in {email_id for email_id, _text in items.values()}:
-            if (email := store.get_email(email_id)) is not None:
-                texts.update((key, (email_id, text)) for key, text in _items(as_model_reads(store, email, near=near)))
+            if (email := store.get_email(email_id)) is not None and (given := for_the_model(store, email, near=near)) is not None:
+                texts.update((key, (email_id, text)) for key, text in _items(given))
         for key in list(items):
             if key in texts:
                 items[key] = texts[key]
@@ -314,7 +317,7 @@ def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progr
             on_progress(start, len(todo), "")
         if not batch:
             continue
-        vectors = _each(settings, [text for _key_, _id, text in batch], held=lambda: set(store.held_ids()) != held)
+        vectors = _each(settings, [text for _key_, _id, text in batch], held=lambda: model_waits(store) or set(store.held_ids()) != held)
         if vectors is None:
             return -1
         as_held_now()  # and what the model was given just before isn't kept
@@ -350,7 +353,9 @@ def coverage(store: Store, settings: Settings, *, limit: int = 5_000) -> dict[st
     for email in newest:
         if attachments_locked(email):
             continue  # held as possible payment fraud: never indexed, so neither counted nor waited for
-        current = [(key, have.get(key) == text_key) for key, text_key in _item_keys(as_model_reads(store, email, near=near))]
+        if (given := for_the_model(store, email, near=near)) is None:
+            continue
+        current = [(key, have.get(key) == text_key) for key, text_key in _item_keys(given)]
         out["emails"] += 1
         out["emails_done"] += all(done for _key_, done in current)
         files = [done for key, done in current if key.startswith("file:")]
@@ -552,6 +557,14 @@ def _has_all(email: EmailRecord, terms: list[str]) -> bool:
     return all(term in text for term in terms)
 
 
+def _numpy() -> Any:
+    """numpy, or None: not installed, or it can't be loaded on this computer."""
+    try:
+        return np if np is not None and np.array else None
+    except ImportError:
+        return None
+
+
 def _vectors(store: Store, model: str, size: int) -> tuple[list[str], Any]:
     """Email ids and their vectors of ``size`` numbers (the question's: vectors another model made under the same
     name can't be compared): a numpy matrix when numpy is installed (the OCR add-on brings it), else arrays."""
@@ -569,7 +582,7 @@ def _vectors(store: Store, model: str, size: int) -> tuple[list[str], Any]:
         ids.append(email_id)
         vectors.append(vector)
     matrix: Any = vectors
-    if np is not None and vectors:
+    if vectors and _numpy() is not None:
         matrix = np.array(vectors, dtype=np.float32)
     _vector_cache[cache_key] = (version, ids, matrix)
     return ids, matrix
@@ -585,14 +598,14 @@ def _score(asked: array, vectors: Any) -> list[float | None]:
     """How close each vector is to the question: their dot product, as both are unit length. ``vectors`` are
     stored blobs, arrays, or ``_vectors``' numpy matrix. None for a vector of another size (another model made it
     under the same name), which can't be compared. numpy works it out when it is installed."""
-    if np is not None and not isinstance(vectors, list):
+    if not isinstance(vectors, list):
         if vectors.shape[1] != len(asked):
             return [None] * vectors.shape[0]
         return (vectors @ np.array(asked, dtype=np.float32)).tolist()
     rows = [vector if isinstance(vector, array) else _decoded(vector) for vector in vectors]
     scores: list[float | None] = [None] * len(rows)
     same = [index for index, vector in enumerate(rows) if len(vector) == len(asked)]
-    if np is not None and same:
+    if same and _numpy() is not None:
         found = (np.array([rows[index] for index in same], dtype=np.float32) @ np.array(asked, dtype=np.float32)).tolist()
     else:
         found = [sum(a * b for a, b in zip(asked, rows[index])) for index in same]

@@ -14,6 +14,8 @@
   </header>
   {% if locked_copy %}
   <p class="warn-box">{{ locked }}</p>
+  {# Shut only until the mail being read is checked: this page looks again by itself, and opens the file or says why not. #}
+  {% if waits %}<script>setTimeout(() => location.reload(), 15000);</script>{% endif %}
   {% elif locked %}
   <p class="warn-box">This email may be payment fraud, so its files don't open: not their text, and not for Ask CloseDesk. {% if 'fraud_confirmed' in email.flags and 'user_trained' not in email.flags %}You marked this email as fraud. <a data-full href="/inbox/{{ email.id }}#fraud">See the fraud check</a>.{% else %}Verify it by phone, then <a data-full href="/inbox/{{ email.id }}#fraud">mark the email Not fraud</a>.{% endif %}</p>
   {% else %}
@@ -79,6 +81,7 @@
   {# What was found is marked; "Find" goes to the first (#found). #}
   {% set seen = namespace(first=true) %}
   {% macro mark(text) %}{% for piece, hit in found.pieces(text) %}{% if hit %}<mark class="found"{% if seen.first %}{% set seen.first = false %} id="found"{% endif %}>{{ piece }}</mark>{% else %}{{ piece }}{% endif %}{% endfor %}{% endmacro %}
+  {% macro named(label) %}{{ 'Page ' ~ label[5:] if label.startswith('page ') else label }}{% endmacro %}
   {% if drawn %}<details class="file-text" open><summary>The text CloseDesk read from it</summary>{% endif %}
   <div class="file-layout">
     {% if parts | length > 1 %}
@@ -86,7 +89,7 @@
       <h3>Sections</h3>
       <ol>
         {% for part in parts %}
-        <li class="{{ 'hit' if loop.index0 in hits or loop.index0 == target else '' }}"><a href="#s{{ loop.index }}">{{ part.label }}</a></li>
+        <li class="{{ 'hit' if loop.index0 in hits or loop.index0 == target else '' }}"><a href="#s{{ loop.index }}">{{ named(part.label) }}</a></li>
         {% endfor %}
       </ol>
     </nav>
@@ -95,14 +98,14 @@
       {% for part in parts %}
       {% set hit = loop.index0 in hits %}
       <section class="panel file-part{{ ' hit' if hit else '' }}{{ ' target' if loop.index0 == target else '' }}" id="s{{ loop.index }}">
-        <h4>{% if hit %}{{ mark(part.label) }}{% else %}{{ part.label }}{% endif %}</h4>
+        <h4>{% if hit %}{{ mark(named(part.label)) }}{% else %}{{ named(part.label) }}{% endif %}</h4>
         {% if loop.index0 == target and marked %}
         {% set before, _, after = part.text.partition(marked) %}
-        <pre class="body">{{ before }}<mark class="cited">{{ marked }}</mark>{{ after }}</pre>
+        <pre class="body">{{ before | without_marks }}<mark class="cited">{{ marked | without_marks }}</mark>{{ after | without_marks }}</pre>
         {% elif hit %}
-        <pre class="body">{{ mark(part.text) }}</pre>
+        <pre class="body">{{ mark(part.text | without_marks) }}</pre>
         {% else %}
-        <pre class="body">{{ part.text }}</pre>
+        <pre class="body">{{ part.text | without_marks }}</pre>
         {% endif %}
       </section>
       {% endfor %}

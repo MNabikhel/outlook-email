@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import argparse
+import contextlib
 import csv
 import gc
 import io
@@ -20,7 +21,7 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm, long_scans, services, shared_folder, trouble
+from controller_inbox import first_setup, local_llm, long_scans, services, shared_folder, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.actions import marked_fraud
@@ -567,9 +568,21 @@ def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
 
     settings = load_settings()
     if look:
-        backups.look_at_start(settings)
+        # The pages are loaded beside it, which each waited on the other for. What goes wrong loading them is said where
+        # they are used.
+        loads = threading.Thread(target=_load_pages, name="load-pages", daemon=True)
+        loads.start()
+        try:
+            backups.look_at_start(settings)
+        finally:
+            loads.join()  # never two threads loading modules that load each other
     backups.opens(settings)
     return settings, Store(settings.db_path)
+
+
+def _load_pages() -> None:
+    with contextlib.suppress(Exception):
+        import controller_inbox.web  # noqa: F401
 
 
 class RealMail(RuntimeError):
@@ -821,6 +834,8 @@ def _print_overnight(result: dict) -> None:
         print(f"Could not read {row['file']}: {row['error']}{moved}")
     if result.get("files_left"):
         print(result["files_left"])
+    if result.get("calendar_note"):
+        print(result["calendar_note"])
     if result.get("model_note"):
         print(result["model_note"])
     if result["waiting_on_bionic"]:
@@ -880,7 +895,7 @@ def _llm_check(settings: Settings, store: Store, *, sample: bool) -> int:
         print("Models the server lists: " + ", ".join(status.models))
     if not status.active:
         print(
-            "\nTo fix: open LM Studio, load a model, and start the local server (Developer tab → Start server).\n"
+            "\nTo fix: open CloseDesk. It opens LM Studio and loads a model by itself, and Settings → Local model says how that stands.\n"
             f"CloseDesk looks at {settings.llm_base_url}. Change it with CONTROLLER_INBOX_LLM_BASE_URL."
         )
         return 1
@@ -976,12 +991,20 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     app.state.mark = _MARKS.get(settings.data_dir)
     if _opened_meanwhile(settings.host, port):
         return 0  # before this one starts reading the new mail beside it
+    # Whether the first set-up is for this person: decided before the mail in the drop folder is read, which would look
+    # like someone who had used CloseDesk already.
+    first_setup.decide(store, settings)
     if startup is not None:
         # Before the automatic sync's first check, so the two don't both start: it waits while this runs.
         job = app.state.job
         job.start(lambda progress: startup(progress, lambda: job.stopping), about={"kind": "startup", "auto": True})
     # Automatic Outlook sync while the dashboard is open (Settings → Sync inbox).
     app.state.start_outlook_sync()
+    # Files put into the drop folder while CloseDesk is open are read by themselves (drop_watch.py).
+    app.state.drop_watch.start()
+    # LM Studio opened, its server started and a model loaded, when the person uses one: no page waits for it.
+    app.state.model_ready.begin()
+    app.state.waiting.go_on()  # questions that waited for the model when CloseDesk was closed
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     # Beside a start's reading, only once that is past what both of them do.
@@ -1097,6 +1120,8 @@ def _run_server(app, *, host: str, port: int) -> None:
         raise
     finally:
         said.removeFilter(keep)
+    if (waiting := getattr(app.state, "waiting", None)) is not None:
+        waiting.close()  # what waits for the model is gone on with the next time CloseDesk opens
     if (writing := getattr(app.state, "answers", None)) is not None:
         writing.stop_all()  # an answer still being written is saved as far as it got
     if not server.started and not server.should_exit:
@@ -1189,11 +1214,12 @@ def _link_stored_mail(settings: Settings, store: Store, job=None, settle: float 
         calendar_events.catch_up_invites(store, settings)
     except Exception:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
-    from controller_inbox import month_end, services, vendor_page
+    from controller_inbox import month_end, services, usual, vendor_page
 
     time.sleep(settle)
     month_end.ready(store, settings, services.board_day(store, settings))  # so the page opens at once the first time too
     vendor_page.index(store, settings)  # and the first email opened has its links to hand
+    usual.ready(store, settings, services.board_day(store, settings))  # and Bills to pay what each vendor usually charges
     from controller_inbox import patterns
 
     patterns.make_ready()  # and the first question asked isn't kept waiting on them

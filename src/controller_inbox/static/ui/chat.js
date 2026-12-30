@@ -1,13 +1,16 @@
 /* Ask CloseDesk, docked beside the reading pane. Answers stream in as newline-delimited JSON events
-   (sources, warning, step, note, delta, revise, check, context, vision, more_time, step_back, reading, mode, error, done) from
+   (sources, warning, step, note, delta, revise, check, context, vision, more_time, step_back, reading, mode, waiting, error, done) from
    POST /chat, the same endpoint and events the classic chat uses. The question is about the open email unless you
-   un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). */
+   un-scope it. An answer is written to its end when the page is left; Stop ends it (waiting.js). A question that
+   needs a model that isn't there yet has what was looked up, and its full answer takes that place later. */
 
-import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim } from "./dom.js";
+import { h, icon, append, replace, toast, plural, reducedMotion, confirmAfterKeys, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, postStream, unanswered } from "./api.js";
 import { formatAnswer, mailHref, fileHref, lookedAt, chatWhen, dayWord } from "./format.js";
-import { asked, questionId, stopWriting, tooLong, watchAnswer } from "./waiting.js";
+import { answerAt, answerCame, asked, firstToTell, inSight, keepPlace, markTold, questionId, savedFor, stopWriting, toldAlready, tooLong, watchAnswer } from "./waiting.js";
+import { modelButton, modelDetails, modelDot, modelLine, notRunning, waitingLine, watchModel } from "./model_state.js";
 import { vendorUrl } from "./vendor.js";
+import { copyText, plainAnswer } from "./copy_answer.js";
 
 const CHAT_KEY = "closedesk-chat-id";
 const OPEN_KEY = "closedesk-ws-chat";
@@ -36,7 +39,7 @@ const store = {
   },
 };
 
-export function createChat({ root, onToggle, visionRead, modelChanged }) {
+export function createChat({ root, onToggle, visionRead, modelChanged, onModel }) {
   let chatId = store.get(CHAT_KEY);
   let turns = [];
   let loaded = false;
@@ -53,6 +56,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   let scope = null; // { id, subject }
   let scopeOff = false;
   let model = { active: false, name: "" };
+  let waitingAll = 0; // questions waiting for the model, in every conversation
+  const letGo = new Set(); // the waiting questions "Don't wait" was pressed for
 
   const title = h("strong", { class: "chat-name" }, "Ask CloseDesk");
   const status = h("small", { class: "chat-status" });
@@ -81,7 +86,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   const send = h("button", { type: "submit", class: "chat-send", title: "Send (Enter)", "aria-label": "Send" }, icon("send"));
   const form = h("form", { class: "chat-form" }, input, send);
   const foot = h("div", { class: "chat-foot" }, scopeBox, suggest, filesBox, form, hint);
-  replace(root, head, h("div", { class: "chat-body" }, log, history), foot);
+  const strip = modelStrip();
+  replace(root, head, strip.el, h("div", { class: "chat-body" }, log, history), foot);
 
   /* ---------- Rendering ---------- */
 
@@ -215,7 +221,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         "div",
         { class: "msg-vision" },
         h("p", null, vision.message),
-        h("button", { type: "button", class: "btn btn-sm", onclick: () => ask(vision.question, about) }, icon("refresh", 14), h("span", null, "Ask again"))
+        h("button", { type: "button", class: "btn btn-sm", onclick: () => ask(vision.question, about, turn) }, icon("refresh", 14), h("span", null, "Ask again"))
       );
     }
     if (vision.state === "reading") return h("div", { class: "msg-vision" }, h("p", { class: "muted" }, vision.message));
@@ -269,7 +275,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         offer.suggest = Number(minutes.value);
         repaint(turn);
         // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
-        ask(offer.question, offer.email_id || null);
+        ask(offer.question, offer.email_id || null, turn);
       } catch (error) {
         offer.failed = true;
         offer.message = error.message;
@@ -321,7 +327,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         repaint(turn);
         free();
         // The same question about the same email, or about all mail (null) if it was: not whatever is open now.
-        ask(offer.question, offer.email_id || null);
+        ask(offer.question, offer.email_id || null, turn);
       } catch (error) {
         free();
         offer.failed = true;
@@ -421,6 +427,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       thinkingEl(turn),
       answer,
       waitingEl(turn),
+      laterEl(turn),
       checksEl(turn.checks),
       turn.context ? h("p", { class: "msg-context" }, turn.context, " ", h("a", { href: "/app/settings", dataset: { nav: "" } }, "Settings")) : null,
       visionEl(turn),
@@ -443,9 +450,274 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
           )
         : null,
       turn.stopped ? h("p", { class: "msg-stopped" }, "Stopped.") : null,
-      turn.pending ? null : sourcesEl(turn)
+      turn.pending ? null : sourcesEl(turn),
+      answerToolsEl(turn)
     );
     return el;
+  }
+
+  /* ---------- The local model, and the answers that wait for it ---------- */
+
+  const theModel = watchModel({
+    open: () => isOpen(),
+    waits: () => waitingAll > 0 || waits(),
+    changed: () => {
+      renderStatus();
+      for (const turn of turns) if (turn.later) drawLater(turn);
+      if (onModel) onModel(theModel.now() && modelDot(theModel.now()), theModel.answered());
+    },
+  });
+
+  /** The line under the chat's name: where the model stands, one button, and more when it is opened. Its parts stay
+   * the same elements, so the keys and what was opened stay as they were while it changes. */
+  function modelStrip() {
+    const dot = h("span", { class: "model-dot", "aria-hidden": "true" });
+    const line = h("span", { class: "model-line" });
+    const summary = h("summary", null, dot, line);
+    const more = h("div", { class: "model-said" });
+    const button = h("button", { type: "button", class: "btn btn-sm", hidden: true, onclick: () => theModel.act(button.dataset.do) });
+    const link = h("a", { class: "btn btn-sm", dataset: { nav: "" }, hidden: true });
+    const problem = h("p", { class: "model-problem", role: "alert" });
+    const spoken = h("p", { class: "sr-only", role: "status" });
+    const el = h("div", { class: "chat-model", hidden: true }, h("details", null, summary, more), button, link, problem, spoken);
+    let before = "";
+
+    function draw(now) {
+      el.hidden = !now;
+      if (!now) return;
+      dot.className = `model-dot ${modelDot(now).dot}`;
+      line.textContent = modelLine(now);
+      replace(more, modelDetails(now).map((text) => h("p", null, text)));
+      const next = modelButton(now);
+      const keys = document.activeElement === button || document.activeElement === link;
+      button.hidden = !next || Boolean(next.href);
+      link.hidden = !next || !next.href;
+      if (next) {
+        const shown = next.href ? link : button;
+        shown.textContent = next.label;
+        if (next.href) link.href = next.href;
+        else button.dataset.do = next.id;
+      }
+      if (theModel.doing()) button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
+      if (keys) (!button.hidden ? button : !link.hidden ? link : summary).focus({ preventScroll: true }); // the button may be gone
+      problem.textContent = theModel.problem();
+      const said = modelLine(now, { percent: false });
+      if (before && before !== said) spoken.textContent = said; // not the first time, and not each percent
+      before = said;
+    }
+    return { el, draw };
+  }
+
+  /** A saved turn as it is shown. ``later``: { id, state } while its full answer is still to come. */
+  function fromSaved(turn) {
+    const later = turn.waiting && typeof turn.waiting === "object" && !letGo.has(turn.waiting.id) ? turn.waiting : null;
+    return { ...turn, pending: false, waiting: "", later };
+  }
+
+  /** A full answer is still to come in the conversation shown. */
+  const waits = () => turns.some((turn) => turn.later && turn.later.state !== "over");
+
+  const laterBoxes = new WeakMap();
+  const lookedFor = new Set(); // the full answers this conversation was looked at again for
+
+  /* Under the answer looked up: why there is no more yet, and that it comes by itself. */
+  function laterEl(turn) {
+    if (!turn.later) return null;
+    const box = h("div", { class: "msg-later" });
+    laterBoxes.set(turn, { box, as: "" });
+    drawLater(turn);
+    return box;
+  }
+
+  function drawLater(turn) {
+    const kept = laterBoxes.get(turn);
+    if (!kept) return;
+    const { id, state, why, again = true } = turn.later;
+    const now = theModel.now();
+    const line = waitingLine(state, now, why);
+    const next = state === "waiting" && notRunning(now) ? modelButton(now) : null;
+    const doing = theModel.doing();
+    const as = JSON.stringify([id, state, line, again, next, doing]);
+    if (as === kept.as) return; // nothing else to say: what is being read or pressed stays
+    kept.as = as;
+    const held = kept.box.contains(document.activeElement) ? document.activeElement.textContent : "";
+    replace(
+      kept.box,
+      h("p", null, line),
+      h(
+        "div",
+        { class: "later-row" },
+        next && next.href ? h("a", { class: "btn btn-sm", href: next.href, dataset: { nav: "" } }, next.label) : null,
+        next && !next.href ? h("button", { type: "button", class: "btn btn-sm", "aria-disabled": doing ? "true" : null, onclick: () => theModel.act(next.id) }, next.label) : null,
+        state === "over" && !again
+          ? null // the email it is about was removed: asking again can't help
+          : state === "over"
+          ? h("button", { type: "button", class: "btn btn-sm", onclick: (event) => event.detail > 1 || askLater(turn) }, icon("refresh", 14), h("span", null, "Ask again"))
+          : h("button", { type: "button", class: "btn btn-sm", onclick: (event) => dontWait(turn, event.currentTarget) }, "Don't wait")
+      )
+    );
+    if (held) ([...kept.box.querySelectorAll(".btn")].find((each) => each.textContent === held) || input).focus({ preventScroll: true });
+  }
+
+  /** The question that waited too long, asked again: about the email it was about, or about all mail (null). */
+  function askLater(turn) {
+    const question = turns[turns.indexOf(turn) - 1];
+    if (!question || waitsForAnother(turn)) return;
+    ask(question.text, turn.later.email_id || null, turn);
+    input.focus({ preventScroll: true });
+  }
+
+  /** One question at a time: said beside the button, which can be pressed again once that answer is done. In the box
+   * the question would lose the email it was about, and what it went on from. */
+  function waitsForAnother(turn) {
+    const wait = busy || turns.some((each) => each.elsewhere);
+    turn.againSaid = wait ? "Another answer is being written. Once it is done, try again." : "";
+    const el = elements.get(turn);
+    const said = el && el.querySelector(".msg-tools-said");
+    if (said) said.textContent = turn.againSaid;
+    return wait;
+  }
+
+  /** The place in the saved conversation of the question ``answer`` is to: one that didn't get there isn't in it. */
+  function placeOf(answer) {
+    const at = turns.indexOf(answer) - 1;
+    if (at < 0) return null;
+    return turns.slice(0, at).filter((turn, n) => !turn.unasked && !(turns[n + 1] && turns[n + 1].unasked)).length;
+  }
+
+  async function dontWait(turn, button) {
+    if (!claim(button)) return;
+    const id = chatId;
+    const token = turn.later.id;
+    try {
+      const reply = await postJSON("/chat/waiting/stop", { id: token });
+      if (reply && reply.stopped) {
+        letGo.add(token);
+        if (turn.later && turn.later.id === token) {
+          turn.later = null;
+          inPlace(() => repaint(turn));
+        }
+        news(id);
+      }
+    } catch (error) {
+      release(button);
+      return toast(inSentence(error, () => "CloseDesk is still waiting with this question. Try again in a moment."), { tone: "error" });
+    }
+    // Not stopped: its full answer was there already, or it was given up.
+    if (id === chatId && loaded) await look(id);
+    if (button.isConnected) release(button);
+    theModel.soon();
+  }
+
+  const inPlace = (change) => keepPlace(log, change);
+
+  /** Put what became of the waiting answers in their place, one by one: the rest of the conversation, an answer being
+   * written below included, isn't drawn again. */
+  function takeLater(saved) {
+    turns.forEach((turn, i) => {
+      if (turn.role !== "assistant" || turn.pending) return;
+      const there = savedFor(saved, turns, i);
+      if (!there) return;
+      const next = fromSaved(there);
+      const was = turn.later;
+      const hidden = there.mode === "safety" && turn.mode !== "safety"; // what it drew on is held since
+      if (next.later && was && next.later.id === was.id && !hidden) {
+        if (next.later.state !== was.state && next.later.state !== "over") {
+          turn.later = { ...was, ...next.later };
+          inPlace(() => drawLater(turn));
+        }
+        if (next.later.state === was.state || next.later.state !== "over") return; // over: drawn with why, and with what would help
+      }
+      if (!next.later && !was && !next.late) return;
+      for (const key of Object.keys(turn)) delete turn[key];
+      Object.assign(turn, next);
+      inPlace(() => repaint(turn));
+      // Seen here: no window says it came. One above or below what is on screen is said (tellAnswered).
+      if (was && !next.later && isOpen() && !document.hidden && inSight(log, elements.get(turn))) markTold(was.id);
+    });
+  }
+
+  /** What /api/state says of the waiting questions: a full answer that came where nobody saw it is said, once. */
+  function tellAnswered(chat) {
+    const { waiting = 0, answered = [] } = chat || {};
+    waitingAll = waiting;
+    theModel.soon();
+    if (document.hidden) return; // nobody would see it: said when the page is looked at again
+    for (const item of answered) {
+      if (toldAlready(item.id)) continue;
+      if (isOpen() && item.chat_id === chatId) {
+        if (!loaded) return;
+        const there = turns.find((turn) => turn.late === item.id);
+        if (!there && !lookedFor.has(item.id)) {
+          lookedFor.add(item.id); // once: its conversation may have been changed since
+          return void look(chatId);
+        }
+        if (!there || inSight(log, elements.get(there))) {
+          markTold(item.id);
+          continue;
+        }
+      }
+      // One at a time, and never in the place of an Undo: the next look around says it.
+      if (document.querySelector("#toasts .toast-action")) return;
+      firstToTell(item.id).then((first) => {
+        if (!first) return;
+        toast(answerCame(item), { action: "Show", onAction: () => showAnswer(item), ms: 12000 });
+      });
+      return;
+    }
+  }
+
+  /** Open the chat at a full answer: its question at the top, the keys on the answer. */
+  async function showAnswer(item) {
+    closeHistory();
+    if (item.chat_id !== chatId) load(item.chat_id);
+    open(false);
+    await ready();
+    if (item.chat_id === chatId && turns.some((turn) => turn.later && turn.later.id === item.id)) await look(chatId);
+    if (!isOpen()) return;
+    const at = item.chat_id === chatId ? answerAt(turns, item) : -1;
+    const el = at < 0 ? null : elements.get(turns[at]);
+    if (!el || !el.isConnected) return input.focus({ preventScroll: true }); // the conversation was deleted since
+    const first = elements.get(turns[at - 1]) || el;
+    log.scrollTop += first.getBoundingClientRect().top - log.getBoundingClientRect().top - 14;
+    el.tabIndex = -1;
+    el.focus({ preventScroll: true });
+  }
+
+  /* ---------- Under a finished answer: Copy and Try again ---------- */
+
+  /** The question an answer is to, and the email it was about ("" for all mail): kept with a saved conversation too.
+   * Null when that isn't known (a conversation from an older version): then it isn't asked again about another one. */
+  function askedFor(turn) {
+    const question = turns[turns.indexOf(turn) - 1];
+    return question && question.role === "user" && question.email_id !== undefined ? question : null;
+  }
+
+  function answerToolsEl(turn) {
+    if (turn.pending || turn.unasked) return null;
+    const question = askedFor(turn);
+    if (!turn.text && !question) return null;
+    const said = h("span", { class: "msg-tools-said", role: "status" }, turn.againSaid || "");
+    const copy = async (event) => {
+      const button = event.currentTarget;
+      const done = await copyText(plainAnswer(turn.text, turn.warning));
+      button.textContent = done ? "Copied" : "Couldn't copy: select the words instead";
+      setTimeout(() => (button.textContent = "Copy"), 2000);
+    };
+    const again = () => {
+      if (waitsForAnother(turn)) return;
+      // About the same email, or about all mail (null) if it was: not whatever is open now.
+      ask(question.text, question.email_id || null, turn);
+      input.focus({ preventScroll: true });
+    };
+    return h(
+      "div",
+      { class: "msg-tools" },
+      turn.text ? h("button", { type: "button", class: "msg-tool", onclick: copy }, "Copy") : null,
+      question && !turn.later ? h("button", { type: "button", class: "msg-tool", onclick: again }, "Try again") : null,
+      said
+    );
   }
 
   const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -459,12 +731,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         h(
           "div",
           { class: "chat-empty" },
-          h("p", { class: "chat-empty-title" }, "Ask about your mail"),
-          h(
-            "p",
-            null,
-            "What's urgent, what needs a reply, or anything from a person or company. With an email open, questions are about that email and its files. Click a [number] in an answer to open what it cites."
-          )
+          h("p", { class: "chat-empty-title" }, "Ask about your mail, files and bills."),
+          h("p", null, "It works on every page: press ", h("kbd", null, "c"), " to open it.")
         )
       );
       return;
@@ -477,10 +745,18 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         elements.set(turn, el);
         if (turn.role !== "user" || !turn.at || dayWord(turn.at) === day) return [el];
         day = dayWord(turn.at);
-        return [h("p", { class: "msg-day" }, chatWhen(turn.at)), el];
+        return [h("p", { class: "msg-day", dataset: { at: turn.at } }, chatWhen(turn.at)), el];
       })
     );
     log.scrollTop = log.scrollHeight;
+  }
+
+  /** The page is left open over midnight: "Today" above yesterday's question becomes "Yesterday". */
+  function sayDays() {
+    for (const line of log.querySelectorAll(".msg-day")) {
+      const said = chatWhen(line.dataset.at);
+      if (line.textContent !== said) line.textContent = said;
+    }
   }
 
   function renderScope() {
@@ -497,14 +773,44 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
           )
         : h("span", { class: "scope-all" }, "Asking about all your mail")
     );
-    const asks = current
-      ? [["Summarize this email", "Summarize this email and its attachments"], ["What does it need from me?", "What does this email need from me?"]]
-      : [["What's urgent today?", "What's urgent today?"], ["Needs a reply", "What needs a reply from me?"], ["Approvals", "Anything waiting for my approval?"]];
+    drawStarters(current);
+    input.placeholder = current ? "Ask about this email…" : "Ask about your mail…";
+  }
+
+  /* ---------- First questions ---------- */
+
+  // Shown until CloseDesk has said which fit the page and the mail (starters.py), and when it doesn't.
+  const ALWAYS = [["What's urgent today?", "What's urgent today?"], ["Needs a reply", "What needs a reply from me?"], ["Approvals", "Anything waiting for my approval?"]];
+  const ALWAYS_EMAIL = [["Summarize this email", "Summarize this email and its attachments"], ["What does it need from me?", "What does this email need from me?"]];
+  let startersFor = null; // the page or email the questions shown are for
+  let startersRound = 0;
+
+  function showStarters(asks) {
+    // Drawn again only when they differ, and the keys stay on the one they were on.
+    if ([...suggest.children].map((button) => button.textContent).join("\n") === asks.map(([label]) => label).join("\n")) return;
+    const held = suggest.contains(document.activeElement);
+    const was = held && document.activeElement.textContent;
     replace(
       suggest,
       asks.map(([label, question]) => h("button", { type: "button", class: "chip-btn", onclick: () => ask(question) }, label))
     );
-    input.placeholder = current ? "Ask about this email…" : "Ask about your mail…";
+    if (held) ([...suggest.children].find((button) => button.textContent === was) || suggest.firstElementChild || input).focus({ preventScroll: true });
+  }
+
+  /** The questions for the email in scope, or else the page on screen; asked for only while the chat is open. */
+  async function drawStarters(email) {
+    const view = location.pathname.split("/")[2] || "today";
+    const place = email ? `email ${email.id}` : `page ${view}`;
+    if (place !== startersFor) showStarters(email ? ALWAYS_EMAIL : ALWAYS);
+    startersFor = place;
+    const mine = ++startersRound;
+    if (root.hidden) return;
+    try {
+      const found = await getJSON(`/api/chat/starters?view=${encodeURIComponent(view)}&email_id=${encodeURIComponent(email ? email.id : "")}`);
+      if (mine === startersRound && found.length) showStarters(found.map((each) => [each.label, each.question]));
+    } catch (error) {
+      /* those shown stay */
+    }
   }
 
   /* The files added to this conversation (in the classic chat): every answer here reads them, so they are named. */
@@ -574,6 +880,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   }
 
   function renderStatus() {
+    const now = theModel.now();
+    strip.draw(now);
+    status.hidden = Boolean(now); // the line below the name says it
     status.textContent = model.active ? `Answers from ${model.name} ${model.where || "on this computer"}` : "No local model: answers come from looking things up";
   }
 
@@ -669,12 +978,13 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
    * conversation is looked at again until the answer is there. */
   function show(saved) {
     remember(saved.id);
-    turns = saved.turns.map((turn) => ({ ...turn, pending: false }));
+    turns = saved.turns.map(fromSaved);
     files = saved.files || [];
     title.textContent = saved.title || "Ask CloseDesk";
     if (stillAnswering(saved)) turns.push({ role: "assistant", text: "", pending: true, elsewhere: true, progress: { state: "elsewhere" } });
-    if (saved.answering) lookLater(saved.id, LOOK_AGAIN_MS);
-    else if (asked.get() === saved.id) asked.set(null); // the answer this tab asked for, before the page was loaded again
+    if (saved.answering || waits()) lookLater(saved.id, LOOK_AGAIN_MS);
+    if (waits()) theModel.soon();
+    if (!saved.answering && asked.get() === saved.id) asked.set(null); // the answer this tab asked for, before the page was loaded again
   }
 
   /** Stop the answer being written in the conversation shown, asked in another window or before the page was loaded
@@ -699,22 +1009,32 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   /** This page writes an answer in the conversation shown, or reloads the model for it: nothing is drawn over it. */
   const atWork = () => busy && (!live || live.turns === turns);
 
-  /** Look at the conversation shown again, and draw it when something was added to it elsewhere. */
+  /** Look at the conversation shown again, and draw it when something was added to it elsewhere. A full answer that
+   * was waited for is put in its place, also while the next one is being written. */
   async function look(id) {
-    if (id !== chatId || atWork()) return;
+    const waited = waits();
+    if (id !== chatId || (atWork() && !waited)) return;
+    if (waited && !isOpen() && !turns.some((turn) => turn.elsewhere)) return; // looked at again when the chat is opened
     const mine = ++loadRound;
     clearTimeout(lookTimer);
     let saved = null;
     try {
       saved = await getJSON(`/chats/${encodeURIComponent(id)}`);
     } catch (error) {
-      if (mine === loadRound && unanswered(error)) lookLater(id, LOOK_AGAIN_MS * 4);
+      if (mine === loadRound && (unanswered(error) || (waited && error.status !== 404))) lookLater(id, LOOK_AGAIN_MS * 4);
       return;
     }
-    if (mine !== loadRound || id !== chatId || atWork()) return;
+    if (mine !== loadRound || id !== chatId) return;
+    if (waited) takeLater(saved);
+    if (atWork()) {
+      if (waits()) lookLater(id, LOOK_AGAIN_MS);
+      return;
+    }
     const own = turns.filter((turn) => !turn.elsewhere).length;
     const same = own === saved.turns.length && files.length === saved.files.length && stillAnswering(saved) === own < turns.length;
     if (same && saved.answering) return lookLater(id, LOOK_AGAIN_MS); // nothing new yet
+    // What waited is in its place already. More here than saved: a question that didn't get there, and says so.
+    if (waited && (same || own > saved.turns.length)) return waits() ? lookLater(id, LOOK_AGAIN_MS) : undefined;
     const top = nearBottom() ? null : log.scrollTop;
     // "Not sent yet: the answer above is still being written": not any more.
     if (!stillAnswering(saved) && turns.some((turn) => turn.elsewhere)) hint.textContent = HINT;
@@ -741,6 +1061,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         files = live.files;
         remember(id);
         title.textContent = live.title;
+        if (waits()) lookLater(id, 0);
       } else {
         try {
           const saved = await getJSON(`/chats/${encodeURIComponent(id)}`);
@@ -797,10 +1118,12 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     else notYet();
   }
 
-  async function ask(question, emailId) {
+  /** ``again``: the answer whose question is asked again. It goes on from what stood above that one, not from the last. */
+  async function ask(question, emailId, again) {
     question = (question || "").trim();
     if (!question) return;
     if (busy) return hold(question); // asked from somewhere else in CloseDesk meanwhile (Quick find, an email)
+    const place = again ? placeOf(again) : null;
     open(false);
     closeHistory();
     setBusy(true);
@@ -815,10 +1138,11 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     clearTimeout(lookTimer);
     // null: about all mail, whatever is open; none given: the email in scope.
     const about = emailId === null ? null : emailId || (scope && !scopeOff ? scope.id : null);
-    turns.push({ role: "user", text: question, at: new Date().toISOString() });
+    turns.push({ role: "user", text: question, email_id: about || "", at: new Date().toISOString() });
     const answer = { role: "assistant", text: "", sources: [], steps: [], notes: [], pending: true };
     turns.push(answer);
     const talk = (live = { id: chatId, title: title.textContent, turns, files });
+    if (waits()) lookLater(chatId, LOOK_AGAIN_MS); // an earlier question's full answer can come meanwhile
     const onScreen = () => talk.turns === turns; // not while another conversation is looked at: the answer goes on
     renderLog();
     let frame = 0;
@@ -842,7 +1166,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     try {
       await postStream(
         "/chat",
-        { message: question, chat_id: chatId, email_id: about, ask: questionNo },
+        { message: question, chat_id: chatId, email_id: about, ask: questionNo, again: place },
         (event) => {
           switch (event.type) {
             case "chat":
@@ -914,6 +1238,10 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
               answer.mode = event.mode;
               answer.note = event.note || "";
               break;
+            case "waiting":
+              answer.later = { id: event.id, state: "waiting", email_id: about };
+              theModel.look();
+              break;
             case "error":
               answer.text = (answer.text ? answer.text + "\n\n" : "") + event.text;
               break;
@@ -951,8 +1279,11 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       if (chatId) look(chatId);
       return;
     }
-    if (failed && !taken) giveBack(talk.id, question);
-    if (!answer.text && !answer.stopped) answer.text = "I didn't get an answer. Try asking another way.";
+    if (failed && !taken) {
+      answer.unasked = true; // the question is back in the box: nothing to copy or ask again
+      giveBack(talk.id, question);
+    }
+    if (!answer.text && !answer.stopped && !answer.later) answer.text = "I didn't get an answer. Try asking another way.";
     news(talk.id);
     if (onScreen()) {
       const pinned = nearBottom();
@@ -963,6 +1294,9 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     if (missed && chatId) {
       missed = false;
       look(chatId);
+    } else if (waits()) {
+      lookLater(chatId, LOOK_AGAIN_MS);
+      theModel.soon();
     }
   }
 
@@ -1114,6 +1448,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     if (!loaded && !loading) load(chatId);
     if (root.hidden) {
       root.hidden = false;
+      theModel.look();
+      if (loaded && waits()) look(chatId);
       document.documentElement.dataset.chat = "open";
       store.set(OPEN_KEY, "open");
       if (!reducedMotion()) {
@@ -1121,6 +1457,8 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
         setTimeout(() => root.classList.remove("entering"), 200);
       }
       onToggle(true);
+      grow(); // out of sight, the box had no height to go by
+      drawStarters(scope && !scopeOff ? scope : null);
     }
     if (focus) input.focus({ preventScroll: true });
   }
@@ -1151,6 +1489,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
   send.addEventListener("click", (event) => event.detail > 1 && event.preventDefault());
   const grow = () => {
     input.style.height = "auto";
+    if (!input.scrollHeight) return; // out of sight: the height it has by itself
     input.style.height = `${Math.min(input.scrollHeight, 160)}px`;
   };
   input.addEventListener("input", () => {
@@ -1192,6 +1531,7 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
     root.hidden = false;
     load(chatId);
     onToggle(true); // its button says it's open
+    drawStarters(null);
   }
 
   return {
@@ -1213,6 +1553,12 @@ export function createChat({ root, onToggle, visionRead, modelChanged }) {
       model = next || model;
       renderStatus();
     },
+    lookAtModel: () => theModel.look(),
+    modelTold: (view) => theModel.told(view),
+    model: theModel,
+    modelKnown: () => Boolean(theModel.now()),
+    tellAnswered,
+    sayDays,
     /** ``text`` goes in front of what is typed already, in place of what was put there before. */
     prefill(text) {
       open();

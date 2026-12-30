@@ -267,6 +267,33 @@ def test_mail_held_while_the_overnight_reading_runs_isnt_read_later_in_the_batch
     assert len(reader.seen) > 3 and later not in reader.seen
 
 
+def test_an_email_that_cant_be_checked_for_held_mail_is_left_and_the_night_reads_the_others(loaded, settings, monkeypatch):
+    """One such email ended every night's reading, and no email after it was ever read."""
+    from controller_inbox import fraud, tools
+    from controller_inbox.local_llm import ReaderStats
+
+    waiting = overnight.waiting_for_reading(loaded, 50)
+    odd, real = waiting[1].id, fraud._held_in
+
+    def held_in(store, email, near=None):
+        if email.id == odd:
+            raise RuntimeError("no reading of this one")
+        return real(store, email, near)
+
+    class Reader:
+        model, stopped, stats = "fake", False, ReaderStats()
+        seen: list[str] = []
+
+        def read(self, packet):
+            self.seen.append(packet["email_id"])
+
+    monkeypatch.setattr(fraud, "_held_in", held_in)
+    assert {packet["email_id"] for packet in tools.prepare_queue(loaded, limit=50)["packets"]} == {email.id for email in waiting} - {odd}
+    reader = Reader()
+    overnight.read_queue(loaded, settings, reader=reader, limit=50)
+    assert odd not in reader.seen and len(reader.seen) == len(waiting) - 1
+
+
 def test_the_answer_check_doesnt_count_its_text_as_read(loaded, settings):
     # The model is given only its header, so a figure only its text holds is no figure the model read.
     ws = agent.Workspace(loaded, settings, [loaded.get_email("demo-inv-10482"), loaded.get_email(HELD)], question="how much is the Apex wire?")

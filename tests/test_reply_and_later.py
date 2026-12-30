@@ -9,16 +9,17 @@ import pytest
 
 from controller_inbox import assistant, later
 from controller_inbox.assistant import draft_reply
-from controller_inbox.models import RawMessage
+from controller_inbox.demo import make_pdf
+from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 
 NOW = datetime(2026, 12, 23, 15, 0, tzinfo=timezone.utc)
 TODAY = date(2026, 12, 23)
 
 
-def _mail(store, settings, mid, subject, body, sender="maya@tazco.example", name="Maya Chen", days=2, **kw):
+def _mail(store, settings, mid, subject, body, sender="maya@tazco.example", name="Maya Chen", days=2, files=(), **kw):
     raw = RawMessage(id=mid, subject=subject, sender_name=name, sender_email=sender, received_at=NOW - timedelta(days=days),
-                     body_text=body, body_preview="", has_attachments=False, attachments=[], **kw)
+                     body_text=body, body_preview="", has_attachments=bool(files), attachments=list(files), **kw)
     return process_message(raw, store, settings, now=NOW)
 
 
@@ -266,3 +267,67 @@ def test_an_earlier_day_said_in_a_sentence_brings_the_bill_back(settings, store,
     _put_away_bill(store, settings)
     _follow(store, settings, body)
     assert not store.later_day("bill")
+
+
+ATTACHED = "Please find attached our invoice INV-7731 for $1,980.00, due December 14."
+
+
+def _flagged_bill(store, settings, *flags, body=ATTACHED):
+    _mail(store, settings, "b", "Invoice INV-7731", body, sender="ap@harbor.example", name="Harbor Packaging")
+    email = store.get_email("b")
+    email.flags = [flag for flag in email.flags if flag != "missing_attachment"] + list(flags)
+    return email
+
+
+def test_the_starter_reply_asks_for_the_file_that_did_not_come(settings, store):
+    """It said the invoice was received and in the queue, under a task to ask for it."""
+    _mail(store, settings, "m", "Invoice attached", ATTACHED, sender="ap@harbor.example", name="Harbor Packaging")
+    assert "missing_attachment" in store.get_email("m").flags
+    text = _draft(store, settings, "m")["text"]
+    assert "Could you send it again?" in text and "received" not in text and "queue" not in text
+
+
+def test_the_starter_reply_to_a_possible_duplicate_promises_nothing(settings, store):
+    text = assistant.template_reply(_flagged_bill(store, settings, "duplicate_invoice"))
+    assert "INV-7731" in text and "another copy" in text and "queue" not in text
+
+
+def test_the_starter_reply_to_the_file_they_were_asked_for_does_not_ask_whether_it_is_a_copy(settings, store):
+    """The only other email with the number was the one that came without its file."""
+    who = {"sender": "ap@harbor.example", "name": "Harbor Packaging", "conversation_id": "c1"}
+    _mail(store, settings, "m1", "Invoice INV-7731", ATTACHED, **who)
+    paper = make_pdf([["Harbor Packaging", "INVOICE", "Invoice number: INV-7731", "Amount due: $1,980.00", "Due date: December 14, 2026"]])
+    _mail(store, settings, "m2", "RE: Invoice INV-7731", "Sorry about that. Here is the invoice.", days=1, **who,
+          files=[RawAttachment(id="f", filename="INV-7731.pdf", content_type="application/pdf", size_bytes=len(paper), content=paper)])
+    assert "missing_attachment" in store.get_email("m1").flags and "duplicate_invoice" in store.get_email("m2").flags
+    text = _draft(store, settings, "m2")["text"]
+    assert "we've received invoice INV-7731" in text and "another copy" not in text
+
+
+def test_the_starter_reply_to_a_copy_goes_by_your_answer(settings, store):
+    from controller_inbox import same_bill
+
+    body = "Invoice number: Z-100\nAmount due: $50.00\nDue date: October 5, 2026"
+    for id in ("z1", "z2"):
+        _mail(store, settings, id, "Invoice Z-100", body, sender="ap@harbor.example", name="Harbor Packaging")
+    asks = "Is this another copy of the same bill, or a new one?"
+    assert asks in _draft(store, settings, "z2")["text"]
+    assert same_bill.answer(store, settings, "z2", "same") == "copy-closed"
+    text = _draft(store, settings, "z2")["text"]
+    assert asks not in text and "We already have one with invoice number Z-100, and took this as another copy of it." in text
+
+
+def test_the_starter_reply_to_any_other_bill_is_as_before(settings, store):
+    text = assistant.template_reply(_flagged_bill(store, settings))
+    assert "we've received invoice INV-7731 and it's in the queue" in text
+
+
+@pytest.mark.parametrize("flag", ["missing_attachment", "duplicate_invoice"])
+def test_a_caution_still_comes_before_the_file_or_the_duplicate(settings, store, flag):
+    text = assistant.template_reply(_flagged_bill(store, settings, flag), careful=True)
+    assert "Thanks. We have your email and will come back to you." in text
+
+
+def test_held_mail_that_says_something_is_attached_still_gets_the_phone_advice(settings, store):
+    email = _flagged_bill(store, settings, "missing_attachment", "fraud_risk")
+    assert draft_reply(settings, email, store=store)["text"] == assistant.FRAUD_REPLY

@@ -30,10 +30,10 @@ from decimal import Decimal
 from itertools import zip_longest
 from pathlib import Path
 
-from controller_inbox import answer_check, documents, file_kinds, memo, money, semantic, table_lookup, table_query
+from controller_inbox import answer_check, documents, file_kinds, memo, money, semantic, table_lookup, table_query, trouble
 from controller_inbox.config import Settings
 from controller_inbox.actions import marked_fraud
-from controller_inbox.fraud import HELD_FILE, as_model_reads, attachments_locked, caution_for_model, drew_on_held, held_among, left_out_held, named_for_model, says_held_words, subject_for_model
+from controller_inbox.fraud import HELD_FILE, UNCHECKED_FILE, attachments_locked, caution_for_model, drew_on_held, for_an_answer, held_among, left_out_held, named_for_model, says_held_words, subject_for_model
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store
@@ -419,7 +419,7 @@ class Workspace:
 
     def __post_init__(self) -> None:
         # Each email as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads).
-        self.sources[:] = [as_model_reads(self.store, email) for email in self.sources]
+        self.sources[:] = [for_an_answer(self.store, email) for email in self.sources]
         # The emails in the prompt, plus those the model opens with a tool: the only ones it may write notes on.
         # Held mail is never read, so it is never among them.
         self.opened |= {email.id for email in self.sources if not attachments_locked(email)}
@@ -432,16 +432,16 @@ class Workspace:
 
     def turned_held(self) -> bool:
         """Whether an email the model has read, or is about to be given, has been held or reported since the question
-        was asked. Not one that was given without its held mail from the start."""
+        was asked. One that was given without its held mail from the start counts only when it is held itself."""
         without = {email.id for email in self.sources if left_out_held(email)}
         ids = [one for one in self.opened | self.drew_on | {email.id for email in self.sources if not attachments_locked(email)} if one not in without and one != "calendar" and not one.startswith("chat-")]
-        return bool(ids) and bool(held_among(self.store, ids))
+        return bool(ids) and bool(held_among(self.store, ids)) or any(attachments_locked(email) for email in self.store.get_emails(list(without), brief=True).values())
 
     def number(self, email: EmailRecord) -> int:
         for index, item in enumerate(self.sources, start=1):
             if item.id == email.id:
                 return index
-        self.sources.append(as_model_reads(self.store, email))
+        self.sources.append(for_an_answer(self.store, email))
         return len(self.sources)
 
     def email(self, ref) -> EmailRecord | None:
@@ -1088,8 +1088,18 @@ def file_matches(email: EmailRecord, question: str, *, limit: int = 3, outline: 
     with ``invitations=False`` (the meeting is said already) it is left out."""
     if attachments_locked(email):
         return ["Files are locked: this email is flagged as possible payment fraud."] if email.attachments else []
+    try:
+        return _file_matches(email, question, limit, outline, tz, invitations)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)  # the other emails of the answer still say theirs
+        return ["CloseDesk couldn't go through its files: open the email to check"]
+
+
+def _file_matches(email: EmailRecord, question: str, limit: int, outline: bool, tz, invitations: bool) -> list[str]:
     lines, matched = [], False
-    for att in email.attachments:
+    shut = _kept_shut(email.attachments)
+    files = [att for att in email.attachments if att.extracted_text not in (HELD_FILE, UNCHECKED_FILE)]
+    for att in files:
         if is_invitation(att):
             if invitations and (said := invitation_line(att, tz)):
                 lines.append(f"{att.filename}: {said}")
@@ -1105,7 +1115,7 @@ def file_matches(email: EmailRecord, question: str, *, limit: int = 3, outline: 
             lines.append(f"{att.filename} · {part.label}: {snippet}")
             matched = True
     if not matched and outline:
-        for att in email.attachments[:4]:
+        for att in files[:4]:
             text = att.extracted_text or ""
             if text.strip() and not is_invitation(att):
                 parts = documents.split_parts(text)
@@ -1113,7 +1123,17 @@ def file_matches(email: EmailRecord, question: str, *, limit: int = 3, outline: 
                     lines.append(f"{att.filename}: {parts[0].label}: {_snippet(parts[0].text, [])}")
                 else:
                     lines.append(f"{att.filename}: " + " / ".join(documents.outline(text, limit=4)))
-    return lines[: limit * 2]
+    return lines[: limit * 2] + shut
+
+
+def _kept_shut(files: list[AttachmentRecord]) -> list[str]:
+    """A line for the files whose text was taken out before the answer (``fraud.as_chat_reads``), and why."""
+    lines = []
+    for text, why in ((HELD_FILE, "not read here: from an email held as possible payment fraud"), (UNCHECKED_FILE, "not read here until it is checked for payment fraud")):
+        names = [att.filename for att in files if att.extracted_text == text]
+        if names:
+            lines.append(f"{', '.join(names[:4])}{f' and {len(names) - 4} more' if len(names) > 4 else ''}: {why}")
+    return lines
 
 
 def _snippet(text: str, words: list[str], width: int = 180) -> str:
@@ -1493,7 +1513,7 @@ def related_lines(ws: Workspace, email: EmailRecord) -> str:
         if other.id in found["new_domains"]:
             warn += " — Warning: this sender's domain is new to the conversation; check it is who it claims"
         who = f"{other.sender_name} <{other.sender_email}>" if other.sender_name and other.sender_email else other.sender_name or other.sender_email or "(no address)"
-        return f"[{ws.number(other)}] {when_local(other.received_at, _zone(ws))} · {who} · “{subject_for_model(as_model_reads(ws.store, other))}” ({why}){warn}"
+        return f"[{ws.number(other)}] {when_local(other.received_at, _zone(ws))} · {who} · “{subject_for_model(for_an_answer(ws.store, other))}” ({why}){warn}"
 
     # The conversation's emails nearest the one open, not its oldest: the window ``related`` gives is centred on it.
     thread = [other for other in found["thread"] if other.id != email.id]

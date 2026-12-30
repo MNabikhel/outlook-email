@@ -358,7 +358,7 @@ def test_an_index_that_stopped_says_so_and_one_with_nothing_new_too(store, setti
         closed.setattr(semantic.httpx, "post", refuse)
         job = _index_from_settings(client, app)
     assert job["state"] == "error" and job["about"] == {"kind": "index"}
-    assert job["error"].startswith("the search model stopped answering. Check that LM Studio's server is running")
+    assert job["error"].startswith("the search model stopped answering. Check the model in Settings → Local model")
     assert "Indexing stopped." in client.get("/").text and "Indexed for search" not in client.get("/").text
     assert _index_from_settings(client, app)["result"]["indexed"] > 0
     assert "file sections added" in client.get("/").text
@@ -497,3 +497,24 @@ def test_a_vector_made_of_mail_held_meanwhile_isnt_kept(store, settings, mail, s
     monkeypatch.setattr(semantic.httpx, "post", post)
     semantic.index_mail(store, settings, emails=[store.get_email(budget.id)])
     assert not store.embedding_keys(MODEL, email_id=budget.id)
+
+
+def test_an_email_that_cant_be_checked_for_held_mail_leaves_the_others_to_index_and_count(settings, loaded, server, monkeypatch):
+    """One such email stopped the index of all the mail, and Settings with it. What it says never goes to the model."""
+    from controller_inbox import fraud
+
+    settings.llm = True
+    odd = next(email for email in loaded.list_emails(limit=-1) if not fraud.attachments_locked(email) and email.body_text)
+    real = fraud._held_in
+
+    def held_in(store, email, near=None):
+        if email.id == odd.id:
+            raise RuntimeError("no reading of this one")
+        return real(store, email, near)
+
+    before = semantic.coverage(loaded, settings)
+    monkeypatch.setattr(fraud, "_held_in", held_in)
+    assert semantic.index_mail(loaded, settings) > 0
+    after = semantic.coverage(loaded, settings)
+    assert after["emails"] == after["emails_done"] == before["emails"] - 1
+    assert not any(odd.body_text.strip()[:60] in text for text in server.inputs)

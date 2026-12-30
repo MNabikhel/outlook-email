@@ -58,6 +58,8 @@ def empty_site(settings, store):
 @pytest.mark.parametrize("path", ["/app", "/app/settings", "/", "/settings"])
 def test_loading_the_sample_keeps_the_keys_on_the_page(empty_site, page, path):
     page.goto(empty_site + path)
+    if path == "/app/settings":
+        page.click(".set-fold > summary")
     button = page.get_by_role("button", name="Load sample mailbox").first
     button.wait_for()
     page.wait_for_load_state("networkidle")
@@ -68,7 +70,7 @@ def test_loading_the_sample_keeps_the_keys_on_the_page(empty_site, page, path):
     page.wait_for_function(KEYS_PLACED)
 
 
-@pytest.mark.parametrize("path, name", [("/settings", "Process new mail"), ("/digest", "Rebuild today's digest"), ("/coding", "Check invoices again")])
+@pytest.mark.parametrize("path, name", [("/settings", "Process new mail"), ("/digest", "Write today's digest"), ("/coding", "Check invoices again")])
 def test_a_button_that_loads_the_page_again_keeps_the_keys_on_it(site, page, path, name):
     page.goto(site + path)
     button = page.get_by_role("button", name=name).first

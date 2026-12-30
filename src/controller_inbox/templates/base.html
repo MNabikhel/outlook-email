@@ -25,7 +25,7 @@
   {# Without scripts, a button that only a script answers would do nothing. #}
   <noscript><style>[data-action], #chat-toggle { display: none !important; }</style></noscript>
 </head>
-<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% if page in ('home', 'important', 'informational', 'reference', 'inbox', 'actions', 'later', 'bills', 'coding', 'fraud', 'attachments') and not email %} data-mail="{{ mail_mark() }}"{% endif %}{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
+<body{% if email is defined and email %} data-email-id="{{ email.id }}"{% endif %}{% if request.method == 'GET' and today %} data-day="{{ today }}"{% if page in ('home', 'important', 'informational', 'reference', 'inbox', 'actions', 'later', 'bills', 'coding', 'fraud', 'attachments') and not email and (page != 'home' or counts.emails) %} data-mail="{{ mail_mark() }}"{% endif %}{% endif %}{% if display_tz %} data-tz="{{ display_tz.key }}"{% endif %}{% if notice %} data-said="{{ notice }}"{% endif %}>
   <div class="shell">
     <a class="skip" href="#main">Skip to the page</a>
     <aside class="rail">
@@ -36,6 +36,9 @@
           <em>Focus digest</em>
         </span>
       </a>
+      <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
+      {# In a low window the lines at the foot are out of sight: one that needs a look is said up here too. #}
+      {% for line in standing if line.state == 'trouble' %}<a class="workspace-link" href="/settings#standing">{{ line.label }} needs a look →</a>{% endfor %}
       <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="rail-nav rail-info" hidden>Menu</button>
       <nav id="rail-nav" aria-label="Main">
         <a href="/" class="{{ 'on' if page == 'home' else '' }}" data-icon="today">Today</a>
@@ -57,18 +60,22 @@
         <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}" data-icon="settings">Settings</a>
       </nav>
       <div class="rail-foot" id="rail-info">
-        <a class="model-chip {{ 'on' if model.active else 'off' }}" href="/settings" title="{{ model.describe() }}">
-          <span>Local model</span>
-          <b>{{ model.model if model.active else ('off' if model.mode == 'off' else 'not running') }}</b>
-        </a>
+        {# What is connected, in the same words as the workspace's side bar (connections.py). #}
+        <div class="stand-box" role="group" aria-label="What is connected">
+          {% for line in standing %}
+          <a class="model-chip stand {{ line.state }}" href="{{ {'mail': '/settings#outlook', 'calendar': '/app/settings#set-calendar', 'model': '/settings#local-model'}[line.id] }}" title="{{ line.said }}">
+            <span>{{ line.label }}</span>
+            <b>{{ line.word }}</b>
+          </a>
+          {% endfor %}
+        </div>
         {% if finance %}
         <div class="close-chip">
           <span>Days to month-end</span>
           <b>{{ days_to_close }}</b>
         </div>
         {% endif %}
-        <p class="mode">{{ 'Outlook connected' if outlook_connected else 'Drop folder' }}{{ ' · sample mailbox' if is_sample else '' }}</p>
-        <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
+        {% if is_sample %}<p class="mode">Sample mailbox</p>{% endif %}
         {% if closedesk is defined %}
         {# Not on the page that says CloseDesk is updating: nothing offers the update that runs. #}
         <p class="mode">{% if closedesk.newer and not updating %}<a href="/settings#update">Update ready</a> · {% endif %}{{ closedesk.label }}</p>
@@ -106,6 +113,7 @@
           <a class="kpi-link {{ 'hot' if counts.fraud_alerts else '' }}" href="/fraud"><span>Held for fraud</span><b>{{ counts.fraud_alerts }}</b></a>
         </div>
       </header>
+      {% if is_sample %}<p class="muted" id="sample-note">This is invented sample mail, on the sample's own day. <a href="/app/setup">Use your own mail</a></p>{% endif %}
       {% for warning in folder_warnings | default([]) %}<p class="notice folder-warning" role="alert">{{ warning }}</p>{% endfor %}
       {# A page that goes back to the section that was changed says so there, in sight (settings.html). #}
       {% set shortcut_new = shortcut_note() if shortcut_note is defined else "" %}
@@ -130,6 +138,7 @@
   {% include "_chat.html" %}
   <div class="toast" id="toast" role="status" hidden></div>
   {% include "_scripts.html" %}
+  {% block after_scripts %}{% endblock %}
   {# Each time CloseDesk opens, its first page asks whether to update when a newer version is out (static/ui/update_ask.js). #}
   <script type="module">import { askOnOpening } from "/static/ui/update_ask.js"; askOnOpening();</script>
 </body>

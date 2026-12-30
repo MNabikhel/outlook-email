@@ -4,6 +4,7 @@
   --paper: #f6f4ef;
   --card: #fffefa;
   --line: #e4dccb;
+  --edge: #c4b99f; /* the edge of a button with no fill: firmer than a card's */
   --field-edge: #7f8997; /* fields: 3:1, where card lines stay faint */
   --navy: #1b365d;
   --navy-2: #12243f;
@@ -20,6 +21,7 @@
   --danger-line: #e2b8bf;
   --warn: #8a6400;
   --warn-soft: #f9f1dc;
+  --warn-line: #dcc78f;
   --imp-critical: #b3122b;
   --imp-high: #a87800; /* the row edge */
   --imp-high-fill: #d6a31f; /* the High pill and the due-today tag, with dark words */
@@ -45,7 +47,7 @@
    data-colors on <html>, so the page never paints in the other colors first. */
 :root[data-colors="color-blind"] {
   --imp-critical: #921f3a; --danger: #761630; --danger-deep: #5c0f24; --danger-soft: #fbedf0; --danger-line: #ebbcc6;
-  --imp-high: #aa7a00; --warn: #806c00; --warn-soft: #fcf5e0;
+  --imp-high: #aa7a00; --warn: #806c00; --warn-soft: #fcf5e0; --warn-line: #d9cc92;
   --green: #0b738a; --ok-soft: #eaf5f7; --ok-line: #b3dbe4;
   --dot-on: #48e0cf;
 }
@@ -58,12 +60,15 @@
 html, body { margin: 0; background: var(--paper); color: var(--ink); font-family: var(--sans); font-size: calc(16px * var(--size)); }
 /* A subject that is one long file name ("Emailing: Statement_of_account_….pdf") breaks to fit a phone. */
 h1, h2, h3, .subj, .stack li a, .stack li p, .actions li > div { overflow-wrap: anywhere; }
+/* The least any text is: a browser's own <small> in a 14px list came out under 12px. */
+small { font-size: calc(13.5px * var(--size)); }
+table.mail small { font-size: calc(12.5px * var(--size)); line-height: 1.3; }
 a { color: var(--navy); text-decoration: none; text-underline-offset: 3px; }
 a:hover { text-decoration: underline; }
 code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 
 :focus-visible { outline: 2px solid var(--navy); outline-offset: 3px; }
-.rail :focus-visible, .panel.alert :focus-visible, .toast :focus-visible, .chat-head :focus-visible { outline-color: #fff; }
+.rail :focus-visible, .panel.alert :focus-visible, .warn-box :focus-visible, .msg-warn :focus-visible, .toast :focus-visible, .chat-head :focus-visible { outline-color: #fff; }
 .ic { flex: none; }
 /* For the keys: past the menu to the page. In sight only while it has them. */
 .skip { position: absolute; left: -999em; z-index: 80; background: #fff; padding: 8px 12px; border: 1px solid var(--navy); border-radius: 8px; }
@@ -77,7 +82,7 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
   font-family: var(--serif); font-weight: 700; color: #e6c57a;
 }
 .brand strong { display: block; font-family: var(--serif); font-size: calc(21px * var(--size)); }
-.brand em { display: block; font-style: normal; font-size: calc(12px * var(--size)); letter-spacing: 0.12em; text-transform: uppercase; color: #b7c4d6; }
+.brand em { display: block; font-style: normal; font-size: calc(12.5px * var(--size)); letter-spacing: 0.12em; text-transform: uppercase; color: #b7c4d6; }
 .menu-toggle { display: none; }
 .rail nav { display: flex; flex-direction: column; gap: 3px; }
 .rail nav a { display: flex; align-items: center; gap: 12px; font-size: calc(14px * var(--size)); color: #d8e0eb; padding: 10px 12px; border-radius: 7px; }
@@ -85,11 +90,11 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 .rail nav a:hover { background: #1d3554; text-decoration: none; color: #fff; }
 .rail nav a.on { background: #284367; color: #fff; font-weight: 600; }
 .rail nav a.on .ic { color: #f1cc7d; }
-.nav-label { font-size: calc(12px * var(--size)); font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: #a0b1c8; margin: 20px 12px 5px; }
+.nav-label { font-size: calc(12.5px * var(--size)); font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: #a0b1c8; margin: 20px 12px 5px; }
 .rail nav a i { margin-left: auto; font-style: normal; font-size: calc(13px * var(--size)); font-variant-numeric: tabular-nums; color: #b5c6d8; }
 .rail-foot { margin-top: auto; }
 .close-chip { background: #1b365d; border: 1px solid #34527a; padding: 12px; }
-.close-chip span { display: block; font-size: calc(12px * var(--size)); letter-spacing: 0.06em; text-transform: uppercase; color: #c9d0c4; }
+.close-chip span { display: block; font-size: calc(12.5px * var(--size)); letter-spacing: 0.06em; text-transform: uppercase; color: #c9d0c4; }
 .close-chip b { font-family: var(--serif); font-size: calc(28px * var(--size)); color: #e6c57a; }
 .mode { font-size: calc(12.5px * var(--size)); color: #acbcd1; }
 /* A link on the rail's navy (Update ready): the rail's gold, not the pages' navy. */
@@ -98,6 +103,8 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 .workspace-link { display: block; margin-top: 8px; font-size: calc(12.5px * var(--size)); color: #e6c57a; }
 
 .main { padding: 24px 32px 64px; height: 100vh; overflow: auto; }
+/* What is read on a page; the lists are a little smaller. */
+.main, .drawer-body { font-size: calc(16px * var(--size)); line-height: 1.45; }
 .top { display: flex; align-items: center; gap: 18px; margin-bottom: 22px; flex-wrap: wrap; }
 .page-heading { flex: 1 1 280px; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
 .top h1 { flex-basis: 100%; margin: 0 0 3px; font: 600 calc(36px * var(--size))/1.1 var(--serif); letter-spacing: -0.025em; }
@@ -116,11 +123,15 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 .kpis .hot, .kpis .hot b { color: var(--danger); }
 .panel { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; border-radius: 12px; box-shadow: 0 1px 0 rgba(27, 36, 22, 0.03); }
 table.mail tr:hover td { background: #fbf8f1; }
-.correct textarea, .correct select { width: 100%; margin-top: 6px; border-radius: 8px; }
+.correct textarea, .correct select { width: 100%; max-width: 560px; display: block; margin-top: 4px; border-radius: 8px; }
 .correct textarea { font: inherit; padding: 8px 10px; border: 1px solid var(--field-edge); min-height: 88px; resize: vertical; }
-.correct label { display: block; font-size: calc(13px * var(--size)); margin: 10px 0; }
-.note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 10px; margin: 8px 0 0; }
-.panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 10px; font-size: calc(18px * var(--size)); font-weight: 600; }
+.correct label { display: block; font-size: calc(13px * var(--size)); margin: 12px 0; }
+.note { background: #f3ecda; border-left: 3px solid var(--gold); padding: 8px 12px; margin: 8px 0 0; }
+.panel h2, .panel h3 { font-family: var(--serif); margin: 0 0 8px; font-size: calc(18px * var(--size)); line-height: 1.3; font-weight: 600; }
+/* A card's text: one gap between its paragraphs, none left over at its foot, and lines short enough to read. */
+.panel p { margin: 0 0 12px; max-width: 100ch; }
+:where(.panel > form) { margin: 0 0 12px; }
+.panel > :last-child, .panel > form > :last-child { margin-bottom: 0; }
 .panel .day-h { margin: 14px 0 2px; font-size: calc(14px * var(--size)); font-weight: 650; }
 .panel h3 + .day-h { margin-top: 0; }
 .panel.not-read { margin: 16px 0; overflow-wrap: anywhere; }
@@ -128,59 +139,107 @@ table.mail tr:hover td { background: #fbf8f1; }
 .panel.alert + .panel, .day-discounts, .day-next { margin-top: 16px; }
 .panel.alert { background: var(--danger); color: #fff; border-color: var(--danger-deep); }
 .panel.alert a { color: #fff; }
+.panel.alert li a { font-weight: 650; }
 .panel.alert small, .panel.alert .muted { color: #f3c5cc; }
 .panel.alert .summary { color: #fff; font-size: calc(14px * var(--size)); }
 .panel ul { list-style: none; padding: 0; margin: 0; }
-.panel li { padding: 8px 0; border-top: 1px solid rgba(0,0,0,0.06); }
+.panel li { padding: 8px 0; border-top: 1px solid var(--line); }
+.panel li:last-child { padding-bottom: 0; }
+.panel ul.plain { list-style: disc; padding-left: 18px; }
+.panel .plain li { padding: 3px 0; border: 0; max-width: 100ch; }
 .panel.alert li { border-top-color: rgba(255,255,255,0.15); }
 .panel li small { display: block; color: var(--muted); font-size: calc(12.5px * var(--size)); }
 
-.toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 8px 0 14px; flex-wrap: wrap; }
+.toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 0 0 12px; flex-wrap: wrap; }
+.toolbar p { margin: 0; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; }
-input, select, button { font: inherit; padding: 8px 10px; border: 1px solid var(--line); background: #fff; border-radius: 8px; }
-input, select, textarea { border: 1px solid var(--field-edge); }
+/* Two sizes of button: this one, as tall as the fields beside it, and the small one (.tiny) on a row or in a card. A
+   filled one is the thing to do in its place; the small ones have no fill, so a list of them doesn't shout over what it
+   lists. Links and summaries that are buttons are the same two sizes. */
+input, select, button { font: inherit; font-size: calc(16px * var(--size)); line-height: 1.4; padding: 7px 12px; border: 1px solid var(--line); background: #fff; border-radius: 8px; }
+input, select, textarea { border: 1px solid var(--field-edge); color: var(--ink); }
+select { min-height: calc(22.4px * var(--size) + 16px); }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 button { background: var(--navy); color: #fff; border-color: var(--navy); cursor: pointer; }
 button:hover { background: #152a49; }
-button.tiny { padding: 4px 8px; font-size: calc(12.5px * var(--size)); }
-button.ghost, .ghost { background: transparent; color: var(--navy); border: 1px solid var(--line); padding: 8px 10px; border-radius: 8px; }
+button.ghost, .ghost, button.tiny { background: var(--card); color: var(--navy); border: 1px solid var(--edge); }
+a.ghost, summary.ghost { display: inline-block; font-size: calc(16px * var(--size)); line-height: 1.4; padding: 7px 12px; border-radius: 8px; }
+button.tiny, a.ghost.tiny { padding: 5px 10px; font-size: calc(13px * var(--size)); font-weight: 600; }
+button.ghost:hover, a.ghost:hover, button.tiny:hover { background: #fff; border-color: var(--navy); text-decoration: none; }
 .tabs, .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.tabs a, .chips a { border: 1px solid var(--line); padding: 6px 10px; background: #fff; color: var(--ink); border-radius: 8px; }
+.tabs a, .chips a { border: 1px solid var(--edge); padding: 7px 12px; line-height: 1.4; background: var(--card); color: var(--ink); border-radius: 8px; }
+.tabs a:hover, .chips a:hover { border-color: var(--navy); text-decoration: none; }
 .tabs a.on, .chips a.on { background: var(--navy); color: #fff; border-color: var(--navy); text-decoration: none; }
 
 .table-wrap { overflow: auto; border: 1px solid var(--line); background: var(--card); border-radius: 12px; }
 .table-wrap .list-more { margin: 0; padding: 10px 12px; }
-table.mail { width: 100%; border-collapse: collapse; font-size: calc(14px * var(--size)); }
-table.mail th { text-align: left; font-size: calc(12px * var(--size)); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding: 10px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
-table.mail td { padding: 10px; border-bottom: 1px solid #eee6d8; vertical-align: top; }
+table.mail { width: 100%; border-collapse: collapse; font-size: calc(14px * var(--size)); line-height: 1.35; }
+table.mail th { text-align: left; font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
+table.mail td { padding: 6px 10px; border-bottom: 1px solid #eee6d8; vertical-align: top; }
+table.mail tbody tr:last-child td { border-bottom: 0; }
+/* Sums and counts line up on their last figure, under a heading at the same side. */
+table.mail .num, table.mail td[data-label="Files"], table.counted td[data-label] { text-align: right; font-variant-numeric: tabular-nums; }
+/* No files: the 0 is there to read out and to copy, but a column of them says nothing to the eye. */
+table.mail td.empty[data-label="Files"] { color: transparent; }
+/* The small button of a row is level with the row's first line. */
+table.mail td:has(> form > button.tiny, > .review-warning) { padding-top: 3px; padding-bottom: 3px; }
+table.mail td form { margin: 0; }
 /* Names, subjects and file names: a long link in one breaks onto the next line instead of widening the whole list, which
    took every row's buttons out of sight. The least width keeps ordinary words whole beside one, and the most is all a
    column asks for of the room there is: one long link doesn't take it from the others. */
-@media screen and (min-width: 641px) {
-  table.mail td.words { min-width: 11em; max-width: 20em; overflow-wrap: anywhere; }
+@media screen and (min-width: 821px) {
+  table.mail td.words { min-width: 12em; max-width: 20em; overflow-wrap: anywhere; }
   table.mail td.words.long { min-width: 14em; max-width: 36em; }
+  /* Room for most addresses on one line. */
+  table.mail td.words:is(.who, :has(> .from)) { min-width: 14em; }
+}
+/* Beside the menu in a smaller window, or in large text, the names give way so the row's end stays in sight. */
+@media screen and (min-width: 821px) and (max-width: 1340px) {
+  table.mail td.words { min-width: 9.5em; }
+  table.mail td.words:is(.who, :has(> .from)) { min-width: 11.5em; }
+  table.mail td.words.long { min-width: 12em; }
+  table.mail :is(th, td) { padding-inline: 7px; }
+  table.mail .coding-state { white-space: normal; }
+}
+@media screen and (min-width: 821px) {
+  :root[data-text-size="larger"] table.mail td.words { min-width: 8.5em; }
+  :root[data-text-size="larger"] table.mail td.words:is(.who, :has(> .from)) { min-width: 10.8em; }
+  :root[data-text-size="larger"] table.mail td.words.long { min-width: 11em; }
+  :root[data-text-size="larger"] table.mail :is(th, td) { padding-inline: 7px; }
+  :root[data-text-size="larger"] table.mail .coding-state { white-space: normal; }
 }
 table.mail tr.critical { box-shadow: inset 3px 0 0 var(--imp-critical); }
 table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .nowrap { white-space: nowrap; }
 .from { font-weight: 600; }
 .subj { font-weight: 600; color: var(--ink); }
-.why { display: block; color: var(--muted); margin-top: 4px; }
+.why { display: block; color: var(--muted); margin-top: 2px; }
 .muted { color: var(--muted); }
 .muted a:not(.button, .ghost) { text-decoration: underline; } /* not told apart by color alone */
+/* A sender on a line of its own looks as it does in All mail, with a page of its own to open or not. */
+table.mail td > small.muted > a.sender:not(:hover) { text-decoration: none; }
 
-.pill { display: inline-block; font-size: calc(12px * var(--size)); letter-spacing: 0.04em; text-transform: uppercase; padding: 3px 7px; background: var(--chip); }
-.pill.critical { background: var(--imp-critical); color: #fff; }
-.pill.high { background: var(--imp-high-fill); color: var(--on-imp-high); }
-.pill.medium { background: var(--imp-medium); }
-.pill.low { background: #dce3d6; }
+/* How important an email is: its word, after a small mark in the level's colour. The row's edge says it too, so a block
+   of colour in every row only drew the eye off the subject. Low's mark is hollow, so the marks differ by more than hue. */
+.pill { display: inline-flex; align-items: center; gap: 7px; font-size: calc(13px * var(--size)); line-height: 1.5; color: var(--ink); white-space: nowrap; }
+.pill::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 3px; }
+.pill.critical { font-weight: 650; }
+.pill.critical::before { background: var(--imp-critical); }
+/* On the page and preview of a held email, filled: the first thing seen there. */
+.pill.critical.on-held { padding: 2px 8px; border-radius: 4px; background: var(--imp-critical); color: #fff; }
+.pill.critical.on-held::before { content: none; }
+.pill.high::before { background: var(--imp-high-fill); box-shadow: inset 0 0 0 1px var(--imp-high); }
+.pill.medium::before { background: var(--imp-medium); box-shadow: inset 0 0 0 1px var(--navy); }
+.pill.low::before { background: #dce3d6; box-shadow: inset 0 0 0 1px var(--field-edge); }
 /* The importance on each email of Today and the digest (_level.html): shown when Setup → Colors asks for it
    (data-importance-words on <html>). Outlined in its own colour, with no fill, as in the workspace: the reason an
    email is on Today ("Due today", "Verify by phone") is a filled tag beside it, and side by side "how important"
    doesn't look like a second "why". Critical, and an email held as possible payment fraud (which says so), in the
    red of danger words and High in the amber of warning words, as the workspace's are: kept apart for every vision
    with the colors for color blindness. On the red of the box of emails to verify by phone, white, as its words are.
-   The Importance column keeps its filled pills. */
-.pill.item-level { display: none; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
+   The Importance column has its marks. */
+.pill.item-level { display: none; padding: 1px 7px; border-radius: 4px; font-size: calc(12.5px * var(--size)); font-weight: 600; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
+.pill.item-level::before { content: none; }
 :root[data-importance-words="on"] .pill.item-level { display: inline-block; }
 /* A held email says so in words wherever it is listed, whether or not the importance words are asked for, as the
    Inbox's flags and the workspace's held chip do: its red edge is nearly a Critical one's. In the red box of emails to
@@ -193,26 +252,31 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .pill.item-level.medium { color: var(--navy); }
 .pill.item-level.low { color: var(--muted); }
 .panel.alert .pill.item-level { color: #fff; }
-.flags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
-.flag { font-size: calc(12px * var(--size)); background: #efe7d4; padding: 2px 6px; text-transform: capitalize; }
+.flags { display: flex; gap: 4px 8px; flex-wrap: wrap; align-items: center; margin-top: 4px; }
+/* What an email was found to be: quiet words with a dot between them. Only what needs a look has a box: possible fraud
+   filled, a check to make before paying in the amber of warnings. */
+.flag { font-size: calc(12.5px * var(--size)); color: var(--muted); }
+.flags.big { margin: 8px 0; }
+.flag::first-letter { text-transform: uppercase; }
+.flag:not(:last-child, :has(+ :is(.fraud_risk, .do_not_process, .reported_sender, .gift_card_request, .duplicate_invoice, .missing_attachment, .not_read, .payment_caution, .bank_change_caution, .carries_held_mail)))::after { content: "·"; margin-left: 8px; }
+.flag:is(.fraud_risk, .do_not_process, .reported_sender, .gift_card_request, .duplicate_invoice, .missing_attachment, .not_read, .payment_caution, .bank_change_caution, .carries_held_mail, .needs_model) { padding: 1px 7px; border-radius: 4px; font-weight: 600; }
+.flag:is(.fraud_risk, .do_not_process, .reported_sender, .gift_card_request, .duplicate_invoice, .missing_attachment, .not_read, .payment_caution, .bank_change_caution, .carries_held_mail, .needs_model)::after { content: none; }
 .flag.fraud_risk, .flag.do_not_process, .flag.reported_sender, .flag.gift_card_request { background: var(--danger); color: #fff; }
 /* A payment to check before it is made ("Payment Caution", "Bank Change Caution") is a warning, as the workspace's
    amber "Check before paying" and the fraud check's Caution are; not a plain label. */
-.flag.duplicate_invoice, .flag.missing_attachment, .flag.not_read, .flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
-.flag.month_end, .flag.audit, .flag.tax { background: var(--navy); color: #fff; }
-/* Waiting for the local model: a dashed outline, apart from the High pill's amber on the same row. */
-.flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 1px 5px; }
-.flag.needs_model, .flag.call_first, .flag.pay_hold, .flag.payment_caution { text-transform: none; }  /* said as a sentence */
-.flag.bionic { background: var(--green); color: #fff; }
-.flag.user_trained { background: var(--navy); color: #fff; }
+.flag.missing_attachment, .flag.not_read { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
+/* Money that may go to the wrong place, or go twice: filled, so it stands out from every other label. */
+.flag.duplicate_invoice, .flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
+/* Waiting for the local model: a dashed outline, apart from the warnings' amber on the same row. */
+.flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 0 6px; font-weight: 400; }
 .summary { display: block; color: var(--muted); margin-top: 4px; }
-.lede { margin: 0 0 16px; color: var(--muted); max-width: 68ch; }
-#flagged + .lede { margin-top: 16px; }
+.lede { margin: 0 0 16px; color: var(--muted); max-width: 100ch; }
 .detail-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
-.detail-head h2 { font-family: var(--serif); margin: 8px 0 4px; font-size: calc(28px * var(--size)); }
-.facts { display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 8px; min-width: 280px; }
-.facts div { background: var(--card); border: 1px solid var(--line); padding: 8px 10px; }
-.facts span { display: block; font-size: calc(12px * var(--size)); color: var(--muted); text-transform: uppercase; }
+.detail-head h2 { font-family: var(--serif); margin: 4px 0 8px; font-size: calc(28px * var(--size)); line-height: 1.25; }
+.detail-head p { margin: 0 0 4px; max-width: 90ch; }
+.facts { display: grid; grid-template-columns: repeat(2, minmax(120px, 1fr)); gap: 12px 24px; min-width: 280px; }
+.facts div { border-top: 1px solid var(--line); padding: 8px 0 0; }
+.facts span { display: block; font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .facts .also { font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .facts .also summary { cursor: pointer; }
 /* Columns as wide as their share whatever is in them: a long link or file name breaks onto the next line. */
@@ -223,16 +287,18 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .panel button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 pre.body, pre.clip { overflow-wrap: anywhere; white-space: pre-wrap; font-family: inherit; font-size: calc(14px * var(--size)); line-height: 1.45; margin: 0; max-height: 360px; overflow: auto; }
 pre.clip { max-height: 140px; color: var(--muted); font-size: calc(12.5px * var(--size)); }
-.actions li, .stack li { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.actions li, .stack li { display: flex; justify-content: space-between; gap: 16px; align-items: flex-start; }
+.actions li p { margin: 4px 0 0; }
 .plain { list-style: disc; padding-left: 18px; }
 .plain.numbered { list-style: decimal; }
-.crumb { color: var(--muted); }
+.crumb { margin: 0 0 12px; color: var(--muted); }
 .hero { padding: 28px; }
 .hero h2 { font-family: var(--serif); font-size: calc(28px * var(--size)); }
 ul.stack { list-style: none; padding: 0; margin: 0; }
 ul.stack li { padding: 8px 0; border-top: 1px solid var(--line); }
+ul.stack li:last-child { padding-bottom: 0; }
 details.panel { margin-top: 16px; }
-details.panel summary { cursor: pointer; font-family: var(--serif); font-size: calc(18px * var(--size)); }
+details.panel summary { cursor: pointer; font-family: var(--serif); font-size: calc(18px * var(--size)); font-weight: 600; line-height: 1.3; }
 
 @media (max-width: 980px) {
   .shell { grid-template-columns: 1fr; height: auto; overflow: visible; }
@@ -253,11 +319,18 @@ details.panel summary { cursor: pointer; font-family: var(--serif); font-size: c
 
 .model-chip { display: block; border-radius: 8px; margin-bottom: 10px; padding: 10px 12px; border: 1px solid #34527a; color: #e8eadf; text-decoration: none; }
 .model-chip:hover { text-decoration: none; border-color: #e6c57a; }
-.model-chip span { display: block; font-size: calc(12px * var(--size)); letter-spacing: 0.06em; text-transform: uppercase; color: #c9d0c4; }
+.model-chip span { display: block; font-size: calc(12.5px * var(--size)); letter-spacing: 0.06em; text-transform: uppercase; color: #c9d0c4; }
 /* A long model id breaks anywhere; "not running" only at its space. */
 .model-chip b { display: block; font-size: calc(13px * var(--size)); margin-top: 2px; overflow-wrap: anywhere; }
 .model-chip.on b::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dot-on); margin-right: 6px; }
 .model-chip.off b { color: var(--dot-off); }
+.stand-box { border: 1px solid #34527a; border-radius: 8px; margin-bottom: 10px; padding: 4px 0; }
+.model-chip.stand { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin: 0; padding: 4px 12px; border: 0; }
+.model-chip.stand:hover span { color: #fff; text-decoration: underline; }
+.model-chip.stand span { font-size: calc(12.5px * var(--size)); letter-spacing: 0; text-transform: none; }
+.model-chip.stand b { margin: 0; font-size: calc(12.5px * var(--size)); font-weight: 600; }
+.model-chip.stand.off b { color: #c9d0c4; font-weight: 400; }
+.model-chip.stand.trouble b { color: #e6c57a; }
 .notice { background: #f3ecda; border-left: 3px solid var(--gold); padding: 10px 12px; margin: 0 0 14px; }
 /* The part of the page an address points at isn't right at the edge of the window. */
 :target { scroll-margin-top: 14px; }
@@ -273,7 +346,8 @@ table.mail tr[id] { scroll-margin-top: 120px; }
 .refused .refused-links { margin: 0; }
 .refused-links a { border-radius: 8px; }
 .today-head { display: flex; justify-content: space-between; align-items: center; gap: 12px 20px; margin-bottom: 20px; }
-.today-head button, .focus-action button.tiny { display: inline-flex; align-items: center; gap: 7px; font-size: calc(14px * var(--size)); font-weight: 600; white-space: nowrap; padding: 10px 14px; }
+.today-head:has(+ .lede) { margin-bottom: 8px; }
+.today-head button, .focus-action button.tiny { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; white-space: nowrap; }
 .today-head button:disabled { opacity: 0.65; cursor: wait; }
 .headline { font: 600 calc(22px * var(--size))/1.3 var(--serif); margin: 0; text-wrap: pretty; }
 .today-note { margin: 6px 0 0; color: var(--muted); font-size: calc(13px * var(--size)); line-height: 1.5; }
@@ -305,7 +379,7 @@ table.mail tr[id] { scroll-margin-top: 120px; }
 .focus-action { display: flex; flex-wrap: wrap; justify-content: end; gap: 7px; width: 172px; flex: none; }
 .focus-action > strong { flex-basis: 100%; text-align: right; }
 .focus-action strong { font-variant-numeric: tabular-nums; font-size: calc(16px * var(--size)); }
-.focus-action button.tiny, .review-warning { padding: 6px 10px; font-size: calc(13px * var(--size)); border-radius: 6px; }
+.review-warning { padding: 5px 10px; font-size: calc(13px * var(--size)); line-height: 1.43; border-radius: 8px; }
 .focus-action button:hover { border-color: var(--navy); }
 .review-warning { display: inline-block; color: var(--danger); font-weight: 600; border: 1px solid var(--danger-line); background: var(--danger-soft); }
 .focus-top .tag { border-radius: 4px; font-size: calc(12.5px * var(--size)); font-weight: 600; letter-spacing: normal; }
@@ -345,8 +419,12 @@ table.mail tr[id] { scroll-margin-top: 120px; }
 .came-line { margin: 20px 0 16px; }
 .came-undo { margin: -6px 0 16px; }
 .focus-more { margin: 10px 2px 0; font-size: calc(13px * var(--size)); }
+/* A list with nothing on it: what that means, and what would fill it, in place of a row of headings over nothing. */
+.nothing { padding: 40px 24px; text-align: center; background: var(--card); border: 1px dashed var(--edge); border-radius: 12px; color: var(--muted); }
+.nothing h2 { margin: 0; font: 600 calc(18px * var(--size))/1.3 var(--serif); color: var(--ink); }
+.nothing p { max-width: 60ch; margin: 6px auto 0; }
 .focus-empty { background: var(--card); border: 1px dashed var(--line); border-radius: 12px; padding: 14px; color: var(--muted); }
-.tag { display: inline-block; font-size: calc(12px * var(--size)); letter-spacing: 0.03em; padding: 2px 8px; border-radius: 10px; background: var(--chip); white-space: nowrap; }
+.tag { display: inline-block; font-size: calc(12.5px * var(--size)); letter-spacing: 0.03em; padding: 2px 8px; border-radius: 10px; background: var(--chip); white-space: nowrap; }
 .tag.fraud, .tag.overdue { background: var(--danger); color: #fff; }
 .tag.due_today { background: var(--imp-high-fill); color: var(--on-imp-high); }
 .tag.due_soon, .tag.due_week { background: var(--card); box-shadow: inset 0 0 0 1px var(--due-later); }
@@ -382,9 +460,9 @@ ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { content: ""; positi
 .models-table { width: 100%; margin: 4px 0 12px; border-collapse: collapse; font-size: calc(13px * var(--size)); }
 .models-table caption { text-align: left; font-weight: 600; padding: 0 0 6px; }
 .models-table th, .models-table td { padding: 7px 8px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
-.models-table thead th { border-top: 0; color: var(--muted); font-size: calc(12px * var(--size)); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; }
+.models-table thead th { border-top: 0; color: var(--muted); font-size: calc(12.5px * var(--size)); font-weight: 600; }
 .models-table tbody th { font-weight: 500; }
-.model-state { display: inline-block; margin-right: 4px; padding: 1px 7px; border-radius: 999px; font-size: calc(12px * var(--size)); font-weight: 600; }
+.model-state { display: inline-block; margin-right: 4px; padding: 1px 7px; border-radius: 999px; font-size: calc(12.5px * var(--size)); font-weight: 600; }
 .model-state.on { background: var(--ok-soft); color: var(--green); }
 .model-state.fallback { background: var(--warn-soft); color: var(--warn); }
 .model-state.off { background: var(--chip); color: var(--muted); }
@@ -405,6 +483,19 @@ ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { content: ""; positi
 .model-line { padding: 8px 10px; border-left: 3px solid var(--line); background: #f8f5ee; }
 .model-line.on { border-left-color: var(--green); }
 .model-line.off { border-left-color: var(--gold); }
+/* How the local model stands, changing in place (static/ui/model_line.js). */
+.model-line.going { border-left-color: var(--navy); }
+.model-line.error { border-left-color: var(--danger); }
+.model-live { display: grid; justify-items: start; gap: 8px; margin: 0 0 12px; }
+.model-live p { margin: 0; }
+.model-live [data-model-said] { font-weight: 600; }
+.model-live[hidden], .model-live [hidden], .model-live p:empty, .model-live.on .model-without { display: none; }
+.model-wrong { color: var(--danger); }
+.model-progress { display: flex; align-items: center; gap: 12px; width: 100%; font-size: calc(13px * var(--size)); font-weight: 600; font-variant-numeric: tabular-nums; }
+.model-bar { flex: 1; max-width: 320px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; forced-color-adjust: none; }
+.model-bar span { display: block; height: 100%; background: var(--navy); }
+.model-no-window { margin: 0 0 14px; }
+.model-no-window summary { cursor: pointer; }
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 10px; }
 .step > b { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--navy); color: #fff; font-family: var(--serif); }
 .step h3 { font-family: var(--serif); margin: 8px 0; }
@@ -413,19 +504,20 @@ button[disabled] { opacity: 0.55; cursor: progress; }
 /* Search, preview panel, chat */
 .top-search { position: relative; flex: 1; min-width: 0; }
 .top-search .ic { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
-.top-search input { width: clamp(180px, 22vw, 360px); min-width: 0; padding: 10px 32px 10px 36px; font-size: calc(14px * var(--size)); }
+.top-search input { width: clamp(180px, 22vw, 360px); min-width: 0; padding: 8px 32px 8px 36px; }
 .top-search input::placeholder { color: var(--muted); }
 .top-search kbd { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); }
 .top-search input:focus + kbd, .top-search input:not(:placeholder-shown) + kbd { display: none; }
-kbd { font: calc(12px * var(--size))/1 var(--sans); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; color: var(--muted); background: #fff; }
+kbd { font: calc(12.5px * var(--size))/1 var(--sans); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 2px 5px; color: var(--muted); background: #fff; }
 [data-email] { cursor: pointer; }
 table.mail tr.is-open td { background: #f1ead9; }
 .focus-item.is-open { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
 
 .drawer-backdrop { position: fixed; inset: 0; background: rgba(18, 36, 63, 0.18); z-index: 40; }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(600px, 100vw); background: var(--card); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(18, 36, 63, 0.16); z-index: 50; display: flex; flex-direction: column; animation: slide-in 0.16s ease-out; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(600px, 100%); background: var(--card); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(18, 36, 63, 0.16); z-index: 50; display: flex; flex-direction: column; animation: slide-in 0.16s ease-out; }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0.4; } to { transform: none; opacity: 1; } }
 .drawer-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
+.drawer-full { font-weight: 600; }
 .drawer-bar .chat-fab { margin-left: auto; }
 @media (max-width: 460px) {
   .drawer-bar { flex-wrap: wrap; padding: 10px; font-size: calc(13px * var(--size)); gap: 6px; }
@@ -434,6 +526,7 @@ table.mail tr.is-open td { background: #f1ead9; }
 }
 .drawer-body { overflow: auto; padding: 18px 20px 40px; flex: 1; }
 .preview h2 { font-family: var(--serif); font-size: calc(24px * var(--size)); margin: 6px 0 4px; line-height: 1.2; }
+.preview-meta .pill { margin-right: 8px; }
 .preview-meta { margin: 0; color: var(--muted); font-size: calc(13px * var(--size)); }
 .preview-summary { font-size: calc(16px * var(--size)); margin: 12px 0; padding: 10px 12px; background: #f8f5ee; border-left: 3px solid var(--navy); border-radius: 0 8px 8px 0; }
 .preview-part { margin-top: 18px; }
@@ -453,7 +546,14 @@ table.mail tr.is-open td { background: #f1ead9; }
 .known .known-note { margin: 4px 0 2px; padding-left: 10px; border-left: 2px solid var(--line); font-size: calc(13px * var(--size)); color: var(--muted); }
 .warn-box a { color: #fff; text-decoration: underline; }
 .mail-tools { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
-.mail-tools a.ghost { border-radius: 8px; }
+/* On an email's own page, what can be done with it is one row: done or later first, then the rest; the note on what
+   Mark done does is under it, and so is a reply being drafted. */
+.detail-actions { margin: 16px 0; }
+@media screen and (min-width: 641px) {
+  .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .detail-actions > :is(.preview-done, .mail-tools) { display: contents; }
+  .detail-actions > div > small, .detail-actions .draft-box { order: 1; flex: 1 1 100%; margin: 0; }
+}
 .draft-box { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: #fff; margin: 0 0 12px; }
 .draft-box.safety { border-color: var(--danger); background: var(--danger-soft); }
 .draft-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
@@ -462,18 +562,22 @@ table.mail tr.is-open td { background: #f1ead9; }
 .draft-row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .draft-row .draft-ask { flex: 1; min-width: 200px; }
 
-.chat-fab { padding: 10px 14px; display: flex; gap: 8px; align-items: center; font-size: calc(14px * var(--size)); font-weight: 600; white-space: nowrap; }
-@media (max-width: 380px) {
-  .top-tools .chat-fab { font-size: calc(13px * var(--size)); padding-inline: 9px; }
+@media (max-width: 400px) {
   .top-search .ic { display: none; }
   .top-tools .top-search input { padding-left: 8px; }
+}
+.chat-fab { display: flex; gap: 8px; align-items: center; font-weight: 600; white-space: nowrap; }
+@media (max-width: 380px) {
+  .top-tools .chat-fab { font-size: calc(13px * var(--size)); padding-inline: 9px; }
   .kpis > * { justify-content: space-between; }
 }
 .chat-fab.hidden-fab { visibility: hidden; }
 /* No local model: a hollow ring; one running: a filled dot, so they differ by more than their colour. */
 .chat-fab .dot { width: 9px; height: 9px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--dot-off); }
 .chat-fab .dot.on { background: var(--dot-on); box-shadow: none; }
-.chat { position: fixed; right: 22px; bottom: 22px; z-index: 60; width: min(420px, calc(100vw - 24px)); height: min(600px, calc(100vh - 44px)); max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 16px 48px rgba(18, 36, 63, 0.28); display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease, height 0.18s ease; }
+/* Getting ready: neither the filled dot nor the ring. */
+.chat-fab .dot.getting { background: linear-gradient(90deg, var(--dot-on) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--dot-on); }
+.chat { position: fixed; right: 22px; bottom: 22px; z-index: 60; width: min(420px, calc(100% - 24px)); height: min(600px, calc(100vh - 44px)); max-width: calc(100% - 24px); max-height: calc(100vh - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 16px 48px rgba(18, 36, 63, 0.28); display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease, height 0.18s ease; }
 .chat.large { width: min(880px, calc(100vw - 44px)); height: calc(100vh - 44px); }
 .chat.resizing { transition: none; user-select: none; }
 /* Beside an open email: as wide as the room left of it, however large it was made. */
@@ -481,7 +585,7 @@ body.drawer-open .chat { right: min(622px, calc(100vw - 420px)); max-width: max(
 .chat-head { display: flex; gap: 8px; align-items: center; padding: 12px 14px; background: var(--navy-2); color: #f4efe4; }
 .chat-head div { flex: 1; min-width: 0; }
 .chat-head strong { display: block; font-family: var(--serif); font-size: calc(16px * var(--size)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat-head small { display: block; color: #b7c0b0; font-size: calc(12px * var(--size)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chat-head small { display: block; color: #b7c0b0; font-size: calc(12.5px * var(--size)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat-head .ghost { color: #e8eadf; border-color: #34527a; }
 .chat-head .chat-tools { flex: 0 0 auto; display: flex; gap: 2px; }
 button.icon { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: inherit; line-height: 0; }
@@ -495,7 +599,7 @@ button.icon { display: inline-grid; place-items: center; width: 30px; height: 30
 .chat-history-head { padding: 12px 14px 8px; border-bottom: 1px solid var(--line); }
 .chat-history-head input { width: 100%; font: calc(14px * var(--size)) var(--sans); padding: 8px 10px; border: 1px solid var(--field-edge); border-radius: 10px; background: #fff; }
 .chat-history-list { list-style: none; margin: 0; padding: 6px 8px 12px; overflow: auto; flex: 1; }
-.chat-history-day { padding: 10px 8px 4px; font-size: calc(12px * var(--size)); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.chat-history-day { padding: 10px 8px 4px; font-size: calc(12.5px * var(--size)); font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .chat-history-item { display: flex; align-items: center; gap: 2px; border-radius: 10px; }
 .chat-history-item:hover, .chat-history-item.current { background: var(--chip); }
 .chat-history-item.current { box-shadow: inset 3px 0 0 var(--navy); }
@@ -523,6 +627,25 @@ button.icon { display: inline-grid; place-items: center; width: 30px; height: 30
 .chat-file.no-text a { color: var(--muted); }
 .chat-form button.attach { align-self: center; color: var(--navy); }
 .chat-form button.attach:hover { background: var(--chip); }
+.chat-model { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 8px; padding: 6px 14px; border-bottom: 1px solid var(--line); font-size: calc(12.5px * var(--size)); flex: none; }
+.chat-model details { flex: 1 1 calc(180px * var(--size)); min-width: 0; }
+.chat-model summary { display: flex; align-items: baseline; gap: 7px; padding: 4px 0; cursor: pointer; list-style: none; }
+.chat-model summary::-webkit-details-marker { display: none; }
+.chat-model summary::after { content: "▸"; margin-left: auto; color: var(--muted); }
+.chat-model details[open] > summary::after { content: "▾"; }
+.chat-model .model-line { min-width: 0; margin: 0; padding: 0; border: 0; background: none; font-size: inherit; color: inherit; }
+.model-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--muted); }
+.model-dot.live { background: var(--green); box-shadow: none; }
+.model-dot.getting { background: linear-gradient(90deg, var(--green) 50%, transparent 50%); box-shadow: inset 0 0 0 1.5px var(--green); }
+.model-said { padding: 0 0 4px 15px; color: var(--muted); overflow-wrap: anywhere; }
+.model-said p, .model-problem { margin: 0 0 4px; }
+.model-problem { flex-basis: 100%; color: var(--danger); }
+.model-problem:empty { display: none; }
+.chat-model .unseen { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
+.msg-later { margin: 8px 0 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); font-size: calc(13px * var(--size)); }
+.msg-later p { margin: 0 0 8px; }
+.later-row { display: flex; flex-wrap: wrap; gap: 8px; }
+:is(.chat-model, .later-row) a.tiny { padding: 4px 8px; }
 body.chat-window { overflow: hidden; }
 body.chat-window .chat { inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; border: 0; border-radius: 0; box-shadow: none; }
 body.chat-window .msg { max-width: min(88%, 760px); }
@@ -531,7 +654,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .chat-about button { flex: none; }
 .chat-log { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
 .msg { max-width: 88%; padding: 9px 12px; border-radius: 14px; font-size: calc(14px * var(--size)); line-height: 1.45; overflow-wrap: anywhere; }
-.msg-day { align-self: center; margin: 0; font-size: calc(12px * var(--size)); color: var(--muted); }
+.msg-day { align-self: center; margin: 0; font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .msg.user { align-self: flex-end; background: var(--navy); color: #fff; border-bottom-right-radius: 4px; white-space: pre-wrap; }
 .msg.assistant { align-self: flex-start; background: #f3eee3; border-bottom-left-radius: 4px; }
 .msg .cite { font-weight: 600; }
@@ -546,6 +669,11 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .md-table { overflow-x: auto; margin: 6px 0; }
 .md-table table { border-collapse: collapse; font-size: calc(13px * var(--size)); font-variant-numeric: tabular-nums; }
 .md-table th, .md-table td { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
+/* Copy and Try again, under each finished answer: small words, not a row of buttons. */
+.msg-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; margin: 6px 0 0; }
+.msg-tools .msg-tool { border: 0; background: transparent; padding: 3px 4px; margin-left: -4px; font-size: calc(12px * var(--size)); font-weight: 400; color: var(--muted); }
+.msg-tools .msg-tool:hover { text-decoration: underline; }
+.msg-tools-said { font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .msg-note { margin: 0 0 6px; font-size: calc(12.5px * var(--size)); color: var(--muted); }
 /* With a warning sign, as the figures to check beneath it have (and the workspace's bar its alert sign): the most
    serious warning in an answer isn't told only by its colour and place. Beside the first line, a long one wrapping
@@ -557,6 +685,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .msg-sources small { color: var(--muted); }
 .chat-suggest { display: flex; gap: 6px; flex-wrap: wrap; padding: 0 14px 8px; }
 .chat.has-turns .chat-suggest { display: none; }
+.chat-starters { display: contents; } /* its buttons go on in the same rows */
 .chat-suggest .ghost { border-radius: 999px; padding: 4px 10px; font-size: calc(12.5px * var(--size)); background: #fff; }
 .chat-form { display: flex; gap: 8px; padding: 10px 14px 14px; border-top: 1px solid var(--line); }
 .chat-form textarea { flex: 1; resize: none; font: calc(14px * var(--size))/1.4 var(--sans); padding: 8px 10px; border: 1px solid var(--field-edge); border-radius: 10px; }
@@ -577,7 +706,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
   .top-search input { width: 100%; font-size: calc(16px * var(--size)); padding-right: 8px; }
   .top-search { width: 100%; }
   .top-search kbd { display: none; }
-  .chat, body.drawer-open .chat { right: 12px; max-width: calc(100vw - 24px); }
+  .chat, body.drawer-open .chat { right: 12px; max-width: calc(100% - 24px); } /* of the window beside its scroll bar */
 }
 
 .profile-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
@@ -601,7 +730,8 @@ body.chat-window .msg { max-width: min(88%, 760px); }
 .small { font-size: calc(12.5px * var(--size)); }
 button.danger { background: var(--danger); border-color: var(--danger); }
 button.danger:hover { background: var(--danger-deep); }
-button.danger.ghost { background: transparent; color: var(--danger); border-color: var(--danger-line); }
+button.danger.ghost { background: var(--card); color: var(--danger); border-color: var(--danger-line); }
+button.danger.ghost:hover { background: var(--danger-soft); border-color: var(--danger); }
 #files, #notes, .fraud-panel, .correct { margin: 12px 0; }
 .file-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
 .file-card { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -610,15 +740,16 @@ button.danger.ghost { background: transparent; color: var(--danger); border-colo
 .file-type { margin: 0; display: flex; gap: 4px; flex-wrap: wrap; }
 .file-card pre.clip { flex: 1; max-height: 96px; }
 .file-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.file-actions a.ghost { border-radius: 8px; padding: 4px 8px; font-size: calc(12.5px * var(--size)); }
+.file-actions a.ghost { padding: 5px 10px; font-size: calc(13px * var(--size)); font-weight: 600; }
 .file-list { list-style: none; padding: 0; margin: 0; }
 .file-list li { display: flex; justify-content: space-between; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
-.file-list a.tiny { padding: 4px 8px; font-size: calc(12.5px * var(--size)); border-radius: 8px; }
 .findings li small { display: block; }
 .fraud-panel { border-left: 4px solid var(--line); }
 .fraud-panel.high { border-left-color: var(--danger); background: var(--danger-soft); }
 .fraud-panel.caution { border-left-color: var(--gold); }
 .fraud-panel p { margin: 0 0 8px; }
+.fraud-panel h3 small.held-score { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 4px; background: var(--danger); color: #fff; font-weight: 650; vertical-align: 1px; }
+.held-score::first-letter { text-transform: uppercase; }
 .signals li { display: flex; gap: 10px; align-items: baseline; }
 .signals li small { display: block; color: var(--muted); font-size: calc(12.5px * var(--size)); }
 .points { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -631,14 +762,14 @@ button.danger.ghost { background: transparent; color: var(--danger); border-colo
 .trust-list li { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
 .trust-list li small { display: block; }
 .trust-list form { margin: 0; }
-.trust-form { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 6px; }
-.trust-form input[name="domain"] { flex: 1; min-width: 140px; }
+.trust-form { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.trust-form input { flex: 1 1 calc(150px * var(--size)); min-width: 0; }
 .panel h4 { margin: 16px 0 4px; font-size: calc(14px * var(--size)); }
 b.bad { color: var(--danger); }
 table.weights td.up { color: var(--danger); font-weight: 600; }
 table.weights td.down { color: var(--green); font-weight: 600; }
 .log-list li small { display: block; }
-.tag.log-flagged, .tag.log-marked_fraud, .tag.log-reported { background: var(--danger); color: #fff; }
+.tag.log-flagged, .tag.log-marked_fraud, .tag.log-reported { background: var(--danger-soft); color: var(--danger); }
 .tag.log-marked_safe, .tag.log-trusted { background: var(--ok-soft); color: var(--green); }
 .context-line { padding: 8px 10px; border-left: 3px solid var(--line); background: #f8f5ee; }
 .context-line.ok { border-left-color: var(--green); }
@@ -662,7 +793,7 @@ table.weights td.down { color: var(--green); font-weight: 600; }
 .file-nav li { padding: 3px 0; border: 0; }
 .file-nav li.hit a { font-weight: 700; }
 .file-parts { display: flex; flex-direction: column; gap: 10px; }
-.file-part h4 { margin: 0 0 6px; font-size: calc(12.5px * var(--size)); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.file-part h4 { margin: 0 0 6px; font-size: calc(13px * var(--size)); color: var(--muted); }
 .file-part.hit { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
 .file-part.target { border-color: var(--gold); box-shadow: 0 0 0 2px var(--gold); scroll-margin-top: 12px; }
 .file-part mark { background: #f3e2b3; color: inherit; border-radius: 2px; }
@@ -704,7 +835,7 @@ table.weights td.down { color: var(--green); font-weight: 600; }
 
 .files-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .files-head form { margin: 0; }
-.search-state { display: inline-block; margin-top: 4px; font-size: calc(12px * var(--size)); font-weight: 600; letter-spacing: 0.02em; padding: 2px 8px; border-radius: 10px; background: var(--chip); color: var(--muted); white-space: nowrap; vertical-align: middle; }
+.search-state { display: inline-block; margin-top: 4px; font-size: calc(12.5px * var(--size)); font-weight: 600; letter-spacing: 0.02em; padding: 2px 8px; border-radius: 10px; background: var(--chip); color: var(--muted); white-space: nowrap; vertical-align: middle; }
 .search-state.indexed { background: var(--ok-soft); color: var(--green); }
 h2 .search-state { margin-top: 0; }
 .search-box { margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
@@ -715,7 +846,7 @@ h2 .search-state { margin-top: 0; }
 .search-action { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0; }
 .search-box .indexed { margin: 0; color: var(--green); font-weight: 600; }
 .search-box .search-job { margin: 0; }
-.preview-done { display: flex; align-items: center; gap: 10px; margin: 10px 0; }
+.preview-done { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
 .preview-done form { margin: 0; }
 .preview-done > form, .actions li > form { flex: none; }  /* its words on one line, whatever is beside it */
 details.correct summary { cursor: pointer; font-family: var(--serif); font-size: calc(16px * var(--size)); }
@@ -736,7 +867,7 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .statement-state.ok { color: var(--green); }
 .statement-state.warn { color: var(--warn); }
 .statement-table { width: 100%; border-collapse: collapse; margin: 6px 0; font-size: calc(14px * var(--size)); }
-.statement-table th { text-align: left; font-size: calc(12px * var(--size)); font-weight: 600; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted); padding: 6px 12px 6px 0; }
+.statement-table th { text-align: left; font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--muted); padding: 6px 12px 6px 0; }
 .statement-table td { padding: 7px 12px 7px 0; border-top: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
 .statement-table .sum { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .statement-table .day { white-space: nowrap; }
@@ -766,7 +897,7 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .coding-actions { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; margin-top: 12px; }
 .coding-actions form { margin: 0; }
 .coding-revise { flex: 1 1 320px; }
-.coding-revise summary { display: inline-block; cursor: pointer; border: 1px solid var(--line); padding: 8px 12px; color: var(--navy); background: #fff; list-style: none; }
+.coding-revise summary { display: inline-block; cursor: pointer; border: 1px solid var(--edge); border-radius: 8px; padding: 7px 12px; font-size: calc(16px * var(--size)); line-height: 1.4; color: var(--navy); background: var(--card); list-style: none; }
 .coding-revise summary::-webkit-details-marker { display: none; }
 .coding-revise[open] summary { background: var(--chip); }
 .coding-revise form { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
@@ -776,12 +907,14 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .code-pick label:first-child { border-top: 0; }
 .code-pick label:hover { background: #fbf8f1; }
 .code-pick label.likely { background: #fbf6e9; }
-.code-pick label small { margin-left: auto; color: var(--muted); font-size: calc(12px * var(--size)); }
+.code-pick label small { margin-left: auto; color: var(--muted); font-size: calc(12.5px * var(--size)); }
 .code-pick input { margin: 0; }
 .coding-top { margin: 0 0 12px; }
+.table-wrap + .coding-how { margin-top: 12px; }
+.coding-how .lede { margin: 8px 0 0; }
 .coding-how summary { cursor: pointer; color: var(--navy); font-weight: 600; }
 .workbook-path code { overflow-wrap: anywhere; }
-.coding-buttons { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+.coding-buttons { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
 .coding-buttons form { margin: 0; }
 .coding-filter input { min-width: 280px; }
 .coding-cell { margin: 2px 0; }
@@ -810,7 +943,7 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
 .vision-page { margin-top: 14px; }
 .vision-page h4 { margin: 0 0 8px; font-size: calc(13px * var(--size)); }
 .vision-columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
-.vision-columns h5 { margin: 0 0 6px; font-size: calc(12px * var(--size)); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.vision-columns h5 { margin: 0 0 6px; font-size: calc(12.5px * var(--size)); color: var(--muted); }
 .vision-columns pre { max-height: 520px; overflow: auto; }
 .vision-reading { max-height: 520px; overflow: auto; font-size: calc(12.5px * var(--size)); }
 .vision-reading p { margin: 0 0 6px; }
@@ -835,22 +968,30 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
   .main { padding: 16px 16px 48px; }
   .rail-foot { flex-wrap: wrap; }
   .model-chip { min-width: 9em; }
-  /* On a phone each row of a mail table is a card: its cells wrap onto lines instead of scrolling sideways, and
+  .toolbar form.filters > :is(input, select), .coding-filter, .coding-filter input { flex: 1 1 140px; min-width: 0; width: 100%; }
+  .toolbar form.filters { width: 100%; }
+}
+/* A phone, or a small window at 200%: the columns no longer fit beside each other. */
+@media screen and (max-width: 820px) {
+  /* Each row of a mail table is a card: its cells wrap onto lines instead of scrolling sideways, and
      the subject gets a line of its own. */
   table.mail thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   table.mail, table.mail tbody { display: block; }
-  table.mail tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 10px 12px; border-bottom: 1px solid #eee6d8; }
-  table.mail td { display: block; padding: 0; border: 0; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  table.mail tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 9px 12px; border-bottom: 1px solid #eee6d8; }
+  table.mail tbody tr:last-child { border-bottom: 0; }
+  table.mail td, table.mail td:has(> form > button.tiny, > .review-warning) { display: block; padding: 0; border: 0; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+  table.mail td:has(> form > button.tiny, > .review-warning) { align-self: center; }
   table.mail td.nowrap { white-space: normal; }
-  table.mail td:has(> .subj) { flex-basis: 100%; }
+  table.mail td:is(.long, :has(> .subj)) { flex-basis: 100%; }
   /* The column names aren't in sight: a figure that means nothing without one brings it along, and an empty cell or a
      count of nothing goes. */
-  table.mail td[data-label]::before { content: attr(data-label) " "; font-size: 12px; font-weight: 400; color: var(--muted); }
+  table.mail td[data-label]::before { content: attr(data-label) " "; font-size: calc(12.5px * var(--size)); font-weight: 400; color: var(--muted); }
   table.mail td.empty, table.mail td:empty { display: none; }
 }
 /* Later: put an email away until a day. The menu opens over what is below it. */
 details.later { position: relative; }
-details.later > summary { display: inline-block; list-style: none; cursor: pointer; padding: 6px 10px; font-size: calc(13px * var(--size)); font-weight: 600; color: var(--navy); background: var(--card); border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
+details.later > summary { display: inline-block; list-style: none; cursor: pointer; padding: 5px 10px; font-size: calc(13px * var(--size)); font-weight: 600; line-height: 1.43; color: var(--navy); background: var(--card); border: 1px solid var(--edge); border-radius: 8px; white-space: nowrap; }
+.preview-done details.later > summary, .preview-done > .review-warning { padding: 7px 12px; font-size: calc(16px * var(--size)); line-height: 1.4; }
 details.later > summary::-webkit-details-marker { display: none; }
 details.later > summary:hover, details.later[open] > summary { border-color: var(--navy); }
 .later-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: 280px; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px rgba(18, 36, 63, 0.2); text-align: left; }
@@ -879,6 +1020,11 @@ details.later > summary:hover, details.later[open] > summary { border-color: var
   .focus-item:is(.imp-critical, .imp-high, .fraud, .is-held) { border-left-width: 4px; padding-left: 14px; }
   .came-in li:is(.imp-critical, .imp-high, .is-held)::before, ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { background: CanvasText; }
   .pill, .tag, .flag { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .pill, .flag { padding: 1px 7px; }
+  .pill::before, .flag::after { content: none !important; }
+  /* Where you are, and the tab that is open, were only a fill; the boxes that say stop keep a thick edge. */
+  .rail nav a.on, .tabs a.on, .chips a.on { outline: 2px solid Highlight; outline-offset: -2px; }
+  .panel.alert, .warn-box, .msg-warn { border: 3px solid CanvasText; }
 }
 
 /* The update question as CloseDesk opens (static/ui/update_ask.js, shared with the workspace). */
@@ -916,17 +1062,30 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-group summary { cursor: pointer; }
 .bill-group summary h3 { display: inline; }
 .bill-group details form { margin-bottom: 12px; }
+.owed-to { margin-top: 24px; }
+.owed-to ul { list-style: none; margin: 0; padding: 0; }
+.owed-to li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 2px 16px; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; break-inside: avoid; }
+.owed-to li a { font-weight: 600; }
+.owed-to li b { display: grid; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.owed-to li small { grid-column: 1; }
+.owed-to .late { color: var(--danger); }
+.owed-to .check { color: var(--warn); font-weight: 600; }
 .bill-held { border-left: 3px solid var(--danger); }
 .bill-held h3 { color: var(--danger); }
 table.bills { table-layout: fixed; }
 /* The day, amount, cost code and buttons take what they need at any width; the names share the rest. */
-table.bills th:nth-child(1) { width: 150px; } table.bills td:nth-child(1) { white-space: normal; } table.bills th:nth-child(4) { width: 118px; }
+table.bills th:nth-child(1) { width: 150px; } table.bills td:nth-child(1) { white-space: normal; }
+/* The amount's column takes the longest amount of its table (--letters, bills.html), whole: "$98,765,484.10" too. */
+table.bills th:nth-child(4) { width: max(130px, var(--letters, 0) * 1.1ch + 22px); }
 table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 184px; }
-table.bills .cost-code { overflow-wrap: anywhere; }
+/* Large text: the buttons take less, so a name and an address keep their words whole. */
+:root[data-text-size="larger"] table.bills th:nth-child(6) { width: 126px; }
+:root[data-text-size="larger"] table.bills .review-warning { white-space: normal; }
+/* A code too long for its column goes on in a second line, not over its edge. */
+table.bills .cost-code { white-space: normal; overflow-wrap: anywhere; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
 table.bills td:last-child form { display: inline-block; margin: 0 6px 4px 0; }
 table.bills td:last-child button { white-space: nowrap; }
-table.bills .num { text-align: right; font-variant-numeric: tabular-nums; }
 table.bills td.num { font-weight: 600; }
 table.bills td small { display: block; overflow-wrap: anywhere; }
 table.bills .bill-note { color: var(--warn); font-weight: 600; }
@@ -940,11 +1099,20 @@ table.bills .bill-note.bad { color: var(--danger); }
 table.bills .bill-said a { color: inherit; }
 .pay-said li { margin: 4px 0; }
 .pay-said.earlier .bill-said { color: var(--muted); font-weight: 400; }
+/* An amount well away from the vendor's usual one: a note, in the quiet colour of the words around it. */
+.bill-usual { color: var(--muted); font-size: smaller; }
+.bill-usual summary { cursor: pointer; }
+.pay-usual p { margin: 0 0 4px; }
+.usual-bills { list-style: none; margin: 4px 0 10px; padding: 0; font-size: calc(13px * var(--size)); color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usual-bills li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 2px 0; }
+.usual-bills li > span:first-child { min-width: 88px; }
 .bill-asks { margin-bottom: 14px; }
 .pay-bill + .pay-bill { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .pay-bill h4 { margin: 0 0 6px; }
-.pay-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; margin-top: 10px; }
-.pay-actions summary { cursor: pointer; color: var(--navy); font-weight: 600; }
+.pay-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 12px 0; }
+.pay-actions summary, .pay-actions > a { display: inline-block; list-style: none; cursor: pointer; padding: 7px 12px; font-size: calc(16px * var(--size)); line-height: 1.4; color: var(--navy); background: var(--card); border: 1px solid var(--edge); border-radius: 8px; }
+.pay-actions summary::-webkit-details-marker { display: none; }
+.pay-actions summary:hover, .pay-actions > a:hover, .pay-actions details[open] > summary { border-color: var(--navy); text-decoration: none; }
 .pay-actions details[open] { flex: 1 1 100%; }
 .pay-actions details form { display: grid; justify-items: start; gap: 8px; margin: 8px 0; }
 .pay-actions label { display: grid; gap: 3px; width: 100%; max-width: 420px; font-size: calc(13px * var(--size)); }
@@ -955,10 +1123,12 @@ table.bills .bill-said a { color: inherit; }
 pre.body mark { background: var(--warn-soft); color: inherit; scroll-margin: 90px; }
 table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
 @media (max-width: 1100px) {
-  table.bills th:nth-child(1), table.bills th:nth-child(4) { width: 108px; }
-  table.bills th:nth-child(6) { width: 116px; }
+  table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: max(118px, var(--letters, 0) * 1.1ch + 16px); }
+  table.bills th:nth-child(5) { width: 126px; } table.bills th:nth-child(6) { width: 112px; }
   table.bills .review-warning { white-space: normal; }
+  table.bills .cost-code { padding-inline: 3px; } /* 1100.6110.100 on one line */
 }
+@media screen and (min-width: 821px) and (max-width: 1100px) { table.mail.bills :is(th, td) { padding-inline: 6px; } }
 #bills-retainage table.bills { table-layout: auto; }
 #bills-retainage table.bills th { width: auto; }
 /* A pay application: its lines as on the form, and what checking them says. */
@@ -982,10 +1152,13 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
    buttons do nothing there. A browser prints no fills unless "Background graphics" is ticked, so white words on a fill
    would come out pale grey: every tag is dark words in a box. */
 @media print {
+  :root { --ink: #000; --muted: #333; --navy: #000; }
   html, body { background: #fff; color: #000; }
+  /* Plain figures: the even-width ones of some fonts come out of a saved PDF as marks that can't be searched or copied. */
+  .main * { font-variant-numeric: normal !important; }
   .shell, .shell > .main { display: block; height: auto; overflow: visible; padding: 0; margin: 0; }
   .rail, .top-tools, .kpis, .drawer, .drawer-backdrop, .chat, .toast, .job, .mail-tools, .draft-box, .list-more a, .model-tip, .sort-offer,
-  .correct, .file-nav, details.later, a.review-warning, a[download], .today-note, .written-hint, .main button, .main form, .main .notice { display: none !important; }
+  .correct, .file-nav, details.later, a.review-warning, a[download], .today-note, .written-hint, .main button, .main form, .main .notice, .month-nav, .month-noting, .pay-link, .pay-actions, .coding-how { display: none !important; }
   .toolbar .tabs a:not(.on), .toolbar .chips a:not(.on), .toolbar .ghost { display: none; }
   .tabs a.on, .chips a.on { background: none; color: #000; border: 0; padding: 0; font-weight: 600; }
   .panel, .table-wrap { overflow: visible; box-shadow: none; background: none; }
@@ -998,16 +1171,18 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
   pre.clip { overflow: hidden; max-height: 90px; }
   a { color: #000; }
   .pill, .flag, .tag, .cost-code, .coding-state, .search-state, .panel.alert { background: none !important; color: #000 !important; }
-  .pill, .flag, .tag { border: 1px solid #777; box-shadow: none; white-space: nowrap; }
+  .flag:is(.fraud_risk, .do_not_process, .reported_sender, .gift_card_request, .duplicate_invoice, .missing_attachment, .not_read, .payment_caution, .bank_change_caution, .carries_held_mail), .pill.item-level, .tag { border: 1px solid #777; border-radius: 4px; box-shadow: none; white-space: nowrap; }
+  .pill::before { content: none; }
   .panel.alert { border: 2px solid var(--danger); }
   .panel.alert :is(a, small, .muted, .summary, h2) { color: #000 !important; }
   table.mail { font-size: 11px; table-layout: auto; }
   table.mail thead { display: table-header-group; }
-  table.mail th { background: none; font-size: 9px; padding: 5px 6px; }
+  table.mail th { background: none; font-size: 10px; padding: 5px 6px; border-bottom-color: #777; }
   table.mail td { padding: 5px 6px; overflow-wrap: anywhere; }
   table.mail td.words { min-width: 7em; }
   table.mail td.words.long { min-width: 11em; }
-  table.mail small, table.mail .flag, table.mail .pill { font-size: 9px; }
+  table.mail small, table.mail .bill-usual, table.mail .flag, table.mail .tag { font-size: 10px; }
+  table.mail .pill { font-size: 11px; }
   table.mail tr, .focus-item, .stack li, .file-card, .bill-totals { break-inside: avoid; }
   h2, h3, .section-title { break-after: avoid; }
   /* The column of buttons. */
@@ -1042,21 +1217,26 @@ pre.body { max-height: none; }
 @media print { .file-text:not([open]) { display: none; } .file-look .grid-wrap { overflow: visible; } }
 
 /* Month-end (month_end.html): a list to work down, a tick and a note on each row. */
-.month-nav { display: flex; gap: 16px; margin-bottom: 10px; }
+.month-count { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 16px; }
+.month-nav { display: flex; gap: 16px; margin-bottom: 12px; }
 .month-section { margin-top: 16px; }
+/* Nothing in it: said in a line, without a card of its own. */
+.month-section.is-none { background: none; box-shadow: none; border-style: dashed; padding-block: 12px; color: var(--muted); }
+.month-section.is-none h3 { margin-bottom: 4px; color: var(--muted); }
 .month-section details { margin-top: 10px; }
 .month-section details > summary { cursor: pointer; font-weight: 600; }
 .month-rows li.ticked .month-words > b { color: var(--muted); font-weight: 500; }
 .month-rows li { justify-content: flex-start; }
-.month-rows .month-tick { flex: none; }
-.month-rows .month-tick button { min-width: 62px; }
+.month-rows .month-tick { flex: none; margin: 0; }
+.month-rows .month-tick button { width: calc(72px * var(--size)); }
 .month-rows .month-words { flex: 1; min-width: 0; }
 .month-amount { font-variant-numeric: tabular-nums; font-weight: 600; margin-left: 8px; }
 .panel li small.month-changed { font-weight: 600; color: inherit; }
 .month-note { margin: 4px 0 0; padding-left: 8px; border-left: 2px solid var(--line); white-space: pre-wrap; }
 .month-section .month-noting { margin-top: 4px; }
-.month-section .month-noting > summary { font-weight: 400; font-size: calc(12.5px * var(--size)); color: var(--muted); }
-.month-noting textarea { width: 100%; box-sizing: border-box; font: inherit; margin: 6px 0; }
+.month-section .month-noting > summary { display: inline-block; list-style: none; font-weight: 400; font-size: calc(12.5px * var(--size)); color: var(--navy); text-decoration: underline; text-underline-offset: 3px; }
+.month-noting > summary::-webkit-details-marker { display: none; }
+.month-noting textarea { display: block; width: 100%; max-width: 560px; box-sizing: border-box; font: inherit; padding: 8px 10px; border-radius: 8px; margin: 6px 0 8px; }
 /* All that is known of one vendor (vendor.html). */
 .vendor { max-width: 860px; overflow-wrap: anywhere; }
 .vendor .panel { margin-bottom: 14px; }
@@ -1077,8 +1257,18 @@ pre.body { max-height: none; }
 .vendor-bills .num { text-align: right; font-variant-numeric: tabular-nums; }
 .vendor-bills td.num { font-weight: 600; }
 .vendor-bills .uncounted td.num { color: var(--muted); font-weight: normal; }
+/* What they charged: a bar a bill, from zero. One well away from the others is striped, and said so in words. */
+.charged { min-width: min(100%, 230px); margin: 12px 0; font-size: calc(12.5px * var(--size)); color: var(--muted); font-variant-numeric: tabular-nums; }
+.charged-top { display: block; border-bottom: 1px dashed var(--line); }
+.charged-bars { display: flex; height: 120px; border-bottom: 1px solid var(--field-edge); }
+.charged-bars > div { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.charged-bars i { position: relative; width: 70%; max-width: 26px; min-height: 3px; background: var(--field-edge); border-radius: 2px 2px 0 0; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.charged-bars i.odd { border: 1.5px solid var(--navy); background: repeating-linear-gradient(135deg, var(--navy) 0 2px, var(--card) 2px 5px); }
+.charged-days { display: flex; justify-content: space-between; gap: 12px; margin-top: 3px; }
+.charged-odd::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; border: 1.5px solid var(--navy); background: repeating-linear-gradient(135deg, var(--navy) 0 2px, var(--card) 2px 5px); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+@media (forced-colors: active) { .charged-bars i { background: CanvasText; } .charged-bars i.odd, .charged-odd::before { background: Canvas; border-color: CanvasText; } }
 .vendor-earlier li > span:first-child { display: inline-block; min-width: 96px; color: var(--muted); }
-@media (max-width: 640px) {
+@media screen and (max-width: 820px) {
   table.vendor-bills tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
   table.vendor-bills td.words { grid-column: 1; grid-row: 2; }
   table.vendor-bills td.num { grid-column: 2; grid-row: 1 / 3; }
@@ -1089,14 +1279,50 @@ dialog.sure { max-width: min(420px, 92vw); margin: auto; padding: 18px 20px; bor
 dialog.sure::backdrop { background: rgba(10, 16, 28, 0.55); }
 dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
 
-table.mail.one-kind .col-kind { display: none; }
+table.mail.one-kind .col-kind, table.mail .kind-under { display: none; }
+/* In a small window the category is said under the subject, so that the amount at the row's end stays in sight. */
+@media screen and (min-width: 821px) and (max-width: 1220px) {
+  table.mail .col-kind { display: none; }
+  table.mail:not(.one-kind) .kind-under { display: block; }
+}
+@media screen and (min-width: 821px) and (max-width: 1100px) {
+  table.mail td.nowrap:not(.num) { white-space: normal; }
+}
+@media screen and (min-width: 821px) and (max-width: 1040px) {
+  table.mail :is(th, td) { padding-inline: 5px; }
+  table.mail td.words:is(.who, :has(> .from)) { min-width: 10.6em; }
+  table.mail td.words.long { min-width: 11.4em; }
+}
+.table-wrap + .lede { margin-top: 12px; }
 /* On a phone the discounts take little room: a line for each name, in smaller letters. */
 @media (max-width: 640px) {
   .panel.day-discounts { padding: 10px 12px; font-size: calc(14px * var(--size)); }
   .day-discounts h2 { margin-bottom: 4px; font-size: calc(16px * var(--size)); }
-  .day-discounts p { margin: 4px 0; }
+  .day-discounts p { margin: 3px 0; }
+  .day-discounts br { display: none; } /* the name is a line of its own */
   .day-discounts a[href^="/inbox/"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 
 /* Waiting for CloseDesk: kept where the keys are, and shown as busy. */
 button[aria-disabled="true"] { opacity: 0.6; cursor: default; }
+
+/* The top of Settings: how things stand, and the way to each part of the page. */
+.standing { background: var(--card); border: 1px solid var(--line); padding: 16px 18px; border-radius: 12px; margin-bottom: 12px; }
+.stand-list { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.stand-list li { display: grid; grid-template-columns: 8em minmax(0, 1fr) auto; gap: 4px 12px; }
+.stand-list li.trouble span { font-weight: 600; }
+.jump { display: flex; flex-wrap: wrap; gap: 4px 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+.jump span { color: var(--muted); }
+@media (max-width: 640px) { .stand-list li { grid-template-columns: minmax(0, 1fr); } }
+/* A low window (a laptop's): the menu closer together, so that Settings at its foot is in sight. */
+@media (max-height: 940px) and (min-width: 981px) {
+  .rail { padding: 14px; gap: 12px; }
+  .rail nav { gap: 1px; }
+  .rail nav a { padding: 5px 12px; }
+  .nav-label { margin: 10px 12px 3px; }
+}
+
+/* Over everything while files are dragged over the page (ui/drop_mail.js). */
+.mail-drop-cover { position: fixed; inset: 10px; z-index: 90; pointer-events: none; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; border: 2px dashed var(--navy); border-radius: 14px; background: rgba(255, 252, 247, 0.97); color: var(--navy); }
+.mail-drop-cover strong { font-size: calc(20px * var(--size)); }
+.mail-drop-cover[hidden] { display: none; }

@@ -1,5 +1,7 @@
 """Today should give the user room to work even on a phone."""
 
+import pytest
+
 
 def test_today_phone_menu_and_payment_warning(site, page):
     page.set_viewport_size({"width": 390, "height": 844})
@@ -89,7 +91,7 @@ def _today(page, site):
 
 def test_today_shows_seven_rows_and_the_rest_when_asked(site, page):
     _today(page, site)
-    assert page.locator("#list .list-sub").inner_text().startswith("13 left today.")
+    assert page.locator("#list .list-sub").inner_text().startswith("13 left on today's list.")
     bar = page.locator("#list .day-bar")
     assert (bar.get_attribute("aria-label"), bar.get_attribute("max")) == ("Today: 0 of 13 dealt with", "13")
     assert page.locator(ROWS).count() == 7
@@ -121,10 +123,10 @@ def test_a_ticked_row_keeps_its_place_and_the_last_tick_can_be_undone(site, page
     row.locator(".item-done").click()
     said = page.locator(".toast", has_text="so the email is done too")
     said.wait_for()
-    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('12 left today.')")
+    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('12 left on today')")
     assert loaded.is_done(key) and page.locator("#list .day-bar").get_attribute("value") == "1"
     said.get_by_role("button", name="Undo").click()
-    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('13 left today.')")
+    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('13 left on today')")
     assert not loaded.is_done(key)
     row.wait_for()
 
@@ -168,7 +170,7 @@ def test_what_came_in_opens_and_its_buttons_work_in_the_workspace(site, page, lo
     came.get_by_role("button", name="Mark the other 3 done").wait_for()
     came.get_by_role("button", name="Needs me").first.click()
     page.locator(".toast", has_text="It is on Today until you mark it done.").wait_for()
-    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('14 left today.')")
+    page.wait_for_function("document.querySelector('#list .list-sub').textContent.startsWith('14 left on today')")
 
 
 def test_on_a_phone_what_came_in_is_under_the_list_and_nothing_goes_sideways(site, page):
@@ -280,3 +282,23 @@ def test_the_wide_overview_still_has_the_red_box(site, page):
     page.set_viewport_size({"width": 1280, "height": 800})
     _today(page, site)
     assert page.locator(".today-overview .card-danger").is_visible()
+
+
+@pytest.mark.parametrize("width", [1000, 1100, 1280, 390])
+def test_four_figures_are_never_three_and_one(site, page, width):
+    page.set_viewport_size({"width": width, "height": 800})
+    for path, parts in (("/app", ".kpis > *"), ("/app/bills", ".bill-weeks > *")):
+        page.goto(site + path)
+        if width == 390 and path == "/app":
+            continue  # a phone has the list alone
+        page.locator(parts).filter(visible=True).first.wait_for()
+        rows = page.locator(parts).evaluate_all("all => { const n = {}; for (const el of all) if (el.offsetWidth) { const top = Math.round(el.getBoundingClientRect().top); n[top] = (n[top] || 0) + 1; } return Object.values(n); }")
+        assert rows in ([4], [2, 2]), (path, rows)
+
+
+def test_what_is_connected_is_said_in_whole_words_in_the_side_bar(site, page):
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(f"{site}/app")
+    page.locator(".rail-chip.stand").first.wait_for()
+    cut = page.locator(".rail-chip.stand .rail-label").evaluate_all("all => all.filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent)")
+    assert cut == []

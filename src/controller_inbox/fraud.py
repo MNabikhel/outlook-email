@@ -624,6 +624,8 @@ def asks_in(text: str) -> bool:
     return bool(_requests(strip_notices(normalize_text(text))))
 
 
+# The sender's own words, the thread and the files' are each gone through, and most of their sentences are the same ones.
+@lru_cache(maxsize=128)
 def _is_notice(sentence: str) -> bool:
     if STRONG_NOTICE_RE.search(sentence):
         # A warning covers the words after it, to the end of that part of the sentence:
@@ -1258,6 +1260,23 @@ LOCKED_COPY_GONE = LOCKED_COPY.replace(_GONE, _GONE_NOW)
 LOCKED_COPY_ORIGINAL_GONE = LOCKED_COPY_ORIGINAL.replace(_GONE, _GONE_NOW)
 
 
+# While much mail is read from Outlook the newest first, and for the short while after it that puts it in order.
+STILL_CHECKING = "CloseDesk is still reading your mail and checking it for payment fraud"
+_IF_IT_STANDS_STILL = (
+    "If Outlook is closed, open it: the rest of your mail is read from it. Settings → Sync inbox says how it stands. If Outlook "
+    "won't be read on this computer any more, press Disconnect there."
+)
+LOCKED_FILES_UNCHECKED = f"{STILL_CHECKING}, so this email's files don't open yet. They open by themselves once it is done. {_IF_IT_STANDS_STILL}"
+LOCKED_ORIGINAL_UNCHECKED = f"{STILL_CHECKING}, so this email doesn't open in your mail app or download yet. It does once that is done."
+# The same in the fraud check of an email the finished checks may still hold, and over the ones flagged so far.
+NOTHING_FOUND_YET = f"{STILL_CHECKING}. What it finds about this email shows here by itself once that is done."
+NOT_ALL_CHECKED = f"{STILL_CHECKING}: what is flagged so far may not be all."
+MODEL_WAITS = f"{STILL_CHECKING}, so the local model isn't asked anything until it is done. {_IF_IT_STANDS_STILL}"
+NOT_WITH_ALL = "Some mail in Outlook couldn't be read, so your mail wasn't compared with all of it: what is flagged may not be all. Settings → Sync inbox says what to do."
+# Of mail that was checked while a part of it was missing for good, as far as anyone knew (``outlook_sync.part_read``).
+PART_CHECKED = "This email was compared only with the mail CloseDesk could read from Outlook, not with all of it. Check a vendor you don't know by phone before you pay."
+
+
 def attachments_locked(email: "EmailRecord") -> bool:
     """Files on a suspected-fraud email are not opened or given to the model until the user clears it."""
     from controller_inbox.models import DocumentType
@@ -1265,6 +1284,41 @@ def attachments_locked(email: "EmailRecord") -> bool:
     if "fraud_cleared" in email.flags:
         return False
     return "fraud_risk" in email.flags or email.category == DocumentType.PAYMENT_INSTRUCTION_CHANGE
+
+
+def not_checked_yet(store: "Store", email: "EmailRecord") -> bool:
+    """Whether the email came with a reading of Outlook whose checks for payment fraud aren't finished
+    (``outlook_sync.unsorted_since``). It isn't held, but may be once they are: its files stay shut until then."""
+    from controller_inbox.outlook_sync import unsorted_since
+
+    if email.source == "chat" or "fraud_cleared" in email.flags:  # a file you added yourself, or mail you checked
+        return False
+    since = unsorted_since(store)
+    return bool(since) and (email.created_at or "") >= since
+
+
+def unchecked_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
+    """Which of these emails aren't checked for payment fraud yet (``not_checked_yet``), and aren't held as they are."""
+    if not model_waits(store):
+        return set()
+    found = store.get_emails(list(dict.fromkeys(email_ids)), brief=True)
+    return {email.id for email in found.values() if not attachments_locked(email) and not_checked_yet(store, email)}
+
+
+def model_waits(store: "Store") -> bool:
+    """Whether the local model is asked nothing just now: mail that may turn out to be payment fraud is here, and any
+    question may look at it."""
+    from controller_inbox.outlook_sync import unsorted_since
+
+    return bool(unsorted_since(store))
+
+
+def not_all_checked(store: "Store") -> str:
+    """What is said with the mail that is flagged, or with there being none, while the checks aren't finished or lack a
+    folder or message Outlook won't hand over; "" when they went by all of it."""
+    from controller_inbox import outlook_sync
+
+    return NOT_ALL_CHECKED if model_waits(store) else NOT_WITH_ALL if outlook_sync.gaps(store) else ""
 
 
 def doubted(email: "EmailRecord") -> bool:
@@ -1287,6 +1341,8 @@ def caution_for_model(email: "EmailRecord") -> str:
 
 QUOTED_HELD = "(The quoted thread below this is left out: it includes an email held as possible payment fraud.)"
 HELD_FILE = "(This file is left out: it is from an email held as possible payment fraud.)"
+# The same for a file of mail whose checks aren't finished (``not_checked_yet``).
+UNCHECKED_FILE = f"({STILL_CHECKING}, so this file doesn't open yet. It does once that is done.)"
 # How an email attached to another is kept among its files (folder_mail._forward_text).
 ATTACHED_MAIL = "Forwarded message\nSubject: "
 
@@ -1302,6 +1358,7 @@ class Carried:
     own_invoice: bool = False  # it brings an invoice that isn't a held email's
     numbers: set[str] = field(default_factory=set)  # the held emails' invoice numbers (``links.number_key``)
     same_subject: bool = False  # its subject is a held email's
+    names: bool = False  # the same, also where nothing else of that email is in it: a plain "Will do" that answers it
     gone: bool = False  # every held email it has something of was deleted in Outlook since
     quoted_words: bool = False  # a held email's words are in what it quotes
     under: str = ""  # what its sender wrote below that quote
@@ -1322,16 +1379,18 @@ class HeldNear:
 
 
 def held_neighbours(store: "Store") -> HeldNear:
-    from controller_inbox.links import conversation_members, conversation_of_keys
+    from controller_inbox.links import conversation_of_keys, members_of_each
 
     texts = held_texts(store)
     near: set[str] = set()
+    here = []
     for text in texts:
         email = None if text.gone else store.get_email(text.id)
         if email is not None:
-            near |= conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+            here.append(email)
         elif text.keys:
             near |= conversation_of_keys(store, text.keys)
+    near = near.union(*members_of_each(store, here).values())
     return HeldNear(near - {text.id for text in texts}, texts)
 
 
@@ -1497,7 +1556,8 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
             out.files |= {att.id for att in email.attachments if att.sha256 == digest}
     for att in email.attachments:
         inner = att.extracted_text or ""
-        if not inner.startswith(ATTACHED_MAIL):
+        # One attached too deep to be read as an email is kept as the file it came in.
+        if not inner.startswith(ATTACHED_MAIL) and not att.filename.lower().endswith(".eml"):
             continue
         inside = {text.id for text in carried(inner, held, sender_email=email.sender_email, received_at=sent, colleague=colleague)}
         named = _held_named(inner[:2_000], held)
@@ -1518,7 +1578,29 @@ def _carried(store: "Store", email: "EmailRecord", near: HeldNear | None = None)
             if att.id not in out.files and att.document_type == DocumentType.AP_INVOICE:
                 numbers = {number_key(number) for number in att.extracted_fields.invoice_numbers} - {""}
                 out.own_invoice |= bool(numbers) and not numbers & out.numbers
+    out.names = out.same_subject or _named_as_held(store, email, held, near)
     return out
+
+
+def _named_as_held(store: "Store", email: "EmailRecord", held: list[HeldText], near: HeldNear | None) -> bool:
+    """Whether the email's subject is one a held email came with: a reply to it has it even with nothing quoted. A subject
+    says as much as the email ("Invoice 7741, $48,613.27, due Friday"). Not one the conversation had before the held email
+    did, nor another email's that only happens to be called the same."""
+    if not (plain := _plain_subject(email.subject)):
+        return False
+    sent = email.received_at or ""
+    same = [text for text in held if text.before(sent) and _plain_subject(text.subject) == plain]
+    if not same or ("fraud_cleared" in email.flags and not company.may_be_colleague(email)):
+        return False
+    if (near is None or email.id in near.ids) and (there := _in_conversation(store, email, same)):
+        from controller_inbox.links import conversation_members
+
+        first = min(text.came for text in same if text.id in there)
+        members = conversation_members(store, email.id, email.threading, email.internet_message_id, email.conversation_id)
+        return not any((other.received_at or "") < first and not attachments_locked(other) and _plain_subject(other.subject) == plain
+                       for other in store.get_emails(sorted(members - {email.id})).values())
+    # A reply with nothing to link it by, to a subject with a number in it: no two emails are called that by chance.
+    return bool(re.search(r"\d", plain)) and plain != " ".join((email.subject or "").split()).lower()
 
 
 # A signature's logo is on everyone's mail.
@@ -1669,25 +1751,36 @@ def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = 
     return _held_in(store, email, near).files
 
 
+def files_kept_back(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> set[str]:
+    """``held_files``, and every file of an email that can't be gone through again: any of them may be the held one's."""
+    try:
+        return held_files(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return {att.id for att in email.attachments}
+
+
 def hide_held_copies(store: "Store", rows: list[dict]) -> None:
     """Take the excerpt off the rows of the Attachments page (``Store.attachment_previews``) whose file is a held
     email's that another email passes on, as on the held email itself. Only an email with a file that may be one is
-    read whole: the same file as a held email's, or a file of an email attached to it."""
+    read whole: the same file as a held email's, or a file of an email attached to it. So goes the excerpt of mail
+    whose checks aren't finished (``unchecked``)."""
+    if model_waits(store):
+        waiting = {email.id for email in store.get_emails(list({row["email_id"] for row in rows})).values() if not_checked_yet(store, email)}
+        for row in rows:
+            if row["email_id"] in waiting and not row["held"]:
+                row.update(unchecked=True, extracted_text=None)
     if not store.held_ids():
         return
     hashes = store.held_file_hashes()
     locked: dict[str, set[str]] = {}
     for row in rows:
         inside = " › " in row["filename"] or (row["extracted_text"] or "").startswith(ATTACHED_MAIL)
-        if row["held"] or not (inside or row["sha256"] in hashes):
+        if row["held"] or row.get("unchecked") or not (inside or row["sha256"] in hashes):
             continue
         if row["email_id"] not in locked:
             email = store.get_email(row["email_id"])
-            try:
-                locked[row["email_id"]] = held_files(store, email) if email is not None else set()
-            except Exception as exc:
-                trouble.in_one_email(row["email_id"], exc)
-                locked[row["email_id"]] = {att.id for att in email.attachments}  # any of them may be the held one's
+            locked[row["email_id"]] = files_kept_back(store, email) if email is not None else set()
         if row["id"] in locked[row["email_id"]]:
             row.update(held=True, extracted_text=None)
 
@@ -1721,6 +1814,8 @@ def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):
         return LOCKED_FILES_MARKED if _marked(email) else LOCKED_FILES
+    if not_checked_yet(store, email):
+        return LOCKED_FILES_UNCHECKED
     try:
         held = _held_in(store, email)
     except Exception as exc:
@@ -1734,6 +1829,8 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
     files in it, which would open from there."""
     if attachments_locked(email):
         return LOCKED_ORIGINAL_MARKED if _marked(email) else LOCKED_ORIGINAL
+    if not_checked_yet(store, email):
+        return LOCKED_ORIGINAL_UNCHECKED
     try:
         held = _held_in(store, email)
     except Exception as exc:
@@ -1755,15 +1852,16 @@ def says_held_words(store: "Store", email: "EmailRecord") -> bool:
     return attachments_locked(email) or carries_held_mail(store, email)
 
 
-def drew_on_held(store: "Store", email_ids: "Iterable[str]") -> bool:
+def drew_on_held(store: "Store", email_ids: "Iterable[str]", *, subjects: bool = False) -> bool:
     """Whether any of the emails something was written from (an earlier answer, a note) is ``held_among`` them: what was
     written may say what it says."""
-    return bool(held_among(store, email_ids))
+    return bool(held_among(store, email_ids, subjects=subjects))
 
 
-def held_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
+def held_among(store: "Store", email_ids: "Iterable[str]", *, subjects: bool = False) -> set[str]:
     """Of these emails, those held as possible payment fraud now, those that were when they were deleted in Outlook, and
-    those that pass such an email on."""
+    those that pass such an email on. ``subjects``: also those with the subject it came with (``Carried.names``), for
+    what a model is given again."""
     ids = list(dict.fromkeys(email_ids))
     if not ids or not store.held_ids():
         return set()
@@ -1771,7 +1869,7 @@ def held_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
     found = set(store.held_gone(ids))
     for email in store.get_emails(ids).values():
         carries = Carried() if attachments_locked(email) else _carried(store, email, near)
-        if attachments_locked(email) or carries.quotes or carries.files:
+        if attachments_locked(email) or carries.quotes or carries.files or (subjects and carries.names):
             found.add(email.id)
     return found
 
@@ -1811,7 +1909,7 @@ def subject_for_model(email: "EmailRecord") -> str:
 
     if attachments_locked(email):
         return HELD_SUBJECT
-    if left_out_held(email) and without_lead(email.subject or "") != (email.subject or ""):
+    if email.subject_held or (left_out_held(email) and without_lead(email.subject or "") != (email.subject or "")):
         return "A reply or forward of an email held as possible payment fraud"
     return email.subject
 
@@ -1829,7 +1927,8 @@ def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | Non
     """The email as a model may be given it. A reply quoting held mail keeps only what its sender wrote above the
     quote, and an email with held mail or its files attached goes without those, so a colleague's ordinary reply
     doesn't hand the model the held email's text, nor what the scripts read in it: its amounts and numbers, summary
-    and tasks are those of what is kept (``_without_held``). A held email itself is never read to it; its files, and
+    and tasks are those of what is kept (``_without_held``). A reply whose subject is the held email's goes without what
+    that says too, and is marked (``subject_held``), for ``subject_for_model``. A held email itself is never read to it; its files, and
     those passed on, go by their number, not their names."""
     from dataclasses import replace
 
@@ -1839,7 +1938,7 @@ def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | Non
         return replace(email, subject=subject, attachments=named) if named or subject != email.subject else email
     held = _held_in(store, email, near)
     quotes, files = held.quotes, held.files
-    if not quotes and not files:
+    if not quotes and not files and not held.names:
         return email
     from controller_inbox.models import ExtractedFields
 
@@ -1852,8 +1951,66 @@ def as_model_reads(store: "Store", email: "EmailRecord", *, near: HeldNear | Non
         for number, att in enumerate(email.attachments, start=1)
     ]
     # Why it is important was worked out from the whole of it ("Amount $73,415.22 is above the review threshold").
-    email = replace(email, body_text=text, body_preview=text[:240], attachments=files_kept, importance_reasons=[])
+    email = replace(email, body_text=text, body_preview=text[:240], attachments=files_kept, importance_reasons=[], subject_held=held.names)
     return _without_held(email, mine)
+
+
+def for_an_answer(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord":
+    """``as_model_reads`` for one of several emails an answer is about: when it can't be told whether one passes on held
+    mail, the others are still answered from, and of that one only who sent it and when is given."""
+    from dataclasses import replace
+
+    from controller_inbox.models import ExtractedFields
+
+    try:
+        return as_model_reads(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return replace(email, subject="(no subject)", body_text=QUOTED_HELD, body_preview="", attachments=[], extracted=ExtractedFields(), summary="", actions=[], importance_reasons=[])
+
+
+def for_the_model(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord | None":
+    """``as_model_reads`` where many emails are gone through one after the other; None for one of which it can't be told
+    whether it passes on held mail: the model isn't given it, and the others go on."""
+    try:
+        return as_model_reads(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return None
+
+
+def as_chat_reads(store: "Store", emails: "Iterable[EmailRecord]") -> "list[EmailRecord]":
+    """The emails an answer of the chat is written from, with a model or without one: each with nothing of held mail in
+    it (``for_an_answer``), and with none of its files' text while it isn't checked for payment fraud yet, as those
+    don't open anywhere else either (``why_file_locked``). A held email stays as it is, for the page to name it."""
+    from dataclasses import replace
+
+    from controller_inbox.models import ExtractedFields
+
+    emails, out = list(emails), []
+    near = held_neighbours(store) if len(emails) > 8 else None
+    for email in emails:
+        if attachments_locked(email):
+            out.append(email)
+            continue
+        waits = bool(email.attachments) and not_checked_yet(store, email)
+        email = for_an_answer(store, email, near=near)
+        if waits:
+            shut = [att if att.extracted_text == HELD_FILE else replace(att, extracted_text=UNCHECKED_FILE, extracted_fields=ExtractedFields())
+                    for att in email.attachments]
+            email = replace(email, attachments=shut)
+        out.append(email)
+    return out
+
+
+def as_model_is_told(email: "EmailRecord") -> "EmailRecord":
+    """One of ``as_chat_reads``'s emails as a list written for the model names it: without a held subject, which a reply
+    or a forward repeats, and without who sent a held one (``named_for_model``)."""
+    from dataclasses import replace
+
+    if attachments_locked(email):
+        return replace(email, subject=HELD_SUBJECT, sender_name="sender not said here", sender_email="")
+    return replace(email, subject=subject) if (subject := subject_for_model(email)) != email.subject else email
 
 
 def left_out_held(email: "EmailRecord") -> bool:
@@ -1878,7 +2035,7 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
             new |= dict.fromkeys(("title", "subject"), HELD_SUBJECT) | dict.fromkeys(("sender", "sender_name", "sender_email", "who", "from"), "")
             out.append(row | {key: value for key, value in new.items() if key in row})
             continue
-        read = as_model_reads(store, email, near=near) if email is not None else None
+        read = for_an_answer(store, email, near=near) if email is not None else None
         if read is None or read is email:
             out.append(row)
             continue
@@ -1908,7 +2065,7 @@ def rows_as_model_reads(store: "Store", rows: list[dict], *, near: HeldNear | No
 
 def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
     """An email whose quote or files were left out, with the facts, summary and tasks worked out from the whole of it
-    cut down to what its own words (``mine``), subject and the files kept give."""
+    cut down to what its own words (``mine``), its subject unless that is the held email's, and the files kept give."""
     from dataclasses import replace
 
     from controller_inbox import invoices
@@ -1919,7 +2076,8 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
     from controller_inbox.pipeline import _email_fields
     from controller_inbox.reading import script_summary
 
-    own = f"{email.subject}\n{mine}"
+    subject = "" if email.subject_held else email.subject
+    own = f"{subject}\n{mine}"
     try:
         sent = datetime.fromisoformat(email.received_at).date()
     except (TypeError, ValueError):
@@ -1956,7 +2114,7 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
     email = replace(email, extracted=fields)
     # A task is kept when these words give it too; one that named the quote's figures is said without them.
     given = extract_actions(
-        email_id=email.id, subject=email.subject, body=mine, category=email.category, importance=email.importance,
+        email_id=email.id, subject=subject, body=mine, category=email.category, importance=email.importance,
         fields=fields, flags=email.flags, as_of=sent, received_on=sent, sender=email.sender_name or email.sender_email,
         bills=invoices.of([(att, att.document_type) for att in email.attachments], fields, mine, sent),
     )
@@ -1972,7 +2130,7 @@ def _without_held(email: "EmailRecord", mine: str) -> "EmailRecord":
             due = None if task.due_date in dropped_days else task.due_date
             tasks.append(replace(task, title=same.title, detail=same.detail, due_date=due))
     email = replace(email, actions=tasks)
-    return replace(email, summary=script_summary(email)) if email.summary else email
+    return replace(email, summary=script_summary(replace(email, subject=subject))) if email.summary else email
 
 
 TAUGHT_HOLD = "You taught this sender's mail as a payment-instruction change"

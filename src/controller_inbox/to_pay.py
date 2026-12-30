@@ -11,11 +11,11 @@ from datetime import date
 
 # invoices.py and extract.py are read where they are used: what reads emails (plain_bills.py, asked_sums.py) asks here
 # too, and those two read it.
-from controller_inbox import mail_words, who_owes
+from controller_inbox import mail_words, money, who_owes
 from controller_inbox.patterns import when_used
 
 # The quick look for "amount due 0.00", before the rest is read (who_owes.says_nothing_due).
-NOTHING_DUE = when_used(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
+NOTHING_DUE = when_used(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*+[:|\-]?\s*+(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*+0[.,]00\b(?!\d)", re.I)
 
 # An order confirmation or the like: it asks for no money itself, and the invoice comes later.
 NOT_TO_BE_PAID = when_used(r"\bdo\s+not\s+pay\s+from\s+this\s+(?:document|confirmation|acknowledge?ment|order\b|quot(?:e|ation)|notice)", re.I)
@@ -81,6 +81,9 @@ def answer(text: str, amount: float | None, today: date, *, pay_app: bool = Fals
     from controller_inbox import invoices
     from controller_inbox.extract import on_show, paid_off
 
+    in_cents = money.to_the_cent(text)
+    if in_cents != text:
+        text, amount = in_cents, None if amount is None else int(amount * 100 + 1e-6) / 100
     shown = on_show(text)
     overpaid = invoices.overpaid(shown)
     zero = nothing_due(text)

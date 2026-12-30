@@ -31,7 +31,7 @@ import httpx
 
 from controller_inbox import links, model_fit, semantic
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, subject_for_model
+from controller_inbox.fraud import attachments_locked, for_the_model, model_waits, subject_for_model
 from controller_inbox.local_llm import (
     HeldSince,
     sending_while_free,
@@ -115,13 +115,15 @@ def judge(
     """Ask about ``email`` and its candidates; keep and return each verdict ({"other", "same", "why"}). Each
     question put to the model is added to ``spent``, and to ``unanswered`` too when it gave no verdict. Each waits as
     long as the model needs (``_wait_for``), and each wait used is added to ``waits``."""
-    if not llm_active(settings) or _suspect(email):
+    if not llm_active(settings) or _suspect(email) or model_waits(store):
         return []
     out = []
     unanswered = [] if unanswered is None else unanswered
     model = settings.llm_model or ""
     wait_for = None
-    for found in candidates(store, settings, as_model_reads(store, email), limit=limit):
+    if (asked_of := for_the_model(store, email)) is None:
+        return out
+    for found in candidates(store, settings, asked_of, limit=limit):
         # As they are now: either may have been held (a fraud verdict, a reported domain) while the model was asked
         # about another pair, and a run reaches emails it picked minutes before.
         current, theirs = store.get_email(email.id), store.get_email(found.id)
@@ -131,7 +133,9 @@ def judge(
             continue
         # Each as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads), worked out
         # for every question, as what it quotes may have been held since the last one.
-        mine, other = as_model_reads(store, current), as_model_reads(store, theirs)
+        mine, other = for_the_model(store, current), for_the_model(store, theirs)
+        if mine is None or other is None:
+            continue
         key = verdict_key(mine, other, model)
         kept = store.ai_link(email.id, other.id)
         if kept and kept["key"] == key:
@@ -187,7 +191,7 @@ def judge_recent(
     Returns how many emails were weighed. A question that runs out of time ends the run's share: that is added to
     ``notes``, and the email is set aside (``model_fit.call_ran_out``). The next run weighs the rest first, and that
     one after them only when the model would wait longer for it than it had, so it never holds up the rest."""
-    if not llm_active(settings) or limit <= 0:
+    if not llm_active(settings) or limit <= 0 or model_waits(store):
         return 0
     started = time.monotonic()
     status = check_model(settings)
@@ -264,7 +268,8 @@ def shared(a: EmailRecord, b: EmailRecord) -> list[str]:
     """The distinctive words and figures both emails use (names, amounts, numbers), to point the model at them."""
 
     def marks(email: EmailRecord) -> dict[str, str]:
-        text = f"{email.subject} {email.body_text or email.body_preview or ''}"[:3000]
+        subject = email.subject if subject_for_model(email) == email.subject else ""  # not one held mail came with
+        text = f"{subject} {email.body_text or email.body_preview or ''}"[:3000]
         found = {}
         for token in re.findall(r"\$?\d[\d,]*(?:\.\d+)?|[A-Za-z][A-Za-z0-9&'-]{3,}", text):
             key = token.lower().strip("$").replace(",", "")

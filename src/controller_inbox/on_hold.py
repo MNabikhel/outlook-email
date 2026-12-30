@@ -37,6 +37,7 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
     """Work out again what is on hold, when anything that can change it did."""
     from controller_inbox.services import board_day
 
+    settings = settings.model_copy()  # what is kept for the next page is all in one time zone (``bills._kept``)
     try:
         today = today or board_day(store, settings)
         marker = hashlib.sha256(repr([VERSION, today, settings.mailbox, store.holds_marker()]).encode()).hexdigest()
@@ -172,6 +173,10 @@ def _write_days(store: Store, days: dict[str, Any]) -> bool:
     return wrote
 
 
+def copy_title(title: str) -> str:
+    return f"Another copy: {title}"
+
+
 def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     """The tasks as they are shown: one to enter a bill on hold says so, and who stopped it; one to enter an invoice that
     a corrected one replaced says not to; one for an invoice its sender cancelled says to check first."""
@@ -180,7 +185,7 @@ def titled(store: Store, tasks: list[ActionItem]) -> list[ActionItem]:
     billed = kept.get("billed", {})  # whose bill it is, where two customers are billed: the numbers can be the same
     tasks = [replace(task, title=f"{task.title} for {billed[task.id]}") if task.id in billed else task for task in tasks]
     tasks = [
-        replace(task, title=f"Another copy: {task.title}")  # which one it copies stands under it, with a link (bills.copies)
+        replace(task, title=copy_title(task.title))  # which one it copies stands under it, with a link (bills.copies)
         if task.id in copies and task.status != ActionStatus.DONE else task for task in tasks
     ]
     statements = kept.get("statements", {})
@@ -248,8 +253,10 @@ def _entering(store: Store, settings: Settings, listed: list[dict[str, Any]], to
     for bill in listed:
         by_email.setdefault(bill["id"], {})[bill["key"]] = says(bill)
     tasks = {}
-    for email in store.get_emails(list(by_email)).values():
-        invoices = bills.of_email(store, settings, email, today)
+    known = bills.of_the_mail(store, settings, today).setdefault("invoices", {}) if by_email else {}
+    known.update({email_id: bills.of_email(store, settings, email, today) for email_id, email in store.get_emails([one for one in by_email if one not in known]).items()})
+    for email in store.get_emails(list(by_email), brief=True).values():
+        invoices = known.get(email.id, [])
         for invoice in invoices:
             if line := by_email[email.id].get(invoice.key):
                 tasks.update(dict.fromkeys(_tasks_to_enter(email, invoice, alone=len(invoices) == 1), line))
@@ -293,9 +300,10 @@ def _done_bills(store: Store, settings: Settings, notes: set[str], today: date) 
     asking = store.get_emails(list(notes)).values()
     numbers = {links.number_key(number) for email in asking for number in email.extracted.invoice_numbers} - {""}
     talks = {email.conversation_id for email in asking if email.conversation_id}
-    found = {email_id for number, _from, _file, email_id in store.done_invoices() if links.number_key(number) in numbers}
-    found |= store.done_in(talks)
-    rows = bills._marked_done(store, settings, sorted(found), today)
-    pay_word.attach(store, settings, rows, today)
+    shared, near = bills.of_the_mail(store, settings, today), bills.held_near(store)
+    named = [row[3] for number, theirs in bills.numbered(store, shared).by_number.items() if links.number_key(number) in numbers for row in theirs]
+    found = {email_id for email_id, how in store.done_as(named).items() if how == "done"} | store.done_in(talks)
+    rows = bills._marked_done(store, settings, sorted(found), today, near=near, shared=shared)
+    pay_word.attach(store, settings, rows, today, near=near, shared=shared)
     times = store.done_times([bill["id"] for bill in rows])
     return [{**bill, "marked_at": times.get(bill["id"]) or bill["marked_at"]} for bill in rows]

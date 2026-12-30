@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from controller_inbox import links
+from controller_inbox import bills, links
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields, Importance
 
@@ -945,3 +945,29 @@ def test_microsoft_365_mail_stored_before_recipients_were_kept_marks_no_one_new_
     assert links.related(store, store.get_email("B"), ai=False)["new_domains"] == set()
     store.save_threadings({"A": {"to": ["me@ourco.com"]}})
     assert links.related(store, store.get_email("B"), ai=False)["new_domains"] == {"B"}
+
+
+def test_the_conversations_of_many_bills_are_asked_for_together(store, settings):
+    """After each new email the next page asked the database about three questions for every bill with a reply."""
+    for n in range(30):
+        _eml(settings, f"{n}-a.eml", f"Invoice HP-{4400 + n}", mid=f"<a{n}@northwind.com>", body=f"Invoice number: HP-{4400 + n}\nAmount due: ${100 + n}.00\nDue date: 10/30/2026")
+        _eml(settings, f"{n}-b.eml", f"RE: Invoice HP-{4400 + n}", sender="Sam Lee <sam@taz.com>", mid=f"<b{n}@taz.com>", reply_to_mid=f"<a{n}@northwind.com>", hours=1,
+             body="OK to pay." if n % 3 else "Please hold this one.")
+        if n % 4 == 0:  # an answer to the answer, which names only that
+            _eml(settings, f"{n}-c.eml", f"RE: RE: Invoice HP-{4400 + n}", mid=f"<c{n}@northwind.com>", reply_to_mid=f"<b{n}@taz.com>", hours=2, body="Thank you.")
+    ingest_folder(store, settings)
+    emails = [store.get_email(one.id) for one in store.list_emails(limit=-1)]
+    alone = {one.id: links.conversation_members(store, one.id, one.threading, one.internet_message_id, one.conversation_id) for one in emails}
+    assert sorted(map(len, alone.values())) == [1] * 44 + [2] * 24
+    asked, real = [], store._opened
+
+    def opened():
+        conn = real()
+        conn.set_trace_callback(asked.append)
+        return conn
+
+    store._opened = opened
+    bills.board(store, settings, (START + timedelta(days=1)).date())
+    store._opened = real
+    assert sum("email_keys" in one for one in asked) < 40, "however many bills there are"
+    assert links.members_of_each(store, emails) == alone

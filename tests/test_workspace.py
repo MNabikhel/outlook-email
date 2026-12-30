@@ -251,6 +251,7 @@ def test_settings_save_each_change_and_keep_one_not_saved_yet(site, page, settin
     page.wait_for_selector("#set-timezone select")
     page.select_option("#set-tz", "Europe/London")
     assert "London is UTC+" in page.text_content("#set-timezone .set-preview")
+    page.click(".set-fold > summary")
     page.fill("#set-context-slider", "4")
     assert "32,768 tokens" in page.text_content("#set-context label")
     page.click("#set-timezone button[type=submit]")
@@ -314,7 +315,7 @@ def test_check_again_comes_back_with_a_chat_model_chosen_and_not_loaded_yet(site
     page.goto(f"{site}/app/settings")
     page.wait_for_selector("#set-chat")
     page.select_option("#set-chat", "gemma")
-    button = page.locator("#set-model .set-banner-row button")
+    button = page.locator("#set-model-recheck")
     button.click()
     page.wait_for_selector('#set-model [data-status="model"].ok')
     assert button.is_enabled() and "Check again" in button.inner_text()
@@ -579,7 +580,7 @@ def test_the_fix_form_stays_open_while_the_page_scrolls_and_follows_its_box(sett
 def test_slash_on_the_digest_opens_an_empty_palette(site, page):
     page.goto(f"{site}/app/digest")
     page.wait_for_selector("body.ready")
-    page.wait_for_selector(".doc-nav")
+    page.wait_for_selector(".state-page .page-title")  # no digest is saved yet: the page says so, with no other day to go to
     page.keyboard.press("/")
     page.wait_for_selector(".palette input")
     assert page.input_value(".palette input") == ""
@@ -1001,7 +1002,7 @@ def test_connecting_outlook_asks_first_and_cancel_reads_nothing(loaded, settings
         page.wait_for_selector("dialog.consent", state="detached")
         assert not outlook_sync.config(loaded)["consent"], "cancelled: nothing agreed, nothing read"
         page.click("#set-outlook button:has-text('Connect to Outlook')")
-        page.uncheck("#consent-calendar")
+        assert not page.is_checked("#consent-calendar"), "the calendar is a yes of its own"
         page.click("dialog.consent button:has-text('Connect')")
         page.wait_for_selector("#set-outlook .src-card.on")
         cfg = outlook_sync.config(loaded)

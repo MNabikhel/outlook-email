@@ -16,21 +16,20 @@ from collections import Counter, defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date
+from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any
 
-from controller_inbox import bills, company, fraud, invoices, links, memo, pay_accounts, senders, statements, trouble, vendors
+from controller_inbox import bills, company, fraud, invoices, links, memo, month_end, on_hold, pay_accounts, pay_run, senders, statements, trouble, vendors
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
-from controller_inbox.models import DocumentType
-from controller_inbox.money import fmt_money, symbol_for
+from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, _fold, invoice_key
 
-EARLIER = 12  # bills dealt with that are listed, and that a bill to pay is compared with
-ENOUGH = 4  # so many bills before it say what is usual
+EARLIER = 12  # bills dealt with that are listed
 MOST_WRITERS, MOST_APART, MOST_TASKS, MOST_ASKED, LAST = 5, 4, 8, 5, 3
 MOST_ACCOUNTS = 30  # the latest emails read for the account they give
 _VENDORS_MAIL = {DocumentType.AP_INVOICE, DocumentType.CREDIT_MEMO, DocumentType.VENDOR_STATEMENT, DocumentType.PURCHASE_ORDER}
@@ -113,6 +112,7 @@ def _index(store: Store, ours: Collection[str]) -> Index:
     return found
 
 
+@lru_cache(maxsize=8_192)  # every name of the mail is compared with a vendor's, each time its page is opened
 def _comparable(name: str) -> str:
     """A company's name for telling whether another uses it too, however it is written: "Summit E1ectric" and one with a
     Cyrillic letter read as "Summit Electric". "" for "Billing" and other names that are nobody's."""
@@ -163,6 +163,9 @@ def find(store: Store, settings: Settings, words: str, limit: int = 3) -> list[d
 def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, Any] | None:
     """Everything the page shows; None when no mail or bill of that vendor is here. A vendor is never guessed: one whose
     mail is all held is told in the same words as one never heard of (``NOBODY``)."""
+    from controller_inbox import usual  # it goes by this module's index
+
+    settings = settings.model_copy()  # all of it in one time zone, whatever is chosen meanwhile (``bills._kept``)
     known = index(store, settings)
     key = vendors.settled(key, known.sent)
     board = bills.board(store, settings, today)
@@ -171,6 +174,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     heads = known.of_key.get(key, [])
     if not key or not (rows or heads):
         return None
+    usual.attach(store, settings, rows, today)
     names = known.names.get(key, set()) | {name for bill in rows for said in (bill["vendor"], bill["prints"]) if (name := _comparable(said))}
     direct = [head for head in heads if head.id not in known.passed]
     others = _others(known, every, key, names)
@@ -180,6 +184,7 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
     paper = key.startswith(f"{vendors.PAPER}~")
     earlier, more = _earlier(store, settings, known, key, heads, {bill["id"] for bill in rows}, today)
     days = _Days(settings, today)
+    runs = pay_run.in_runs(store)
     heard = _heard(known, key, heads, direct, days)
     alerts = _alerts(store, known, key, names, rows, direct, days)
     bank = _bank(store, direct, key, days)
@@ -197,10 +202,11 @@ def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, A
         "owed": _owed(rows, board["groups"]),
         "apart": [{name: other[name] for name in ("key", "name", "where", "text")} for other in others[:MOST_APART]],
         "apart_more": max(0, len(others) - MOST_APART),
-        "bills": [_open_bill(bill, [*rows, *earlier], key) for bill in rows if bill["group"] != "old"],
-        "old": [_old_bill(bill, days) for bill in rows if bill["group"] == "old"],
+        "bills": [_open_bill(bill, key, runs.get(f"{bill['id']}#{bill['key']}", 0)) for bill in rows if bill["group"] != "old"],
+        "old": [_old_bill(bill, days, runs.get(f"{bill['id']}#{bill['key']}", 0)) for bill in rows if bill["group"] == "old"],
         "earlier": [_old_bill(bill, days) for bill in earlier],
         "earlier_more": more,
+        "charged": usual.picture(store, settings, key, today),  # what they billed over time
         "two_names": _two_names(rows),
         "twice": _twice([*rows, *earlier], days),
         "statement": _statement(store, settings, known, key, heads, today, days),
@@ -298,9 +304,9 @@ def _contested(others: list[dict[str, Any]], copied: bool) -> str:
 def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[dict[str, Any]], direct: list, days: _Days) -> list[dict[str, Any]]:
     numbers = {invoice_key(bill["invoice"]) for bill in rows if bill["invoice"] and not links.one_senders(bill["invoice"])}
     held = []
-    for email in store.list_emails(held=True, limit=-1, brief=True):
+    for email, looks_like in _held(store):
         theirs = vendors.of_address(email.sender_email, email.sender_name, email.reply_to, known.sent) == key
-        if theirs or _copies(store, email.id, key) or _comparable(email.sender_name) in names - {""} or numbers & {invoice_key(number) for number in email.extracted.invoice_numbers if number}:
+        if theirs or any(detail.endswith(f" looks like {key}") for detail in looks_like) or _comparable(email.sender_name) in names - {""} or numbers & {invoice_key(number) for number in email.extracted.invoice_numbers if number}:
             held.append(email)
     out = []
     if held:
@@ -323,10 +329,15 @@ def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[di
     return out
 
 
-def _copies(store: Store, email_id: str, key: str) -> bool:
-    """Whether the fraud check found that an email is from an address made to pass for this vendor's."""
-    check = store.fraud_check(email_id) or {}
-    return any(signal["key"] == "lookalike_domain" and signal["detail"].endswith(f" looks like {key}") for signal in check.get("signals", []))
+def _held(store: Store) -> list[tuple[EmailRecord, list[str]]]:
+    """The held emails, without their texts, each with what the fraud check says of an address made to pass for another
+    one's. Kept for as long as the mail stays as it is: read only what the mail itself says of them, no task or mark."""
+    def read() -> list[tuple[EmailRecord, list[str]]]:
+        return [(email, [signal["detail"] for signal in (store.fraud_check(email.id) or {}).get("signals", []) if signal["key"] == "lookalike_domain"])
+                for email in store.list_emails(held=True, limit=-1, brief=True)]
+
+    mail = store.bills_word()[1]
+    return _READ.get_or((str(store.path), mail, "held"), read) if mail else read()
 
 
 # What the fraud check says of a signal in its own words, never the email's.
@@ -425,7 +436,7 @@ def _owed(rows: list[dict[str, Any]], groups: list[dict[str, Any]]) -> dict[str,
     for group in groups:
         theirs = [bill for bill in owed if bill["group"] == group["key"]]
         if theirs:
-            weeks.append({"label": group["label"], "total": " + ".join(bills.totals(theirs)) or "No amount read", "late": group["key"] == "overdue"})
+            weeks.append({"label": "Due after next week" if group["key"] == "after" else group["label"], "total": " + ".join(bills.totals(theirs)) or "No amount read", "late": group["key"] == "overdue"})
     return {"line": line, "more": more, "weeks": weeks}
 
 
@@ -434,9 +445,13 @@ def _named(bill: dict[str, Any]) -> str:
     return f"{named}, billed to {bill['billed_to']}" if bill.get("billed_to", "") else named
 
 
-def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str) -> dict[str, Any]:
-    """A bill to pay or on hold, with what is to know of it."""
-    facts = [odd] if (odd := _odd(bill, every)) else []
+def _open_bill(bill: dict[str, Any], key: str, run: int) -> dict[str, Any]:
+    """A bill to pay or on hold, with what is to know of it. ``run``: the open payment run it is in, or 0."""
+    facts = [bills.run_said(run)] if run else []
+    if bill["unusual"]:
+        facts.append(bill["unusual"]["before"])
+    if bill["unchecked"]:
+        facts.append(bill["unchecked"])
     if bill["warned"]:
         facts.append(bills.WARNED)
     counted = bill["copy_of"]
@@ -460,28 +475,6 @@ def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str) -> d
     }
 
 
-def _odd(bill: dict[str, Any], every: list[dict[str, Any]]) -> str:
-    """What is out of the ordinary about a bill's amount, as figures alone: "The 8 bills before it were $1,150.00 to
-    $1,310.00." Nothing when it is in that range, which is what a careful fraudster aims for, or when few came before."""
-    if bill["amount"] is None or bill["pay_app"] or bill["via"] or not bill["counted"]:
-        return ""
-    before: dict[Any, float] = {}
-    for other in sorted(every, key=lambda other: other["received_at"] or "", reverse=True):
-        if ((other["received_at"] or "") < (bill["received_at"] or "") and other["amount"] and other["amount"] > 0 and other["currency"] == bill["currency"]
-                and vendors.plain(other["prints"]) == vendors.plain(bill["prints"]) and not invoices.other_customer(other.get("billed_to", ""), bill.get("billed_to", "")) and not (other["pay_app"] or other["via"] or other["caution"] or other["replaced"])
-                and other["mark"] != "not_bill" and other["copy_of"] is None and invoice_key(other["invoice"]) != (invoice_key(bill["invoice"]) or "-")):
-            before.setdefault((invoice_key(other["invoice"]) or other["id"], other["amount"]), other["amount"])
-    amounts = list(before.values())[:EARLIER]
-    if len(amounts) < ENOUGH:
-        return ""
-    low, high, amount = min(amounts), max(amounts), bill["amount"]
-    if not (amount > high * 1.25 and amount > high + 100 or amount < low * 0.75 and amount < low - 100):
-        return ""
-    symbol = symbol_for(bill["currency"])
-    were = f"all {fmt_money(low, symbol=symbol)}" if low == high else f"{fmt_money(low, symbol=symbol)} to {fmt_money(high, symbol=symbol)}"
-    return f"The {len(amounts)} bills before it were {were}"
-
-
 def _earlier(store: Store, settings: Settings, known: Index, key: str, heads: list, open_ids: set[str], today: date) -> tuple[list[dict[str, Any]], int]:
     """Their bills dealt with already, the latest first: those of emails marked done, and those marked off one by one."""
     apart = [bill for bill in bills.taken_off(store, settings, today) if bill["vendor_key"] == key]
@@ -496,8 +489,12 @@ def _earlier(store: Store, settings: Settings, known: Index, key: str, heads: li
     return found[:EARLIER], max(0, len(ids) - EARLIER) + max(0, len(found) - EARLIER)
 
 
-def _old_bill(bill: dict[str, Any], days: _Days) -> dict[str, Any]:
+def _old_bill(bill: dict[str, Any], days: _Days, run: int = 0) -> dict[str, Any]:
     state = {"done": "Done", "not_bill": "Not a bill"}.get(bill["mark"], bill["due_in"] or "Came long ago")
+    if run:
+        state += f". {bills.run_said(run)}"
+    if bill.get("unchecked") and not bill["mark"]:
+        state += f". {bill['unchecked']}"
     return {"id": bill["id"], "number": _named(bill), "amount": bill["amount_label"] or "No amount read", "came": days.said(bill["received_at"]), "state": state}
 
 
@@ -552,13 +549,20 @@ def _statement(store: Store, settings: Settings, known: Index, key: str, heads: 
     last = next((head for head in heads if head.statement), None)
     if last is None:
         return None
-    word = store.bills_word()[0]
+    word, mail = store.bills_word()
+    looked_up = statements._Mail(store, settings)
 
     def check() -> dict[str, Any] | None:
         email = store.get_email(last.id)
-        return statements.check(store, settings, email, today, bills_too=False) if email else None
+        return statements.check(store, settings, email, today, mail=looked_up, bills_too=False) if email else None
 
-    found = _READ.get_or((str(store.path), word, last.id, today, "statement"), check) if word else check()
+    # Nothing below says the words beside an invoice, so what was marked done since leaves it as it is (month_end.py).
+    goes_by = (last.id, month_end.check_goes_by(store, settings, today, mail, looked_up), "statement") if word else ()
+    try:
+        found = month_end.kept(store, _READ, goes_by, word, check)
+    except Exception as exc:
+        trouble.in_one_email(last.id, exc)  # it, or an email whose invoice it lists: nothing is kept of that
+        return {"id": last.id, "came": days.said(last.received_at), "text": "Couldn't be compared: open it to check", "facts": []}
     if found is None:
         return None
     out = {"id": last.id, "came": days.said(last.received_at), "text": found["why"], "facts": []}
@@ -602,13 +606,14 @@ def _open_matters(store: Store, heads: list, today: date, days: _Days) -> dict[s
     by_id = {head.id: head for head in heads}
     tasks = []
     open_tasks = store.open_tasks_of(list(by_id))
+    copies = on_hold.copy_tasks(store)  # the same bill entered twice is told apart, as in Tasks
     for task in open_tasks[:MOST_TASKS]:
         held = _PASSES_HELD & set(by_id[task["email_id"]].flags)
         try:
             due = date.fromisoformat(task["due_date"] or "")
         except ValueError:
             due = None
-        tasks.append({"id": task["email_id"], "title": "A task on an email that passes on held mail" if held else hide_digits(task["title"]),
+        tasks.append({"id": task["email_id"], "title": "A task on an email that passes on held mail" if held else hide_digits(on_hold.copy_title(task["title"]) if task["id"] in copies else task["title"]),
                       "due": f"due {day_label(due, today)}" if due else "", "late": bool(due and due < today)})
     done = store.done_ids()
     asked = [head for head in heads if head.id not in done and (head.category == DocumentType.REPLY_NEEDED or "asks_you" in head.flags)]

@@ -58,9 +58,17 @@ def _slips(mark: str = ":") -> bytes:
     return build_pdf([items])
 
 
-@pytest.mark.parametrize("pdf", [_beside(), _slips(), _slips("")], ids=["beside each other", "slips", "slips without colons"])
-def test_a_page_of_three_invoices_that_cannot_be_told_apart_says_so(store: Store, settings: Settings, pdf: bytes):
+@pytest.mark.parametrize("pdf", [_slips(), _slips("")], ids=["slips", "slips without colons"])
+def test_slips_that_have_their_facts_on_a_line_each_are_a_bill_each(store: Store, settings: Settings, pdf: bytes):
+    """The PDF reader gives each slip's number, day and total on one line of its own (bills_in_blocks.py)."""
     _put(settings, "three", "Invoices attached", "Please see the attached.", files=(("invoices.pdf", ("application", "pdf"), pdf),))
+    ingest_folder(store, settings, now=NOW)
+    assert {(bill["invoice"], bill["amount"], bill["due"]) for bill in _shown(store, settings)} == {
+        ("HS-7701", 1250.0, "2026-12-28"), ("HS-7702", 830.4, "2026-12-30"), ("HS-7703", 2415.75, "2027-01-05")}
+
+
+def test_a_page_of_three_invoices_that_cannot_be_told_apart_says_so(store: Store, settings: Settings):
+    _put(settings, "three", "Invoices attached", "Please see the attached.", files=(("invoices.pdf", ("application", "pdf"), _beside()),))
     [email] = ingest_folder(store, settings, now=NOW)
     [bill] = _shown(store, settings)
     said = "This file seems to hold 3 invoices (HS-7701, HS-7702 and HS-7703): open it to enter each"

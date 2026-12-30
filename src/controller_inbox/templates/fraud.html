@@ -7,7 +7,7 @@
   {% if flagged %}
   <div class="table-wrap">
     <table class="mail">
-      <thead><tr><th>Level</th><th>Email</th><th>Why</th><th>Score</th></tr></thead>
+      <thead><tr><th>Level</th><th>Email</th><th>Why</th><th class="num">Score</th></tr></thead>
       <tbody>
         {% for row in flagged %}
         <tr class="{{ 'critical' if row.level == 'high' else 'high' }}" data-email="{{ row.email_id }}">
@@ -16,7 +16,7 @@
             {% if 'fraud_cleared' in row.flags and row.level != 'high' %}<small class="muted">you cleared it</small>{% endif %}</td>
           <td class="words long"><a class="subj" href="/inbox/{{ row.email_id }}">{{ row.subject or '(no subject)' }}</a><small class="why">{{ row.sender_name or row.sender_email }} · {{ row.received_at | shortdt }}</small></td>
           <td><small>{{ row.why | join(' · ') }}</small></td>
-          <td>{{ row.score }}</td>
+          <td class="num" data-label="Score">{{ row.score }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -24,17 +24,21 @@
     {% with shown = flagged | length, part = "#flagged" %}{% include "_pages.html" %}{% endwith %}
   </div>
   {% else %}
-  <p class="muted">Nothing is flagged right now.</p>
+  <p class="muted">Nothing is flagged {{ 'so far' if checking else 'right now' }}.</p>
   {% endif %}
-</section>
-
-<p class="lede">
+  {% if checking %}<p class="warn-box">{{ checking }}</p>{% endif %}
+  <p class="lede">Before you pay or change anything, phone the sender on a number you already have. Until you answer the fraud check of a held email, nothing on it is processed and its files stay locked.</p>
+  <details class="coding-how">
+  <summary>Why an email is held, or marked Caution</summary>
+  <p class="lede">
   An email is held as possible payment fraud when its sender asks, in their own words, to change bank details or to buy gift cards and you haven't said you trust them,
-  when such a request in a file or a quoted email comes with other warning signs, when bank details come from an address almost like the real one, or when you report it or have taught its sender's mail as a payment-instruction change. Nothing on it is processed and its files are locked.
+  when such a request in a file or a quoted email comes with other warning signs, when bank details come from an address almost like the real one, or when you report it or have taught its sender's mail as a payment-instruction change.
   Other signs add up to a score: from {{ caution_at }}, and for any other word of changed bank details, an email gets a “double-check before paying” note that doesn't block work.
   Trusted domains and senders count against the score, and every
   “not fraud” or “this is fraud” you give is logged here and changes how much each signal counts next time.
 </p>
+  </details>
+</section>
 
 <section class="split">
   <article class="panel">
@@ -96,7 +100,7 @@
       <input type="text" name="domain" required placeholder="bad-domain.com" aria-label="Domain to report" autocomplete="off"/>
       <input type="text" name="note" maxlength="300" placeholder="Why (optional)" aria-label="Why you report it (optional)"/>
       <input type="hidden" name="verdict" value="fraud"/>
-      <button type="submit" class="danger">Report domain</button>
+      <button type="submit" class="danger ghost">Report domain</button>
     </form>
   </article>
 </section>
@@ -105,13 +109,13 @@
   <article class="panel">
     <h3>What it has learned <small>how much each signal counts now</small></h3>
     <table class="mail weights">
-      <thead><tr><th>Signal</th><th>Points</th><th>Weight</th></tr></thead>
+      <thead><tr><th>Signal</th><th class="num">Points</th><th class="num">Weight</th></tr></thead>
       <tbody>
         {% for row in weights %}
         <tr>
           <td>{{ row.label }}</td>
-          <td>{{ row.points }}</td>
-          <td class="{{ 'up' if row.weight > 1 else '' }}">×{{ '%.2f' | format(row.weight) }}</td>
+          <td class="num" data-label="Points">{{ row.points }}</td>
+          <td class="num {{ 'up' if row.weight > 1 else '' }}" data-label="Weight">×{{ '%.2f' | format(row.weight) }}</td>
         </tr>
         {% endfor %}
       </tbody>

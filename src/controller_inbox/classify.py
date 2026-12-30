@@ -715,7 +715,7 @@ REPLY_RE = when_used(
 
 APPROVAL_RE = when_used(
     r"(\bplease\s+sign\b(?!\s*(?:in|up|out|into|on\s+to|onto)\b)|"
-    r"^\W*(?:is\s+it\s+)?ok(?:ay)?\s+(?:with\s+you\s+)?(?:if\s+(?:i|we)|to)\s+\w+(?:(?!\bor\b)[^.!?\n]){0,80}\?|\bneeds?\s+(?:an?\s+|your\s+)?(?:second|2nd|final|other)\s+approv(?:al|er)\b|"
+    r"^\W{0,200}(?:is\s+it\s+)?ok(?:ay)?\s+(?:with\s+you\s+)?(?:if\s+(?:i|we)|to)\s+\w+(?:(?!\bor\b)[^.!?\n]){0,80}\?|\bneeds?\s+(?:an?\s+|your\s+)?(?:second|2nd|final|other)\s+approv(?:al|er)\b|"
     r"\bsign[- ]?off\s+on\b|\byour\s+sign[- ]?off\b|\bneed\s+(?:your\s+)?sign[- ]?off\b|"
     r"\b(?:sign|approve)\s+(?:the|this|attached)\s+(?:po|invoice|contract|agreement|request|document|form|quote)\b)",
     re.IGNORECASE | re.MULTILINE,
@@ -873,7 +873,7 @@ def only_mentions_an_invoice(subject: str, body: str, *, colleague: bool = False
     own = in_english(f"{subject}\n{own_words(body)}")
     number = INVOICE_RE.search(own) or INVOICE_BARE_RE.search(own) or _NAMED_INVOICE_RE.search(own)
     amount = prints_a_sum(own)
-    billed = _BILLS_RE.search(own) or mail_words.charge_failed(subject, own) or mail_words.SUM_DUE.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
+    billed = _BILLS_RE.search(own) or mail_words.charge_failed(subject, own) or mail_words.SUM_DUE.search(own) or mail_words.SUM_TO_PAY.search(own) or mail_words.asks_to_be_paid(own) or mail_words.writes_out_a_bill(own) or mail_words.owes_by_a_day(own)
     if AUTO_REPLY_RE.search(subject):
         return True
     if NEWSLETTER_RE.search(f"{subject}\n{body}") and not mail_words.owes_by_a_day(own) and not (number and (amount or billed)):
@@ -930,7 +930,7 @@ RULES: tuple[Rule, ...] = (
         keywords=("invoice", "amount due", "remit to", "bill to", "invoice number", "payment terms", "net 30", "net 15", "fee note", *FOREIGN_INVOICES),
         filename_keywords=("invoice", "inv-", "inv_", "bill", *FOREIGN_INVOICES),
         # "Total due $480.00": the landlord's bill, which never says "invoice".
-        regexes=(mail_words.SUM_DUE, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE),
+        regexes=(mail_words.SUM_DUE, mail_words.SUM_TO_PAY, when_used(r"\binv(?:\.|\s*#|\s+no\.?)\s*#?\s*[a-z]{0,4}[-\d]*\d{2}", re.IGNORECASE),
                  # A scan that runs the two words together, and a pay request's own last line.
                  when_used(r"\bcharge\s?invoice\b|\bnet\s+due\s+this\s+(?:request|application|draw)\b", re.IGNORECASE)),
         reason="Vendor invoice language",
@@ -1161,6 +1161,22 @@ def _name_hit(filename: str, keyword: str) -> bool:
     return re.search(before + re.escape(keyword) + after, filename) is not None
 
 
+_TAX_FORM_WORDS = when_used(r"\bforms?\s*(?:1099|941)\b|\b(?:1099|941)-?[a-z]{1,4}\b|\binternal\s+revenue\b|\bdepartment\s+of\s+the\s+treasury\b|\bnonemployee\s+compensation\b", re.IGNORECASE)
+
+
+def _named_by_its_invoice_number(filename: str, text: str) -> bool:
+    """Whether a file's name is only the number the invoice in it prints as its own: "SC-1099.pdf", "Invoice 1099.pdf". The
+    number in it is then no tax form's. Not when the paper has a tax form's words, or can't be read."""
+    from controller_inbox.extract import _invoice_numbers
+
+    stem = re.sub(r"\.[a-z]{2,5}$", "", filename.strip(), flags=re.IGNORECASE)
+    plain = lambda said: re.sub(r"[\W_]+", "", said).casefold()  # noqa: E731
+    names = {plain(stem), plain(re.sub(r"^\s*invoice(?![a-z])[\W_]*(?:(?:number|no)(?![a-z])[\W_]*)?", "", stem, flags=re.IGNORECASE))}
+    if not text.strip() or _TAX_FORM_WORDS.search(text):
+        return False
+    return any(plain(number) in names for number in _invoice_numbers(text, as_of=date.today()))
+
+
 # The most of one email's text the rules below read to tell what it is and what it asks. Each of them goes over the
 # whole text, so a pasted ledger of several megabytes took minutes to read. A longer one is read from its top and its
 # end. The fraud check is not limited: it reads every word (fraud.py).
@@ -1228,6 +1244,8 @@ def score_rules(
         named_so = any(_name_hit(named, k) for k in rule.filename_keywords)
         if not named_so and rule.loose_needs is not None:
             named_so = any(_name_hit(file_low, k) for k in rule.loose_names) and bool(rule.loose_needs.search(full_blob))
+        if named_so and rule.document_type == DocumentType.TAX_DOCUMENT and _named_by_its_invoice_number(filename, extracted_text):
+            named_so = False
         if named_so:
             hit = True
             reasons.append("filename")
@@ -1819,7 +1837,7 @@ _BUDGET_HEAD = when_used(
     r"^(?!.*\bbudget\s+(?:billing|plan|payment))(?=.*(?:\b(?:FY\s?\d{2,4}|20\d\d)\b|\b(?:operating|annual|departmental?|capital|project|marketing|proposed|draft)\b|\bbudget\s+(?:summary|proposal|request)\b))"
     r"[\w &'/.-]{0,40}\bbudget\b(?:[\s:-]*(?:FY\s?\d{2,4}|20\d\d|summary|proposal|request|draft|for\s+[\w &-]{1,30}))*\s*$", re.IGNORECASE)
 # What a bill says of itself, whatever its heading.
-_SAYS_BILL = when_used(r"\b(?:amount|balance|total|premium|payment)\s+due\b|\binvoice\s*(?:no\b|number|#|date)|^\W*(?:tax\s+)?invoice\W*$|\bplease\s+(?:remit|pay)\b|\bchecks?\s+payable\b", re.IGNORECASE | re.MULTILINE)
+_SAYS_BILL = when_used(r"\b(?:amount|balance|total|premium|payment)\s+due\b|\binvoice\s*(?:no\b|number|#|date)|^\W{0,200}(?:tax\s+)?invoice\W*$|\bplease\s+(?:remit|pay)\b|\bchecks?\s+payable\b", re.IGNORECASE | re.MULTILINE)
 
 
 def asks_no_sum(text: str) -> bool:
