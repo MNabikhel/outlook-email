@@ -262,11 +262,12 @@ function timeGrid(data, view, date, open) {
   const ends = spans.map(([, end]) => end);
   const from = Math.min(7 * 60, ...starts.map((m) => Math.floor(m / 60) * 60));
   const to = Math.max(19 * 60, ...ends.map((m) => Math.ceil(m / 60) * 60));
-  // As tall as the window has room for, so a half-hour meeting holds its name; never under 48 px an hour.
-  const hourPx = Math.round(Math.min(72, Math.max(48, (window.innerHeight - 220) / ((to - from) / 60))));
+  // As tall as the window has room for, so a meeting holds its name; never under 48 px an hour, more with larger text.
+  const size = Number(getComputedStyle(document.documentElement).getPropertyValue("--size")) || 1;
+  const hourPx = Math.round(Math.min(72, Math.max(48, (window.innerHeight - 220) / ((to - from) / 60) / size)) * size);
   // Saturday and Sunday are narrow while nothing is on them.
   const off = (day) => view === "week" && [0, 6].includes(day.getUTCDay()) && !onDay(data.meetings, day).length && dayText(day) !== data.today;
-  const gridTemplateColumns = `56px ${days.map((day) => `minmax(0, ${off(day) ? 0.55 : 1}fr)`).join(" ")}`;
+  const gridTemplateColumns = `56px ${days.map((day) => (off(day) ? `minmax(${Math.round(56 * size)}px, 0.5fr)` : "minmax(0, 1fr)")).join(" ")}`;
   const hours = [];
   for (let m = from; m < to; m += 60) hours.push(m);
   const head = h(
@@ -283,8 +284,8 @@ function timeGrid(data, view, date, open) {
   );
   const columns = days.map((day) => {
     const meetings = onDay(timed, day);
-    // A short meeting is drawn taller than it lasts (20 px at least), so the next one goes beside it, not over it.
-    const lanes = layout(meetings, (22 / hourPx) * 60);
+    // A short meeting is drawn taller than it lasts (20 px at least, more with larger text), so the next one goes beside it, not over it.
+    const lanes = layout(meetings, ((20 * size + 2) / hourPx) * 60);
     // A list of the day's meetings, each a button in its place on the day.
     return h(
       "ul",
@@ -292,13 +293,13 @@ function timeGrid(data, view, date, open) {
       ...meetings.map((m) => {
         const [start, end] = minutesOn(m, dayText(day));
         const top = ((start - from) / 60) * hourPx;
-        const height = Math.max(20, ((Math.min(end, to) - start) / 60) * hourPx - 2);
+        const height = Math.max(20 * size, ((Math.min(end, to) - start) / 60) * hourPx - 2);
         const { lane, of } = lanes.get(m.id);
         const block = chip(m, open, { time: true });
         block.classList.add("cal-block");
-        if (height < 36) block.classList.add("short"); // time and title on one line
+        if (height < 36 * size) block.classList.add("short"); // time and title on one line
         // Lines of title that fit the block's height; the last one ends in "…".
-        else block.style.setProperty("--cal-lines", String(Math.max(1, Math.floor((height - 22) / 15))));
+        else block.style.setProperty("--cal-lines", String(Math.max(1, Math.floor((height - 22 * size) / (15 * size)))));
         return h("li", { class: "cal-slot", style: { top: `${top}px`, height: `${height}px`, left: `calc(${(lane / of) * 100}% + 2px)`, width: `calc(${100 / of}% - 4px)` } }, block);
       })
     );

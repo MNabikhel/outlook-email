@@ -1714,27 +1714,27 @@ def test_a_list_an_email_or_settings_closedesk_doesnt_answer_say_so_once(setting
     """Each was "Couldn't load this list (CloseDesk isn't answering. … start it again.).", and on opening the
     workspace "CloseDesk didn't answer (CloseDesk isn't answering. …). Is it still running?". The "Try again" button
     beside them is for after CloseDesk is started again: only the words are checked."""
-    said = "text=isn't answering"
+    said = '.state-said:has-text("isn\'t answering")'  # the whole message: its first sentence in bold, the rest under it
     with serving(web.create_app(settings, loaded)) as base:
         page.set_viewport_size({"width": 1280, "height": 900})
         # Opening the workspace.
         page.route("**/api/state", lambda route: route.abort())
         page.goto(f"{base}/app/all")
-        _said_once(page.wait_for_selector(f"#reader >> {said}").inner_text())
+        _said_once(page.wait_for_selector(f"#reader >> {said}").text_content())
         page.unroute("**/api/state")
         # A list.
         page.goto(f"{base}/app/all")
         page.wait_for_selector("#list .item")
         page.route("**/api/mail?**", lambda route: route.abort())
         page.click(".rail-item[data-id='folder:important']")
-        _said_once(page.wait_for_selector(f"#list >> {said}").inner_text())
+        _said_once(page.wait_for_selector(f"#list >> {said}").text_content())
         page.unroute("**/api/mail?**")
         # An email.
         page.goto(f"{base}/app/all")
         page.wait_for_selector("#list .item")
         page.route("**/api/mail/*", lambda route: route.abort())
         page.click("#list .item a")
-        _said_once(page.wait_for_selector(f"#reader >> {said}").inner_text())
+        _said_once(page.wait_for_selector(f"#reader >> {said}").text_content())
         page.unroute("**/api/mail/*")
         # Settings, read again after a change was saved.
         page.goto(f"{base}/app/settings")

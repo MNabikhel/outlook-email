@@ -487,6 +487,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .seg { padding: 4px 10px; font-size: calc(13px * var(--size)); color: var(--text-2); border: 0; background: transparent; cursor: pointer; text-decoration: none; white-space: nowrap; }
 /* Inside the edge: the group cuts off what is outside it, where the ring would be. */
 .seg:focus-visible, .seg-btn:focus-visible, .file-thumb:focus-visible { outline-offset: -2px; }
+:is(.seg, .seg-btn).on:focus-visible { outline-color: var(--text); } /* over the blue edge of the one that is on */
 .seg:hover { background: var(--surface-3); text-decoration: none; }
 .seg.on { background: var(--surface); color: var(--accent); font-weight: 600; box-shadow: inset 0 0 0 1px var(--accent); border-radius: var(--radius-sm); }
 .segs.small .seg { padding: 3px 8px; font-size: calc(12.5px * var(--size)); }
@@ -1921,6 +1922,7 @@ dialog.update-ask progress { width: 100%; }
   :is(.list-search-wrap, .find, .chat-form, .pal-input):focus-within { outline: 2px solid Highlight; outline-offset: -1px; }
   .rail-item.on, .fchip.on, .seg.on, .seg-btn.on, .btn-chat.on, .icon-btn.on, .cal-chip.open, .is-done > .task-check { forced-color-adjust: none; background: Highlight; color: HighlightText; }
   :is(.rail-item, .btn-chat, .icon-btn).on .ic, .rail-item.on .rail-count, .cal-chip.open :is(.cal-time, .cal-subj, .cal-caution) { color: inherit; }
+  :is(.fchip, .seg, .seg-btn, .cal-chip.open):is(.on, .open):focus-visible { outline: 2px solid HighlightText; outline-offset: -4px; }
   .item.is-locked::before { width: 8px; }
   .rail-count.danger:not(.zero), .cal-chip, .rd-alert, .toast { border: 1px solid CanvasText; }
   .cal-dayhead.today b, .cal-cell.today .cal-daynum { outline: 2px solid CanvasText; }
