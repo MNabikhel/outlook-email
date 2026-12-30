@@ -33,7 +33,7 @@ from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
     agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
-    same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
+    same_bill, semantic, senders, services, shortcut, sort_again, starters, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
 from controller_inbox.local_llm import check_model
@@ -406,6 +406,11 @@ def register_workspace(
             "new_mail": {name: len(items) for name, items in payload["new_mail"].items()},
             "meetings_today": services.meetings_on(store, settings, today, today),
         })
+
+    @api.get("/chat/starters")
+    def chat_starters(view: str = "", email_id: str = ""):
+        """The first questions Ask CloseDesk offers beside this page, or this email: ``{"label", "question"}`` each."""
+        return starters.starters(store, settings, board_date(), view=view, email_id=email_id)
 
     # The days the calendar is asked for: before the first dates there are and after the last, no day can be counted.
     first_day, last_day = date(1970, 1, 1), date(2200, 12, 31)

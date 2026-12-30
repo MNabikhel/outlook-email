@@ -1180,6 +1180,11 @@ const ctx = {
   later: (d, until) => (until === undefined ? askLater(d.id) : setLater(d.id, until)),
   taskStatus: (task, status) => setTask(task.id, status),
   ask: (question, emailId) => chat.ask(question, emailId),
+  // Asked, and the keys in the box for the next question about it.
+  askHere: (question, emailId) => {
+    chat.ask(question, emailId);
+    chat.open();
+  },
   prefill: (text) => chat.prefill(text),
   closeEmail,
   fileUrl: (n, tab) => fileUrl(S.email.id, n, tab),

@@ -1,7 +1,8 @@
 """Questions to Ask CloseDesk about what one of its pages holds, answered from that page's own data with no model: what
-was put away until later, what was marked done, what was filed, how Month-end stands, and early-payment discounts when
-there are none. Only the whole question counts: one that names a vendor, a month or any other limit is another question,
-and the whole list isn't given as its answer. Nothing of mail held as possible payment fraud is shown."""
+was put away until later, what was marked done, what was filed, what is held as possible payment fraud and why, how
+Month-end stands, and early-payment discounts when there are none. Only the whole question counts: one that names a vendor, a month or any other limit is another question,
+and the whole list isn't given as its answer. Of mail held as possible payment fraud only its subject, its sender and the check's own reasons
+are shown, and only when it is asked for."""
 
 from __future__ import annotations
 
@@ -9,7 +10,8 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
-from controller_inbox import bills, later, month_end, services, today
+from controller_inbox import bills, fraud, later, month_end, services, today
+from controller_inbox.actions import marked_fraud
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.models import EmailRecord
@@ -66,6 +68,11 @@ _DISCOUNTS = _any_of(
     rf"(?:what|which)\s+{_DISCOUNT}\s+(?:are|is|do\s+{_I}\s+have|can\s+{_I}\s+(?:still\s+)?(?:get|take)){_OPEN}",
     rf"{_SHOW}{_DISCOUNT}{_OPEN}",
 )
+# Fraud is named: "what is held?" alone is asked of the bills on hold too (bills_asked.py).
+_FRAUD = r"(?:as|for|because\s+of)\s+(?:a\s+)?(?:possible\s+|suspected\s+)?(?:payment\s+)?fraud"
+_HELD = _any_of(
+    rf"(?:what(?:['’]s|\s+is)|which\s+{_MAIL}\s+(?:are|is)|is\s+anything|{_SHOW}(?:what(?:['’]s|\s+is)|(?:the\s+)?{_MAIL}))\s+(?:being\s+)?held\s+{_FRAUD}(?:\W+(?:and\s+)?why)?",
+)
 
 
 @dataclass
@@ -92,6 +99,8 @@ def answer(store: Store, settings: Settings, question: str, day: date, *, open_e
         return _done(store, settings, day, " ".join(when.lower().split()))
     if _FILED.match(question):
         return _filed(store, settings, day)
+    if _HELD.match(question):
+        return _held(store)
     if _MONTH_END.match(question):
         return _month_end(store, settings, day)
     if (gone := _GONE.match(question)) and (gone["a"] or gone["b"] or not open_email):  # with one open, it may be of that one
@@ -149,6 +158,22 @@ def _done(store: Store, settings: Settings, day: date, when: str) -> Told:
     n = len(done)
     head = f"{n} email{' was' if n == 1 else 's were'} marked done{said}, the last first:" if when else f"{n} email{' is' if n == 1 else 's are'} marked done, the last first:"
     return Told("\n".join([head, *lines, *_more(n, "marked done"), where]), emails)
+
+
+def _held(store: Store) -> Told:
+    """Each email held as possible payment fraud with the reasons its check gives: nothing the emails say."""
+    held = store.list_emails(held=True, limit=-1, brief=True)
+    if not held:
+        return Told("No email is held as possible payment fraud.")
+    reasons = {email.id: fraud.hold_reasons(email, store.fraud_check(email.id)) for email in held[:SHOWN]}
+    lines, emails = _lines(store, [(email.id, f". Held because: {'; '.join(reasons[email.id])}." if reasons.get(email.id) else "") for email in held])
+    n = len(held)
+    head = f"{n} email{' is' if n == 1 else 's are'} held as possible payment fraud:"
+    if all(marked_fraud(email.flags) for email in held):
+        advice = "You marked that mail as fraud: don't pay or change anything because of it."
+    else:
+        advice = "Don't pay or change anything because of it. Call the sender on a number you already have, not one from the email. Fraud check, in the left menu, has the details."
+    return Told("\n".join([head, *lines, *_more(n, "on Fraud check, in the left menu"), advice]), emails)
 
 
 def _filed(store: Store, settings: Settings, day: date) -> Told:

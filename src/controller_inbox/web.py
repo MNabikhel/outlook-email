@@ -1400,7 +1400,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             saved = store.chat_turns(chat_id)
             if not saved:
                 store.touch_chat(chat_id, title=chats.title_for(question))
-            store.add_chat_turn(chat_id, "user", question)
+            # With the email it is about ("" for all mail), so that "Try again" asks about the same one later too.
+            store.add_chat_turn(chat_id, "user", question, {"email_id": str(data.get("email_id") or "")})
             events = answer_events(chat_id, question, saved, str(data.get("email_id") or "") or None, model=waiting.now())
             first = {"type": "chat", "id": chat_id, "title": (store.chat(chat_id) or {}).get("title", "")}
         except BaseException:
