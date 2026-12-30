@@ -1161,6 +1161,22 @@ def _name_hit(filename: str, keyword: str) -> bool:
     return re.search(before + re.escape(keyword) + after, filename) is not None
 
 
+_TAX_FORM_WORDS = when_used(r"\bforms?\s*(?:1099|941)\b|\b(?:1099|941)-?[a-z]{1,4}\b|\binternal\s+revenue\b|\bdepartment\s+of\s+the\s+treasury\b|\bnonemployee\s+compensation\b", re.IGNORECASE)
+
+
+def _named_by_its_invoice_number(filename: str, text: str) -> bool:
+    """Whether a file's name is only the number the invoice in it prints as its own: "SC-1099.pdf", "Invoice 1099.pdf". The
+    number in it is then no tax form's. Not when the paper has a tax form's words, or can't be read."""
+    from controller_inbox.extract import _invoice_numbers
+
+    stem = re.sub(r"\.[a-z]{2,5}$", "", filename.strip(), flags=re.IGNORECASE)
+    plain = lambda said: re.sub(r"[\W_]+", "", said).casefold()  # noqa: E731
+    names = {plain(stem), plain(re.sub(r"^\s*invoice(?![a-z])[\W_]*(?:(?:number|no)(?![a-z])[\W_]*)?", "", stem, flags=re.IGNORECASE))}
+    if not text.strip() or _TAX_FORM_WORDS.search(text):
+        return False
+    return any(plain(number) in names for number in _invoice_numbers(text, as_of=date.today()))
+
+
 # The most of one email's text the rules below read to tell what it is and what it asks. Each of them goes over the
 # whole text, so a pasted ledger of several megabytes took minutes to read. A longer one is read from its top and its
 # end. The fraud check is not limited: it reads every word (fraud.py).
@@ -1228,6 +1244,8 @@ def score_rules(
         named_so = any(_name_hit(named, k) for k in rule.filename_keywords)
         if not named_so and rule.loose_needs is not None:
             named_so = any(_name_hit(file_low, k) for k in rule.loose_names) and bool(rule.loose_needs.search(full_blob))
+        if named_so and rule.document_type == DocumentType.TAX_DOCUMENT and _named_by_its_invoice_number(filename, extracted_text):
+            named_so = False
         if named_so:
             hit = True
             reasons.append("filename")
