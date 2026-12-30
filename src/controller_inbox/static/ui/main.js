@@ -7,8 +7,9 @@ import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
 import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
 import { typedAbout } from "./kept.js";
-import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
+import { todayView, todayBrief, cameIn, fraudCheckLink, meetingsCard, getStarted, notRead, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
+import { createSetup } from "./setup.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
 import { traceView } from "./trace.js";
@@ -80,7 +81,7 @@ function parse() {
   else if (first === "fraud") route.list = "fraud";
   else if (first === "bills") route.list = "bills";
   else if (first === "coding") route.list = `coding:${q.get("status") || "review"}`;
-  else if (first === "digest" || first === "settings") route.list = null;
+  else if (["digest", "settings", "setup"].includes(first)) route.list = null;
   else if (first === "month-end") {
     route.list = null;
     route.month = q.get("month") || "";
@@ -685,7 +686,7 @@ function renderItems() {
   // A phone shows Today's list without the overview beside it: its warnings and meetings come first here. So do
   // what the bills of each week add up to.
   const empty = (spec.kind === "focus" || spec.key === "all") && S.meta && !S.meta.counts.emails;
-  const brief = !S.list.data ? [] : empty ? [getStarted(S.meta, todayActions)] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
+  const brief = !S.list.data ? [] : empty ? [] : spec.kind === "focus" ? [fraudCheckLink(S.list.data), ...todayBrief(narrowBrief(S.list.data, shown), S.meta, todayActions)].filter(Boolean) : spec.kind === "bill" ? billsBrief(S.list.data, { show: showGroup, putBack: putBillBack, pay: payMark }) : spec.kind === "coding" ? codingBrief(S.list.data, { openCodes, check: checkCoding }) : [];
   if (partly && shown.length) brief.push(h("p", { class: "muted small" }, `Only the first ${items.length} of ${matching} are looked through. Press Enter in the box to search all mail.`));
   const top = brief.length ? h("div", { class: "list-brief" }, ...brief) : null;
   const whole = S.filter === "all" && !S.query.trim();
@@ -1037,6 +1038,10 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
   // The keys were on something drawn here: given back once there is a page again (not the placeholder before it).
   if (at !== reader && reader.contains(at)) S.lostKeys = keysAcross(at, keys);
   S.shown = key;
+  if (setupPage && !node.contains(setupPage.node)) {
+    setupPage.stop();
+    setupPage = null;
+  }
   // A Page tab's card is for a box in what is shown now: with that gone, its box can't close it.
   closeTip();
   replace(reader, node);
@@ -1692,9 +1697,55 @@ function showSettings() {
 
 /* ---------- Rendering what the address says ---------- */
 
+/** Today and All mail, with no mail at all, are the first set-up on a page of its own. */
+const firstPage = (route) => Boolean((route.list === "today" || route.list === "all") && !route.emailId && S.meta && !S.meta.counts.emails);
+
+/** The first set-up: at its own address (from Settings, and Today's line for one left part way), and in Today's place
+    while there is no mail. */
+function showSetup() {
+  document.title = "Get started · CloseDesk";
+  if (S.shown === "setup") return;
+  setReader(getStarted(S.meta, todayActions), "setup");
+}
+
+let setupPage = null;
+/** One set-up for as long as it shows, so that what was pressed on it isn't lost when the page is drawn again. */
+function setup() {
+  if (!setupPage)
+    setupPage = createSetup({
+      home: "/app",
+      settings: "/app/settings",
+      title: "Get started",
+      sample: (button) => loadSample({ currentTarget: button }),
+      notRead: (rows) => notRead(rows, todayActions),
+      // The first email is in: this page has to know before Today can be opened.
+      looked: (setup) => setup.emails && S.meta && !S.meta.counts.emails && poll(),
+      go: async (url) => {
+        // Today is there only once this page knows of the mail. A look already on its way may be from before it came.
+        for (let tries = 0; tries < 30 && !(S.meta && S.meta.counts.emails); tries += 1) {
+          await poll();
+          if (S.polling) await new Promise((done) => setTimeout(done, 100));
+        }
+        S.cache.clear();
+        S.shown = "";
+        navigate(url, { replace: true });
+      },
+      job(job) {
+        if (!S.meta) return;
+        S.jobSeq += 1;
+        S.meta.job = { ...job, stage_label: STARTED[(job.about || {}).kind] || "Starting" };
+        renderTop();
+        clearTimeout(S.poll);
+        S.poll = setTimeout(poll, 600);
+      },
+    });
+  setupPage.start();
+  return setupPage.node;
+}
+
 /** The panes the address asks for. A page of its own (``true``) has no list beside it. */
 function shape(route) {
-  const doc = ["digest", "settings", "trace", "vendor", "calendar", "month-end"].includes(route.view);
+  const doc = ["digest", "settings", "setup", "trace", "vendor", "calendar", "month-end"].includes(route.view) || firstPage(route);
   ws.classList.toggle("doc", doc);
   ws.classList.toggle("wide", Boolean(route.file));
   ws.classList.toggle("reading", Boolean(route.emailId) || doc);
@@ -1711,12 +1762,13 @@ async function sync() {
   // No email in the address now: one still on its way (a slow email, or its file) is dropped when it lands.
   if (!route.emailId) S.emailToken += 1;
   const doc = shape(route);
-  $(".top-back").hidden = !(route.emailId || doc);
+  $(".top-back").hidden = !(route.emailId || doc) || firstPage(route);
   fitTop(); // the way back takes room from the rest
   if (doc) {
     S.email = null;
     chat.setScope(null);
-    updateRail(route.view);
+    updateRail(route.list ? listSpec(route.list).nav : route.view);
+    if (route.view === "setup" || route.list) return showSetup(); // Today or All mail, with no mail yet
     if (route.view === "trace") return showTrace(route.traceId);
     if (route.view === "vendor") return showVendor(route.vendor);
     if (route.view === "calendar") return showCalendar(route);
@@ -2147,7 +2199,20 @@ async function undoFiled(button) {
 
 const cameOpen = (open) => (open === undefined ? S.cameOpen : (S.cameOpen = open));
 
-const todayActions = { processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
+/** Today's line on the set-up is put away for good: Settings still has it. */
+async function setupClose(button) {
+  if (!claim(button)) return;
+  try {
+    await postJSON("/api/setup", { close: true });
+    toast("The set-up stays in Settings, under Getting mail in.", { ms: 6000 });
+  } catch (error) {
+    release(button);
+    toast(error.message, { tone: "error" });
+  }
+  await poll();
+}
+
+const todayActions = { setup, setupClose, processMail, loadSample, loadModel, keepModel, sortAgain, needsMe, filedDone, undoFiled, cameOpen, openFailed: () => openFailed(), openDropFolder: () => openDropFolder(), okFailed };
 
 /* ---------- Bills to pay ---------- */
 

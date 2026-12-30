@@ -893,6 +893,7 @@ export function createSettings(ctx) {
         h("li", null, b("Outlook for Mac:"), " drag messages from the list into the ", code("incoming"), " folder in Finder."),
         h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or open CloseDesk again.")
       ),
+      h("p", null, h("a", { id: "set-setup", href: "/app/setup", dataset: { nav: "" } }, "Open the first set-up"), ": your mail, your calendar and the local model, one step at a time. It goes on where you left it."),
       h("p", { class: "set-help" }, "A desktop shortcut to the drop folder makes this a ten-second job. Dropping the same email twice is fine — it is recognized and not filed twice."),
       data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " below connects it once and copies your mail in by itself, read only.") : null,
       facts([

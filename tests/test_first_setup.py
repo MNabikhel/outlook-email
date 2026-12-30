@@ -1,0 +1,155 @@
+"""The first set-up (first_setup.py, /api/setup): what is asked, what is remembered, and whom it leaves alone."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from controller_inbox import first_setup, outlook_desktop, outlook_sync, web
+from controller_inbox.cli import load_sample
+from controller_inbox.overnight import run_overnight
+from helpers import PAGE
+from test_first_screen import MAIL, _drop
+
+
+@pytest.fixture
+def api(store, settings):
+    settings.ensure_data_dir()
+    return TestClient(web.create_app(settings, store), headers=PAGE)
+
+
+@pytest.fixture
+def outlook_here(monkeypatch):
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+
+
+@pytest.fixture
+def a_model_could(monkeypatch, settings):
+    """The local model isn't turned off, and none runs."""
+    monkeypatch.setattr(type(settings), "llm_mode", property(lambda self: "auto"))
+    monkeypatch.setattr(settings.__class__, "llm_base_url", "http://127.0.0.1:9", raising=False)
+
+
+def test_a_new_person_is_asked_for_mail_and_what_this_computer_can_do(api, a_model_could):
+    now = api.get("/api/setup").json()
+    assert now["whose"] == "new" and now["left"] == ["mail", "model"]  # no classic Outlook here: no calendar step
+    assert now["outlook"]["state"] == "not_windows" and now["outlook"]["action"] is None
+    assert now["model"]["state"] == "closed"
+
+
+def test_with_outlook_here_the_calendar_is_a_question_of_its_own(api, store, outlook_here):
+    now = api.get("/api/setup").json()
+    assert now["left"] == ["mail", "calendar"] and now["outlook"]["state"] == "needs_yes"
+    assert now["copies"] == "your Inbox and the folders in it, the last 30 days"
+    outlook_sync.connect(store, calendar=False)
+    assert "calendar" in api.get("/api/setup").json()["left"]  # agreeing to the mail isn't agreeing to the calendar
+    outlook_sync.set_calendar(store, True)
+    assert "calendar" not in api.get("/api/setup").json()["left"]
+
+
+def test_the_page_is_told_which_addresses_are_here(store, settings):
+    app = web.create_app(settings, store)
+    api = TestClient(app, headers=PAGE)
+    there = {name for name in ("outlook", "model") if api.get(f"/api/setup/{name}").status_code != 404}
+    assert set(api.get("/api/setup").json()["has"]) == there
+    app.get("/api/setup/outlook")(lambda: {})
+    assert "outlook" in api.get("/api/setup").json()["has"]
+
+
+def test_not_now_is_remembered_and_can_be_taken_back(api, store, a_model_could):
+    assert api.post("/api/setup", json={"step": "model", "answer": "later"}).json()["left"] == ["mail"]
+    again = TestClient(api.app, headers=PAGE)  # another window
+    assert again.get("/api/setup").json()["answers"]["model"] == "later"
+    assert api.post("/api/setup", json={"step": "model", "answer": ""}).json()["left"] == ["mail", "model"]
+
+
+@pytest.mark.parametrize("sent", [{"step": "mail", "answer": "later"}, {"step": "model", "answer": "perhaps"}, {}])
+def test_an_answer_that_isnt_one_is_refused(api, sent):
+    assert api.post("/api/setup", json=sent).status_code == 400
+
+
+def test_someone_who_already_uses_closedesk_is_left_alone(store, settings, a_model_could):
+    _drop(settings)
+    run_overnight(store, settings)
+    api = TestClient(web.create_app(settings, store), headers=PAGE)
+    assert api.get("/api/setup").json()["whose"] == "before"
+    assert api.get("/api/state").json()["setup"] is None
+
+
+def test_someone_with_outlook_connected_is_left_alone_with_no_mail_yet(store, settings, outlook_here):
+    outlook_sync.connect(store, calendar=False)
+    assert first_setup.whose(store, settings) == "before"
+
+
+def test_today_says_quietly_what_is_left_until_told_not_to(api, store, settings, a_model_could):
+    load_sample(store, settings)
+    said = api.get("/api/state").json()["setup"]
+    assert said == {"left": ["mail", "model"], "said": "Still to set up, when it suits you: your own mail and the local model."}
+    before = api.get("/api/state").json()["version"]
+    api.post("/api/setup", json={"step": "model", "answer": "later"})
+    after = api.get("/api/state").json()
+    assert after["setup"]["said"].endswith(": your own mail.") and after["version"] != before
+    api.post("/api/setup", json={"close": True})
+    assert api.get("/api/state").json()["setup"] is None
+
+
+def test_the_first_today_says_more_is_coming_and_never_again(store, settings):
+    first_setup.whose(store, settings)
+    first_setup.close(store, settings)  # not a reminder: said to someone who wants none, too
+    said = lambda working: first_setup.reminder(store, settings, model_ready=True, working=working)  # noqa: E731
+    assert said(True) is None  # nothing of theirs is in yet: the set-up shows how far it is
+    _drop(settings)
+    run_overnight(store, settings)
+    assert said(True) == {"left": [], "said": first_setup.READING}
+    assert said(False) is None and said(True) is None  # read once to its end: not said each morning
+
+
+def test_with_everything_answered_today_says_nothing(api, store, settings):
+    api.get("/api/setup")
+    _drop(settings)
+    run_overnight(store, settings)
+    assert first_setup.whose(store, settings) == "new" and api.get("/api/state").json()["setup"] is None
+
+
+def test_an_email_dropped_on_the_page_is_read_like_one_in_the_folder(api, store, settings):
+    reply = api.post("/api/setup/mail", params={"name": "Re: June accrual.eml"}, content=MAIL.encode())
+    assert reply.status_code == 200 and api.get("/api/setup").json()["waiting"] == 1
+    run_overnight(store, settings)
+    now = api.get("/api/setup").json()
+    assert now["own"] == 1 and now["waiting"] == 0
+
+
+def test_two_emails_of_one_name_are_both_kept(api, settings):
+    for text in ("one", "two"):
+        api.post("/api/setup/mail", params={"name": "Invoice.eml"}, content=text.encode())
+    assert {path.read_text() for path in settings.inbox_incoming.glob("*.eml")} == {"one", "two"}
+
+
+@pytest.mark.parametrize("name", ["../../outside.eml", "..\\..\\outside.eml", "/etc/outside.eml", "C:\\outside.eml"])
+def test_a_dropped_email_goes_nowhere_but_the_drop_folder(api, settings, name):
+    kept = api.post("/api/setup/mail", params={"name": name}, content=b"x").json()["file"]
+    assert (settings.inbox_incoming / kept).is_file() and kept == "outside.eml"
+
+
+@pytest.mark.parametrize("name, data, said", [("budget.xlsx", b"x", "isn't an email"), ("", b"x", "isn't an email"), ("a.msg", b"", "is empty")])
+def test_what_isnt_an_email_is_refused_in_words(api, settings, name, data, said):
+    reply = api.post("/api/setup/mail", params={"name": name}, content=data)
+    assert reply.status_code == 400 and said in reply.json()["detail"]
+    assert not [path for path in settings.inbox_incoming.iterdir() if path.name != ".gitkeep"]
+
+
+def test_an_email_too_large_is_refused(api, settings, monkeypatch):
+    monkeypatch.setattr(first_setup, "MAX_MESSAGE_BYTES", 10)
+    assert api.post("/api/setup/mail", params={"name": "a.eml"}, content=b"x" * 11).status_code == 400
+
+
+def test_another_website_cant_add_mail(store, settings):
+    settings.ensure_data_dir()
+    other = TestClient(web.create_app(settings, store))
+    assert other.post("/api/setup/mail", params={"name": "a.eml"}, content=b"x").status_code == 403
+    assert other.post("/api/setup/mail", params={"name": "a.eml"}, content=b"x", headers={**PAGE, "Origin": "http://elsewhere.example"}).status_code == 403
+
+
+def test_the_classic_first_page_has_the_same_set_up(api):
+    page = api.get("/").text
+    assert "/static/ui/setup.js" in page and 'action="/demo/reload"' in page  # and what works without scripts

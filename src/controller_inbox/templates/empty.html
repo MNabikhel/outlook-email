@@ -2,38 +2,56 @@
 {% block title %}Get started · CloseDesk{% endblock %}
 {% block heading %}Get started{% endblock %}
 {% block body %}
-{% include "_job.html" %}
+<link rel="stylesheet" href="/static/ui/setup.css?v={{ static_version }}"/>
+{% if job.state != 'running' %}{% include "_job.html" %}{% endif %}
 {% include "_not_read.html" %}
+{# The first set-up, as in the workspace (static/ui/setup.js), which takes the place of what is here. Without scripts, or
+   until they run, this is how to begin. #}
+<div id="first-setup">
 <article class="panel hero">
-  <h2>Three steps to your first focus digest</h2>
-  <div class="steps">
-    <div class="step">
-      <b>1</b>
-      <h3>Get mail out of Outlook</h3>
-      {% include "_export_help.html" %}
-    </div>
-    <div class="step">
-      <b>2</b>
-      <h3>Turn on the local model (optional)</h3>
-      <p>Open LM Studio, load a small instruct model, and start the local server. CloseDesk finds it on its own.</p>
-      {% if model.mode != 'off' and not model.reachable %}
-      <p class="model-line off">No local model is running right now. That's fine; you can add one any time.</p>
-      {% else %}
-      <p class="model-line {{ 'on' if model.active else 'off' }}">{{ model.describe() }}</p>
-      {% endif %}
-      <p class="muted">No model? Mail is still sorted, summarized, and searchable, and the digest still works. The model adds written summaries, chat answers, and reply drafts.</p>
-    </div>
-    <div class="step">
-      <b>3</b>
-      <h3>Process</h3>
-      <form method="post" action="/process">
-        <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
-      </form>
-      <p class="muted">Or try it first with the sample mailbox. It is removed the first time you process your own mail.</p>
-      <form method="post" action="/demo/reload">
-        <button class="ghost" type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
-      </form>
-    </div>
-  </div>
+  <h2>No mail yet</h2>
+  {% include "_export_help.html" %}
+  <form method="post" action="/process">
+    <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
+  </form>
+  <p class="muted">Or look around first with invented mail. It is removed the first time you process your own mail.</p>
+  <form method="post" action="/demo/reload">
+    <button class="ghost" type="submit" data-loading="Loading the sample…">Load sample mailbox</button>
+  </form>
 </article>
+</div>
+{% endblock %}
+{% block after_scripts %}
+<script type="module">
+  import { createSetup } from "/static/ui/setup.js";
+  import { postJSON } from "/static/ui/api.js";
+
+  const unread = JSON.stringify({{ not_read | tojson }});
+  const place = document.getElementById("first-setup");
+  const setup = createSetup({
+    home: "/",
+    settings: "/app/settings",
+    title: null,
+    notRead: null,
+    go: (url) => location.assign(url),
+    job() {},
+    // What couldn't be read is named by this page itself, over the set-up: another file, and it is loaded again.
+    looked: (now) => JSON.stringify(now.not_read) === unread || location.reload(),
+    async sample(button) {
+      if (button.getAttribute("aria-disabled") === "true") return;
+      button.setAttribute("aria-disabled", "true");
+      button.textContent = "Loading the sample…";
+      try {
+        await postJSON("/api/settings/sample");
+        location.assign("/?notice=sample-loaded");
+      } catch (error) {
+        button.removeAttribute("aria-disabled");
+        button.textContent = "Load sample mailbox";
+        button.after(Object.assign(document.createElement("span"), { role: "status", textContent: error.message }));
+      }
+    },
+  });
+  place.replaceChildren(setup.node);
+  setup.start();
+</script>
 {% endblock %}

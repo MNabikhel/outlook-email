@@ -30,9 +30,10 @@ import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
+from starlette.routing import Match
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, first_setup, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
@@ -332,6 +333,8 @@ def register_workspace(
         # Whether to sort the mail an older version read again, asked once after an update.
         sorting = services.sort_offer(store, snapshot)
         not_read = services.not_read(store, settings)
+        # Today's quiet line for someone new: their first mail is still being read, or what is left of the first set-up.
+        setting_up = first_setup.reminder(store, settings, model_ready=model.active, working=snapshot["state"] == "running")
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -348,6 +351,7 @@ def register_workspace(
             "model_tip": tip,
             "sort_again": sorting,
             "not_read": not_read,
+            "setup": setting_up,
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
             "folder_warnings": app.state.folder_warnings(),
             # This copy's version, and whether a newer one is ready (the top bar's "Update ready").
@@ -368,7 +372,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, setting_up], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -1448,6 +1452,65 @@ def register_workspace(
     def process():
         started = services.start_processing(store, settings, job) == "processing"
         return {"ok": True, "started": started, "job": job.snapshot()}
+
+    # The first set-up (static/ui/setup.js, first_setup.py). What Outlook and the local model are doing is asked at
+    # /api/setup/outlook and /api/setup/model; "outlook" and "model" here are what is known without them.
+
+    def setup_view() -> dict[str, Any]:
+        snapshot = job.snapshot()
+        counts = store.counts()
+        real = store.real_mail_count()
+        answers = first_setup.state(store)
+        model = first_setup.model_now(settings)
+        return {
+            "whose": first_setup.whose(store, settings),
+            "answers": {step: answers[step] for step in ("calendar", "model")},
+            "left": first_setup.left(store, settings, model_ready=model["state"] == "ready"),
+            "emails": counts["emails"],
+            "own": real,
+            "waiting": first_setup.waiting(settings),
+            "drop_folder": str(settings.inbox_incoming),
+            "copies": first_setup.copies(store),
+            "outlook": first_setup.outlook_now(store, running=snapshot if snapshot["state"] == "running" else None),
+            "model": model,
+            "not_read": services.not_read(store, settings),
+            "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
+        }
+
+    @api.get("/setup")
+    def setup_now(request: Request):
+        # Which of the steps' own addresses this CloseDesk answers, so that the page asks for no other.
+        asked = [(name, {"type": "http", "method": "GET", "path": f"/api/setup/{name}", "headers": []}) for name in ("outlook", "model")]
+        has = [name for name, scope in asked if any(route.matches(scope)[0] is Match.FULL for route in request.app.routes)]
+        return {**setup_view(), "has": has}
+
+    @api.post("/setup")
+    def setup_answer(data: dict = Depends(json_body)):
+        """An answer to the calendar's or the model's step ({"step", "answer": "later", "yes" or ""}), or
+        {"close": true}: Today stops mentioning the set-up."""
+        if _yes(data.get("close")):
+            first_setup.close(store, settings)
+        else:
+            try:
+                first_setup.answer(store, settings, str(data.get("step") or ""), str(data.get("answer") or ""))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from None
+        return setup_view()
+
+    @api.post("/setup/mail")
+    async def setup_mail(request: Request, name: str = ""):
+        """One email dropped on the set-up (its bytes are the body): it goes into the drop folder. Reading what lies
+        there is /api/process."""
+        data = bytearray()
+        async for part in request.stream():
+            data += part
+            if len(data) > first_setup.MAX_MESSAGE_BYTES:
+                break
+        try:
+            path = await run_in_threadpool(first_setup.add_mail, settings, name, bytes(data))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+        return {"ok": True, "file": path.name}
 
     @api.post("/sort-again")
     def sort_mail_again(data: dict = Depends(json_body)):

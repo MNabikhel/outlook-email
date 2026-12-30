@@ -1,0 +1,212 @@
+"""The first set-up in a real browser: from no mail to Today, in both views. /api/setup/outlook and /api/setup/model are
+stood in for here, in the shapes they answer with."""
+
+from __future__ import annotations
+
+import json
+import re
+
+import pytest
+
+from controller_inbox import first_setup, outlook_desktop, web
+from controller_inbox.overnight import run_overnight
+from liveserver import chromium_path, serving
+from test_first_screen import MAIL, _drop
+from test_month_end_browser import page  # noqa: F401  (fixture)
+
+pytestmark = [pytest.mark.browser, pytest.mark.skipif(chromium_path() is None, reason="no Chromium on this machine")]
+
+OUTLOOK = {"state": "needs_yes", "said": "Outlook is here.", "action": {"id": "connect", "label": "Connect Outlook"}, "percent": None,
+           "mail": {"on": False, "read": 0}, "calendar": {"on": False, "said": ""}, "mailboxes": []}
+MODEL = {"state": "no_model", "said": "LM Studio is open.", "action": {"id": "download", "label": "Get the model"}, "percent": None, "model": "",
+         "suggested": {"name": "Small One", "gb": 2.5}}
+
+
+class StandIn:
+    """The two addresses the other side answers, and what the page sent them."""
+
+    def __init__(self, page):  # noqa: F811
+        self.outlook, self.model, self.sent = json.loads(json.dumps(OUTLOOK)), dict(MODEL), []
+        self.then = lambda name, body: None
+        page.route("**/api/setup/outlook", lambda route: self._answer(route, "outlook"))
+        page.route("**/api/setup/model", lambda route: self._answer(route, "model"))
+
+    def _answer(self, route, name):
+        if route.request.method == "POST":
+            body = route.request.post_data_json
+            self.sent.append((name, body))
+            self.then(name, body)
+        route.fulfill(json=getattr(self, name))
+
+
+@pytest.fixture
+def there(page, app):  # noqa: F811
+    for name in ("outlook", "model"):  # this CloseDesk has both; what they answer is StandIn's
+        app.get(f"/api/setup/{name}")(lambda: {})
+    return StandIn(page)
+
+
+@pytest.fixture
+def app(store, settings):
+    settings.ensure_data_dir()
+    return web.create_app(settings, store)
+
+
+@pytest.fixture
+def url(app):
+    with serving(app) as address:
+        yield address
+
+
+def _step(page, name):  # noqa: F811
+    return page.locator(f'[data-step="{name}"]')
+
+
+@pytest.mark.parametrize("view", ["/app", "/"])
+def test_three_yeses_and_today_opens_by_itself(page, there, url, store, settings, view):  # noqa: F811
+    def then(name, body):
+        if body["do"] == "connect":
+            there.outlook.update(state="reading", said="Copying your mail.", action=None, mail={"on": True, "read": 0})
+        if body["do"] == "calendar_on":
+            there.outlook["calendar"] = {"on": True, "said": "Your meetings show on Today."}
+        if body["do"] == "download":
+            there.model.update(state="downloading", said="Getting Small One.", percent=40, action={"id": "stop_download", "label": "Stop"})
+
+    there.then = then
+    page.goto(url + view)
+    page.get_by_role("button", name="Connect Outlook").click()
+    page.get_by_role("button", name="Show my meetings").click()
+    page.get_by_text("2.5 GB").wait_for()
+    page.get_by_role("button", name="Get the model").click()
+    page.get_by_role("progressbar", name="Getting Small One.").wait_for()
+    page.get_by_text("Today opens by itself").wait_for()
+    # Agreeing to the mail never agrees to the calendar with it.
+    assert there.sent == [("outlook", {"do": "connect", "calendar": False}), ("outlook", {"do": "calendar_on"}), ("model", {"do": "download"})]
+    _drop(settings)
+    run_overnight(store, settings)
+    page.get_by_text("June accrual").first.wait_for()
+    assert page.locator(".setup").count() == 0
+
+
+def test_only_one_step_is_open_at_a_time(page, there, url):  # noqa: F811
+    page.goto(url + "/app")
+    page.get_by_role("button", name="Connect Outlook").wait_for()
+    assert page.locator(".su-step.open").count() == 1 and page.locator(".su-step.waits").count() == 2
+    assert page.locator(".su-main").count() == 1
+
+
+def test_an_email_chosen_on_the_page_is_read_and_today_opens(page, url, store):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-ways input[type=file]").set_input_files({"name": "dana.eml", "mimeType": "message/rfc822", "buffer": MAIL.encode()})
+    page.get_by_text("June accrual").first.wait_for()  # the model is off here: the mail is the only step
+    assert store.real_mail_count() == 1
+
+
+def test_an_email_dropped_beside_the_box_counts_and_a_workbook_is_refused(page, url, store):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-drop").wait_for()
+    drop = """([name, text]) => { const d = new DataTransfer(); if (name) d.items.add(new File([text], name));
+      document.querySelector('.page-title').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: d})); }"""
+    page.evaluate(drop, ["budget.xlsx", "x"])
+    page.get_by_text("budget.xlsx isn't an email").wait_for()
+    page.evaluate(drop, ["dana.eml", MAIL])
+    page.get_by_text("June accrual").first.wait_for()
+
+
+def test_emails_put_in_the_drop_folder_are_noticed(page, url, store, settings):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-drop").wait_for()
+    _drop(settings)
+    page.get_by_text("June accrual").first.wait_for()  # nothing was pressed
+
+
+def test_a_file_that_cant_be_read_is_named_and_not_read_over_and_over(page, url, settings):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-drop").wait_for()
+    _drop(settings, "bad.msg", "not a message")
+    page.locator(".not-read", has_text="bad.msg").wait_for()
+    assert page.locator(".su-step.open").count() == 1
+
+
+def test_not_now_goes_on_and_is_not_asked_again(page, there, url):  # noqa: F811
+    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 0})
+    page.goto(url + "/app")
+    _step(page, "calendar").get_by_role("button", name="Not now").click()
+    _step(page, "model").get_by_role("button", name="Not now").click()
+    page.get_by_text("That is all").wait_for()
+    page.reload()
+    page.get_by_text("That is all").wait_for()
+    assert page.get_by_role("button", name="Not now").count() == 0
+    _step(page, "calendar").get_by_role("button", name="Set it up").click()
+    page.get_by_role("button", name="Show my meetings").wait_for()
+
+
+def test_the_keys_alone_go_through_it(page, there, url):  # noqa: F811
+    there.then = lambda name, body: there.outlook.update(state="connected", action=None, mail={"on": True, "read": 0}) if body["do"] == "connect" else None
+    page.goto(url + "/app")
+    page.get_by_role("button", name="Connect Outlook").focus()
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Show my meetings").wait_for()
+    assert page.evaluate("document.activeElement.textContent") == "Your calendar"
+    page.keyboard.press("Tab")
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    page.get_by_role("button", name="Get the model").wait_for()
+    assert "local model" in page.evaluate("document.activeElement.textContent")
+
+
+def test_what_went_wrong_is_said_in_its_step_and_can_be_pressed_again(page, url, store, settings, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    answers = iter([409, 200])
+    page.route("**/api/settings/outlook/connect", lambda route: route.fulfill(status=next(answers), json={"detail": "Outlook didn't answer. Open it, then try again."}))
+    page.goto(url + "/app")  # neither address is there: what CloseDesk has today does it
+    page.get_by_role("button", name="Connect Outlook").click()
+    page.get_by_text("Outlook didn't answer").wait_for()
+    page.get_by_role("button", name="Connect Outlook").click()
+    page.get_by_text("Outlook didn't answer").wait_for(state="detached")
+
+
+def test_from_the_sample_today_leads_back_and_can_be_told_to_stop(page, url, store, settings):  # noqa: F811
+    page.goto(url + "/app")
+    page.get_by_role("button", name="Load sample mailbox").click()
+    line = page.locator("#setup-line >> visible=true")
+    line.get_by_role("link", name="Go on with the set-up").click()
+    page.get_by_text("What you see now is sample mail").wait_for()
+    page.get_by_role("link", name="Open Today").click()
+    line.get_by_role("button", name="Don't remind me").click()
+    line.wait_for(state="detached")
+    page.reload()
+    page.locator(".today-overview").wait_for()
+    assert page.locator("#setup-line").count() == 0
+
+
+def test_opened_from_settings_with_all_done_it_stays(page, url, store, settings):  # noqa: F811
+    first_setup.whose(store, settings)
+    _drop(settings)
+    run_overnight(store, settings)
+    page.goto(url + "/app/settings")
+    page.locator("#set-setup").click()
+    page.get_by_text("Everything here can be changed in Settings").wait_for()
+    page.wait_for_timeout(3500)
+    assert page.url.endswith("/app/setup")
+
+
+@pytest.mark.parametrize("path", ["/app", "/"])
+@pytest.mark.parametrize("width, size", [(390, "normal"), (640, "larger"), (1280, "normal")])
+def test_nothing_is_cut_off_in_a_narrow_window(page, there, url, store, path, width, size):  # noqa: F811
+    from controller_inbox import appearance
+
+    appearance.save(store, text_size=size)
+    page.set_viewport_size({"width": width, "height": 700})
+    page.goto(url + path)
+    page.get_by_text("Add emails yourself instead").click()
+    cut = page.evaluate("""() => { const box = document.querySelector('.setup'); const edge = box.getBoundingClientRect().right + 1;
+      return [...box.querySelectorAll('*')].filter((el) => el.getClientRects().length && el.getBoundingClientRect().right > edge).map((el) => el.className); }""")
+    assert cut == []
+
+
+def test_a_click_on_all_mail_with_none_is_the_set_up_too(page, url):  # noqa: F811
+    page.goto(url + "/app/all")
+    page.locator(".setup").wait_for()
+    page.get_by_role("link", name=re.compile("^Today")).first.click()
+    assert page.locator(".setup").count() == 1

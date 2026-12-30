@@ -594,6 +594,7 @@ src/controller_inbox/
   tools.py          JSON tools for the Bionic agent
   web.py            Local dashboard
   web_api.py        The workspace page (/app) and the JSON it is built from (/api)
+  first_setup.py    The first set-up (Get started): what was answered, what is left, and an email dropped on the page
   web_common.py     What both share: notices, which files download, same-page checks, finding an attachment
   appearance.py     How the pages look: how large the text is, the colors for color blindness and the importance on each email, Settings → Appearance
   services.py       What a button does, the same from the classic pages and the workspace
@@ -626,7 +627,8 @@ src/controller_inbox/
                     elsewhere), and made again from Settings
   templates/        The classic pages
   static/app.js     Open-in-place preview, chat box, search shortcut (answers formatted by static/ui/format.js)
-  static/ui/        The workspace's scripts and styles (no build step, no CDN); find.js, "Find in this file" by the same
+  static/ui/        The workspace's scripts and styles (no build step, no CDN); setup.js, the first set-up, on the
+                    classic first page too; find.js, "Find in this file" by the same
                     rules as documents.find_in_parts; update_ask.js, the update question
                     as CloseDesk opens, and in_window.js, what leaves CloseDesk from its window, are the classic pages' too
   static/closedesk.* CloseDesk's icon: .ico (Windows), .icns (macOS; -full for macOS 26), .png; and static/icon.svg

@@ -20,7 +20,7 @@ from pathlib import Path
 from controller_inbox.actions import local_today
 from controller_inbox.clock import apply_saved_timezone, parse_stamp
 from controller_inbox.vision import apply_saved_mode
-from controller_inbox import local_llm, long_scans, services, shared_folder, trouble
+from controller_inbox import first_setup, local_llm, long_scans, services, shared_folder, trouble
 from controller_inbox.config import Settings, load_settings
 from controller_inbox.digest import build_digest, write_digest_files
 from controller_inbox.actions import marked_fraud
@@ -976,6 +976,9 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     app.state.mark = _MARKS.get(settings.data_dir)
     if _opened_meanwhile(settings.host, port):
         return 0  # before this one starts reading the new mail beside it
+    # Whether the first set-up is for this person: decided before the mail in the drop folder is read, which would look
+    # like someone who had used CloseDesk already.
+    first_setup.whose(store, settings)
     if startup is not None:
         # Before the automatic sync's first check, so the two don't both start: it waits while this runs.
         job = app.state.job

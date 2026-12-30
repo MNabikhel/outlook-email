@@ -17,7 +17,13 @@ The longer notes are in [BIONIC_GUIDE.md](BIONIC_GUIDE.md). The picture versions
      It puts CloseDesk in a `CloseDesk` folder in your home folder, sets it up, and opens the dashboard. It also adds **CloseDesk** to Applications in your user folder: from then on, open it from there (Spotlight finds it) or keep it in the Dock. Double-clicking `CloseDesk.command` in that folder still works too.
    - **Windows:** on GitHub click **Code → Download ZIP**, unzip it somewhere permanent that OneDrive does not copy to the cloud (your user folder, `C:\Users\you`, say; `Documents` and `Desktop` often are copied, and your mail would go with them), and double-click `CloseDesk.bat`. If Windows shows "Windows protected your PC", click **More info → Run anyway**. The first start adds a **CloseDesk** shortcut to your Desktop and Start menu: from then on, open CloseDesk with it. `CloseDesk.bat` still works too.
 3. Optional: install [LM Studio](https://lmstudio.ai/), download a chat model (a 3B–8B *instruct* model is plenty; a bigger one works if your computer has the memory), and start the local server (Developer tab → **Start server**). CloseDesk finds it on its own. You don't have to load the model: when none is loaded, CloseDesk loads one as it starts (the one you used last, or the biggest one you downloaded of up to about 8B that fits this computer; a Mac counts the share macOS gives the graphics side, a PC with a graphics card counts the card's memory). To also search by meaning, load LM Studio's **nomic-embed-text** embedding model next to it. Ollama works too (see the README). If your laptop can't run a model, skip this step: sorting, summaries, tasks, fraud warnings, search, and the digest all work without one.
-4. After the first launch, open **Settings** and choose **What kind of inbox is this?** *General* suits anyone. *Finance* adds the month-end countdown and close sections.
+4. **CloseDesk opens on Get started.** It asks one thing at a time, and each can wait (**Not now**):
+   - **Your mail.** With classic Outlook on Windows, click **Connect Outlook**: CloseDesk copies your mail from it and changes nothing there. Without it, drag emails onto the page, or click **Choose emails…** for ones you saved. Emails you put in the drop folder are noticed too. Only looking? **Load sample mailbox** shows invented mail.
+   - **Your calendar** (classic Outlook only) is a question of its own. Agreeing to the mail doesn't agree to it.
+   - **The local model** is optional. CloseDesk sorts your mail without one.
+
+   Today opens by itself once your first mail is in, and says so while more is still being read. What you left for later is in a line on Today, and in **Settings → Getting mail in → Open the first set-up**.
+5. When you have a minute, open **Settings** and choose **What kind of inbox is this?** *General* suits anyone. *Finance* adds the month-end countdown and close sections.
 
 ### Without admin rights on a Mac
 
@@ -244,7 +250,7 @@ same place, takes it off again.
 
 ## Try it first with sample mail
 
-Click **Load sample mailbox** on the Get started page, the first one CloseDesk shows. The first time your own mail is read, the sample is removed, and CloseDesk says so. What you did on the sample's emails goes with them, and so do the files CloseDesk kept for it (its attachments and daily digests); senders or domains you trusted or reported while trying it stay (**Fraud check** lists them). Once your own mail is loaded, the sample button is switched off so it can never erase your mail.
+Click **Load sample mailbox** on **Get started**, the first page CloseDesk shows (step 4 above). The first time your own mail is read, the sample is removed, and CloseDesk says so. What you did on the sample's emails goes with them, and so do the files CloseDesk kept for it (its attachments and daily digests); senders or domains you trusted or reported while trying it stay (**Fraud check** lists them). Once your own mail is loaded, the sample button is switched off so it can never erase your mail.
 
 ## Run it before you wake up (optional)
 
