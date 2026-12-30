@@ -110,6 +110,8 @@ def own_amount(fields: ExtractedFields, text: str, *, plain: bool = False) -> fl
         # A pay application whose payment due couldn't be read has none: its largest figure is the contract.
         return fields.primary_amount if fields.taught.get("total") else fields.payable
     cut = money.cut_sums(money.with_commas(text))
+    if len(cut) > 1:
+        return None  # its total is printed so that it can't be told: no other figure stands for it
     figures = [amount for amount in fields.amounts if amount not in fields.not_owed and amount not in cut]
     if not figures:
         return plain_bills.amount_owed(text) if plain else _added_up(fields, text)
@@ -148,9 +150,12 @@ def of_words(fields: ExtractedFields, subject: str, said: str, received: date | 
                        invoice_numbers=[number for number, _amount, _day in apart], due_dates=days or fields.due_dates)
     if not fields.taught and not fields.payable_in_file and not fields.several:
         fields = _with_its_number(fields, said if mail_asks.handed_on(subject, said) else own_words(said), received or date.today())
-    if fields.payable is not None or fields.several or fields.taught.get("total") or len({amount for amount in fields.amounts if amount not in fields.not_owed}) < 2:
+    if fields.payable is not None or fields.several or fields.taught.get("total"):
         return fields
     text = said if mail_asks.handed_on(subject, said) else own_words(said)
+    sums = {amount for amount in fields.amounts if amount not in fields.not_owed}
+    if len(sums) < 2 and not money.cut_sums(money.with_commas(text)):
+        return fields
     amount, how = plain_bills.amount_said(text)
     if how != "owed" or amount is None:
         amount = own_amount(fields, text, plain=True)
@@ -746,8 +751,8 @@ def _named_beside(text: str, fields: ExtractedFields, amount: float) -> tuple[st
             if len(here) != 1 or len(sums) != 1 or _NOT_TO_ADD_UP.search(_NOT_PAID_YET.sub("", part)):
                 return None
             beside |= here
-        elif not sums and {invoice_key(number) for number in here} == {first}:
-            paid = _WAS_PAID.search(_NOT_PAID_YET.sub("", part)) is not None
+        elif {invoice_key(number) for number in here} == {first}:
+            paid = _WAS_PAID.search(part) is not None  # or never was: either way the sum is said of the other
     return (beside.pop(), []) if paid and len(beside) == 1 else None
 
 
@@ -1204,6 +1209,8 @@ def _by_page(text: str, received: date) -> tuple[tuple[ExtractedFields, str], ..
     if len(groups) < 2 or not all(number for number, _pages in groups):
         return ()
     found = tuple((extract_fields(pages, as_of=received), pages) for _number, pages in groups)
+    if not cover and len(groups[0][1]) > starts[1] - starts[0]:
+        cover = text[starts[0] : starts[1]]  # a list of which only one number was read as an invoice's
     if cover and _is_a_list_of(cover, [number for number, _pages in groups], received):
         first = groups[0][1][len(cover) :]
         alone = ((extract_fields(first, as_of=received), first), *found[1:])

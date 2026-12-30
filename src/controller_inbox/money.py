@@ -80,7 +80,9 @@ _NAMED_SPACED = when_used(
 _ITS_MARK = r"(?:(?:" + _CURRENCY + r"|(?-i:RM?))[ \t\u00a0]{0,2})"
 _ONE_SUMS_NAME = (
     r"(?:(?:amount|total|balance|sum|payment)[ \t]{1,3}(?:(?:now|still|amount)[ \t]{1,3})?(?:due|owed|owing|payable|outstanding|to[ \t]pay)(?:[ \t]{1,3}(?:is|now|of))?|you[ \t](?:still[ \t])?owe(?:[ \t](?:us|me))?|"
-    r"(?:please|kindly)[ \t](?:pay|remit|send)(?:[ \t](?:us|me))?|(?:payment|balance|amount|sum)[ \t]of|(?:amount|balance|invoice[ \t]total|total[ \t]amount)[ \t]{0,3}(?=[:|]))"
+    r"(?:please|kindly)[ \t](?:pay|remit|send)(?:[ \t](?:us|me))?|(?:payment|balance|amount|sum)[ \t]of|(?:amount|balance|invoice[ \t]total|total[ \t]amount|net[ \t]due)[ \t]{0,3}(?=[:|])|"
+    r"(?:total|balance|amount|invoice|bill)[ \t](?:(?:now[ \t])?is(?:[ \t]now)?|comes[ \t]to)|"
+    r"(?:total|balance|amount)[ \t](?:\([A-Z]{3}\)|(?:" + _CURRENCY + r")[ \t]{0,3}(?=:)))"
 )
 _NAME_ENDS = r"(?:[ \t]{0,3}\([A-Z]{3}\))?[ \t]{0,20}[:|]?[ \t]{0,20}"
 _GROUPS_OF_ONE = r"[1-9]\d{0,2}(?:(?:[ \u00a0\u202f]\d{3}){1,3}|,[ \u00a0]\d{3})\.\d\d"
@@ -101,10 +103,16 @@ _NAMED_WHOLE = when_used(
     r"([1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,3})(?=[ \t]{0,20}(?:$|\n))"
 )
 _A_SPACED_FIGURE = when_used(r"\d,?[ \u00a0\u202f]\d{3}(?!\d)")
+# Lines that end in a count and a sum: "Total due 5 300.00" under "Item  Qty  Amount" is five of them and 300.00.
+_COUNT_THEN_SUM = when_used(r"(?im)\b(?:qty|quantity|hours|hrs|units|pcs|pieces|cases|days|nights|items)\b[ \t|]{1,20}(?:line[ \t])?(?:amount|total|sum|cost|price)\b(?:[ \t]?\([A-Z$]{1,3}\))?[ \t|]{0,20}$")
 # The same after a total's bare name, where it may be a count and a sum ("Total: 24 960.00").
 _CUT = when_used(
-    r"(?i)(?<![\w-])(?:(?:(?:grand|invoice)[ \t])?total|amount|balance)(?:[ \t](?:amount|due|owed|payable))?[ \t]{0,20}[:|]?[ \t]{0,20}" + _ITS_MARK + r"?"
+    r"(?i)(?<![\w-])(?:(?:(?:grand|invoice)[ \t])?total|amount|balance|net)(?:[ \t](?:amount|due|owed|payable))?[ \t]{0,20}[:|]?[ \t]{0,20}" + _ITS_MARK + r"?"
     r"(?P<first>[1-9]\d{0,2})(?P<rest>(?:,?[ \u00a0\u202f]\d{3}){1,3}\.\d\d)(?!\d|[.,]\d)"
+)
+# And with no cents, where one sum's sign stands before it: "$1" is no part to show for "Total: $1 250".
+_CUT_WHOLE = when_used(
+    r"(?im)(?<![\w-])(?:total|amount|balance)(?:[ \t](?:amount|due|owed|payable))?[ \t]{0,3}:[ \t]{0,20}" + _ITS_MARK + r"(?P<first>[1-9]\d{0,2})(?P<rest>(?:[ \u00a0\u202f]\d{3}){1,3})(?=[ \t]{0,20}$)"
 )
 # The tax is no total: "Tax: 250.00 / Total: 1 250.00".
 _TAX_LINE = when_used(r"(?im)^[^\n]{0,40}\b(?:tax|vat|gst|hst)\b[^\n]*$")
@@ -254,7 +262,7 @@ def with_commas(text: str) -> str:
     # Each only where the sign it needs is there at all: nearly no text has the last two, and every figure is read through here.
     if "$" in text:
         text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
-    if _A_SPACED_FIGURE.search(text):
+    if _A_SPACED_FIGURE.search(text) and not _COUNT_THEN_SUM.search(text):
         for named in (_NAMED_WITH_CENTS, _NAMED_OVER_IT, _NAMED_WHOLE):
             text = named.sub(lambda found: found.group(1) + re.sub(r",?\s", ",", found.group(2)), text)
     if "Fr." in text:
@@ -267,11 +275,13 @@ def with_commas(text: str) -> str:
 def cut_sums(text: str) -> set[float]:
     """The sums that may be only a part of one: 24.00 and 960.00 for "Total: 24 960.00", which is 24 hours and 960.00 or
     one sum of 24,960.00. ``text`` as ``with_commas`` gives it. Not a sum the text prints somewhere else too, but for its tax."""
-    found = _CUT.finditer(text) if _A_SPACED_FIGURE.search(text) else ()
-    parts = {part for one in found for part in (f"{one.group('first')}.00", re.split(r"\s", one.group("rest"))[-1])}
+    found = [*_CUT.finditer(text), *_CUT_WHOLE.finditer(text)] if _A_SPACED_FIGURE.search(text) else []
+    parts = {part if "." in part else f"{part}.00" for one in found for part in (one.group("first"), re.split(r"\s", one.group("rest"))[-1])}
     if not parts:
         return set()
-    left = _TAX_LINE.sub(" ", _CUT.sub(" ", text))
+    if _COUNT_THEN_SUM.search(text):
+        parts &= {f"{one.group('first')}.00" for one in found}  # the sum is one, and the count before it none
+    left = _TAX_LINE.sub(" ", _CUT_WHOLE.sub(" ", _CUT.sub(" ", text)))
     elsewhere = {figure.rstrip(".,") for figure in re.findall(r"(?<![\d.,])(?<!\d[ \u00a0\u202f])\d[\d.,]*", left)}
     return {float(part) for part in parts - elsewhere}
 

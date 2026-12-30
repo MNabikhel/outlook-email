@@ -14,6 +14,8 @@ COVERS = {
     "a list with its days": ["Harbor Packaging", "Invoices enclosed:", "3301   $100.00   09/30/2026", "3302   $200.00   10/30/2026"],
     "one line": ["Harbor Packaging", "Invoices enclosed: 3301 $100.00, 3302 $200.00, Total $300.00"],
     "a table": ["Harbor Packaging", "Batch summary", ["Invoice", "Amount"], ["3301", "$100.00"], ["3302", "$200.00"], ["Total", "$300.00"]],
+    # Of which only the first number was read as an invoice's.
+    "in dollars by their name": ["Harbor Packaging", "Enclosed invoices", "3301  USD 100.00", "3302  USD 200.00", "Total USD 300.00"],
     "their names alone": ["Harbor Packaging", "Invoices enclosed: 3301, 3302"],
 }
 

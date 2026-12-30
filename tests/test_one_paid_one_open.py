@@ -49,3 +49,21 @@ def test_where_all_are_paid_there_is_no_bill(store, settings, body):
 def test_a_payment_on_account_settles_nothing(store, settings):
     [*_, last] = shown(store, settings, f"Invoice 3301\nTotal: $108.00\nPaid $50.00 on account\n\n{OPEN}")
     assert last[0] != "3301" or last[1] != 216
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["*** PAID ***", "Paid: 09/02/2026", "Paid date: 09/02/2026", "Date paid: 09/02/2026", "Paid: yes", "This invoice has been paid", "Payment received 09/02/2026", "Will be paid by check"],
+)
+def test_other_ways_of_saying_so_never_put_the_paid_ones_number_beside_the_others_sum(store, settings, words):
+    assert shown(store, settings, f"{PAID.replace('PAID', words)}\n\n{OPEN}") == [("3309", 216, "2026-10-15")]
+
+
+@pytest.mark.parametrize("words", ["Unpaid", "Not yet paid", "Status: Open", "Status: Unpaid", "This invoice is unpaid"])
+def test_one_that_is_said_to_be_open_is_a_bill_beside_the_next(store, settings, words):
+    assert sorted(shown(store, settings, f"{PAID.replace('PAID', words)}\n\n{OPEN}")) == [("3301", 108, ""), ("3309", 216, "2026-10-15")]
+
+
+@pytest.mark.parametrize("first", ["Payment of $108.00 for invoice 3301 was received.", "Invoice 3301 was never paid."])
+def test_a_sum_keeps_the_number_of_its_own_sentence(store, settings, first):
+    assert shown(store, settings, f"{first} Invoice 3309 for $216.00 is due October 15, 2026.") == [("3309", 216, "2026-10-15")]

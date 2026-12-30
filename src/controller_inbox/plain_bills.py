@@ -263,7 +263,8 @@ def amount_said(text: str) -> tuple[float | None, str]:
     amount, how = _amount_said(without_their_headings(text))
     if amount is None and (rows := rows_written_out(text)) != text:
         amount, how = _amount_said(rows)
-    return (None, "") if amount in money.cut_sums(money.with_commas(_straight(text)[:MOST])) else (amount, how)
+    cut = money.cut_sums(money.with_commas(_straight(text)[:MOST]))
+    return (None, "") if amount in cut or (len(cut) > 1 and how != "owed") else (amount, how)
 
 
 def _amount_said(text: str) -> tuple[float | None, str]:
@@ -648,6 +649,11 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
         amount, how = amount_said(subject)
     if amount is None and _A_PREMIUM.search(subject):
         amount, how = amount_said(f"{subject}\n{text}")  # "Your premium is due", over "Minimum due: $612.00"
+    if amount is None and as_of and (asked or _wants_paying(text)):
+        from controller_inbox.bills_in_blocks import told_apart
+
+        if rows := told_apart(own, as_of):  # "Please pay these:" over a table of invoices that writes no "$"
+            return PlainBill(round(sum(row.amount for row in rows), 3), reminds(subject, own), min((row.due for row in rows if row.due), default=None), several=len(rows))
     if amount is None or (how == "only" and _YOUR_CHOICE.search(said) and not _WORK_DONE.search(text)) or not (asked or _wants_paying(text, how)):
         return None
     return PlainBill(amount, reminds(subject, own))

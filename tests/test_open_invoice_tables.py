@@ -79,3 +79,20 @@ def test_a_long_text_is_read_quickly(piece):
 def test_what_a_statement_calls_the_balance_is_still_what_is_owed():
     table = "Statement as of 12/18/2026\n\nInvoice   Date        Due         Amount\n3391      11/18/2026  12/18/2026  $240.00\n3420      12/02/2026  01/01/2027  $4,910.00\n\nBalance $5,150.00"
     assert plain_bills.amount_said(table) == (5150, "owed")
+
+
+@pytest.mark.parametrize("said", ["The following invoices are due:", "Please pay the open balances:"])
+def test_a_table_that_writes_no_sign_of_a_currency(store, settings, said):
+    lines = [["Invoice", "Amount", "Balance"], ["3301", "4,480.00", "480.00"], ["3309", "2,275.00", "2,275.00"]]
+    drop(store, settings, eml("Open invoices", f"Hi,\n\n{said}\n\n{table(lines, '  ')}\n\nThanks\nLou"))
+    assert [(bill["invoice"], bill["amount"]) for bill in rows(store, settings)] == [("3301", 480), ("3309", 2275)]
+
+
+def test_a_row_with_nothing_left_is_no_bill_and_the_others_are(store, settings):
+    lines = [*OPEN, ["3310", "$90.00", "$0.00", "09/01/2026"]]
+    assert shown(store, settings, table(lines, "\t")) == [("3301", 480, "2026-09-30"), ("3309", 2275, "2026-10-15")]
+
+
+def test_a_table_nobody_is_asked_to_pay_is_no_bill(store, settings):
+    drop(store, settings, eml("Invoices", "We will pay these on Friday:\n\nInvoice  Amount\n3301  480.00\n3309  2,275.00\n"))
+    assert rows(store, settings) == []

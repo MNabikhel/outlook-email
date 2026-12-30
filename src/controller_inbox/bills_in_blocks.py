@@ -125,10 +125,11 @@ def _table_at(lines: list[str], n: int) -> tuple[list[str], int, str]:
             values = [_in_a_cell(cells[at]) for at in (left, *before)]
             if before and values[0] > max(values[1:]):
                 return [], n + 1, ""  # more left than there was: the columns say something else
-            said = [f"{'Due date' if _DUE_COLUMN.fullmatch(head) else head}: {cell}" for at, (head, cell) in enumerate(zip(heads, cells, strict=True)) if at != number and at not in before]
-            blocks.append("\n".join([f"Invoice {cells[number].lstrip('#')}", *said, ""]))
+            said = [f"{'Due date' if _DUE_COLUMN.fullmatch(head) else 'Amount due' if at == left and before else head}: {cell}" for at, (head, cell) in enumerate(zip(heads, cells, strict=True)) if at != number and at not in before]
+            if values[0] or not before:  # one with nothing left is paid
+                blocks.append("\n".join([f"Invoice {cells[number].lstrip('#')}", *said, ""]))
             sums.append(values)
-        elif before and blocks and _TOTAL_CELL.fullmatch(cells[0]):
+        elif before and sums and _TOTAL_CELL.fullmatch(cells[0]):
             printed = [_in_a_cell(cell) for cell in cells[1:] if _SUM_CELL.fullmatch(cell)]
             comes_to = dict(zip((left, *before), (round(sum(column), 2) for column in zip(*sums, strict=True)), strict=True))
             if printed != [comes_to[at] for at in sorted(comes_to)]:
@@ -271,8 +272,11 @@ _NAMES_ANOTHER = when_used(
     r"cop(?:y|ies)|replac\w*|supersed\w*|correct\w*|cancel\w*|void\w*|refund\w*|adjust\w*|revis\w*|reissu\w*|duplicat\w*|already|received|same\s+as)\b", re.IGNORECASE)
 
 
-# "Paid 09/02/2026, thank you" right under an invoice's sum or its day due: said of that one, not of the next.
-_PAID_ABOVE = when_used(r"\d[^\n]{0,40}\n[ \t]*(?:status[ \t]*:[ \t]*)?(?:(?:already|was|has[ \t]been)[ \t]+)?paid\b(?![ \t]*(?:invoices?|bills?)\b)[^\n:]{0,60}\s*$", re.IGNORECASE)
+# "Paid 09/02/2026, thank you", or "Status: Open", right under an invoice's sum or its day due: said of that one, not of the next. With a colon only
+# before a day or a yes: "Already paid:" is said of what comes under it.
+_PAID_ABOVE = when_used(
+    r"\d[^\n]{0,40}\n[ \t*=|<>~-]{0,20}(?:status[ \t]*:[ \t]*)?(?:this[ \t]+(?:invoice|bill|one)[ \t]+)?(?:(?:already|is|was|has[ \t]been)[ \t]+)?"
+    r"(?:(?<=:[ \t])(?:open|(?:past[ \t]+|over)due|outstanding)\b|unpaid\b(?![ \t]*(?:invoices?|bills?)\b)|(?:not[ \t]+(?:yet[ \t]+)?(?:been[ \t]+)?|(?:to|will|must)[ \t]+be[ \t]+)paid\b|paid\b(?![ \t]*(?:invoices?|bills?)\b)(?:[ \t]*(?:on|date)?[ \t]*:[ \t]*(?=\d|yes\b))?|(?:date[ \t]+paid|payment[ \t]+(?:received|date))\b[ \t]*:?[ \t]*(?:on[ \t]+)?(?=\d|\s*$|[,.!]))[^\n:]{0,60}\s*$", re.IGNORECASE)
 
 
 def others(text: str, received: date) -> set[str]:

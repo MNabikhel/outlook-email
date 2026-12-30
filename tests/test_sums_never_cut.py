@@ -78,7 +78,7 @@ def test_a_pdf_reads_it_whole_too(store, settings):
     assert [bill["amount"] for bill in rows(store, settings)] == [1250]
 
 
-@pytest.mark.parametrize("piece", ["Amount due 1 250", "total 1 250.00 ", "1 250.00 ", "total ", "please pay 9 999 ", "invoice for "])
+@pytest.mark.parametrize("piece", ["Amount due 1 250", "total 1 250.00 ", "1 250.00 ", "total ", "please pay 9 999 ", "invoice for ", "qty amount 1 250.00 ", "Total: $1 250 ", "total is "])
 def test_a_long_text_is_read_quickly(piece):
     import time
 
@@ -86,3 +86,36 @@ def test_a_long_text_is_read_quickly(piece):
     start = time.process_time()
     money.cut_sums(money.with_commas(text))
     assert time.process_time() - start < 3
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Your balance is 1 250.00 USD.", "The total is USD 1 250.00", "Your bill comes to $1 250.00", "Total USD: 1 250.00", "Amount (USD) 1 250.00", "Net due: 1 250.00"],
+)
+def test_other_ways_of_naming_the_sum_are_read_whole_too(store, settings, words):
+    drop(store, settings, eml("Invoice 9001", f"Invoice number: 9001\nDue date: 01/20/2027\n{words}\n"))
+    assert [bill["amount"] for bill in rows(store, settings)] == [1250]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Net due 30 450.00",  # its terms, or one sum
+        "Total: $ 1 250",
+        # Its lines have figures of their own, or the count is printed again: none of them stands for the total.
+        "Description Amount\nBoxes 1 250.00\nTape 2 500.00\nTotal 3 750.00",
+        "Description  Qty  Amount\nPaper  120  500.00\nTotal 120 500.00",
+    ],
+)
+def test_no_other_figure_stands_for_a_total_that_cant_be_told(store, settings, words):
+    drop(store, settings, eml("Invoice 9001", f"Invoice number: 9001\nDue date: 01/20/2027\n{words}\n"))
+    [bill] = rows(store, settings)
+    assert bill["amount"] is None and "Couldn't tell which figure is its total" in bill["note"]
+
+
+@pytest.mark.parametrize("total", ["Total due 5 300.00", "Total 5 300.00"])
+def test_a_count_under_its_heading_is_no_part_of_the_sum(store, settings, total):
+    """As a scan prints it: "Qty Amount" over "Total due 5 300.00" is five and 300.00."""
+    page = f"INVOICE\nInvoice number: 9001\nDue date: 01/20/2027\nItem Qty Amount\nWidgets 3 200.00\nPens 2 100.00\n{total}"
+    drop(store, settings, eml("Invoice 9001", "Attached.", files=[("i.pdf", page)]))
+    assert [bill["amount"] for bill in rows(store, settings)] == [300]
