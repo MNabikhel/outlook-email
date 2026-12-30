@@ -31,7 +31,7 @@ MOST_BLOCKS = 20
 _HEADING = when_used(
     r"(?:^|(?<=[.!?;][ ]))[ \t]{0,20}(?:(?:[-*\u2022\u2013]|\(?\d{1,2}[.)])[ \t]{1,5})?(?:(?:our|your|the|tax|sales)[ \t]{1,5}){0,2}"
     r"(?:(?:invoice|inv|bill)\b\.?[ \t]{0,5}(?:(?:number|num|no|nr)\b\.?|#)?[ \t:#]{0,6}(?=[A-Z0-9/-]{0,24}\d)(?!\d{1,2}[/-]\d{1,2}(?![\d/-])|\d{1,4}[/-]\d{1,2}[/-]\d{1,4}(?!\d)|\d{1,3}(?:,\d{3})|\d{1,9}\.\d\d(?!\d))"
-    r"(?P<number>[A-Z0-9]{1,16}(?:[/-][A-Z0-9]{1,16}){0,5})|(?P<alone>INV[-_]?\d{2,12}(?:-\d{1,10}){0,3}))(?![\w/-])",
+    r"(?P<number>[A-Z0-9]{1,16}(?:[/-][A-Z0-9]{1,16}){0,5})|(?P<alone>INV[-_]?\d{2,12}(?:-\d{1,10}){0,3}))(?![\w/-])(?![ \t]{0,3}(?:of[ \t]{0,3}\d|days?\b|pages?\b))",
     re.IGNORECASE | re.MULTILINE,
 )
 # "Must be received by October 1", "please have these paid", "we take credit cards", "if you have already paid, thank you": said of any bill.
@@ -90,6 +90,15 @@ def _sum(fields: ExtractedFields) -> float | None:
     return sums.pop() if len(sums) == 1 else None
 
 
+def _sums(pieces: tuple[tuple[str, str, ExtractedFields], ...]) -> list[float | None]:
+    """What each comes to. "Total for both: $6,755.00" right under the last one is what they come to together, not its own."""
+    sums = [_sum(fields) for _number, _piece, fields in pieces]
+    if sums and None not in sums:
+        others = round(sum(sums[:-1]), 2)
+        sums[-1] = next((amount for amount in pieces[-1][2].amounts if round(others + amount, 2) == sums[-1]), sums[-1])
+    return sums
+
+
 @lru_cache(maxsize=64)
 def _read(text: str, received: date) -> tuple[str, tuple[tuple[str, str, ExtractedFields], ...], str]:
     text = in_english(text[:MOST].replace("\r\n", "\n"))
@@ -107,7 +116,8 @@ def named(text: str, received: date, *, still_open: bool = False) -> list[str]:
 
 def whose(text: str, received: date, amount: float) -> tuple[str, list[str]] | None:
     """The number and the days of the one invoice that comes to ``amount``; None when it is no one's, or more than one's."""
-    found = [(number, list(fields.due_dates)) for number, _piece, fields in _read(text, received)[1] if _sum(fields) == amount]
+    pieces = _read(text, received)[1]
+    found = [(number, list(fields.due_dates)) for (number, _piece, fields), its in zip(pieces, _sums(pieces), strict=True) if its == amount]
     return found[0] if len(found) == 1 else None
 
 
@@ -118,13 +128,7 @@ def told_apart(text: str, received: date) -> list[Block]:
     before, pieces, after = _read(text, received)
     if not pieces or _UNSURE.search(_OF_ANY_BILL.sub(" ", "\n".join([before, *(piece for _number, piece, _fields in pieces), after]))):
         return []
-    sums = [_sum(fields) for _number, _piece, fields in pieces]
-    if None not in sums[:-1] and sums[-1] is not None:
-        # "Total for both: $6,755.00" right under the last one: what they come to.
-        others = round(sum(sums[:-1]), 2)
-        own = [amount for amount in pieces[-1][2].amounts if round(others + amount, 2) == sums[-1]]
-        if own:
-            sums[-1] = own[0]
+    sums = _sums(pieces)
     if any(not amount or amount < 0 for amount in sums):
         return []
     if len(sums) > 2 and round(sum(sums[:-1]), 2) == sums[-1] or any(amount in pieces[0][2].amounts and amount != sums[0] for amount in sums[1:]):

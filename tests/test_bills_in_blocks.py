@@ -7,10 +7,12 @@ import time
 from datetime import date, timedelta
 
 import pytest
+from fastapi.testclient import TestClient
 
 from controller_inbox import bills_in_blocks, mail_words, teach
 from controller_inbox.bills import board
 from controller_inbox.models import DocumentType
+from controller_inbox.web import create_app
 from test_plain_bills import SENT, US, drop, eml, rows
 
 SENT_ON = date(2026, 9, 22)
@@ -64,6 +66,24 @@ def test_and_of_a_file(store, us, name):
     drop(store, us, in_a_file(TWO[name]))
     assert listed(store, us) == BOTH
     assert board(store, us, today=SENT_ON)["totals"] == ["$6,755.00"]
+
+
+def test_the_pages_of_one_are_no_invoices():
+    assert bills_in_blocks.told_apart("Invoice 1 of 2\nTotal $50.00\n\nInvoice 2 of 2\nTotal $60.00", SENT_ON) == []
+
+
+def test_one_done_leaves_the_other(store, us):
+    [email] = drop(store, us, eml("Two invoices", TWO["blocks"]))
+    first = next(bill for bill in rows(store, us) if bill["invoice"] == "3301")
+    page = TestClient(create_app(us), base_url="http://127.0.0.1", headers={"X-CloseDesk": "1"})
+    assert page.post("/api/bills/mark", json={"id": email.id, "bill": first["key"], "mark": "done"}).status_code == 200
+    assert listed(store, us) == [BOTH[1]]
+
+
+def test_the_word_stands_on_the_page(store, us):
+    drop(store, us, eml("Invoices", f"One of these is disputed.\n\n{FIRST}\n{SECOND}"))
+    said = TestClient(create_app(us), base_url="http://127.0.0.1").get("/bills").text
+    assert "This email names more than one invoice (3301, 3309)" in said
 
 
 def test_two_of_the_same_sum_are_two(store, us):
