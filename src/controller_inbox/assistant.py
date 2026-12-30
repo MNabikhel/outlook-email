@@ -3493,7 +3493,7 @@ def answer_stream(
     shown = [as_model_reads(store, email) for email in sources] if use_model else sources
     event: dict[str, Any] = {"type": "sources", "sources": source_cards(shown, settings, store), "mode": "model" if use_model else "lookup"}
     if not use_model:
-        lists = any(one is not None for one in (searched.get("listed"), came, stands, owed, calendar)) or about_today or getattr(searched.get("count"), "asked", False)
+        lists = any(one is not None for one in (searched.get("listed"), came, stands, owed, calendar)) or (about_today and not found) or getattr(searched.get("count"), "asked", False)
         # What the model would add to: a text to write, or anything the pages' own lists don't answer whole.
         event["part"] = asks_for_writing(question) or (not lists and bool(found or email_id or keywords(question)))
         for card, email in zip(event["sources"], sources):

@@ -72,6 +72,9 @@ _DISCOUNTS = _any_of(
 _FRAUD = r"(?:as|for|because\s+of)\s+(?:a\s+)?(?:possible\s+|suspected\s+)?(?:payment\s+)?fraud"
 _HELD = _any_of(
     rf"(?:what(?:['’]s|\s+is)|which\s+{_MAIL}\s+(?:are|is)|is\s+anything|{_SHOW}(?:what(?:['’]s|\s+is)|(?:the\s+)?{_MAIL}))\s+(?:being\s+)?held\s+{_FRAUD}(?:\W+(?:and\s+)?why)?",
+    # A held email is one held as possible fraud; a bill is on hold.
+    rf"(?:what\s+(?:do|does|did)\s+|what(?:['’]s|\s+is)\s+in\s+|{_SHOW})(?:the\s+|that\s+)?held\s+{_MAIL}(?:\s+say)?",
+    rf"which\s+{_MAIL}\s+(?:are|is)\s+(?:being\s+)?held",
 )
 
 

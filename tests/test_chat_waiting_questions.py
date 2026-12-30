@@ -303,3 +303,19 @@ def test_no_draft_waits_for_held_mail(client, model, loaded):
     held = next(one for one in loaded.list_emails(limit=200) if attachments_locked(one))
     _chat, events = _ask(client, "Draft a reply to this email", email_id=held.id)
     assert not _waits(events)
+
+
+def test_a_search_list_for_what_to_do_first_waits_for_the_model(client, model, loaded):
+    """The words sound like the focus list, but emails were found by them, and nothing says why which comes first."""
+    chat_id, events = _ask(client, "What should I work on first today, and why?")
+    assert "These emails match" in _turns(client, chat_id)[1]["text"]
+    assert _waits(events)
+
+
+def test_a_note_to_be_written_is_no_vendor_that_bills_to_pay_doesnt_have(settings, loaded):
+    from datetime import date
+
+    from controller_inbox import bills_asked
+
+    assert not bills_asked.none_of_theirs(loaded, settings, "Write a short note to my boss about what we owe", date(2026, 9, 22))
+    assert "Bayview" in bills_asked.none_of_theirs(loaded, settings, "What do we owe Bayview?", date(2026, 9, 22))

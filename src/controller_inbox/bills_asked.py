@@ -1065,12 +1065,15 @@ _A_TIME = when_used(r"day|week|month|quarter|year|20\d\d|january|february|march|
 def none_of_theirs(store: Store, settings: Settings, question: str, today: date) -> str:
     """"Bills to pay has no bill from “Bayview”", for a question what they are owed; "" when it asks something else."""
     from controller_inbox.assistant import _as_typed, _is_about
+    from controller_inbox.waiting_questions import asks_for_writing
 
     terms = _asked_terms(question)
     if not owes_one(question) or not _WE_OWE.search(question) or any(ch.isdigit() for term in terms for ch in term):
         return ""
     if any(_A_TIME.fullmatch(term) for term in terms) or re.search(r"\b(?:percent\w*|share|average|difference)\b", question, _I):
         return ""  # "last month": Bills to pay has what is owed now
+    if asks_for_writing(question):
+        return ""  # "a short note to my boss about what we owe": words of the note, no vendor
     rows = _every_bill(store, settings, today)
     if of_vendor(rows, terms) or any(of_vendor(rows, words) for _name, words in each_named(question)) or any(_is_about(email, terms) for email in store.get_emails(list({row["id"] for row in rows})).values()):
         return ""  # "for the Riverside job?": no vendor, but bills name it

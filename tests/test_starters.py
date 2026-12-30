@@ -166,3 +166,10 @@ def test_every_question_is_answered_on_a_busier_mailbox(filled):  # noqa: F811
             events = list(answer_stream(store, settings, each["question"], email_id=where.get("email_id"), focus=now["focus"], more=more_said(now), today=TODAY.isoformat()))
             answer = "".join(event["text"] for event in events if event["type"] == "delta")
             assert answer and not NOTHING.search(answer), (where, each, answer)
+
+
+@pytest.mark.parametrize("question", ["What does the held email say?", "which emails are held", "show me the held email", "what's in the held email?"])
+def test_the_held_email_asked_of_as_such_is_not_taken_for_a_bill_on_hold(said, question):
+    answer = said(question)
+    assert "1 email is held as possible payment fraud" in answer and "No bill is on hold" not in answer
+    assert "48,500" not in answer
