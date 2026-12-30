@@ -58,6 +58,10 @@ def test_the_edge_follows_the_day_and_each_group_has_a_heading(store, ours, page
         page.locator("#list .list-search").fill("")
         page.locator(".owed-to a", has_text="FAR-1").click()
         page.wait_for_url("**/app/vendor/**")
+        # The classic page's edges say the same.
+        page.goto(f"{base}/bills")
+        edges = "() => [...document.querySelectorAll('table.bills tbody tr')].map((row) => getComputedStyle(row).boxShadow !== 'none')"
+        assert page.evaluate(edges) == [True, True, False]
 
 
 @pytest.mark.browser
