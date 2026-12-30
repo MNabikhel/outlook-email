@@ -123,6 +123,17 @@ def test_a_stored_bill_that_fails_is_listed_as_it_was_read_and_says_so(store: St
     assert {client.get(page).status_code for page in ("/", "/bills", "/month-end", "/coding", "/api/bills", "/api/tasks")} == {200}
 
 
+def test_one_bill_marked_done_does_not_take_the_others_of_an_email_that_fails(store: Store, settings: Settings, monkeypatch):
+    files = tuple((f"{number}.txt", ("text", "plain"), f"{_invoice(number, total)}\n{MARK}".encode()) for number, total in (("AB-1", "$1,200.00"), ("AB-2", "$75.00")))
+    _put(settings, "two", "Two invoices", "Please see the attached.", files=files)
+    [email] = ingest_folder(store, settings, now=NOW)
+    first = next(att for att in email.attachments if att.filename == "AB-1.txt")
+    store.mark_bill(email.id, first.sha256, "done", tasks=[])
+    _fails_on_mark(monkeypatch, (invoices, "on_show"), (bills, "own_words"), (extract, "in_english"))
+    [left] = _shown(store, settings)
+    assert bills.NOT_READ_AGAIN in left["note"], "AB-2 is still to pay, so the email stays on the page"
+
+
 def test_a_damaged_database_is_not_laid_on_an_email(store: Store, settings: Settings, monkeypatch):
     _stored(store, settings)
 
@@ -150,3 +161,17 @@ def test_a_colleagues_email_that_fails_is_asked_about_and_the_others_count(store
     held = {bill["invoice"]: bool(bill["hold"]) for group in page["groups"] for bill in group["bills"]}
     assert held == {"AB-1": False, "AB-2": True}
     assert [(ask["who"], ask["bills"]) for ask in page["asks"]] == [("Mike Reyes", [])] and "Open it to see" in page["asks"][0]["line"]
+
+
+def test_the_colleagues_email_that_fails_is_found_without_going_through_each_alone(store: Store, settings: Settings, monkeypatch):
+    _put(settings, "a", "Invoice AB-1", _invoice("AB-1", "$1,200.00"))
+    for n in range(32):
+        words = MARK if n == 20 else "Thank you."
+        _put(settings, f"n{n}", f"AB-1 {n}", f"Dana, please hold payment on invoice AB-1. {words} {n}", sender=f"Mike {n} <mike{n}@ridgeline.example>")
+    ingest_folder(store, settings, now=NOW)
+    _fails_on_mark(monkeypatch, (pay_word, "_named_in"))
+    real, tried = pay_word._attached, []
+    monkeypatch.setattr(pay_word, "_attached", lambda store, settings, bills, today, found, *rest: tried.append(len(found)) or real(store, settings, bills, today, found, *rest))
+    page = bills.board(store, settings, TODAY)
+    assert [ask["who"] for ask in page["asks"]] == ["Mike 20"]
+    assert len(tried) < 16, "a year of a company's mail, each gone through alone, would take the page minutes"

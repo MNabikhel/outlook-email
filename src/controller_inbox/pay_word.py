@@ -699,12 +699,18 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         return said(found)
     except Exception as exc:
         # One email that can't be gone through, for whatever reason, takes nothing from the others: which one is it?
-        for note in found:
+        # Half of them at a time, and only the half that fails is halved again.
+        look = [found]
+        while look:
+            some = look.pop()
             try:
-                said([note])
+                said(some)
             except Exception as its:
-                trouble.in_one_email(note.id, its)
-                note.unread = True
+                if len(some) > 1:
+                    look += [some[: len(some) // 2], some[len(some) // 2 :]]
+                elif some:
+                    trouble.in_one_email(some[0].id, its)
+                    some[0].unread = True
         if not any(note.unread for note in found):
             raise exc
         return said(found)

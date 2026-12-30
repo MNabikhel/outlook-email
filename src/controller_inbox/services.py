@@ -118,7 +118,7 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
         found.append(
             {
                 "title": "An email in Microsoft 365 couldn't be read" if one else f"{len(rows)} emails in Microsoft 365 couldn't be read",
-                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. The next readings try again.{more}",
+                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. CloseDesk tries again a few times.{more}",
                 "items": [{"title": f"\"{row['subject']}\" (received {format_when(row['received'], settings.tz)})", "text": ""} for row in rows[::-1][:MOST_NOT_READ]],
             }
         )

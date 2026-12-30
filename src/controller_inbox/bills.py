@@ -209,7 +209,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             bill["later"] = day_label(date.fromisoformat(away[email_id]), today) if email_id in away else ""
             bill["codes"] = [item.get("code", "") for item in coded.get(email_id, {}).get("codes", [])]
             bill["codes_status"] = coded[email_id].get("status", "") if bill["codes"] else ""
-            mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or (next(iter(marked.values()), {}) if "_unread" in bill else {})
+            mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or {}
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     every = payapp.known(store, settings, near=near)
@@ -327,7 +327,7 @@ def _bring(store: Store, settings: Settings, ids: list[str], today: date, near: 
             trouble.in_one_email(email.id, exc)
             rows = out.setdefault(email.id, (None, []))[1]
             for bill in of(without_words(email)):
-                bill["note"], bill["_unread"] = ". ".join(part for part in (bill["note"], NOT_READ_AGAIN) if part), True
+                bill["note"] = ". ".join(part for part in (bill["note"], NOT_READ_AGAIN) if part)
                 files = [att.sha256 or att.id for att in email.attachments if att.document_type == DocumentType.AP_INVOICE]
                 if len(files) == 1:  # what you set on it (a hold, say) is kept by its file
                     bill["key"], bill["_kin"] = files[0], (email.id, files[0])
