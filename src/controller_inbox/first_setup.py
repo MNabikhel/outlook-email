@@ -63,13 +63,21 @@ def state(store: Store) -> dict:
 
 def whose(store: Store, settings: Settings) -> str:
     """"new": the set-up is for them. "before": they used CloseDesk already (their own mail is here, or Outlook is
-    connected), so nothing asks them. Decided the first time it is asked, and kept."""
+    connected), so nothing asks them. "new" is kept from the first look on; "before" is kept by ``decide``, as CloseDesk
+    opens, and otherwise only said: a page that shows Today writes nothing for someone who has used it all along."""
     kept = state(store)
     if not kept["whose"]:
         used = store.real_mail_count() or outlook_sync.routes(store, settings)
         kept["whose"] = "before" if used else "new"
-        _keep(store, whose=kept["whose"])
+        if not used:
+            _keep(store, whose="new")
     return kept["whose"]
+
+
+def decide(store: Store, settings: Settings) -> None:
+    """As CloseDesk opens, before its first run brings mail in: whose it is, kept for good."""
+    if not state(store)["whose"]:
+        _keep(store, whose=whose(store, settings))
 
 
 def answer(store: Store, settings: Settings, step: str, said: str) -> None:

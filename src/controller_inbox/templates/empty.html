@@ -10,7 +10,11 @@
 <div id="first-setup">
 <article class="panel hero">
   <h2>No mail yet</h2>
+  {% if job.state == 'running' %}<p role="status"><b>{{ 'Loading a model in LM Studio' if job.stage == 'model' else 'Reading your mail' }}.</b> {{ job.note }}</p>{% endif %}
   {% include "_export_help.html" %}
+  {% if model.mode != 'off' and not model.reachable %}
+  <p>No local model is running right now. That's fine; you can add one any time. Mail is sorted, searched and checked for fraud without it.</p>
+  {% endif %}
   <form method="post" action="/process">
     <button type="submit" {{ 'disabled' if job.state == 'running' else '' }}>Process new mail</button>
   </form>

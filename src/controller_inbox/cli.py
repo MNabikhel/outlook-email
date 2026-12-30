@@ -978,7 +978,7 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
         return 0  # before this one starts reading the new mail beside it
     # Whether the first set-up is for this person: decided before the mail in the drop folder is read, which would look
     # like someone who had used CloseDesk already.
-    first_setup.whose(store, settings)
+    first_setup.decide(store, settings)
     if startup is not None:
         # Before the automatic sync's first check, so the two don't both start: it waits while this runs.
         job = app.state.job

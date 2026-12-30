@@ -58,6 +58,14 @@ def test_the_page_is_told_which_addresses_are_here(store, settings):
     assert "outlook" in api.get("/api/setup").json()["has"]
 
 
+def test_whose_it_is_is_kept_as_closedesk_opens(store, settings):
+    _drop(settings)
+    run_overnight(store, settings)
+    assert first_setup.whose(store, settings) == "before" and not store.get_state(first_setup.KEY)  # asked, not written
+    first_setup.decide(store, settings)
+    assert first_setup.state(store)["whose"] == "before"
+
+
 def test_not_now_is_remembered_and_can_be_taken_back(api, store, a_model_could):
     assert api.post("/api/setup", json={"step": "model", "answer": "later"}).json()["left"] == ["mail"]
     again = TestClient(api.app, headers=PAGE)  # another window

@@ -332,7 +332,7 @@ export function createSetup(ctx) {
     }
     const counted = job.total > 1;
     if (!counted || !from || from.stage !== job.stage || job.done < from.done) from = { stage: job.stage, done: job.done, at: Date.now() };
-    const what = { outlook: "Copying your mail from Outlook", importing: "Reading your mail" }[job.stage] || "Reading your mail";
+    const what = { outlook: "Copying your mail from Outlook", model: "Loading the local model", importing: "Reading your mail" }[job.stage] || "Reading your mail";
     return bar(what, counted ? (100 * job.done) / job.total : null, counted ? `${job.done} of ${job.total}. ${timeLeft(from, job.done, job.total, Date.now())}` : "");
   }
 
