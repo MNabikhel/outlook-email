@@ -31,7 +31,7 @@ from collections.abc import Collection, Iterable
 from typing import Any
 from urllib.parse import quote
 
-from controller_inbox import company, fraud, invoices, links
+from controller_inbox import company, fraud, invoices, links, trouble
 from controller_inbox.clock import aware_utc
 from controller_inbox.classify import normalize_text
 from controller_inbox.config import Settings
@@ -39,7 +39,7 @@ from controller_inbox.extract import extract_fields
 from controller_inbox.invoices import WHOLE_EMAIL
 from controller_inbox.models import DocumentType
 from controller_inbox.money import fmt_money, symbol_for
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 from controller_inbox.pay_sentences import HOLD, MOST_FOR_OK, MOST_TEXT, PLAIN, Said, all_paid, clauses, plainly_paid, read, sentences, typed, without_footers
 from controller_inbox.store import Store
 
@@ -80,6 +80,7 @@ class Note:
     # Not one to take an OK from: it passes on or answers mail held as possible payment fraud.
     doubted: bool = False
     talk: set[str] = field(default_factory=set)  # the emails with a bill in its conversation
+    unread: bool = False  # its words couldn't be gone through: it is said on the page, and nothing is taken from it
 
     @property
     def text(self) -> str:
@@ -139,14 +140,18 @@ def notes(store: Store, settings: Settings, today: date, *, near: Any = None, ou
     for row in (row for domain in sorted(domains) for row in store.mail_from_domain(domain, since, MOST_NOTES)):
         if not _counts(row, domains) or _AUTOMATIC.match(row["subject"]):
             continue
-        own = _own(row["body_text"])
-        said = read(row["subject"], row["body_text"])
-        if not own and not said:
+        unread = False
+        try:
+            own, said = _own(row["body_text"]), read(row["subject"], row["body_text"])
+        except Exception as exc:
+            trouble.in_one_email(row["id"], exc)
+            own, said, unread = "", (), True
+        if not own and not said and not unread:
             continue
         found.append(Note(
             id=row["id"], who=row["sender_name"] or row["sender_email"], sender=row["sender_email"].lower(), at=_stamp(row["received_at"]),
             stored=_stamp(row["created_at"]), day=received_day(row["received_at"], settings.tz, fallback=today), subject=row["subject"], own=own, said=said,
-            done=row["done"], doubted=row["id"] in near.ids or bool({"carries_held_mail", "quotes_held_mail"} & set(row["flags"])),
+            done=row["done"], doubted=row["id"] in near.ids or bool({"carries_held_mail", "quotes_held_mail"} & set(row["flags"])), unread=unread,
         ))
     return sorted(found, key=lambda note: note.at)
 
@@ -210,7 +215,7 @@ def _apps_in(text: str) -> frozenset[int]:
     """The pay apps a text names, by number."""
     found = set()
     for match in _APP.finditer(text):
-        said = (match.group(1) or match.group(2)).lower()
+        said = plain_letters(match.group(1) or match.group(2))
         found |= {_NUMBER_WORDS[said]} if said in _NUMBER_WORDS else {int(n) for n in re.findall(r"\d+", said)}
     return frozenset(found)
 
@@ -682,6 +687,31 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     ``hold``, ``ok``, ``wrote`` (the latest that says neither) and ``credit``. ``bills`` are those to pay, ``dealt``
     the others an email can be about, ``gone`` those of emails marked done that are one of ``bills`` again (``_kin``):
     only a hold on them counts here. What is left to ask, and whether the office's OKs are seen here at all."""
+    if not (bills or dealt or gone):
+        return {"asks": [], "any_ok": False}
+    found = notes(store, settings, today, near=near, ours=ours)
+    talks = {} if talks is None else talks
+
+    def said(found: list[Note]) -> dict[str, Any]:
+        return _attached(store, settings, bills, today, found, dealt, gone, talks)
+
+    try:
+        return said(found)
+    except Exception as exc:
+        # One email that can't be gone through, for whatever reason, takes nothing from the others: which one is it?
+        for note in found:
+            try:
+                said([note])
+            except Exception as its:
+                trouble.in_one_email(note.id, its)
+                note.unread = True
+        if not any(note.unread for note in found):
+            raise exc
+        return said(found)
+
+
+def _attached(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, found: list[Note], dealt: list[dict[str, Any]], gone: list[dict[str, Any]], talks: dict[str, set[str]]) -> dict[str, Any]:
+    """``attach``, with the emails that wrote about paying."""
     pool = _Pool([*bills, *dealt, *gone])
     for bill in pool:
         bill["_number"] = links.number_key(bill["invoice"])
@@ -693,8 +723,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     if not pool:
         return {"asks": [], "any_ok": False}
     marks = store.pay_marks()
-    found = notes(store, settings, today, near=near, ours=ours)
-    talked = _conversations(store, found, pool, {} if talks is None else talks)
+    unread, found = [note for note in found if note.unread], [note for note in found if not note.unread]
+    talked = _conversations(store, found, pool, talks)
     events: dict[int, list[dict[str, Any]]] = {id(bill): [] for bill in pool}
     by_bill = {id(bill): bill for bill in pool}
     asks: list[tuple[Note, Said, list[dict[str, Any]]]] = []
@@ -823,7 +853,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         for bill in same:
             bill.update(state)
             bill["credit"] = _credit(bill, credits, state["hold"], today)
-    return {"asks": _asked(store, asks, bills, today), "any_ok": any_ok}
+    return {"asks": [*_couldnt_read([note for note in unread if note.id not in settled], today), *_asked(store, asks, bills, today)], "any_ok": any_ok}
 
 
 def _held_by_number(bill: dict[str, Any], pool: list[dict[str, Any]], events: dict[int, list[dict[str, Any]]], by_note: dict[str, Note], marks: list, today: date) -> bool:
@@ -1068,6 +1098,15 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
 
 
 # --- A hold that names no bill here ------------------------------------------------------------------------------
+
+
+def _couldnt_read(unread: list[Note], today: date) -> list[dict[str, Any]]:
+    """An email of a colleague's whose words couldn't be gone through may hold a payment: it is said, with the holds that
+    fit no bill, for you to open."""
+    said = "CloseDesk couldn't go through this email. Open it to see whether it holds a payment"
+    return [
+        {"id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said, "line": f"{note.who}, {_day(note.day, today)}: {said}", "bills": [], "all": []}
+        for note in reversed(unread) if not note.done and (today - note.day).days <= ASK_DAYS]
 
 
 def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bills: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:

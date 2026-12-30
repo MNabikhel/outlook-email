@@ -27,11 +27,11 @@ from collections.abc import Collection
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from controller_inbox import billing_period, bills, company, fraud, memo, monthly_bills, payapp, statements
+from controller_inbox import billing_period, bills, company, fraud, memo, monthly_bills, payapp, statements, trouble
 from controller_inbox.actions import received_day
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
-from controller_inbox.models import DocumentType
+from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.monthly_bills import Bill
 from controller_inbox.patterns import when_used
 from controller_inbox.services import Invalid
@@ -172,11 +172,19 @@ def _read_bills(store: Store, settings: Settings, ids: list[str], today: date, n
     marks = store.bill_marks(ids)
     bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
     heads = {head.id: head for head in store.email_heads(bare)}
+
+    def of(email: EmailRecord) -> tuple[Bill, ...]:
+        found = monthly_bills.of_email(store, settings, email, today, near=near, ours=ours)
+        # One that only writes about an invoice that has its own email brings none.
+        return () if found and email.id in heads and entered_elsewhere(store, email, head=heads[email.id]) else found
+
     out = []
     for email in emails.values():
-        found = monthly_bills.of_email(store, settings, email, today, near=near, ours=ours)
-        if found and email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
-            continue  # it only writes about an invoice that has its own email
+        try:
+            found = of(email)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            found = of(bills.without_words(email))  # as it was read when it came, so the month is told all the same
         marked = marks.get(email.id, {})
         for one in found:
             mark = marked.get(one.key) or marked.get(WHOLE_EMAIL) or {}
@@ -384,7 +392,13 @@ def _open(store: Store, settings: Settings, month: date, end: date, today: date,
         came = received_day(email.received_at, settings.tz, fallback=today)
         if not month <= came <= end or fraud.attachments_locked(email):
             continue
-        found = statements.check(store, settings, email, today, mail=looked_up, bills_too=False)
+        try:
+            found = statements.check(store, settings, email, today, mail=looked_up, bills_too=False)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            groups["statements"].append(_row("open", email.id, "statement", email.sender_name or email.sender_email, day=came.isoformat(), came=_short(came), why="Couldn't be compared: open it to check"))
+            shown.add(email.id)
+            continue
         if found and not found["why"] and (found["missing"] or found["different"] or found["to_look_at"]):
             said = statements.title(found)[0]
             who, _, what = said.partition(": ")

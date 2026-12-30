@@ -18,7 +18,7 @@ from datetime import date, datetime
 from controller_inbox import cost_codes, fraud, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
 from controller_inbox.classify import month_end
-from controller_inbox.clock import day_words
+from controller_inbox.clock import day_words, format_when
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, coming_up, markdown_to_show
 from controller_inbox.invoices import WHOLE_EMAIL
@@ -93,7 +93,7 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
     """Mail CloseDesk knows it couldn't read, for Today in both views: the messages in Outlook that couldn't be copied,
     each named so it can be opened there, the dropped files that couldn't be read (until OK), and why Microsoft 365
     couldn't be read. Each goes once it is read."""
-    from controller_inbox import outlook_sync, unread_files
+    from controller_inbox import outlook_sync, pipeline, unread_files
     from controller_inbox.overnight import GRAPH_NOTE_KEY
 
     found = []
@@ -111,6 +111,17 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
         )
     if files := unread_files.view(store, settings):
         found.append(files)
+    rows = pipeline.mailbox_not_read(store) if settings.graph_configured else []
+    if rows:
+        one = len(rows) == 1
+        more = f" The newest {MOST_NOT_READ} are listed." if len(rows) > MOST_NOT_READ else ""
+        found.append(
+            {
+                "title": "An email in Microsoft 365 couldn't be read" if one else f"{len(rows)} emails in Microsoft 365 couldn't be read",
+                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. The next readings try again.{more}",
+                "items": [{"title": f"\"{row['subject']}\" (received {format_when(row['received'], settings.tz)})", "text": ""} for row in rows[::-1][:MOST_NOT_READ]],
+            }
+        )
     note = store.get_state(GRAPH_NOTE_KEY) if settings.graph_configured else ""
     if note:
         found.append({"title": "Microsoft 365 mail wasn't read", "text": note, "items": []})

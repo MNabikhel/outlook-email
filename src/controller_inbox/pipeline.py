@@ -25,6 +25,7 @@ from controller_inbox.extract import (
     sha256_bytes,
     without_long_blanks,
 )
+from controller_inbox.mail_identity import tidy
 from controller_inbox.models import EVERYDAY_CATEGORIES, ActionStatus, AttachmentRecord, Changed, DocumentType, EmailRecord, ExtractedFields, Importance, RawMessage
 from controller_inbox.calendar_events import all_over, invitation_method
 from controller_inbox.file_kinds import has_text
@@ -782,6 +783,28 @@ SYNC_CURSOR = "last_sync_at"
 # How many syncs in a row a message that fails (Outlook throttling, a dropped connection) holds the cursor back for.
 MAX_SYNC_TRIES = 10
 
+# The messages in Microsoft 365 that couldn't be read, named on Today (``services.not_read``) until they are, or for this long.
+NOT_READ_KEY = "mailbox_not_read"
+NAMED_FOR = timedelta(days=14)
+
+
+def mailbox_not_read(store: Store) -> list[dict]:
+    """Each message of the mailbox that couldn't be read: its ``id``, ``subject``, when it was ``received``, and when it was
+    last tried (``at``)."""
+    try:
+        return list(json.loads(store.get_state(NOT_READ_KEY) or "[]"))
+    except ValueError:
+        return []
+
+
+def _name_not_read(store: Store, failed: list[RawMessage], now: datetime) -> None:
+    again = {raw.id for raw in failed}
+    rows = [row for row in mailbox_not_read(store) if row["id"] not in again and not store.has_email(row["id"]) and now - datetime.fromisoformat(row["at"]) < NAMED_FOR]
+    rows += [{"id": raw.id, "subject": redact_financial_secrets(tidy(raw.subject))[:150] or "(no subject)", "received": aware_utc(raw.received_at).isoformat(),
+              "at": aware_utc(now).isoformat()} for raw in failed]
+    if rows or store.get_state(NOT_READ_KEY):
+        store.set_state(NOT_READ_KEY, json.dumps(rows))
+
 
 def ingest_mailbox(
     mailbox: Mailbox,
@@ -794,7 +817,7 @@ def ingest_mailbox(
     cursor: str | None = SYNC_CURSOR,
 ) -> list[EmailRecord]:
     """Read every message since ``received_after``. One message that can't be read is logged in
-    ``report["failed"]`` and skipped; the rest are still read and the cursor still moves, but not past
+    ``report["failed"]``, named on Today, and skipped; the rest are still read and the cursor still moves, but not past
     the earliest message that failed, so the next sync tries it again (up to ``MAX_SYNC_TRIES`` times).
 
     The cursor is the time the sync started, so mail that arrives while it runs is read next time.
@@ -813,6 +836,7 @@ def ingest_mailbox(
     resumed = bool(retry) and received_after is not None and aware_utc(received_after) == datetime.fromisoformat(retry["cursor"])
     read_before = datetime.fromisoformat(retry["until"]) if resumed else None
     failed: dict[str, int] = {}
+    not_read: list[RawMessage] = []
     held: list[datetime] = []
     sample_checked = cursor is None  # the sample mailbox itself is read without a cursor
     # Read oldest first, as it came: a reply read before the email it answers would be taken for the one that
@@ -841,9 +865,12 @@ def ingest_mailbox(
                 raise  # the disk is full or the database is in use: no fault of the message, so it isn't a try it had
             log.warning("Couldn't read message %s (%s)", raw.id, raw.subject, exc_info=True)
             report["failed"].append({"id": raw.id, "subject": redact_financial_secrets(raw.subject), "error": str(exc)[:300]})
+            not_read.append(raw)
             failed[raw.id] = tries.get(raw.id, 0) + 1
             if failed[raw.id] < MAX_SYNC_TRIES:
                 held.append(received)
+    if cursor:
+        _name_not_read(store, not_read, started)
     # A sync of a shorter window (``sync --hours 1``) didn't read all the mail since the cursor, or the message
     # it waits for: the cursor and the messages to try again stay as they are. With no cursor yet, the next sync
     # would look back ``lookback_hours``, so only a window reaching that far back covers it.

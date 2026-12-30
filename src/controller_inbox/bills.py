@@ -34,7 +34,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Any
 
-from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, vendors, who_owes
+from controller_inbox import cancelled, company, discounts, fraud, invoices, links, memo, part_payments, pay_sentences, pay_word, payapp, plain_bills, second_reading, to_pay, trick_shapes, trouble, vendors, who_owes
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.clock import clock_time, day_words
@@ -209,7 +209,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             bill["later"] = day_label(date.fromisoformat(away[email_id]), today) if email_id in away else ""
             bill["codes"] = [item.get("code", "") for item in coded.get(email_id, {}).get("codes", [])]
             bill["codes_status"] = coded[email_id].get("status", "") if bill["codes"] else ""
-            mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or {}
+            mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or (next(iter(marked.values()), {}) if "_unread" in bill else {})
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     every = payapp.known(store, settings, near=near)
@@ -298,15 +298,13 @@ def _bring(store: Store, settings: Settings, ids: list[str], today: date, near: 
     bare = [email.id for email in emails.values() if not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)]
     heads = {head.id: head for head in store.email_heads(bare)}
     out: dict[str, tuple[EmailRecord | None, list[dict[str, Any]]]] = {}
-    for email in emails.values():
-        if fraud.attachments_locked(email):
-            out[email.id] = email, []
-            continue
-        rows = out.setdefault(email.id, (None, []))[1]
+
+    def of(email: EmailRecord) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
         if email.id in heads and entered_elsewhere(store, email, head=heads[email.id]):
-            continue
+            return rows
         if email.id in heads and _says_paid(store, email, ours):
-            continue
+            return rows
         received = received_day(email.received_at, settings.tz, fallback=today)
         own, found = _brought(store, email, received, near=near)
         for invoice in found:
@@ -317,7 +315,34 @@ def _bring(store: Store, settings: Settings, ids: list[str], today: date, near: 
                 bill["note"] = ". ".join(part for part in (bill["note"], ONLY_ASKED) if part)
                 bill["_asks"] = True
             rows.append(bill)
+        return rows
+
+    for email in emails.values():
+        if fraud.attachments_locked(email):
+            out[email.id] = email, []
+            continue
+        try:
+            out[email.id] = None, of(email)
+        except Exception as exc:
+            trouble.in_one_email(email.id, exc)
+            rows = out.setdefault(email.id, (None, []))[1]
+            for bill in of(without_words(email)):
+                bill["note"], bill["_unread"] = ". ".join(part for part in (bill["note"], NOT_READ_AGAIN) if part), True
+                files = [att.sha256 or att.id for att in email.attachments if att.document_type == DocumentType.AP_INVOICE]
+                if len(files) == 1:  # what you set on it (a hold, say) is kept by its file
+                    bill["key"], bill["_kin"] = files[0], (email.id, files[0])
+                rows.append(bill)
     return out
+
+
+# One email whose words can't be gone through, for whatever reason, takes no page with it: its bill is listed as it was
+# read when it came, and says so.
+NOT_READ_AGAIN = "CloseDesk couldn't go through this bill's words again: open it to check"
+
+
+def without_words(email: EmailRecord) -> EmailRecord:
+    """The email with what was read of it when it came, and none of its words or files."""
+    return replace(email, body_text="", attachments=[])
 
 
 # A part of it paid, or more still asked for.
