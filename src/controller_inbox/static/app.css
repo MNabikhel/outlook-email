@@ -61,7 +61,8 @@ html, body { margin: 0; background: var(--paper); color: var(--ink); font-family
 /* A subject that is one long file name ("Emailing: Statement_of_account_….pdf") breaks to fit a phone. */
 h1, h2, h3, .subj, .stack li a, .stack li p, .actions li > div { overflow-wrap: anywhere; }
 /* The least any text is: a browser's own <small> in a 14px list came out under 12px. */
-small { font-size: calc(12.5px * var(--size)); }
+small { font-size: calc(13.5px * var(--size)); }
+table.mail small { font-size: calc(12.5px * var(--size)); line-height: 1.3; }
 a { color: var(--navy); text-decoration: none; text-underline-offset: 3px; }
 a:hover { text-decoration: underline; }
 code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
@@ -102,8 +103,8 @@ code { font-size: 0.92em; background: var(--chip); padding: 0.05em 0.35em; }
 .workspace-link { display: block; margin-top: 8px; font-size: calc(12.5px * var(--size)); color: #e6c57a; }
 
 .main { padding: 24px 32px 64px; height: 100vh; overflow: auto; }
-/* What is read on a page, beside buttons and lists of the same size. */
-.main, .drawer-body { font-size: calc(14px * var(--size)); line-height: 1.5; }
+/* What is read on a page; the lists are a little smaller. */
+.main, .drawer-body { font-size: calc(16px * var(--size)); line-height: 1.45; }
 .top { display: flex; align-items: center; gap: 18px; margin-bottom: 22px; flex-wrap: wrap; }
 .page-heading { flex: 1 1 280px; min-width: 0; display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 12px; }
 .top h1 { flex-basis: 100%; margin: 0 0 3px; font: 600 calc(36px * var(--size))/1.1 var(--serif); letter-spacing: -0.025em; }
@@ -149,39 +150,39 @@ table.mail tr:hover td { background: #fbf8f1; }
 .panel.alert li { border-top-color: rgba(255,255,255,0.15); }
 .panel li small { display: block; color: var(--muted); font-size: calc(12.5px * var(--size)); }
 
-.toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 0 0 16px; flex-wrap: wrap; }
+.toolbar { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin: 0 0 12px; flex-wrap: wrap; }
 .toolbar p { margin: 0; }
 .filters { display: flex; gap: 8px; flex-wrap: wrap; }
 /* Two sizes of button: this one, as tall as the fields beside it, and the small one (.tiny) on a row or in a card. A
    filled one is the thing to do in its place; the small ones have no fill, so a list of them doesn't shout over what it
    lists. Links and summaries that are buttons are the same two sizes. */
-input, select, button { font: inherit; font-size: calc(14px * var(--size)); line-height: 1.43; padding: 8px 12px; border: 1px solid var(--line); background: #fff; border-radius: 8px; }
+input, select, button { font: inherit; font-size: calc(16px * var(--size)); line-height: 1.4; padding: 7px 12px; border: 1px solid var(--line); background: #fff; border-radius: 8px; }
 input, select, textarea { border: 1px solid var(--field-edge); color: var(--ink); }
-select { min-height: calc(20px * var(--size) + 18px); }
+select { min-height: calc(22.4px * var(--size) + 16px); }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 button { background: var(--navy); color: #fff; border-color: var(--navy); cursor: pointer; }
 button:hover { background: #152a49; }
 button.ghost, .ghost, button.tiny { background: var(--card); color: var(--navy); border: 1px solid var(--edge); }
-a.ghost, summary.ghost { display: inline-block; font-size: calc(14px * var(--size)); line-height: 1.43; padding: 8px 12px; border-radius: 8px; }
+a.ghost, summary.ghost { display: inline-block; font-size: calc(16px * var(--size)); line-height: 1.4; padding: 7px 12px; border-radius: 8px; }
 button.tiny, a.ghost.tiny { padding: 5px 10px; font-size: calc(13px * var(--size)); font-weight: 600; }
 button.ghost:hover, a.ghost:hover, button.tiny:hover { background: #fff; border-color: var(--navy); text-decoration: none; }
 .tabs, .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.tabs a, .chips a { border: 1px solid var(--edge); padding: 8px 12px; line-height: 1.43; background: var(--card); color: var(--ink); border-radius: 8px; }
+.tabs a, .chips a { border: 1px solid var(--edge); padding: 7px 12px; line-height: 1.4; background: var(--card); color: var(--ink); border-radius: 8px; }
 .tabs a:hover, .chips a:hover { border-color: var(--navy); text-decoration: none; }
 .tabs a.on, .chips a.on { background: var(--navy); color: #fff; border-color: var(--navy); text-decoration: none; }
 
 .table-wrap { overflow: auto; border: 1px solid var(--line); background: var(--card); border-radius: 12px; }
 .table-wrap .list-more { margin: 0; padding: 10px 12px; }
-table.mail { width: 100%; border-collapse: collapse; font-size: calc(14px * var(--size)); line-height: 1.4; }
-table.mail th { text-align: left; font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--muted); padding: 8px 10px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
-table.mail td { padding: 12px 10px; border-bottom: 1px solid #eee6d8; vertical-align: top; }
+table.mail { width: 100%; border-collapse: collapse; font-size: calc(14px * var(--size)); line-height: 1.35; }
+table.mail th { text-align: left; font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--muted); padding: 6px 10px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
+table.mail td { padding: 6px 10px; border-bottom: 1px solid #eee6d8; vertical-align: top; }
 table.mail tbody tr:last-child td { border-bottom: 0; }
 /* Sums and counts line up on their last figure, under a heading at the same side. */
 table.mail .num, table.mail td[data-label="Files"], table.counted td[data-label] { text-align: right; font-variant-numeric: tabular-nums; }
 /* No files: the 0 is there to read out and to copy, but a column of them says nothing to the eye. */
 table.mail td.empty[data-label="Files"] { color: transparent; }
 /* The small button of a row is level with the row's first line. */
-table.mail td:has(> form > button.tiny, > .review-warning) { padding-top: 7px; padding-bottom: 7px; }
+table.mail td:has(> form > button.tiny, > .review-warning) { padding-top: 3px; padding-bottom: 3px; }
 table.mail td form { margin: 0; }
 /* Names, subjects and file names: a long link in one breaks onto the next line instead of widening the whole list, which
    took every row's buttons out of sight. The least width keeps ordinary words whole beside one, and the most is all a
@@ -189,16 +190,20 @@ table.mail td form { margin: 0; }
 @media screen and (min-width: 821px) {
   table.mail td.words { min-width: 12em; max-width: 20em; overflow-wrap: anywhere; }
   table.mail td.words.long { min-width: 14em; max-width: 36em; }
+  /* Room for most addresses on one line. */
+  table.mail td.words:is(.who, :has(> .from)) { min-width: 14em; }
 }
 /* Beside the menu in a smaller window, or in large text, the names give way so the row's end stays in sight. */
 @media screen and (min-width: 821px) and (max-width: 1240px) {
   table.mail td.words { min-width: 9.5em; }
+  table.mail td.words:is(.who, :has(> .from)) { min-width: 11.5em; }
   table.mail td.words.long { min-width: 12em; }
   table.mail :is(th, td) { padding-inline: 7px; }
   table.mail .coding-state { white-space: normal; }
 }
 @media screen and (min-width: 821px) {
   :root[data-text-size="larger"] table.mail td.words { min-width: 8.5em; }
+  :root[data-text-size="larger"] table.mail td.words:is(.who, :has(> .from)) { min-width: 10.8em; }
   :root[data-text-size="larger"] table.mail td.words.long { min-width: 11em; }
   :root[data-text-size="larger"] table.mail :is(th, td) { padding-inline: 7px; }
   :root[data-text-size="larger"] table.mail .coding-state { white-space: normal; }
@@ -211,6 +216,8 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .why { display: block; color: var(--muted); margin-top: 2px; }
 .muted { color: var(--muted); }
 .muted a:not(.button, .ghost) { text-decoration: underline; } /* not told apart by color alone */
+/* A sender on a line of its own looks as it does in All mail, with a page of its own to open or not. */
+table.mail td > small.muted > a.sender:not(:hover) { text-decoration: none; }
 
 /* How important an email is: its word, after a small mark in the level's colour. The row's edge says it too, so a block
    of colour in every row only drew the eye off the subject. Low's mark is hollow, so the marks differ by more than hue. */
@@ -218,6 +225,9 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .pill::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 3px; }
 .pill.critical { font-weight: 650; }
 .pill.critical::before { background: var(--imp-critical); }
+/* On the page and preview of a held email, filled: the first thing seen there. */
+.pill.critical.on-held { padding: 2px 8px; border-radius: 4px; background: var(--imp-critical); color: #fff; }
+.pill.critical.on-held::before { content: none; }
 .pill.high::before { background: var(--imp-high-fill); box-shadow: inset 0 0 0 1px var(--imp-high); }
 .pill.medium::before { background: var(--imp-medium); box-shadow: inset 0 0 0 1px var(--navy); }
 .pill.low::before { background: #dce3d6; box-shadow: inset 0 0 0 1px var(--field-edge); }
@@ -254,9 +264,9 @@ table.mail tr.high { box-shadow: inset 3px 0 0 var(--imp-high); }
 .flag.fraud_risk, .flag.do_not_process, .flag.reported_sender, .flag.gift_card_request { background: var(--danger); color: #fff; }
 /* A payment to check before it is made ("Payment Caution", "Bank Change Caution") is a warning, as the workspace's
    amber "Check before paying" and the fraud check's Caution are; not a plain label. */
-.flag.duplicate_invoice, .flag.missing_attachment, .flag.not_read { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
-/* Money that may go to the wrong place: filled, so it stands out from every other label. */
-.flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
+.flag.missing_attachment, .flag.not_read { background: var(--warn-soft); color: var(--warn); box-shadow: inset 0 0 0 1px var(--warn-line); }
+/* Money that may go to the wrong place, or go twice: filled, so it stands out from every other label. */
+.flag.duplicate_invoice, .flag.payment_caution, .flag.bank_change_caution, .flag.carries_held_mail { background: var(--warn); color: #fff; }
 /* Waiting for the local model: a dashed outline, apart from the warnings' amber on the same row. */
 .flag.needs_model { background: var(--card); border: 1px dashed var(--muted); padding: 0 6px; font-weight: 400; }
 .summary { display: block; color: var(--muted); margin-top: 4px; }
@@ -281,7 +291,7 @@ pre.clip { max-height: 140px; color: var(--muted); font-size: calc(12.5px * var(
 .actions li p { margin: 4px 0 0; }
 .plain { list-style: disc; padding-left: 18px; }
 .plain.numbered { list-style: decimal; }
-.crumb { margin: 0 0 12px; font-size: calc(13px * var(--size)); color: var(--muted); }
+.crumb { margin: 0 0 12px; color: var(--muted); }
 .hero { padding: 28px; }
 .hero h2 { font-family: var(--serif); font-size: calc(28px * var(--size)); }
 ul.stack { list-style: none; padding: 0; margin: 0; }
@@ -486,7 +496,7 @@ table.mail tr.is-open td { background: #f1ead9; }
 .drawer-backdrop { position: fixed; inset: 0; background: rgba(18, 36, 63, 0.18); z-index: 40; }
 .drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(600px, 100vw); background: var(--card); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(18, 36, 63, 0.16); z-index: 50; display: flex; flex-direction: column; animation: slide-in 0.16s ease-out; }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0.4; } to { transform: none; opacity: 1; } }
-.drawer-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #f7f3ea; font-size: calc(14px * var(--size)); }
+.drawer-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
 .drawer-full { font-weight: 600; }
 .drawer-bar .chat-fab { margin-left: auto; }
 @media (max-width: 460px) {
@@ -689,6 +699,8 @@ button.danger.ghost:hover { background: var(--danger-soft); border-color: var(--
 .fraud-panel.high { border-left-color: var(--danger); background: var(--danger-soft); }
 .fraud-panel.caution { border-left-color: var(--gold); }
 .fraud-panel p { margin: 0 0 8px; }
+.fraud-panel h3 small.held-score { display: inline-block; margin-left: 6px; padding: 2px 8px; border-radius: 4px; background: var(--danger); color: #fff; font-weight: 650; vertical-align: 1px; }
+.held-score::first-letter { text-transform: uppercase; }
 .signals li { display: flex; gap: 10px; align-items: baseline; }
 .signals li small { display: block; color: var(--muted); font-size: calc(12.5px * var(--size)); }
 .points { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
@@ -702,7 +714,7 @@ button.danger.ghost:hover { background: var(--danger-soft); border-color: var(--
 .trust-list li small { display: block; }
 .trust-list form { margin: 0; }
 .trust-form { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
-.trust-form input { flex: 1 1 150px; min-width: 0; }
+.trust-form input { flex: 1 1 calc(150px * var(--size)); min-width: 0; }
 .panel h4 { margin: 16px 0 4px; font-size: calc(14px * var(--size)); }
 b.bad { color: var(--danger); }
 table.weights td.up { color: var(--danger); font-weight: 600; }
@@ -836,7 +848,7 @@ details.correct summary { cursor: pointer; font-family: var(--serif); font-size:
 .coding-actions { display: flex; gap: 10px; align-items: flex-start; flex-wrap: wrap; margin-top: 12px; }
 .coding-actions form { margin: 0; }
 .coding-revise { flex: 1 1 320px; }
-.coding-revise summary { display: inline-block; cursor: pointer; border: 1px solid var(--edge); border-radius: 8px; padding: 8px 12px; font-size: calc(14px * var(--size)); line-height: 1.43; color: var(--navy); background: var(--card); list-style: none; }
+.coding-revise summary { display: inline-block; cursor: pointer; border: 1px solid var(--edge); border-radius: 8px; padding: 7px 12px; font-size: calc(16px * var(--size)); line-height: 1.4; color: var(--navy); background: var(--card); list-style: none; }
 .coding-revise summary::-webkit-details-marker { display: none; }
 .coding-revise[open] summary { background: var(--chip); }
 .coding-revise form { margin-top: 10px; display: flex; flex-direction: column; gap: 8px; }
@@ -916,7 +928,7 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
      the subject gets a line of its own. */
   table.mail thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
   table.mail, table.mail tbody { display: block; }
-  table.mail tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 12px; border-bottom: 1px solid #eee6d8; }
+  table.mail tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 12px; padding: 9px 12px; border-bottom: 1px solid #eee6d8; }
   table.mail tbody tr:last-child { border-bottom: 0; }
   table.mail td, table.mail td:has(> form > button.tiny, > .review-warning) { display: block; padding: 0; border: 0; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
   table.mail td:has(> form > button.tiny, > .review-warning) { align-self: center; }
@@ -930,7 +942,7 @@ form.step-back { border: 0; padding: 0; margin-top: 6px; }
 /* Later: put an email away until a day. The menu opens over what is below it. */
 details.later { position: relative; }
 details.later > summary { display: inline-block; list-style: none; cursor: pointer; padding: 5px 10px; font-size: calc(13px * var(--size)); font-weight: 600; line-height: 1.43; color: var(--navy); background: var(--card); border: 1px solid var(--edge); border-radius: 8px; white-space: nowrap; }
-.preview-done details.later > summary, .preview-done > .review-warning { padding: 8px 12px; font-size: calc(14px * var(--size)); }
+.preview-done details.later > summary, .preview-done > .review-warning { padding: 7px 12px; font-size: calc(16px * var(--size)); line-height: 1.4; }
 details.later > summary::-webkit-details-marker { display: none; }
 details.later > summary:hover, details.later[open] > summary { border-color: var(--navy); }
 .later-pop { position: absolute; right: 0; top: calc(100% + 4px); z-index: 30; width: 280px; padding: 10px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 30px rgba(18, 36, 63, 0.2); text-align: left; }
@@ -997,7 +1009,7 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-totals .hold b, .bills-hold { color: var(--warn); }
 .bill-group { margin-top: 22px; }
 .bill-group h3 { font-family: var(--serif); font-size: calc(18px * var(--size)); font-weight: 600; margin: 0 0 8px; }
-.bill-group h3 small { font-family: var(--sans); font-size: calc(13px * var(--size)); font-weight: 600; color: var(--muted); margin-left: 6px; font-variant-numeric: tabular-nums; }
+.bill-group h3 small { font-family: var(--sans); font-size: calc(14px * var(--size)); font-weight: 600; color: var(--muted); margin-left: 6px; font-variant-numeric: tabular-nums; }
 .bill-group summary { cursor: pointer; }
 .bill-group summary h3 { display: inline; }
 .bill-group details form { margin-bottom: 12px; }
@@ -1015,6 +1027,9 @@ table.bills { table-layout: fixed; }
 /* The day, amount, cost code and buttons take what they need at any width; the names share the rest. */
 table.bills th:nth-child(1) { width: 150px; } table.bills td:nth-child(1) { white-space: normal; } table.bills th:nth-child(4) { width: 130px; }
 table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 184px; }
+/* Large text: the buttons take less, so a name and an address keep their words whole. */
+:root[data-text-size="larger"] table.bills th:nth-child(6) { width: 126px; }
+:root[data-text-size="larger"] table.bills .review-warning { white-space: normal; }
 table.bills .cost-code { overflow-wrap: anywhere; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
 table.bills td:last-child form { display: inline-block; margin: 0 6px 4px 0; }
@@ -1036,7 +1051,7 @@ table.bills .bill-said a { color: inherit; }
 .pay-bill + .pay-bill { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .pay-bill h4 { margin: 0 0 6px; }
 .pay-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; margin: 12px 0; }
-.pay-actions summary, .pay-actions > a { display: inline-block; list-style: none; cursor: pointer; padding: 5px 10px; font-size: calc(13px * var(--size)); font-weight: 600; line-height: 1.43; color: var(--navy); background: var(--card); border: 1px solid var(--edge); border-radius: 8px; }
+.pay-actions summary, .pay-actions > a { display: inline-block; list-style: none; cursor: pointer; padding: 7px 12px; font-size: calc(16px * var(--size)); line-height: 1.4; color: var(--navy); background: var(--card); border: 1px solid var(--edge); border-radius: 8px; }
 .pay-actions summary::-webkit-details-marker { display: none; }
 .pay-actions summary:hover, .pay-actions > a:hover, .pay-actions details[open] > summary { border-color: var(--navy); text-decoration: none; }
 .pay-actions details[open] { flex: 1 1 100%; }
@@ -1050,9 +1065,10 @@ pre.body mark { background: var(--warn-soft); color: inherit; scroll-margin: 90p
 table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
 @media (max-width: 1100px) {
   table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: 118px; }
-  table.bills th:nth-child(6) { width: 116px; }
+  table.bills th:nth-child(5) { width: 126px; } table.bills th:nth-child(6) { width: 112px; }
   table.bills .review-warning { white-space: normal; }
 }
+@media screen and (min-width: 821px) and (max-width: 1100px) { table.mail.bills :is(th, td) { padding-inline: 6px; } }
 #bills-retainage table.bills { table-layout: auto; }
 #bills-retainage table.bills th { width: auto; }
 /* A pay application: its lines as on the form, and what checking them says. */
@@ -1141,11 +1157,12 @@ pre.body { max-height: none; }
 @media print { .file-text:not([open]) { display: none; } .file-look .grid-wrap { overflow: visible; } }
 
 /* Month-end (month_end.html): a list to work down, a tick and a note on each row. */
+.month-count { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 16px; }
 .month-nav { display: flex; gap: 16px; margin-bottom: 12px; }
 .month-section { margin-top: 16px; }
 /* Nothing in it: said in a line, without a card of its own. */
 .month-section.is-none { background: none; box-shadow: none; border-style: dashed; padding-block: 12px; color: var(--muted); }
-.month-section.is-none h3 { margin-bottom: 4px; font-size: calc(16px * var(--size)); color: var(--muted); }
+.month-section.is-none h3 { margin-bottom: 4px; color: var(--muted); }
 .month-section details { margin-top: 10px; }
 .month-section details > summary { cursor: pointer; font-weight: 600; }
 .month-rows li.ticked .month-words > b { color: var(--muted); font-weight: 500; }

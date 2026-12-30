@@ -1,3 +1,3 @@
-{# An email address in a narrow column: where it needs two lines, it goes on after its @ or a dot, never in the middle of
-   a word (a lookalike name is easiest to miss there). Whole, never cut short. #}
-{% macro address(said) %}{{ (said or '') | e | replace('@', '@<wbr>' | safe) | replace('.', '<wbr>.' | safe) }}{% endmacro %}
+{# An email address in a narrow column: where it needs two lines, it goes on after its @ (a part breaks inside only when it
+   is wider than the column by itself). Whole, never cut short. #}
+{% macro address(said) %}{{ (said or '') | e | replace('@', '@<wbr>' | safe) }}{% endmacro %}

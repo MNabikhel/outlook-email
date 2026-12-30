@@ -39,7 +39,8 @@
 {% if found.empty %}
 <section class="panel"><h3>No mail read yet</h3><p>This page is made from the mail CloseDesk has read. <a href="/">Get started</a></p></section>
 {% else %}
-<p class="lede">From mail up to {{ found.read_to }}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook.{% if found.count %} {{ found.ticked }} of {{ found.count }} ticked. <a href="/month-end.csv?month={{ found.month }}" download>Download as a spreadsheet (CSV)</a>{% endif %}</p>
+<p class="lede">From mail up to {{ found.read_to }}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook.</p>
+{% if found.count %}<p class="month-count"><span>{{ found.ticked }} of {{ found.count }} ticked</span> <a class="ghost" href="/month-end.csv?month={{ found.month }}" download>Download as a spreadsheet (CSV)</a></p>{% endif %}
 {% if found.held %}<p class="lede">{{ found.held }} email{{ ' is' if found.held == 1 else 's are' }} held as possible payment fraud and left out. <a href="/fraud">Open Fraud check</a></p>{% endif %}
 {% for note in found.notes %}<p class="lede">{{ note }}</p>{% endfor %}
 {% for section in found.sections %}

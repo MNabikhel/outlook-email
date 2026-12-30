@@ -55,7 +55,7 @@
           <small class="why">{{ action.detail }}</small>
           {{ copy_note(copied.get(action.id)) }}
         </td>
-        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small class="muted">{% if key %}<a href="/vendor/{{ key | key_in_path }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
+        <td class="words"><a href="/inbox/{{ email.id }}">{{ email.titled }}</a><br/>{% set key = sender_page(email.id) %}<small class="muted">{% if key %}<a class="sender" href="/vendor/{{ key | key_in_path }}">{{ email.sender_name }}</a>{% else %}{{ email.sender_name }}{% endif %}</small></td>
         <td>{{ email.category.value | label_doc }}</td>
       </tr>
       {% endfor %}
