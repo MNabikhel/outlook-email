@@ -1823,6 +1823,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             ocr_engine=ocr.engine_name(),
             ocr_missing=ocr.missing_note(),
             models=model_roles.models_in_use(settings, status=model),
+            lm_studio=app.state.model_ready.choices(),
             chat_choice=model_roles.chat_choices(settings, model),
             model_tip=model_choice.recommendation(settings, store, model),
             chat_problem=chat_switch["problem"] if request.query_params.get("notice") == "chat-model-failed" else "",
@@ -1963,6 +1964,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return "sample-blocked"
         job.forget()  # what the last run did was to the mail that is gone
         return ""
+
+    @app.post("/settings/lm-studio")
+    def save_lm_studio(auto: str = Form(""), window: str = Form(""), auto_was: str = Form(""), window_was: str = Form("")):
+        """Setup's two boxes about LM Studio. As with the colors, only a box changed on the page is saved."""
+        ticked = {"auto": auto in ("1", "on"), "window": window in ("1", "on")}
+        was = {"auto": auto_was, "window": window_was}
+        app.state.model_ready.choose(**{name: on for name, on in ticked.items() if was[name] != ("1" if on else "0")})
+        return RedirectResponse("/settings?notice=lm-studio#lm-studio", status_code=303)
 
     @app.post("/settings/chat-model")
     def save_chat_model(model: str = Form(...), next: str = Form("")):

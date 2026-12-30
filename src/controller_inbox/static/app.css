@@ -405,6 +405,19 @@ ul.stack li:is(.imp-critical, .imp-high, .is-held)::before { content: ""; positi
 .model-line { padding: 8px 10px; border-left: 3px solid var(--line); background: #f8f5ee; }
 .model-line.on { border-left-color: var(--green); }
 .model-line.off { border-left-color: var(--gold); }
+/* How the local model stands, changing in place (static/ui/model_line.js). */
+.model-line.going { border-left-color: var(--navy); }
+.model-line.error { border-left-color: var(--danger); }
+.model-live { display: grid; justify-items: start; gap: 8px; margin: 0 0 12px; }
+.model-live p { margin: 0; }
+.model-live [data-model-said] { font-weight: 600; }
+.model-live[hidden], .model-live [hidden], .model-live p:empty, .model-live.on .model-without { display: none; }
+.model-wrong { color: var(--danger); }
+.model-progress { display: flex; align-items: center; gap: 12px; width: 100%; font-size: calc(13px * var(--size)); font-weight: 600; font-variant-numeric: tabular-nums; }
+.model-bar { flex: 1; max-width: 320px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; forced-color-adjust: none; }
+.model-bar span { display: block; height: 100%; background: var(--navy); }
+.model-no-window { margin: 0 0 14px; }
+.model-no-window summary { cursor: pointer; }
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 10px; }
 .step > b { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--navy); color: #fff; font-family: var(--serif); }
 .step h3 { font-family: var(--serif); margin: 8px 0; }
