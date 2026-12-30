@@ -87,3 +87,23 @@ def test_connected_to_outlook_no_page_asks_for_files_before_the_first_mail(page,
         page.goto(f"{site}/app/fraud")
         page.get_by_text("Nothing is flagged so far.").first.wait_for()
         assert "Nothing is flagged right now" not in page.inner_text("body")
+
+
+def test_a_folder_outlook_never_opened_is_named_and_no_check_is_green(page, store, settings, monkeypatch):
+    outlook = Mailbox()
+    outlook_sync.connect(store, calendar=False)
+    outlook.mail("vendor", "Invoice HP-100", "Invoice attached.", days=9, sender="ap@harborpoint.com", folder="Inbox/Vendors")
+    outlook.broken = {"Inbox/Vendors"}
+    _outlook_closes_early(store, settings, outlook, monkeypatch)
+    outlook.closes_after = None
+    for minutes in (15, 80):
+        _run(store, settings, outlook, monkeypatch, now=NOW + timedelta(minutes=minutes))
+    with serving(web.create_app(settings, store)) as site:
+        page.goto(f"{site}/app/mail/{_about(store, 'Invoice CT-9001')}")
+        check = page.locator("#rd-fraud")
+        check.locator(".tag", has_text="Not compared with all your mail").wait_for()
+        assert check.locator(".tag-ok").count() == 0
+        page.goto(f"{site}/app")
+        page.locator("#reader .not-read", has_text="The folder Inbox/Vendors in Outlook couldn't be read").wait_for()
+        page.goto(f"{site}/app/settings#set-outlook")
+        page.locator("#set-outlook-now", has_text="went on without it").wait_for()

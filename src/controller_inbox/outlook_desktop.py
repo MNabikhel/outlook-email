@@ -217,6 +217,11 @@ class OutlookSession:
         """Whether a mailbox couldn't be opened (offline, say), so the folders listed aren't all of Outlook's."""
         return self._left_out
 
+    @property
+    def unlisted(self) -> list[str]:
+        """The folders of the open mailboxes that wouldn't open, or whose subfolders wouldn't be listed, by their path."""
+        return self._skipped
+
     def offline(self) -> str:
         """What to say when Outlook isn't connected to its mail server just now, "" when it is or the account isn't an
         Exchange or Microsoft 365 one. What it already has can be read all the same."""

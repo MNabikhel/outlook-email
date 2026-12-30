@@ -940,8 +940,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         verdict = "safe" if "fraud_cleared" in email.flags else "fraud" if "fraud_confirmed" in email.flags else ""
         # Held by what you taught about its sender: the check may have found nothing, and the panel says so.
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
-        return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught,
-                "not_checked": fraud.NOTHING_FOUND_YET if not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email) else ""}
+        held, said, short = fraud.attachments_locked(email), "", ""
+        if not held and fraud.not_checked_yet(store, email):
+            said, short = fraud.NOTHING_FOUND_YET, "Not checked yet"
+        elif not held and (part := outlook_sync.part_read(store)) and part.has(email):
+            said, short = fraud.PART_CHECKED, "Not compared with all your mail"
+        return {**saved, "verdict": verdict, "held": held, "held_reason": taught, "not_checked": said, "not_checked_short": short}
 
     def drawn(email, att) -> str:
         """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or

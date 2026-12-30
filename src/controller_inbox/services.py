@@ -106,6 +106,11 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
     from controller_inbox.overnight import GRAPH_NOTE_KEY
 
     found = []
+    lacked, gaps = outlook_sync.gaps_said(store), outlook_sync.gaps(store)
+    folders = [gap for gap in gaps if not gap["mail"]]
+    if folders:
+        title = f"The folder {folders[0]['name']} in Outlook couldn't be read" if len(folders) == 1 else f"{len(folders)} folders in Outlook couldn't be read"
+        found.append({"title": title, "text": lacked, "items": [{"title": gap["name"], "text": gap["error"]} for gap in folders[:MOST_NOT_READ]]})
     rows = outlook_sync.missing(store)
     if rows:
         one = len(rows) == 1
@@ -114,7 +119,7 @@ def not_read(store: Store, settings: Settings) -> list[dict]:
         found.append(
             {
                 "title": "An email in Outlook couldn't be read" if one else f"{len(rows)} emails in Outlook couldn't be read",
-                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. Each sync tries again.{more}",
+                "text": f"{'It isn' if one else 'They aren'}'t in CloseDesk: open {'it' if one else 'them'} in Outlook. Each sync tries again.{more}{f' {lacked}' if lacked and not folders else ''}",
                 "items": items,
             }
         )

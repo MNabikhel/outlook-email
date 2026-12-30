@@ -1262,12 +1262,18 @@ LOCKED_COPY_ORIGINAL_GONE = LOCKED_COPY_ORIGINAL.replace(_GONE, _GONE_NOW)
 
 # While much mail is read from Outlook the newest first, and for the short while after it that puts it in order.
 STILL_CHECKING = "CloseDesk is still reading your mail and checking it for payment fraud"
-LOCKED_FILES_UNCHECKED = f"{STILL_CHECKING}, so this email's files don't open yet. They open by themselves once it is done. If Outlook is closed, open it: the rest of your mail is read from it."
+_IF_IT_STANDS_STILL = (
+    "If Outlook is closed, open it: the rest of your mail is read from it. Settings → Sync inbox says how it stands. If Outlook "
+    "won't be read on this computer any more, press Disconnect there."
+)
+LOCKED_FILES_UNCHECKED = f"{STILL_CHECKING}, so this email's files don't open yet. They open by themselves once it is done. {_IF_IT_STANDS_STILL}"
 LOCKED_ORIGINAL_UNCHECKED = f"{STILL_CHECKING}, so this email doesn't open in your mail app or download yet. It does once that is done."
 # The same in the fraud check of an email the finished checks may still hold, and over the ones flagged so far.
 NOTHING_FOUND_YET = f"{STILL_CHECKING}. What it finds about this email shows here by itself once that is done."
 NOT_ALL_CHECKED = f"{STILL_CHECKING}: what is flagged so far may not be all."
-MODEL_WAITS = f"{STILL_CHECKING}, so the local model isn't asked anything until it is done. If Outlook is closed, open it: the rest of your mail is read from it."
+MODEL_WAITS = f"{STILL_CHECKING}, so the local model isn't asked anything until it is done. {_IF_IT_STANDS_STILL}"
+# Of mail that was checked while a part of it was missing for good, as far as anyone knew (``outlook_sync.part_read``).
+PART_CHECKED = "This email was compared only with the mail CloseDesk could read from Outlook, not with all of it. Check a vendor you don't know by phone before you pay."
 
 
 def attachments_locked(email: "EmailRecord") -> bool:

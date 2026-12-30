@@ -22,7 +22,7 @@ import shutil
 import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -79,6 +79,8 @@ DEFAULT_INTERVAL = 15
 DEFAULT_DAYS = 30
 # More new mail than this is copied the newest first, this many at a time, so Today is of use within a minute.
 AT_ONCE = 25
+# How long a long reading waits for a folder or message Outlook won't hand over, before CloseDesk goes on without it.
+GAP_WAIT = timedelta(hours=1)
 
 Progress = Callable[[str, int, int, str], None]
 
@@ -264,6 +266,8 @@ def connect(store: Store, *, calendar: bool, now: datetime | None = None) -> Non
     """The user agreed, in the prompt, that CloseDesk reads their mail (and, with ``calendar``, their calendar) from
     Outlook and keeps it up to date: automatic sync goes on with the settings as they are (the Inbox, the last 30
     days, every 15 minutes, unless changed)."""
+    if not _connected(store) and (reading := _Reading.of(store)) is not None:
+        replace(reading, ended="").keep(store)  # the rest of it is on its way again
     store.set_state(CONSENT_KEY, (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"))
     store.set_state(AUTO_KEY, "1")
     store.set_state(CALENDAR_KEY, "1" if calendar else "0")
@@ -277,6 +281,8 @@ def disconnect(store: Store) -> None:
     meetings read from its calendar go (they would only go stale); connecting again asks again."""
     _note_no(store, mail=True, calendar=True, shared=shared_calendars(store))
     store.set_state(CONSENT_KEY, "revoked")
+    if (reading := _Reading.of(store)) is not None:  # what comes in from now on is no part of it
+        replace(reading, ended=reading.ended or datetime.now(timezone.utc).isoformat(), gaps={}, through=False).keep(store)
     for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_NEAR_KEY, CALENDAR_ERROR_KEY, SHARED_CALENDARS_KEY, SHARED_IDS_KEY, SHARED_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
@@ -539,23 +545,68 @@ class _Reading:
 
     Each email counts as stored at the moment the reading began and, within that second, in the order Outlook received
     it (``came``), for that order decides which copy of an invoice is the first, and who began a conversation. What was
-    filed before its earlier mail was here is filed again once it is (``put_in_order``)."""
+    filed before its earlier mail was here is filed again once it is (``put_in_order``).
+
+    A folder or message Outlook wouldn't hand over is a gap in it (``gaps``): all the rest was read (``through``), but it
+    isn't whole. It waits for each gap for ``GAP_WAIT``, and at least until one more sync; then CloseDesk goes on without
+    it (``ended``) and says so. When a gap comes in after all, however late, the reading's mail is put in order and
+    checked again."""
 
     began: datetime  # to the second
     unsorted: bool = True  # mail came in since it was last put in order
     total: int = 0  # how many emails there are once it is through
     rest: bool = True  # some of them aren't here yet
+    first: str = ""  # when the earliest reading with a gap still open began, when that isn't this one (a stamp)
+    through: bool = False  # everything but the gaps was read
+    # {a folder's path or a message's id: {"since": when it was first refused, "name", "folder", "error", "mail"}}
+    gaps: dict[str, dict] = field(default_factory=dict)
+    ended: str = ""  # when CloseDesk went on without the rest, or you disconnected (a stamp)
 
     @classmethod
-    def of(cls, store: Store) -> _Reading | None:
+    def of(cls, store: Store, conn=None) -> _Reading | None:
         try:
-            kept = json.loads(store.get_state(READING_KEY) or "{}")
-            return cls(datetime.fromisoformat(kept["began"]), bool(kept["unsorted"]), int(kept.get("total") or 0), bool(kept.get("rest", True)))
+            kept = json.loads(store.get_state(READING_KEY, conn=conn) or "{}")
+            return cls(datetime.fromisoformat(kept["began"]), bool(kept["unsorted"]), int(kept.get("total") or 0), bool(kept.get("rest", True)),
+                       str(kept.get("first") or ""), bool(kept.get("through")), dict(kept.get("gaps") or {}), str(kept.get("ended") or ""))
         except (ValueError, KeyError, TypeError):
             return None
 
-    def keep(self, store: Store) -> None:
-        store.set_state(READING_KEY, json.dumps({"began": self.began.isoformat(), "unsorted": self.unsorted, "total": self.total, "rest": self.rest}))
+    def keep(self, store: Store, conn=None) -> None:
+        store.set_state(READING_KEY, json.dumps(asdict(self) | {"began": self.began.isoformat()}), conn=conn)
+
+    @property
+    def since(self) -> str:
+        """Since when its mail counts as stored (a stamp)."""
+        return self.first or self.began.isoformat()
+
+    def brings(self, item: Seen) -> bool:
+        """Whether a message that comes in once it was through is one it lacked: from a gap, or older than the reading
+        (so also when its folder was renamed, or it was moved, meanwhile)."""
+        return item.received <= self.began or item.folder in self.gaps or item.entry_id in self.gaps
+
+    def lacks(self, report: dict, unlisted: list[str], paths: list[str], read: set[str], read_to: dict[str, datetime], now: datetime) -> dict[str, dict]:
+        """Its gaps after a sync that got to its end. Once it was through, a folder that was read before and is busy
+        this time is none, nor is a newer message that is refused."""
+        found: dict[str, dict] = {}
+        for row in report["failed"]:
+            if "entry_id" not in row and (not self.through or row["folder"] in self.gaps or row["folder"] not in read_to):
+                found[row["folder"]] = {"name": row["folder"], "folder": row["folder"], "error": row["error"], "mail": False}
+        for path in unlisted:
+            if not self.through or f"{path}/" in self.gaps:
+                found[f"{path}/"] = {"name": path, "folder": path, "error": f"Outlook wouldn't list the folders inside {path}.", "mail": False}
+        for row in report["missing"]:
+            if not self.through or row["entry_id"] in self.gaps or datetime.fromisoformat(row["received"]) <= self.began:
+                found[row["entry_id"]] = {"name": row["subject"], "folder": row["folder"], "error": row["error"], "mail": True}
+        for key, gap in self.gaps.items():
+            if gap["mail"] and gap["folder"] in paths and gap["folder"] not in read:
+                found.setdefault(key, gap)  # its folder wasn't read this time: still not here, as far as anyone knows
+        stamp = now.astimezone(timezone.utc).isoformat()
+        return {key: gap | {"since": self.gaps.get(key, gap).get("since") or stamp} for key, gap in found.items()}
+
+    def without(self, gaps: dict[str, dict], now: datetime) -> _Reading:
+        """It with these gaps: ended once each was waited for long enough."""
+        waits = any(not _passed(datetime.fromisoformat(gap["since"]), now, GAP_WAIT) for gap in gaps.values())
+        return replace(self, gaps=gaps, rest=True, ended="" if waits else self.ended or now.astimezone(timezone.utc).isoformat())
 
     def came(self, received: datetime) -> datetime:
         if received <= self.began:  # two years, in millionths of this second: about a minute each
@@ -570,20 +621,68 @@ def unsorted_since(store: Store) -> str:
     its checks for payment fraud lack the earlier mail they compare with, so an email of it that isn't held may still
     be: ``fraud.not_checked_yet`` keeps its files shut, and the model is asked nothing (``fraud.model_waits``). So too
     when Outlook closed on the way, until the rest is in: a near copy of a vendor's address looks like any new vendor
-    while that vendor's own mail isn't here. Once you disconnect nothing more is coming, so it goes by what is here
-    (``part_read_since``)."""
+    while that vendor's own mail isn't here. Once you disconnect nothing more is coming, and what Outlook won't hand
+    over may never be: it goes by what is here then (``part_read``)."""
     if not store.get_state(READING_KEY):
         return ""
     reading = _Reading.of(store)
-    return reading.began.isoformat() if reading is not None and (reading.unsorted or reading.rest and _connected(store)) else ""
+    return reading.since if reading is not None and (reading.unsorted or reading.rest and not reading.ended and _connected(store)) else ""
 
 
-def part_read_since(store: Store) -> str:
-    """The same for a reading you ended half-way by disconnecting: its mail is checked, but only against what is here."""
-    if not store.get_state(READING_KEY) or _connected(store):
+@dataclass(frozen=True)
+class PartRead:
+    """A reading that ended without the rest of the mail: what was stored from ``since`` to ``ended`` (stamps) was
+    compared only with the mail that was here. ``disconnected``: you ended it, rather than a folder or message Outlook
+    wouldn't hand over."""
+
+    since: str
+    ended: str
+    disconnected: bool
+
+    def has(self, email) -> bool:
+        return self.since <= (email.created_at or "") <= (self.ended or "9") and email.source != "chat" and "fraud_cleared" not in email.flags
+
+
+def part_read(store: Store) -> PartRead | None:
+    """The mail that was checked for payment fraud, but only against a part of your mail; None when there is none."""
+    if not store.get_state(READING_KEY):
+        return None
+    reading, connected = _Reading.of(store), _connected(store)
+    if reading is None or not reading.rest or reading.unsorted or connected and not reading.ended:
+        return None
+    return PartRead(reading.since, reading.ended, not connected)
+
+
+def gaps(store: Store) -> list[dict]:
+    """The folders and messages a reading still lacks because Outlook wouldn't hand them over, each its ``name``,
+    ``folder``, why (``error``) and whether it is a message (``mail``), folders first."""
+    reading = _Reading.of(store) if store.get_state(READING_KEY) and _connected(store) else None
+    return sorted(reading.gaps.values(), key=lambda gap: gap["mail"]) if reading is not None else []
+
+
+def gaps_said(store: Store) -> str:
+    """What those mean for the checks for payment fraud, and what to do about them, in words; "" when there are none."""
+    found = gaps(store)
+    if not found:
         return ""
-    reading = _Reading.of(store)
-    return reading.began.isoformat() if reading is not None and reading.rest and not reading.unsorted else ""
+    folders, mails = [gap["name"] for gap in found if not gap["mail"]], sum(gap["mail"] for gap in found)
+    names = ", ".join(folders[:3]) + (f" and {len(folders) - 3} more" if len(folders) > 3 else "")
+    what = " and ".join(filter(None, [
+        f"{'the folder' if len(folders) == 1 else 'the folders'} {names}" if folders else "",
+        f"{mails} email{'' if mails == 1 else 's'}" if mails else "",
+    ]))
+    it = "it" if len(found) == 1 else "them"
+    again = "CloseDesk tries again by itself." if config(store)["auto"] else "Then click Sync now."
+    if folders:
+        do = (f"Click {'that folder' if len(folders) == 1 else 'each of them'} in Outlook, and close any question that is open there. {again} "
+              f"If you don't need {'that folder' if len(folders) == 1 else 'them'} in CloseDesk, change the folders to copy in Settings → Sync inbox → Advanced.")
+    else:
+        do = f"Open {it} in Outlook, so that Outlook has all of {it}. {again}"
+    if part_read(store):
+        return (f"Outlook wouldn't hand over {what}, so CloseDesk went on without {it}: your mail was checked for payment fraud, but not against "
+                f"{it}. Check a vendor you don't know by phone before you pay. {do}")
+    return (f"Outlook hasn't handed over {what} yet, so the checks for payment fraud aren't finished: files stay shut and the local model isn't "
+            f"asked anything. {do} If it still doesn't work after an hour, CloseDesk goes on without {it} and says so.")
 
 
 _REPLY = when_used(r"^(?:\s*[^\W\d_]{2,4}\s*(?:\[\d+\])?\s*[:\uff1a])+\s*")
@@ -639,7 +738,8 @@ def put_in_order(store: Store, settings: Settings, *, now: datetime | None = Non
             replace(reading, rest=False).keep(store)
         return
     said = (lambda done, of: on_progress("outlook", done, of, IN_ORDER if whole else IN_ORDER_SO_FAR)) if on_progress else None
-    sort_again.put_in_order(store, settings, reading.began.isoformat(), now=now or datetime.now(timezone.utc), on_progress=said)
+    sort_again.put_in_order(store, settings, reading.since, now=now or datetime.now(timezone.utc), on_progress=said)
+    reading = _Reading.of(store) or reading  # you may have disconnected meanwhile
     replace(reading, unsorted=False, rest=reading.rest and not whole).keep(store)
 
 
@@ -758,6 +858,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     # Closed for a while (a holiday, a night), a folder is read from as far back as the last sync looked: what came
     # meanwhile, however long ago, and what was in it then and was deleted, moved or read since.
     back_to = {path: min(since, at - timedelta(days=cfg["days"])) for path, at in read_to.items()}
+    for gap in gaps(store):  # a folder that wouldn't open is read as far back as it was to be then
+        if not gap["mail"]:
+            back_to[gap["folder"]] = min(back_to.get(gap["folder"], since), datetime.fromisoformat(gap["since"]) - timedelta(days=cfg["days"]))
 
     def looks_back(path: str) -> datetime:
         """How far back a folder is read. One made or renamed since, inside one that was read: as far as that one."""
@@ -823,12 +926,20 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
                 store.set_read(row["email_id"], not item.unread)
             store.save_outlook_item({**row, "folder": item.folder, "unread": item.unread, "flagged": item.flagged})
 
-    reading = _Reading.of(store)
-    if len(fresh) > AT_ONCE and reading is None:
+    reading, much = _Reading.of(store), len(fresh) > AT_ONCE
+    # The first reading of a small mailbox too: some of it may not be handed over.
+    if reading is None and (much or fresh and first_reading(store)):
         reading = _Reading(now.astimezone(timezone.utc).replace(microsecond=0))
-    if reading is not None and fresh:
+    # Through but for its gaps, it goes on when one of them comes in. Much other mail is a reading of its own, and the
+    # mail of the earlier one is checked with it.
+    lacked = reading is None or not reading.through or any(map(reading.brings, fresh))
+    if not lacked and much:
+        reading = replace(reading, first=reading.since, began=now.astimezone(timezone.utc).replace(microsecond=0))
+    comes = reading if fresh and (lacked or much) else None
+    if comes is not None:
         # Before the first is copied: CloseDesk may be closed at any moment.
-        replace(reading, unsorted=True, rest=True, total=len(store.outlook_items()) + len(fresh)).keep(store)
+        reading = comes = replace(comes, unsorted=True, rest=True, through=False, ended="", total=len(store.outlook_items()) + len(fresh))
+        reading.keep(store)
         fresh = _newest_first(fresh)
     else:
         fresh.sort(key=lambda item: item.received)
@@ -839,8 +950,10 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             return report  # Disconnected while this sync ran: nothing more is read from Outlook, and nothing stamped
         if on_progress:
             on_progress("outlook", index, len(fresh), f"Copying from {item.folder}")
+        # What was sent after a reading was through, but for its gaps, comes in now.
+        came = comes.came(item.received) if comes is not None and not (comes.gaps and item.received > comes.began) else None
         try:
-            email_id, owned, added = _copy_in(store, settings, session, item, now=now, report=report, came=reading.came(item.received) if reading else None)
+            email_id, owned, added = _copy_in(store, settings, session, item, now=now, report=report, came=came)
         except NotInOutlook:
             continue  # deleted since its folder was read
         except Exception as exc:
@@ -882,8 +995,13 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         if added == "new":
             report["new_ids"].append(email_id)
 
+    lacks: dict[str, dict] = {}
     if reading is not None:
-        put_in_order(store, settings, now=now, on_progress=on_progress, whole=bool(read))  # no folder read: what is left is still to come
+        picked = cfg["folders"] or [f.path for f in infos if f.inbox]
+        inside = [path for path in dict.fromkeys(getattr(session, "unlisted", ()))
+                  if cfg["subfolders"] and not any(path == b or path.startswith(b + "/") for b in bins) and any(path == one or path.startswith(one + "/") for one in picked)]
+        lacks = reading.lacks(report, inside, paths, read, read_to, now)
+        put_in_order(store, settings, now=now, on_progress=on_progress, whole=bool(read) and not lacks)  # else some is still to come
 
     # Outlook says "not found" for a message of a mailbox that isn't open (a shared mailbox gone from the profile, an
     # archive closed or offline) as it does for a deleted one, so nothing is asked about such mail: it stays as it is.
@@ -960,6 +1078,9 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
     with store.transaction() as conn:
         if not _connected(store, conn):
             return report  # disconnected while the calendar was read
+        reading = _Reading.of(store, conn)
+        if reading is not None and lacks:
+            replace(reading.without(lacks, now), through=reading.through or bool(read)).keep(store, conn)
         if report.get("note"):
             # Shown on Settings → Sync inbox until a sync works; the last one that worked stays as it was.
             note_failure(store, report["note"], now, kind=report["kind"], conn=conn)
@@ -974,7 +1095,8 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         reached |= {path: reached.get(path, stamp) if offline else stamp for path in read}
         store.set_state(READ_TO_KEY, json.dumps(reached), conn=conn)
         store.set_state(ASK_AGAIN_KEY, json.dumps(sorted(ask_again)) if ask_again else "", conn=conn)
-        store.set_state(READING_KEY, "", conn=conn)
+        if not lacks:
+            store.set_state(READING_KEY, "", conn=conn)
         if offline:
             report["offline"] = offline
             note_failure(store, offline, now, kind="offline", conn=conn)
