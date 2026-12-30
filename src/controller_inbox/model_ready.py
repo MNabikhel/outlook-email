@@ -669,7 +669,8 @@ class Keeper:
                 if not job:
                     ask = now - asked > AGAIN_SECONDS
             else:
-                have, total = _number(answer.get("downloaded_bytes")), _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9
+                have = _number(answer.get("downloaded_bytes")) or max(got, 0)  # one that failed may not say it any more
+                total = _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9
                 if have != got:
                     got, moved = have, now
                 percent = min(99, int(100 * have / total))
@@ -683,7 +684,7 @@ class Keeper:
                         self._trouble["percent"] = percent
                         return False
                     self._say("downloading", f"The download of {name} is paused in LM Studio, at {far}.", GO_ON, percent=percent)
-                elif (status == "failed" or now - moved > STILL_SECONDS) and (short := _no_room(wanted, answer)):
+                elif (status == "failed" or now - moved > STILL_SECONDS) and (short := _no_room(wanted, {**answer, "downloaded_bytes": have})):
                     return self._ends("failed", short, about="download")
                 elif status == "failed" or now - moved > STILL_SECONDS:
                     self._say("downloading", f"The download of {name} stands still at {far}. It goes on by itself once the internet is back.", STOP, percent=percent)

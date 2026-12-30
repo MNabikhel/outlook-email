@@ -62,3 +62,19 @@ def test_with_room_or_a_disk_that_cant_be_asked_it_is_the_internet(keeper, pc, e
     keeper.do("download")
     said = finish(keeper)["said"]
     assert "Check the internet connection" in said and "disk" not in said, said
+
+
+def test_a_failed_download_that_no_longer_says_how_far_it_was_keeps_the_last_figure(keeper, pc, empty):  # noqa: F811
+    """What it had isn't said to be 0.0 GB, nor the room it takes worked out from that."""
+    _breaks_off(keeper, pc, int(1e9))
+    breaks = pc.at_wait
+
+    def wait():
+        breaks()
+        if pc.a_look == 0:
+            for job in pc.jobs.values():
+                job.pop("downloaded_bytes", None)
+
+    pc.at_wait = wait
+    keeper.do("download")
+    _says_the_disk(finish(keeper)["said"], 1e9)
