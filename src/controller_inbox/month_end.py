@@ -103,6 +103,7 @@ def _short(day: date) -> str:
 def board(store: Store, settings: Settings, today: date, month: date | None = None) -> dict[str, Any]:
     """The page of a month, with your ticks and notes. What it goes by is worked out once, and kept until the mail, a mark,
     a setting or the day changes (as ``bills.board``); ticking and noting changes none of it."""
+    settings = settings.model_copy()  # a time zone chosen while it is worked out is for the next one (``bills._kept``)
     if month is None:
         month, days = opens_on(today), store.received_days()
         if days and days[-1][0] >= f"{_next(month):%Y-%m-%d}":  # the mail starts after it: nothing of it to show

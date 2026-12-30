@@ -37,6 +37,7 @@ def refresh(store: Store, settings: Settings, today: date | None = None) -> None
     """Work out again what is on hold, when anything that can change it did."""
     from controller_inbox.services import board_day
 
+    settings = settings.model_copy()  # what is kept for the next page is all in one time zone (``bills._kept``)
     try:
         today = today or board_day(store, settings)
         marker = hashlib.sha256(repr([VERSION, today, settings.mailbox, store.holds_marker()]).encode()).hexdigest()
