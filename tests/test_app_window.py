@@ -2589,6 +2589,25 @@ def test_in_the_smoke_check_the_workspace_is_loaded_too(computer, tmp_path, monk
     assert result["code"] == 0 and "The CloseDesk window showed /\n" in said and "The CloseDesk window showed /app\n" in said
 
 
+def test_in_the_smoke_check_the_first_page_loading_again_is_not_taken_for_the_workspace(computer, tmp_path, monkeypatch, capsys):
+    # Today loads itself again once new mail is read. On a slow Mac it said so just after the workspace was asked for: the
+    # check closed the window there, and failed for having seen "/" twice.
+    monkeypatch.setenv(app_window.SMOKE_ENV, "5")
+    webview = FakeWebview()
+    app = make_app(webview, computer, tmp_path)
+    thread, result = running(app)
+    window = window_of(webview)
+    until(lambda: URL in window.urls())
+    window.js_api.page_ready("/")
+    until(lambda: URL + "app" in window.urls(), what="the workspace in the window")
+    window.js_api.page_ready("/")
+    assert not window.gone.wait(0.5), "still waiting for the workspace"
+    window.js_api.page_ready("/app")
+    thread.join(10)
+    showed = [line for line in capsys.readouterr().out.splitlines() if line.startswith("The CloseDesk window showed")]
+    assert result["code"] == 0 and showed == ["The CloseDesk window showed /", "The CloseDesk window showed /app"]
+
+
 def test_an_update_a_laptop_slept_through_still_counts(tmp_path):
     """Its mark is older than an update takes, its program is alive and still holds the set-up's lock: the window took
     it for done."""
