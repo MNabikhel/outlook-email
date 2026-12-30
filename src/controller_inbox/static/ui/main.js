@@ -5,7 +5,7 @@
 import { $, h, icon, replace, toast, plural, isTyping, keepTabIn, keysAfterReload, keysWereAsked, reducedMotion, skeletonList, skeletonReader, claim, release } from "./dom.js";
 import { getJSON, inSentence, postJSON, unanswered, whenSlow } from "./api.js";
 import { alsoWaiting, folded, hasWords, listSpec, loadList, markedFraud, needsReview, pageOf, rowEl, rowId, toReview, typedWords, wordsFor } from "./lists.js";
-import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept } from "./reader.js";
+import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, showPosition, toKept, undoWith } from "./reader.js";
 import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, clearFolder, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
@@ -1983,6 +1983,9 @@ async function optimistic({ apply, revert, request, undo, message, short, item, 
   }, undefined, short, also && also(result));
 }
 
+// A reply closed with its × comes back like what was marked done, for as long as the page is open.
+undoWith((said, act, subject) => undoable(said, async () => (act(), true), 10000, stop(`Reply draft closed: ${called(subject)}`)));
+
 /** An email changed here: read again when it is the one open, or still on its way (that answer may be from before). */
 function emailChanged(id) {
   if (S.email && S.email.id === id) return refreshEmail();
@@ -2062,7 +2065,7 @@ function setEmailDone(id, done, item = null) {
       }
     },
     undo: () => postJSON(`/api/mail/${enc(id)}/done`, { done: !done }),
-    message: (result) => (done ? doneSaid(result, name, bills) : result.message || "Back in its list."),
+    message: (result) => (done ? doneSaid(result, name, bills) : result.message || stop(`Back in its list: ${called(name)}`)),
     short: stop(`${done ? "Marked done" : "Put back in its list"}: ${called(name)}`),
     // Its open tasks were done with it, or are open again: the open email shows them.
     changed() {
@@ -2283,7 +2286,10 @@ function billsChanged(counts) {
 }
 
 // What a bill is called in a message: its number or file, else whose it is, so that one can be told from the next.
-const billName = (bill) => bill.invoice || bill.file || (bill.vendor && !bill.vendor.startsWith("Vendor not read") ? `The bill from ${bill.vendor}` : "The bill");
+const billName = (bill) => {
+  const from = bill.vendor && !bill.vendor.startsWith("Vendor not read") ? ` from ${bill.vendor}` : "";
+  return `${bill.invoice || bill.file || "The bill"}${from}`;
+};
 
 /** One bill marked "done" or "not_bill", and only that one: another in the same email stays to pay, and says so.
     The email is marked done with its last. */
@@ -2374,6 +2380,8 @@ async function setLater(id, until, { undo = false, putBack = null, saved = null 
   const stays = !spec || spec.key === "all" || spec.q || spec.key === "tasks:all" || spec.kind === "fraud" || spec.kind === "coding" || spec.kind === "bill";
   const goes = !stays && Boolean(until) !== Boolean(spec.later);
   const rows = goes && S.list.items ? S.list.items.filter((x) => x.emailId === id && !x.leaving) : [];
+  const row = S.list && S.list.items ? S.list.items.find((x) => x.emailId === id) : null;
+  const name = (S.email && S.email.id === id && S.email.subject) || (row && row.data.subject) || "";
   const back = rows.length ? leaveAll(rows) : null;
   // Undone: its rows are back where they stood, and it is the email open again if the next one still is (leave).
   if (putBack) putBack();
@@ -2382,7 +2390,9 @@ async function setLater(id, until, { undo = false, putBack = null, saved = null 
   if (!goes && spec) ensureList(spec.key, { force: true });
   if (S.email && S.email.id === id) reloadEmail();
   if (undo) return toast(result.message), false; // it says so itself
-  undoable(result.message, () => setLater(id, result.was, { undo: true, putBack: back }), 8000);
+  // Which email it was goes after its first sentence: "Put away until Mon Dec 7: Bank reconciliation."
+  const said = name ? result.message.replace(/\.(?= |$)/, () => stop(`: ${called(name)}`)) : result.message;
+  undoable(said, () => setLater(id, result.was, { undo: true, putBack: back }), 8000);
 }
 
 /** What the keys act on: the email being read (``email``), with its row in the list when it has one there, or else the

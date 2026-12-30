@@ -29,7 +29,7 @@ import threading
 from collections import defaultdict
 from collections.abc import Callable, Collection
 from dataclasses import replace
-from datetime import date, timedelta, timezone, tzinfo
+from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
 from functools import cache
 from typing import Any
@@ -119,6 +119,8 @@ _REPLACES = when_used(
     re.I,
 )
 MOST_SET_ASIDE = 50  # how many of those taken off are listed
+LATELY_DAYS = 14  # how far back the bills marked done are listed, to put one back
+MOST_LATELY = 20
 
 # "Amount due: $0.00", "Balance due 0.00": a receipt, or an invoice already paid.
 
@@ -1533,6 +1535,31 @@ def _mark_replaced(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> 
     came = date.fromisoformat(by["received_on"])
     bill["counted"], bill["replaced"] = False, f"replaced by the corrected one of {came:%b} {came.day}{done}"
     bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
+
+
+def lately(store: Store, settings: Settings, today: date) -> dict[str, Any]:
+    """The bills whose email was marked done in the last days, the last first, each to put back, and ``said``: how far
+    back they go. None of held mail, and none that was marked not a bill."""
+    first = today - timedelta(days=LATELY_DAYS)
+    since = datetime.combine(first, time.min, settings.tz).astimezone(timezone.utc).isoformat(timespec="seconds")
+    done = store.done_bills_since(since, MOST_LATELY + 1)
+    ids = [email_id for email_id, _at in done]
+    brought = _bring(store, settings, ids, today, held_near(store), company.ours(store, settings), vendors.sending(store, store.bills_word()[1])) if ids else {}
+    marks = store.bill_marks(ids)
+    rows = []
+    for email_id, at in done:
+        marked = marks.get(email_id, {})
+        for kept in brought.get(email_id, (None, ()))[1]:
+            mark = marked.get(kept["key"]) or marked.get(invoices.WHOLE_EMAIL) or {}
+            if mark.get("mark") != "not_bill":
+                rows.append({**{name: value for name, value in kept.items() if not name.startswith("_")}, "mark": "done", "marked_at": mark.get("at") or at})
+    rows.sort(key=lambda bill: pay_word._stamp(bill["marked_at"]), reverse=True)
+    _say_which(rows, settings, today)
+    if len(rows) > MOST_LATELY or len(done) > MOST_LATELY:
+        rows = rows[:MOST_LATELY]
+        first = pay_word._stamp(rows[-1]["marked_at"]).astimezone(settings.tz).date() if rows else first
+        return {"bills": rows, "said": f"The last {len(rows)} you marked done, back to {day_label(first, today)}. None is in the totals."}
+    return {"bills": rows, "said": f"What you marked done since {day_label(first, today)}. None is in the totals."}
 
 
 def _marked_done(store: Store, settings: Settings, email_ids: list[str], today: date, *, near=None) -> list[dict[str, Any]]:

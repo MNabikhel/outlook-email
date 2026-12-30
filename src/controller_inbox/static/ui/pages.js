@@ -526,11 +526,27 @@ function takenOff(data, putBack) {
     "details",
     { class: "card taken-off" },
     h("summary", null, `Taken off this list (${data.off.length})`),
-    itemList(data.off, "", (bill) => [
+    putBackList(data.off, putBack)
+  );
+}
+
+/** Bills off the list, each with Put back. */
+const putBackList = (bills, putBack) =>
+    itemList(bills, "", (bill) => [
       mailLink(bill.id, bill.vendor, "bills"),
       h("small", null, [bill.mark === "done" ? "Done" : "Not a bill", bill.invoice || bill.file || bill.subject, bill.amount_label].filter(Boolean).join(" · ")),
       h("button", { type: "button", class: "btn btn-sm", "aria-label": `Put back ${bill.vendor} ${bill.invoice || bill.file || bill.subject}${bill.which ? `, ${bill.which}` : ""}`, onclick: (event) => putBack(bill, event.currentTarget) }, "Put back"),
-    ])
+    ]);
+
+/** The bills marked done in the last days, the last first, to put back one marked by mistake. */
+function doneLately(data, putBack) {
+  if (!data.lately.bills.length) return null;
+  return h(
+    "details",
+    { class: "card taken-off done-lately" },
+    h("summary", null, `Marked done lately (${data.lately.bills.length})`),
+    h("p", { class: "muted small" }, data.lately.said),
+    putBackList(data.lately.bills, putBack)
   );
 }
 
@@ -556,7 +572,7 @@ function retainageHeld(data) {
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -604,6 +620,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
           )
         : null,
       retainageHeld(data),
+      doneLately(data, putBack),
       takenOff(data, putBack),
       csv
     )
