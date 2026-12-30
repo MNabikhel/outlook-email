@@ -1027,8 +1027,7 @@ table.bills { table-layout: fixed; }
 /* The day, amount, cost code and buttons take what they need at any width; the names share the rest. */
 table.bills th:nth-child(1) { width: 150px; } table.bills td:nth-child(1) { white-space: normal; } table.bills th:nth-child(4) { width: 130px; }
 table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 184px; }
-/* Large text: the code and the buttons take less, so a name and an address keep their words whole. */
-:root[data-text-size="larger"] table.bills th:nth-child(5) { width: 118px; }
+/* Large text: the buttons take less, so a name and an address keep their words whole. */
 :root[data-text-size="larger"] table.bills th:nth-child(6) { width: 126px; }
 :root[data-text-size="larger"] table.bills .review-warning { white-space: normal; }
 table.bills .cost-code { overflow-wrap: anywhere; }
@@ -1066,7 +1065,7 @@ pre.body mark { background: var(--warn-soft); color: inherit; scroll-margin: 90p
 table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
 @media (max-width: 1100px) {
   table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: 118px; }
-  table.bills th:nth-child(5) { width: 104px; } table.bills th:nth-child(6) { width: 116px; }
+  table.bills th:nth-child(6) { width: 116px; }
   table.bills .review-warning { white-space: normal; }
 }
 #bills-retainage table.bills { table-layout: auto; }
