@@ -217,7 +217,7 @@ def test_a_file_held_while_another_is_summarized_isnt_given_to_the_model(store, 
     asked = []
     queue = store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model="m")
     held_now = set()
-    monkeypatch.setattr(file_summaries, "held_files", lambda _store, _email, near=None: held_now)
+    monkeypatch.setattr(file_summaries, "files_kept_back", lambda _store, _email, near=None: held_now)
 
     def complete(_settings, messages, **_kwargs):
         asked.append(messages)
@@ -226,6 +226,28 @@ def test_a_file_held_while_another_is_summarized_isnt_given_to_the_model(store, 
 
     monkeypatch.setattr(file_summaries, "complete_text", complete)
     assert file_summaries.summarize_files(store, settings, limit=10, model="m") == 1 and len(asked) == 1
+
+
+def test_a_file_whose_email_cant_be_checked_for_held_mail_is_left_and_the_others_are_summarized(store, settings, mail, two_files, monkeypatch):
+    """One such email stopped the summaries of every other. Its file may be a held one's, so the model isn't given it."""
+    from controller_inbox import fraud
+    from controller_inbox.fraud import attachments_locked
+
+    second = next(email for email in mail.values() if email.id != two_files.id and email.attachments and not attachments_locked(email))
+    second.attachments[0].extracted_text = f"{second.attachments[0].filename} body. " + "The team reviewed onboarding and payment runs. " * 60
+    store.upsert_email(second)
+    queue = store.files_to_summarize(min_chars=agent.SUMMARY_MIN_CHARS, limit=10, model="m")
+    real, asked = fraud._held_in, []
+
+    def held_in(store, email, near=None):
+        if any(att.id == queue[0][1] for att in email.attachments):
+            raise RuntimeError("no reading of this one")
+        return real(store, email, near)
+
+    monkeypatch.setattr(fraud, "_held_in", held_in)
+    monkeypatch.setattr(file_summaries, "complete_text", lambda _settings, messages, **_kwargs: asked.append(messages) or "- The team reviewed onboarding.")
+    other = sum(1 for one in queue if one[0] != queue[0][0])
+    assert other and file_summaries.summarize_files(store, settings, limit=10, model="m") == other == len(asked)
 
 
 # Guards against: Overnight summaries size the prompt for a 450-token reply (prompt_budget(ctx, MAX_TOKENS)), but

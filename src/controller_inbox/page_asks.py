@@ -34,20 +34,20 @@ def _any_of(*patterns: str) -> re.Pattern[str]:
 
 _PUT_OFF = r"(?:put\s+(?:off|away|aside)(?:\s+(?:until|till|for)\s+later)?|set\s+aside|snoozed?|postponed?|deferred?|saved?\s+for\s+later)"
 _LATER = _any_of(
-    rf"(?:what|which\s+{_MAIL})\s+(?:(?:have|did)\s+{_I}|{_I}(?:\s+have|['’]ve))\s+{_PUT_OFF}",
-    rf"(?:what(?:['’]s|\s+is)|which\s+{_MAIL}\s+(?:are|is))\s+(?:been\s+)?(?:{_PUT_OFF}|(?:in|on)\s+(?:the\s+)?later(?:\s+list)?|for\s+later)",
+    rf"(?:what|(?:which|what)\s+{_MAIL})\s+(?:(?:have|did)\s+{_I}|{_I}(?:\s+have|['’]ve))\s+{_PUT_OFF}",
+    rf"(?:what(?:['’]s|\s+is)|(?:which|what)\s+{_MAIL}\s+(?:are|is))\s+(?:been\s+)?(?:{_PUT_OFF}|(?:in|on)\s+(?:the\s+)?later(?:\s+list)?|for\s+later)",
     rf"{_SHOW}(?:(?:snoozed|put[- ]off|put[- ]away|deferred)(?:\s+{_MAIL})?|later\s+list)",
 )
 _WHEN = r"(?:\s+(?P<when{n}>today|yesterday|this\s+week))?"
 _DONE_WORDS = r"(?:mark(?:ed)?\s+(?:(?:as|off\s+as)\s+)?done|finish(?:ed)?|complete(?:d)?|get\s+done|got\s+done|done|deal(?:t)?\s+with|tick(?:ed)?\s+off|clear(?:ed)?)"
 _DONE = _any_of(
-    rf"(?:what|which\s+{_MAIL})\s+(?:(?:have|did)\s+{_I}|{_I}(?:\s+have|['’]ve))\s+(?:already\s+)?{_DONE_WORDS}(?:\s+so\s+far)?" + _WHEN.format(n=1),
-    rf"(?:what(?:['’]s|\s+is|\s+was|\s+has\s+been)|which\s+{_MAIL}\s+(?:are|were|have\s+been))\s+(?:been\s+)?marked\s+(?:as\s+)?done" + _WHEN.format(n=2),
+    rf"(?:what|(?:which|what)\s+{_MAIL})\s+(?:(?:have|did)\s+{_I}|{_I}(?:\s+have|['’]ve))\s+(?:already\s+)?{_DONE_WORDS}(?:\s+so\s+far)?" + _WHEN.format(n=1),
+    rf"(?:what(?:['’]s|\s+is|\s+was|\s+has\s+been)|(?:which|what)\s+{_MAIL}\s+(?:are|were|have\s+been))\s+(?:been\s+)?marked\s+(?:as\s+)?done" + _WHEN.format(n=2),
     rf"{_SHOW}(?:done|finished|completed)\s+{_MAIL}" + _WHEN.format(n=3),
 )
 _FILED_WHEN = r"(?:\s+(?:away|today|for\s+me|this\s+morning))*"
 _FILED = _any_of(
-    rf"(?:what|which\s+{_MAIL}|how\s+many(?:\s+{_MAIL})?)\s+(?:was|were|got|is|are|has\s+been|have\s+been)\s+filed" + _FILED_WHEN,
+    rf"(?:what|(?:which|what)\s+{_MAIL}|how\s+many(?:\s+{_MAIL})?)\s+(?:was|were|got|is|are|has\s+been|have\s+been)\s+filed" + _FILED_WHEN,
     r"what\s+(?:did|have)\s+(?:you|closedesk)\s+file[d]?" + _FILED_WHEN,
     rf"(?:{_SHOW}|what(?:['’]s|\s+is)\s+in\s+)?(?:the\s+)?filed(?:\s+{_MAIL}|\s+today)+",
     r"(?:is\s+there\s+)?anything\s+filed" + _FILED_WHEN,
@@ -62,11 +62,12 @@ _DISCOUNTS = _any_of(
 # Fraud is named: "what is held?" alone is asked of the bills on hold too (bills_asked.py).
 _FRAUD = r"(?:as|for|because\s+of)\s+(?:a\s+)?(?:possible\s+|suspected\s+)?(?:payment\s+)?fraud"
 _HELD = _any_of(
-    rf"(?:what(?:['’]s|\s+is)|which\s+{_MAIL}\s+(?:are|is)|is\s+anything|{_SHOW}(?:what(?:['’]s|\s+is)|(?:the\s+)?{_MAIL}))\s+(?:being\s+)?held\s+{_FRAUD}(?:\W+(?:and\s+)?why)?",
+    rf"(?:what(?:['’]s|\s+is)|(?:which|what)\s+{_MAIL}\s+(?:are|is)|(?:is|are|do\s+{_I}\s+have)\s+(?:there\s+)?any(?:thing|\s+{_MAIL})|{_SHOW}(?:what(?:['’]s|\s+is)|(?:the\s+)?{_MAIL}))\s+(?:being\s+)?held\s+{_FRAUD}(?:\W+(?:and\s+)?why)?",
     # A held email is one held as possible fraud; a bill is on hold.
     rf"(?:what\s+(?:do|does|did)\s+|what(?:['’]s|\s+is)\s+in\s+|{_SHOW})(?:the\s+|that\s+)?held\s+{_MAIL}(?:\s+say)?",
 )
-_WHICH_HELD = _any_of(rf"which\s+{_MAIL}\s+(?:are|is)\s+(?:being\s+)?held")  # asked of the bills on hold as well, when there are any
+# Asked of the bills on hold as well, when there are any.
+_WHICH_HELD = _any_of(rf"(?:(?:which|what)\s+{_MAIL}\s+(?:are|is)|(?:are\s+there\s+|do\s+{_I}\s+have\s+)?any\s+{_MAIL}(?:\s+(?:are|is))?|are\s+any\s+{_MAIL})\s+(?:being\s+)?held")
 
 
 def answer(store: Store, settings: Settings, question: str, day: date) -> Told | None:

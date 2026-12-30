@@ -25,7 +25,7 @@ from controller_inbox.pipeline import finish_filing
 from controller_inbox.local_llm import LocalReader, check_model, hung_up, llm_active, server_called, stoppable
 from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
-from controller_inbox.fraud import READ_CUT, as_model_reads, attachments_locked, finish_rechecks, left_out_held, model_waits, rechecks_waiting
+from controller_inbox.fraud import READ_CUT, attachments_locked, finish_rechecks, for_the_model, left_out_held, model_waits, rechecks_waiting
 from controller_inbox.reading import build_packet, overlay_reading
 from controller_inbox.semantic import index_mail
 from controller_inbox.services import board_day, refresh_digest
@@ -217,7 +217,9 @@ def _read_waiting(
         email = store.get_email(email.id)
         if email is None or attachments_locked(email):
             continue
-        given = as_model_reads(store, email)
+        if (given := for_the_model(store, email)) is None:
+            _set_aside(store, email.id)
+            continue
         packet = build_packet(given, corrections)
         failed = reader.stats.failed
         parsed = reader.read(packet)
@@ -231,7 +233,9 @@ def _read_waiting(
         # on it, or another reader may have saved one. The reading is saved onto the email as it is now, and
         # only while it is still the draft the model read; otherwise it waits for the next run.
         current = store.get_email(email.id)
-        if current is None or attachments_locked(current) or current.model_status != "script_draft" or build_packet(as_model_reads(store, current), corrections) != packet:
+        if current is None or attachments_locked(current) or current.model_status != "script_draft":
+            continue
+        if (given := for_the_model(store, current)) is None or build_packet(given, corrections) != packet:
             continue
         overlay_reading(current, parsed, now=now, tz=settings.tz)
         try:

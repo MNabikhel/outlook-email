@@ -1902,7 +1902,7 @@ def _read_pages(store, settings, email, att, data, pages, *, on_progress=None, s
                 continue
             first = stored[page]["first"]
         current = _as_now(store, email)
-        if current is None or fraud.attachments_locked(current) or att.id in fraud.held_files(store, current):
+        if current is None or fraud.attachments_locked(current) or att.id in fraud.files_kept_back(store, current):
             result.held = current is not None
             break  # held since the read began (a fraud verdict, a reported domain): no more of its pages are sent
         if on_progress:
@@ -2066,7 +2066,7 @@ def files_to_read(
     model = reading_model(settings)
     upgrade = trusted_reader(model)
     out = []
-    held = fraud.held_files(store, email)  # a held email's files that this one passes on
+    held = fraud.files_kept_back(store, email)  # a held email's files that this one passes on
     for position, att in enumerate(email.attachments, start=1):
         if att.id in held or not readable_file(att.filename) or (not doubtful and not looks_scanned(att)):
             continue
@@ -2321,7 +2321,7 @@ def offer(store: Store, settings: Settings, email: EmailRecord, att: AttachmentR
         reason = "Only PDFs and pictures can be read with the vision model."
     elif fraud.attachments_locked(email):
         reason = LOCKED
-    elif att.id in fraud.held_files(store, email):
+    elif att.id in fraud.files_kept_back(store, email):
         reason = LOCKED_COPY
     elif fraud.model_waits(store):
         reason = fraud.MODEL_WAITS

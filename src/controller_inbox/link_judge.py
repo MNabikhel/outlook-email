@@ -31,7 +31,7 @@ import httpx
 
 from controller_inbox import links, model_fit, semantic
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, model_waits, subject_for_model
+from controller_inbox.fraud import attachments_locked, for_the_model, model_waits, subject_for_model
 from controller_inbox.local_llm import (
     HeldSince,
     sending_while_free,
@@ -121,7 +121,9 @@ def judge(
     unanswered = [] if unanswered is None else unanswered
     model = settings.llm_model or ""
     wait_for = None
-    for found in candidates(store, settings, as_model_reads(store, email), limit=limit):
+    if (asked_of := for_the_model(store, email)) is None:
+        return out
+    for found in candidates(store, settings, asked_of, limit=limit):
         # As they are now: either may have been held (a fraud verdict, a reported domain) while the model was asked
         # about another pair, and a run reaches emails it picked minutes before.
         current, theirs = store.get_email(email.id), store.get_email(found.id)
@@ -131,7 +133,9 @@ def judge(
             continue
         # Each as the model may read it: a reply quoting held mail without the quote (fraud.as_model_reads), worked out
         # for every question, as what it quotes may have been held since the last one.
-        mine, other = as_model_reads(store, current), as_model_reads(store, theirs)
+        mine, other = for_the_model(store, current), for_the_model(store, theirs)
+        if mine is None or other is None:
+            continue
         key = verdict_key(mine, other, model)
         kept = store.ai_link(email.id, other.id)
         if kept and kept["key"] == key:

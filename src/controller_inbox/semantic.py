@@ -25,7 +25,7 @@ import httpx
 
 from controller_inbox import documents, memo, pay_accounts
 from controller_inbox.config import Settings
-from controller_inbox.fraud import as_model_reads, attachments_locked, held_neighbours, model_waits, subject_for_model
+from controller_inbox.fraud import attachments_locked, for_the_model, held_neighbours, model_waits, subject_for_model
 from controller_inbox.local_llm import auth_headers, http_method, lm_studio_root
 from controller_inbox.models import AttachmentRecord, EmailRecord
 from controller_inbox.patterns import module_when_used
@@ -262,7 +262,7 @@ def _waiting(store: Store, settings: Settings) -> int:
     """How many texts of all the mail have no vector yet, for the bar at the top."""
     have = store.embedding_keys(embedding_model(settings))
     near = held_neighbours(store)
-    return sum(have.get(key) != text_key for email in store.every_email() for key, text_key in _item_keys(as_model_reads(store, email, near=near)))
+    return sum(have.get(key) != text_key for email in store.every_email() if (given := for_the_model(store, email, near=near)) is not None for key, text_key in _item_keys(given))
 
 
 def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progress: Callable[[int, int, str], None] | None) -> int:
@@ -277,7 +277,9 @@ def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progr
     for email in emails:
         indexed.add(email.id)
         # A reply quoting held mail is indexed by its own words (fraud.as_model_reads), as ``coverage`` counts it.
-        for key, text in _items(as_model_reads(store, email, near=near)):
+        if (given := for_the_model(store, email, near=near)) is None:
+            continue
+        for key, text in _items(given):
             items[key] = (email.id, text)
     # Sections a file no longer has (or files the email no longer has) would still be found by search.
     stale = [key for key, (email_id, _size) in owners.items() if email_id in indexed and key not in items]
@@ -295,8 +297,8 @@ def _index(store: Store, settings: Settings, emails: list[EmailRecord], on_progr
         held, near = now, held_neighbours(store)
         texts: dict[str, tuple[str, str]] = {}
         for email_id in {email_id for email_id, _text in items.values()}:
-            if (email := store.get_email(email_id)) is not None:
-                texts.update((key, (email_id, text)) for key, text in _items(as_model_reads(store, email, near=near)))
+            if (email := store.get_email(email_id)) is not None and (given := for_the_model(store, email, near=near)) is not None:
+                texts.update((key, (email_id, text)) for key, text in _items(given))
         for key in list(items):
             if key in texts:
                 items[key] = texts[key]
@@ -351,7 +353,9 @@ def coverage(store: Store, settings: Settings, *, limit: int = 5_000) -> dict[st
     for email in newest:
         if attachments_locked(email):
             continue  # held as possible payment fraud: never indexed, so neither counted nor waited for
-        current = [(key, have.get(key) == text_key) for key, text_key in _item_keys(as_model_reads(store, email, near=near))]
+        if (given := for_the_model(store, email, near=near)) is None:
+            continue
+        current = [(key, have.get(key) == text_key) for key, text_key in _item_keys(given)]
         out["emails"] += 1
         out["emails_done"] += all(done for _key_, done in current)
         files = [done for key, done in current if key.startswith("file:")]

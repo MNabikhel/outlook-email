@@ -103,7 +103,7 @@ def test_a_held_email_gets_only_a_safe_question(settings, loaded, today, said):
 
 def test_what_is_held_and_why_is_answered_from_the_fraud_check(said):
     """It was read as the bills on hold: "This bill is not on hold: Northwind Supplies"."""
-    for question in ("What is held as possible payment fraud, and why?", "which emails are held as possible payment fraud?", "what's held for fraud"):
+    for question in ("What is held as possible payment fraud, and why?", "which emails are held as possible payment fraud?", "what's held for fraud", "what emails are held as fraud?", "are any emails held as fraud?"):
         answer = said(question)
         assert "1 email is held as possible payment fraud" in answer and "Updated wiring instructions" in answer
         assert "Held because: Asks to change bank or payment details" in answer and "a number you already have" in answer
@@ -168,7 +168,7 @@ def test_every_question_is_answered_on_a_busier_mailbox(filled):  # noqa: F811
             assert answer and not NOTHING.search(answer), (where, each, answer)
 
 
-@pytest.mark.parametrize("question", ["What does the held email say?", "which emails are held", "show me the held email", "what's in the held email?"])
+@pytest.mark.parametrize("question", ["What does the held email say?", "which emails are held", "what emails are held?", "any emails held?", "show me the held email", "what's in the held email?"])
 def test_the_held_email_asked_of_as_such_is_not_taken_for_a_bill_on_hold(said, question):
     answer = said(question)
     assert "1 email is held as possible payment fraud" in answer and "No bill is on hold" not in answer

@@ -18,7 +18,7 @@ import httpx
 from controller_inbox import answer_check, documents, model_fit
 from controller_inbox.agent import CHARS_PER_TOKEN, SUMMARY_MIN_CHARS, clip, prompt_budget, prompt_size, summary_key
 from controller_inbox.config import Settings
-from controller_inbox.fraud import attachments_locked, held_files, held_neighbours
+from controller_inbox.fraud import attachments_locked, files_kept_back, held_neighbours
 from controller_inbox.local_llm import (
     ContextOverflow,
     EmptyReply,
@@ -146,7 +146,7 @@ def summarize_files(
         (email_id, attachment_id)
         for email_id, attachment_id in store.files_to_summarize(
             min_chars=SUMMARY_MIN_CHARS, limit=limit + len(aside) + (50 if near.heads else 0), model=model)
-        if (email := store.get_email(email_id)) is not None and attachment_id not in held_files(store, email, near=near)
+        if (email := store.get_email(email_id)) is not None and attachment_id not in files_kept_back(store, email, near=near)
     ][: limit + len(aside)]
     status = check_model(settings) if queue and model else None
     queue = _in_turn(store, settings, queue, aside, model=model, status=status)[:limit]
@@ -155,7 +155,7 @@ def summarize_files(
         att = next((a for a in email.attachments if a.id == attachment_id), None) if email else None
         # As it is now: an email may have been held as possible payment fraud while the model was on another file, and
         # this file may be one of its own that a colleague passed on.
-        if att is None or attachments_locked(email) or att.id in held_files(store, email):
+        if att is None or attachments_locked(email) or att.id in files_kept_back(store, email):
             continue
         if on_progress:
             on_progress(index, len(queue), att.filename)

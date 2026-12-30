@@ -74,7 +74,7 @@ def test_whatever_fails_of_some_emails_every_page_opens_with_the_others_as_they_
     whose = next(one["vendor_key"] for one in _shown(store, settings) if one["id"] == "new")
     _fails(monkeypatch, place)
     pages = ("/", "/bills", "/bills.csv", "/month-end", "/coding", "/attachments", f"/pay-run/{n}", f"/pay-run/{n}/list.csv", "/api/bills", "/api/pay-runs", f"/api/pay-runs/{n}", "/api/month-end", "/api/tasks",
-             "/api/focus", "/api/coding", f"/api/vendor/{whose}", f"/vendor/{whose}", "/api/chat/starters?view=bills", "/api/mail", "/api/mail/new", "/api/mail/bad", "/inbox/bad", "/inbox/bad/preview")
+             "/api/focus", "/api/coding", f"/api/vendor/{whose}", f"/vendor/{whose}", "/api/chat/starters?view=bills", "/api/mail", "/api/mail/new", "/api/mail/bad", "/inbox/bad", "/inbox/bad/preview", "/api/trace/bad", "/api/trace/new")
     assert not {page: code for page in pages if (code := client.get(page).status_code) != 200}
     for question in ("how much do we owe?", "which bills are unusual?", "what is in payment run 1?", "is month-end done?", "did Harbor Steel send their invoice?", "what's urgent today?"):
         assert "went wrong" not in client.post("/chat", json={"message": question, "chat_id": "", "email_id": ""}).text, question

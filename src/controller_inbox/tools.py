@@ -11,7 +11,7 @@ from datetime import datetime, timezone, tzinfo
 from controller_inbox import bills, on_hold, statements
 from controller_inbox.config import Settings
 from controller_inbox.digest import build_digest, render_markdown, write_digest_files
-from controller_inbox.fraud import as_model_reads, attachments_locked, for_an_answer, held_neighbours, rows_as_model_reads, subject_for_model
+from controller_inbox.fraud import as_model_reads, attachments_locked, for_an_answer, for_the_model, held_neighbours, rows_as_model_reads, subject_for_model
 from controller_inbox.local_llm import check_model
 from controller_inbox.models import CHECK_SAID, FOLDERS, FOLDER_LABELS
 from controller_inbox.profile import is_finance
@@ -58,7 +58,7 @@ def prepare_queue(store: Store, *, limit: int = 20) -> dict:
 
     waiting = waiting_for_reading(store, limit)
     corrections = store.list_corrections()
-    packets = [build_packet(as_model_reads(store, email), corrections) for email in waiting]
+    packets = [build_packet(given, corrections) for email in waiting if (given := for_the_model(store, email)) is not None]
     return {"ok": True, "count": len(packets), "packets": packets}
 
 

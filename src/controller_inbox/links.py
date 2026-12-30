@@ -30,7 +30,7 @@ from collections.abc import Iterable
 from datetime import datetime
 from email.utils import getaddresses
 
-from controller_inbox.fraud import attachments_locked, held_files
+from controller_inbox.fraud import attachments_locked, files_kept_back
 from controller_inbox.models import AttachmentRecord, EmailRecord
 from controller_inbox.patterns import when_used
 
@@ -712,7 +712,7 @@ def trace(store, email: EmailRecord) -> dict:
     here = next(i for i, record in enumerate(ordered) if record.id == email.id)
     start = max(0, min(here - MAX_TRACE // 2, len(ordered) - MAX_TRACE))
     steps = ordered[start : start + MAX_TRACE]
-    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps, set().union(*(held_files(store, record) for record in steps))),
+    return {"steps": [(record, reasons.get(record.id, [])) for record in steps], "versions": versions(steps, set().union(*(files_kept_back(store, record) for record in steps))),
             "new_domains": newcomers & {record.id for record in steps}}
 
 
@@ -745,7 +745,7 @@ def _names_payment(text: str) -> bool:
 def versions(emails: list[EmailRecord], left_out: set[str] = frozenset()) -> list[dict]:
     """For each file sent more than once with different contents along a matter, each version against the one
     before: its name, the emails, and what changed (``changes``). A held email's files are left out, also where
-    another email passes them on (``left_out``: their ids, ``fraud.held_files``)."""
+    another email passes them on (``left_out``: their ids, ``fraud.files_kept_back``)."""
     by_stem: dict[str, list[tuple[EmailRecord, AttachmentRecord]]] = {}
     for record in sorted(emails, key=lambda r: r.received_at or ""):
         if attachments_locked(record):

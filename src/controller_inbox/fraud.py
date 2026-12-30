@@ -1709,6 +1709,15 @@ def held_files(store: "Store", email: "EmailRecord", *, near: HeldNear | None = 
     return _held_in(store, email, near).files
 
 
+def files_kept_back(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> set[str]:
+    """``held_files``, and every file of an email that can't be gone through again: any of them may be the held one's."""
+    try:
+        return held_files(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return {att.id for att in email.attachments}
+
+
 def hide_held_copies(store: "Store", rows: list[dict]) -> None:
     """Take the excerpt off the rows of the Attachments page (``Store.attachment_previews``) whose file is a held
     email's that another email passes on, as on the held email itself. Only an email with a file that may be one is
@@ -1729,11 +1738,7 @@ def hide_held_copies(store: "Store", rows: list[dict]) -> None:
             continue
         if row["email_id"] not in locked:
             email = store.get_email(row["email_id"])
-            try:
-                locked[row["email_id"]] = held_files(store, email) if email is not None else set()
-            except Exception as exc:
-                trouble.in_one_email(row["email_id"], exc)
-                locked[row["email_id"]] = {att.id for att in email.attachments}  # any of them may be the held one's
+            locked[row["email_id"]] = files_kept_back(store, email) if email is not None else set()
         if row["id"] in locked[row["email_id"]]:
             row.update(held=True, extracted_text=None)
 
@@ -1918,6 +1923,16 @@ def for_an_answer(store: "Store", email: "EmailRecord", *, near: HeldNear | None
     except Exception as exc:
         trouble.in_one_email(email.id, exc)
         return replace(email, subject="(no subject)", body_text=QUOTED_HELD, body_preview="", attachments=[], extracted=ExtractedFields(), summary="", actions=[], importance_reasons=[])
+
+
+def for_the_model(store: "Store", email: "EmailRecord", *, near: HeldNear | None = None) -> "EmailRecord | None":
+    """``as_model_reads`` where many emails are gone through one after the other; None for one of which it can't be told
+    whether it passes on held mail: the model isn't given it, and the others go on."""
+    try:
+        return as_model_reads(store, email, near=near)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return None
 
 
 def left_out_held(email: "EmailRecord") -> bool:
