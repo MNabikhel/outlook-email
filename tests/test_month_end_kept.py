@@ -7,7 +7,7 @@ from datetime import date
 
 import pytest
 
-from controller_inbox import discounts, memo, month_end, services, statements, today, vendor_page
+from controller_inbox import bills, discounts, invoices, memo, month_end, services, statements, today, vendor_page
 from test_month_end import NOV, TODAY, bill, box, filled, page  # noqa: F401
 
 BRIGHT = ("Brightline Cleaning", "ar@brightlinecleaning.example")
@@ -126,3 +126,29 @@ def test_a_vendors_page_checks_its_statement_again_only_when_that_can_differ(rea
     n = len(checked)
     statements.have(ready, settings, ready.get_email("statement-2026-11-26"), "BC-9001", True, TODAY)
     assert vendor_page.page(ready, settings, key, TODAY)["statement"] != first and len(checked) > n
+
+
+@pytest.mark.parametrize("shown", ["bills", "month_end"])
+def test_a_time_zone_chosen_while_a_page_is_worked_out_is_for_the_next_one(ready, settings, monkeypatch, shown):
+    """Half of the page was worked out in one zone and half in the other, and kept as the first one's: choosing that zone
+    again gave the days of the other."""
+    show = {
+        "bills": lambda: bills.board(ready, settings, TODAY),
+        "month_end": lambda: page(ready, settings),
+    }[shown]
+    real, switched = invoices.of_email, []
+
+    def meanwhile(*args, **kwargs):
+        if not switched:
+            switched.append(True)
+            settings.timezone = "Pacific/Pago_Pago"
+        return real(*args, **kwargs)
+
+    settings.timezone = "Pacific/Kiritimati"
+    monkeypatch.setattr(invoices, "of_email", meanwhile)
+    show()
+    assert switched
+    settings.timezone = "Pacific/Kiritimati"
+    kept = show()
+    memo.clear_all()
+    assert kept == show()

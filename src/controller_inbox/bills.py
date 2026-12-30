@@ -175,6 +175,7 @@ def of_the_mail(store: Store, settings: Settings, today: date) -> dict[str, Any]
 
 def _kept(store: Store, settings: Settings, today: date, also: EmailRecord | None = None, only: set[str] | None = None) -> dict[str, Any]:
     word, mail = store.bills_word()  # before it is worked out: what changes meanwhile is for the next one
+    settings = settings.model_copy()  # so is another time zone chosen meanwhile: this page is all in one
     ours = company.ours(store, settings)
     now = (str(store.path), today, ours, str(settings.tz), settings.model_dump_json())
     key = (word, now, also.id if also is not None else None, frozenset(only) if only is not None else None)
@@ -1563,7 +1564,7 @@ def copies(store: Store, settings: Settings, today: date, actions: Collection[Ac
 
 def _copy_bills(store: Store, settings: Settings, today: date) -> dict[tuple[str, str], dict[str, str]]:
     """The copies on the page, by email and bill: kept on their own, so Today and Tasks don't unpack the whole page."""
-    word = store.bills_word()[0]
+    word, settings = store.bills_word()[0], settings.model_copy()  # as in ``_kept``
     key = (word, str(store.path), today, company.ours(store, settings), settings.model_dump_json())
     found = _COPIES.get(key) if word else None
     if found is None:

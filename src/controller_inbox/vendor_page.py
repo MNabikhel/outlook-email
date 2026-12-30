@@ -161,6 +161,7 @@ def find(store: Store, settings: Settings, words: str, limit: int = 3) -> list[d
 def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, Any] | None:
     """Everything the page shows; None when no mail or bill of that vendor is here. A vendor is never guessed: one whose
     mail is all held is told in the same words as one never heard of (``NOBODY``)."""
+    settings = settings.model_copy()  # all of it in one time zone, whatever is chosen meanwhile (``bills._kept``)
     known = index(store, settings)
     key = vendors.settled(key, known.sent)
     board = bills.board(store, settings, today)
