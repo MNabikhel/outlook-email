@@ -148,23 +148,30 @@ class Suggested:
     gb: float
 
 
-# What is offered when LM Studio has no chat model, smallest first: general models of 3B to 8B, the size CloseDesk
-# needs. The ids and sizes are LM Studio's (lmstudio.ai/models), and LM Studio does the download.
-SUGGESTED: tuple[Suggested, ...] = ()
+# What is offered when LM Studio has no chat model, smallest first: general models of 3B to 9B, the size CloseDesk
+# needs. The ids are LM Studio's (lmstudio.ai/models), the sizes what LM Studio itself said each download is.
+SUGGESTED: tuple[Suggested, ...] = (
+    Suggested("ibm/granite-4.1-3b", "Granite 4.1 3B", 2.1),
+    Suggested("qwen/qwen3-4b-2507", "Qwen3 4B", 2.5),
+    Suggested("ibm/granite-4.1-8b", "Granite 4.1 8B", 5.4),
+    Suggested("qwen/qwen3.5-9b", "Qwen3.5 9B", 6.6),
+)
+WITHOUT_GRAPHICS_GB = 3.0  # a PC that only has its processor writes too slowly with a bigger one
 
 
 def to_download(settings: Settings, free: int | None, kept_free: float) -> tuple[Suggested | None, str]:
     """The biggest of ``SUGGESTED`` that runs well in this computer's memory and leaves ``kept_free`` of the ``free``
-    disk space, else the biggest that loads at all; or None and why, in a sentence."""
+    disk space, else the smallest when it loads at all; or None and why, in a sentence."""
     budget = model_roles.model_budget()
     if budget is None:
         fitting = [SUGGESTED[0]]
     else:
         from controller_inbox.model_fit import SMALLEST_CONTEXT  # it imports this module's own
 
-        tries = [(budget.runs_well, settings.min_context_tokens), (budget.runs_well, SMALLEST_CONTEXT), (budget.loads, SMALLEST_CONTEXT)]
-        for room, tokens in tries:
-            if fitting := [model for model in SUGGESTED if model_roles.memory_needed(int(model.gb * 1e9), tokens) <= room]:
+        quick = [model for model in SUGGESTED if budget.mac or budget.gpu or model.gb <= WITHOUT_GRAPHICS_GB]
+        tries = [(budget.runs_well, settings.min_context_tokens, quick), (budget.runs_well, SMALLEST_CONTEXT, quick), (budget.loads, SMALLEST_CONTEXT, quick[:1])]
+        for room, tokens, models in tries:
+            if fitting := [model for model in models if model_roles.memory_needed(int(model.gb * 1e9), tokens) <= room]:
                 break
         else:
             return None, "This computer has too little memory for one. CloseDesk works without a model."

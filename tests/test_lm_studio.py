@@ -134,7 +134,7 @@ def test_nothing_else_is_ever_run():
     """Each program lm_studio.py starts, by name: a new one is a decision, not a slip."""
     tree = ast.parse(Path(lm_studio.__file__).read_text(encoding="utf-8"))
     started = [node for node in ast.walk(tree) if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("Popen", "run", "call", "check_output", "system", "startfile")]
-    assert len(started) == 3, "mdfind, lms and LM Studio itself"
+    assert len(started) == 4, "mdfind, lms, lms to stop a download, and LM Studio itself"
     assert "shell=" not in Path(lm_studio.__file__).read_text(encoding="utf-8")
 
 
@@ -210,3 +210,20 @@ def test_lm_studio_stays_open_when_closedesk_ends(tmp_path):
     finally:
         if closedesk.poll() is None:
             closedesk.kill()
+
+
+@scripts
+@pytest.mark.parametrize("asks", ["trap 'echo \"Continue to download in the background? (Y/N)\"; read said; echo \"$said\" > \"$0.said\"; exit 1' INT", "trap 'exit 130' INT"])
+def test_a_download_is_given_up_the_way_a_person_does_it(lms, asks):
+    tool = lms(f'echo "$*" > "$0.asked"\n{asks}\necho "8.25% | 229.94 MB"\nfor i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; done\necho whole > "$0.asked"')
+    lm_studio.stop_download(tool, "made-up/small-4b")
+    assert Path(tool + ".asked").read_text().strip() == "get made-up/small-4b --yes"
+    if "Y/N" in asks:
+        assert Path(tool + ".said").read_text().strip() == "N"
+
+
+@scripts
+def test_an_lms_that_does_not_give_up_is_not_waited_for(lms):
+    began = time.monotonic()
+    lm_studio.stop_download(lms("trap '' INT\necho 5%\nexec sleep 30"), "made-up/small-4b", 3)
+    assert time.monotonic() - began < 15

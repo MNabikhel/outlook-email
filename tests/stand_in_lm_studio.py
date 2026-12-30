@@ -50,6 +50,8 @@ class Computer:
         self.free: int | None = int(200e9)
         # Downloads: LM Studio's jobs, and what each look at one finds.
         self.jobs: dict[str, dict] = {}
+        self.made = 0
+        self.sizes: dict[str, int] = {}
         self.asked_for: list[str] = []
         self.a_look = 1e9  # bytes that come in between two looks
         self.at_wait = lambda: None  # called each time CloseDesk waits
@@ -58,6 +60,9 @@ class Computer:
         monkeypatch.setattr(lm_studio, "runs", self.runs)
         monkeypatch.setattr(lm_studio, "open_program", self.open_program)
         monkeypatch.setattr(lm_studio, "start_server", self.start_server)
+        self.no_internet = False
+        self.can_stop = True  # lms gives a download up when asked to (never tried on Windows)
+        monkeypatch.setattr(lm_studio, "stop_download", self.stop_download)
         monkeypatch.setattr(lm_studio, "listening", lambda _url: self.tick() or self.server or self.other_program)
         monkeypatch.setattr(lm_studio, "free_space", lambda: self.free)
         monkeypatch.setattr(lm_studio, "cannot_run", lambda: "")
@@ -97,6 +102,8 @@ class Computer:
         """The person closes LM Studio's window: its server ends with it."""
         self.running = self.server = self.hidden = False
         self.up_at, self.loaded = None, []
+        for job in self.jobs.values():  # as the real one: kept as far as it came, and not gone on with by itself
+            job["status"] = "paused" if job["status"] == "downloading" else job["status"]
         if self.program:
             self.program.code = code
 
@@ -153,18 +160,33 @@ class Computer:
         self.asked_for.append(model)
         if model in self.models:
             return httpx.Response(200, json={"status": "already_downloaded"})
-        job = f"job_{len(self.jobs) + 1}"
+        if self.no_internet:
+            return httpx.Response(500, json={"error": {"type": "unknown", "message": "Download failed: Network connection failed"}})
+        job = next((name for name, kept in self.jobs.items() if kept["model"] == model), "")
+        if job:  # asked again it goes on, under its own name, and tells a wrong size
+            self.jobs[job]["status"] = "downloading"
+            return httpx.Response(200, json={"job_id": job, "status": "downloading", "total_size_bytes": 64856})
+        self.made += 1
+        job = f"job_{self.made}"
         self.jobs[job] = {"model": model, "status": "downloading", "total_size_bytes": 4_000_000_000, "downloaded_bytes": 0}
-        return httpx.Response(200, json={"job_id": job, **self.jobs[job]})
+        return httpx.Response(200, json={"job_id": job, "status": "downloading", "total_size_bytes": 4_000_000_000})
+
+    def stop_download(self, lms: str, model: str) -> None:
+        assert lms == LMS
+        self.log.append("stop")
+        if self.can_stop:
+            self.jobs = {name: job for name, job in self.jobs.items() if job["model"] != model}
 
     def how_far(self, job: str) -> httpx.Response:
         if job not in self.jobs:
             return httpx.Response(404, json={"error": {"message": "no such job"}})
         found = self.jobs[job]
+        if self.no_internet and found["status"] == "downloading":
+            found["status"] = "failed"
         if found["status"] == "downloading":
             found["downloaded_bytes"] = min(found["total_size_bytes"], found["downloaded_bytes"] + self.a_look)
             if found["downloaded_bytes"] == found["total_size_bytes"]:
-                found["status"], self.models[found["model"]] = "completed", 4 * GB
+                found["status"], self.models[found["model"]] = "completed", self.sizes.get(found["model"], 4_000_000_000)
         return httpx.Response(200, json={"job_id": job, **found})
 
 

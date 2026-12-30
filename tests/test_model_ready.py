@@ -7,7 +7,7 @@ import threading
 import pytest
 from stand_in_lm_studio import GB, SMALL, Computer, finish
 
-from controller_inbox import model_ready, model_roles
+from controller_inbox import model_choice, model_ready, model_roles
 from controller_inbox.model_ready import Keeper
 
 STATES = {"off", "not_installed", "never_opened", "closed", "starting", "no_model", "downloading", "loading", "ready", "blocked", "elsewhere", "failed"}
@@ -241,6 +241,200 @@ def test_a_model_downloaded_in_lm_studio_itself_is_loaded(keeper, pc):
     pc.models = {SMALL: 5 * GB}
     _day(keeper, pc, 60)
     assert keeper.view(fresh=True)["state"] == "ready"
+
+
+# The download ---------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def empty(keeper, pc):
+    """LM Studio runs with no chat model in it, and one is offered."""
+    pc.models = {}
+    pc.a_look = 1e8
+    keeper.start()
+    offer = finish(keeper)
+    assert offer["state"] == "no_model" and offer["action"]["id"] == "download" and pc.asked_for == []
+    return offer
+
+
+def _until(keeper, pc, there, then):
+    """Call ``then`` once, while CloseDesk waits, as soon as ``there(view)``. Returns what was seen on the way."""
+    seen, done = [], []
+
+    def wait():
+        seen.append(keeper.view())
+        if not done and there(seen[-1]):
+            done.append(True)
+            then()
+
+    pc.at_wait = wait
+    return seen
+
+
+def test_no_model_is_offered_with_its_size_and_never_downloaded_without_the_yes(keeper, pc, empty):
+    assert empty["suggested"]["name"] in empty["said"] and f"{empty['suggested']['gb']:.1f} GB" in empty["said"]
+    _day(keeper, pc, 3600)
+    assert pc.asked_for == [] and pc.jobs == {}
+
+
+def test_a_yes_to_nothing_that_was_shown_downloads_nothing(keeper, pc):
+    pc.models, pc.running, pc.server = {}, True, True
+    assert keeper.do("download")["action"]["id"] == "download", "the offer comes first"
+    finish(keeper)
+    assert pc.asked_for == []
+
+
+def test_after_one_yes_it_is_downloaded_with_true_progress_and_loaded(keeper, pc, empty):
+    seen = _until(keeper, pc, lambda view: False, lambda: None)
+    keeper.do("download")
+    ready = finish(keeper)
+    assert ready["state"] == "ready" and len(pc.asked_for) == 1 and pc.loads == pc.asked_for
+    steps = [view["percent"] for view in seen if view["state"] == "downloading" and view["percent"] is not None]
+    assert steps == sorted(steps) and steps[0] < 10 and steps[-1] == 97 and len(set(steps)) > 30
+    assert "2.0 of 4.0 GB" in " ".join(view["said"] for view in seen)
+
+
+@pytest.mark.parametrize("gb,mac,gpu", [(8, False, 0), (16, False, 0), (32, False, 0), (8, True, 0), (16, True, 0), (32, True, 0), (16, False, 4), (16, False, 6), (32, False, 8), (32, False, 12)])
+def test_what_is_offered_is_what_closedesk_then_loads(keeper, pc, monkeypatch, gb, mac, gpu):
+    monkeypatch.setattr(model_roles, "computer_memory", lambda: gb * GB)
+    monkeypatch.setattr(model_roles, "_apple_silicon", lambda: mac)
+    monkeypatch.setattr(model_roles, "gpu_memory", lambda: gpu * GB)
+    pc.models = {}
+    pc.sizes = {model.id: int(model.gb * 1e9) for model in model_choice.SUGGESTED}
+    keeper.start()
+    offer = finish(keeper)
+    assert offer["state"] == "no_model" and offer["suggested"], offer
+    assert mac or gpu or offer["suggested"]["gb"] < 3, "a computer with no graphics card gets a small one"
+    keeper.do("download")
+    assert finish(keeper)["state"] == "ready" and pc.loads == pc.asked_for
+
+
+def test_too_little_disk_or_memory_is_said(keeper, pc, monkeypatch):
+    pc.models, pc.free = {}, int(4e9)
+    keeper.start()
+    assert "disk space" in finish(keeper)["said"]
+    monkeypatch.setattr(model_roles, "computer_memory", lambda: 4 * GB)
+    view = keeper.view(fresh=True)
+    assert "too little memory" in view["said"] and view["action"] is None
+
+
+def test_the_disk_filled_up_after_the_offer(keeper, pc, empty):
+    pc.free = int(1e9)
+    assert "disk space" in keeper.do("download")["said"]
+    finish(keeper)
+    assert pc.asked_for == []
+
+
+def test_stopped_by_the_person(keeper, pc, empty):
+    _until(keeper, pc, lambda view: (view["percent"] or 0) > 20, lambda: keeper.do("stop_download"))
+    assert keeper.do("download")["state"] in ("downloading", "starting")
+    stopped = finish(keeper)
+    assert pc.log[-1] == "stop" and pc.jobs == {} and stopped["state"] == "no_model" and stopped["suggested"]
+    pc.at_wait = lambda: None
+    _day(keeper, pc, 600)
+    assert len(pc.asked_for) == 1, "stopped is stopped"
+    keeper.do("download")
+    assert finish(keeper)["state"] == "ready"
+
+
+def test_a_stop_lm_studio_does_not_follow_is_not_called_stopped(keeper, pc, empty):
+    pc.can_stop = False
+    _until(keeper, pc, lambda view: (view["percent"] or 0) > 20, lambda: keeper.do("stop_download"))
+    keeper.do("download")
+    view = finish(keeper)
+    assert "may go on" in view["said"] and "open LM Studio" in view["said"]
+
+
+def test_the_internet_goes_and_comes_back(keeper, pc, empty):
+    def gone():
+        pc.no_internet = True
+        lost.append(pc.now)
+
+    lost: list[float] = []
+    seen = _until(keeper, pc, lambda view: (view["percent"] or 0) > 20, gone)
+    waiting = pc.at_wait
+
+    def wait():
+        waiting()
+        if lost and pc.now > lost[0] + 300:
+            pc.no_internet = False
+
+    pc.at_wait = wait
+    keeper.do("download")
+    assert finish(keeper)["state"] == "ready" and any("stands still" in view["said"] for view in seen)
+    assert pc.made == 1, "it went on from where it was"
+
+
+def test_no_internet_at_all_ends_and_says_so(keeper, pc, empty):
+    pc.no_internet = True
+    keeper.do("download")
+    view = finish(keeper)
+    assert view["state"] == "failed" and "internet" in view["said"]
+    pc.no_internet = False
+    keeper.do(view["action"]["id"])
+    assert finish(keeper)["state"] == "ready", "the yes still stands"
+
+
+def test_a_download_that_never_goes_on_is_not_waited_for_for_ever(keeper, pc, empty):
+    _until(keeper, pc, lambda view: (view["percent"] or 0) > 20, lambda: setattr(pc, "no_internet", True))
+    keeper.do("download")
+    view = finish(keeper)
+    assert view["state"] == "failed" and "doesn't go on" in view["said"]
+
+
+def test_paused_in_lm_studio_it_waits_and_goes_on_when_asked(keeper, pc, empty):
+    def pause():
+        next(iter(pc.jobs.values()))["status"] = "paused"
+        paused.append(pc.now)
+
+    paused: list[float] = []
+    seen = _until(keeper, pc, lambda view: (view["percent"] or 0) > 20, pause)
+    waiting = pc.at_wait
+
+    def wait():
+        waiting()
+        if paused and pc.now > paused[0] + 4000 and keeper.view()["action"]["label"] == "Go on with it":
+            keeper.do("download")
+
+    pc.at_wait = wait
+    keeper.do("download")
+    assert finish(keeper)["state"] == "ready" and any("paused" in view["said"] for view in seen)
+    assert len(pc.asked_for) == 2
+
+
+def test_lm_studio_closed_during_the_download_comes_back_and_goes_on(keeper, pc, empty):
+    _until(keeper, pc, lambda view: (view["percent"] or 0) > 20, pc.close)
+    keeper.do("download")
+    view = finish(keeper)
+    assert view["state"] == "closed" and "goes on when LM Studio runs again" in view["said"]
+    _day(keeper, pc, 120)
+    assert keeper.view(fresh=True)["state"] == "ready" and pc.made == 1 and not pc.hidden
+
+
+def test_closedesk_closed_during_the_download_picks_it_up(here, store, keeper, pc, empty):
+    keeper.do("download")
+
+    finish(keeper)
+    pc.models, pc.loaded = {}, []
+    pc.jobs["job_1"].update(status="downloading", downloaded_bytes=1_000_000_000)
+    kept = {"id": pc.asked_for[0], "name": "It", "gb": 4.0, "job": "job_1"}
+    keeper._keep_download(kept)
+    again = Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    again.start()
+    assert finish(again)["state"] == "ready" and len(pc.asked_for) == 1
+    # And one the person stopped in LM Studio meanwhile isn't started again.
+    pc.models, pc.loaded, pc.jobs = {}, [], {}
+    keeper._keep_download(kept)
+    again = Keeper(here, store, sleep=pc.wait, clock=pc.clock)
+    again.start()
+    assert finish(again)["state"] == "no_model" and len(pc.asked_for) == 1
+
+
+def test_only_what_is_offered_is_ever_downloaded(keeper, pc):
+    pc.models = {}
+    keeper._keep_download({"id": "someone/else", "name": "Else", "gb": 1.0})
+    keeper.start()
+    assert finish(keeper)["state"] == "no_model" and pc.asked_for == []
 
 
 # What is wrong, said -------------------------------------------------------------------------------------------

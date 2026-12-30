@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import functools
 import json
+import logging
 import ntpath
 import os
 import platform
 import posixpath
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -30,6 +32,8 @@ from urllib.parse import urlparse
 
 from controller_inbox.local_llm import THIS_COMPUTER
 
+log = logging.getLogger(__name__)
+
 DOWNLOAD_PAGE = "https://lmstudio.ai/download"
 OLLAMA_PORT = 11434  # Ollama's own: the model there isn't LM Studio's to start
 STATUS_SECONDS = 10.0  # the longest ``lms daemon status`` is waited for
@@ -38,9 +42,9 @@ MAC_PROGRAM = "LM Studio.app"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # A program of its own, that stays when CloseDesk ends. Never NO_WINDOW for LM Studio itself: it can hide its window.
 ON_ITS_OWN = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-# Not handed to LM Studio: the first two would run it as a plain Node.js without a window, and the rest is CloseDesk's
-# own (its settings and keys, its Python).
-KEPT_BACK = ("ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "OPENAI_API_KEY", "__CFBUNDLEIDENTIFIER")
+# Not handed to LM Studio: the first two would run it as a plain Node.js without a window, the third breaks lms, and the
+# rest is CloseDesk's own (its settings and keys, its Python).
+KEPT_BACK = ("ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "BUN_OPTIONS", "PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "OPENAI_API_KEY", "__CFBUNDLEIDENTIFIER")
 KEPT_BACK_STARTS = ("CONTROLLER_INBOX_", "CLOSEDESK_", "AZURE_")
 
 
@@ -259,6 +263,50 @@ def runs(lms: str) -> str:
 def start_server(lms: str, port: int, seconds: float) -> Asked:
     """Have LM Studio start its server on ``port``. With no LM Studio running, this starts a hidden one."""
     return _lms(lms, ("server", "start", "--port", str(int(port))), seconds)
+
+
+def stop_download(lms: str, model: str, seconds: float = 40.0) -> None:
+    """Have LM Studio give up downloading ``model`` (an id of ``model_choice.SUGGESTED``, never a typed one) and delete
+    what it has of it. Its server has no such request, so ``lms get`` is joined to the download, interrupted as Ctrl+C
+    does, and answered "N" when it asks whether to go on in the background. Whether it worked is for the caller to ask.
+    Not on Windows, where a program without a window can't be interrupted that way."""
+    if os.name == "nt":
+        return
+    until = time.monotonic() + seconds
+    try:
+        with tempfile.TemporaryFile() as out:
+            running = subprocess.Popen(
+                [lms, "get", model, "--yes"], stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+                env=_environment(), start_new_session=True,
+            )
+
+            def says(words: bytes, wait: float) -> bool:
+                """It said ``words`` before it ended, within ``wait`` seconds."""
+                end = min(until, time.monotonic() + wait)
+                while time.monotonic() < end:
+                    ended = running.poll() is not None
+                    if words in os.pread(out.fileno(), 1_000_000, 0):
+                        return True
+                    if ended:
+                        return False
+                    time.sleep(0.1)
+                return False
+
+            try:
+                says(b"%", 15)
+                if running.poll() is None:
+                    running.send_signal(signal.SIGINT)
+                    if says(b"Y/N", 10):
+                        running.stdin.write(b"N\n")
+                        running.stdin.flush()
+                running.wait(max(1.0, until - time.monotonic()))
+            finally:
+                if running.poll() is None:
+                    running.kill()
+                running.wait(5)
+                running.stdin.close()
+    except (OSError, subprocess.SubprocessError):
+        log.warning("LM Studio wasn't asked to stop its download", exc_info=True)
 
 
 def open_program(program: str) -> subprocess.Popen:
