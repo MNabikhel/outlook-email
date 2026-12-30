@@ -194,7 +194,7 @@ table.mail td form { margin: 0; }
   table.mail td.words:is(.who, :has(> .from)) { min-width: 14em; }
 }
 /* Beside the menu in a smaller window, or in large text, the names give way so the row's end stays in sight. */
-@media screen and (min-width: 821px) and (max-width: 1240px) {
+@media screen and (min-width: 821px) and (max-width: 1340px) {
   table.mail td.words { min-width: 9.5em; }
   table.mail td.words:is(.who, :has(> .from)) { min-width: 11.5em; }
   table.mail td.words.long { min-width: 12em; }
@@ -1037,7 +1037,8 @@ table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { widt
 /* Large text: the buttons take less, so a name and an address keep their words whole. */
 :root[data-text-size="larger"] table.bills th:nth-child(6) { width: 126px; }
 :root[data-text-size="larger"] table.bills .review-warning { white-space: normal; }
-table.bills .cost-code { overflow-wrap: anywhere; }
+/* A code too long for its column goes on in a second line, not over its edge. */
+table.bills .cost-code { white-space: normal; overflow-wrap: anywhere; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
 table.bills td:last-child form { display: inline-block; margin: 0 6px 4px 0; }
 table.bills td:last-child button { white-space: nowrap; }
@@ -1074,6 +1075,7 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
   table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: 118px; }
   table.bills th:nth-child(5) { width: 126px; } table.bills th:nth-child(6) { width: 112px; }
   table.bills .review-warning { white-space: normal; }
+  table.bills .cost-code { padding-inline: 3px; } /* 1100.6110.100 on one line */
 }
 @media screen and (min-width: 821px) and (max-width: 1100px) { table.mail.bills :is(th, td) { padding-inline: 6px; } }
 #bills-retainage table.bills { table-layout: auto; }
