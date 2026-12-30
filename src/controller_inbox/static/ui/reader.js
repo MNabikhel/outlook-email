@@ -1233,6 +1233,8 @@ export function draftReply(d, root) {
   // The keys are in the box either way: left on the button, what is typed next would be the list's keys (e is Done).
   text.focus({ preventScroll: true });
   if (!there) box.write();
+  // Clear of the button bar, which stays over the top of the pane.
+  box.style.scrollMarginTop = `${($(".rd-bar", root)?.offsetHeight || 0) + 8}px`;
   box.scrollIntoView({ block: "nearest", behavior: reducedMotion() ? "auto" : "smooth" });
 }
 

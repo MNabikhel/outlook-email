@@ -148,3 +148,21 @@ def test_back_from_a_file_opened_by_its_address_shows_its_email(site, page, way)
     page.locator(BACK[way]).first.click()
     page.wait_for_url(lambda url: "/app/mail/demo-inv-10482" in url and "/file/" not in url)
     page.wait_for_selector(".rd-tasks")
+
+
+# ---------- A reply and a file by one key ----------
+
+
+@pytest.mark.parametrize("size", ["normal", "larger"])
+def test_the_draft_opens_with_its_top_in_sight_in_a_small_window(site, page, size):
+    """At 200% zoom its first lines and its close button were behind the button bar."""
+    page.set_viewport_size({"width": 683, "height": 384})
+    page.goto(f"{site}/app/mail/demo-inv-10482-dup?in=today")
+    page.wait_for_selector("body.ready .rd-subject")
+    if size == "larger":
+        page.evaluate("document.documentElement.dataset.textSize = 'larger'")
+    page.get_by_role("button", name="Draft reply", exact=True).click()
+    page.wait_for_function("() => document.querySelector('.draft-text')?.value")
+    page.wait_for_timeout(900)  # a smooth scroll
+    top, bar = page.evaluate("() => [document.querySelector('.draft').getBoundingClientRect().top, document.querySelector('.rd-bar').getBoundingClientRect().bottom]")
+    assert bar <= top < bar + 60
