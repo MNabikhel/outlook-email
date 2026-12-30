@@ -201,7 +201,7 @@ def _stopped(exc: Exception, settings: Settings) -> int:
         kept.write_text(traceback.format_exc(), encoding="utf-8")
     except OSError:
         kept = None
-    said = trouble.said(exc, settings.data_dir)
+    said = trouble.said(exc, settings.data_dir) or trouble.folder_blocked(exc) or trouble.not_allowed(exc)
     print(f"\n{said}" if said else "\nSomething went wrong and CloseDesk had to stop. Your mail is safe. Open CloseDesk again.")
     if kept is not None:
         print(f"(For whoever helps you, the details are in {kept.resolve()})")
@@ -489,7 +489,7 @@ def _command(args, mark) -> int:
             print(exc)
             return 0
         except (sqlite3.Error, OSError) as exc:
-            said = trouble.said(exc, settings.data_dir)
+            said = trouble.said(exc, settings.data_dir) or trouble.folder_blocked(exc) or trouble.not_allowed(exc)
             if not said:
                 raise
             print(said)

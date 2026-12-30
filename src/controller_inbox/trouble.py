@@ -58,6 +58,17 @@ def said(exc: BaseException, folder: Path | None = None) -> str:
     return ""
 
 
+def not_allowed(exc: BaseException) -> str:
+    """What to say when the computer wouldn't let CloseDesk open or change a file (a folder set to read-only, security
+    software, another program that has it open), or "" when it is something else."""
+    if not isinstance(exc, PermissionError) or not exc.filename:
+        return ""
+    return (
+        f"CloseDesk wasn't allowed to open or change this file: {exc.filename}. Check that it and its folder aren't "
+        "read-only, that no other program has it open and that your security software isn't blocking CloseDesk."
+    )
+
+
 def disk_full(folder: Path) -> OSError | None:
     """The error to raise when the disk under ``folder`` is out of room, else None. For a failure that doesn't say so
     itself: Outlook writes a message's copy, and on a full disk only says that the operation failed."""

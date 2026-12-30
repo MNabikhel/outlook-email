@@ -83,6 +83,7 @@ def ingest_folder(
     busy = _still_copying([file for path, sidecars in batches for file in (path, *sidecars)])
     sample_checked = False
     stopped = ""
+    blocked: list[str] = []  # why CloseDesk couldn't keep a message's files, one for each message
     for index, (path, sidecars) in enumerate(batches, start=1):
         if should_stop and should_stop():
             stopped = _stopped_said(len(batches) - index + 1, "You clicked Stop.")
@@ -129,10 +130,15 @@ def ingest_folder(
             write_extracted(settings, raw)
             with long_scans.stopped_by(should_stop):
                 record = process_message(raw, store, settings, now=now)
-        except PermissionError:
-            # Windows: another program (Outlook, Explorer's copy) still holds the file open.
-            log.info("%s is in use; it will be read on the next run", path)
-            report["waiting"].append(path.name)
+        except PermissionError as exc:
+            if _closedesks_own(exc, settings):
+                # A file CloseDesk writes itself: nothing is being copied, and it says so until someone puts it right.
+                log.warning("Couldn't keep what %s holds", path.name, exc_info=True)
+                blocked.append(trouble.not_allowed(exc))
+            else:
+                # Windows: another program (Outlook, Explorer's copy) still holds the file open.
+                log.info("%s is in use; it will be read on the next run", path)
+                report["waiting"].append(path.name)
             if cleared:
                 sample_checked = restore_sample(store, settings, report, now)
             continue
@@ -163,12 +169,23 @@ def ingest_folder(
         else:
             report["already_read"] += 1
     reading.end(whole=not stopped)
-    report["left"] = " ".join(filter(None, [stopped, left_said(alone, report["waiting"][len(alone):])]))
+    kept_out = _stopped_said(len(blocked), blocked[0]) if blocked else ""
+    report["left"] = " ".join(filter(None, [kept_out, stopped, left_said(alone, report["waiting"][len(alone):])]))
     if not stopped:
         stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
         # Not ``last_sync_at``: that is the Graph cursor, and a folder import must not move it.
         store.set_state("last_folder_ingest", stamp)
     return records
+
+
+def _closedesks_own(exc: PermissionError, settings: Settings) -> bool:
+    """Whether what was refused is a file CloseDesk keeps for itself, not one in the drop folder."""
+    if not exc.filename:
+        return False
+    refused = Path(exc.filename)
+    if any(refused.is_relative_to(folder) for folder in (settings.inbox_incoming, settings.inbox_attachments)):
+        return False  # also when a settings file puts the drop folder inside the data folder
+    return any(refused.is_relative_to(folder) for folder in (settings.inbox_extracted, settings.data_dir))
 
 
 # Files of this size are read after the others: a long scan, or something damaged.
