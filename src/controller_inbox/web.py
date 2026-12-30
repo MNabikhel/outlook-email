@@ -42,7 +42,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
+    agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, first_setup, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
     on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
@@ -688,7 +688,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             sort_offer=services.sort_offer(store, job.snapshot()),
             model_tip=model_choice.recommendation(settings, store),
             not_read=services.not_read(store, settings),
+            setup=first_setup.reminder(store, settings, model_ready=check_model(settings).active, working=job.snapshot()["state"] == "running"),
         )
+
+    @app.post("/setup/close")
+    def setup_close():
+        """Today stops mentioning the first set-up (Settings still has it)."""
+        first_setup.close(store, settings)
+        return RedirectResponse("/", status_code=303)
 
     @app.post("/sort-again")
     def sort_mail_again(answer: str = Form("")):

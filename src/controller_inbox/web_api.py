@@ -1462,13 +1462,15 @@ def register_workspace(
         real = store.real_mail_count()
         answers = first_setup.state(store)
         model = first_setup.model_now(settings)
+        waiting, mark = first_setup.waiting(settings)
         return {
             "whose": first_setup.whose(store, settings),
             "answers": {step: answers[step] for step in ("calendar", "model")},
             "left": first_setup.left(store, settings, model_ready=model["state"] == "ready"),
             "emails": counts["emails"],
             "own": real,
-            "waiting": first_setup.waiting(settings),
+            "waiting": waiting,
+            "waiting_mark": mark,
             "drop_folder": str(settings.inbox_incoming),
             "copies": first_setup.copies(store),
             "outlook": first_setup.outlook_now(store, running=snapshot if snapshot["state"] == "running" else None),
@@ -1507,7 +1509,7 @@ def register_workspace(
             if len(data) > first_setup.MAX_MESSAGE_BYTES:
                 break
         try:
-            path = await run_in_threadpool(first_setup.add_mail, settings, name, bytes(data))
+            path = await run_in_threadpool(first_setup.add_mail, settings, name, data)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from None
         return {"ok": True, "file": path.name}

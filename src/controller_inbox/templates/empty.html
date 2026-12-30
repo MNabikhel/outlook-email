@@ -26,7 +26,7 @@
   import { createSetup } from "/static/ui/setup.js";
   import { postJSON } from "/static/ui/api.js";
 
-  const unread = JSON.stringify({{ not_read | tojson }});
+  let unread = null;
   const place = document.getElementById("first-setup");
   const setup = createSetup({
     home: "/",
@@ -36,7 +36,11 @@
     go: (url) => location.assign(url),
     job() {},
     // What couldn't be read is named by this page itself, over the set-up: another file, and it is loaded again.
-    looked: (now) => JSON.stringify(now.not_read) === unread || location.reload(),
+    looked(now, busy) {
+      const seen = JSON.stringify(now.not_read);
+      if (unread === null) unread = seen;
+      else if (seen !== unread && !busy) location.reload();
+    },
     async sample(button) {
       if (button.getAttribute("aria-disabled") === "true") return;
       button.setAttribute("aria-disabled", "true");

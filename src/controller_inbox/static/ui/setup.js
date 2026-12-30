@@ -14,6 +14,8 @@ const LOOK_MS = 1500; // while something is under way
 const QUIET_MS = 3000;
 const HIDDEN_MS = 15000;
 const MAIL_FILE = /\.(msg|eml)$/i;
+const MAX_BYTES = 150_000_000; // as first_setup.MAX_MESSAGE_BYTES
+const GOING_MS = 2000; // how long "Opening Today" shows, so that the page doesn't change under a hand
 const MODEL_BUSY = ["starting", "downloading", "loading"];
 // The stages of a run that bring mail in; after them it is read more closely, and Today has it already.
 const BRINGS_MAIL = ["starting", "updating", "waiting", "outlook", "importing"];
@@ -64,12 +66,14 @@ export function createSetup(ctx) {
   let again = ""; // a step put off, or finished, that was opened again
   let doing = ""; // what was pressed and isn't answered yet: its button says so
   let current = ""; // the step that is open
-  let finished = null; // whether all was answered when this page opened: then it doesn't move on by itself
+  let finished = null; // whether all was answered when this page opened: it doesn't move on by itself until something is pressed
   let from = null; // where the count stood when it was first seen, to say how long is left
   let adding = null; // files being added: { done, total }
+  let lot = []; // those files
+  let leaving = 0; // since when all is answered: Today opens after a moment
   const absent = new Set(); // addresses this CloseDesk doesn't have
   const said = {}; // by step: { text, tone }, what the last press came to
-  const seen = { waiting: 0, read: 0 }; // the emails in the drop folder at the last look, and when they were last read
+  const seen = { mark: "", read: "" }; // the emails in the drop folder at the last look, and when they were last read
 
   /* ---------- Looking ---------- */
 
@@ -95,7 +99,7 @@ export function createSetup(ctx) {
       if (!live || mine !== asking) return;
       now = { setup, outlook, model };
       delete said.all;
-      if (ctx.looked) ctx.looked(setup);
+      if (ctx.looked) ctx.looked(setup, Boolean(adding || doing));
       draw();
       if (leave()) return;
       await readDropped();
@@ -114,22 +118,29 @@ export function createSetup(ctx) {
   function leave() {
     const all = Boolean(now.setup.own) && stepsOf(now, again).every((step) => step.state !== "open");
     if (finished === null) finished = all;
-    if (!all) finished = false;
-    if (!all || finished || doing || adding || node.querySelector(".su-more[open]")) return false;
+    // What went wrong (an email that wasn't added, say) stays to be read: Open Today is there.
+    if (!all || finished || doing || adding || (said.mail && said.mail.tone === "error") || node.querySelector(".su-more[open]")) {
+      leaving = 0;
+      return false;
+    }
+    if (!leaving) {
+      leaving = Date.now();
+      draw(); // says so first
+    }
+    if (Date.now() - leaving < GOING_MS) return false;
+    leaving = 0;
     stop();
     ctx.go(ctx.home);
     return true;
   }
 
-  /** Emails put into the drop folder are read without being asked, once their number stands still. */
+  /** Emails put into the drop folder are read without being asked, once they stand still (none is still being copied in). */
   async function readDropped() {
-    const { waiting, job } = now.setup;
-    const settled = waiting && waiting === seen.waiting;
-    seen.waiting = waiting;
-    if (!waiting) seen.read = 0;
-    if (!settled || waiting === seen.read || job.state === "running" || adding || doing) return;
-    seen.read = waiting;
-    await process();
+    const { waiting, waiting_mark: mark, job } = now.setup;
+    const settled = waiting && mark === seen.mark;
+    seen.mark = mark;
+    if (!settled || mark === seen.read || job.state === "running" || adding || doing) return;
+    if (await process()) seen.read = mark;
   }
 
   async function process() {
@@ -138,6 +149,7 @@ export function createSetup(ctx) {
       now.setup.job = { ...reply.job, stage_label: "Reading files" };
       ctx.job(reply.job);
     }
+    return reply.started; // not while something else is at it: then they are read after it
   }
 
   /* ---------- Doing ---------- */
@@ -145,6 +157,7 @@ export function createSetup(ctx) {
   /** Press something: its button is busy until it is answered, and what went wrong is said in its step. */
   async function press(step, name, work) {
     if (doing) return;
+    finished = false;
     doing = name;
     delete said[step];
     draw();
@@ -187,6 +200,7 @@ export function createSetup(ctx) {
         // With the mail still on its way, the meetings come after it by themselves.
         if (now.setup.job.state !== "running") await postJSON("/api/outlook/sync").catch(() => null);
       });
+      if (now.setup.answers.calendar !== "yes") await postJSON("/api/setup", { step: "calendar", answer: "yes" });
       again = "";
     });
 
@@ -204,6 +218,7 @@ export function createSetup(ctx) {
     });
 
   function reopen(step) {
+    finished = false;
     again = step;
     draw();
     focusStep(step);
@@ -225,19 +240,26 @@ export function createSetup(ctx) {
 
   /** Emails dropped on the page or chosen: each goes into the drop folder, then they are read together. */
   async function add(files) {
-    if (adding || doing) return;
+    finished = false;
+    if (adding) {
+      lot.push(...files); // dropped while others are on their way: after them
+      adding.total = lot.length;
+      return draw();
+    }
     if (!files.length) {
       said.mail = { text: "That brought no file with it. Save the emails to a folder first, then choose them here.", tone: "error" };
       return draw();
     }
     const refused = [];
     delete said.mail;
-    adding = { done: 0, total: files.length };
+    lot = [...files];
+    adding = { done: 0, total: lot.length };
     let went = 0;
-    for (const file of files) {
+    for (const file of lot) {
       draw();
       try {
         if (!MAIL_FILE.test(file.name)) throw new Error(`${file.name} isn't an email, so it wasn't added. Drop the email itself: a .msg or .eml file. Its attachments come with it.`);
+        if (file.size > MAX_BYTES) throw new Error(`${file.name} is over 150 MB, so it wasn't added here. Put it in the drop folder instead.`);
         await addOne(file);
         went += 1;
       } catch (error) {
@@ -303,11 +325,14 @@ export function createSetup(ctx) {
     if (adding) return bar("Adding your emails", (100 * adding.done) / adding.total, `${adding.done} of ${adding.total}.`);
     if (job.state !== "running") {
       from = null;
+      const { outlook, setup } = now;
+      if (outlook.state === "reading") return bar(outlook.said || "Copying your mail from Outlook.", outlook.percent, outlook.mail.read ? `${plural(outlook.mail.read, "email")} so far.` : "This can take a few minutes.");
+      if (outlook.mail.on && setup.waiting && !setup.own) return bar("Reading your mail", null);
       return null;
     }
     const counted = job.total > 1;
     if (!counted || !from || from.stage !== job.stage || job.done < from.done) from = { stage: job.stage, done: job.done, at: Date.now() };
-    const what = { outlook: "Copying your mail from Outlook", importing: "Reading your mail" }[job.stage] || job.stage_label || "Working";
+    const what = { outlook: "Copying your mail from Outlook", importing: "Reading your mail" }[job.stage] || "Reading your mail";
     return bar(what, counted ? (100 * job.done) / job.total : null, counted ? `${job.done} of ${job.total}. ${timeLeft(from, job.done, job.total, Date.now())}` : "");
   }
 
@@ -321,7 +346,8 @@ export function createSetup(ctx) {
         progress || h("p", null, nothing ? "Outlook is connected, and no mail was found there yet." : `${plural(setup.own, "email is", "emails are")} in.`),
         outlook.mail.on ? h("p", { class: "su-quiet" }, `CloseDesk copies ${setup.copies}. `, link(`${ctx.settings}#set-outlook`, "Other folders, or further back")) : null,
         words("mail"),
-        outlook.mail.on ? null : more("Add more mail", ways()),
+        nothing ? more("Add emails yourself", ways()) : outlook.mail.on ? null : more("Add more mail", ways()),
+        nothing ? sample() : null,
       ];
     }
     if (progress) return [progress, words("mail")];
@@ -331,7 +357,7 @@ export function createSetup(ctx) {
         outlook.state === "closed" && outlook.said ? h("p", null, outlook.said) : null,
         h("ul", { class: "su-list" },
           h("li", null, h("b", null, "It only reads."), " Nothing in Outlook is changed, moved, marked read, deleted or sent."),
-          h("li", null, "Mail you delete in Outlook goes from CloseDesk too."),
+          h("li", null, "Mail you delete in Outlook is removed from CloseDesk too."),
           h("li", null, "If Outlook asks whether to allow access, choose ", h("b", null, "Allow"), ".")),
         words("mail"),
         buttons(button("connect", outlook.action.label, () => outlookAction(outlook.action), { main: true, busy: "Connecting…" })),
@@ -383,7 +409,7 @@ export function createSetup(ctx) {
 
   function modelBody(state) {
     const { model } = now;
-    if (state === "done") return [h("p", null, model.said || "It is ready.", model.model ? h("span", { class: "su-quiet" }, ` ${model.model}`) : null)];
+    if (state === "done") return [h("p", null, model.said || "It is ready.", model.model && !(model.said || "").includes(model.model) ? h("span", { class: "su-quiet" }, ` ${model.model}`) : null)];
     if (state === "later") return [laterLine("model", "Mail is sorted, searched and checked for fraud without it.")];
     if (state === "busy")
       return [
@@ -466,7 +492,7 @@ export function createSetup(ctx) {
 
   function drawEnd(steps, next) {
     const { setup } = now;
-    const text = next ? "" : setup.own ? "That is all. Everything here can be changed in Settings." : "That is all. Today opens by itself as soon as your first email is in.";
+    const text = next ? "" : leaving ? `That is all. Opening Today…${steps.some((step) => step.id === "model" && step.state === "busy") ? " The model carries on by itself." : ""}` : setup.own ? "That is all. Everything here can be changed in Settings." : "That is all. Today opens by itself as soon as your first email is in.";
     keep(end, JSON.stringify([text, setup.emails > 0, said.all, Boolean(next)]), () => [
       text ? h("p", { role: "status" }, text) : null,
       words("all"),

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -84,7 +86,7 @@ def test_someone_with_outlook_connected_is_left_alone_with_no_mail_yet(store, se
 def test_today_says_quietly_what_is_left_until_told_not_to(api, store, settings, a_model_could):
     load_sample(store, settings)
     said = api.get("/api/state").json()["setup"]
-    assert said == {"left": ["mail", "model"], "said": "Still to set up, when it suits you: your own mail and the local model."}
+    assert said == {"left": ["mail", "model"], "said": "This is invented sample mail, on the sample's own day. Still to set up, when it suits you: your own mail and the local model."}
     before = api.get("/api/state").json()["version"]
     api.post("/api/setup", json={"step": "model", "answer": "later"})
     after = api.get("/api/state").json()
@@ -102,6 +104,25 @@ def test_the_first_today_says_more_is_coming_and_never_again(store, settings):
     run_overnight(store, settings)
     assert said(True) == {"left": [], "said": first_setup.READING}
     assert said(False) is None and said(True) is None  # read once to its end: not said each morning
+
+
+def test_the_classic_today_on_the_sample_leads_to_your_own_mail(api, store, settings):
+    load_sample(store, settings)
+    page = api.get("/").text
+    assert "invented sample mail" in page and 'href="/app/setup"' in page
+    _drop(settings)
+    run_overnight(store, settings)
+    assert "invented sample mail" not in api.get("/").text
+
+
+def test_the_classic_today_has_the_quiet_line_and_puts_it_away(api, store, settings, a_model_could):
+    api.get("/api/setup")
+    _drop(settings)
+    run_overnight(store, settings)
+    page = api.get("/").text
+    assert "Still to set up, when it suits you: the local model." in page and 'href="/app/setup"' in page
+    assert "Still to set up" not in api.post("/setup/close").text
+    assert 'href="/app/setup"' in api.get("/settings").text
 
 
 def test_with_everything_answered_today_says_nothing(api, store, settings):
@@ -136,6 +157,38 @@ def test_what_isnt_an_email_is_refused_in_words(api, settings, name, data, said)
     reply = api.post("/api/setup/mail", params={"name": name}, content=data)
     assert reply.status_code == 400 and said in reply.json()["detail"]
     assert not [path for path in settings.inbox_incoming.iterdir() if path.name != ".gitkeep"]
+
+
+@pytest.mark.parametrize("subject", ["Re: Q3 accrual " * 20, "\u8acb\u6c42\u66f8" * 60])
+def test_an_email_with_a_very_long_name_is_still_an_email(api, store, settings, subject):
+    for _ in range(2):
+        assert api.post("/api/setup/mail", params={"name": f"{subject}.eml"}, content=MAIL.encode()).status_code == 200
+    kept = list(settings.inbox_incoming.glob("*.eml"))
+    assert len(kept) == 2 and api.get("/api/setup").json()["waiting"] == 2
+
+
+def test_two_answers_at_once_are_both_kept(store, settings):
+    first_setup.whose(store, settings)
+    for _ in range(40):
+        first_setup.answer(store, settings, "calendar", "")
+        first_setup.answer(store, settings, "model", "")
+        both = [threading.Thread(target=first_setup.answer, args=(store, settings, step, "later")) for step in ("calendar", "model")]
+        for one in both:
+            one.start()
+        for one in both:
+            one.join()
+        kept = first_setup.state(store)
+        assert (kept["calendar"], kept["model"]) == ("later", "later")
+
+
+def test_a_file_that_grows_in_the_drop_folder_is_told_apart(api, settings):
+    mark = lambda: api.get("/api/setup").json()["waiting_mark"]  # noqa: E731
+    empty = mark()
+    file = settings.inbox_incoming / "big.eml"
+    file.write_text("half")
+    half = mark()
+    file.write_text("half and the rest")
+    assert len({empty, half, mark()}) == 3 and mark() == mark()
 
 
 def test_an_email_too_large_is_refused(api, settings, monkeypatch):

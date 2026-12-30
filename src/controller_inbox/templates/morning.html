@@ -41,6 +41,13 @@
 {% block heading %}Today{% endblock %}
 {% block body %}
 {% include "_job.html" %}
+{% if setup and not is_sample %}
+{# Someone new: their first mail is still being read, or what is left of the first set-up (first_setup.reminder). #}
+<div class="sort-offer" id="setup-line">
+  <p>{{ setup.said }}</p>
+  {% if setup.left %}<form method="post" action="/setup/close" class="inline"><a href="/app/setup">Go on with the set-up</a> <button type="submit" class="ghost">Don't remind me</button></form>{% endif %}
+</div>
+{% endif %}
 <section class="today-head">
   <div>
     <p class="headline">{{ day.lead }}</p>

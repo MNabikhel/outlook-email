@@ -9,6 +9,7 @@ import re
 import pytest
 
 from controller_inbox import first_setup, outlook_desktop, web
+from controller_inbox.cli import load_sample
 from controller_inbox.overnight import run_overnight
 from liveserver import chromium_path, serving
 from test_first_screen import MAIL, _drop
@@ -82,10 +83,19 @@ def test_three_yeses_and_today_opens_by_itself(page, there, url, store, settings
     page.get_by_text("Today opens by itself").wait_for()
     # Agreeing to the mail never agrees to the calendar with it.
     assert there.sent == [("outlook", {"do": "connect", "calendar": False}), ("outlook", {"do": "calendar_on"}), ("model", {"do": "download"})]
+    assert first_setup.state(store)["calendar"] == "yes"  # said once: never listed as left
     _drop(settings)
     run_overnight(store, settings)
     page.get_by_text("June accrual").first.wait_for()
     assert page.locator(".setup").count() == 0
+
+
+def test_while_outlook_is_copied_the_page_says_how_far_never_none(page, there, url):  # noqa: F811
+    there.outlook.update(state="reading", said="Copying your mail.", action=None, percent=30, mail={"on": True, "read": 12})
+    page.goto(url + "/app")
+    page.get_by_role("progressbar", name="Copying your mail.").wait_for()
+    said = _step(page, "mail").inner_text()
+    assert "12 emails so far" in said and "0 emails" not in said and "no mail was found" not in said
 
 
 def test_only_one_step_is_open_at_a_time(page, there, url):  # noqa: F811
@@ -126,6 +136,80 @@ def test_a_file_that_cant_be_read_is_named_and_not_read_over_and_over(page, url,
     _drop(settings, "bad.msg", "not a message")
     page.locator(".not-read", has_text="bad.msg").wait_for()
     assert page.locator(".su-step.open").count() == 1
+
+
+def test_a_file_copied_in_slowly_is_read_once_it_is_whole(page, url, store, settings):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-drop").wait_for()
+    file = settings.inbox_incoming / "slow.eml"
+    with file.open("w") as copy:
+        for part in range(0, len(MAIL), len(MAIL) // 30):  # over 9 seconds: looked at several times part way
+            copy.write(MAIL[part : part + len(MAIL) // 30])
+            copy.flush()
+            page.wait_for_timeout(300)
+    page.get_by_text("June accrual").first.wait_for()
+    assert store.real_mail_count() == 1
+
+
+DROP = """(files) => { const d = new DataTransfer(); for (const [name, text] of files) d.items.add(new File([text], name));
+  document.querySelector('.setup').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: d})); }"""
+
+
+def test_emails_dropped_while_others_are_added_are_added_too(page, url, store):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-drop").wait_for()
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if "/api/setup/mail" in request.url else None)
+    page.evaluate(DROP, [["one.eml", MAIL]])
+    page.evaluate(DROP, [["two.eml", MAIL.replace("Subject: ", "Subject: Second ").replace("Message-ID: <", "Message-ID: <second-")]])
+    page.get_by_text("June accrual").first.wait_for()
+    assert len(sent) == 2
+
+
+def test_what_wasnt_added_stays_to_be_read(page, url, store):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-drop").wait_for()
+    page.evaluate(DROP, [["dana.eml", MAIL], ["budget.xlsx", "x"]])
+    page.get_by_text("1 email is in.").wait_for()
+    page.wait_for_timeout(3500)
+    assert page.get_by_text("budget.xlsx isn't an email").is_visible()
+    page.get_by_role("link", name="Open Today").click()
+    page.locator(".today-overview").wait_for()
+
+
+def test_the_classic_page_with_a_file_that_cant_be_read_stands_still(page, url, store, settings):  # noqa: F811
+    _drop(settings, "bad.msg", "not a message")
+    run_overnight(store, settings)
+    loads = []
+    page.on("load", lambda _: loads.append(1))
+    page.goto(url + "/")
+    page.locator(".su-drop").wait_for()
+    page.wait_for_timeout(3000)
+    assert len(loads) == 1 and "bad.msg" in page.inner_text("body")
+
+
+def test_a_model_that_comes_and_goes_moves_nobody(page, there, url, store, settings):  # noqa: F811
+    _drop(settings)
+    run_overnight(store, settings)
+    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 1}, calendar={"on": True, "said": ""})
+    there.model.update(state="ready", action=None)
+    page.goto(url + "/app/setup")
+    page.get_by_text("Everything here can be changed in Settings").wait_for()
+    there.model.update(state="no_model", action={"id": "start", "label": "Load it"})
+    page.get_by_role("button", name="Load it").wait_for()
+    there.model.update(state="ready", action=None)
+    page.get_by_text("Everything here can be changed in Settings").wait_for()
+    page.wait_for_timeout(2500)
+    assert page.url.endswith("/app/setup")
+
+
+def test_outlook_with_no_mail_in_it_still_leaves_the_other_ways(page, there, url):  # noqa: F811
+    there.outlook.update(state="connected", action=None, mail={"on": True, "read": 0})
+    page.goto(url + "/app")
+    page.get_by_text("no mail was found there yet").wait_for()
+    page.get_by_text("Add emails yourself").click()
+    page.locator(".su-drop").wait_for()
+    assert page.get_by_role("button", name="Load sample mailbox").is_visible()
 
 
 def test_not_now_goes_on_and_is_not_asked_again(page, there, url):  # noqa: F811
@@ -178,6 +262,25 @@ def test_from_the_sample_today_leads_back_and_can_be_told_to_stop(page, url, sto
     page.reload()
     page.locator(".today-overview").wait_for()
     assert page.locator("#setup-line").count() == 0
+
+
+def test_process_new_mail_with_none_there_leads_to_how_mail_gets_in(page, url, store, settings):  # noqa: F811
+    _drop(settings)
+    run_overnight(store, settings)
+    page.goto(url + "/app")
+    page.locator(".today-overview").wait_for()
+    page.locator("#process-btn").click()
+    page.locator(".toast", has_text="No new files.").get_by_role("button", name="How to add mail").click()
+    page.get_by_text("Add more mail").click()
+    page.locator(".su-drop").wait_for()
+
+
+def test_the_sample_label_leads_to_your_own_mail(page, url, store, settings):  # noqa: F811
+    load_sample(store, settings)
+    first_setup.close(store, settings)  # with the line put away, too
+    page.goto(url + "/app")
+    page.get_by_role("link", name="sample mailbox").click()
+    page.get_by_text("What you see now is sample mail").wait_for()
 
 
 def test_opened_from_settings_with_all_done_it_stays(page, url, store, settings):  # noqa: F811

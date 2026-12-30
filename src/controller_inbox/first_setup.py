@@ -12,12 +12,14 @@ rest of CloseDesk already does (web_api.py, services.py).
 
 from __future__ import annotations
 
+import hashlib
 import json
+import threading
 from pathlib import Path
 
 from controller_inbox import outlook_desktop, outlook_sync
 from controller_inbox.config import Settings
-from controller_inbox.folder_mail import MESSAGE_SUFFIXES, SKIP_NAMES, safe_filename
+from controller_inbox.folder_mail import MAX_NAME_BYTES, MAX_NAME_CHARS, MESSAGE_SUFFIXES, SKIP_NAMES, safe_filename
 from controller_inbox.local_llm import check_model
 from controller_inbox.store import Store
 
@@ -32,6 +34,15 @@ NOT_MAIL = (
 TOO_LARGE = "{name} is over 150 MB, so it wasn't added here. Put it in the drop folder instead."
 READING = "CloseDesk is still reading your first mail. More comes onto this page by itself until it is done."
 EMPTY = "{name} is empty: nothing was saved in it. Save it from Outlook again, then add the new copy."
+
+
+# Two windows can answer at the same moment: each answer is put with the others, not over them.
+_keeping = threading.Lock()
+
+
+def _keep(store: Store, **said) -> None:
+    with _keeping:
+        store.set_state(KEY, json.dumps({**state(store), **said}))
 
 
 def state(store: Store) -> dict:
@@ -57,7 +68,7 @@ def whose(store: Store, settings: Settings) -> str:
     if not kept["whose"]:
         used = store.real_mail_count() or outlook_sync.routes(store, settings)
         kept["whose"] = "before" if used else "new"
-        store.set_state(KEY, json.dumps(kept))
+        _keep(store, whose=kept["whose"])
     return kept["whose"]
 
 
@@ -66,13 +77,13 @@ def answer(store: Store, settings: Settings, step: str, said: str) -> None:
     if step not in STEPS[1:] or said not in ANSWERS:
         raise ValueError("Choose one of the steps of the set-up.")
     whose(store, settings)
-    store.set_state(KEY, json.dumps({**state(store), step: said}))
+    _keep(store, **{step: said})
 
 
 def close(store: Store, settings: Settings) -> None:
     """Today stops mentioning the set-up. Settings still has it."""
     whose(store, settings)
-    store.set_state(KEY, json.dumps({**state(store), "closed": True}))
+    _keep(store, closed=True)
 
 
 def left(store: Store, settings: Settings, *, model_ready: bool | None = None) -> list[str]:
@@ -100,7 +111,7 @@ def reminder(store: Store, settings: Settings, *, model_ready: bool, working: bo
     if not kept["read"] and store.real_mail_count():
         if working:
             return {"left": [], "said": READING}
-        store.set_state(KEY, json.dumps({**kept, "read": True}))  # said for the first mail only, not each morning
+        _keep(store, read=True)  # said for the first mail only, not each morning
     if kept["closed"]:
         return None
     steps = left(store, settings, model_ready=model_ready)
@@ -109,21 +120,25 @@ def reminder(store: Store, settings: Settings, *, model_ready: bool, working: bo
     named = {"mail": "your own mail", "calendar": "your calendar", "model": "the local model"}
     words = [named[step] for step in steps]
     said = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
-    return {"left": steps, "said": f"Still to set up, when it suits you: {said}."}
+    sample = "This is invented sample mail, on the sample's own day. " if store.only_sample() else ""
+    return {"left": steps, "said": f"{sample}Still to set up, when it suits you: {said}."}
 
 
-def waiting(settings: Settings) -> int:
-    """How many emails lie in the drop folder, not read yet."""
+def waiting(settings: Settings) -> tuple[int, str]:
+    """How many emails lie in the drop folder, not read yet, and a mark that changes when one comes, goes or grows: the
+    page has them read once it stands still, not while one is still being copied in."""
+    found = []
     try:
-        return sum(
-            1 for path in settings.inbox_incoming.iterdir()
-            if path.suffix.lower() in MESSAGE_SUFFIXES and path.name.lower() not in SKIP_NAMES
-        )
+        for path in settings.inbox_incoming.iterdir():
+            if path.suffix.lower() in MESSAGE_SUFFIXES and path.name.lower() not in SKIP_NAMES:
+                stat = path.stat()
+                found.append((path.name, stat.st_size, stat.st_mtime_ns))
     except OSError:
-        return 0
+        pass  # one went while they were counted: the next look counts again
+    return len(found), hashlib.sha256(repr(sorted(found)).encode()).hexdigest()[:12]
 
 
-def add_mail(settings: Settings, name: str, data: bytes) -> Path:
+def add_mail(settings: Settings, name: str, data: bytes | bytearray) -> Path:
     """Put an email dropped on the page into the drop folder, as if it had been dragged there: read, filed and named in
     the same way, and never over another file. ValueError, in words, for what isn't an email."""
     shown = (name or "file").replace("\\", "/").rsplit("/", 1)[-1]
@@ -134,7 +149,10 @@ def add_mail(settings: Settings, name: str, data: bytes) -> Path:
     if not data:
         raise ValueError(EMPTY.format(name=shown))
     settings.inbox_incoming.mkdir(parents=True, exist_ok=True)
-    wanted = Path(safe_filename(shown))
+    # Outlook names a file after its subject, so long ones are common: cut before the ending, with room for " (2)".
+    suffix = Path(shown).suffix
+    stem = Path(shown).stem[: MAX_NAME_CHARS - len(suffix) - 7].encode("utf-8", "ignore")[: MAX_NAME_BYTES - len(suffix) - 7]
+    wanted = Path(safe_filename(stem.decode("utf-8", "ignore").rstrip(" .") + suffix))
     for number in range(1, 10_000):
         path = settings.inbox_incoming / (wanted.name if number == 1 else f"{wanted.stem} ({number}){wanted.suffix}")
         try:

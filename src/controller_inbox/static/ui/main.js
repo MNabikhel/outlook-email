@@ -259,7 +259,7 @@ function renderTop() {
     $("#top-date"),
     h("b", null, meta.today_long),
     h("span", { class: "muted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
-    meta.is_sample ? h("span", { class: "chip faint sample" }, "sample mailbox") : null
+    meta.is_sample ? h("a", { class: "chip faint sample", href: "/app/setup", dataset: { nav: "" }, title: "Invented mail, on its own day. Click to use your own." }, "sample mailbox") : null
   );
   // A newer CloseDesk is ready: a small link to Settings, where its Update button is ("Update…" where the top bar is
   // tight: heard whole all the same).
@@ -2706,7 +2706,10 @@ function finished(job) {
   const stopped = result.model && result.model_note ? ` ${result.model_note}` : "";
   const failed = (result.failed_files || []).length;
   const wrong = Boolean((load && load.failed) || stopped || cloud);
-  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted ? 12000 : 6000 });
+  // Nothing was there to read, and no Outlook brings any: where mail goes, for someone who doesn't know yet.
+  const nowhere = result.ingested === 0 && !already && !left && !brought && !synced && !cloud && S.route && S.route.view !== "setup" && !firstPage(S.route);
+  const how = nowhere ? { action: "How to add mail", onAction: () => navigate("/app/setup") } : {};
+  if (!failed) return toast(`${processed}${synced}${cloud}${loaded}${stopped}`, { tone: wrong ? "error" : "ok", ms: load || wrong || left || halted || nowhere ? 12000 : 6000, ...how });
   // A file that can't be read is moved aside, not retried: which, and Today says why and what to do.
   toast(`${processed}${synced}${cloud}${loaded}${stopped} ${failed === 1 ? `${result.failed_files[0].file} couldn't be read` : `${failed} files couldn't be read`}: Today says what to do.`, { tone: "error", ms: 12000 });
 }
