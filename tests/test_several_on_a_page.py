@@ -122,6 +122,20 @@ def test_a_second_invoice_whose_figures_happen_to_subtract_is_still_a_bill(store
     assert {bill["invoice"]: bill["amount"] for bill in _shown(store, settings)} == {"5120": float(sum(first)), "5121": float(sum(second))}
 
 
+def test_two_invoices_for_the_same_sum_are_two_bills(store: Store, settings: Settings):
+    text = "Acme Co\nINVOICE 5120\nDate: 12/01/2026\nRent: $1,000.00\nTotal due: $1,000.00\nINVOICE 5121\nDate: 12/08/2026\nRent: $1,000.00\nTotal due: $1,000.00"
+    _put(settings, "both", "Invoices", "Please see the attached.", files=(("both.txt", ("text", "plain"), text.encode()),))
+    ingest_folder(store, settings, now=NOW)
+    assert {bill["invoice"]: bill["amount"] for bill in _shown(store, settings)} == {"5120": 1000.0, "5121": 1000.0}
+
+
+def test_the_invoice_that_one_replaces_is_no_second_bill(store: Store, settings: Settings):
+    text = "Acme Co\nINVOICE 5120\nDate: 12/01/2026\nTotal due: $1,000.00\nThis invoice replaces:\nInvoice # 5100\nInvoice date: 11/02/2026\nTotal: $1,000.00"
+    _put(settings, "one", "Invoice 5120", "Please see the attached.", files=(("one.txt", ("text", "plain"), text.encode()),))
+    ingest_folder(store, settings, now=NOW)
+    assert [(bill["invoice"], bill["amount"]) for bill in _shown(store, settings)] == [("5120", 1000.0)]
+
+
 @pytest.mark.parametrize("over, figure", [("Less credit memo:", "Total: $100.00"), ("Credits applied:", "Amount: -$100.00"), ("Credits:", "Amount: ($100.00)"), ("Less invoice:", "Total: $100.00")])
 def test_an_invoice_that_is_taken_off_is_no_bill(store: Store, settings: Settings, over: str, figure: str):
     text = f"Acme Co\nINVOICE 5120\nDate: 12/01/2026\nTotal: $1,350.00\n{over}\nInvoice # 5100\n{figure}\nAmount due: $1,250.00"

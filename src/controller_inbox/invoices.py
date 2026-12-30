@@ -1059,11 +1059,27 @@ def _by_heading(text: str, received: date) -> tuple[tuple[ExtractedFields, str],
             return ()
         found.append((replace(own, payable=amount), piece.text))
     amounts = [own.payable for own, _words in found]
-    if len(found) < 2 or _comes_to_all(found[-1][0], amounts[:-1]):
+    if len(found) < 2:
+        return ()
+    if not _two_alike(found, received) and _comes_to_all(found[-1][0], amounts[:-1]):
         return ()
     if _backs_up(found[0][0], amounts):
         return ()
     return tuple(found)
+
+
+# The line over the number of the invoice this one was made in place of.
+_IN_PLACE_OF = when_used(r"(?i)\b(?:replac|supersed|correct|cancel|void|amend)\w{0,12}\b")
+
+
+def _two_alike(found: list[tuple[ExtractedFields, str]], received: date) -> bool:
+    """Whether these are two bills for the same sum, as one month's rent and the next's: the second has a day of its own, and
+    isn't only named as the one the first was made in place of."""
+    if len(found) != 2 or found[0][0].payable != found[1][0].payable:
+        return False
+    (_first, before), (second, words) = found
+    over = before.rstrip().rpartition("\n")[2]
+    return invoice_date(words, received, second.invoice_numbers[0]) is not None and not (len(over) <= 80 and _IN_PLACE_OF.search(over))
 
 
 def _backs_up(first: ExtractedFields, amounts: list[float | None]) -> bool:
