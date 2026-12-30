@@ -17,14 +17,16 @@ from pathlib import Path
 from typing import Any, Iterable
 
 import httpx
-import msal
-import requests  # what MSAL signs in with
 
 from controller_inbox.clock import parse_stamp
 from controller_inbox.config import write_whole
 from controller_inbox.extract import html_to_text
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox import links
+from controller_inbox.patterns import module_when_used
+
+msal = module_when_used("msal")
+requests = module_when_used("requests")  # what MSAL signs in with
 
 
 GRAPH_BASE = "https://graph.microsoft.com/v1.0"

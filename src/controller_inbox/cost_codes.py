@@ -20,7 +20,7 @@ import re
 import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
-from functools import cached_property
+from functools import cached_property, lru_cache
 from pathlib import Path
 
 from controller_inbox import company
@@ -246,15 +246,44 @@ _cache: dict[tuple, Codebook] = {}
 _NOT_READ = {".xls", ".xlsb", ".ods", ".csv", ".tsv", ".numbers"}
 
 
-def load(settings) -> Codebook:
-    """Every code in the folder's workbooks. Read again only when a workbook changes, or when one couldn't be opened."""
-    folder = settings.cost_codes_folder
+def _in_folder(folder: Path) -> tuple[list[Path], list[Path], tuple | None]:
+    """The workbooks of the folder, the lists in it that aren't read, and what changes when one of them does (None while
+    one is being replaced)."""
     files = _workbooks(folder)
     others = sorted(path for path in folder.iterdir() if path.suffix.lower() in _NOT_READ and not path.name.startswith(("~$", "."))) if folder.is_dir() else []
     try:
-        stamp = tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in [*files, *others])
-    except OSError:  # one is being replaced
-        stamp = None
+        return files, others, tuple((str(path), path.stat().st_mtime_ns, path.stat().st_size) for path in [*files, *others])
+    except OSError:
+        return files, others, None
+
+
+NO_CODES_KEY = "cost_codes_none_in"
+
+
+def without_codes(store, settings) -> bool:
+    """Whether the workbooks were read and list no code yet. Remembered for the very files it was found in, as every start
+    asks: reading them again needs all of openpyxl, three hundred files to load before the first page."""
+    stamp = _in_folder(settings.cost_codes_folder)[2]
+    # And for the way they are read: an update may find codes where there were none.
+    mark = hashlib.sha256(repr(stamp).encode() + _this_file()).hexdigest()
+    if stamp is not None and store.get_state(NO_CODES_KEY) == mark:
+        return True
+    book = load(settings)
+    none = not book.codes and not book.failed
+    if none and stamp is not None and _in_folder(settings.cost_codes_folder)[2] == stamp:
+        store.set_state(NO_CODES_KEY, mark)
+    return none
+
+
+@lru_cache(maxsize=1)
+def _this_file() -> bytes:
+    return Path(__file__).read_bytes()
+
+
+def load(settings) -> Codebook:
+    """Every code in the folder's workbooks. Read again only when a workbook changes, or when one couldn't be opened."""
+    folder = settings.cost_codes_folder
+    files, others, stamp = _in_folder(folder)
     with _cache_lock:
         if stamp in _cache:
             return _cache[stamp]

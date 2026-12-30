@@ -29,6 +29,7 @@ _WRAPPED = when_used(r"(?m)^(?P<line>[^\n]{58,}[^\s.!?:;])[ \t]*\n(?=[ \t]*(?![-
 _REST = r"(?:[^.?!\n]|\.(?=\d))"
 
 
+@lru_cache(maxsize=16)  # one email is asked many things, each of the same words
 def unwrap(text: str) -> str:
     """The text with the line breaks a mail program put into its sentences taken out."""
     return _WRAPPED.sub(lambda match: match.group("line") + " ", text or "")
@@ -377,6 +378,8 @@ _IF_THEN_SEND = when_used(
 )
 
 
+# Asked of the same few sentences for how an email is filed, scored and what its tasks are: the last ones are kept.
+@lru_cache(maxsize=128)
 def asks_for_something(sentence: str) -> bool:
     """Whether a sentence asks the reader to do a piece of work: "please book the entry", "go ahead and post it", "I need
     the lease schedule". Not a courtesy ("please find attached", "if you have any questions, please call")."""
@@ -1219,6 +1222,8 @@ def _asks_when(part: str) -> bool:
                 or ("?" in part or re.search(_KNOW_IF, part, re.IGNORECASE)) and _ASKED_OF_A_NUMBER.search(part))
 
 
+# Asked several times of the email being read, and for each bill read of the vendor's mail that brought no file.
+@lru_cache(maxsize=32)
 def asks_when_paid(subject: str, own: str) -> bool:
     """Whether the email asks when an invoice will be paid, or if it has been: "When can we expect payment?", "Could you
     let me know the status of payment?", "any news on this one?" under "Invoice 2231"."""

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import errno
 import argparse
+import contextlib
 import csv
 import gc
 import io
@@ -567,9 +568,21 @@ def _open_database(*, look: bool = False) -> tuple[Settings, Store]:
 
     settings = load_settings()
     if look:
-        backups.look_at_start(settings)
+        # The pages are loaded beside it, which each waited on the other for. What goes wrong loading them is said where
+        # they are used.
+        loads = threading.Thread(target=_load_pages, name="load-pages", daemon=True)
+        loads.start()
+        try:
+            backups.look_at_start(settings)
+        finally:
+            loads.join()  # never two threads loading modules that load each other
     backups.opens(settings)
     return settings, Store(settings.db_path)
+
+
+def _load_pages() -> None:
+    with contextlib.suppress(Exception):
+        import controller_inbox.web  # noqa: F401
 
 
 class RealMail(RuntimeError):

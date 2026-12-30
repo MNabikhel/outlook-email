@@ -149,12 +149,22 @@ def _is_decimal(figure: str, code: str, says: tuple[set[str], set[str]]) -> bool
     return None
 
 
+def _may_name_one(text: str) -> bool:
+    """Whether a text has a piece of what ``_NAMES_ONE`` finds: every text is read through here, nearly none names such a
+    currency, and the pattern is tried at each of its letters. "nar" and "oman" are the parts of "dinar" and "Omani rial"
+    that a small letter is told by in every alphabet ("D\u0130NAR")."""
+    if any(code in text for code in THREE_DECIMALS):
+        return True
+    small = text.lower()
+    return "nar" in small or "oman" in small
+
+
 def with_thousandths(text: str) -> str:
     """The text with the sums that have three decimals written with ``POINT``, where their currency is one counted in
     thousandths: beside its code, and everywhere in a text that names no other currency. Where the mail's other sums don't
     say what the mark of "250.000" stands for, it is 250 dinars, and "250,000" thousands; an Iraqi one is
     thousands both ways."""
-    if not _NAMES_ONE.search(text):
+    if not _may_name_one(text) or not _NAMES_ONE.search(text):
         return text
     text = _IN_FULL.sub(lambda named: _CODE_OF[named.group(1).lower()], text)
     says = _marks_say(text)
@@ -205,9 +215,15 @@ def to_the_cent(text: str) -> str:
 def with_commas(text: str) -> str:
     """The text with a sum's apostrophes or spaces written as commas, where it is one sum for certain: "12'480.00" is
     12,480.00, not 480.00, and "Total $3 200 due" is 3,200, not 3. Sums in thousandths are written as such too."""
-    text = with_thousandths(text)
-    text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
-    return _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), _FRANCS.sub("CHF ", text))
+    text = with_thousandths(text)  # first: "KWD 1 250,500" is one sum as it stands
+    # Each only where the sign it needs is there at all: nearly no text has the last two, and every figure is read through here.
+    if "$" in text:
+        text = _NAMED_SPACED.sub(lambda found: found.group(1) + re.sub(r"\s", ",", found.group(2)), text)
+    if "Fr." in text:
+        text = _FRANCS.sub("CHF ", text)
+    if "'" in text or "\u2019" in text:
+        text = _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), text)
+    return text
 
 
 def parse_amount(text: str | None, *, decimal: str | None = None) -> Decimal | None:

@@ -15,7 +15,7 @@ import re
 import threading
 from datetime import date, datetime
 
-from controller_inbox import cost_codes, fraud, sort_again, vision
+from controller_inbox import cost_codes, fraud, memo, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
 from controller_inbox.classify import month_end
 from controller_inbox.clock import day_words
@@ -308,8 +308,7 @@ def coding_counts(store: Store, settings: Settings) -> dict:
     """How many invoices each list of AP coding has, and whether they all wait for the first codes in the workbook
     (``waiting``): then no page counts them as work to do. Not when the workbook couldn't be read, which says so."""
     counts = store.coding_counts()
-    book = cost_codes.load(settings)
-    return {**counts, "waiting": not book.codes and not book.failed and not counts["suggested"]}
+    return {**counts, "waiting": not counts["suggested"] and cost_codes.without_codes(store, settings)}
 
 
 def coding_rows(store: Store, settings: Settings, status: str, q: str = "", *, limit: int = 200, offset: int = 0) -> tuple[str, list[dict], int]:
@@ -646,11 +645,24 @@ def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
     who = who.strip().lower().lstrip("@").strip(".")
     if not who:
         return False
-    for email in store.list_emails(held=True, limit=-1):  # every one, however old
-        sender = (email.sender_email or "").lower()
-        if email.id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
+    for email_id, sender in _held_senders(store):
+        if email_id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
             return True
     return False
+
+
+def _held_senders(store: Store) -> tuple[tuple[str, str], ...]:
+    """The id and the sender's address of every held email, however old. Kept until the mail changes: each email opened asks
+    twice, and held mail is read whole for it."""
+
+    def read() -> tuple[tuple[str, str], ...]:
+        return tuple((email.id, (email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=-1))
+
+    mail = store.bills_word()[1]
+    return _HELD_SENDERS.get_or((str(store.path), mail), read) if mail else read()
+
+
+_HELD_SENDERS = memo.LRU(2)
 
 
 def held_with(store: Store, email) -> dict[str, bool]:

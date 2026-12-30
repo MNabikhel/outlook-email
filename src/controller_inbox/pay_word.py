@@ -24,6 +24,7 @@ it or notes an OK. It is also on every copy of the bill and on a revised one, an
 from __future__ import annotations
 
 import re
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cached_property, lru_cache
@@ -76,12 +77,11 @@ class Note:
     subject: str
     own: str
     said: tuple[Said, ...]
-    done: bool = False
     # Not one to take an OK from: it passes on or answers mail held as possible payment fraud.
     doubted: bool = False
     talk: set[str] = field(default_factory=set)  # the emails with a bill in its conversation
 
-    @property
+    @cached_property
     def text(self) -> str:
         """What its sender wrote: its own words, and its subject."""
         return f"{self.subject}\n{self.own}"
@@ -126,8 +126,19 @@ def _counts(row: Any, own: Collection[str]) -> bool:
     return not row["reply_to"] or fraud.domain_of(row["reply_to"]) in own
 
 
-def notes(store: Store, settings: Settings, today: date, *, near: Any = None, ours: Collection[str] | None = None) -> list[Note]:
-    """The latest emails from the user's own company that wrote something of their own, the oldest first."""
+def notes(store: Store, settings: Settings, today: date, *, near: Any = None, ours: Collection[str] | None = None, shared: dict[str, Any] | None = None) -> list[Note]:
+    """The latest emails from the user's own company that wrote something of their own, the oldest first. ``shared``: kept for
+    as long as the mail stays as it is (``bills.of_the_mail``). Each caller fills in the conversations of its own copies."""
+    shared = {} if shared is None else shared
+    if (kept := shared.get("notes")) is None:
+        kept = shared["notes"] = _read_notes(store, settings, today, near, ours)
+    found = [copy(note) for note in kept]
+    for note in found:
+        note.talk = set()
+    return found
+
+
+def _read_notes(store: Store, settings: Settings, today: date, near: Any, ours: Collection[str] | None) -> list[Note]:
     from controller_inbox.actions import received_day
 
     domains = company.ours(store, settings) if ours is None else ours
@@ -146,8 +157,10 @@ def notes(store: Store, settings: Settings, today: date, *, near: Any = None, ou
         found.append(Note(
             id=row["id"], who=row["sender_name"] or row["sender_email"], sender=row["sender_email"].lower(), at=_stamp(row["received_at"]),
             stored=_stamp(row["created_at"]), day=received_day(row["received_at"], settings.tz, fallback=today), subject=row["subject"], own=own, said=said,
-            done=row["done"], doubted=row["id"] in near.ids or bool({"carries_held_mail", "quotes_held_mail"} & set(row["flags"])),
+            doubted=row["id"] in near.ids or bool({"carries_held_mail", "quotes_held_mail"} & set(row["flags"])),
         ))
+    for note in found:
+        _ = note.text, note._signs  # made once, for every copy
     return sorted(found, key=lambda note: note.at)
 
 
@@ -206,6 +219,7 @@ _PART_PAID = when_used(
 _REST = when_used(r"\b(?:the\s+)?(?:others?|rest|remaining|everything\s+else)\b", _I)
 
 
+@lru_cache(maxsize=8000)
 def _apps_in(text: str) -> frozenset[int]:
     """The pay apps a text names, by number."""
     found = set()
@@ -276,6 +290,22 @@ class _Pool(list):
     of every note is looked at."""
 
     @cached_property
+    def of_email(self) -> dict[str, list[int]]:
+        """Where in the pool each email's bills are."""
+        found: dict[str, list[int]] = {}
+        for at, bill in enumerate(self):
+            found.setdefault(bill["id"], []).append(at)
+        return found
+
+    def of_emails(self, ids: Collection[str]) -> list[dict[str, Any]]:
+        """The bills of these emails, in the order of the pool."""
+        return [self[at] for at in sorted(at for one in ids for at in self.of_email.get(one, ()))]
+
+    def in_talk(self, note: Note) -> list[dict[str, Any]]:
+        """The bills the note is in the conversation of, or brings itself (``_in_talk``)."""
+        return self.of_emails({note.id, *note.talk})
+
+    @cached_property
     def named_by(self) -> dict[str, set[str]]:
         """The vendors (in lower case) that each word names."""
         found: dict[str, set[str]] = {}
@@ -298,14 +328,19 @@ class _Pool(list):
         return [self[at] for at in sorted({at for number in written for at in self.numbered.get(number, ())})]
 
 
+@lru_cache(maxsize=8000)
+def _words_in(text: str) -> frozenset[str]:
+    return frozenset(re.findall(r"[a-z0-9]{3,}", text.lower()))
+
+
 def _vendor_named(bill: dict[str, Any], text: str) -> bool:
-    return bool(_vendor_words(bill) & set(re.findall(r"[a-z0-9]{3,}", text.lower())))
+    return bool(_vendor_words(bill) & _words_in(text))
 
 
 def _vendors_in(text: str, pool: _Pool) -> set[str]:
     """The vendors of ``pool`` a text names (their names, in lower case). A word that several have ("concrete") names one
     of them only when no other word tells which."""
-    named = [pool.named_by[word] for word in set(re.findall(r"[a-z0-9]{3,}", text.lower())) if word in pool.named_by]
+    named = [pool.named_by[word] for word in _words_in(text) if word in pool.named_by]
     return set().union(*(vendors for vendors in named if len(vendors) == 1)) or set().union(*named)
 
 
@@ -348,9 +383,12 @@ def _named_in(text: str, note: Note, pool: _Pool, today: date) -> list[dict[str,
     apps = _apps_in(text)
     if not written and not digits_alone and not apps:
         return []
+    numbered = pool.with_number(written | digits_alone)
+    if not numbered and not apps:
+        return []
     vendors = _vendors_in(note.unsigned(text, pool), pool)
     by_number: dict[str, list[dict[str, Any]]] = {}
-    for bill in pool.with_number(written | digits_alone):
+    for bill in numbered:
         key = bill["_number"]
         if not key or not (how := _names(key, written, digits_alone)):
             continue
@@ -455,7 +493,7 @@ def _to_pay(said: Said, note: Note, pool: list[dict[str, Any]], today: date, tal
     if _numbers_beside(_HASH.sub(" ", said.words), _named_in(said.words, note, pool, today)):
         return []
     if not named:
-        named = [bill for bill in pool if _in_talk(note, bill)]
+        named = pool.in_talk(note)
         seen = {id(bill) for bill in named}
         named += [bill for bill in _named_in(note.text, note, pool, today) if id(bill) not in seen]
         if _several(named) or _EVERY.search(said.words) or _another_invoice(note.text, named, today) or any(_LETTERED.fullmatch(token) for token in _numbers_beside(note.own, named)):
@@ -511,7 +549,7 @@ _WHOSE = when_used(r"\b(?i:hold(?:ing)?(?:\s+off)?(?:\s+on)?|put|pay(?:ing)?|rel
 def _on_hold(said: Said, note: Note, pool: list[dict[str, Any]], today: date) -> tuple[list[dict[str, Any]], bool]:
     """The bills a hold (its end, or a doubt) is for, and whether which one has to be asked: then those it may be for."""
     head = _REASON.split(said.clause, maxsplit=1)[0]
-    around = [bill for bill in pool if bill["id"] == note.id] or [bill for bill in pool if bill["id"] in note.talk]
+    around = pool.of_emails([note.id]) or pool.of_emails(note.talk)
     if _REST.search(head) and (others := _named_in(said.words, note, pool, today)):
         # "On app 4 pay $40,000 only and hold the rest": the rest of that bill's money, not the other bills.
         paid = [float(re.sub(r"[^\d.]", "", money).strip(".") or 0) for money in _MONEY.findall(said.words)]
@@ -677,11 +715,13 @@ def _unknown_number(words: str, today: date) -> set[str]:
 # --- What stands -------------------------------------------------------------------------------------------------
 
 
-def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, *, dealt: list[dict[str, Any]] = (), gone: list[dict[str, Any]] = (), near: Any = None, talks: dict[str, set[str]] | None = None, ours: Collection[str] | None = None) -> dict[str, Any]:
+def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, *, dealt: list[dict[str, Any]] = (), gone: list[dict[str, Any]] = (), near: Any = None, shared: dict[str, Any] | None = None, ours: Collection[str] | None = None) -> dict[str, Any]:
     """Give each bill what was written about paying it and what stands: ``said`` (all of it, the oldest first),
     ``hold``, ``ok``, ``wrote`` (the latest that says neither) and ``credit``. ``bills`` are those to pay, ``dealt``
     the others an email can be about, ``gone`` those of emails marked done that are one of ``bills`` again (``_kin``):
-    only a hold on them counts here. What is left to ask, and whether the office's OKs are seen here at all."""
+    only a hold on them counts here. ``shared``: what the mail alone says, kept for the next page (``bills.of_the_mail``). What
+    is left to ask, and whether the office's OKs are seen here at all."""
+    shared = {} if shared is None else shared
     pool = _Pool([*bills, *dealt, *gone])
     for bill in pool:
         bill["_number"] = links.number_key(bill["invoice"])
@@ -693,8 +733,8 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     if not pool:
         return {"asks": [], "any_ok": False}
     marks = store.pay_marks()
-    found = notes(store, settings, today, near=near, ours=ours)
-    talked = _conversations(store, found, pool, {} if talks is None else talks)
+    found = notes(store, settings, today, near=near, ours=ours, shared=shared)
+    talked = _conversations(store, found, pool, shared.setdefault("talks", {}))
     events: dict[int, list[dict[str, Any]]] = {id(bill): [] for bill in pool}
     by_bill = {id(bill): bill for bill in pool}
     asks: list[tuple[Note, Said, list[dict[str, Any]]]] = []
@@ -732,11 +772,11 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
                 elif said.kind == "hold":
                     unplaced = unplaced or (note, said, about)
                     # It may be this bill: no OK from before it stands.
-                    tell([*about, *(bill for bill in pool if _in_talk(note, bill))], said, _RANKS["doubt"])
+                    tell([*about, *pool.in_talk(note)], said, _RANKS["doubt"])
             elif said.doubt:
-                tell(_on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)], said, _RANKS["doubt"])
+                tell(_on_hold(said, note, pool, today)[0] or pool.in_talk(note), said, _RANKS["doubt"])
             elif said.paid:
-                about = _on_hold(said, note, pool, today)[0] or [bill for bill in pool if _in_talk(note, bill)]
+                about = _on_hold(said, note, pool, today)[0] or pool.in_talk(note)
                 # "TCC-20418 has been paid, TCC-20419 is approved": the part that names this bill is all that is about it.
                 named = _named_in(said.clause, note, pool, today)
                 part = said.clause if named else said.words
@@ -750,11 +790,11 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         if unplaced and not any(rank == _RANKS["hold"] for rank, _said in kinds.values()) and note.id not in settled:
             asks.append(unplaced)
         if note.own:
-            about = [bill for bill in pool if bill["id"] in note.talk] + _named_in(note.text, note, pool, today)
+            about = pool.of_emails(note.talk) + _named_in(note.text, note, pool, today)
             # Of the bill it brings itself, only what it says about paying: "See attached" is no word on it.
             tell([bill for bill in about if bill["id"] != note.id], None, 1)
             if note.said:
-                tell([bill for bill in pool if bill["id"] == note.id], None, 1)
+                tell(pool.of_emails([note.id]), None, 1)
         for its_id, (rank, said) in kinds.items():
             kind = next(kind for kind, its in _RANKS.items() if its == rank)
             words = said.words if said else next((one.words for one in note.said), "") or _words_of(note, by_bill[its_id], today)
@@ -762,9 +802,12 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
             events[its_id].append(dict(spared=frozenset(spared) if kind in ("hold", "lift") else frozenset(), unsure=kind == "hold" and (its["id"], its["key"]) in unsure, kind="wrote" if kind == "doubt" else kind, doubt=kind == "doubt", by="mail", who=note.who, person=note.sender, at=note.at, stored=note.stored, day=note.day, words=words, email_id=note.id, how=""))
     held = set(store.held_ids()) if marks else set()
     by_id = {note.id: note for note in found}
+    marked: dict[str, list[dict[str, Any]]] = {}
+    for mark in marks:
+        marked.setdefault(mark["email_id"], []).append(mark)
     for bill in pool:
-        for mark in marks:
-            if mark["email_id"] != bill["id"] or mark["state"] == "not" or not _marks(mark["bill"], bill["key"]):
+        for mark in marked.get(bill["id"], ()):
+            if mark["state"] == "not" or not _marks(mark["bill"], bill["key"]):
                 continue
             if mark["note_id"] in held:
                 continue  # the email it was taken from is held as possible payment fraud since
@@ -772,7 +815,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
     copies: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for bill in pool:
         copies.setdefault(_same(bill), []).append(bill)
-    credits = _credits(store, settings, pool, today)
+    credits = _credits(store, settings, pool, today, shared)
     heard: dict[tuple[str, str], list[dict[str, Any]]] = {}
     kin: dict[tuple[str, str], list[tuple[str, str]]] = {}
     for which, same in copies.items():
@@ -823,7 +866,7 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         for bill in same:
             bill.update(state)
             bill["credit"] = _credit(bill, credits, state["hold"], today)
-    return {"asks": _asked(store, asks, bills, today), "any_ok": any_ok}
+    return {"asks": _asked(store, asks, bills, today, shared), "any_ok": any_ok}
 
 
 def _held_by_number(bill: dict[str, Any], pool: list[dict[str, Any]], events: dict[int, list[dict[str, Any]]], by_note: dict[str, Note], marks: list, today: date) -> bool:
@@ -1002,14 +1045,24 @@ def _line(event: dict[str, Any], today: date) -> str:
 # --- Credits -----------------------------------------------------------------------------------------------------
 
 
-def _credits(store: Store, settings: Settings, pool: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+def _credits(store: Store, settings: Settings, pool: list[dict[str, Any]], today: date, shared: dict[str, Any]) -> list[dict[str, Any]]:
     """The credit memos of the last months that name an invoice: whose they are, their number and amount."""
+    wanted = {bill["_number"] for bill in pool if bill["_number"]}
+    if not wanted:
+        return []
+    if (kept := shared.get("credits")) is None:
+        kept = shared["credits"] = _read_credits(store, settings, today)
+    found = [{**credit, "named": named} for credit in kept if (named := (credit["read"] | (wanted & credit["written"])) - {credit["own"], ""})]
+    return sorted(found, key=lambda credit: credit["at"])
+
+
+def _read_credits(store: Store, settings: Settings, today: date) -> list[dict[str, Any]]:
+    """The credit memos of the last months: the invoice numbers read in each (``read``) and those ``written`` in it."""
     from controller_inbox.actions import received_day
     from controller_inbox.bills import _place
 
-    wanted = {bill["_number"] for bill in pool if bill["_number"]}
     found = []
-    ids = store.credit_memo_ids((today - timedelta(days=MOST_DAYS)).isoformat()) if wanted else []
+    ids = store.credit_memo_ids((today - timedelta(days=MOST_DAYS)).isoformat())
     domains = company.ours(store, settings) if ids else frozenset()
     for email in store.get_emails(ids).values():
         if fraud.attachments_locked(email) or {"payment_caution", "bank_change_caution", "carries_held_mail"} & set(email.flags):
@@ -1019,17 +1072,13 @@ def _credits(store: Store, settings: Settings, pool: list[dict[str, Any]], today
         else:  # an invoice with its credit memo beside it: each such file is a credit
             brought = [(att.extracted_fields, (att.extracted_text or "")[:60_000]) for att in email.attachments if att.document_type == DocumentType.CREDIT_MEMO]
         for fields, text in brought:
-            own = links.number_key(fields.credit_number)
-            written = links._numbers_written(_unlabelled(text))
-            named = ({links.number_key(number) for number in fields.invoice_numbers} | (wanted & written)) - {own, ""}
-            if not named:
-                continue
             found.append({
                 "email_id": email.id, "number": fields.credit_number or "", "amount": abs(fields.primary_amount) if fields.primary_amount else None, "currency": fields.currency_of(fields.primary_amount), "at": _stamp(email.received_at),
                 "day": received_day(email.received_at, settings.tz, fallback=today), "from": _place(email.sender_email), "ours": fraud.domain_of(email.sender_email) in domains,
-                "named": named, "text": text,
+                "own": links.number_key(fields.credit_number), "read": {links.number_key(number) for number in fields.invoice_numbers},
+                "written": frozenset(links._numbers_written(_unlabelled(text))), "text": text,
             })
-    return sorted(found, key=lambda credit: credit["at"])
+    return found
 
 
 def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str, Any] | None, today: date) -> dict[str, Any] | None:
@@ -1070,13 +1119,14 @@ def _credit(bill: dict[str, Any], credits: list[dict[str, Any]], hold: dict[str,
 # --- A hold that names no bill here ------------------------------------------------------------------------------
 
 
-def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bills: list[dict[str, Any]], today: date) -> list[dict[str, Any]]:
+def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bills: list[dict[str, Any]], today: date, shared: dict[str, Any]) -> list[dict[str, Any]]:
     """"Which bill is this about?": the holds that fit no bill, or several, the newest first, each with the bills it may
     mean. Not one from long ago, one marked done, one that only speaks of a dispute, or one about a bill dealt with."""
     out = []
-    done: set[str] | None = None
+    asks = [ask for ask in asks if (today - ask[0].day).days <= ASK_DAYS]
+    done = store.done_as([note.id for note, _said, _about in asks]) if asks else {}
     for note, said, about in reversed(asks):
-        if note.done or (today - note.day).days > ASK_DAYS:
+        if note.id in done:
             continue
         if _not_a_bills(said):
             continue
@@ -1084,10 +1134,10 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
         offered = about or [bill for bill in bills if _vendor_named(bill, said_by_them) or (bill["amount"] is not None and bill["amount"] in _fields(note.text, today).amounts)]
         numbers = set() if about else _unknown_number(said.words, today) or _another_invoice(note.text, [], today)
         if numbers:
-            if done is None:
-                done = {links.number_key(number) for number in store.done_invoice_numbers()}
-            if numbers & done:
-                continue
+            named = shared.get("named") or shared.setdefault("named", _emails_naming(store))
+            if theirs := [email_id for number in numbers for email_id in named.get(number, ())]:
+                if store.done_as(theirs):
+                    continue
             offered = [bill for bill in offered if not bill["_number"]]  # the others have a number, and it isn't this one
         elif not offered and not _ABOUT_PAYING.search(f"{note.subject}\n{said.words}"):
             continue
@@ -1099,6 +1149,15 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
             "all": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in fits] if len(fits := _one_of_each(offered)) > 1 else [],
         })
     return out
+
+
+def _emails_naming(store: Store) -> dict[str, list[str]]:
+    """By invoice number, the emails that name it."""
+    found: dict[str, list[str]] = {}
+    for email_id, numbers in store.named_invoices():
+        for number in numbers:
+            found.setdefault(links.number_key(number), []).append(email_id)
+    return found
 
 
 def _not_a_bills(said: Said) -> bool:

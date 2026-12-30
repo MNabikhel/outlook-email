@@ -624,6 +624,8 @@ def asks_in(text: str) -> bool:
     return bool(_requests(strip_notices(normalize_text(text))))
 
 
+# The sender's own words, the thread and the files' are each gone through, and most of their sentences are the same ones.
+@lru_cache(maxsize=128)
 def _is_notice(sentence: str) -> bool:
     if STRONG_NOTICE_RE.search(sentence):
         # A warning covers the words after it, to the end of that part of the sentence:

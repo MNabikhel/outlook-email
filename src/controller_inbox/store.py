@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable, Iterator
 
+from controller_inbox import memo
 from controller_inbox.models import (
     READING_VERSION,
     ActionItem,
@@ -514,6 +515,29 @@ _INVOICES_HELD = """
         AND NOT (COALESCE(a.document_type, '') NOT IN ('ap_invoice', 'credit_memo') AND json_array_length(a.extracted_fields, '$.invoice_numbers') > 1)
 """
 _EVERY_INVOICE = _INVOICES_HELD.format(emails="", fields="", files="")
+
+
+def _numbers_in(fields: str) -> tuple[str, str]:
+    """For what was read from an email or a file (``fields``, the column): whether it names an invoice, and the part of it that
+    holds the numbers. In both of the indexes on them, so the mail with one invoice's number is found without going through
+    what every email says. Plain cutting, no JSON: an index must come out the same in every version of SQLite, and what isn't
+    written as ``ExtractedFields`` writes it is kept whole."""
+    first, last = '{"invoice_numbers": [', '], "po_numbers": '
+    return (
+        f"substr({fields}, 1, {len(first) + 1}) != '{first}]'",
+        f"CASE WHEN substr({fields}, 1, {len(first)}) = '{first}' AND instr({fields}, '{last}') > 0"
+        f" THEN substr({fields}, {len(first)}, instr({fields}, '{last}') - {len(first) - 1}) ELSE {fields} END",
+    )
+
+
+_NAMES_ONE, _ITS_NUMBERS = _numbers_in("extracted")
+_FILE_NAMES_ONE, _ITS_FILE_NUMBERS = _numbers_in("extracted_fields")
+# The invoices held where one of the numbers has these digits, in the same order.
+_INVOICES_WITH_DIGITS = _INVOICES_HELD.format(
+    emails="",
+    fields=f" WHERE rowid IN (SELECT rowid FROM emails WHERE {_NAMES_ONE} AND instr({_ITS_NUMBERS}, ?))",
+    files=f" WHERE rowid IN (SELECT rowid FROM attachments WHERE {_FILE_NAMES_ONE} AND instr({_ITS_FILE_NUMBERS}, ?))",
+)
 # Whether an email is to enter in AP, over the emails table: filed as an AP invoice, or bringing one, unless you filed it
 # as something else yourself ("this is a credit memo"). One you filed as an approval, a payment to release or changed bank
 # details can still bring a bill.
@@ -694,6 +718,7 @@ class Store:
         conn.create_function("fold", 1, _fold, deterministic=True)
         conn.create_function("invoice_key", 1, _invoice_key, deterministic=True)
         conn.create_function("has_word", 2, _has_word, deterministic=True)
+        conn.create_function("starts_word", 2, _starts_word, deterministic=True)
         conn.create_function("shows_amount", 2, _shows_amount, deterministic=True)
         conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_SECONDS * 1000)}")
         conn.execute("PRAGMA foreign_keys = ON")
@@ -1635,7 +1660,7 @@ class Store:
             words = []
         if words:
             order_sql = f"({' AND '.join([_STARTS_WORD] * len(words))}) DESC, {order_sql}"
-            params.extend(pattern + _like_escape(word) + "%" for word in words for pattern in _BEFORE_A_WORD)
+            params.extend(words)
         params.extend([limit, max(0, offset)])
         with self.connect() as conn:
             sql = f"SELECT {_columns(conn, 'emails', brief)} FROM emails WHERE {' AND '.join(clauses)} ORDER BY {order_sql} LIMIT ? OFFSET ?"
@@ -1644,6 +1669,12 @@ class Store:
             # listed here with the same email read again by get_email, and files in another order would never match.
             emails = _hydrate(conn, rows, brief=brief)
         return [email for email in emails if not flag or flag in email.flags]
+
+    def sender_names(self, newest: int) -> set[str]:
+        """Who the ``newest`` last emails are from, by the name they give; none of mail held as possible payment fraud."""
+        with self.connect() as conn:
+            rows = conn.execute(f"SELECT sender_name FROM emails WHERE NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT ?", (newest,)).fetchall()
+        return {row["sender_name"] for row in rows if row["sender_name"]}
 
     def count_emails(self, **filters: Any) -> int:
         """How many messages ``list_emails`` would give with the same filters and no limit."""
@@ -1710,15 +1741,36 @@ class Store:
             # Flags are a JSON list of strings; match the quoted string so "fraud" doesn't match "fraud_risk".
             clauses.append(f"flags {_LIKE}")
             params.append(_json_contains(flag))
-        for word in self._words_asked(q, "emails", _MATCH_ANY):
-            clause, found = _word_clause(word, _MATCH_ANY)
-            clauses.append(clause)
-            params.extend(found)
+        if words := self._words_asked(q, "emails", _MATCH_ANY):
+            # The "+" keeps SQLite from going by the ids: the list is read in the order it is shown, as without a search.
+            clauses.append("+emails.id IN (SELECT value FROM json_each(?))")
+            params.append(self._ids_saying(words))
         return clauses, params
+
+    def _ids_saying(self, words: list[str]) -> str:
+        """The emails a search for all of ``words`` finds, as a JSON list of ids. Each email and file is read for it once,
+        not once more for the count, for each quick filter and for the next page: it is kept until the mail changes."""
+
+        def look() -> str:
+            clauses, params = zip(*(_word_clause(word, _MATCH_ANY) for word in words))
+            with self.connect() as conn:
+                found = conn.execute(f"SELECT id FROM emails WHERE {' AND '.join(clauses)}", [one for part in params for one in part])
+                return _dumps([row["id"] for row in found.fetchall()])
+
+        return self._until_changed(_found, tuple(words), look)
+
+    def _until_changed(self, kept: memo.LRU, key: tuple, work_out: Callable[[], Any]) -> Any:
+        """What ``work_out`` gives, kept for as long as nothing it can go by changes: the database gives another word with
+        every change (``_watch_bills``), whoever makes it. Read before the work, so what changes meanwhile counts."""
+        word = self.bills_word()[0]
+        return kept.get_or((str(self.path), word, *key), work_out) if word else work_out()
 
     def quick_counts(self, **filters: Any) -> dict[str, int]:
         """How many of the messages ``list_emails`` would give with these filters each quick filter keeps."""
         filters.pop("only", None)
+        return dict(self._until_changed(_counted, tuple(sorted(filters.items())), lambda: self._quick_counts(filters)))
+
+    def _quick_counts(self, filters: dict[str, Any]) -> dict[str, int]:
         clauses, params = self._email_filters(**filters)
         kept = ", ".join(f"COALESCE(SUM(CASE WHEN {condition} THEN 1 ELSE 0 END), 0) AS {name}" for name, condition in QUICK_FILTERS.items())
         with self.connect() as conn:
@@ -1728,6 +1780,12 @@ class Store:
     def marker(self) -> str:
         """Changes whenever an email is filed, marked done, put away or read again, or a task is ticked, also when one
         change makes up for another in the counts (one task done and another reopened)."""
+        mail = self._until_changed(_counted, ("marker",), self._mail_marker)
+        with self.connect() as conn:  # not among what gives another word (``_NOT_FOR_BILLS``)
+            month = conn.execute("SELECT COUNT(*), total(rowid * length(ticked_at || note)) FROM month_marks").fetchone()
+        return repr([*mail, tuple(month)])
+
+    def _mail_marker(self) -> tuple:
         with self.connect() as conn:
             mail = conn.execute(
                 "SELECT total(rowid * (1 + (COALESCE(done_at, '') != ''))), total(rowid * COALESCE(julianday(NULLIF(later_until, '')), 0)),"
@@ -1738,9 +1796,7 @@ class Store:
             tasks = conn.execute("SELECT status, COUNT(*), total(rowid) FROM action_items GROUP BY status ORDER BY status").fetchall()
             bills = conn.execute("SELECT COUNT(*), total(rowid * length(mark)) FROM bill_marks").fetchone()
             paying = conn.execute("SELECT COUNT(*), total(n) FROM pay_marks").fetchone()
-        with self.connect() as conn:
-            month = conn.execute("SELECT COUNT(*), total(rowid * length(ticked_at || note)) FROM month_marks").fetchone()
-        return repr([tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying), tuple(month)])
+        return tuple(mail), [tuple(row) for row in tasks], tuple(bills), tuple(paying)
 
     def count_mentions(self, terms: list[str], *, sender: bool = False, categories: Iterable[str] = (), held: bool | None = None) -> int:
         """How many emails have every one of ``terms`` as a word of their subject, sender, summary or text (their files
@@ -1755,8 +1811,9 @@ class Store:
             clauses.append(_HELD_SQL if held else f"NOT {_HELD_SQL}")
         for term in dict.fromkeys(_fold(term)[:_TERM_CHARS] for term in terms if term.strip()):
             found = [(column, spelling) for spelling in amount_spellings(term) for column in columns]
-            clauses.append("(" + " OR ".join(f"has_word({column}, ?)" for column, _spelling in found) + ")")
-            params += [spelling for _column, spelling in found]
+            conditions = [_word_in(f"has_word({column}, ?)", spelling) for column, spelling in found]
+            clauses.append("(" + " OR ".join(condition for condition, _asked in conditions) + ")")
+            params += [one for _condition, asked in conditions for one in asked]
         with self.connect() as conn:
             return conn.execute(f"SELECT COUNT(*) AS n FROM emails WHERE {' AND '.join(clauses)}", params).fetchone()["n"]
 
@@ -1775,7 +1832,7 @@ class Store:
         for term in terms:
             like = _contains(term)
             weight = _CODE_WEIGHT if _is_code(term) else 1
-            parts.append(
+            part = (
                 f"{weight} * (CASE WHEN fold(subject) {_LIKE} THEN 3 ELSE 0 END"
                 f" + CASE WHEN fold(sender_name) {_LIKE} OR fold(sender_email) {_LIKE} THEN 3 ELSE 0 END"
                 f" + CASE WHEN fold(summary) {_LIKE} THEN 2 ELSE 0 END"
@@ -1783,7 +1840,8 @@ class Store:
                 f" + CASE WHEN {_FILES_SEARCHED} AND EXISTS (SELECT 1 FROM attachments a WHERE a.email_id = emails.id AND {_FILE_SEARCHED}"
                 f" AND (fold(a.filename) {_LIKE} OR fold(a.extracted_text) {_LIKE} OR {_PAGE_SAYS})) THEN 1 ELSE 0 END)"
             )
-            params.extend([like] * 8)
+            parts.append(_by_sqlite(part) if _one_word(term) else part)
+            params.extend([like] * parts[-1].count("?"))
         window, window_params = "", []
         if received_from:
             window += " AND received_at >= ?"
@@ -1828,13 +1886,14 @@ class Store:
         found: dict[str, set[str]] = {}
         if not email_ids:
             return found
-        sql = (
-            f"SELECT DISTINCT a.email_id FROM attachments a JOIN emails ON emails.id = a.email_id WHERE a.email_id IN ({', '.join('?' * len(email_ids))})"
-            f" AND {_FILES_SEARCHED} AND {_FILE_SEARCHED} AND (has_word(a.filename, ?) OR has_word(a.extracted_text, ?) OR {_PAGE_HAS_WORD})"
-        )
         with self.connect() as conn:
             for term in terms:
-                for row in conn.execute(sql, [*email_ids, term, term, term]):
+                says, asked = _word_in(f"(has_word(a.filename, ?) OR has_word(a.extracted_text, ?) OR {_PAGE_HAS_WORD})", term)
+                sql = (
+                    f"SELECT DISTINCT a.email_id FROM attachments a JOIN emails ON emails.id = a.email_id WHERE a.email_id IN ({', '.join('?' * len(email_ids))})"
+                    f" AND {_FILES_SEARCHED} AND {_FILE_SEARCHED} AND {says}"
+                )
+                for row in conn.execute(sql, [*email_ids, *asked]):
                     found.setdefault(row[0], set()).add(term)
         return found
 
@@ -2026,7 +2085,7 @@ class Store:
         key = _invoice_key(invoice_number)
         # The key keeps the digits as they are written: what doesn't have its longest run of them isn't looked into.
         digits = max(re.findall("[0-9]+", key), key=len, default="")
-        held = _INVOICES_HELD.format(emails="", fields=" WHERE instr(extracted, ?)", files=" WHERE instr(extracted_fields, ?)") if digits else _EVERY_INVOICE
+        held = _INVOICES_WITH_DIGITS if digits else _EVERY_INVOICE
         with self.connect() as conn:
             rows = conn.execute(
                 f"SELECT DISTINCT email_id FROM ({held}) WHERE number = ? AND email_id != ?",
@@ -2105,6 +2164,32 @@ class Store:
             rows = _in_chunks(conn, f"SELECT id, done_at FROM emails WHERE COALESCE(done_at, '') != '' AND NOT ({_CLOSED_COPY}) AND id IN ({{}})", email_ids)
         return {row["id"]: row["done_at"] for row in rows}
 
+    def different_answers(self) -> dict[str, set[str]]:
+        """``different_bills`` of every email that has any, in one go."""
+        found: dict[str, set[str]] = {}
+        with self.connect() as conn:
+            for one, other in conn.execute("SELECT email_id, other_id FROM copy_answers WHERE answer = 'different'").fetchall():
+                found.setdefault(one, set()).add(other)
+                found.setdefault(other, set()).add(one)
+        return found
+
+    def done_days(self, email_ids: list[str]) -> dict[str, str]:
+        """When each of these emails was marked done, or "" for one that isn't, in the order ``get_emails`` gives them."""
+        found: dict[str, str] = {}
+        with self.connect() as conn:
+            for chunk in _chunks(list(dict.fromkeys(email_ids))):
+                marks = ", ".join("?" for _ in chunk)
+                found.update((row[0], row[1]) for row in conn.execute(f"SELECT id, COALESCE(done_at, '') FROM emails WHERE id IN ({marks})", chunk).fetchall())
+        return found
+
+    def done_as(self, email_ids: list[str]) -> dict[str, str]:
+        """Those of these emails that are marked done: "copy" for one closed as another copy of a bill, else "done"."""
+        if not email_ids:
+            return {}
+        with self.connect() as conn:
+            rows = _in_chunks(conn, f"SELECT id, {_CLOSED_COPY} AS copy FROM emails WHERE COALESCE(done_at, '') != '' AND id IN ({{}})", email_ids)
+        return {row["id"]: "copy" if row["copy"] else "done" for row in rows}
+
     def statement_haves(self, vendor: str) -> dict[str, str]:
         """The invoices of this vendor the user said they have: the day they said so, by its key."""
         with self.connect() as conn:
@@ -2139,6 +2224,9 @@ class Store:
 
     def holds_marker(self) -> str:
         """Changes when anything does that says which bills are on hold, or which task is for one (on_hold.py)."""
+        return self._until_changed(_counted, ("holds_marker",), self._holds_marker)
+
+    def _holds_marker(self) -> str:
         with self.connect() as conn:
             return self.invoices_marker() + repr([tuple(conn.execute(sql).fetchone()) for sql in (
                 "SELECT COUNT(*), MAX(n) FROM pay_marks",
@@ -2172,6 +2260,9 @@ class Store:
     def invoices_marker(self) -> str:
         """Changes when mail comes or goes, is held or filed as something else, or when what was read in a file does:
         whatever can change what a statement check finds. Ticking a task or marking an email done doesn't."""
+        return self._until_changed(_counted, ("invoices_marker",), self._invoices_marker)
+
+    def _invoices_marker(self) -> str:
         with self.connect() as conn:
             return repr([tuple(conn.execute(sql).fetchone()) for sql in (
                 "SELECT COUNT(*), total(rowid), MAX(received_at), total(rowid * (length(COALESCE(flags, '')) + length(COALESCE(category, '')))),"
@@ -2188,14 +2279,14 @@ class Store:
         with self.connect() as conn:
             return {row["id"]: row["rowid"] for row in conn.execute("SELECT rowid, id FROM emails")}
 
-    def done_invoices(self, *, copies: bool = False) -> list[tuple[str, str, str, str]]:
-        """The invoices of the bills marked done, as ``find_duplicate_invoices`` finds them, in one go: (number, its
+    def bill_invoices(self) -> list[tuple[str, str, str, str]]:
+        """The invoices of every bill, marked done or not, as ``find_duplicate_invoices`` finds them, in one go: (number, its
         sender's address, the file's SHA-256, the email's id). Not of mail that only names one (a colleague's question),
-        nor of mail held as possible payment fraud: marking those done says nothing about the bill.
-        ``copies``: those closed as another copy of a bill instead."""
-        done = _INVOICES_HELD.format(emails=f"WHERE COALESCE(done_at, '') != '' AND {_BRINGS_INVOICE} AND NOT {_HELD_SQL} AND {'' if copies else 'NOT '}({_CLOSED_COPY})", fields="", files="")
+        nor of mail held as possible payment fraud: marking those done says nothing about the bill. It changes with the
+        mail alone; ``done_as`` says which are done."""
+        every = _INVOICES_HELD.format(emails=f"WHERE {_BRINGS_INVOICE} AND NOT {_HELD_SQL}", fields="", files="")
         with self.connect() as conn:
-            rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({done}) WHERE COALESCE(number, '') != ''").fetchall()
+            rows = conn.execute(f"SELECT number, sender_email, sha256, email_id FROM ({every}) WHERE COALESCE(number, '') != ''").fetchall()
         return [(row["number"], row["sender_email"] or "", row["sha256"] or "", row["email_id"]) for row in rows]
 
     # Bills dealt with one by one ------------------------------------------------------------------------------
@@ -2289,6 +2380,23 @@ class Store:
                 for row in conn.execute(f"SELECT email_id, bill, mark, at FROM bill_marks WHERE email_id IN ({marks})", chunk):
                     out.setdefault(row["email_id"], {})[row["bill"]] = {"mark": row["mark"], "at": row["at"] or ""}
         return out
+
+    def not_bills(self) -> frozenset[tuple[str, str, str]]:
+        """What you marked not a bill: (email, bill, mark) of every mark on the emails with one, as a mark on one of its
+        bills goes before one on the whole email."""
+        with self.connect() as conn:
+            return frozenset(tuple(row) for row in conn.execute(
+                "SELECT email_id, bill, mark FROM bill_marks WHERE email_id IN (SELECT email_id FROM bill_marks WHERE mark = 'not_bill')"))
+
+    def different_pairs(self) -> frozenset[tuple[str, str]]:
+        """Every two emails you said bring another bill each (``different_bills``)."""
+        with self.connect() as conn:
+            return frozenset(tuple(row) for row in conn.execute("SELECT email_id, other_id FROM copy_answers WHERE answer = 'different'"))
+
+    def all_statement_haves(self) -> frozenset[tuple[str, str]]:
+        """Every invoice you said you have, by its vendor (``statement_haves``)."""
+        with self.connect() as conn:
+            return frozenset(tuple(row) for row in conn.execute("SELECT vendor, invoice FROM statement_have"))
 
     def marked_bill_of(self, action_id: str) -> tuple[str, str] | None:
         """The email and the bill a task was closed with in Bills to pay."""
@@ -2418,12 +2526,12 @@ class Store:
         mail held as possible payment fraud."""
         with self.connect() as conn:
             rows = conn.execute(
-                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags, COALESCE(done_at, '') != '' AS done FROM emails
+                f"""SELECT id, subject, sender_name, sender_email, reply_to, received_at, created_at, body_text, flags FROM emails
                     WHERE lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC, rowid LIMIT ?""",
                 (domain, since, limit),
             ).fetchall()
         texts = ("subject", "sender_name", "sender_email", "reply_to", "received_at", "created_at", "body_text")
-        return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or [], "done": bool(row["done"])} for row in rows]
+        return [{**{key: row[key] or "" for key in texts}, "id": row["id"], "flags": _loads(row["flags"], []) or []} for row in rows]
 
     def credit_memo_ids(self, since: str) -> list[str]:
         """The emails that bring a credit memo, alone or beside an invoice, received since then and not held as possible
@@ -2434,13 +2542,16 @@ class Store:
                 f" AND received_at >= ? AND NOT {_HELD_SQL} ORDER BY received_at DESC LIMIT 300", (since,)).fetchall()
         return [row["id"] for row in rows]
 
-    def done_invoice_numbers(self) -> set[str]:
-        """The invoice numbers of all mail marked done."""
+    def named_invoices(self) -> list[tuple[str, list[str]]]:
+        """The emails that name invoice numbers, marked done or not, each with those numbers."""
         with self.connect() as conn:
-            rows = conn.execute("SELECT extracted FROM emails WHERE COALESCE(done_at, '') != '' AND extracted LIKE '%\"invoice_numbers\": [\"%'").fetchall()
-        return {str(number) for row in rows for number in (_loads(row["extracted"], {}) or {}).get("invoice_numbers") or []}
+            rows = conn.execute("SELECT id, extracted FROM emails WHERE extracted LIKE '%\"invoice_numbers\": [\"%'").fetchall()
+        return [(row["id"], [str(number) for number in (_loads(row["extracted"], {}) or {}).get("invoice_numbers") or []]) for row in rows]
 
     def counts(self) -> dict[str, int]:
+        return dict(self._until_changed(_counted, ("counts",), self._counts))
+
+    def _counts(self) -> dict[str, int]:
         # One pass over the emails; each sum counts what a COUNT(*) ... WHERE <condition> would.
         def n(condition: str) -> str:
             return f"COALESCE(SUM(CASE WHEN {condition} THEN 1 ELSE 0 END), 0)"
@@ -2771,6 +2882,9 @@ class Store:
 
     def coding_counts(self) -> dict[str, int]:
         """How many invoices each list of AP coding has (``cost_codings``)."""
+        return dict(self._until_changed(_counted, ("coding_counts",), self._coding_counts))
+
+    def _coding_counts(self) -> dict[str, int]:
         with self.connect() as conn:
             rows = conn.execute(
                 f"""
@@ -3552,11 +3666,21 @@ class Store:
             row = conn.execute("SELECT COALESCE(done_at, '') AS d FROM emails WHERE id = ?", (email_id,)).fetchone()
         return bool(row and row["d"])
 
+    def done_or_away(self, email_ids: list[str]) -> tuple[set[str], dict[str, str]]:
+        """Of these emails: those marked done, and the day each that is put away comes back. ``done_ids`` and
+        ``later_days`` for the rows of one list, without reading everybody else's."""
+        with self.connect() as conn:
+            rows = _in_chunks(conn, "SELECT id, COALESCE(done_at, '') AS done, COALESCE(later_until, '') AS later FROM emails WHERE id IN ({})", email_ids)
+            return {row["id"] for row in rows if row["done"]}, {row["id"]: row["later"] for row in rows if row["later"]}
+
     def done_ids(self) -> set[str]:
         """Every email marked done."""
-        with self.connect() as conn:
-            rows = conn.execute("SELECT id FROM emails WHERE COALESCE(done_at, '') != ''").fetchall()
-        return {row["id"] for row in rows}
+
+        def look() -> frozenset[str]:
+            with self.connect() as conn:
+                return frozenset(row["id"] for row in conn.execute("SELECT id FROM emails WHERE COALESCE(done_at, '') != ''").fetchall())
+
+        return set(self._until_changed(_counted, ("done_ids",), look))
 
     def all_done_times(self) -> dict[str, str]:
         """Every email marked done: when it was, by its id."""
@@ -3978,10 +4102,11 @@ class Store:
         if not domain:
             return 0
         with self.connect() as conn:
+            # All of them, counted in the index alone, and ``exclude`` taken off: its id is only in the email's own row.
+            one = f"instr(sender_email, '@') > 0 AND lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND {_NOT_FLAGGED}"
             return conn.execute(
-                f"""SELECT COUNT(*) AS n FROM emails WHERE instr(sender_email, '@') > 0
-                AND lower(substr(sender_email, instr(sender_email, '@') + 1)) = ? AND id != ? AND {_NOT_FLAGGED}""",
-                (domain.lower(), exclude, *_NOT_FLAGGED_ARGS),
+                f"SELECT (SELECT COUNT(*) FROM emails WHERE {one}) - (SELECT COUNT(*) FROM emails WHERE id = ? AND {one}) AS n",
+                (domain.lower(), *_NOT_FLAGGED_ARGS, exclude, domain.lower(), *_NOT_FLAGGED_ARGS),
             ).fetchone()["n"]
 
     def held_ids(self) -> list[str]:
@@ -4153,7 +4278,8 @@ class Store:
             elif domain:
                 domain = domain.lower()
                 rows = conn.execute(
-                    f"SELECT id FROM emails WHERE lower(sender_email) {_LIKE} OR lower(sender_email) {_LIKE}",
+                    # Found in the index of who mail is from, without reading every email.
+                    f"SELECT id FROM emails WHERE rowid IN (SELECT rowid FROM emails WHERE sender_email {_LIKE} OR sender_email {_LIKE}) ORDER BY rowid",
                     (f"%@{_like_escape(domain)}", f"%.{_like_escape(domain)}"),
                 ).fetchall()
             else:
@@ -4247,7 +4373,9 @@ class Store:
         if not domains:
             return {}
         with self.connect() as conn:
-            rows = conn.execute("SELECT DISTINCT sender_name, sender_email FROM emails WHERE sender_name != ''").fetchall()
+            # In the order they first came: of a name with two addresses, the one that came last counts.
+            rows = conn.execute(
+                "SELECT sender_name, sender_email FROM emails WHERE sender_name != '' GROUP BY sender_name, sender_email ORDER BY MIN(rowid)").fetchall()
         out = {}
         for row in rows:
             address = (row["sender_email"] or "").lower()
@@ -4894,8 +5022,10 @@ _SERVER_FAILED = when_used(r"Server error|\[Errno|\[WinError|Server disconnected
 _LIKE = "LIKE ? ESCAPE '\\'"
 # Mail the fraud check let through, or that the user said wasn't fraud (for sender and domain history).
 _NOT_FLAGGED = (
+    # What nearly all mail has is told at once, without looking for each of the four in it.
+    """(flags IN ('[]', '["needs_model"]', '["asks_you"]', '["month_end"]') OR """
     f"(COALESCE(flags, '') {_LIKE} OR (COALESCE(flags, '') NOT {_LIKE} AND COALESCE(flags, '') NOT {_LIKE}"
-    f" AND COALESCE(flags, '') NOT {_LIKE}))"
+    f" AND COALESCE(flags, '') NOT {_LIKE})))"
 )
 # Most urgent first; the text values would sort alphabetically (critical, high, low, medium).
 _PRIORITY_ORDER = "CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END"
@@ -4919,10 +5049,16 @@ _PAGE_HAS_WORD = _PAGE_SAYS.replace(f"fold(p.model_text) {_LIKE}", "has_word(p.m
 
 # Whether a word of the subject, the sender's name or address starts as typed: after a space, an address's @, a bracket,
 # a quotation mark or a hyphen.
-_BEFORE_A_WORD = ("% ", "%@", "%(", '%"', "%-", "%/")
-_STARTS_WORD = (
-    "(" + " OR ".join([f"fold(' ' || COALESCE(subject, '') || ' ' || COALESCE(sender_name, '') || ' ' || COALESCE(sender_email, '')) {_LIKE}"] * len(_BEFORE_A_WORD)) + ")"
-)
+_BEFORE_A_WORD = (" ", "@", "(", '"', "-", "/")
+_STARTS_WORD = "starts_word(' ' || COALESCE(subject, '') || ' ' || COALESCE(sender_name, '') || ' ' || COALESCE(sender_email, ''), ?)"
+
+
+def _starts_word(text: str, word: str) -> bool:
+    """Registered as starts_word()."""
+    folded = _fold(text)
+    return any(before + word in folded for before in _BEFORE_A_WORD)
+
+
 _MATCH_ANY = (
     f"(fold(subject) {_LIKE} OR fold(sender_email) {_LIKE} OR fold(sender_name) {_LIKE} OR fold(summary) {_LIKE}"
     f" OR fold(body_text) {_LIKE}"
@@ -4939,9 +5075,43 @@ _MATCH_CODING = (
 )
 
 
+def _one_word(term: str) -> bool:
+    """Whether a search term has no space in it, so that how a text's lines end (``_fold``) can't matter to it."""
+    return not any(letter.isspace() for letter in term)
+
+
+@lru_cache(maxsize=64)
+def _by_sqlite(match: str) -> str:
+    """The same condition for a term that is one word (``_one_word``), with a text of plain letters only (as many bytes
+    as characters) looked through by SQLite itself: its LIKE takes "Har" for "har" there, as fold() does. Handing every
+    email and file to Python instead took most of a search, and held up each other page meanwhile. Twice the "?"."""
+    return _FOLD_LIKE.sub(
+        lambda m: f"CASE WHEN length({m[1]}) = length(CAST({m[1]} AS BLOB)) THEN {m[1]} {_LIKE} ELSE {m[0]} END", match
+    )
+
+
+_FOLD_LIKE = when_used(r"fold\(([\w.]+)\) " + re.escape(_LIKE))
+
+
+def _word_in(condition: str, term: str) -> tuple[str, list[str]]:
+    """``condition``, made of has_word(column, ?), with what to ask it for ``term``. A text of plain letters only that
+    doesn't have a one-word term anywhere isn't handed to Python to be told so (as in ``_by_sqlite``)."""
+    if not _one_word(term):
+        return condition, [term] * condition.count("?")
+    quick = _HAS_WORD.sub(
+        lambda m: f"CASE WHEN length({m[1]}) = length(CAST({m[1]} AS BLOB)) AND {m[1]} NOT {_LIKE} THEN 0 ELSE {m[0]} END", condition
+    )
+    return quick, [_contains(term), term] * condition.count("?")
+
+
+_HAS_WORD = when_used(r"has_word\(([\w.]+), \?\)")
+
+
 def _word_clause(word: str, match: str) -> tuple[str, list[str]]:
     """The condition that finds one word of a search in an email, in any way its amount is written."""
     spellings = amount_spellings(word)
+    if _one_word(word):
+        match = _by_sqlite(match)
     params = []
     for spelling in spellings:
         # A phrase in quotation marks may be broken over two lines in the email.
@@ -5038,16 +5208,29 @@ def _invoice_key(text: str | None) -> str | None:
     """An invoice number as the duplicate check compares it: case, the separator after the letters and leading
     zeros don't count, so "INV-01001", "INV1001" and "inv_1001" are one invoice. Separators between digits do:
     "12-345" and "123-45" are different numbers. Registered as invoice_key()."""
-    if not isinstance(text, str):
-        return text
+    return _invoice_key_of(text) if isinstance(text, str) else text
+
+
+# A page asks it of the same few thousand numbers over and over.
+@lru_cache(maxsize=20_000)
+def _invoice_key_of(text: str) -> str:
     key = re.sub(r"^([^\W\d_]*)[\W_]*0*(?=\d)", r"\1", text.casefold().strip())
     return re.sub(r"[\W_]+", "-", key).strip("-")
 
 
 def _shows_amount(extracted: str, category: str) -> bool:
     """Whether a list shows an amount for a stored email (models.amount_on_lists). Registered as shows_amount()."""
-    fields = ExtractedFields.from_dict(json.loads(extracted))
-    return amount_on_lists(DocumentType(category), fields) is not None
+
+    def work_out() -> bool:
+        return amount_on_lists(DocumentType(category), ExtractedFields.from_dict(json.loads(extracted))) is not None
+
+    # By what was read in the email itself, as a digest, so nothing of it is kept.
+    return _shown_amounts.get_or(hashlib.blake2b(f"{category}\0{extracted}".encode(errors="replace"), digest_size=16).digest(), work_out)
+
+
+_shown_amounts = memo.LRU(30_000)
+# What a search found, and what was counted, until something changes (``Store._until_changed``).
+_found, _counted = memo.LRU(8), memo.LRU(64)
 
 
 def _like_escape(text: str) -> str:
@@ -5184,6 +5367,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
         # without going through what the emails say.
         "CREATE INDEX IF NOT EXISTS idx_emails_from ON emails(lower(substr(sender_email, instr(sender_email, '@') + 1)), flags, source, sender_email)",
         "DROP INDEX IF EXISTS idx_emails_domain",  # that one, without the rest
+        # Who mail is from, by name, and the invoice numbers read in emails and files: asked for every email read too.
+        "CREATE INDEX IF NOT EXISTS idx_emails_names ON emails(sender_name, sender_email)",
+        f"CREATE INDEX IF NOT EXISTS idx_emails_numbers ON emails({_ITS_NUMBERS}) WHERE {_NAMES_ONE}",
+        f"CREATE INDEX IF NOT EXISTS idx_att_numbers ON attachments({_ITS_FILE_NUMBERS}) WHERE {_FILE_NAMES_ONE}",
         "CREATE INDEX IF NOT EXISTS idx_corrections_email ON corrections(email_id)",
         "CREATE INDEX IF NOT EXISTS idx_corrections_sender ON corrections(lower(sender_email))",
         "CREATE INDEX IF NOT EXISTS idx_fraud_log_email ON fraud_log(email_id)",
@@ -5204,7 +5391,7 @@ _NOT_FOR_BILLS = frozenset({
     "outlook_items", "outlook_dropped", "requests_gone", "month_marks",
 })
 # And of what is kept in sync_state: what pages and the background write for themselves while nothing changes.
-_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest")
+_NOT_FOR_BILLS_KEYS = ("bills_on_hold", "today", "statements_checked", "last_overnight_at", "last_folder_ingest", "cost_codes_none_in")
 
 # What changes with a mark (done, on hold, put away, a cost code) and leaves the mail as it was read: these tables, and
 # these columns of ``emails``.
