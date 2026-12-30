@@ -1245,7 +1245,20 @@ function visionDone(result) {
   });
 }
 
+// The part of the open email just opened or closed by its heading. The browser says so ("toggle") a moment later, and an
+// email drawn again in that moment would have it as it was.
+let folding = null;
+reader.addEventListener("click", (event) => {
+  const heading = event.target.closest && event.target.closest("summary");
+  if (heading) folding = heading.parentElement;
+});
+reader.addEventListener("toggle", (event) => {
+  if (event.target === folding) folding = null;
+}, true);
+
 function drawEmail({ keepScroll = false } = {}) {
+  if (folding && reader.contains(folding)) folding.dispatchEvent(new Event("toggle"));
+  folding = null;
   // Changed under the reader (a task ticked, a run read it): where it was being read, with the cursor where it was.
   // A reply being written is one box, moved into the new view as that is built: where the keys and the cursor were is
   // noted before. Lost, what is typed next would be the list's keys (e is Done).
