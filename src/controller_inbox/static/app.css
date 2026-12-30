@@ -1074,9 +1074,9 @@ body[data-updating] :is(.rail, .top, .chat-fab) { opacity: 0.55; }
 .bill-held h3 { color: var(--danger); }
 table.bills { table-layout: fixed; }
 /* The day, amount, cost code and buttons take what they need at any width; the names share the rest. */
-table.bills th:nth-child(1) { width: 150px; } table.bills td:nth-child(1) { white-space: normal; } table.bills th:nth-child(4) { width: 130px; }
-/* A sum in another currency goes on under its code ("KWD" over "1,300.250") rather than over the next column. */
-table.bills td.num:nth-child(4) { white-space: normal; }
+table.bills th:nth-child(1) { width: 150px; } table.bills td:nth-child(1) { white-space: normal; }
+/* The amount's column takes the longest amount of its table (--letters, bills.html), whole: "$98,765,484.10" too. */
+table.bills th:nth-child(4) { width: max(130px, var(--letters, 0) * 1.1ch + 22px); }
 table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { width: 184px; }
 /* Large text: the buttons take less, so a name and an address keep their words whole. */
 :root[data-text-size="larger"] table.bills th:nth-child(6) { width: 126px; }
@@ -1123,7 +1123,7 @@ table.bills .bill-said a { color: inherit; }
 pre.body mark { background: var(--warn-soft); color: inherit; scroll-margin: 90px; }
 table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
 @media (max-width: 1100px) {
-  table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: 128px; }
+  table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: max(118px, var(--letters, 0) * 1.1ch + 16px); }
   table.bills th:nth-child(5) { width: 126px; } table.bills th:nth-child(6) { width: 112px; }
   table.bills .review-warning { white-space: normal; }
   table.bills .cost-code { padding-inline: 3px; } /* 1100.6110.100 on one line */

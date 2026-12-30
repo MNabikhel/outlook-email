@@ -30,7 +30,13 @@
   .again { display: none; }
   .sign { display: flex; flex-wrap: wrap; gap: 28px 40px; margin-top: 44px; }
   .sign div { flex: 1 1 180px; border-top: 1px solid #111; padding-top: 4px; }
-  @media screen and (max-width: 700px) { body { padding: 16px; } table { min-width: 640px; } }
+  @media screen and (max-width: 700px) { body { padding: 16px; } 
+    /* On a narrow screen each bill stands in a block of its own, its amount beside the vendor: nothing to look for sideways. */
+    table, tbody { display: block; } thead { display: none; }
+    tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; padding: 6px 0; border-bottom: 1px solid #999; }
+    td { grid-column: 1 / -1; padding: 2px 0; border: 0; }
+    td:first-child { grid-area: 1 / 1; padding-right: 12px; } td.num { grid-area: 1 / 2; padding-right: 0; }
+  }
   @media print {
     @page { margin: 14mm; }
     body { padding: 0; max-width: none; font-size: 11pt; }

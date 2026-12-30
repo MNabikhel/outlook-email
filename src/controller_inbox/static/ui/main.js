@@ -1864,6 +1864,10 @@ function rowInPlace() {
   };
 }
 
+/** From choosing a run's bills to the run: back to its own page, when that is where they came from. */
+const toRun = (n) => (openedFrom() === `/app/pay-run?run=${n}` ? history.back() : navigate(`/app/pay-run?run=${n}`, { replace: true }));
+const seeRun = (n) => h("button", { type: "button", class: "btn btn-sm", onclick: () => toRun(n) }, `See payment run ${n}`);
+
 /** The payment runs (pay_run.js): choosing bills, or one run. ``again`` and ``quiet`` as for the Month-end page. */
 function showPayRun(route, { again = false, quiet = false } = {}) {
   const choosing = !route.run || route.change;
@@ -1891,7 +1895,10 @@ function showPayRun(route, { again = false, quiet = false } = {}) {
       if (same && !reader.contains(document.activeElement)) (same.querySelector("input:not(:disabled)") || same.querySelector("a"))?.focus({ preventScroll: true });
     })
     .catch((error) => {
-      if (wanted() && !quiet) setReader(missingView(error, () => showPayRun(route)), "error");
+      if (!wanted() || quiet) return;
+      // The bills of a run that isn't open any more can't be changed, however often it is tried: on to the run itself.
+      const closed = choosing && route.run && error.status === 400;
+      setReader(closed ? errorView(error.message, null, seeRun(route.run)) : missingView(error, () => showPayRun(route)), "error");
     });
 }
 
@@ -1914,6 +1921,7 @@ async function savePayRun(route, bills, was) {
   }
 }
 
+const runUndo = new Map(); // of each run, how to take away the Undo that was last offered for it
 let runActed = -Infinity; // when a run was last marked: the page is drawn again under the pointer then
 /** Mark a run paid, set it aside, or take either back. */
 async function changePayRun(route, run, what, button) {
@@ -1927,9 +1935,12 @@ async function changePayRun(route, run, what, button) {
   try {
     const result = await onItsWay(postJSON(`/api/pay-runs/${run.n}/${what}`, { seen: run.seen }));
     billsChanged(result.counts);
+    // Put back on the page, or changed again: the message from before no longer says how the run is, nor can z undo it.
+    runUndo.get(run.n)?.();
+    runUndo.delete(run.n);
     const others = (n) => (n ? ` ${plural(n, "other")} stayed as ${n === 1 ? "it was" : "they were"}: the run says why.` : "");
-    if (what === "paid") undoable(`${plural(result.marked, "bill")} marked paid.${others(result.left)}`, () => changePayRun(route, run, "unpaid"), 10000, `${plural(result.marked, "bill")} marked paid.`);
-    else if (what === "aside") undoable(`Payment run ${run.n} is set aside. Its bills are still to pay.`, () => changePayRun(route, run, "open"), undefined, `Payment run ${run.n} set aside.`);
+    if (what === "paid") runUndo.set(run.n, undoable(`${plural(result.marked, "bill")} marked paid.${others(result.left)}`, () => changePayRun(route, run, "unpaid"), 10000, `${plural(result.marked, "bill")} marked paid.`));
+    else if (what === "aside") runUndo.set(run.n, undoable(`Payment run ${run.n} is set aside. Its bills are still to pay.`, () => changePayRun(route, run, "open"), undefined, `Payment run ${run.n} set aside.`));
     else if (what === "unpaid") toast(`${plural(result.back, "bill")} put back to pay.${result.left ? ` ${result.left} stayed as ${result.left === 1 ? "it was" : "they were"}: marked again since, or gone.` : ""}`, { ms: 6000 });
     await redraw();
     return true;
@@ -2214,7 +2225,8 @@ function onItsWay(work) {
 /** Say what was done, with Undo: the button, or z, also once the message has gone (again, the one before it).
     ``act`` undoes it and gives whether it could; null when CloseDesk didn't answer, and it can be tried again. ``short``: what was done, without what is no longer true once it is
     undone (its bill stays, the email is done too). ``also``: another button beside Undo; when what it ``run``s gives
-    a new message (``said``, ``act``), that one's Undo is of the whole step, in this one's place. */
+    a new message (``said``, ``act``), that one's Undo is of the whole step, in this one's place. Returns how to take it
+    all back: the message, and what z would undo. */
 function undoable(said, act, ms = 6500, short = said, also = null) {
   const mine = { short };
   mine.act = () => {
@@ -2236,6 +2248,10 @@ function undoable(said, act, ms = 6500, short = said, also = null) {
   mine.close = toast(said, { action: "Undo", ms, onAction: mine.act, also: also && { label: also.label, run: () => onItsWay(run()) } });
   mine.button = undoShown();
   S.undo = [...S.undo, mine].slice(-UNDO_KEPT);
+  return () => {
+    mine.close();
+    S.undo = S.undo.filter((one) => one !== mine);
+  };
 }
 
 // Not one on its way out: z pressed twice at once is two of them.

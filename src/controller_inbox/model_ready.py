@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import subprocess
 import threading
 import time
@@ -55,6 +56,7 @@ SLEPT_SECONDS = 60.0  # a gap this long between two looks: the computer slept
 BUSY_SECONDS = 120.0  # a server that never answered for this long isn't only busy
 VIEW_SECONDS = 2.0  # pages asking at the same time share one look
 KEPT_FREE = 3e9  # disk space a download leaves for the computer
+SPARE = 5e8  # with less than this beside what is still to come, the disk is why a download stopped
 STILL_SECONDS = 120.0  # a download that hasn't moved for this long is said to stand still
 AGAIN_SECONDS = 30.0  # between two tries of a download that broke off
 PAUSED_SECONDS = 20.0  # paused for this long, the person did it: LM Studio pauses its downloads as it closes, too
@@ -623,6 +625,8 @@ class Keeper:
             if wanted.get("paused"):  # it goes on again, there or here
                 wanted = {**wanted, "paused": False}
                 self._keep_download(wanted)
+            if ask and (short := _no_room(wanted, answer)):  # tried again, and there is still no room
+                return self._ends("failed", short, about="download")
         self._say("downloading", f"Asking LM Studio for {name}.", STOP, percent=percent)
         while True:
             if self._stop.is_set():
@@ -665,7 +669,8 @@ class Keeper:
                 if not job:
                     ask = now - asked > AGAIN_SECONDS
             else:
-                have, total = _number(answer.get("downloaded_bytes")), _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9
+                have = _number(answer.get("downloaded_bytes")) or max(got, 0)  # one that failed may not say it any more
+                total = _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9
                 if have != got:
                     got, moved = have, now
                 percent = min(99, int(100 * have / total))
@@ -679,8 +684,8 @@ class Keeper:
                         self._trouble["percent"] = percent
                         return False
                     self._say("downloading", f"The download of {name} is paused in LM Studio, at {far}.", GO_ON, percent=percent)
-                elif (free := lm_studio.free_space()) is not None and free < 5e8 and status == "failed":
-                    return self._ends("failed", f"The disk is full, so the download of {name} stopped at {far}. Make room, then try again.", about="download")
+                elif (status == "failed" or now - moved > STILL_SECONDS) and (short := _no_room(wanted, {**answer, "downloaded_bytes": have})):
+                    return self._ends("failed", short, about="download")
                 elif status == "failed" or now - moved > STILL_SECONDS:
                     self._say("downloading", f"The download of {name} stands still at {far}. It goes on by itself once the internet is back.", STOP, percent=percent)
                     ask = status == "failed" and now - asked > AGAIN_SECONDS
@@ -852,6 +857,19 @@ def _plainly(status: ModelStatus) -> dict[str, Any] | None:
 
 def _loading(model: str) -> str:
     return f"Loading {model or 'the model'} in LM Studio. This can take a minute or two."
+
+
+def _no_room(wanted: dict, answer: dict) -> str:
+    """That the disk has no room for the rest of a download, as LM Studio's ``answer`` says how far it is; "" when it has,
+    or that can't be told. LM Studio itself doesn't say why one failed."""
+    have, total, free = _number(answer.get("downloaded_bytes")), _number(answer.get("total_size_bytes")) or wanted["gb"] * 1e9, lm_studio.free_space()
+    needed = total - have + SPARE
+    if free is None or free >= needed:
+        return ""
+    return (
+        f"There isn't enough free disk space for the rest of {wanted['name']}. The download stopped at {_gb(have / 1e9)[:-3]} of {_gb(total / 1e9)}: "
+        f"it takes about {_gb(math.ceil(needed / 1e8) / 10)} more, and {_gb(math.floor(free / 1e8) / 10)} is free. Make room, then try again."
+    )
 
 
 def _number(value: Any) -> float:

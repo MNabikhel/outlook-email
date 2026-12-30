@@ -208,13 +208,19 @@ def test_a_double_click_marks_the_bills_paid_and_leaves_them_so(page, url, fille
     page.set_viewport_size({"width": width, "height": 800})
     _choose(page, url)
     _run_of(page)
-    at = page.get_by_role("button", name="Mark these 3 bills paid").bounding_box()
-    page.mouse.click(at["x"] + at["width"] / 2, at["y"] + 6)
+    # The second click falls on the Undo as soon as it is drawn there, however slow the computer is.
+    page.evaluate("""() => {
+        window.again = 0;
+        new MutationObserver((_, looks) => {
+            const undo = [...document.querySelectorAll("button")].find((button) => button.textContent.includes("Undo: put its bills back"));
+            if (!undo) return;
+            looks.disconnect();
+            setTimeout(() => { undo.dispatchEvent(new MouseEvent("click", {bubbles: true, detail: 1})); window.again += 1; }, 0);
+        }).observe(document.body, {childList: true, subtree: true});
+    }""")
+    page.get_by_role("button", name="Mark these 3 bills paid").click()
     undo = page.get_by_role("button", name="Undo: put its bills back to pay")
-    undo.wait_for()
-    # The second click falls on what is drawn there now.
-    now = undo.bounding_box()
-    page.mouse.click(now["x"] + now["width"] / 2, now["y"] + now["height"] / 2)
+    page.wait_for_function("window.again === 1")
     page.wait_for_timeout(900)
     assert filled.pay_run(1)["state"] == "paid" and filled.is_done("m-HP-1")
     undo.click()
@@ -310,6 +316,10 @@ def test_on_a_phone_the_keys_are_never_behind_the_sum_and_the_page_to_print_can_
     _run_of(page, 100)
     page.goto(url + "/pay-run/1")
     assert page.locator("tbody td b").first.bounding_box()["height"] < 45 and not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
+    # Each amount is in sight without a move sideways, beside its own vendor.
+    for row in page.locator("tbody tr").all():
+        vendor, amount = row.locator("td b").first.bounding_box(), row.locator("td.num").bounding_box()
+        assert amount["x"] >= vendor["x"] + vendor["width"] and amount["x"] + amount["width"] <= 360 and abs(amount["y"] - row.bounding_box()["y"]) < 8
 
 
 @pytest.mark.parametrize("answer", ["saved", "refused"])
@@ -495,3 +505,38 @@ def test_the_search_box_gives_the_keys_to_the_page(page, url):
     page.keyboard.press("Enter")
     page.wait_for_selector(".pr-row")
     page.wait_for_function("document.activeElement?.closest('.pay-run h1')")
+
+
+def test_a_run_another_window_closed_shows_the_way_to_it(page, url, filled):
+    """"Try again" could never work: the bills of a run that isn't open can't be changed."""
+    _choose(page, url)
+    _run_of(page)
+    page.get_by_role("link", name="Change its bills").click()
+    page.get_by_role("checkbox", name="HP-1").uncheck()
+    assert page.evaluate("fetch('/api/pay-runs/1/aside', {method: 'POST', headers: {'X-CloseDesk': '1', 'Content-Type': 'application/json'}, body: '{}'}).then(r => r.status)") == 200
+    page.get_by_role("button", name="Save this run").click()
+    see = page.get_by_role("button", name="See payment run 1")
+    see.wait_for()
+    assert "This run isn't open any more" in page.locator("#reader").inner_text() and page.get_by_role("button", name="Try again").count() == 0
+    see.click()
+    page.wait_for_selector(".pr-file, .pay-run h1")
+    assert page.url.endswith("/app/pay-run?run=1") and "set aside" in page.locator(".pay-run").inner_text().lower()
+    page.goto(url + "/app/pay-run?run=1&change=1")  # an address kept from before
+    page.get_by_role("button", name="See payment run 1").wait_for()
+
+
+@pytest.mark.parametrize("how", ["paid", "aside"])
+def test_undone_on_the_page_the_message_and_the_z_key_no_longer_offer_it(page, url, filled, how):
+    _choose(page, url)
+    _run_of(page)
+    act, back = {"paid": ("Mark these 3 bills paid", "Undo: put its bills back to pay"), "aside": ("Set this run aside", "Take it up again")}[how]
+    page.get_by_role("button", name=act).click()
+    message = page.locator("#toasts").get_by_role("button", name="Undo")
+    message.wait_for()
+    page.wait_for_timeout(900)  # a second click at once is taken for a double click
+    page.get_by_role("button", name=back).click()
+    page.get_by_role("button", name="Mark these 3 bills paid").wait_for()
+    page.wait_for_function("!document.querySelector('#toasts .toast-action')")
+    page.keyboard.press("z")
+    page.locator(".toast", has_text="Nothing to undo").wait_for()
+    assert page.locator(".toast.error").count() == 0 and filled.pay_run(1)["state"] == "open" and not filled.is_done("m-HP-1")
