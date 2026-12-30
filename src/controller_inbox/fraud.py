@@ -1627,7 +1627,9 @@ def _may_pass_on(store: "Store", email_id: str) -> None:
     sum and its task to enter it, may be the held one's and goes. It is checked again with the next verdict on either."""
     from controller_inbox.models import ExtractedFields
 
-    def cautioned(email: "EmailRecord") -> None:
+    def cautioned(email: "EmailRecord") -> bool | None:
+        if attachments_locked(email):
+            return False  # reported itself meanwhile: it is held, and says so
         email.flags = list(dict.fromkeys([*email.flags, "payment_caution", "carries_held_mail"]))
         email.extracted, email.summary, email.importance_reasons = ExtractedFields(), MAY_PASS_ON, [MAY_PASS_ON]
         email.actions = [task for task in email.actions if task.source != "invoice" or task.status != "open"]

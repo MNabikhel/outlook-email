@@ -110,7 +110,7 @@ function show(view, updating) {
     line.className = `update-ask-status${tone ? ` ${tone}` : ""}`;
   };
   const now = view.newer ? h("button", { type: "button", class: "btn btn-sm btn-primary", onclick: () => updateNow() }, "Update now") : null;
-  const later = h("button", { type: "button", class: view.newer ? "btn btn-sm ghost" : "btn btn-sm btn-primary", onclick: () => dialog.close() }, view.newer ? "Not now" : "OK");
+  const later = h("button", { type: "button", class: view.newer ? "btn btn-sm ghost" : "btn btn-sm btn-primary", onclick: () => (notNow(), dialog.close()) }, view.newer ? "Not now" : "OK");
   const dialog = h(
     "dialog",
     { class: "update-ask", id: "update-ask", "aria-labelledby": "update-ask-title", "aria-describedby": "update-ask-body" },
@@ -132,15 +132,22 @@ function show(view, updating) {
   // Esc is Not now, except once Update now is pressed: CloseDesk updating stays in sight until it is back.
   dialog.addEventListener("cancel", (event) => {
     if (staying()) event.preventDefault();
+    else notNow();
   });
   dialog.addEventListener("close", () => {
     if (staying()) return dialog.showModal();
-    if (state === "asking") {
-      keepNotNow(view.run);
-      postJSON("/api/update/question", { answer: "not-now" }, { keepalive: true }).catch(() => {});
-    }
+    notNow();
     dialog.remove();
   });
+
+  // Not now is kept as it is pressed: the close event comes a moment later, and a page loaded again before it would ask
+  // the same again.
+  function notNow() {
+    if (state !== "asking") return;
+    state = "said";
+    keepNotNow(view.run);
+    postJSON("/api/update/question", { answer: "not-now" }, { keepalive: true }).catch(() => {});
+  }
 
   // The page takes over (the workspace's updating page): the question goes at once, not a moment later with its close
   // event, so that nothing finds a closed question with its Update now still in the page.
