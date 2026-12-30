@@ -110,42 +110,33 @@ jobs:
         env:
           CLOSEDESK_TESTS_OPEN_FOR_REAL: "1"
 
-  # Everything that needs a Mac, in two jobs. GitHub seldom gives this account more than one or two Macs at once, and
-  # cancels a job that waited a quarter of an hour for one: in nine short jobs, the last ones never got theirs. So what
-  # the launcher and window jobs below run on a job each is a step each here, and then half of the tests. A step runs
-  # also when one before it failed, and the job fails if any did.
+  # Everything that needs a Mac, in two jobs, one on each kind. GitHub has few Macs with an Apple chip to give, and cancels
+  # a job that waited a quarter of an hour for one: on a bad day three in four never got theirs. One with an Intel chip
+  # mostly comes within a minute, but is two to three times slower, and tests with a time limit fail on it for that alone.
+  # So the Apple one runs every test and half of what the launcher and window jobs below run on a job each, and the Intel
+  # one the other half. A step runs also when one before it failed, and the job fails if any did.
   # A Mac's steps leave their things on it for the next one, so --get-python comes after what may download no Python,
   # and once on each Mac: a second time there, CloseDesk would find the Python it has.
   mac:
     strategy:
-      fail-fast: false
       matrix:
-        # python: the one the window is opened with besides 3.12. this_python and own_python: what launcher_smoke.py is
-        # asked to check with the Mac's Python 3.12, and with the one CloseDesk downloads ("" is the launcher).
         include:
-          - part: 1/2
-            python: "3.11"
-            this_python: ""
-            own_python: "--window"
-          - part: 2/2
-            python: "3.14"
-            this_python: "--window"
-            own_python: ""
+          - {part: 1/1}
     runs-on: macos-latest
-    # About eleven minutes; a step that hangs is stopped by its own limit, and leaves the others their time.
-    timeout-minutes: 60
+    # About eighteen minutes; a step that hangs is stopped by its own limit, and leaves the others their time.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
         id: python
         with:
-          python-version: ${{ matrix.python }}
-      - name: The CloseDesk window, Python ${{ matrix.python }}
+          python-version: "3.14"
+      - name: The CloseDesk window, Python 3.14
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         env:
           CLOSEDESK_PYTHON: ${{ steps.python.outputs.python-path }}
-          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/${{ matrix.python }}
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.14
         run: python tests/launcher_smoke.py --window
       - uses: actions/setup-python@v6
         if: ${{ !cancelled() }}
@@ -153,19 +144,19 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: pyproject.toml
-      - name: The ${{ matrix.this_python && 'CloseDesk window' || 'launcher' }}, Python 3.12
+      - name: The CloseDesk window, Python 3.12
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         env:
           CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12
-        run: python tests/launcher_smoke.py ${{ matrix.this_python }}
-      - name: The ${{ matrix.own_python && 'CloseDesk window' || 'launcher' }}, a Python of CloseDesk's own
+        run: python tests/launcher_smoke.py --window
+      - name: The launcher, a Python of CloseDesk's own
         if: ${{ !cancelled() }}
         timeout-minutes: 10
         env:
           CLOSEDESK_OWN_PYTHON: "1"
           CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12-own-python
-        run: python tests/launcher_smoke.py ${{ matrix.own_python }}
+        run: python tests/launcher_smoke.py
       # A name of its own for this Mac: GitHub's end in .local, which a Mac looks for on the network, for 35 seconds each
       # time. A test that asks for it waited three times over; with a plain name, once.
       - name: A plain name for this Mac
@@ -179,19 +170,63 @@ jobs:
         run: pip install -e ".[dev,ocr,tables]"
       - name: Test
         if: ${{ !cancelled() }}
-        timeout-minutes: 30
+        timeout-minutes: 40
         run: pytest -q -m "not browser" --part=${{ matrix.part }} -n auto --dist loadfile --no-loadscope-reorder --durations=25
       - name: Keep the screenshots and the app's log
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: window-macos-latest-${{ strategy.job-index }}
+          name: window-mac
+          path: ${{ runner.temp }}/closedesk-window
+          if-no-files-found: ignore
+
+  # The last kind of Intel Mac GitHub has. About sixteen minutes.
+  mac-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version: "3.11"
+      - name: The CloseDesk window, Python 3.11
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CLOSEDESK_PYTHON: ${{ steps.python.outputs.python-path }}
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.11
+        run: python tests/launcher_smoke.py --window
+      - uses: actions/setup-python@v6
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: The launcher, Python 3.12
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12
+        run: python tests/launcher_smoke.py
+      - name: The CloseDesk window, a Python of CloseDesk's own
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CLOSEDESK_OWN_PYTHON: "1"
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12-own-python
+        run: python tests/launcher_smoke.py --window
+      - name: Keep the screenshots and the app's log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-mac-intel
           path: ${{ runner.temp }}/closedesk-window
           if-no-files-found: ignore
 
   # The launchers themselves, run as a person runs them: set-up from nothing, a second start, a renamed folder,
   # the dashboard answering, an update. Once with the machine's Python (nothing may be downloaded), once with
-  # --get-python. On a Mac the job above runs them; on Linux, where they are quick, the linux job below.
+  # --get-python. On a Mac the two jobs above run them; on Linux, where they are quick, the linux job below.
   launcher:
     strategy:
       fail-fast: false
@@ -215,7 +250,7 @@ jobs:
   # already open, and through the shortcut itself as a double-click opens it. Each time CloseDesk's page has to load in
   # it, the window closes itself, and CloseDesk stops with it. On a Mac the Dock has to call it CloseDesk (lsappinfo),
   # not Python. On Linux there is no window, and its start has to say so. Screenshots and the app's log are kept. This job
-  # is Windows'; a Mac's windows are opened in the mac job above, and Linux' start is in the linux job below.
+  # is Windows'; a Mac's windows are opened in the two mac jobs above, and Linux' start is in the linux job below.
   # The launchers take 3.11 to 3.14, whichever the computer has, and the window's parts (pythonnet on Windows, pyobjc on
   # a Mac) are built for each: the oldest and the newest are opened too, with that Python named to the launcher
   # (CLOSEDESK_PYTHON; it would find 3.12 first). --get-python's legs download CloseDesk's own 3.12.

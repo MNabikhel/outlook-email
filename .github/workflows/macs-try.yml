@@ -1,0 +1,114 @@
+name: macs-try
+# The two Mac jobs as they are now, once; removed again on this branch.
+on:
+  push:
+    branches: [claude/checks-faster]
+    paths: [.github/workflows/macs-try.yml]
+jobs:
+  mac:
+    strategy:
+      matrix:
+        include:
+          - {part: 1/1}
+    runs-on: macos-latest
+    # About eighteen minutes; a step that hangs is stopped by its own limit, and leaves the others their time.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version: "3.14"
+      - name: The CloseDesk window, Python 3.14
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          CLOSEDESK_PYTHON: ${{ steps.python.outputs.python-path }}
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.14
+        run: python tests/launcher_smoke.py --window
+      - uses: actions/setup-python@v6
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: The CloseDesk window, Python 3.12
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12
+        run: python tests/launcher_smoke.py --window
+      - name: The launcher, a Python of CloseDesk's own
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        env:
+          CLOSEDESK_OWN_PYTHON: "1"
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12-own-python
+        run: python tests/launcher_smoke.py
+      # A name of its own for this Mac: GitHub's end in .local, which a Mac looks for on the network, for 35 seconds each
+      # time. A test that asks for it waited three times over; with a plain name, once.
+      - name: A plain name for this Mac
+        if: ${{ !cancelled() }}
+        run: sudo hostname closedesk-mac
+      - name: Where that name is
+        if: ${{ !cancelled() }}
+        run: sudo sh -c 'echo "127.0.0.1 closedesk-mac" >> /etc/hosts'
+      - name: Install
+        if: ${{ !cancelled() }}
+        run: pip install -e ".[dev,ocr,tables]"
+      - name: Test
+        if: ${{ !cancelled() }}
+        timeout-minutes: 40
+        run: pytest -q -m "not browser" --part=${{ matrix.part }} -n auto --dist loadfile --no-loadscope-reorder --durations=25
+      - name: Keep the screenshots and the app's log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-mac
+          path: ${{ runner.temp }}/closedesk-window
+          if-no-files-found: ignore
+
+  # The last kind of Intel Mac GitHub has. About sixteen minutes.
+  mac-intel:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        id: python
+        with:
+          python-version: "3.11"
+      - name: The CloseDesk window, Python 3.11
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CLOSEDESK_PYTHON: ${{ steps.python.outputs.python-path }}
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.11
+        run: python tests/launcher_smoke.py --window
+      - uses: actions/setup-python@v6
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: The launcher, Python 3.12
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12
+        run: python tests/launcher_smoke.py
+      - name: The CloseDesk window, a Python of CloseDesk's own
+        if: ${{ !cancelled() }}
+        timeout-minutes: 15
+        env:
+          CLOSEDESK_OWN_PYTHON: "1"
+          CLOSEDESK_SMOKE_SHOTS: ${{ runner.temp }}/closedesk-window/3.12-own-python
+        run: python tests/launcher_smoke.py --window
+      - name: Keep the screenshots and the app's log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: window-mac-intel
+          path: ${{ runner.temp }}/closedesk-window
+          if-no-files-found: ignore
+
