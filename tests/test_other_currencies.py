@@ -142,7 +142,7 @@ def test_yen_and_the_sign_it_shares_are_held_against_each_other():
 
 # Currencies counted in thousandths: "KWD 10.125" was read as ten thousand, or not at all.
 @pytest.mark.parametrize("written, amount, currency", [
-    *((f"{code} 10.125", 10.125, code) for code in ("KWD", "BHD", "OMR", "JOD", "TND", "LYD", "IQD")), ("10.125 KWD", 10.125, "KWD"), ("10.125 TND", 10.125, "TND"),
+    *((f"{code} 10.125", 10.125, code) for code in ("KWD", "BHD", "OMR", "JOD", "TND", "LYD")), ("10.125 KWD", 10.125, "KWD"), ("10.125 TND", 10.125, "TND"),
     ("KWD 1,250.500", 1250.5, "KWD"), ("KWD 1250.500", 1250.5, "KWD"), ("1 250,500 KWD", 1250.5, "KWD"), ("KWD 1.250,500", 1250.5, "KWD"), ("KWD 0.750", 0.75, "KWD"),
     ("KWD 85.50", 85.5, "KWD"), ("KWD 10,125", 10125, "KWD"), ("Kuwaiti dinars 10.125", 10.125, "KWD"),
 ])
@@ -181,3 +181,49 @@ def test_dinars_stored_as_thousands_are_read_again(store, settings):
     email.extracted.amounts, email.extracted.currencies = [10125.0], {"10125.00": "KWD"}
     assert teach.bill_read_again(store, settings, email).extracted.amounts == [10.125]
     assert int(teach.FIGURES_VERSION) >= 12  # so that every stored bill is
+
+
+@pytest.mark.parametrize("written, amount", [
+    ("IQD 250.000", 250_000), ("250.000 IQD", 250_000), ("IQD 250,000", 250_000), ("250 000 IQD", 250_000), ("IQD 1.250.000", 1_250_000), ("IQD 1,250,000.000", 1_250_000),
+    ("IQD 12.500", 12_500), ("250.000 Iraqi dinars", 250_000), ("IQD 250,000.00", 250_000), ("IQD 250.000\nWhole contract: IQD 1,250,000.000", 250_000),
+])
+def test_iraqi_dinars_are_in_thousands_whichever_mark_they_have(written, amount):
+    """Fils are hardly ever used in Iraq: "250.000" there is no 250 dinars, which would buy nothing."""
+    found = extract_fields(f"Invoice number: A-1\nAmount due: {written}\n", as_of=TODAY)
+    assert found.payable == amount and found.currency_of(amount) == "IQD"
+
+
+def test_iraqi_dinars_are_shown_and_exported_whole(store, settings):
+    _mailbox(store, settings, [("Elm", "IQD 250.000"), ("Fir", "IQD 1,250,000"), ("Ash", "750.000\nCurrency: IQD")])
+    page = bills.board(store, settings, TODAY)
+    assert page["totals"] == ["IQD 2,250,000"]
+    rows = list(csv.DictReader(io.StringIO(bills.as_csv(page))))
+    assert sorted(row["amount"] for row in rows) == ["1250000.00", "250000.00", "750000.00"] and not any(row["note"] for row in rows)
+
+
+@pytest.mark.parametrize("code", ["TND", "LYD"])
+@pytest.mark.parametrize("beside, written, amount", [
+    ("Net: {} 1.100,250", "250,500", 250.5), ("Net: {} 1.100,250", "12.500", 12_500), ("Net: {} 1,100.250", "250.500", 250.5), ("Net: {} 1,100.250", "12,500", 12_500),
+    ("Stamp: {} 85,50", "12.500", 12_500), ("Steel: {} 1.250.000", "12.500", 12_500), ("Steel: {} 1.250.000", "85,500", 85.5),
+])
+def test_the_other_sums_of_the_mail_say_what_the_mark_stands_for(store, settings, code, beside, written, amount):
+    _mailbox(store, settings, [("Elm", f"{code} {written}\n{beside.format(code)}")])
+    (row,) = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    assert (row["amount"], row["currency"], row["note"]) == (f"{amount:.3f}", code, "")
+
+
+@pytest.mark.parametrize("written, amount, other", [
+    ("TND 250.000", "250.000", "TND 250,000.000"), ("250,000 TND", "250000.000", "TND 250.000"), ("LYD 12.500", "12.500", "LYD 12,500.000"), ("LYD 12,500", "12500.000", "LYD 12.500"),
+])
+def test_a_sum_that_can_be_read_two_ways_says_so(store, settings, written, amount, other):
+    """In Tunis and Tripoli both are written, and one is 1,000 times the other."""
+    _mailbox(store, settings, [("Elm", written)])
+    (row,) = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    assert (row["amount"], row["note"]) == (amount, f"Its total could also be read as {other}: check the amount")
+
+
+@pytest.mark.parametrize("written", ["TND 1.250,500", "KWD 10.125", "KWD 10,125", "IQD 250.000", "€1.234", "$12,500"])
+def test_a_sum_that_is_clear_says_nothing(store, settings, written):
+    _mailbox(store, settings, [("Elm", written)])
+    (row,) = csv.DictReader(io.StringIO(bills.as_csv(bills.board(store, settings, TODAY))))
+    assert row["amount"] and row["note"] == ""

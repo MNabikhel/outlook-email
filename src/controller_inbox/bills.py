@@ -559,6 +559,8 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         notes.append(unsure)
     if not (app or settled or credited or voided or scam) and (two := _two_days(invoice, received)):
         notes.append(two)
+    if not (app or settled or credited or voided or scam or locked or fields.taught.get("total")) and (other := money.read_the_other_way(invoice.text, invoice.amount, fields.currency_of(invoice.amount))):
+        notes.append(f"Its total could also be read as {fmt_money(other, symbol=symbol_for(fields.currency_of(invoice.amount)))}: check the amount")
     if "call_this_number" in email.flags:
         notes.append("Don't pay from this: check your card or bank statement, and don't call its number")
     elif scam:
@@ -1346,7 +1348,7 @@ def _states_as_the_balance(bill: dict[str, Any], *, new_charges: bool = False) -
         return False
     if bill["currency"] in money.THREE_DECIMALS:
         words = money.with_thousandths(words)
-        figure = rf"(?:{bill['currency']}\s?)?" + in_figures(bill["amount"], bill["currency"]).replace(".", money.POINT) + rf"(?:\s?{bill['currency']})?"
+        figure = rf"(?:{bill['currency']}\s?)?" + f"{bill['amount']:.3f}".replace(".", money.POINT) + rf"(?:\s?{bill['currency']})?"
     else:
         whole, cents = f"{bill['amount']:,.2f}".split(".")
         figure = r"(?:US)?[$€£]?\s?" + whole.replace(",", ",?") + (r"(?:\.00)?" if cents == "00" else rf"\.{cents}") + r"(?![\d,.]*\d)"
@@ -1416,31 +1418,47 @@ _IS_ABOUT = when_used(r"\b(?:for|on|of|from)\s+(?:the|your|our|this|that|a)\s+([
 _NUMBERED_THING = when_used(r"(?:\#[ \t]?|\b(?:job|project|order|po|quote|estimate|contract|invoice|bill|account|unit|lot|site|no\.?|number)[ \t:]{1,3}(?:(?:no\.?|number|\#)[ \t]{0,2})?)((?=[\w-]{0,30}\d)[\w-]{2,31})", re.I)
 # Words that name no work or goods: they say nothing of which bill is meant.
 _SAYS_NOTHING = frozenset(
-    "account accounting accounts amount attached attention balance bill billing bills business cheque check checks company continued cooperation cordially customer date dear "
-    "deposit down due email final follow following friendly from full gentle hello help inbox invoice invoices kindly last left letter mail message month note notice open original outstanding "
-    "overdue owed paid part partial past patience payable payment payments please prompt question quick receipt received record records reminder remainder remaining "
-    "remains remittance reply rest second settle soon statement status still sum support thank thanks their this today total transfer unpaid update vendor week wire with year your".split()
+    "account accounting accounts amount applied appreciate appreciated arrived attached attention balance been bill billing bills books brings business came cheque check checks clear cleared "
+    "company continued cooperation cordially credited customer date days dear deposit down dollars due email euros final follow following friendly from full gentle have hello help hope inbox "
+    "invoice invoices into just kindly know leaves leaving left letter mail makes message much news note notice office open original outstanding overdue owed owing paid part partial past patience "
+    "payable payment payments please posted pounds processed prompt question quick receipt received recently record records reminder remainder remaining remains remittance reply rest safely "
+    "second settle shows soon statement status still sum support team thank thanks that their this today total transfer unpaid update vendor very week well were which will wire with yesterday your "
+    "monday tuesday wednesday thursday friday saturday sunday".split()
 )
+_GREETING = when_used(r"\A\s{0,9}(?:hi|hello|hey|dear|good\s+(?:morning|afternoon|evening|day))\b[^,.!:;\n$€£]{0,40}(?:[,.!:;]|\n|\Z)", re.I)
+# "Job: Henderson house" on a line of its own.
+_LABELLED = when_used(r"^[ \t]{0,9}(?:job|project|property|site|location|address|customer|client|re|subject|work|service|description)[ \t]{0,3}:[ \t]{0,3}([^\n]{3,60})", re.I | re.M)
+# "On last month's invoice", "for the earlier bill": not the one that is known here.
+_ANOTHER_ONE = when_used(r"\b(?:last|previous|prior|earlier|older?|other|another|next|new)\b", re.I)
 _LONG_WORD = when_used(r"[^\W\d_]{4,30}")
 
 
 def _only_one_bill(store: Store, rest: dict[str, Any], theirs: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The one bill that a mail with no invoice number asks for the rest of, when its words leave no doubt: they call the
     sum a balance, what they say was paid makes up the difference to the cent (or they say "the balance on your $1,000.00 invoice"),
-    that fits one bill alone, and they speak of no other work, month or client. Else None."""
+    that fits one bill alone, and they speak of no other work, month or client, nor of money that came before the bill did.
+    Else None."""
     if rest["_doubted"] or not _states_as_the_balance(rest):
         return None
     words = money.with_thousandths(rest["_words"])
-    left, paid = Decimal(str(rest["amount"])), set()
-    for sentence in re.split(r"(?<=[.!?])\s+|\n", words[:4000]):
+    left, paid, dated, says = Decimal(str(rest["amount"])), set(), set(), []
+    subject, _, typed = words[:4000].partition("\n")
+    sentences = re.split(r"(?<=[.!?])\s+|\n", _GREETING.sub("", typed))
+    for at, sentence in enumerate([subject, *sentences]):
+        sums = {money.parse_amount(found[0]) for found in _CAME_SUM.finditer(sentence)}
         if _CAME_IN.search(sentence) and not _NOT_IN.search(sentence):
-            paid |= {money.parse_amount(found[0]) for found in _CAME_SUM.finditer(sentence)}
+            paid |= sums
+            dated |= {day for raw in _A_DATE.findall(sentence) if (day := parse_due_date(raw, as_of=date.fromisoformat(rest["received_on"]), past=True))}
+        if at and (sums & paid or left in sums):
+            says = sentences[:at]  # all that is said up to the sums, whatever it is called there
     wholes = {money.parse_amount((found["a"] or found["b"]).rstrip(".,")) for found in plain_bills.THAT_INVOICE.finditer(words[:4000])}
     fits = [one for one in theirs if (whole := Decimal(str(one["amount"]))) - left in paid or whole in wholes]
     # Another bill of theirs for just this sum may be the one that is meant.
     if len(fits) != 1 or any(one["amount"] == rest["amount"] for one in theirs) or (fits[0]["group"] != "old" and rest["group"] == "old"):
         return None
     bill = fits[0]
+    if any(day < bill["received_on"] for day in dated) or any(_ANOTHER_ONE.search(sentence) for sentence in says):
+        return None
     if bill["amount"] <= rest["amount"] or _months_of(rest["_words"]) - _months_of(bill["_words"]):
         return None
     email = store.get_email(bill["id"])
@@ -1450,8 +1468,8 @@ def _only_one_bill(store: Store, rest: dict[str, Any], theirs: list[dict[str, An
     if any(number.lower() not in text_of_it for number in _NUMBERED_THING.findall(rest["_words"][:4000])):
         return None
     known = set(_LONG_WORD.findall(text_of_it))
-    about = [rest["subject"], *(found[1] for found in _IS_ABOUT.finditer(rest["_words"].partition("\n")[2][:4000]))]
-    named = {word.lower() for text in about for word in _LONG_WORD.findall(text)} - _SAYS_NOTHING
+    about = [rest["subject"], *says, *_LABELLED.findall(typed), *(found[1] for found in _IS_ABOUT.finditer(rest["_words"].partition("\n")[2][:4000]))]
+    named = {word.lower() for text in about for word in _LONG_WORD.findall(_A_DATE.sub(" ", text))} - _SAYS_NOTHING
     return None if named - known else bill
 
 

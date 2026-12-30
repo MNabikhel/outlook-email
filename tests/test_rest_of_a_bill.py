@@ -63,6 +63,41 @@ def test_when_unclear_both_stay_and_say_to_check(store, settings, said, subject)
     assert page(store, settings) == (["$1,600.00"], {"whole": (True, CHECK), "rest": (True, CHECK)})
 
 
+OF = "Thank you for your payment of $400.00"
+
+
+@pytest.mark.parametrize("said", [
+    f"{OF} (Henderson house). The remaining balance is $600.00.",
+    "Henderson house: thank you for your payment of $400.00. The remaining balance is $600.00.",
+    f"{OF} toward the generator. The remaining balance is $600.00.",
+    f"{OF}. The remaining balance is $600.00 for generator parts.",
+    f"{OF}.\n\nPump repair\nThe balance is $600.00. Please pay by January 5.",
+    f"{OF}. The remaining balance is $600.00. Please pay by January 5.\nJob: Henderson house",
+    f"{OF} on last month's invoice. The remaining balance is $600.00.",
+    f"{OF} on 11/02. The remaining balance is $600.00.",  # five weeks before the bill came
+])
+def test_other_work_or_an_earlier_payment_never_takes_the_bill_off(store, settings, said):
+    bill(store, settings)
+    rest(store, settings, said)
+    assert page(store, settings) == (["$1,600.00"], {"whole": (True, CHECK), "rest": (True, CHECK)})
+
+
+@pytest.mark.parametrize("said", [
+    f"{OF} on December 15. The remaining balance is $600.00.",
+    "Your check for $400.00 was received and applied to your account. The remaining balance is $600.00.",
+])
+def test_the_same_said_in_other_plain_words_is_still_the_rest(store, settings, said):
+    bill(store, settings)
+    rest(store, settings, said)
+    assert page(store, settings)[0] == ["$600.00"]
+
+
+def test_the_work_the_bill_itself_names_is_no_other_work(store, settings):
+    bill(store, settings, amount="$1,000.00\nJob: Henderson house")
+    rest(store, settings, f"{OF} for the Henderson house. The remaining balance is $600.00.")
+    assert page(store, settings)[0] == ["$600.00"]
+
+
 def test_two_bills_it_could_be_the_rest_of_both_stay(store, settings):
     bill(store, settings)
     bill(store, settings, "other", "INV-1002", days=9)
