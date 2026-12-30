@@ -1317,6 +1317,15 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 .set-banner.on .dot { background: var(--ok); }
 .set-banner.error { border-color: var(--danger-line); background: var(--danger-soft); }
 .set-banner.error .dot { background: var(--danger); }
+/* How the local model stands, changing in place (model_line.js). */
+.set-banner.going .dot { background: var(--accent); }
+.model-live > div { flex: 1; align-items: flex-start; gap: 8px; }
+.model-said { font-weight: 550; }
+.model-live .model-without { color: var(--text-2); }
+.model-live .set-progress { width: 100%; font-variant-numeric: tabular-nums; }
+.model-live .set-progress .job-bar { height: 6px; border-radius: 3px; forced-color-adjust: none; }
+#set-model-opening .set-more { margin-top: 0; padding-top: 0; border-top: 0; }
+.set-banner.on .model-without, .model-live [hidden], .model-live p:empty { display: none; }
 .set-banner-error { display: flex; gap: 6px; align-items: flex-start; margin: 0; color: var(--danger); font-weight: 550; }
 .set-banner-error .ic { flex: none; margin-top: 2px; }
 .set-models { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }

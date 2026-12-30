@@ -439,7 +439,7 @@ class Keeper:
         self._say("downloading", f"Asking LM Studio for {name}.", STOP, percent=percent)
         while True:
             if self._stop.is_set():
-                return self._stopped(wanted, job)
+                return self._stopped(wanted, job, percent)
             if ask or self._go_on.is_set():
                 self._go_on.clear()
                 ask, asked = False, time.monotonic()
@@ -492,13 +492,13 @@ class Keeper:
                 return self._ends("failed", f"The download of {name} doesn't go on. Check the internet connection; at work, it may not be allowed. Then try again.")
             self._sleep(1.0)
 
-    def _stopped(self, wanted: dict, job: str) -> bool:
+    def _stopped(self, wanted: dict, job: str, percent: int | None) -> bool:
         """The person stopped the download: LM Studio is asked to give it up, and what came of that is said."""
         self._keep_download(None)
         self._shown = None
         if not job:
             return False
-        self._say("downloading", "Stopping the download.")
+        self._say("downloading", "Stopping the download.", percent=percent)
         if self._ask(f"/status/{job}")[1].get("status") != "completed" and (lms := lm_studio.look().lms):
             lm_studio.stop_download(lms, wanted["id"])
         for _ in range(5):
