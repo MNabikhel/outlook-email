@@ -362,8 +362,8 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     found = {one.key: one for one in bills.of_email(store, settings, email, today)}
     bill = bill or (next(iter(found)) if len(found) == 1 else "")
 
-    def close(key: str, how: str) -> int:
-        return store.mark_bill(email_id, key, how, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
+    def close(key: str, how: str, at: str = "") -> int:
+        return store.mark_bill(email_id, key, how, at=at, tasks=_tasks_to_enter(email, found[key], alone=len(found) == 1))
 
     marks = store.bill_marks([email_id]).get(email_id, {})
     if WHOLE_EMAIL in marks and WHOLE_EMAIL not in found:  # marked before its files were read as invoices
@@ -378,12 +378,12 @@ def mark_bill(store: Store, settings: Settings, email_id: str, bill: str, mark: 
     others = [key for key in found if key != bill]
     if not mark:
         tasks = 0
-        if store.is_done(email_id):
+        if at := store.done_day(email_id):
             tasks = store.set_done(email_id, False)
             email = store.get_email(email_id) or email
             for key in others:
                 if key not in marks:
-                    close(key, "done")  # marked done with the email: only this one is to pay again
+                    close(key, "done", at)  # marked done with the email: only this one is to pay again
         tasks += store.unmark_bill(email_id, bill)
         _settle_pay_app(store, settings, email_id)
         return {"mark": "", "email_done": False, "tasks": tasks, "left": 0}

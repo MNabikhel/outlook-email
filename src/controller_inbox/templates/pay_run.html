@@ -18,7 +18,8 @@
   .scroll { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; margin-top: 10px; }
   th, td { text-align: left; vertical-align: top; padding: 6px 8px 6px 0; border-bottom: 1px solid #999; overflow-wrap: anywhere; }
-  th { border-bottom: 2px solid #111; font-size: 12px; }
+  td:nth-child(2) { min-width: 7em; }
+  th { overflow-wrap: normal;  border-bottom: 2px solid #111; font-size: 12px; }
   .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-right: 12px; }
   .when { white-space: nowrap; }
   small { display: block; font-size: 12px; color: #333; }
@@ -26,6 +27,7 @@
   .check::before { content: "Check: "; }
   .sign { display: flex; flex-wrap: wrap; gap: 28px 40px; margin-top: 44px; break-inside: avoid; }
   .sign div { flex: 1 1 180px; border-top: 1px solid #111; padding-top: 4px; }
+  @media screen and (max-width: 700px) { body { padding: 16px; } table { min-width: 640px; } }
   @media print {
     @page { margin: 14mm; }
     body { padding: 0; max-width: none; font-size: 11pt; }
@@ -45,7 +47,7 @@
 {% if run.no_amount %}<p><b>{{ run.no_amount }} of them {{ 'has' if run.no_amount == 1 else 'have' }} no amount and {{ "isn't" if run.no_amount == 1 else "aren't" }} in the total.</b></p>{% endif %}
 <p class="file">{{ run.use_file }}</p>
 {% if run.bills %}
-<div class="scroll">
+<div class="scroll" tabindex="0" role="region" aria-label="Bills">
 <table>
   <thead><tr><th>Vendor</th><th>Invoice</th><th>What it is for</th><th>Due</th><th class="num">Amount</th></tr></thead>
   <tbody>
@@ -65,7 +67,7 @@
 {% endif %}
 {% if run.out %}
 <h2>{{ 'Not marked paid with this run' if run.state == 'paid' else 'Do not pay from this page' }}: not in the total</h2>
-<div class="scroll">
+<div class="scroll" tabindex="0" role="region" aria-label="Bills">
 <table>
   <thead><tr><th>Vendor</th><th>Invoice</th><th>Why</th></tr></thead>
   <tbody>{% for row in run.out %}<tr><td>{{ row.vendor }}</td><td>{{ row.invoice or 'No number' }}</td><td>{{ row.why }}</td></tr>{% endfor %}</tbody>

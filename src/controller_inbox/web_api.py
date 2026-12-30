@@ -1278,10 +1278,10 @@ def register_workspace(
 
     @api.post("/pay-runs")
     def save_pay_run(data: dict = Depends(json_body)):
-        """Make a run, or change an open one: ``{"bills": [{"id", "bill", "amount_label"}], "run": its number or null}``."""
+        """Make a run, or change an open one: ``{"bills": [{"id", "bill", "amount_label"}], "run": its number or null, "was": its made_of on the page}``."""
         n = data.get("run")
         with service_errors(missing=NO_RUN):
-            return {"ok": True, "n": pay_run.save(store, settings, board_date(), data.get("bills"), n if n is None or type(n) is int else -1)}
+            return {"ok": True, "n": pay_run.save(store, settings, board_date(), data.get("bills"), n if n is None or type(n) is int else -1, was if isinstance(was := data.get("was"), str) else None)}
 
     @api.post("/pay-runs/{n}/{act}")
     def change_pay_run(n: int, act: str, data: dict = Depends(json_body)):

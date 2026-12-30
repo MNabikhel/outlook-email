@@ -2333,8 +2333,9 @@ class Store:
             conn.execute("INSERT OR IGNORE INTO bill_marks (email_id, bill, mark, tasks, at) SELECT id, ?, 'done', ?, done_at FROM emails"
                          " WHERE id = ? AND COALESCE(done_at, '') != ''", (bill, json.dumps(tasks), email_id))
 
-    def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str]) -> int:
-        """Remember one bill of an email as done or not a bill, and close its own ``tasks``. How many were open."""
+    def mark_bill(self, email_id: str, bill: str, mark: str, *, tasks: list[str], at: str = "") -> int:
+        """Remember one bill of an email as done or not a bill, and close its own ``tasks``. ``at``: when it was marked,
+        if before now (with its email). How many were open."""
         with self.transaction() as conn:
             closed = [
                 task for task in tasks
@@ -2345,7 +2346,7 @@ class Store:
             kept = list(dict.fromkeys([*(_ids(before["tasks"]) if before else []), *closed]))
             conn.execute(
                 "INSERT OR REPLACE INTO bill_marks (email_id, bill, mark, tasks, at) VALUES (?, ?, ?, ?, ?)",
-                (email_id, bill, mark, json.dumps(kept), datetime.now(timezone.utc).isoformat(timespec="microseconds")),
+                (email_id, bill, mark, json.dumps(kept), at or datetime.now(timezone.utc).isoformat(timespec="microseconds")),
             )
         return len(closed)
 

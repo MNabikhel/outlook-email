@@ -17,16 +17,18 @@ pytestmark = [pytest.mark.browser, pytest.mark.skipif(chromium_path() is None, r
 NOW = datetime.now(timezone.utc).replace(hour=12)
 
 
+def _add(store, settings, number, amount, days, name="Harbor Packaging", sender="ap@harbor.example", mail=""):
+    due = services.board_day(store, settings) + timedelta(days=days)
+    return process_message(RawMessage(
+        id=mail or f"m-{number}", subject=f"Invoice {number}", sender_name=name, sender_email=sender, received_at=NOW - timedelta(days=1),
+        body_text=f"Invoice number: {number}\nAmount due: {amount}\nDue date: {due:%m/%d/%Y}\n", body_preview="",
+        has_attachments=False, internet_message_id=f"<{number}@x>"), store, settings, now=NOW)
+
+
 @pytest.fixture
 def filled(store, settings):
-    today = services.board_day(store, settings)
-
-    def add(number, amount, days, name="Harbor Packaging", sender="ap@harbor.example", body="", terms=""):
-        due = today + timedelta(days=days)
-        text = f"Invoice number: {number}\nAmount due: {amount}\nDue date: {due:%m/%d/%Y}\n{terms}{body}"
-        return process_message(RawMessage(
-            id=f"m-{number}", subject=f"Invoice {number}", sender_name=name, sender_email=sender, received_at=NOW - timedelta(days=1), body_text=text, body_preview="",
-            has_attachments=False, internet_message_id=f"<{number}@x>"), store, settings, now=NOW)
+    def add(*bill):
+        return _add(store, settings, *bill)
 
     add("HP-1", "$1,100.10", 0)
     add("HP-2", "$200.20", 1)
@@ -167,3 +169,143 @@ def test_the_printed_page_has_all_of_it(page, url):
     text = page.locator("body").inner_text()
     assert "To print this page" not in text and "Approved by" in text and "$1,305.30 + £80.00 in 4 bills" in text and "BAD-1" not in text
     assert len(page.pdf(format="A4")) > 1000
+
+
+def _new_mail(page, store, settings, *bill):
+    """A bill comes in, and the page hears of it as it does by itself every few seconds."""
+    _add(store, settings, *bill)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    page.locator(".pr-row", has_text=bill[0]).wait_for()
+
+
+def _run_of(page, days=2):
+    _by(page, days)
+    page.get_by_role("button", name="Make the page to approve").click()
+    page.wait_for_selector(".pr-file")
+
+
+def test_a_bill_that_comes_in_moves_neither_the_keys_nor_the_row_nor_the_day(page, url, filled, settings):
+    for i in range(12):
+        _add(filled, settings, f"ZZ-{i}", "$10.00", 50 + i)
+    page.set_viewport_size({"width": 1100, "height": 500})
+    _choose(page, url)
+    page.locator("#pr-day").fill("2031-03-01")
+    box = page.get_by_role("checkbox", name="ZZ-5")
+    box.focus()
+    page.wait_for_function("!document.querySelector('.pay-run.enter')")  # the page has come to rest
+    was = box.bounding_box()["y"]
+    _new_mail(page, filled, settings, "NEW-1", "$7.00", 0, "Avery Freight", "ar@avery.example")
+    assert "ZZ-5" in page.evaluate("document.activeElement.getAttribute('aria-label')")
+    assert abs(page.get_by_role("checkbox", name="ZZ-5").bounding_box()["y"] - was) < 2
+    assert page.locator("#pr-day").input_value() == "2031-03-01"
+    page.keyboard.press("Space")
+    assert page.locator(".pr-total").inner_text() == "$10.00 in 1 bill"
+
+
+@pytest.mark.parametrize("width", [700, 1280])
+def test_a_double_click_marks_the_bills_paid_and_leaves_them_so(page, url, filled, width):
+    page.set_viewport_size({"width": width, "height": 800})
+    _choose(page, url)
+    _run_of(page)
+    at = page.get_by_role("button", name="Mark these 3 bills paid").bounding_box()
+    page.mouse.click(at["x"] + at["width"] / 2, at["y"] + 6)
+    undo = page.get_by_role("button", name="Undo: put its bills back to pay")
+    undo.wait_for()
+    # The second click falls on what is drawn there now.
+    now = undo.bounding_box()
+    page.mouse.click(now["x"] + now["width"] / 2, now["y"] + now["height"] / 2)
+    page.wait_for_timeout(900)
+    assert filled.pay_run(1)["state"] == "paid" and filled.is_done("m-HP-1")
+    undo.click()
+    page.get_by_role("button", name="Mark these 3 bills paid").wait_for()
+
+
+def test_ticks_not_saved_say_so_and_never_replace_a_run_changed_since(page, url, filled):
+    _choose(page, url)
+    _run_of(page)
+    page.get_by_role("link", name="Change its bills").click()
+    page.get_by_role("checkbox", name="HP-1").uncheck()
+    page.get_by_role("link", name="← Payment run 1").click()
+    page.wait_for_selector(".pr-file")
+    page.get_by_role("link", name="Change its bills").click()
+    page.wait_for_selector(".pr-foot")
+    assert "Not saved yet" in page.locator(".pr-foot").inner_text() and not page.get_by_role("checkbox", name="HP-1").is_checked()
+    page.get_by_role("button", name="Tick the run's own bills again").click()
+    assert page.get_by_role("checkbox", name="HP-1").is_checked() and "Not saved yet" not in page.locator(".pr-foot").inner_text()
+    page.get_by_role("checkbox", name="HP-1").uncheck()
+    # Another window gives the run one more bill.
+    changed = page.evaluate("""async () => {
+        const head = {"X-CloseDesk": "1", "Content-Type": "application/json"};
+        const data = await (await fetch("/api/pay-runs?run=1", {headers: head})).json();
+        const bills = data.groups.flatMap((group) => group.bills);
+        return (await fetch("/api/pay-runs", {method: "POST", headers: head, body: JSON.stringify({run: 1, bills})})).status;
+    }""")
+    assert changed == 200
+    page.get_by_role("button", name="Save this run").click()
+    page.locator(".toast.error", has_text="changed in another window").wait_for()
+    page.wait_for_function("document.querySelectorAll('.pr-tick input:checked').length === 4")
+    assert len(filled.pay_run(1)["bills"]) == 4
+
+
+def test_a_bill_no_longer_ticked_is_named_until_it_is_ticked_again(page, url, filled, settings):
+    _choose(page, url)
+    page.get_by_role("checkbox", name="HP-2").check()
+    _add(filled, settings, "HP-2", "$999.00", 1)
+    _new_mail(page, filled, settings, "NEW-1", "$7.00", 30)
+    _new_mail(page, filled, settings, "NEW-2", "$7.00", 31)
+    note = page.locator(".pr-note", has_text="No longer ticked")
+    assert "Harbor Packaging HP-2 $200.20" in note.inner_text()
+    page.get_by_role("checkbox", name="HP-2").first.check()
+    _new_mail(page, filled, settings, "NEW-3", "$7.00", 32)
+    assert note.count() == 0
+
+
+def test_cleared_ticks_come_back(page, url):
+    _choose(page, url)
+    _by(page, 2)
+    page.get_by_role("button", name="Clear all ticks").click()
+    assert page.locator(".pr-total").inner_text() == "No bill ticked yet"
+    page.locator("#toasts").get_by_role("button", name="Undo").click()
+    page.wait_for_function("document.querySelector('.pr-total').innerText === '$1,300.30 + £80.00 in 3 bills'")
+
+
+def test_back_from_a_bill_is_where_the_list_was(page, url, filled, settings):
+    for i in range(20):
+        _add(filled, settings, f"ZZ-{i}", "$10.00", 50 + i, f"Vendor {i}", f"ar@v{i}.example")
+    _choose(page, url)
+    link = page.locator(".pr-row a", has_text="Vendor 15")
+    link.scroll_into_view_if_needed()
+    was = page.evaluate("document.querySelector('.pay-run').parentElement.scrollTop")
+    assert was > 200
+    link.click()
+    page.wait_for_selector(".rd[data-email]")
+    page.go_back()
+    page.wait_for_selector(".pr-row")
+    page.wait_for_function("was => Math.abs(document.querySelector('.pay-run').parentElement.scrollTop - was) < 3", arg=was)
+
+
+def test_yen_read_the_same_where_they_are_chosen_and_in_the_run(page, url, filled, settings):
+    _add(filled, settings, "TK-1", "JPY 120,000", 1, "Kanda Paper", "ar@kanda.example")
+    _choose(page, url)
+    page.get_by_role("checkbox", name="TK-1").check()
+    said = page.locator(".pr-total").inner_text()
+    page.get_by_role("button", name="Make the page to approve").click()
+    page.wait_for_selector(".pr-file")
+    assert page.locator(".pay-run h1").inner_text() == said and "120,000 in 1 bill" in said
+
+
+def test_on_a_phone_the_keys_are_never_behind_the_sum_and_the_page_to_print_can_be_read(page, url, filled, settings):
+    for i in range(12):
+        _add(filled, settings, f"ZZ-{i}", "$10.00", 50 + i, f"Vendor {i}", f"ar@v{i}.example")
+    page.set_viewport_size({"width": 360, "height": 700})
+    _choose(page, url)
+    page.get_by_role("checkbox").first.focus()
+    for _ in range(20):
+        page.keyboard.press("Tab")
+        assert page.evaluate("""() => {
+            const at = document.activeElement, foot = document.querySelector('.pr-foot');
+            return foot.contains(at) || at.getBoundingClientRect().bottom <= foot.getBoundingClientRect().top + 1;
+        }"""), page.evaluate("document.activeElement.outerHTML.slice(0, 200)")
+    _run_of(page, 100)
+    page.goto(url + "/pay-run/1")
+    assert page.locator("tbody td b").first.bounding_box()["height"] < 45 and not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")

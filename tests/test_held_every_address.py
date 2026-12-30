@@ -163,6 +163,17 @@ def test_no_address_gives_a_held_email_away(store, settings, monkeypatch, caplog
         services.fraud_verdict(store, settings, "h1", "fraud", now=NOW)
         assert attachments_locked(store.get_email("h1"))
 
+    # Payment runs it was put in before it was held, as they were kept then: a paid one, one set aside and an open one.
+    said = {"vendor": "Cascade Packaging", "invoice": "CP-20931", "subject": "QUOKKASUBJECT", "who": "QUOKKAWHO", "what": ["QUOKKAWHAT"], "saving": "QUOKKASAVING",
+            "ok": "QUOKKAOK", "checks": ["QUOKKACHECK"], "amount": 41882.19, "amount_label": "$41,882.19", "currency": "USD", "due": "2026-10-01"}
+    for state in ("paid", "aside", "open"):
+        n, taken = store.save_pay_run(None, [("h1", "", said)], made_on="2026-09-22")
+        assert n and not taken
+        if state == "paid":
+            store.set_run_marks(n, {("h1", ""): ("2026-09-22T10:00:00+00:00", "", said)})
+        if state != "open":
+            assert store.move_pay_run(n, "open", state, paid_on="2026-09-22")[0]
+
     # What would open in a program on this computer. (Really asked to, Windows can wait for ever on its "how do you want
     # to open this?".)
     opened: list[str] = []
@@ -199,7 +210,7 @@ def test_no_address_gives_a_held_email_away(store, settings, monkeypatch, caplog
     values = {
         "period": [NOW.astimezone(settings.tz).date().isoformat()], "name": ["important", "later", "filed"],
         "chat_id": [chat], "meeting_id": meetings or ["none"], "rest": ["mail/h1"], "p": ["1"], "fix_id": ["1"],
-        "correction_id": ["1"],
+        "correction_id": ["1"], "act": ["paid", "unpaid", "aside", "open"],  # what is done to a payment run
         # A vendor's page: the held sender's own, the colleague's, and the names printed or signed there.
         "key": [vendors.of_address(BILLING), quote(BILLING), "taz.com", f"{vendors.PAPER}~{vendors.plain('Cascade Packaging')}", f"{vendors.PAPER}~{vendors.plain('Cascade Billing')}"],
     }

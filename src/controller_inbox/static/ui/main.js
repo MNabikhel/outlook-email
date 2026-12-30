@@ -1067,7 +1067,7 @@ function setReader(node, key = "", { animate = true, same = false, keys = same }
 
 /** What the reading pane shows, as its place is remembered: an email, the digest of a day, a whole matter, or the page
     beside a list, whatever has changed on it since. "" for the others. */
-const placeOf = (key) => (/^(email|digest|trace|vendor):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
+const placeOf = (key) => (/^(email|digest|trace|vendor|pay-run):/.test(key) ? key : (key.match(/^(overview:.*):data:[^:]*$/) || [])[1] || "");
 
 /** How to give the keys back after ``at``'s page is drawn over: to the same control, else to the page's heading. On
     another page only links, the arrows to the next one and the calendar's own buttons count as the same: never a
@@ -1693,30 +1693,53 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
     });
 }
 
-// The bills ticked for a run that isn't made yet, by the run they are for: kept through a look at a bill and a reload.
+// What is ticked for a run and not saved yet, by the run it is for: kept through a look at a bill and a reload. One begun
+// before the run was changed somewhere else is dropped: the run's own bills are ticked.
 const TICKS_KEY = (n) => `closedesk-pay-run:${n || "new"}`;
-const runTicks = new Map();
-function ticksOf(data) {
-  if (!runTicks.has(data.n)) {
+const runDrafts = new Map();
+function draftOf(data) {
+  if (!runDrafts.has(data.n)) {
     let kept = null;
     try {
       kept = JSON.parse(sessionStorage.getItem(TICKS_KEY(data.n)));
     } catch (error) {
-      /* no room to keep them, or none kept */
+      /* no room to keep it, or none kept */
     }
-    const chosen = data.groups.flatMap((group) => group.bills).filter((row) => row.chosen).map((row) => [`${row.id}#${row.bill}`, row.amount_label]);
-    runTicks.set(data.n, new Map(Array.isArray(kept) ? kept : chosen));
+    if (kept) runDrafts.set(data.n, { was: kept.was, day: kept.day, ticks: new Map(kept.ticks), lost: new Map(kept.lost) });
   }
-  return runTicks.get(data.n);
+  if (runDrafts.get(data.n)?.was !== data.made_of) {
+    const chosen = data.groups.flatMap((group) => group.bills).filter((row) => row.chosen);
+    runDrafts.set(data.n, {
+      was: data.made_of,
+      day: runDrafts.get(data.n)?.day || "",
+      ticks: new Map(chosen.map((row) => [`${row.id}#${row.bill}`, [row.amount_label, [row.vendor, row.invoice, row.amount_label].filter(Boolean).join(" ")]])),
+      lost: new Map(data.gone.map((one) => [one.key, one.name])),
+    });
+  }
+  return runDrafts.get(data.n);
 }
-function keepTicks(n, ticks) {
+function keepDraft(n, draft) {
   try {
-    if (ticks) sessionStorage.setItem(TICKS_KEY(n), JSON.stringify([...ticks]));
+    if (draft) sessionStorage.setItem(TICKS_KEY(n), JSON.stringify({ ...draft, ticks: [...draft.ticks], lost: [...draft.lost] }));
     else sessionStorage.removeItem(TICKS_KEY(n));
   } catch (error) {
-    /* they stay on the page */
+    /* it stays on the page */
   }
-  if (!ticks) runTicks.delete(n);
+  if (!draft) runDrafts.delete(n);
+}
+
+/** Where a row of the page is on the screen, the one under the pointer or else the first in sight: returns how to put it
+    there again once the page is drawn with others above it. */
+function rowInPlace() {
+  const top = reader.getBoundingClientRect().top;
+  const rows = [...reader.querySelectorAll(".pr-row")];
+  const row = reader.querySelector(".pr-row:hover") || rows.find((el) => el.getBoundingClientRect().bottom > top);
+  if (!row) return () => {};
+  const was = row.getBoundingClientRect().top;
+  return () => {
+    const now = [...reader.querySelectorAll(".pr-row")].find((el) => el.dataset.key === row.dataset.key);
+    if (now) reader.scrollTop += now.getBoundingClientRect().top - was;
+  };
 }
 
 /** The payment runs (pay_run.js): choosing bills, or one run. ``again`` and ``quiet`` as for the Month-end page. */
@@ -1734,9 +1757,14 @@ function showPayRun(route, { again = false, quiet = false } = {}) {
       drawnFrom = drawn;
       const at = reader.contains(document.activeElement) ? document.activeElement : null;
       const row = at?.closest(".pr-row")?.dataset.key;
-      const ticks = choosing ? ticksOf(data) : null;
-      const page = choosing ? chooseView(data, { ticks, keep: () => keepTicks(data.n, ticks), save: (bills) => savePayRun(route, bills) }) : runView(data, { act: (what, button) => changePayRun(route, data, what, button) });
+      const draft = choosing ? draftOf(data) : null;
+      const redraw = () => wanted() && S.shown === key && showPayRun(route, { again: true });
+      const page = choosing
+        ? chooseView(data, { draft, keep: () => runDrafts.get(data.n) === draft && keepDraft(data.n, draft), save: (bills) => savePayRun(route, bills, data.made_of), undoable, again: redraw })
+        : runView(data, { act: (what, button) => changePayRun(route, data, what, button), settled: () => performance.now() - runActed < 700 });
+      const inPlace = again && S.shown === key ? rowInPlace() : null;
       setReader(page, key, { same: again && S.shown === key });
+      if (inPlace && quiet) inPlace();
       const same = row && [...reader.querySelectorAll(".pr-row")].find((el) => el.dataset.key === row);
       if (same && !reader.contains(document.activeElement)) (same.querySelector("input:not(:disabled)") || same.querySelector("a"))?.focus({ preventScroll: true });
     })
@@ -1745,10 +1773,10 @@ function showPayRun(route, { again = false, quiet = false } = {}) {
     });
 }
 
-async function savePayRun(route, bills) {
+async function savePayRun(route, bills, was) {
   try {
-    const { n } = await onItsWay(postJSON("/api/pay-runs", { run: route.run, bills }));
-    keepTicks(route.run, null);
+    const { n } = await onItsWay(postJSON("/api/pay-runs", { run: route.run, bills, was }));
+    keepDraft(route.run, null);
     billsChanged();
     navigate(`/app/pay-run?run=${n}`, { replace: Boolean(route.run) });
     return true;
@@ -1759,16 +1787,22 @@ async function savePayRun(route, bills) {
   }
 }
 
+let runActed = -Infinity; // when a run was last marked: the page is drawn again under the pointer then
 /** Mark a run paid, set it aside, or take either back. */
 async function changePayRun(route, run, what, button) {
   if (button && !claim(button)) return true;
-  const redraw = () => S.route.view === "pay-run" && showPayRun(S.route, { again: true });
+  const redraw = async () => {
+    if (S.route.view !== "pay-run") return;
+    runActed = performance.now();
+    await showPayRun(S.route, { again: true });
+    runActed = performance.now();
+  };
   try {
     const result = await onItsWay(postJSON(`/api/pay-runs/${run.n}/${what}`, { seen: run.seen }));
     billsChanged(result.counts);
     const others = (n) => (n ? ` ${plural(n, "other")} stayed as ${n === 1 ? "it was" : "they were"}: the run says why.` : "");
-    if (what === "paid") undoable(`${plural(result.marked, "bill")} marked paid.${others(result.left)}`, () => changePayRun(route, run, "unpaid"), 10000);
-    else if (what === "aside") undoable(`Payment run ${run.n} is set aside. Its bills are still to pay.`, () => changePayRun(route, run, "open"));
+    if (what === "paid") undoable(`${plural(result.marked, "bill")} marked paid.${others(result.left)}`, () => changePayRun(route, run, "unpaid"), 10000, `${plural(result.marked, "bill")} marked paid.`);
+    else if (what === "aside") undoable(`Payment run ${run.n} is set aside. Its bills are still to pay.`, () => changePayRun(route, run, "open"), undefined, `Payment run ${run.n} set aside.`);
     else if (what === "unpaid") toast(`${plural(result.back, "bill")} put back to pay.${result.left ? ` ${result.left} stayed as ${result.left === 1 ? "it was" : "they were"}: marked again since, or gone.` : ""}`, { ms: 6000 });
     await redraw();
     return true;

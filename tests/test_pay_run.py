@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import io
+import threading
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
@@ -223,7 +224,7 @@ def test_a_copy_cannot_be_chosen(store, settings, bill):
 
 def test_a_bill_with_no_amount_is_in_no_sum_and_says_so(store, settings, bill):
     bill("HP-1", "$100.00")
-    bill("HP-2", "", files=(RawAttachment(id="f", filename="HP-2.pdf", content_type="application/pdf", size_bytes=1, content=make_pdf(["INVOICE", "Invoice number: HP-2", "See the schedule for the sum"])),))
+    bill("HP-2", "", files=(RawAttachment(id="f", filename="HP-2.pdf", content_type="application/pdf", size_bytes=1, content=make_pdf([["INVOICE", "Invoice number: HP-2", "See the schedule for the sum"]])),))
     here = _all(store, settings)
     assert here["HP-2"]["amount"] is None and here["HP-2"]["look"], "never ticked with the rest"
     found = _view(store, settings, _make(store, settings, "HP-1", "HP-2"))
@@ -303,3 +304,167 @@ def test_a_database_from_before_gets_the_tables_and_keeps_its_mail(store, settin
 
     again = Store(settings.db_path)
     assert again.pay_runs() == [] and _to_pay(again, settings) == {"HP-1"}
+
+
+def _pdf(name, *lines):
+    return RawAttachment(id=name, filename=name, content_type="application/pdf", size_bytes=1, content=make_pdf([list(lines)]))
+
+
+def _two(bill, first="a.pdf"):
+    return bill("", "", due="", subject="Two invoices", files=[
+        _pdf(first, "INVOICE", "Harbor Packaging", "Invoice number: MA-1", "Amount due: $100.10", "Due date: 09/25/2026"),
+        _pdf("b.pdf", "INVOICE", "Harbor Packaging", "Invoice number: MB-2", "Amount due: $200.20", "Due date: 09/25/2026")])
+
+
+@pytest.mark.parametrize("subject, name, first, secret", [
+    ("HP-1: IBAN DE89370400440532013000 PLEASE USE", "", "", "DE89370400440532013000"),
+    ("HP-1, pay to First Bank 12345678, thanks", "", "", "12345678"),
+    ("HP-1", "Harbor (bank 12345678, sort 12.34.56)", "", "12345678"),
+    ("HP-1", "Harbor sort code 12.34.56", "", "12.34.56"),
+    ("HP-1 SWIFT code is DEUTDEFF500", "", "", "DEUTDEFF500"),
+    ("HP-1 pay to account x4417", "", "", "4417"),
+    ("", "", "MA-1_acct_12345678.pdf", "12345678"),
+])
+def test_bank_details_reach_no_page_and_no_file(store, settings, bill, subject, name, first, secret):
+    if first:
+        _two(bill, first)
+        n = _make(store, settings, "MA-1")
+    else:
+        bill("HP-1", subject=subject, name=name or "Harbor Packaging")
+        n = _make(store, settings, "HP-1")
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert [url for url in (f"/pay-run/{n}", f"/pay-run/{n}/list.csv", f"/api/pay-runs/{n}", "/api/pay-runs") if secret in client.get(url).text] == []
+
+
+@pytest.mark.parametrize("words, secret", [
+    ("pay to GB82WEST12345698765432 REF HP1", "98765432"), ("de89370400440532013000", "37040044"), ("bank_details_12345678.pdf", "12345678"),
+    ("routing_021000021_acct_12345678.pdf", "021000021"), ("Bank: First, 021000021, 7", "021000021"), ("account ...4417", "4417"), ("card 4111-1111-1111-1111, now", "1111"),
+    ("4111.1111.1111.1111", "1111"), ("acc no.12345678", "12345678"), ("Kontonummer 1234567", "1234567"), ("S/C 12-34-56", "34-56"), ("sort code: 12\u201334\u201356", "56"),
+    ("bank: DEUTDEFF500", "DEUTDEFF"), ("account 1234.5678.9012", "9012"), ("account 1234/5678", "5678"), ("acct12345678", "12345678"), ("sort code 12/10/26", "12/10"),
+    ("account 1234\u200b5678", "5678"), ("swift: deutdeff", "deutdeff"), ("GB82 WEST 1234 5698 7654 32", "5698"), ("account \uff11\uff12\uff13\uff14\uff15\uff16", "\uff13"),
+])
+def test_bank_details_in_odd_spacing_are_left_out_too(words, secret):
+    assert secret not in pay_run.no_bank(words)
+
+
+@pytest.mark.parametrize("words", [
+    "Invoice HP-1 dated 2026-09-21", "Invoice HP-1 for service 09-01-2026 to 09-15-2026", "Wire Rope 2000 Inc", "Invoice HP-1 on your account, September 2026",
+    "Invoices HP-1 and 10045679", "Bank Street project, 2026", "Job 2024-0118-03", "Statement of account 09/21/2026: $12,850.00", "Riverbank Supplies 4400",
+    "Invoice INV-20431 for account services", "INVOICE FOR BUILDING SUPPLIES, BANK STREET",
+    "SWIFT TRUCKING INC", "2% off by 09/21/26, wire to follow", "Call 555-123-4567",
+])
+def test_ordinary_dates_numbers_and_names_stay(words):
+    assert pay_run.no_bank(words) == words
+
+
+def test_undo_waits_until_the_marking_is_done(store, settings, bill, monkeypatch):
+    for i in range(3):
+        bill(f"HP-{i}")
+    n = _make(store, settings, "HP-0", "HP-1", "HP-2")
+    seen, real, undoing = _view(store, settings, n)["seen"], pay_run.mark_bill, []
+
+    def mark(*args):
+        if not undoing:
+            undoing.append(threading.Thread(target=pay_run.undo_paid, args=(store, settings, TODAY, n)))
+            undoing[0].start()
+            undoing[0].join(0.3)
+        return real(*args)
+
+    monkeypatch.setattr(pay_run, "mark_bill", mark)
+    assert pay_run.mark_paid(store, settings, TODAY, n, seen)["marked"] == 3
+    undoing[0].join()
+    assert _view(store, settings, n)["state"] == "open" and _to_pay(store, settings) == {"HP-0", "HP-1", "HP-2"}
+
+
+def test_a_save_in_another_window_never_leaves_a_bill_done_and_unlisted(store, settings, bill):
+    names = [f"HP-{i}" for i in range(6)]
+    for name in names:
+        bill(name)
+    n = _make(store, settings, *names[:5])
+    rows, seen, go = _all(store, settings), _view(store, settings, n)["seen"], threading.Barrier(2)
+    ways = [lambda: pay_run.mark_paid(store, settings, TODAY, n, seen), lambda: pay_run.save(store, settings, TODAY, [rows["HP-5"]], n)]
+    rows["HP-5"]["cant"] = ""
+
+    def run(way):
+        go.wait()
+        try:
+            way()
+        except services.Invalid:
+            pass
+
+    both = [threading.Thread(target=run, args=(way,)) for way in ways]
+    [one.start() for one in both]
+    [one.join() for one in both]
+    found = _view(store, settings, n)
+    done = set(names) - _to_pay(store, settings)
+    assert done == (set(_numbers(found["bills"])) if found["state"] == "paid" else set())
+
+
+@pytest.mark.parametrize("what", ["fraud", "received", "cancelled"])
+def test_a_new_warning_is_seen_before_anything_is_marked(store, settings, bill, what):
+    bill("HP-1", days=3)
+    n = _make(store, settings, "HP-1")
+    before = _view(store, settings, n)["seen"]
+    if what == "fraud":
+        bill("HP-1", days=0, sender="ap@harb0r-pay.example", body="Our bank details changed. New account number 12345678, routing 021000021.")
+    elif what == "received":
+        bill("", "", due="", days=0, subject="Payment received", body="Thank you for your payment of $100.00 for invoice HP-1. We received it today.")
+    else:
+        bill("", "", due="", days=0, subject="Invoice HP-1 cancelled", body="Please disregard invoice HP-1, it is cancelled.")
+    with pytest.raises(services.Invalid, match="changed since"):
+        pay_run.mark_paid(store, settings, TODAY, n, before)
+
+
+def test_two_runs_with_bills_of_one_email_are_undone_in_any_order(store, settings, bill):
+    _two(bill)
+    first, second = _make(store, settings, "MA-1"), _make(store, settings, "MB-2")
+    _pay(store, settings, first)
+    _pay(store, settings, second)
+    assert pay_run.undo_paid(store, settings, TODAY, first) == {"back": 1, "left": 0}
+    assert pay_run.undo_paid(store, settings, TODAY, second) == {"back": 1, "left": 0}
+    assert _to_pay(store, settings) == {"MA-1", "MB-2"}
+
+
+def test_an_id_that_is_no_text_is_refused(store, settings, bill):
+    client = TestClient(create_app(settings, store), headers=PAGE)
+    assert client.post("/api/pay-runs", content=b'{"bills": [{"id": "\\ud800", "bill": ""}]}').status_code == 400
+
+
+def test_a_run_changed_in_another_window_is_not_saved_over(store, settings, bill):
+    for name in ("HP-1", "HP-2", "HP-3"):
+        bill(name)
+    n = _make(store, settings, "HP-1", "HP-2")
+    opened = pay_run.choices(store, settings, TODAY, n)["made_of"]
+    rows = _all(store, settings)
+    pay_run.save(store, settings, TODAY, [rows["HP-1"], rows["HP-2"], rows["HP-3"]], n, opened)
+    with pytest.raises(services.Invalid, match="changed in another window"):
+        pay_run.save(store, settings, TODAY, [rows["HP-2"]], n, opened)
+    assert set(_numbers(_view(store, settings, n)["bills"])) == {"HP-1", "HP-2", "HP-3"}
+
+
+def test_changing_a_run_names_the_bills_that_cannot_stay(store, settings, bill):
+    bill("HP-1")
+    gone = bill("HP-2")
+    n = _make(store, settings, "HP-1", "HP-2")
+    services.mark_bill(store, settings, gone.id, "", "done", TODAY)
+    assert [one["name"] for one in pay_run.choices(store, settings, TODAY, n)["gone"]] == ["Harbor Packaging HP-2 $100.00"]
+
+
+def test_a_bill_marked_in_another_window_meanwhile_is_not_the_runs(store, settings, bill, monkeypatch):
+    """Marked done elsewhere after the run was looked at and before its turn: the run says so, and undoing leaves it."""
+    bill("HP-1")
+    other = bill("HP-2")
+    n = _make(store, settings, "HP-1", "HP-2")
+    seen, real, first = _view(store, settings, n)["seen"], pay_run.mark_bill, []
+
+    def mark(store_, settings_, email_id, *rest):
+        if not first:
+            first.append(email_id)
+            real(store_, settings_, other.id if email_id != other.id else next(e for e in ids if e != other.id), "", "done", TODAY)
+        return real(store_, settings_, email_id, *rest)
+
+    ids = [row["id"] for row in _view(store, settings, n)["bills"]]
+    monkeypatch.setattr(pay_run, "mark_bill", mark)
+    assert pay_run.mark_paid(store, settings, TODAY, n, seen) == {"marked": 1, "left": 1}
+    assert "Already marked done" in _view(store, settings, n)["out"][0]["why"]
+    assert pay_run.undo_paid(store, settings, TODAY, n) == {"back": 1, "left": 0} and len(_to_pay(store, settings)) == 1
