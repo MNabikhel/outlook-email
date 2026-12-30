@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, cost_codes, documents, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    on_hold, outlook_sync, pay_run, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -1628,6 +1628,25 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             content="\ufeff" + bills.as_csv(bills.board(store, settings, board_date())),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": "attachment; filename=closedesk-bills.csv"},
+        )
+
+    def run_shown(n: int) -> dict:
+        try:
+            return pay_run.view(store, settings, board_date(), n)
+        except services.Missing:
+            raise HTTPException(status_code=404, detail="That payment run isn't here.") from None
+
+    @app.get("/pay-run/{n}", response_class=HTMLResponse)
+    def pay_run_print(request: Request, n: int):
+        """A payment run on one page, to print or save for whoever approves it (pay_run.py)."""
+        return templates.TemplateResponse(request, "pay_run.html", {"run": run_shown(n)}, headers={"Cache-Control": "no-store"})
+
+    @app.get("/pay-run/{n}/list.csv")
+    def pay_run_csv(n: int):
+        return Response(
+            content="\ufeff" + pay_run.as_csv(run_shown(n)),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=closedesk-payment-run-{n}.csv"},
         )
 
     @app.get("/month-end", response_class=HTMLResponse)
