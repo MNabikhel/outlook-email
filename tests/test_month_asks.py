@@ -104,7 +104,7 @@ def test_nothing_came_later_is_said(ask):
 @pytest.mark.parametrize("question", ["Can I close December?", "what's left before I close?", "are we ready to close december", "whats stopping me from closing dec", "is december good to close", "loose ends for december?", "Can I close December? What's left?"])
 def test_closing_is_never_a_yes_and_says_what_is_open(ask, question):
     said, ids = ask(question)
-    assert "5 things on the page are not ticked yet." in said and "yours to say" in said and "sees your mail, not your books" in said, said
+    assert "6 things on the page are not ticked yet." in said and "yours to say" in said and "sees your mail, not your books" in said, said
     for words in ("**Expected but not here**: 1", "**Came later, for December**: 1", "**Still open**: 3", "On hold: 1", "No amount read: 1", "Approvals asked for: 1", "held as possible payment fraud"):
         assert words in said, words
     assert not re.match(r"\W*yes\b", said, re.I) and "HS-2026-12-11" in ids

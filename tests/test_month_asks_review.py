@@ -24,7 +24,8 @@ def mailbox(store, settings):
     settings.mailbox, settings.timezone = box.ME, "America/New_York"
 
     def mailbox(today, bills, starts="2026-06-02"):
-        mail = [(str(date.fromisoformat(starts) + timedelta(days=4 * n)), f"chat{n}", "Lunch on Friday", "Notes from today.", ("Pat Lee", "pat.lee@horizongoods.example")) for n in range(150)]
+        days = [*range(0, (today - date.fromisoformat(starts)).days, 12), (today - date.fromisoformat(starts)).days]
+        mail = [(str(date.fromisoformat(starts) + timedelta(days=n)), f"chat{n}", "Lunch on Friday", "Notes from today.", ("Pat Lee", "pat.lee@horizongoods.example")) for n in days]
         for day, number, amount, who, what in bills:
             due = date.fromisoformat(day) + timedelta(days=30)
             mail.append((day, number, f"Invoice {number}", box._bill(number, day, amount, str(due), what), who))
@@ -158,7 +159,7 @@ def test_the_month_to_come_asked_for_near_its_start(mailbox):
 
 def test_what_came_that_month_for_another_is_told_too(ask):  # noqa: F811
     said, _ids = ask("did brightline bill us in december?")
-    assert "BC-0104" in said and "In December itself, BC-1203" in said, said
+    assert "BC-0104" in said and "BC-1203" in said and "11/30/2026" in said, said
 
 
 # What is left out is said ----------------------------------------------------------------------------------------------
@@ -203,3 +204,101 @@ def test_novembers_own_rows_are_told_and_no_bill_that_is_here(ask, question, day
         assert "**Came later, for November 2026**: 1" in said and "BC-1203" in said and ids == ["BC-2026-12-03"], said
     else:
         assert "**Month-end: November 2026**" in said and "No monthly vendor is missing." in said and not ids, said
+
+
+# What a third reader found -----------------------------------------------------------------------------------------------
+
+PERIOD = "Service period: 12/01/2026 - 12/31/2026"
+
+
+def test_last_months_bill_that_came_after_it_is_no_no(mailbox):
+    said = mailbox(JAN5, [("2026-12-03", "BC-11", "$1,210.00", BRIGHT, "Service period: 11/01/2026 - 11/30/2026"), ("2027-01-03", "BC-12", "$1,211.00", BRIGHT, PERIOD)])
+    told = said("has the cleaning bill come for december?")
+    assert "Yes. " in told and "BC-12" in told and "BC-11" not in told, told
+    assert "BC-12" in said("and december?", ["has the cleaning bill come this month?"]) and "BC-11" not in said("and december?", ["has the cleaning bill come this month?"])
+
+
+def test_last_month_with_only_a_bill_that_came_after_it(mailbox):
+    told = mailbox(JAN5, [("2027-01-03", "BC-12", "$1,211.00", BRIGHT, PERIOD)])("did brightline bill us last month?")
+    assert told.startswith("Yes. ") and "BC-12" in told, told
+
+
+def test_a_delivery_day_says_what_month_a_bill_is_for(mailbox, store, settings):
+    said = mailbox(JAN5, [("2026-12-03", "AF-1", "$900.00", ACME, "Freight, delivered 11/27/2026"), ("2027-01-03", "AF-2", "$950.00", ACME, "Freight, delivered 12/30/2026")])
+    assert [row["number"] for row in month_end.board(store, settings, JAN5, date(2026, 12, 1))["late"]] == ["AF-2"]
+    told = said("did acme freight bill us for december?")
+    assert told.startswith("Yes. ") and "AF-2" in told and "AF-1" not in told, told
+
+
+def test_what_is_ticked_is_counted_as_the_page_counts_it(mailbox, store, settings):
+    today = date(2026, 12, 29)
+    said = mailbox(today, [*monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"), *monthly("GR", box.WHO["GR"], 28, "$950.00", "Forklift rental")])
+    row = next(row for row in month_end.board(store, settings, today, date(2026, 12, 1))["expected"])
+    month_end.mark(store, settings, today, "2026-12", row["item"], ticked=True, note="accrued [2]")
+    told = said("can i close december?")
+    assert "1 thing on the page is not ticked yet." in told and "Everything" not in told, told
+    told = said("has the internet bill come for december?")
+    assert "You ticked it" in told and "Your note: accrued (2)" in told, told
+
+
+def test_missing_is_answered_without_a_yes_or_no(ask):  # noqa: F811
+    for question, start in (("is the internet missing for december?", "It isn't here."), ("are we missing the rent bill for december?", "It is here."), ("has the rent bill not come for december?", "It is here.")):
+        said, _ids = ask(question)
+        assert start in said and "Yes" not in said and "No. " not in said, said
+
+
+def test_mail_that_ends_before_the_bill_is_due_is_said(mailbox, store, settings):
+    said = mailbox(date(2026, 12, 3), monthly("LT", LAKE, 9, "$88.50", "Internet and phone lines"))
+    del said
+    for question in ("has the internet bill come for december?", "what did lakeside bill us in december?"):
+        told = month_asks.answer(store, settings, question, JAN5).text
+        assert "The mail here ends Dec" in told, told
+
+
+def test_in_december_is_when_it_came(ask):  # noqa: F811
+    said, ids = ask("did brightline bill us in december?", box.DEC29)
+    assert said.startswith("Yes. ") and "11/30/2026" in said and ids == ["BC-2026-12-03"], said
+
+
+def test_a_bill_that_came_very_late_is_told_both_ways(mailbox):
+    summit = ("Summit Legal", "ar@summitlegal.example")
+    said = mailbox(date(2027, 3, 3), [("2027-02-25", "SL-1", "$4,000.00", summit, PERIOD)])
+    assert "SL-1 $4,000.00" in said("what did summit legal bill us for december?") and "SL-1 $4,000.00" in said("has summit legal billed us for december?")
+
+
+def test_a_bill_that_was_replaced_is_said_to_be(mailbox):
+    orion = ("Orion Supply", "ar@orionsupply.example")
+    said = mailbox(JAN5, [("2026-12-20", "OR-1", "$1,000.00", orion, "Tape"), ("2027-01-04", "OR-1 ", "$900.00", orion, "CORRECTED INVOICE. This replaces the invoice sent before. Tape")])
+    told = said("what did orion bill us in december?")
+    assert "replaced by a later one" in told and "$1,000.00" not in told, told
+
+
+def test_a_service_named_on_anothers_bill_is_not_theirs(mailbox):
+    district = ("Metro Water District", "ar@metrowater.example")
+    said = mailbox(JAN5, [*monthly("MP", MAPLE, 1, "$6,500.00", "Office rent, suite 200. Includes water service and parking", (8, 9, 10, 11, 12)), *monthly("MW", district, 10, "$61.00", "Usage 4,000 gallons")])
+    told = said("has the water bill come for december?")
+    assert "Read as **Metro Water District**" in told and "Yes" not in told, told
+
+
+def test_utilities_alone_are_not_told_apart(ask):  # noqa: F811
+    said, _ids = ask("which utilities havent billed for december?")
+    assert "every monthly vendor" in said, said
+
+
+@pytest.mark.parametrize("question, kind, months", [
+    ("are all the december bills in?", "missing", ["2026-12"]), ("whats still open in december?", "close", ["2026-12"]), ("give me a note for my manager on december", "note", ["2026-12"]), ("are we still waiting on the rent for december?", "came", ["2026-12"]),
+    ("has city power & light billed us for december?", "came", ["2026-12"]), ("what did acme bill us last quarter?", "billed", ["2026-12", "2026-11", "2026-10"]),
+])
+def test_ways_to_ask_that_were_missed(read, question, kind, months):  # noqa: F811
+    assert of(read(question)) == [(kind, months)]
+
+
+def test_a_credit_is_said_and_not_taken_off(mailbox, store, settings):
+    delta = ("Delta Paper", "ar@deltapaper.example")
+    mailbox(JAN5, [("2026-12-08", "DP-1", "$500.00", delta, "Paper")])
+    at = datetime(2026, 12, 15, 15, tzinfo=timezone.utc)
+    process_message(RawMessage(
+        id="credit", subject="Credit memo CM-1", sender_name=delta[0], sender_email=delta[1], received_at=at, body_text="CREDIT MEMO\nCredit memo number: CM-1\nCredit against invoice DP-1\nTotal credit: ($480.00)",
+        body_preview="", has_attachments=False, attachments=[], internet_message_id="<credit@box.example>", conversation_id="c-credit", threading={"to": [box.ME]}), store, settings, now=at)
+    told = month_asks.answer(store, settings, "how much did delta paper bill us in december?", JAN5)
+    assert "DP-1 $500.00" in told.text and "A credit from them came Dec 15 [2]" in told.text and [one.id for one in told.emails] == ["DP-1", "credit"], told.text
