@@ -26,7 +26,7 @@ import io
 import pickle
 import re
 import threading
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Collection
 from dataclasses import replace
 from datetime import date, timedelta, timezone, tzinfo
@@ -1915,6 +1915,28 @@ def vendor_said(theirs: list[dict[str, Any]], every: list[list[dict[str, Any]]])
         return name or theirs[0]["vendor"]
     twins = any(other[0]["vendor_key"] != key and vendors.plain(vendor_named(other)) == vendors.plain(name) for other in every)
     return f"{name} ({vendors.where(key)})" if twins else name
+
+
+def owed_to(found: dict[str, Any]) -> list[dict[str, Any]]:
+    """What is owed to each vendor, of the bills in the page's total (``found``: ``board``): the biggest sum first, those
+    in the currency most of the bills are in before the others. ``id``: the bill due first, for a vendor with no page."""
+    rows = [bill for group in found["groups"] for bill in group["bills"] if is_owed(bill)]
+    often = Counter(bill["currency"] for bill in rows if bill["amount"] is not None)
+    every = by_vendor(rows)
+    said = []
+    for theirs in every:
+        read = [bill for bill in theirs if bill["amount"] is not None]
+        most = min((bill["currency"] for bill in read), key=lambda one: (-often[one], one), default="")
+        dated = sorted((bill for bill in theirs if bill["due"]), key=lambda bill: bill["due"])
+        said.append({
+            "name": vendor_said(theirs, every), "key": theirs[0]["vendor_key"], "id": (dated or theirs)[0]["id"],
+            "count": len(theirs), "totals": totals(theirs), "unread": len(theirs) - len(read),
+            "due_label": dated[0]["due_label"] if dated else "", "late": any(bill["group"] == "overdue" for bill in theirs),
+            "check": any(bill["caution"] or bill["warned"] for bill in theirs),
+            "_rank": (not read, -often[most], most, -sum(bill["amount"] for bill in read if bill["currency"] == most)),
+        })
+    said.sort(key=lambda one: one["_rank"])
+    return [{name: value for name, value in one.items() if name != "_rank"} for one in said]
 
 
 def _said_cells(bill: dict[str, Any]) -> list[str]:

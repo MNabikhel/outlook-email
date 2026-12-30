@@ -451,6 +451,8 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 /* Held for fraud, said where an email's importance is (lists.js): in the red of the held edge beside it. */
 .tag-prio-critical, .tag-held { background: var(--danger-soft); color: var(--danger); }
 .tag-prio-high { background: var(--warn-soft); color: var(--warn); }
+/* On the task list every row has one: a plain word in its colour, so the task itself is read first. */
+@media screen and (forced-colors: none) { .kind-task .item-row1 > .tag { padding-inline: 0; background: none; } }
 /* The importance in words on each email in the lists (lists.js), shown when Settings → Appearance asks for it. After
    .tag, so it stays hidden otherwise. Outlined on the row, in its own colour, where the reason a row is in Today
    ("Due today", "Overdue") is a filled tag: side by side, "how important" doesn't look like a second "why". Today's
@@ -555,6 +557,9 @@ a.fchip:hover { text-decoration: none; }
 .item.imp-critical::before { background: var(--imp-critical); }
 .item.imp-high::before { background: var(--imp-high); }
 .item.is-locked::before { background: var(--danger); width: 4px; }
+/* Bills to pay: the edge says when the bill is due, not how important its email is. */
+.item.edge-late::before { background: var(--danger); }
+.item.edge-soon::before { background: var(--imp-high); }
 .item:hover { background: var(--surface-2); }
 .item.is-sel { background: var(--selected); }
 .items:focus .item.is-sel { box-shadow: inset 0 0 0 1.5px var(--accent); }
@@ -563,9 +568,9 @@ a.fchip:hover { text-decoration: none; }
 .item.is-done .item-subj, .item.is-done .item-from { color: var(--muted); font-weight: 500; }
 .item.leaving { animation: leave 170ms var(--ease) forwards; }
 @keyframes leave { to { opacity: 0; transform: translateX(16px); } }
-.item-main { flex: 1; min-width: 0; padding: 9px 40px 10px 14px; color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 2px; }
+.item-main { flex: 1; min-width: 0; padding: 9px 42px 10px 14px; color: inherit; text-decoration: none; display: flex; flex-direction: column; gap: 2px; }
 .item-main:hover { text-decoration: none; }
-.kind-focus .item-subj {
+:is(.kind-focus, .kind-task) .item-subj {
   white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow-wrap: anywhere; line-height: 1.4;
 }
@@ -579,6 +584,11 @@ a.fchip:hover { text-decoration: none; }
 .item-subj { font-size: calc(13.5px * var(--size)); font-weight: 550; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-snip { font-size: calc(13px * var(--size)); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .item-snip.faint { color: var(--faint); }
+/* A row's quiet facts, on one line with the sum at its end: rows of one height, their sums in one column. */
+.item-facts { flex: 1 1 48px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(12.5px * var(--size)); color: var(--muted); font-variant-numeric: tabular-nums; }
+.item-facts .item-back { color: var(--text-2); font-weight: 600; }
+.kind-mail .item-meta { gap: 2px 8px; }
+.kind-mail .item-meta > :is(.chip, .item-amount) { flex: none; }
 .item-meta { display: flex; align-items: center; gap: 4px; margin-top: 4px; flex-wrap: wrap; min-height: calc(20px * var(--size)); }
 .item-cat { font-size: calc(12px * var(--size)); color: var(--faint); margin-left: auto; white-space: nowrap; }
 .item-done {
@@ -609,6 +619,12 @@ a.fchip:hover { text-decoration: none; }
 .item-off:hover { background: var(--surface-3); color: var(--text); }
 .item:hover :is(.item-done, .item-off), .item.is-sel :is(.item-done, .item-off), :is(.item-done, .item-off):focus-visible, .kind-task .item-done { opacity: 1; }
 .item-done:hover { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-line); }
+/* What the room at a row's right is for: an empty circle until the pointer or the keys are on the row, then the tick. */
+@media (hover: hover) {
+  .item-done:not(.review, .undo) { opacity: 1; background: transparent; }
+  .item:not(:hover, .is-sel) .item-done:not(.review, .undo, :focus-visible) { border-color: var(--border-strong); }
+  .item:not(:hover, .is-sel) .item-done:not(.review, .undo, :focus-visible) .ic { opacity: 0; }
+}
 .item-done.review { opacity: 1; color: var(--danger); background: var(--danger-soft); border-color: var(--danger-line); }
 .item-done.review:hover { border-color: var(--danger); }
 .item-done.undo:hover { background: var(--surface-3); color: var(--text); border-color: var(--border-strong); }
@@ -1164,6 +1180,7 @@ mark { background: color-mix(in srgb, var(--imp-high) 35%, transparent); color: 
 a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .kpi span { font-size: calc(12px * var(--size)); color: var(--muted); font-weight: 550; }
 .kpi b { font-size: calc(22px * var(--size)); font-weight: 650; font-variant-numeric: tabular-nums; }
+.kpi b.none { font-weight: 500; color: var(--muted); }
 .kpi.warn b { color: var(--warn); }
 .kpi.danger b { color: var(--danger); }
 .kpi.ok b { color: var(--ok); }
@@ -1184,6 +1201,7 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .today-overview a.kpi:hover { background: var(--accent-soft); }
 .today-overview a.kpi:hover span { text-decoration: underline; }
 .today-overview .cards2 { align-items: start; }
+.today-overview .card:has(> .meetings) { container-type: inline-size; } /* a meeting's time goes beside its name where the card has room */
 .today-overview .card-danger .rd-h { color: var(--danger); }
 .today-overview .card-danger a { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .today-overview .plain-list li { gap: 3px; padding-block: 9px; }
@@ -1848,7 +1866,7 @@ dialog.update-ask progress { width: 100%; }
    box's ring, so a red box looked like a green one. The legend's swatches and the key details' dots keep theirs too,
    as they match the boxes: the amber dot (a ring) had gone, and the green and red ones took the page's color. */
 @media (forced-colors: active) {
-  .item:is(.imp-critical, .imp-high, .is-locked)::before,
+  .item:is(.imp-critical, .imp-high, .is-locked, .edge-late, .edge-soon)::before,
   .plain-list li:is(.imp-critical, .imp-high, .is-locked)::before { background: CanvasText; }
   .tag, .chip, .pill { outline: 1px solid CanvasText; outline-offset: -1px; }
   .item.is-sel { outline: 2px solid Highlight; outline-offset: -2px; }
@@ -1858,9 +1876,23 @@ dialog.update-ask progress { width: 100%; }
 /* ---------- Bills to pay ---------- */
 .item-amount.uncounted { text-decoration: line-through; color: var(--muted); font-weight: 500; }
 .kind-bill .item-row1 { flex-wrap: wrap; row-gap: 3px; }
-.kind-bill .item-row1 .item-when + .item-amount { margin-left: 8px; }
+.kind-bill .item-row1 .item-when { margin-left: 0; } /* beside the day it counts to: the sums keep the right side */
+/* Over the first bill of each group: which it is and what it adds up to. Drawn from the row itself, so the keys, the
+   chosen row and a filtered or shortened list need nothing for it. */
+.kind-bill { --head-h: 0px; flex-wrap: wrap; }
+.kind-bill:is(:nth-child(1 of .in-held), :nth-child(1 of .in-overdue), :nth-child(1 of .in-this_week), :nth-child(1 of .in-next_week), :nth-child(1 of .in-after), :nth-child(1 of .in-undated), :nth-child(1 of .in-hold), :nth-child(1 of .in-old)) { --head-h: calc(28px * var(--size)); }
+.kind-bill:is(:nth-child(1 of .in-held), :nth-child(1 of .in-overdue), :nth-child(1 of .in-this_week), :nth-child(1 of .in-next_week), :nth-child(1 of .in-after), :nth-child(1 of .in-undated), :nth-child(1 of .in-hold), :nth-child(1 of .in-old))::after {
+  content: attr(data-heading); order: -1; flex: 0 0 100%; box-sizing: border-box; height: var(--head-h); padding: 0 14px;
+  line-height: calc(var(--head-h) - 1px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-bottom: 1px solid var(--border); background: var(--surface-2);
+  font-size: calc(12.5px * var(--size)); font-weight: 600; color: var(--text-2); font-variant-numeric: tabular-nums;
+}
+.item.kind-bill::before { top: var(--head-h); }
+.kind-bill .item-done { top: calc(9px + var(--head-h)); }
+@media (any-pointer: coarse), (hover: none) { .kind-bill .item-done { top: calc(6px + var(--head-h)); } }
+.items:focus .kind-bill.is-sel::after { border-bottom-color: var(--accent); box-shadow: inset 0 -0.5px 0 var(--accent); }
 .kind-bill .chip { height: auto; min-height: calc(20px * var(--size)); white-space: normal; }
-.bill-weeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; margin: 14px 0; }
+.bill-weeks { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(160px * var(--size))), 1fr)); gap: 8px; }
 .bill-week { display: grid; align-content: start; gap: 2px; padding: 10px 12px; text-align: left; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
 .bill-week:hover:enabled { border-color: var(--border-strong); background: var(--surface-2, var(--surface)); }
 .bill-week:disabled { cursor: default; opacity: 0.65; }
@@ -1870,6 +1902,14 @@ dialog.update-ask progress { width: 100%; }
 .bill-week.hold b { color: var(--warn); }
 .bills-hold { margin: 2px 0 0; font-weight: 550; color: var(--warn); }
 .bills-discounts { margin: 2px 0 0; font-weight: 550; }
+.bills-overview > p, .bills-overview .card > p:last-child, .today-overview .card > p:last-child { margin: 0; }
+.today-overview .card > .plain-list + p:last-child, .bills-overview .card > .plain-list + p:last-child { margin-top: 8px; }
+.bills-overview > .bills-hold { margin-top: -8px; }
+.owed-to li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 1px 16px; padding-block: 8px; overflow-wrap: anywhere; }
+.owed-to b { display: grid; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
+.owed-to a { font-weight: 550; }
+.owed-to :is(small, .chip) { grid-column: 1; justify-self: start; }
+.owed-to .chip { margin-top: 3px; }
 .bill-discount { display: grid; margin-top: 3px; font-size: calc(13px * var(--size)); line-height: 1.4; overflow-wrap: anywhere; }
 .bill-discount small { color: var(--muted); }
 .ask-which + .ask-which { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -1900,6 +1940,7 @@ dialog.update-ask progress { width: 100%; }
 /* Above the list, in a window too narrow for the overview beside it. */
 .list-brief .bill-weeks { grid-template-columns: repeat(auto-fit, minmax(calc(138px * var(--size)), 1fr)); margin: 0; }
 .list-brief .bill-week { padding: 8px 10px; }
+.list-brief:has(> .bill-weeks) { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .bills-total { margin: 0; font-size: calc(16px * var(--size)); font-weight: 650; }
 .list-brief > :is(p.small, h2.card-h) { margin: 0; }
 .list-brief > h2.card-h { font-size: calc(16px * var(--size)); }
