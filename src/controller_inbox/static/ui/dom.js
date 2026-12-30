@@ -267,6 +267,13 @@ export function toast(message, { action = "", onAction = null, ms = 4000, tone =
   return close;
 }
 
+/** The words of a page or a list with nothing on it: its first sentence, what is so, in bold on a line of its own, and
+    what to do about it under it (app.css, .state-said). */
+export function stateSaid(text) {
+  const [, first, rest] = /^(.*?[.?!”]) (?=\p{Lu})(.*)$/su.exec(String(text)) || [null, text, ""];
+  return h("p", { class: "state-said" }, h("b", null, first), rest ? " " : null, rest ? h("span", null, rest) : null);
+}
+
 /* Skeletons shown while a pane loads. */
 
 export function skeletonList(rows = 8) {

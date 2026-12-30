@@ -13,6 +13,8 @@ and `static/app.css` (the classic pages).
   look:** high importance, due soon, a check to make, a figure that differs. Neither is used as decoration.
 - Colour never carries the meaning alone: a word or a shape says it too.
 - Figures line up (tabular numerals), with their currency when there is more than one.
+- A list or page with nothing on it, or that couldn't load: an icon, what is so in bold, what to do, a button if one helps
+  (`dom.js` `stateSaid`). Words are never made quiet by fading them; `--muted` and `--faint` are readable everywhere.
 - Everything works at the larger text sizes, in a small window, and by keyboard alone, with the focus always visible.
 
 **Behaviour**

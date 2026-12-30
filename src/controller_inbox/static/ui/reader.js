@@ -1,7 +1,7 @@
 /* The reading pane: one email (header, why it was flagged, what was read from it, tasks, files, coding,
    fraud check), and an attachment's Page, Tables and Text views. */
 
-import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, askFirst, claim, release, $ } from "./dom.js";
+import { h, icon, replace, toast, plural, isTyping, keepTabIn, reducedMotion, saveFrom, stateSaid, askFirst, claim, release, $ } from "./dom.js";
 import { getJSON, getBlob, postJSON, mailPath, filePath, inSentence } from "./api.js";
 import { previewPane, thumb } from "./preview.js";
 import { keep, keepThisOne, saw, kept } from "./kept.js";
@@ -2415,6 +2415,6 @@ export function fileView(data, tab, ctx) {
 
 /** A message in place of what couldn't be shown, with Try again when trying again can help, or another way on. */
 export function errorView(message, retry, onward = null) {
-  return h("div", { class: "rd-empty" }, icon("alert", 28), h("p", null, message), retry ? btn("Try again", { class: "btn-sm", onclick: retry }, "refresh") : onward);
+  return h("div", { class: "rd-empty" }, icon("alert", 28), stateSaid(message), retry ? btn("Try again", { class: "btn-sm", onclick: retry }, "refresh") : onward);
 }
 
