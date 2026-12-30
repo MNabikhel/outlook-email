@@ -270,7 +270,7 @@ def test_while_the_first_mail_is_read_what_is_left_is_named_with_the_way_back(st
     assert said["left"] == ["model"] and said["said"].startswith(first_setup.READING) and "the local AI model" in said["said"]
 
 
-@pytest.mark.parametrize(("about", "reads"), [(None, True), ({"kind": "startup"}, True), ({"kind": "outlook"}, True), ({"kind": "index"}, False), ({"kind": "vision"}, False)])
+@pytest.mark.parametrize(("about", "reads"), [(None, True), ({"kind": "startup"}, True), ({"kind": "outlook"}, True), ({"kind": "folder", "auto": True}, True), ({"kind": "index"}, False), ({"kind": "vision"}, False)])
 def test_only_a_run_that_brings_mail_reads_the_first_mail(about, reads):
     assert first_setup.first_reading({"state": "running", "about": about}) is reads
     assert not first_setup.first_reading({"state": "done", "about": about})

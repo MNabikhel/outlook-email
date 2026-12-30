@@ -28,7 +28,7 @@ from datetime import date
 from functools import lru_cache
 from typing import Any
 
-from controller_inbox import bills, fraud
+from controller_inbox import bills, fraud, usual
 from controller_inbox.clock import day_words
 from controller_inbox.config import Settings
 from controller_inbox.extract import redact_financial_secrets
@@ -50,6 +50,7 @@ GONE = "Its email isn't here any more"
 READ_AGAIN = "Its email was read again: choose the bill again"
 HELD_SINCE = "Its email is held as possible payment fraud since: check this payment by phone"
 SAID_IN_HELD = "What was written about it is in an email held as possible payment fraud since: check this payment by phone"
+NOT_USUAL = "Not what they usually charge"
 NOT_MARKED = "Not marked: CloseDesk was closed before it was done"
 LEFT_OUT = "bank details left out"
 NUMBER_OUT = "number left out"  # nothing beside it says that it is an account's
@@ -322,6 +323,7 @@ def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others:
         codes += " (suggested)"
     checks = [
         bill["unchecked"], fraud.CHECK_FIRST if bill["caution"] else "", bills.WARNED if bill["warned"] else "", said(bill["note"]), said(bill["check"]), paid_before,
+        f"{NOT_USUAL}: {bill['unusual']['line']}" if bill.get("unusual") else "",
         (LONG_AGO if bill["due"] else LONG_HERE) if bill["group"] == "old" else "",
         said(bill["wrote"]["line"]) if bill["wrote"] else "", said(bill["credit"]["line"], bill["credit"]["numbers"]) if bill["credit"] else "",
         NO_AMOUNT if bill["amount"] is None else "",
@@ -377,6 +379,8 @@ class _Now:
         self.runs = store.pay_runs()
         self.board = bills.board(store, settings, today)
         self.open = {(bill["id"], bill["key"]): bill for group in self.board["groups"] for bill in group["bills"]}
+        # Whoever approves sees only the run's page: an amount far from the vendor's others is said there too.
+        usual.attach(store, settings, list(self.open.values()), today)
         self.off = {(bill["id"], bill["key"]): bill for bill in bills.taken_off(store, settings, today)}
         self.numbers = tuple({bill["invoice"] for bill in self.open.values() if bill["invoice"]})
         self.codings = store.cost_codings_for(list({email_id for email_id, _key in self.open}))

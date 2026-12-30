@@ -27,9 +27,9 @@ KEY = "first_setup"
 STEPS = ("mail", "calendar", "model")
 ANSWERS = ("", "later", "yes")  # not answered yet; "Not now"; the person said to get it ready
 READING = "CloseDesk is still reading your first mail. More comes onto this page by itself until it is done."
-# The runs that bring mail in or read what came (``about``'s kind; "" is Process new mail): their first mail comes in with
-# one of them. Any other (a scan read again, the search's index) brings nothing.
-BRINGS_MAIL = ("", "startup", "outlook")
+# The runs that bring mail in or read what came (``about``'s kind; "" is Process new mail, "folder" what the drop folder
+# starts by itself): their first mail comes in with one of them. Any other (a scan read again, the search's index) brings nothing.
+BRINGS_MAIL = ("", "startup", "outlook", "folder")
 
 
 # Two windows can answer at the same moment: each answer is put with the others, not over them.

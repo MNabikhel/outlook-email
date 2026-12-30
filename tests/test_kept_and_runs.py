@@ -199,3 +199,22 @@ def test_every_page_follows_a_payment_run(desk, ours):  # noqa: F811
     assert in_run(same_as_new(desk, ours, run))["CP-41"] == n
     assert len(set(marks)) == len(marks), "a page left open is told of each"
     assert which.keys() == {"SE-2240", "CP-41", "CP-42"}
+
+
+def test_the_page_to_sign_says_what_bills_to_pay_says_of_an_unusual_amount(desk, ours):  # noqa: F811
+    """Whoever approves the run sees only its page: an amount far from the vendor's others is among what to check first."""
+    said = f"{pay_run.NOT_USUAL}: {LINE.rstrip('.')}"
+    here = {row["invoice"]: row for group in same_as_new(desk, ours)["/api/pay-runs"]["groups"] for row in group["bills"]}
+    assert here["SE-2240"]["checks"] == [said] and here["SE-2240"]["look"] and not here["SE-2240"]["cant"], "ticked by hand, not with what is due by a day"
+    assert not here["CP-41"]["checks"] and not here["CP-41"]["look"]
+    n = pay_run.save(desk, ours, TODAY, [here["SE-2240"], here["CP-41"]])
+    page, listed = f"/pay-run/{n}", f"/pay-run/{n}/list.csv"
+    seen = same_as_new(desk, ours, f"/api/pay-runs/{n}", page, listed)
+    assert seen[f"/api/pay-runs/{n}"]["bills"][0]["checks"] == [said] and said in seen[page]
+    assert said in sheet(seen, listed)["SE-2240"]["check_first"] and not sheet(seen, listed)["CP-41"]["check_first"]
+    # Compared with nothing for certain any more: every page stops saying it at once, and the run is still paid as seen.
+    outlook_sync.connect(desk, calendar=False)
+    reading(desk, only_new=False)
+    desk.set_state(outlook_sync.READING_KEY, "")
+    pay_run.mark_paid(desk, ours, TODAY, n, pay_run.view(desk, ours, TODAY, n)["seen"])
+    assert said in same_as_new(desk, ours, page)[page], "what was signed"
