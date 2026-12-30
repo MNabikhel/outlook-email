@@ -5,6 +5,7 @@
   "timezone": ["timezone"],
   "text-size": ["text-size"],
   "colors": ["colors", "importance-words"],
+  "lm-studio": ["lm-studio"] if lm_studio.shown else [],
   "chat-model": ["chat-model", "chat-model-failed", "chat-model-busy", "chat-model-kept"] if chat_choice else [],
   "model-wait": ["model-wait", "model-wait-auto", "model-wait-refused"] if model_fit else [],
   "context-line": ["step-back", "step-back-refused"] if context_line.shown else [],
@@ -238,12 +239,62 @@
 </section>
 <section class="panel llm-card" id="local-model">
   <h3>Local model</h3>
-  {% if model.mode != 'off' and not model.reachable %}
-  <p class="model-line off">No local model is running. That's fine: sorting, summaries, tasks, the digest, search, and <b>Ask CloseDesk</b> all work without one.</p>
-  <p>To add one later: open <a href="https://lmstudio.ai/" rel="noopener">LM Studio</a>, load a small instruct model (3B–8B), and click <b>Start server</b> on the Developer tab. CloseDesk finds it on its own.</p>
-  <p class="muted"><small>Tried {{ model.base_url }}: {{ model.error }}</small></p>
-  {% else %}
-  <p class="model-line {{ 'on' if model.active else 'off' }}">{{ model.describe() }}</p>
+  {% if model.mode == 'off' or model.active %}
+  <p class="model-line {{ 'on' if model.active else 'off' }}" data-model-settled>{{ model.describe() }}</p>
+  {% endif %}
+  {% if model.mode != 'off' %}
+  {# How the model stands now, with its one button: kept true in place by model_line.js, as in the workspace. Hidden
+     while the line above says all of it. #}
+  <div class="model-line model-live off" id="model-live"{% if model.active %} hidden{% endif %}>
+    <p data-model-said id="model-said" role="status" aria-live="polite" tabindex="-1">No local model is running.</p>
+    <div class="model-progress" data-model-progress hidden>
+      <div class="model-bar" role="progressbar" aria-label="Downloading the model" aria-valuemin="0" aria-valuemax="100"><span></span></div>
+      <span data-model-percent aria-hidden="true"></span>
+    </div>
+    <button type="button" data-model-do hidden></button>
+    <button type="button" class="ghost" data-model-show hidden>Show it on this page</button>
+    <p class="model-wrong" data-model-wrong role="alert"></p>
+    <p class="model-without">Sorting, summaries, tasks, the digest, search, and <b>Ask CloseDesk</b> all work without one.</p>
+    <p class="muted" data-model-tried>{% if model.error %}<small>Tried {{ model.base_url }}: {{ model.error }}</small>{% endif %}</p>
+  </div>
+  <script type="module">
+    import { modelLine } from "/static/ui/model_line.js";
+    const box = document.querySelector("#model-live");
+    const settled = document.querySelector("[data-model-settled]"); // "Local model ready: ...", when one answered
+    const show = box.querySelector("[data-model-show]");
+    show.addEventListener("click", () => location.reload());
+    modelLine(box, {
+      changed(view, before) {
+        const ready = view.state === "ready";
+        box.querySelector("[data-model-do]").classList.toggle("ghost", Boolean(view.action) && view.action.id === "stop_download");
+        if (settled) {
+          box.hidden = ready || view.state === "elsewhere";
+          settled.hidden = !box.hidden;
+          return;
+        }
+        // It has just got ready: the page is loaded again with its models, unless someone is using it.
+        show.hidden = !ready;
+        if (ready && before && before.state !== "ready" && !window.CloseDeskPage?.inUse() && document.activeElement === document.body) location.reload();
+      },
+    }).start();
+  </script>
+  {% endif %}
+  {% if lm_studio.shown %}
+  <form method="post" action="/settings/lm-studio" class="profile-form color-form" id="lm-studio">
+    {{ say("lm-studio") }}
+    {# What the boxes showed when the page was drawn, as under Colors: only a box changed on it is saved. #}
+    <input type="hidden" name="auto_was" value="{{ '1' if lm_studio.auto else '0' }}" autocomplete="off"/>
+    <input type="hidden" name="window_was" value="{{ '1' if lm_studio.window else '0' }}" autocomplete="off"/>
+    <label class="choice"><input type="checkbox" name="auto" value="1" autocomplete="off" {{ 'checked' if lm_studio.auto }}/>
+      <span><b>Open LM Studio when CloseDesk opens</b> <small class="muted">CloseDesk opens it, starts its server and loads the model, and opens it again once if it stops during the day. It stays open when you close CloseDesk.</small></span></label>
+    <label class="choice"><input type="checkbox" name="window" value="1" autocomplete="off" {{ 'checked' if lm_studio.window }}/>
+      <span><b>Show LM Studio's window</b> <small class="muted">Without its window it is out of the way, but only the Task Manager (Activity Monitor on a Mac) can close it.</small></span></label>
+    <button type="submit" aria-label="Save how LM Studio opens">Save</button>
+  </form>
+  <details class="model-no-window">
+    <summary>LM Studio runs, but its window doesn't open</summary>
+    <p>It was started hidden. On Windows press Ctrl+Shift+Esc, choose LM Studio and press End task, then press Start LM Studio here. On a Mac, quit it in Activity Monitor, then press Start LM Studio here.</p>
+  </details>
   {% endif %}
   <table class="models-table" id="models">
     <caption>Models CloseDesk uses</caption>

@@ -6,6 +6,7 @@
 import { $, $$, h, icon, keysAfterReload, plural, replace, saveFrom, skeletonReader, toast, confirmAfterKeys, askFirst } from "./dom.js";
 import { clockTime } from "./format.js";
 import { getJSON, inSentence, postJSON, unanswered } from "./api.js";
+import { modelLine } from "./model_line.js";
 
 const SHORTCUTS = [
   ["j / k", "Next / previous in the list"],
@@ -82,6 +83,8 @@ export function createSettings(ctx) {
   // A box that saves as it is ticked, by its id, while its save is on its way: drawn as it was ticked. The answer to
   // the other Colors box's save draws the page again from the colors in use, which this one hasn't changed yet.
   const asked = new Map();
+  let live = null; // how the model stands (model_line.js): one line for as long as CloseDesk is open, put into each drawing
+  let modelTries = 0; // how often the settings were read again because they and that line disagreed
 
   /** Ask the server for the settings and draw the page from them. ``after``: the change just saved (its id), whose
       line says so if they can't be read. */
@@ -120,8 +123,10 @@ export function createSettings(ctx) {
     root = null;
     wasRunning = ctx.job().state === "running";
     lastFinished = ctx.job().finished_at || "";
-    if (data) draw({ keepScroll: false });
-    else ctx.show(skeletonReader(), {});
+    if (data) {
+      draw({ keepScroll: false });
+      if (data.model.mode !== "off") live.line.start();
+    } else ctx.show(skeletonReader(), {});
     load({ keepScroll: Boolean(data) });
   }
 
@@ -187,6 +192,7 @@ export function createSettings(ctx) {
     // A section left as it was still says what happened to its own change (an error keeps it unsaved).
     const line = flash && root ? $(`[data-status="${flash.id}"]`, root) : null;
     if (line && dirty.has(SECTION_OF[flash.id] || flash.id)) sayIn(line, status(flash.id));
+    if (data.model.mode !== "off" && !live.line.running()) live.line.start(); // asked once the page is drawn, never waited for
     if (focused && unplaced()) focusOn(focused);
   }
 
@@ -199,7 +205,8 @@ export function createSettings(ctx) {
   /** The keyboard back on the control ``id``; one that is gone (Automatic, once the wait is) leaves it on its
       section's title. */
   function focusOn(id) {
-    const control = document.getElementById(id);
+    const found = document.getElementById(id);
+    const control = found && !found.closest("[hidden]") ? found : null;
     const sec = Object.keys(BUILDERS).find((name) => id === `set-${name}` || id.startsWith(`set-${name}-`));
     const to = control || (sec && document.getElementById(`set-${sec}-title`));
     if (to) to.focus({ preventScroll: true });
@@ -485,9 +492,86 @@ export function createSettings(ctx) {
     );
   }
 
+  /** The line saying how the model stands, with its button. The same element in every drawing of the page, so what is
+      under way in it goes on. */
+  function modelBox() {
+    if (!live) {
+      const box = h(
+        "div",
+        { class: "set-banner model-live off", id: "set-model-live" },
+        h("span", { class: "dot", "aria-hidden": "true" }),
+        h(
+          "div",
+          null,
+          h("p", { class: "model-said", id: "set-model-said", role: "status", "aria-live": "polite", tabindex: "-1", dataset: { modelSaid: "" } }, "No local model is running."),
+          h(
+            "div",
+            { class: "set-progress", dataset: { modelProgress: "" }, hidden: true },
+            h("div", { class: "job-bar", role: "progressbar", "aria-label": "Downloading the model", "aria-valuemin": "0", "aria-valuemax": "100" }, h("span")),
+            h("span", { "aria-hidden": "true", dataset: { modelPercent: "" } })
+          ),
+          h("button", { type: "button", class: "btn btn-primary btn-sm", id: "set-model-do", dataset: { modelDo: "" }, hidden: true }),
+          h("p", { class: "set-status error", role: "alert", dataset: { modelWrong: "" } }),
+          h("p", { class: "model-without" }, "Sorting, summaries, tasks, the digest, search, and ", b("Ask CloseDesk"), " all work without one."),
+          h("p", { class: "muted small", dataset: { modelTried: "" } })
+        )
+      );
+      live = { box, line: modelLine(box, { shown: () => ctx.isShown() && Boolean(root && root.isConnected), changed: modelChanged }) };
+    }
+    const tried = $("[data-model-tried]", live.box);
+    tried.textContent = data.model.error ? `Tried ${data.model.base_url}: ${data.model.error}` : "";
+    return live.box;
+  }
+
+  /** Whether the settings already say all that the line would: a model that answers, or one turned off. */
+  function modelSaidAbove() {
+    const m = data.model;
+    const view = live && live.line.view();
+    return m.mode === "off" || (m.active && (!view || view.state === "ready" || view.state === "elsewhere"));
+  }
+
+  /** The line said how the model stands now. When the settings on the page say otherwise (it has just got ready, or
+      gone), they are read again, so the list of models fills in: a few times at most, while the two disagree. */
+  function modelChanged(view, before) {
+    $("#set-model-do", live.box).classList.toggle("btn-primary", !view.action || view.action.id !== "stop_download");
+    if (!before || before.state !== view.state) modelTries = 0;
+    if ((view.state === "ready") === data.model.active || ["off", "elsewhere"].includes(view.state) || modelTries >= 3) return;
+    modelTries += 1;
+    load({ recheck: view.state !== "ready", keepScroll: true });
+  }
+
+  /** The two choices about LM Studio, saved as they are ticked, and what to do when its window doesn't open. */
+  function modelOpening() {
+    const lm = data.lm_studio;
+    if (!lm || !lm.shown) return null;
+    const choice = (name, title, help) =>
+      h(
+        "label",
+        { class: "set-check" },
+        busyBox({
+          id: `set-model-${name}`,
+          checked: lm[name],
+          saveIt: (box, settled) => save("lm-studio", "/api/settings/lm-studio", { [name]: box.checked }, box, { settled }),
+        }),
+        h("span", { class: "set-check-text" }, b(title), h("span", null, help))
+      );
+    return h(
+      "div",
+      { class: "set-block", id: "set-model-opening" },
+      choice("auto", "Open LM Studio when CloseDesk opens", "CloseDesk opens it, starts its server and loads the model, and opens it again once if it stops during the day. It stays open when you close CloseDesk."),
+      choice("window", "Show LM Studio's window", "Without its window it is out of the way, but only the Task Manager (Activity Monitor on a Mac) can close it."),
+      status("lm-studio"),
+      h(
+        "details",
+        { class: "set-more", id: "set-model-no-window" },
+        h("summary", null, "LM Studio runs, but its window doesn't open"),
+        h("p", null, "It was started hidden. On Windows press Ctrl+Shift+Esc, choose LM Studio and press End task, then press Start LM Studio here. On a Mac, quit it in Activity Monitor, then press Start LM Studio here.")
+      )
+    );
+  }
+
   function modelSection() {
     const m = data.model;
-    const down = m.mode !== "off" && !m.reachable;
     const recheck = h(
       "button",
       {
@@ -501,6 +585,7 @@ export function createSettings(ctx) {
           button.lastChild.textContent = "Checking…";
           flash = null;
           await load({ recheck: true, keepScroll: true });
+          if (data.model.mode !== "off") live.line.start();
           if (ctx.isShown() && !flash) {
             flash = { id: "model", tone: "ok", text: "Checked again just now." };
             draw();
@@ -511,20 +596,8 @@ export function createSettings(ctx) {
       icon("refresh", 14),
       h("span", null, "Check again")
     );
-    const banner = down
-      ? h(
-          "div",
-          { class: "set-banner off" },
-          h("span", { class: "dot", "aria-hidden": "true" }),
-          h(
-            "div",
-            null,
-            h("p", null, "No local model is running. That's fine: sorting, summaries, tasks, the digest, search, and ", b("Ask CloseDesk"), " all work without one."),
-            h("p", null, "To add one later: open LM Studio (lmstudio.ai), load a small instruct model (3B–8B), and click ", b("Start server"), " on the Developer tab. CloseDesk finds it on its own."),
-            h("p", { class: "muted small" }, `Tried ${m.base_url}: ${m.error}`)
-          )
-        )
-      : h("div", { class: `set-banner ${m.active ? "on" : "off"}` }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, m.describe)));
+    const box = modelBox();
+    const banner = modelSaidAbove() ? h("div", { class: `set-banner ${m.active ? "on" : "off"}` }, h("span", { class: "dot", "aria-hidden": "true" }), h("div", null, h("p", null, m.describe))) : box;
     const table = h(
       "div",
       { class: "set-models", role: "table", "aria-label": "Models CloseDesk uses" },
@@ -547,6 +620,7 @@ export function createSettings(ctx) {
         (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
       h("div", { class: "set-banner-row" }, banner, recheck),
       status("model"),
+      modelOpening(),
       h("h4", { class: "set-sub" }, "Models CloseDesk uses"),
       table,
       h("p", { class: "set-help" }, "Whether the model reads scanned papers is chosen in ", h("a", { href: "#set-vision" }, "Reading scans"), "."),
@@ -1611,6 +1685,7 @@ export function createSettings(ctx) {
     const touched = (event) => {
       const sec = event.target.closest(".set-sec");
       const form = Object.keys(MODEL_FORMS).find((name) => event.target.closest(MODEL_FORMS[name]));
+      if (event.target.closest("#set-model-opening")) return; // saved as it is ticked
       if (form) dirty.add(form);
       else if (sec && !ALWAYS_DRAWN.has(sec.id.slice(4))) dirty.add(sec.id.slice(4));
     };

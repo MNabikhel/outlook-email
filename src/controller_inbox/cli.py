@@ -998,6 +998,8 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
         job.start(lambda progress: startup(progress, lambda: job.stopping), about={"kind": "startup", "auto": True})
     # Automatic Outlook sync while the dashboard is open (Settings → Sync inbox).
     app.state.start_outlook_sync()
+    # LM Studio opened, its server started and a model loaded, when the person uses one: no page waits for it.
+    app.state.model_ready.begin()
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     # Beside a start's reading, only once that is past what both of them do.

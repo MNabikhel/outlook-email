@@ -43,7 +43,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
-    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, first_setup, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr,
+    agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, first_setup, fraud, graph_sign_in, later, learn, links, local_llm, model_choice, model_fit, model_ready, model_roles, month_end, ocr,
     on_hold, outlook_sync, pay_word, payapp, open_email, pages_first, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, usual, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
@@ -527,6 +527,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     job = ProcessJob()
     app.state.job = job
     app.state.graph_sign_in = graph_sign_in.SignIn()  # the Microsoft 365 sign-in asked for in Settings
+    # The local model getting ready by itself: LM Studio opened, its server started, a model loaded (begun by cli._serve).
+    app.state.model_ready = model_ready.Keeper(settings, store, on_ready=lambda: services.read_with_model(store, settings, job))
     # What requests have under way (an answer, a file, a backup), which closing CloseDesk would cut off.
     work = app.state.work = under_way.Work()
     # This start of CloseDesk (/health says it): a page waiting for CloseDesk to start again after Update now knows a
@@ -1849,6 +1851,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             ocr_engine=ocr.engine_name(),
             ocr_missing=ocr.missing_note(),
             models=model_roles.models_in_use(settings, status=model),
+            lm_studio=app.state.model_ready.choices(),
             chat_choice=model_roles.chat_choices(settings, model),
             model_tip=model_choice.recommendation(settings, store, model),
             chat_problem=chat_switch["problem"] if request.query_params.get("notice") == "chat-model-failed" else "",
@@ -1989,6 +1992,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             return "sample-blocked"
         job.forget()  # what the last run did was to the mail that is gone
         return ""
+
+    @app.post("/settings/lm-studio")
+    def save_lm_studio(auto: str = Form(""), window: str = Form(""), auto_was: str = Form(""), window_was: str = Form("")):
+        """Setup's two boxes about LM Studio. As with the colors, only a box changed on the page is saved."""
+        ticked = {"auto": auto in ("1", "on"), "window": window in ("1", "on")}
+        was = {"auto": auto_was, "window": window_was}
+        app.state.model_ready.choose(**{name: on for name, on in ticked.items() if was[name] != ("1" if on else "0")})
+        return RedirectResponse("/settings?notice=lm-studio#lm-studio", status_code=303)
 
     @app.post("/settings/chat-model")
     def save_chat_model(model: str = Form(...), next: str = Form("")):
