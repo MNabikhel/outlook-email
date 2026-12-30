@@ -374,12 +374,15 @@ def _outlook_sync(settings) -> Check:
         apply_saved_timezone(settings, store)  # the time zone chosen in Setup, as the app shows times
         cfg = outlook_sync.config(store)
         last = store.get_state(outlook_sync.LAST_SYNC_KEY) or ""
-        calendar = store.get_state(outlook_sync.CALENDAR_LAST_KEY) or ""
+        seen = outlook_sync.calendar_seen(store)
+        calendar = seen.isoformat() if seen else ""
         failed = outlook_sync.last_failure(store)
     except Exception:
         return Check(OK, "Classic Outlook: can be read on this computer")
     if not cfg["consent"]:
         return Check(OK, "Classic Outlook: can be read on this computer; not connected (Settings, Sync inbox)")
+    if failed and failed["kind"] == "offline":  # the sync did work; Outlook itself gets no new mail
+        return Check(NOTE, f"Classic Outlook: connected, last synced {format_when(last, settings.tz)}. {failed['error']}")
     if failed:
         # As Settings, Sync inbox says it: the syncs keep not working, and the time given is of the last that did.
         worked = f"last worked {format_when(last, settings.tz)}" if last else "no sync has worked yet"

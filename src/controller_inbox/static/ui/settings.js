@@ -1226,7 +1226,7 @@ export function createSettings(ctx) {
           ["Copied so far", plural(o.copied, "email")],
           ["Connected", o.consented_label || "Before this version asked"],
         ]),
-        h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Their notes aren't read.` : "Read with the next sync. Their notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
+        h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Meeting notes aren't read.` : "Read with the next sync. Meeting notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
         ...shared,
         actions(
           "outlook",

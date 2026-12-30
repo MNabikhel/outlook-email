@@ -4,6 +4,7 @@ Playwright's Chromium."""
 
 from __future__ import annotations
 
+import json
 import threading
 from contextlib import contextmanager
 
@@ -155,6 +156,20 @@ def test_a_calendar_box_that_couldnt_be_saved_shows_what_is_saved(settings, conn
         page.click("#set-outlook-calendar")
         page.wait_for_selector(f"{CARD} [data-status='outlook'].error")
         assert not page.is_checked("#set-outlook-calendar")
+
+
+def test_another_mailboxs_calendar_is_offered_unticked_once_the_own_one_is_read(settings, connected, page):
+    rows = [{"path": f"{box}/Inbox".lstrip("/"), "depth": 0, "inbox": not box, "trash": False, "mailbox": box} for box in ("", "AP Team")]
+    connected.set_state(outlook_sync.FOLDER_LIST_KEY, json.dumps(rows))
+    with serving(web.create_app(settings, connected)) as base:
+        _settings(page, base)
+        assert page.locator(".set-shared-calendar").count() == 0
+        page.check("#set-outlook-calendar")
+        page.wait_for_selector(".set-shared-calendar:has-text('Read the calendar of AP Team')")
+        assert not page.is_checked("#set-outlook-shared-0") and outlook_sync.shared_calendars(connected) == []
+        page.check("#set-outlook-shared-0")
+        page.wait_for_selector("text=The calendar of AP Team is read with the next sync.")
+        assert outlook_sync.shared_calendars(connected) == ["AP Team"] and page.is_checked("#set-outlook-shared-0")
 
 
 def test_no_folder_ticked_is_not_saved_as_the_inbox_without_a_word(settings, connected, page):
