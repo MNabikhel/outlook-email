@@ -419,21 +419,28 @@ def _sync_outlook(
         return {}
     if not cfg["consent"]:  # not even attached to Outlook before the user agrees
         return {"note": "Connect Outlook in Settings → Sync inbox first: CloseDesk reads Outlook only once you agree."}
+    kind = "other"
     try:
-        with outlook_desktop.connect(start=start) as session:
-            return outlook_sync.sync(store, settings, session, now=now, on_progress=on_progress)
+        # What CloseDesk was closed on before it was in order, and what Outlook closed on just now: before a model reads it.
+        outlook_sync.put_in_order(store, settings, now=now, on_progress=on_progress)
+        with outlook_sync.listening(outlook_desktop.connect(start=start)) as session:
+            report = outlook_sync.sync(store, settings, session, now=now, on_progress=on_progress)
+        outlook_sync.put_in_order(store, settings, now=now, on_progress=on_progress)
+        return report
     except outlook_sync.NotConnected as exc:  # disconnected while it started: nothing to show on the card
         return {"note": str(exc)}
     except (outlook_desktop.OutlookUnavailable, outlook_desktop.OutlookError) as exc:
-        note = str(exc)  # written to be read as it is
+        note, kind = str(exc), exc.kind  # written to be read as it is
     except Exception as exc:  # the drop folder and the digest still happen
         log.warning("Syncing Outlook failed", exc_info=True)
         backups.note_damage(settings, exc)
-        note = trouble.said(exc, settings.data_dir) or outlook_desktop.trouble("Outlook couldn't be read this time", exc)
+        note = trouble.said(exc, settings.data_dir) or ""
+        if not note:
+            note, kind = outlook_desktop.trouble("Outlook couldn't be read this time", exc), outlook_desktop.kind_of(exc)
     # Settings → Sync inbox says so until a sync works again; unless the user disconnected while it ran (connecting
     # again starts afresh).
     if outlook_sync.config(store)["consent"]:
-        outlook_sync.note_failure(store, note, now)
+        outlook_sync.note_failure(store, note, now, kind=kind)
     return {"note": note}
 
 
@@ -464,7 +471,7 @@ def _outlook_message(report: dict) -> str:
         return ""
     if report.get("note"):
         return report["note"]
-    return f"Outlook synced: {outlook_sync.describe(report)}."
+    return " ".join(filter(None, (f"Outlook synced: {outlook_sync.describe(report)}.", report.get("offline"))))
 
 
 def _run_overnight(

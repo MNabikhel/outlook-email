@@ -33,8 +33,8 @@ COM_CALLS = {
 # a Python method's name on an Outlook object ("item.replace()", "items.get()") would reach whatever Outlook has by it.
 PYTHON_CALLS_ON = {
     "absolute": {"Path(dest)"}, "append": {"binned", "found", "seen", "stores"}, "astimezone": {"aware_utc(value)", "naive"}, "date": {"item.End", "item.Start"},
-    "get": {"_BUSY", "_IMPORTANCE", "self._by_path"}, "group": {"m"}, "isoformat": {"ends", "item.End.date()", "item.Start.date()", "starts"},
-    "lower": {"str(folder.Name)"}, "mkdir": {"dest.parent"}, "now": {"datetime"}, "pop": {"meeting"}, "replace": {"message_id", "value"},
+    "get": {"_BUSY", "_IMPORTANCE", "_SAID_OFFLINE", "self._by_path"}, "group": {"m"}, "isoformat": {"ends", "item.End.date()", "item.Start.date()", "starts"},
+    "lower": {"str(folder.Name)"}, "mkdir": {"dest.parent"}, "now": {"datetime"}, "pop": {"meeting"}, "replace": {"message_id", "utc", "value"},
     "split": {"str(field or '')[:50000]"}, "startswith": {"path", "str(message_class or '')"}, "strftime": {"local"},
     "strip": {"args[1]", "p", "str(info[2])", "str(message_id or '')", "str(mid or '')"}, "sub": {"re"},
     "add": {"bins", "codes", "names", "trash"}, "sort": {"stores"}, "_item": {"self"}, "_scan": {"self"}, "folders": {"self"}, "__init__": {"super()"},
@@ -48,19 +48,21 @@ COM_NAMES = set(COM_CALLS) | {
 }
 # Python's own attributes read in the file (of datetimes, exceptions, modules and this file's classes).
 PYTHON_NAMES = PYTHON_CALLS | set(PYTHON_CALLS_ON) | {
-    "__name__", "_by_path", "_folders", "_left_out", "args", "client", "cut_short", "entry_id", "ns", "parent", "path", "platform",
-    "store_id", "unreadable", "utc", "year",
+    "__name__", "_by_path", "_folders", "_left_out", "args", "client", "cut_short", "entry_id", "ns", "parent", "path", "platform", "running",
+    "kind", "store_id", "unreadable", "utc", "year",
 }
-READ_BY_NAME = {"ExchangeStoreType", "DisplayName", "hresult", "excepinfo", "args"}  # getattr(obj, "...", default)
+READ_BY_NAME = {"ExchangeStoreType", "ExchangeConnectionMode",  # how the account is connected: read-only in Outlook
+                "kind", "DisplayName", "hresult", "excepinfo", "args"}  # getattr(obj, "...", default)
 # Python's own functions it calls, besides its own, and the names it imports (none from pythoncom or win32com.client,
 # whose CastTo or CoCreateInstance reach Outlook past these lists).
 BUILTINS = {"any", "bool", "getattr", "isinstance", "len", "range", "set", "str", "super", "type"}
-IMPORTED = {"annotations", "contextmanager", "dataclass", "datetime", "timedelta", "timezone", "Path", "Iterator", "aware_utc"}
+IMPORTED = {"annotations", "contextmanager", "dataclass", "datetime", "timedelta", "timezone", "Path", "Iterator", "aware_utc", "look"}
 DECORATORS = {"contextmanager", "dataclass", "property", "staticmethod"}
 # The modules it may import: none that reach a method by a name made up at run time (operator.methodcaller,
 # functools.partial, importlib).
 IMPORTS = {"__future__", "contextlib", "controller_inbox.clock", "dataclasses", "datetime", "pathlib", "pythoncom", "re", "sys", "typing",
-           "win32api", "win32com.client"}
+           # Whether Outlook runs, asked of Windows' list of programs: nothing of Outlook's is touched there.
+           "controller_inbox.outlook_found", "win32api", "win32com.client"}
 # Outlook's methods that change, send, open or close something: none may be on the lists above, in any case.
 WRITES = {
     "Save", "Delete", "Move", "MoveTo", "Copy", "CopyTo", "Display", "Send", "Close", "Reply", "ReplyAll", "Forward", "Quit",
@@ -300,7 +302,8 @@ class Table(ReadOnly):
         row = self._rows[self._at]
         object.__setattr__(self, "_at", self._at + 1)
         assert list(self.Columns.names) == list(outlook_desktop._COLUMNS)
-        return Row((*row, "")[: len(outlook_desktop._COLUMNS)])  # a row written without its subject has none
+        # A row written without its subject has none; without its time in UTC, only the computer's clock reading.
+        return Row((*row, *("", None)[len(row) - 7 :]))
 
 
 class Item(ReadOnly):

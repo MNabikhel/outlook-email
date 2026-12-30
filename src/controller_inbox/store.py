@@ -2183,6 +2183,11 @@ class Store:
                 "SELECT COUNT(*), total(rowid), MAX(at) FROM bill_marks",
             )])
 
+    def came_since(self, stamp: str) -> list[str]:
+        """The emails stored at ``stamp`` or later, in the order they count as stored in."""
+        with self.connect() as conn:
+            return [row["id"] for row in conn.execute("SELECT id FROM emails WHERE created_at >= ? ORDER BY created_at, rowid", (stamp,))]
+
     def stored_order(self) -> dict[str, int]:
         """The order the emails were stored in, by id."""
         with self.connect() as conn:
