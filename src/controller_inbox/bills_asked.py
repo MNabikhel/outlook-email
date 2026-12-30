@@ -113,8 +113,9 @@ class Stands:
 
     @property
     def drew_on(self) -> list[str]:
-        """Every email whose words the answer quotes."""
-        return list(dict.fromkeys([*self.ids, *drawn_on(self.rows)]))
+        """Every email whose words the answer quotes, also those of a long list that have no number."""
+        wrote = [one["email_id"] for row in (*self.rows, *self.written) for one in [*self.wrote_of(row), row.get("wrote")] if one and one["email_id"]] if self.kind in ("ok", "no_ok") else []
+        return list(dict.fromkeys([*self.ids, *drawn_on(self.rows), *wrote]))
 
 
 # "Any duplicate invoices?", "did we get any bill twice?"

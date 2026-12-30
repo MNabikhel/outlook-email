@@ -3249,6 +3249,15 @@ def _plain_wording(store: Store, settings: Settings, question: str, today: date)
     return wordings.plain(question, sorted(name for name in vendors if not name.startswith("Vendor not read")), sorted(people - vendors))
 
 
+def _quoted_beside(store: Store, settings: Settings, day: date, named: list[str]) -> list[str]:
+    """The emails a short answer on the bills of ``named`` quotes beside them ("Mike said OK in an email"), kept with it: one
+    of them held later as possible fraud, the answer is neither shown again nor given to the model."""
+    rows = [bill for group in bills.board(store, settings, day)["groups"] for bill in group["bills"] if bill["id"] in set(named)] if named else []
+    beside = [one for one in dict.fromkeys(bills_asked.drawn_on(rows)) if one not in named]
+    held = held_among(store, beside)
+    return [one for one in beside if one not in held]
+
+
 @limits.checked
 @warned_when_cited
 def answer_stream(
@@ -3300,7 +3309,7 @@ def answer_stream(
         if (told := quick_asks.answer(on)) is not None:
             above = fraud_warning(told.emails) if any(is_fraud(email) for email in told.emails) else CAUTION_WARNING if any(doubted(email) for email in told.emails) else ""
             yield {"type": "sources", "sources": source_cards(told.emails, settings, store), "mode": "lookup", "applied": None, **({"warning": above} if above else {}),
-                   **({"about": [told.emails[0].id]} if len(told.emails) == 1 else {})}
+                   "drew_on": _quoted_beside(store, settings, day, [email.id for email in told.emails]), **({"about": [told.emails[0].id]} if len(told.emails) == 1 else {})}
             yield {"type": "delta", "text": told.text}
             yield {"type": "done"}
             return
@@ -3315,7 +3324,7 @@ def answer_stream(
         cards = source_cards([emails[one] for one in named if one in emails], settings)
         for card in cards:
             said = said.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None}
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None, "drew_on": _quoted_beside(store, settings, day, named)}
         yield {"type": "delta", "text": said}
         yield {"type": "done"}
         return
@@ -3340,7 +3349,7 @@ def answer_stream(
         cards = source_cards([emails[one] for one in named if one in emails], settings)
         for card in cards:
             text = text.replace(f"{{{card['id']}}}", str(card["n"]))
-        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None, **({"warning": FRAUD_WARNING} if held_out else {})}  # only the whole question is answered so
+        yield {"type": "sources", "sources": cards, "mode": "lookup", "applied": None, "drew_on": _quoted_beside(store, settings, day, named), **({"warning": FRAUD_WARNING} if held_out else {})}  # only the whole question is answered so
         yield {"type": "delta", "text": text}
         yield {"type": "done"}
         return
@@ -3596,7 +3605,7 @@ def answer_stream(
         *(calendar.brought_by if isinstance(calendar, CalendarSource) else []),
         *(stands.drew_on if stands is not None else []),
         *(owed.drew_on if owed is not None else []),
-        *(one for rows in standing.values() for one in bills_asked.drawn_on(rows)),
+        *(one for rows in (*standing.values(), [*(listed.bills or []), *listed.not_compared] if listed is not None else []) for one in bills_asked.drawn_on(rows)),
     ]
     beside = [one for one in dict.fromkeys(beside) if one and one not in {email.id for email in sources}]
     held = held_among(store, beside)

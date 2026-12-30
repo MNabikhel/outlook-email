@@ -202,3 +202,29 @@ def test_an_approval_in_mail_held_as_fraud_is_not_quoted(three, settings):
     services.fraud_verdict(three, settings, "sorry", "fraud")
     said, events = ask(three, settings, "who approved SE-2204?")
     assert "my fault" not in said and "sorry" not in sources_of(events) and "didn't find an OK" in said, said
+
+
+@pytest.mark.parametrize("question", ["which invoices haven't been approved?", "which bills have an OK?"])
+def test_every_email_an_answer_quotes_an_approval_from_is_kept_with_it(store, settings, question):
+    """Also of a long list, whose last ones have no number: held later as possible fraud, one takes the answer with it."""
+    for n in range(12):
+        _bill(store, settings, f"SE-33{n:02}", f"{500 + n}.00")
+        _mail(store, settings, f"late-{n}", f"SE-33{n:02}", f"SE-33{n:02} is approved, my fault for sitting on it.")
+    said, events = ask(store, settings, question)
+    quoted = {f"late-{n}" for n in range(12) if f"SE-33{n:02} is approved, my fault" in said}
+    sources = next(e for e in events if e["type"] == "sources")
+    assert len(quoted) == 12, said
+    assert quoted <= {one["id"] for one in sources["sources"]} | set(sources["drew_on"])
+
+
+@pytest.mark.parametrize(("question", "before"), [
+    ("what bills do we have", None), ("which bill is due first", None), ("just the unpaid ones", ["bill-SE-2202", "bill-SE-2203"]), ("what do they come to", ["bill-SE-2201", "bill-SE-2203"]),
+    ("which one is due first", ["bill-SE-2203"]), ("is it paid?", ["bill-SE-2203"]), ("how much do we owe in dollars", None),
+    ("which bills are over $500", None),
+])
+def test_a_short_answer_from_bills_to_pay_keeps_the_email_it_quotes_with_it(three, settings, question, before):
+    """ "Mike Reyes said OK in an email": held later as possible fraud, that email takes the answer with it."""
+    said, events = ask(three, settings, question, before=before)
+    assert 'said OK in an email' in said, said
+    sources = next(e for e in events if e["type"] == "sources")
+    assert "fine" in {one["id"] for one in sources["sources"]} | set(sources.get("drew_on") or []), sources
