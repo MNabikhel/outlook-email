@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from helpers import only_here
 from fastapi.testclient import TestClient
 
 from controller_inbox import cost_codes, folder_mail, pipeline, web
@@ -911,7 +912,7 @@ def test_a_file_still_being_copied_waits_for_the_next_run(settings: Settings, st
         with path.open("ab") as handle:
             handle.write(b" second half")
 
-    monkeypatch.setattr(folder_mail.time, "sleep", still_writing)
+    monkeypatch.setattr(folder_mail.time, "sleep", only_here(still_writing))
     report: dict = {}
     assert ingest_folder(store, settings, report=report) == []
     assert report["waiting"] == ["growing.txt"] and path.exists()

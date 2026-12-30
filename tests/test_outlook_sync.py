@@ -20,7 +20,7 @@ from controller_inbox.models import RawMessage
 from controller_inbox.outlook_desktop import FolderInfo, NotInOutlook, OutlookError, Seen
 from controller_inbox.overnight import outlook_run, run_overnight
 from controller_inbox.pipeline import ingest_demo, process_message
-from helpers import PAGE
+from helpers import PAGE, only_here
 from msgfactory import PDF, require, write_msg
 
 NOW = datetime(2026, 10, 20, 15, 0, tzinfo=timezone.utc)
@@ -498,7 +498,7 @@ def test_watch_never_starts_outlook_and_says_once_that_it_is_closed(store, setti
 
     monkeypatch.setattr(outlook_desktop, "available", lambda: "")
     monkeypatch.setattr(outlook_desktop, "connect", connect)
-    monkeypatch.setattr(cli.time, "sleep", sleep)
+    monkeypatch.setattr(cli.time, "sleep", only_here(sleep))
     settings.ensure_data_dir()
     outlook_sync.connect(store, calendar=False)
     with pytest.raises(Stop):
