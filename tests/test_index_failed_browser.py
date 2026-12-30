@@ -14,7 +14,7 @@ from liveserver import serving  # noqa: E402
 
 
 @pytest.mark.parametrize(("indexed", "said"), [
-    (-1, "Indexing stopped: the search model stopped answering. Check that LM Studio's server is running, then index again."),
+    (-1, "Indexing stopped: the search model stopped answering. Check the model in Settings → Local model, then index again."),
     (3, ""),
 ])
 def test_setup_stays_at_the_search_and_says_why_indexing_stopped(settings, store, page, monkeypatch, indexed, said):

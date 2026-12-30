@@ -345,7 +345,8 @@ def register_workspace(
         not_read = services.not_read(store, settings)
         files_waiting = services.files_waiting(store, settings, snapshot)
         # Today's quiet line for someone new: their first mail is still being read, or what is left of the first set-up.
-        setting_up = first_setup.reminder(store, settings, model_ready=model.active, working=first_setup.first_reading(snapshot))
+        stands = app.state.model_ready.known(model)
+        setting_up = first_setup.reminder(store, settings, model_ready=model.active, model=stands, working=first_setup.first_reading(snapshot))
         first_read = outlook_state.first_read(store, settings, snapshot)
         return {
             **services.today_fields(today, sample=sample),
@@ -360,7 +361,7 @@ def register_workspace(
                 "where": model.where,
             },
             # The mail, the calendar and the model in a line each, and which of them can be asked about as it happens.
-            "standing": connections.lines(store, settings, model, snapshot),
+            "standing": connections.lines(store, settings, stands, snapshot),
             # (Outlook has its answer there too: how it stands is in ``standing`` already.)
             "setup_parts": [part for part in setup_answers() if part != "outlook"],
             "models": model_roles.models_in_use(settings, status=model),
@@ -1538,12 +1539,13 @@ def register_workspace(
         counts = store.counts()
         real = store.real_mail_count()
         answers = first_setup.state(store)
-        model = first_setup.model_now(settings)
+        model = check_model(settings)
+        stands = app.state.model_ready.known(model)
         waiting, mark = first_setup.waiting(store, settings)
         return {
             "whose": first_setup.whose(store, settings),
             "answers": {step: answers[step] for step in ("calendar", "model")},
-            "left": first_setup.left(store, settings, model_ready=model["state"] in ("ready", "elsewhere")),
+            "left": first_setup.left(store, settings, model_ready=model.active, model=stands),
             "emails": counts["emails"],
             "own": real,
             "waiting": waiting,
@@ -1551,9 +1553,9 @@ def register_workspace(
             "drop_folder": str(settings.inbox_incoming),
             "copies": first_setup.copies(store),
             "outlook": first_setup.outlook_now(store, settings, snapshot),
-            "model": model,
+            "model": stands,
             # The side bar's lines as of this look, which stand beside the page.
-            "standing": connections.lines(store, settings, check_model(settings), snapshot),
+            "standing": connections.lines(store, settings, stands, snapshot),
             "not_read": services.not_read(store, settings),
             "job": {**snapshot, "stage_label": STAGES.get(snapshot["stage"], snapshot["stage"])},
         }
@@ -1574,6 +1576,8 @@ def register_workspace(
                 first_setup.answer(store, settings, str(data.get("step") or ""), str(data.get("answer") or ""))
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from None
+            if data.get("step") == "model" and data.get("answer") == "later":
+                app.state.model_ready.not_now()
         return setup_view()
 
     @api.post("/setup/mail")
@@ -1625,7 +1629,7 @@ def register_workspace(
         counts = store.counts()
         snapshot = job.snapshot()
         return {
-            "standing": connections.lines(store, settings, model, snapshot),
+            "standing": connections.lines(store, settings, app.state.model_ready.known(model), snapshot),
             "appearance": appearance.current(store),
             "profile": {"current": active_profile(settings, store), "choices": [{"value": key, "label": label} for key, label in PROFILES.items()]},
             "timezone": {
@@ -1649,6 +1653,8 @@ def register_workspace(
                 "loaded": list(model.loaded if model.lm_studio else model.models),
                 "server": "LM Studio" if model.lm_studio else "the model server",
             },
+            # LM Studio getting ready by itself, and the two choices about it (model_ready.py).
+            "lm_studio": app.state.model_ready.choices(),
             "models": model_roles.models_in_use(settings, status=model),
             # The context and the wait CloseDesk chose for the model answering (model_fit), with the user's own wait.
             "fit": model_fit.describe(store, settings, model),
@@ -1807,6 +1813,28 @@ def register_workspace(
         if notice == "chat-model-failed":
             raise HTTPException(status_code=409, detail=f"{NOTICES[notice]} {setup['chat_problem']()}".strip())
         return saved(notice)
+
+    # The local model getting ready by itself (model_ready.py): how it stands, and its one button.
+
+    @api.get("/setup/model")
+    def setup_model():
+        return app.state.model_ready.view()
+
+    @api.post("/setup/model")
+    def setup_model_do(data: dict = Depends(json_body)):
+        try:
+            return app.state.model_ready.do(str(data.get("do") or ""), str(data.get("name") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
+
+    @api.post("/settings/lm-studio")
+    def settings_lm_studio(data: dict = Depends(json_body)):
+        """Whether CloseDesk opens LM Studio by itself (``auto``), and with its window (``window``)."""
+        chosen = {name: data[name] for name in ("auto", "window") if name in data}
+        if not chosen or not all(isinstance(value, bool) for value in chosen.values()):
+            raise HTTPException(status_code=400, detail="Say whether CloseDesk opens LM Studio, or whether with its window.")
+        app.state.model_ready.choose(**chosen)
+        return saved("lm-studio")
 
     @api.post("/settings/chat-model/keep")
     def settings_keep_chat_model(data: dict = Depends(json_body)):

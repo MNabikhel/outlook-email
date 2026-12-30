@@ -753,7 +753,7 @@ def _log(summary: dict, *, store: Store) -> str:
         lines += [
             "The local model was off. Every message is a script draft in a folder, with text, amounts, and dates already pulled.",
             summary["model_note"] or "",
-            "Start the LM Studio server with a model loaded, and run this again.",
+            "Settings → Local model says how it stands, and starts it. Then click Process new mail.",
         ]
     lines += ["", "## Still waiting"]
     waiting = waiting_for_reading(store, 30)

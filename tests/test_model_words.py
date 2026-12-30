@@ -89,11 +89,11 @@ def test_a_reading_that_lost_its_server_says_so_plainly(loaded, settings):
     settings.llm = None
     note = read_queue(loaded, settings, limit=4, reader=_reader(settings, _gone))["note"]
     assert note == (
-        "Stopped reading: LM Studio stopped answering. Check that its server is running. "
+        "Stopped reading: LM Studio stopped answering. See how it stands in Settings → Local model. "
         "The emails not read yet are read the next time mail is processed."
     )
     note = read_queue(loaded, settings, limit=4, reader=_reader(settings, _refused))["note"]
-    assert note.startswith("Stopped reading: LM Studio isn't answering. Start its server. ") and not RAW.search(note), note
+    assert note.startswith("Stopped reading: LM Studio isn't answering. Start it in Settings → Local model. ") and not RAW.search(note), note
 
 
 @pytest.mark.parametrize("body", ["", '{"error": "Model is reloading"}'])
@@ -155,7 +155,7 @@ def test_stop_isnt_said_to_be_lm_studios_doing(store, settings, long_file, monke
 
 
 def test_the_classic_setup_says_why_indexing_stopped(client, monkeypatch):
-    why = "the search model stopped answering. Check that LM Studio's server is running, then index again."
+    why = "the search model stopped answering. Check the model in Settings → Local model, then index again."
     job = {"state": "error", "error": why, "about": {"kind": "index"}}
     snapshot = web.ProcessJob.snapshot
     monkeypatch.setattr(web.ProcessJob, "snapshot", lambda self: {**snapshot(self), **job})

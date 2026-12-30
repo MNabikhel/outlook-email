@@ -895,7 +895,7 @@ def _llm_check(settings: Settings, store: Store, *, sample: bool) -> int:
         print("Models the server lists: " + ", ".join(status.models))
     if not status.active:
         print(
-            "\nTo fix: open LM Studio, load a model, and start the local server (Developer tab → Start server).\n"
+            "\nTo fix: open CloseDesk. It opens LM Studio and loads a model by itself, and Settings → Local model says how that stands.\n"
             f"CloseDesk looks at {settings.llm_base_url}. Change it with CONTROLLER_INBOX_LLM_BASE_URL."
         )
         return 1
@@ -1002,6 +1002,8 @@ def _serve(settings: Settings, store: Store, host: str | None, port: int | None,
     app.state.start_outlook_sync()
     # Files put into the drop folder while CloseDesk is open are read by themselves (drop_watch.py).
     app.state.drop_watch.start()
+    # LM Studio opened, its server started and a model loaded, when the person uses one: no page waits for it.
+    app.state.model_ready.begin()
     # Mail stored by an older version is linked to its conversations, and its invitations put on the calendar, in the
     # background, once.
     # Beside a start's reading, only once that is past what both of them do.

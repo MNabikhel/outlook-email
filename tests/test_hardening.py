@@ -282,7 +282,7 @@ def test_setup_page_reassures_when_no_model_is_running(settings: Settings, loade
     settings.llm_base_url = "http://127.0.0.1:9/v1"
     page = TestClient(create_app(settings, loaded)).get("/settings").text
     assert "No local model is running." in page and "all work without one" in page
-    assert "Start server" in page
+    assert "Start server" not in page and "Developer tab" not in page, "CloseDesk starts it, with the button there"
     empty = TestClient(create_app(settings, Store(settings.data_dir / "empty.db"))).get("/").text
     assert "No local model is running right now" in empty and "Connection refused)</p>" not in empty
 

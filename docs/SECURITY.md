@@ -24,9 +24,15 @@ For anyone changing the code. What people using CloseDesk are told is under "Pri
 | A bank account or card number written beside its label is cut to its last four digits in the text kept of an email and its files. The original files are kept as they came. | `tests/test_extract.py` |
 
 What goes out: the question whether there is a newer version (GitHub); an update, a Python or the table finder
-(modelscope.cn, from Settings) when the person asked for it; the Python packages the set-up installs; sign-in and
-reading at Microsoft 365 if they connected it; and the text of their mail, if they pointed CloseDesk at a model on
-another computer. Anything new on this list is the owner's decision.
+(modelscope.cn, from Settings) when the person asked for it; one local model, after one yes to its name and size
+(below); the Python packages the set-up installs; sign-in and reading at Microsoft 365 if they connected it; and the
+text of their mail, if they pointed CloseDesk at a model on another computer. Anything new on this list is the owner's decision.
+
+The model's download (`model_ready.py`): CloseDesk itself sends nothing out for it. It asks LM Studio's own server on
+this computer for one of the four models in `model_choice.SUGGESTED`, by its name, and LM Studio fetches the file. No
+mail and no setting is in the request. It starts only with the yes, in Settings or the first set-up; that yes is kept
+until the model is in or the person stops it (**Stop the download**, or **Not now** in the first set-up), so a download
+that broke off goes on by itself, also after CloseDesk was closed. **Get LM Studio** only opens LM Studio's download page in the browser: CloseDesk never downloads the program.
 
 ## Who we guard against
 

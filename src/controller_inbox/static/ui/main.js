@@ -272,7 +272,13 @@ async function askSetup() {
     railStand();
     if (S.route && S.route.view === "settings") settings.stand();
   }
-  S.setupTimer = setTimeout(askSetup, document.hidden ? 120000 : underWay(standingNow()) ? 3000 : 60000);
+  askSetupLater();
+}
+
+/** One question to come at a time, whoever set the last one. */
+function askSetupLater(wait = document.hidden ? 120000 : underWay(standingNow()) ? 3000 : 60000) {
+  clearTimeout(S.setupTimer);
+  S.setupTimer = setTimeout(askSetup, wait);
 }
 
 function toggleRail() {
@@ -1584,6 +1590,12 @@ const settings = createSettings({
   stood(lines) {
     if (!S.meta) return;
     S.meta.standing = lines;
+    railStand();
+  },
+  // Settings asks how the model stands more often than the side bar does: what it was told counts for both.
+  modelStands(view) {
+    S.setup = { ...S.setup, model: view };
+    askSetupLater(); // put off while Settings asks
     railStand();
   },
   openSetting: (id) => navigate(`/app/settings#set-${id}`),
@@ -3320,6 +3332,7 @@ setUpMailDrop({
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) poll();
+  if (S.setupTimer) askSetupLater(document.hidden ? undefined : 0);
 });
 // Back at a laptop that slept with this window in front: nothing was hidden, and the next check may be a while away.
 window.addEventListener("focus", () => {

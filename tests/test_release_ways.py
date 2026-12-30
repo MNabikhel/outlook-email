@@ -72,6 +72,9 @@ CANNOT_RELEASE = {
     "/api/settings/outlook/check", "/api/setup/outlook",
     # files dropped on the page: put in the drop folder, and read as that folder is
     "/api/mail/drop",
+    # the local model getting ready (it reads the mail that waits as Process new mail does, held mail left out:
+    # test_model_ready_faults.py)
+    "/settings/lm-studio", "/api/settings/lm-studio", "/api/setup/model",
 }
 
 

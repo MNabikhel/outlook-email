@@ -7,12 +7,11 @@ import threading
 import time
 import zipfile
 from contextlib import contextmanager
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import first_setup, folder_mail, mail_drop, outlook_desktop, outlook_found, outlook_sync, web
+from controller_inbox import first_setup, folder_mail, local_llm, mail_drop, outlook_desktop, outlook_found, outlook_sync, web, web_api
 from controller_inbox.cli import load_sample
 from controller_inbox.overnight import run_overnight
 from helpers import PAGE
@@ -255,6 +254,20 @@ def test_a_step_seen_done_is_never_asked_again(store, settings, outlook_here, a_
     assert first_setup.state(store)["calendar"] == first_setup.state(store)["model"] == "yes"
 
 
+def test_a_yes_that_leads_to_the_question_of_the_download_still_has_it_to_answer(store, settings, a_model_could):
+    """Open LM Studio is a yes too, and LM Studio then has no model in it: Today says so, until it is answered."""
+    first_setup.whose(store, settings)
+    _drop(settings)
+    run_overnight(store, settings)
+    first_setup.answer(store, settings, "model", "yes")
+    asks = {"state": "no_model", "action": {"id": "download", "label": "Download 2.5 GB"}, "suggested": {"name": "Small One", "gb": 2.5}}
+    assert first_setup.reminder(store, settings, model_ready=False, model=asks)["left"] == ["model"]
+    closed = {"state": "closed", "action": {"id": "start", "label": "Start LM Studio"}, "suggested": None}
+    assert first_setup.reminder(store, settings, model_ready=False, model=closed) is None
+    first_setup.answer(store, settings, "model", "later")
+    assert first_setup.reminder(store, settings, model_ready=False, model=asks) is None
+
+
 def test_what_is_seen_done_is_kept_for_no_one_who_used_closedesk_before(store, settings):
     _drop(settings)
     run_overnight(store, settings)
@@ -392,9 +405,10 @@ def test_an_answer_to_the_set_up_works_out_no_page_again(store, settings):
 
 
 def test_a_model_on_another_computer_is_not_asked_for(api, monkeypatch, a_model_could):
-    model = SimpleNamespace(active=True, reachable=True, mode="auto", model="small-one", elsewhere="10.0.0.5")
-    monkeypatch.setattr(first_setup, "check_model", lambda _settings: model)
-    assert api.get("/api/setup").json()["left"] == ["mail"]
+    model = local_llm.ModelStatus(mode="auto", reachable=True, base_url="http://10.0.0.5:1234/v1", model="small-one", models=["small-one"])
+    monkeypatch.setattr(web_api, "check_model", lambda _settings: model)
+    now = api.get("/api/setup").json()
+    assert now["left"] == ["mail"] and now["model"]["state"] == "elsewhere" and "10.0.0.5" in now["model"]["said"]
 
 
 def test_an_email_read_and_stuck_in_the_drop_folder_does_not_wait_to_be_read(api, store, settings):

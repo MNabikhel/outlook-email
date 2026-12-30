@@ -16,6 +16,7 @@ const QUIET_MS = 3000;
 const HIDDEN_MS = 15000;
 const MAX_BYTES = 200e6; // as mail_drop.MAX_ONE
 const GOING_MS = 2000; // how long "Opening Today" shows, so that the page doesn't change under a hand
+const MODEL_WAIT_MS = 600; // how long the page waits to hear how the model stands
 const MODEL_BUSY = ["starting", "downloading", "loading"];
 // The stages of a run that bring mail in; after them it is read more closely, and Today has it already.
 const BRINGS_MAIL = ["starting", "updating", "waiting", "outlook", "importing"];
@@ -34,7 +35,7 @@ export function stepsOf({ setup, outlook, model }, again = "") {
     steps.push({ id: "calendar", state: outlook.calendar.on ? (outlook.calendar.read === false ? "agreed" : "done") : setup.answers.calendar === "later" && again !== "calendar" ? "later" : "open" });
   if (model.state !== "off")
     // (A download with a button to go on with it is paused: a question again.)
-    steps.push({ id: "model", state: ["ready", "elsewhere"].includes(model.state) ? "done" : MODEL_BUSY.includes(model.state) && !(model.action && model.action.id === "download") ? "busy" : setup.answers.model === "later" && again !== "model" ? "later" : "open" });
+    steps.push({ id: "model", state: model.state === "ready" || (model.state === "elsewhere" && model.model) ? "done" : MODEL_BUSY.includes(model.state) && !(model.action && model.action.id === "download") ? "busy" : setup.answers.model === "later" && again !== "model" ? "later" : "open" });
   return steps;
 }
 
@@ -75,6 +76,7 @@ export function createSetup(ctx) {
   let late = false; // emails were added while others were being read: theirs is the next reading
   let lot = []; // those files
   let letGo = () => {}; // of the files dropped on the page
+  let opening = false; // LM Studio was opened from here: with no model in it, its download is the next question
   let leaving = 0; // since when all is answered: Today opens after a moment
   const absent = new Set(); // addresses this CloseDesk doesn't have
   const said = {}; // by step: { text, tone }, what the last press came to
@@ -94,13 +96,28 @@ export function createSetup(ctx) {
     }
   }
 
+  let modelNow = null; // how the model stood when last heard
+  let modelAsked = null; // the question about it that is on its way
+  /** LM Studio can take seconds to say how it is, and the mail's step doesn't wait for it: what is known counts until then. */
+  function modelPart(setup) {
+    if (!modelAsked) {
+      const mine = part("model", setup, null).then((model) => {
+        if (modelAsked !== mine) return modelNow; // asked before a press: it says nothing any more
+        modelAsked = null;
+        return (modelNow = model);
+      });
+      modelAsked = mine;
+    }
+    return Promise.race([modelAsked, new Promise((done) => setTimeout(done, MODEL_WAIT_MS))]).then((model) => model || modelNow || setup.model);
+  }
+
   async function look() {
     clearTimeout(timer);
     if (!live) return;
     const mine = ++asking;
     try {
       const setup = await getJSON("/api/setup");
-      const [outlook, model] = await Promise.all([part("outlook", setup, setup.outlook), part("model", setup, setup.model)]);
+      const [outlook, model] = await Promise.all([part("outlook", setup, setup.outlook), modelPart(setup)]);
       if (!live || mine !== asking) return;
       if (!node.isConnected) return stop(); // another page is shown in its place
       now = { setup, outlook, model };
@@ -126,7 +143,8 @@ export function createSetup(ctx) {
     if (!waiting || mark === seen.read) late = false;
     // Emails still to be read are read first: on Today nothing would do it.
     const unread = waiting && mark !== seen.read && (late || job.state !== "running");
-    const all = Boolean(now.setup.own) && !unread && stepsOf(now, again).every((step) => step.state !== "open");
+    opening = opening && now.model.state === "starting";
+    const all = Boolean(now.setup.own) && !unread && !opening && stepsOf(now, again).every((step) => step.state !== "open");
     if (finished === null) finished = all;
     // What went wrong (an email that wasn't added, say) stays to be read: Open Today is there.
     if (!all || finished || doing || adding || (said.mail && said.mail.tone === "error") || node.querySelector(".su-more[open]")) {
@@ -218,7 +236,10 @@ export function createSetup(ctx) {
       if (!["get", "stop_download"].includes(action.id) && now.setup.answers.model !== "yes") await postJSON("/api/setup", { step: "model", answer: "yes" });
       // The yes is to the model that was shown, by its name, and to no other.
       const { suggested } = now.model;
-      await send("model", action.id === "download" && suggested ? { do: "download", name: suggested.name } : { do: action.id });
+      const stands = await send("model", action.id === "download" && suggested ? { do: "download", name: suggested.name } : { do: action.id });
+      modelAsked = null;
+      if (stands) modelNow = stands;
+      opening = ["start", "again"].includes(action.id);
       again = "";
     });
 
@@ -432,14 +453,12 @@ export function createSetup(ctx) {
     if (state === "busy")
       return [
         bar(model.said || "Getting it ready.", typeof model.percent === "number" ? model.percent : null),
-        h("p", { class: "su-quiet" }, "This goes on by itself. You can work meanwhile."),
         words("model"),
         model.action ? buttons(button(model.action.id, model.action.label, () => modelAction(model.action))) : null,
       ];
-    const size = model.suggested && model.suggested.gb ? `${model.suggested.name}: one download of ${model.suggested.gb} GB.` : "";
     return [
       h("p", null, "A small AI model that runs on this computer. It writes short summaries, answers questions about your mail and drafts replies. Without it, mail is still sorted, searched and checked for fraud."),
-      model.said ? h("p", null, model.said, size ? ` ${size}` : "") : null,
+      model.said ? h("p", null, model.said) : null,
       words("model"),
       buttons(model.action ? button(model.action.id, model.action.label, () => modelAction(model.action), { main: true }) : null, button("later-model", "Not now", () => notNow("model"))),
     ];
@@ -509,7 +528,7 @@ export function createSetup(ctx) {
 
   function drawEnd(steps, next) {
     const { setup } = now;
-    const text = next ? "" : leaving ? `That is all. Opening Today…${steps.some((step) => step.id === "model" && step.state === "busy") ? " The model carries on by itself." : ""}` : setup.own ? "That is all. Everything here can be changed in Settings." : "That is all. Today opens by itself as soon as your first email is in.";
+    const text = next || opening ? "" : leaving ? `That is all. Opening Today…${steps.some((step) => step.id === "model" && step.state === "busy") ? " The model carries on by itself." : ""}` : setup.own ? "That is all. Everything here can be changed in Settings." : "That is all. Today opens by itself as soon as your first email is in.";
     keep(end, JSON.stringify([text, setup.emails > 0, said.all, Boolean(next)]), () => [
       text ? h("p", { role: "status" }, text) : null,
       words("all"),

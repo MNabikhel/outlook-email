@@ -45,6 +45,12 @@ def test_the_help_names_the_page_both_views_have(settings, loaded):
     assert "Setup" not in assistant.HELP_TEXT and "Settings" in assistant.HELP_TEXT
 
 
+def test_the_help_says_of_the_model_what_settings_says():
+    """CloseDesk opens LM Studio, starts its server and loads the model: nobody is sent to do it by hand."""
+    assert "Developer tab" not in assistant.HELP_TEXT and "load a small" not in assistant.HELP_TEXT
+    assert "Settings → Local model" in assistant.HELP_TEXT
+
+
 @pytest.mark.parametrize(
     "question",
     [
@@ -70,21 +76,21 @@ def test_a_question_that_only_mentions_outlook_still_searches_the_mail(client):
 
 @pytest.mark.parametrize("question", ["What about the Zanzibar lighthouse?", "Hello"])
 def test_a_model_that_failed_isnt_told_to_be_started(settings, question):
-    """After a timeout the lookup's answer said "Start LM Studio's server", with the server running."""
-    assert "Start LM Studio's server" in assistant.offline_answer(question, [], about_today=False, focus=[])
+    """After a timeout the lookup's answer said to start the model, with the server running."""
+    assert "start the local model in Settings → Local model" in assistant.offline_answer(question, [], about_today=False, focus=[]).replace("Start", "start")
     failed = assistant.offline_answer(question, [], about_today=False, focus=[], model_failed=True)
-    assert "LM Studio" not in failed and "invoice number" in failed
+    assert "local model" not in failed.lower() and "invoice number" in failed
 
 
 def test_a_connection_that_breaks_is_said_in_plain_words():
     """"([Errno 111] Connection refused)" and "(peer closed connection without sending complete message body)"."""
     refused = failure_note(httpx.ConnectError("[Errno 111] Connection refused"))
-    assert refused == "LM Studio isn't answering. Start its server, then ask again."
+    assert refused == "LM Studio isn't answering. Start it in Settings → Local model, then ask again."
     for broken in (
         httpx.RemoteProtocolError("peer closed connection without sending complete message body (incomplete chunked read)"),
         httpx.ReadError("[Errno 104] Connection reset by peer"),
     ):
-        assert failure_note(broken) == "LM Studio stopped answering. Check that its server is running, then ask again."
+        assert failure_note(broken) == "LM Studio stopped answering. See how it stands in Settings → Local model, then ask again."
 
 
 def test_the_estimate_lasts_as_long_as_its_words_say(store, monkeypatch):
@@ -162,7 +168,7 @@ def test_settings_name_the_models_that_can_see_when_none_reads_pages(settings, l
 @pytest.mark.parametrize(
     ("failure", "said"),
     [
-        (httpx.ConnectError("[Errno 111] Connection refused"), "LM Studio isn't answering. Start its server, then press Write it again."),
+        (httpx.ConnectError("[Errno 111] Connection refused"), "LM Studio isn't answering. Start it in Settings → Local model, then press Write it again."),
         (httpx.ReadTimeout("timed out"), "Press Write it again in a minute"),
     ],
 )

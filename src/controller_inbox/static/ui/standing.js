@@ -8,7 +8,8 @@ import { h, icon } from "./dom.js";
 const ICONS = { mail: "mail", calendar: "calendar", model: "chat" };
 export const SECTION = { mail: "/app/settings#set-outlook", calendar: "/app/settings#set-calendar", model: "/app/settings#set-model" };
 
-// What /api/setup/... calls a state, as a line's own: how it stands, and the word beside its name.
+// What /api/setup/... calls a state, as a line's own: how it stands, and the word beside its name. (connections.py has
+// the model's too, for the pages it draws.)
 const MODEL = {
   off: ["off", "Off"], not_installed: ["off", "Off"], never_opened: ["off", "Off"], closed: ["off", "Off"], no_model: ["off", "No model yet"],
   starting: ["busy", "Starting…"], downloading: ["busy", "Downloading…"], loading: ["busy", "Loading…"],
@@ -23,9 +24,19 @@ function told(line, now, states) {
   return { ...line, state, word: percent ? word.replace("…", percent) : word, said: now.said || line.said, action: now.action ? { id: "show", label: now.action.label } : null };
 }
 
+/** The model's line, from how it stands (model_ready.py): its button is the model's own. */
+export function modelStands(line, now) {
+  if (!now) return line;
+  // One on another computer that doesn't answer isn't on, and a download waiting for its button isn't on its way.
+  if (now.state === "elsewhere" && !now.model) return { ...told(line, { ...now, state: "closed" }, MODEL), action: null };
+  if (now.state === "downloading" && now.action && now.action.id === "download") return { ...line, state: "off", word: "Paused", said: now.said, action: { id: "model", label: now.action.label } };
+  const next = told(line, now, MODEL);
+  return now.state === "off" ? { ...next, action: line.action } : { ...next, action: next.action && { ...next.action, id: "model" } };
+}
+
 /** The lines as they stand. ``more``: { model }, the answers of /api/setup/... that there are. */
 export function standing(lines, more = {}) {
-  return (lines || []).map((line) => (line.id === "model" ? told(line, more.model, MODEL) : line));
+  return (lines || []).map((line) => (line.id === "model" ? modelStands(line, more.model) : line));
 }
 
 /** Whether something is on its way (a model loading, mail being read), so that it is worth asking again soon. */
