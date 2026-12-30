@@ -9,6 +9,7 @@ import { emailView, fileView, errorView, closeTip, draftReply, openOriginal, sho
 import { typedAbout } from "./kept.js";
 import { todayView, todayBrief, cameIn, clearFolder, fraudCheckLink, meetingsCard, getStarted, fraudView, codingView, codingBrief, billsView, billsBrief, digestView, emptyReader } from "./pages.js";
 import { createSettings } from "./settings.js";
+import { railLines, standing, underWay } from "./standing.js";
 import { createChat } from "./chat.js";
 import { createOverlays } from "./palette.js";
 import { traceView } from "./trace.js";
@@ -212,13 +213,55 @@ function updateRail(active) {
     }
   }
   if (!meta) return;
+  // Drawn again only when what it says has changed, so that the keys stay on the row they are on.
+  const foot = JSON.stringify([meta.finance, meta.days_to_close, classicUrl(), meta.closedesk && meta.closedesk.label]);
+  if (foot === S.railFoot) return railStand();
+  S.railFoot = foot;
   replace(
     $("#rail-foot"),
-    h("a", { class: `rail-chip model ${meta.model.active ? "on" : "off"}`, href: "/app/settings", dataset: { nav: "" }, title: meta.model.describe }, h("span", { class: "dot" }), h("span", { class: "rail-label" }, `Local model ${meta.model.label}`)),
+    h("div", { class: "rail-stand", id: "rail-stand", role: "group", "aria-label": "What is connected" }),
     meta.finance ? h("div", { class: "rail-chip close", title: `Month-end ${meta.close_label || meta.close_date}` }, h("b", null, String(meta.days_to_close)), h("span", { class: "rail-label" }, `day${meta.days_to_close === 1 ? "" : "s"} to month-end`)) : null,
     h("a", { class: "rail-item rail-classic", href: classicUrl(), title: "This page in the classic CloseDesk pages" }, icon("classic", 17), h("span", { class: "rail-label" }, "Classic view")),
     meta.closedesk ? h("span", { class: "rail-version rail-label", title: meta.closedesk.label }, meta.closedesk.label) : null
   );
+  railStand();
+}
+
+/* ---------- What is connected ---------- */
+
+/** The mail, the calendar and the local model as they stand now, a line each (standing.js). */
+const standingNow = () => standing(S.meta && S.meta.standing, S.setup);
+
+function railStand() {
+  const box = $("#rail-stand");
+  const lines = standingNow();
+  const said = JSON.stringify(lines);
+  if (!box || (box.dataset.said === said && box.children.length)) return;
+  const on = box.contains(document.activeElement) ? document.activeElement.dataset.stand : "";
+  box.dataset.said = said;
+  replace(box, railLines(lines));
+  if (on) $(`[data-stand="${on}"]`, box)?.focus({ preventScroll: true });
+}
+
+/** Ask how the set-up of the model and of Outlook stands, where CloseDesk answers that: once a minute, and every few
+    seconds while something is on its way. */
+async function askSetup() {
+  clearTimeout(S.setupTimer);
+  const parts = (S.meta && S.meta.setup) || [];
+  if (!parts.length || S.updating) return;
+  const before = JSON.stringify(standingNow());
+  await Promise.all(parts.map(async (part) => {
+    try {
+      S.setup = { ...S.setup, [part]: await getJSON(`/api/setup/${part}`) };
+    } catch (error) {
+      S.setup = { ...S.setup, [part]: null }; // what the state of the workspace says of it is shown
+    }
+  }));
+  if (JSON.stringify(standingNow()) !== before) {
+    railStand();
+    if (S.route && S.route.view === "settings") settings.stand();
+  }
+  S.setupTimer = setTimeout(askSetup, document.hidden ? 120000 : underWay(standingNow()) ? 3000 : 60000);
 }
 
 function toggleRail() {
@@ -245,6 +288,10 @@ function fitTop() {
   const top = $("#top");
   if (!top) return;
   for (const name of TIGHT) top.removeAttribute(name);
+  top.removeAttribute("data-short");
+  // The search box says what it is for before the bar says how many emails are sorted (All mail says that too).
+  const words = $(".palette-text", top);
+  if (words && words.clientWidth && words.scrollWidth > words.clientWidth + 1) top.setAttribute("data-short", "");
   for (const name of TIGHT) {
     if (top.scrollWidth <= top.clientWidth + 1) return;
     top.setAttribute(name, "");
@@ -257,7 +304,7 @@ function renderTop() {
   replace(
     $("#top-date"),
     h("b", null, meta.today_long),
-    h("span", { class: "muted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
+    h("span", { class: meta.finance ? "muted" : "muted sorted" }, meta.finance ? ` · ${plural(meta.days_to_close, "day")} to month-end` : ` · ${plural(meta.counts.emails, "email")} sorted`),
     meta.is_sample ? h("span", { class: "chip faint sample" }, "sample mailbox") : null
   );
   // A newer CloseDesk is ready: a small link to Settings, where its Update button is ("Update…" where the top bar is
@@ -1489,7 +1536,7 @@ async function rebuildDigest(button) {
   if (!claim(button)) return;
   try {
     await postJSON("/api/digest/rebuild");
-    toast("Today's digest is written again.");
+    toast("Today's digest is written.");
     if (S.route.view === "digest") showDigest(S.route.date);
   } catch (error) {
     toast(error.message, { tone: "error" });
@@ -1504,6 +1551,13 @@ whenSlow(() => toast("CloseDesk is still working on that. No need to press it ag
 
 const settings = createSettings({
   classicUrl,
+  standing: standingNow,
+  stood(lines) {
+    if (!S.meta) return;
+    S.meta.standing = lines;
+    railStand();
+  },
+  openSetting: (id) => navigate(`/app/settings#set-${id}`),
   appearance: () => ({
     theme: theme(),
     railCollapsed: root.dataset.rail === "collapsed",
@@ -1536,6 +1590,7 @@ const settings = createSettings({
     if (S.list) ensureList(S.list.spec.key, { force: true, quiet: true });
     clearTimeout(S.poll);
     S.poll = setTimeout(poll, 300);
+    askSetup();
   },
 });
 
@@ -2431,10 +2486,15 @@ function showCheck(said = "") {
 
 /** Scrolled to the top of what shows it: in the reading pane, under the button bar, which stays there and is one to
     three rows tall. */
-function bringUp(target) {
+function bringUp(target, { smooth = true } = {}) {
   const bar = $(".rd-bar", reader);
   if (bar && reader.contains(target)) target.style.scrollMarginTop = `${bar.offsetHeight + 8}px`;
-  target.scrollIntoView({ behavior: reducedMotion() ? "auto" : "smooth", block: "start" });
+  target.scrollIntoView({ behavior: reducedMotion() || !smooth ? "auto" : "smooth", block: "start" });
+}
+
+/** What is folded away around ``target`` (and ``target`` itself) is opened, so that it shows. */
+function openAround(target) {
+  for (let part = target.closest("details"); part; part = part.parentElement.closest("details")) part.open = true;
 }
 
 /** A screenful on (1) or back (-1) in what is open, less the button bar over it and a line or two to go on from. */
@@ -2568,7 +2628,11 @@ async function poll() {
     updateRail(navId());
     chat.setModel(meta.model);
     modelDot(meta.model);
-    if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) finished(meta.job);
+    if (before && meta.job.state !== "running" && meta.job.finished_at && meta.job.finished_at !== before.job.finished_at) {
+      finished(meta.job);
+      askSetup();
+    }
+    if (JSON.stringify(before && before.standing) !== JSON.stringify(meta.standing) && S.route && S.route.view === "settings") settings.stand(meta.standing);
     S.looked = Date.now();
     if (before && before.version !== meta.version) refreshData();
     if (before && (before.today !== meta.today || before.tz !== meta.tz)) newDay(before.today, meta.today);
@@ -3020,11 +3084,12 @@ const overlays = createOverlays({
   ask: (question) => chat.ask(question),
   openMail: (id) => navigate(mailUrl(id)),
   openVendor: (key) => navigate(vendorUrl(key)),
+  openSetting: (id) => navigate(`/app/settings#set-${id}`),
   commands: () => [
     ...NAV.filter((item) => item.id).map((item) => ({ label: item.label, icon: item.icon, keywords: item.id === "today" ? "focus home" : "go", keys: goKeys(item.url), run: () => goByKeys(item.url) })),
     { label: "Ask CloseDesk", icon: "chat", keywords: "chat question", keys: "c", run: () => chat.open() },
     { label: "Process new mail", icon: "refresh", keywords: "import run", run: processMail },
-    { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light", run: () => setTheme(isDark() ? "light" : "dark") },
+    { label: isDark() ? "Switch to light theme" : "Switch to dark theme", icon: isDark() ? "sun" : "moon", keywords: "theme dark light mode", run: () => setTheme(isDark() ? "light" : "dark") },
     { label: root.dataset.colors === "color-blind" ? "Turn off colors for color blindness" : "Turn on colors for color blindness", icon: "eye", keywords: "color colour blind red orange green", run: toggleColors },
     { label: root.dataset.rail === "collapsed" ? "Show the side bar labels" : "Collapse the side bar", icon: "sidebar", keywords: "rail sidebar", keys: "[", run: toggleRail },
     { label: "Keyboard shortcuts", icon: "help", keywords: "keys help", keys: "?", run: () => overlays.help() },
@@ -3065,8 +3130,9 @@ document.addEventListener("click", (event) => {
     const target = document.getElementById(href.slice(1));
     if (target) {
       event.preventDefault();
-      if (target.tagName === "DETAILS") target.open = true;
-      bringUp(target);
+      openAround(target);
+      // Settings is long: a page still sliding moves the button away from under the pointer.
+      bringUp(target, { smooth: S.route?.view !== "settings" });
       // The keys go on from there; on a page of its own (Settings, the digest) there is no list to skip to.
       takeKeys(target === listPane && !target.offsetParent ? reader : target);
     }
@@ -3302,6 +3368,7 @@ async function boot() {
   updateRail("");
   chat.setModel(S.meta.model);
   modelDot(S.meta.model);
+  askSetup();
   await sync();
   // Loaded again by a button pressed on the page before: the keys start at this page's heading, not at nothing.
   if (keysWereAsked() && document.activeElement === document.body) takeKeys($(".rd-subject, .page-title", reader) || reader);

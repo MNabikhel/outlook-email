@@ -4221,9 +4221,9 @@ class Store:
         return [row["id"] for row in sorted(rows, key=lambda row: row["received_at"] or "", reverse=True)]
 
     def open_tasks_of(self, email_ids: list[str]) -> list[dict[str, Any]]:
-        """The open tasks of these emails, the first due first: email_id, title and due_date."""
+        """The open tasks of these emails, the first due first: id, email_id, title and due_date."""
         with self.connect() as conn:
-            rows = _in_chunks(conn, "SELECT email_id, title, due_date FROM action_items WHERE status = 'open' AND email_id IN ({})", email_ids)
+            rows = _in_chunks(conn, "SELECT id, email_id, title, due_date FROM action_items WHERE status = 'open' AND email_id IN ({})", email_ids)
         return [dict(row) for row in sorted(rows, key=lambda row: (not row["due_date"], row["due_date"] or ""))]
 
     def with_signal(self, key: str) -> list[str]:

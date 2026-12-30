@@ -36,6 +36,9 @@
           <em>Focus digest</em>
         </span>
       </a>
+      <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
+      {# In a low window the lines at the foot are out of sight: one that needs a look is said up here too. #}
+      {% for line in standing if line.state == 'trouble' %}<a class="workspace-link" href="/settings#standing">{{ line.label }} needs a look →</a>{% endfor %}
       <button class="menu-toggle" type="button" aria-expanded="false" aria-controls="rail-nav rail-info" hidden>Menu</button>
       <nav id="rail-nav" aria-label="Main">
         <a href="/" class="{{ 'on' if page == 'home' else '' }}" data-icon="today">Today</a>
@@ -57,18 +60,22 @@
         <a href="/settings" class="{{ 'on' if page == 'settings' else '' }}" data-icon="settings">Settings</a>
       </nav>
       <div class="rail-foot" id="rail-info">
-        <a class="model-chip {{ 'on' if model.active else 'off' }}" href="/settings" title="{{ model.describe() }}">
-          <span>Local model</span>
-          <b>{{ model.model if model.active else ('off' if model.mode == 'off' else 'not running') }}</b>
-        </a>
+        {# What is connected, in the same words as the workspace's side bar (connections.py). #}
+        <div class="stand-box" role="group" aria-label="What is connected">
+          {% for line in standing %}
+          <a class="model-chip stand {{ line.state }}" href="{{ {'mail': '/settings#outlook', 'calendar': '/app/settings#set-calendar', 'model': '/settings#local-model'}[line.id] }}" title="{{ line.said }}">
+            <span>{{ line.label }}</span>
+            <b>{{ line.word }}</b>
+          </a>
+          {% endfor %}
+        </div>
         {% if finance %}
         <div class="close-chip">
           <span>Days to month-end</span>
           <b>{{ days_to_close }}</b>
         </div>
         {% endif %}
-        <p class="mode">{{ 'Outlook connected' if outlook_connected else 'Drop folder' }}{{ ' · sample mailbox' if is_sample else '' }}</p>
-        <a class="workspace-link" href="{{ workspace_url }}">Open the new workspace →</a>
+        {% if is_sample %}<p class="mode">Sample mailbox</p>{% endif %}
         {% if closedesk is defined %}
         {# Not on the page that says CloseDesk is updating: nothing offers the update that runs. #}
         <p class="mode">{% if closedesk.newer and not updating %}<a href="/settings#update">Update ready</a> · {% endif %}{{ closedesk.label }}</p>

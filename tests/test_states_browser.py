@@ -31,7 +31,7 @@ def test_with_no_digest_its_button_is_with_its_words(settings, store, page):
     with serving(web.create_app(settings, store)) as base:
         page.goto(f"{base}/app/digest")
         words = page.locator(".page-title", has_text="No digest yet.").bounding_box()
-        button = page.locator("#reader a", has_text="All past digests").bounding_box()
+        button = page.locator("#reader button", has_text="Write today's digest").bounding_box()
     assert abs(button["x"] - words["x"]) < 20 and 0 < button["y"] - words["y"] < 160
 
 

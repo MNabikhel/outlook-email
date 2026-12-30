@@ -1013,8 +1013,9 @@ async function forgetLesson(d, ctx) {
 }
 
 function correction(d, ctx) {
+  const missing = h("p", { class: "set-status error", role: "alert" });
   const select = h("select", { "aria-label": "Correct category" }, ctx.categories().map((c) => h("option", { value: c.value, selected: c.value === d.category ? true : null }, c.label)));
-  const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why was this wrong? e.g. Friday files from this vendor are remittances, not invoices.", "aria-label": "Why was this wrong?" });
+  const reason = h("textarea", { rows: "2", minlength: "3", required: true, placeholder: "Why was this wrong? For example: Friday files from this vendor are remittances, not invoices.", "aria-label": "Why was this wrong?" });
   const left = kept(d.id, "correction") || {};
   if (left.category) select.value = left.category;
   reason.value = left.reason || "";
@@ -1033,7 +1034,11 @@ function correction(d, ctx) {
   const save = async () => {
     if (reason.value.trim().length < 3) {
       reason.focus();
-      return toast("Say briefly why the category was wrong.", { tone: "error" });
+      // Said under the box (a message at the foot of the window lies over the button), and there until the next
+      // press: gone while typing, it would move the button from under the pointer.
+      missing.textContent = "";
+      missing.textContent = select.value === d.category ? "Write a few words first: why mail like this is filed here." : "Write a few words first: why mail like this belongs there.";
+      return;
     }
     if (clears() && !(await askFirst(`Not fraud? ${RELEASE_WORDS}`))) return;
     try {
@@ -1050,11 +1055,11 @@ function correction(d, ctx) {
     "details",
     { class: "rd-sec rd-fold", open: left.open ? true : null, ontoggle: note, oninput: note },
     h("summary", { class: "rd-h" }, "Wrong category?", h("span", { class: "rd-h-aside" }, d.category_label)),
-    h("p", { class: "muted small" }, "Say what this actually is, and why. Mail like it from this sender follows the correction, and the example is saved for the local model."),
+    h("p", { class: "muted small" }, "Say what this email is, and why. Mail like it from this sender is filed the same way from now on."),
     d.locked
       ? h("p", { class: "note" }, markedFraud(d) ? "You marked this email as fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open." : "This email is held as possible payment fraud. Saving another category also marks it Not fraud: it is no longer held, and its files open. Verify it by phone first.")
       : null,
-    h("div", { class: "correct-form" }, select, reason, button)
+    h("div", { class: "correct-form" }, select, reason, missing, button)
   );
   return fold;
 }

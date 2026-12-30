@@ -251,6 +251,7 @@ def test_settings_save_each_change_and_keep_one_not_saved_yet(site, page, settin
     page.wait_for_selector("#set-timezone select")
     page.select_option("#set-tz", "Europe/London")
     assert "London is UTC+" in page.text_content("#set-timezone .set-preview")
+    page.click(".set-fold > summary")
     page.fill("#set-context-slider", "4")
     assert "32,768 tokens" in page.text_content("#set-context label")
     page.click("#set-timezone button[type=submit]")

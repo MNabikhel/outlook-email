@@ -195,6 +195,7 @@ export function monthEndView(data, { save, say, notes, open }) {
         `From mail up to ${data.read_to}. CloseDesk sees your mail, not your books. A tick is your own note: it changes nothing in Bills to pay or Outlook.`
       ),
       data.count ? h("div", { class: "month-top" }, done, h("a", { class: "btn btn-sm", href: `/month-end.csv?month=${enc(data.month)}`, download: true }, icon("download", 14), "Download as a spreadsheet (CSV)")) : null,
+      data.finance === false ? h("p", { class: "muted small" }, "To see the days left to month-end on every page, choose Finance & accounting in ", h("a", { href: "/app/settings#set-profile", dataset: { nav: "" } }, "Settings → Kind of inbox"), ".") : null,
       data.held ? h("p", { class: "month-held" }, icon("fraud", 14), ` ${plural(data.held, "email")} ${data.held === 1 ? "is" : "are"} held as possible payment fraud and left out. `, h("a", { href: "/app/fraud", dataset: { nav: "" } }, "Open Fraud check")) : null,
       data.notes.map((words) => h("p", { class: "month-held" }, icon("info", 14), ` ${words}`)),
       said,

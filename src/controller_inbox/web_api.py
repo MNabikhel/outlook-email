@@ -32,7 +32,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from controller_inbox import (
-    agent, appearance, backups, bills, calendar_events, company, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
+    agent, appearance, backups, bills, calendar_events, company, connections, cost_codes, documents, fixes, fraud, later, learn, link_judge, links, local_llm, model_choice, model_fit, model_roles, month_end, ocr, on_hold, open_email, outlook_desktop, outlook_sync, page_details, page_view, pay_word, payapp, payment_questions,
     same_bill, semantic, senders, services, shortcut, sort_again, statements, table_finder, table_lookup, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox.actions import marked_fraud
@@ -318,6 +318,11 @@ def register_workspace(
     def answer(notice: str) -> dict[str, Any]:
         return {"ok": True, "message": NOTICES[notice]}
 
+    def setup_answers() -> list[str]:
+        """The parts that say how their set-up stands at /api/setup/<part>."""
+        there = {getattr(route, "path", "") for route in app.routes} | {getattr(route, "path", "") for route in api.routes}
+        return [name for name in ("model", "outlook") if f"/api/setup/{name}" in there]
+
     def meta() -> dict[str, Any]:
         sample = store.only_sample()
         today = board_date(sample)  # first: what comes back today is in the counts
@@ -345,6 +350,9 @@ def register_workspace(
                 "describe": model.describe(),
                 "where": model.where,
             },
+            # The mail, the calendar and the model in a line each, and which of them can be asked about as it happens.
+            "standing": connections.lines(store, settings, model),
+            "setup": setup_answers(),
             "models": model_roles.models_in_use(settings, status=model),
             "model_tip": tip,
             "sort_again": sorting,
@@ -1258,6 +1266,7 @@ def register_workspace(
     @api.get("/vendor/{key:path}")
     def vendor(key: str):
         """All that is known of one vendor (vendor_page.py)."""
+        on_hold.refresh(store, settings)  # which of its tasks enter another copy of a bill
         found = vendor_page.page(store, settings, key, board_date())
         if found is None:
             raise HTTPException(404, vendor_page.NOBODY)
@@ -1289,7 +1298,7 @@ def register_workspace(
     def month_end_page(month: str = ""):
         """What to look at before a month is closed: not here yet, came later, still open (month_end.py)."""
         today = board_date()
-        return month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today)))
+        return {**month_end.view(month_end.board(store, settings, today, month_end.month_of(month, today))), "finance": active_profile(settings, store) == "finance"}
 
     @api.post("/month-end/mark")
     def mark_month_end(data: dict = Depends(json_body)):
@@ -1492,6 +1501,7 @@ def register_workspace(
         counts = store.counts()
         snapshot = job.snapshot()
         return {
+            "standing": connections.lines(store, settings, model),
             "appearance": appearance.current(store),
             "profile": {"current": active_profile(settings, store), "choices": [{"value": key, "label": label} for key, label in PROFILES.items()]},
             "timezone": {
@@ -1541,6 +1551,7 @@ def register_workspace(
             "ocr_engine": ocr.engine_name(),
             "ocr_missing": "" if ocr.engine_name() else ocr.missing_note(),
             "folders": {
+                "inbox": str(settings.inbox_incoming.parent),
                 "incoming": str(settings.inbox_incoming),
                 "attachments": str(settings.inbox_attachments),
                 "processed": str(settings.inbox_processed),

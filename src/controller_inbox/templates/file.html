@@ -99,11 +99,11 @@
         <h4>{% if hit %}{{ mark(named(part.label)) }}{% else %}{{ named(part.label) }}{% endif %}</h4>
         {% if loop.index0 == target and marked %}
         {% set before, _, after = part.text.partition(marked) %}
-        <pre class="body">{{ before }}<mark class="cited">{{ marked }}</mark>{{ after }}</pre>
+        <pre class="body">{{ before | without_marks }}<mark class="cited">{{ marked | without_marks }}</mark>{{ after | without_marks }}</pre>
         {% elif hit %}
-        <pre class="body">{{ mark(part.text) }}</pre>
+        <pre class="body">{{ mark(part.text | without_marks) }}</pre>
         {% else %}
-        <pre class="body">{{ part.text }}</pre>
+        <pre class="body">{{ part.text | without_marks }}</pre>
         {% endif %}
       </section>
       {% endfor %}

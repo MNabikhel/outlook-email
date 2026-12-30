@@ -69,7 +69,7 @@ def test_space_still_presses_a_button_and_types_in_a_field(site, page):
 # ---------- Going to a page ----------
 
 ON_THE_TITLE = "title => document.activeElement.matches('h1, h2') && document.activeElement.textContent.includes(title)"
-PAGES = [("m", "September"), ("e", "Month-end"), ("s", "Settings and setup"), ("d", "No digest yet")]
+PAGES = [("m", "September"), ("e", "Month-end"), ("s", "Settings"), ("d", "No digest yet")]
 
 
 @pytest.mark.parametrize("key, title", PAGES)
@@ -89,7 +89,7 @@ def test_going_to_a_page_by_keys_puts_them_on_its_title(site, page, key, title, 
 def test_the_page_already_open_and_the_next_one_get_the_keys_too(site, page):
     page.goto(f"{site}/app/settings")
     page.wait_for_selector("body.ready .page-title")
-    for key, title in [("s", "Settings and setup"), ("e", "Month-end"), ("e", "Month-end"), ("s", "Settings and setup")]:
+    for key, title in [("s", "Settings"), ("e", "Month-end"), ("e", "Month-end"), ("s", "Settings")]:
         page.keyboard.press("g")
         page.keyboard.press(key)
         page.wait_for_function(ON_THE_TITLE, arg=title, timeout=5000)

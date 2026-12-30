@@ -19,7 +19,7 @@ from datetime import date
 from types import SimpleNamespace
 from typing import Any
 
-from controller_inbox import bills, company, fraud, invoices, links, memo, pay_accounts, senders, statements, vendors
+from controller_inbox import bills, company, fraud, invoices, links, memo, on_hold, pay_accounts, senders, statements, vendors
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
@@ -421,7 +421,7 @@ def _owed(rows: list[dict[str, Any]], groups: list[dict[str, Any]]) -> dict[str,
     for group in groups:
         theirs = [bill for bill in owed if bill["group"] == group["key"]]
         if theirs:
-            weeks.append({"label": group["label"], "total": " + ".join(bills.totals(theirs)) or "No amount read", "late": group["key"] == "overdue"})
+            weeks.append({"label": "Due after next week" if group["key"] == "after" else group["label"], "total": " + ".join(bills.totals(theirs)) or "No amount read", "late": group["key"] == "overdue"})
     return {"line": line, "more": more, "weeks": weeks}
 
 
@@ -598,13 +598,14 @@ def _open_matters(store: Store, heads: list, today: date, days: _Days) -> dict[s
     by_id = {head.id: head for head in heads}
     tasks = []
     open_tasks = store.open_tasks_of(list(by_id))
+    copies = on_hold.copy_tasks(store)  # the same bill entered twice is told apart, as in Tasks
     for task in open_tasks[:MOST_TASKS]:
         held = _PASSES_HELD & set(by_id[task["email_id"]].flags)
         try:
             due = date.fromisoformat(task["due_date"] or "")
         except ValueError:
             due = None
-        tasks.append({"id": task["email_id"], "title": "A task on an email that passes on held mail" if held else hide_digits(task["title"]),
+        tasks.append({"id": task["email_id"], "title": "A task on an email that passes on held mail" if held else hide_digits(on_hold.copy_title(task["title"]) if task["id"] in copies else task["title"]),
                       "due": f"due {day_label(due, today)}" if due else "", "late": bool(due and due < today)})
     done = store.done_ids()
     asked = [head for head in heads if head.id not in done and (head.category == DocumentType.REPLY_NEEDED or "asks_you" in head.flags)]

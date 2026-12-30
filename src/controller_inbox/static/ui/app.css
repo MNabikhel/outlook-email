@@ -315,6 +315,7 @@ a.rail-chip:hover { background: var(--surface-3); text-decoration: none; }
 .top-update { font-size: calc(13px * var(--size)); color: var(--accent); white-space: nowrap; padding: 0 4px; margin-right: -6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .top[data-tight] .palette-btn { min-width: 0; width: 32px; padding: 0; justify-content: center; flex: none; }
 .top[data-tight] :is(.palette-text, .palette-kbd) { display: none; }
+.top[data-short] .top-date .sorted { display: none; }
 .top[data-tight-date] .top-date :is(.muted, .sample) { display: none; }
 .top[data-tight-update] .top-update-more { display: none; }
 .top[data-tight-update] .top-update::after { content: "…"; }
@@ -1315,7 +1316,8 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 .doc-nav { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .doc-date { font-weight: 650; padding: 0 6px; font-variant-numeric: tabular-nums; }
 .md-copy { white-space: pre-wrap; font: calc(12.5px * var(--size))/1.5 var(--mono); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px; max-height: 360px; overflow: auto; }
-.keys-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; }
+.keys-list { display: grid; grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.set-sec .keys-list kbd { white-space: normal; }
 .keys-list dd { margin: 0; color: var(--text-2); }
 .set-checks { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; font-size: calc(13px * var(--size)); }
 .set-checks:empty { display: none; }
@@ -1711,6 +1713,8 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 @media (max-width: 900px) {
   :root { --rail-w: 56px; --list-w: 1fr; }
   .rail-label, .brand-name, .rail-count, .rail-heading { display: none; }
+  /* Mail held as possible fraud keeps its red dot, as in a side bar put away by hand. */
+  .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 3px; right: 6px; width: 8px; height: 8px; padding: 0; font-size: 0; }
   .rail-head { flex-direction: column; justify-content: center; padding: 10px 0 0; gap: 2px; height: auto; min-height: var(--top-h); }
   .rail-item, .rail-chip { justify-content: center; padding: 8px 0; }
   .rail-toggle { display: none; }
@@ -2243,8 +2247,58 @@ dialog.sure::backdrop { background: rgba(10, 16, 28, 0.55); }
 dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
 
 .items.one-kind .item-kind { display: none; }
+/* The category where the line above says it already: only in room left over, never on a line of its own. (The box is one
+   line high and takes what is left; words too long for it go to a second line, which is out of sight.) */
+.item-kind.said { flex: 1 1 0; min-width: 0; height: 1.45em; overflow: hidden; display: flex; flex-wrap: wrap; justify-content: flex-end; }
+.item-kind.said::before { content: ""; width: 1px; height: 1.45em; }
 /* Above a phone's list, the discounts take little room: a line for each name, in smaller letters. */
 .list-brief .pay-early { padding: 8px 12px; gap: 4px; font-size: calc(13px * var(--size)); }
 .list-brief .pay-early .plain-list li { padding-block: 3px; gap: 0; }
 .list-brief .pay-early a[href*="/mail/"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .list-brief .pay-early p { margin: 0; font-size: calc(12.5px * var(--size)); }
+
+/* ---------- What is connected: the side bar's rows, and the top of Settings ---------- */
+
+.rail-stand { display: flex; flex-direction: column; }
+.rail-chip.stand { min-width: 0; padding-block: 3px; font-size: calc(12.5px * var(--size)); }
+.rail-chip.stand .ic { flex: none; }
+.rail-chip.stand .stand-word { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.rail-chip.stand.on .stand-word { color: var(--ok); }
+.rail-chip.stand.trouble, .rail-chip.stand.trouble .stand-word { color: var(--warn); font-weight: 600; }
+
+.set-standing { padding: 6px 20px; }
+.set-stand { display: grid; grid-template-columns: 18px 8.5em minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; min-height: 44px; padding: 6px 0; border-top: 1px solid var(--border); font-size: calc(13.5px * var(--size)); }
+.set-stand:first-child { border-top: 0; }
+.set-stand-mark { display: grid; place-items: center; }
+.set-stand-mark .dot { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--faint); }
+.set-stand.on .set-stand-mark { color: var(--ok); }
+.set-stand.trouble .set-stand-mark { color: var(--warn); }
+.set-stand-said { color: var(--text-2); overflow-wrap: anywhere; }
+.set-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.set-group + .set-group, .set-standing + .set-group { margin-top: 12px; }
+.set-group-title { margin: 0; font-size: calc(18px * var(--size)); font-weight: 650; letter-spacing: -0.01em; }
+.set-fold { display: block; scroll-margin-top: 16px; }
+.set-fold > summary { cursor: pointer; padding: 6px 0; }
+.set-fold > summary .set-group-title { display: inline; }
+.set-fold > summary .set-help { display: block; margin-top: 4px; }
+.set-fold > .set-sec { margin-top: 12px; }
+.set-nav-folded { display: flex; flex-direction: column; gap: 1px; padding-left: 10px; }
+.set-nav-folded[hidden] { display: none; }
+
+@media (max-width: 900px) {
+  .rail-chip.stand { padding: 8px 0; }
+  .set-nav-folded { display: contents; }
+}
+
+@media (max-width: 640px) {
+  .set-stand { grid-template-columns: 18px minmax(0, 1fr) auto; }
+  .set-stand-said { grid-column: 2 / -1; }
+  .set-stand .btn { grid-column: 2 / -1; justify-self: start; }
+}
+
+/* A low window: the menu is a little closer together, so that Settings, its last line, shows. */
+@media (max-height: 780px) and (min-width: 901px) {
+  .rail-item { padding-block: 3px; }
+  .rail-heading { padding-top: 8px; }
+  .rail-foot { gap: 0; padding-block: 4px; }
+}

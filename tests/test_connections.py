@@ -1,0 +1,158 @@
+"""What is connected, in one line each (connections.py): the same in the side bar of both views and on top of Settings.
+Something that was never set up, or is switched off, is no fault; what stopped working is, and says where to put it right."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from controller_inbox import connections, outlook_desktop, outlook_sync, web
+
+NO_MODEL = SimpleNamespace(active=False, mode="auto", model="", elsewhere="")
+
+
+@pytest.fixture
+def ready(monkeypatch):
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+
+
+def _lines(store, settings, model=NO_MODEL):
+    return {line["id"]: line for line in connections.lines(store, settings, model)}
+
+
+def test_nothing_set_up_is_no_fault(store, settings, ready):
+    lines = _lines(store, settings)
+    assert list(lines) == ["mail", "calendar", "model"]
+    assert {line["state"] for line in lines.values()} == {"off"}
+    assert lines["mail"]["action"] == {"id": "connect", "label": "Connect to Outlook"}
+
+
+def test_a_computer_without_outlook_isnt_told_to_connect_it(store, settings, monkeypatch):
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "Reading Outlook needs Windows.")
+    lines = _lines(store, settings)
+    assert (lines["mail"]["state"], lines["mail"]["word"]) == ("on", "Drop folder")
+    assert lines["calendar"]["state"] == "off" and lines["calendar"]["action"] is None
+
+
+def test_mail_connected_and_the_calendar_not_are_two_things(store, settings, ready):
+    outlook_sync.connect(store, calendar=False)
+    lines = _lines(store, settings)
+    assert (lines["mail"]["state"], lines["calendar"]["state"]) == ("on", "off")
+    outlook_sync.connect(store, calendar=True)
+    assert _lines(store, settings)["calendar"]["state"] == "on"
+
+
+def test_a_sync_that_didnt_work_says_why_and_offers_another(store, settings, ready):
+    outlook_sync.connect(store, calendar=True)
+    outlook_sync.note_failure(store, "Outlook is asking for a password.")
+    mail = _lines(store, settings)["mail"]
+    assert mail["state"] == "trouble" and "Outlook is asking for a password." in mail["said"]
+    assert mail["action"] == {"id": "sync", "label": "Try again"}
+
+
+class _DamagedCalendar:
+    """An Outlook whose mail is read and whose calendar isn't, until it is ``mended``."""
+
+    mended = False
+
+    def folders(self):
+        return [outlook_desktop.FolderInfo("Inbox", "s", "Inbox", 1, True, False)]
+
+    def account(self):
+        return "me@ourco.com"
+
+    def scan(self, path, since):
+        return []
+
+    def calendar(self, *_window):
+        if self.mended:
+            return []
+        raise outlook_desktop.OutlookError("Outlook's calendar couldn't be read just now (The folder is damaged).")
+
+
+def test_a_calendar_that_cant_be_read_is_trouble_until_it_is(store, settings, ready):
+    outlook_sync.connect(store, calendar=True)
+    broken, now = _DamagedCalendar(), datetime.now(timezone.utc)
+    outlook_sync.sync(store, settings, broken, now=now)
+    lines = _lines(store, settings)
+    assert lines["mail"]["state"] == "on"
+    assert lines["calendar"]["state"] == "trouble" and "The folder is damaged" in lines["calendar"]["said"]
+    assert "No meetings read yet." in lines["calendar"]["said"] and lines["calendar"]["action"] == {"id": "sync", "label": "Try again"}
+    # Read once, long ago: when is said, not that all is well.
+    store.set_state(outlook_sync.CALENDAR_LAST_KEY, "2026-01-20T15:00:00+00:00")
+    outlook_sync.sync(store, settings, broken, now=now + timedelta(minutes=1))
+    calendar = _lines(store, settings)["calendar"]
+    assert calendar["state"] == "trouble" and "Meetings last read Jan 20" in calendar["said"]
+    broken.mended = True
+    outlook_sync.sync(store, settings, broken, now=now + timedelta(minutes=2))
+    assert _lines(store, settings)["calendar"]["state"] == "on"
+
+
+@pytest.mark.parametrize("stop", [outlook_sync.disconnect, lambda store: outlook_sync.set_calendar(store, False)])
+def test_the_trouble_goes_with_the_calendar(store, settings, ready, stop):
+    outlook_sync.connect(store, calendar=True)
+    outlook_sync.sync(store, settings, _DamagedCalendar())
+    stop(store)
+    assert _lines(store, settings)["calendar"]["state"] == "off"
+    outlook_sync.connect(store, calendar=True)
+    assert _lines(store, settings)["calendar"]["state"] == "on"
+
+
+def test_turned_off_while_it_was_read_it_is_no_trouble(store, settings, ready):
+    class Outlook(_DamagedCalendar):
+        def calendar(self, *window):
+            outlook_sync.set_calendar(store, False)
+            super().calendar(*window)
+
+    outlook_sync.connect(store, calendar=True)
+    outlook_sync.sync(store, settings, Outlook())
+    assert outlook_sync.calendar_failure(store) == {}
+
+
+def test_when_outlook_wasnt_read_at_all_neither_was_the_calendar(store, settings, ready):
+    outlook_sync.connect(store, calendar=True)
+    outlook_sync.note_failure(store, "Outlook is closed.")
+    calendar = _lines(store, settings)["calendar"]
+    assert calendar["state"] == "trouble" and "your calendar wasn't read either" in calendar["said"]
+
+
+def test_microsoft_365_waits_for_a_sign_in(store, settings):
+    settings.azure_client_id = "configured"
+    mail = _lines(store, settings)["mail"]
+    assert (mail["state"], mail["word"]) == ("off", "Not signed in") and "waits for you to sign in" in mail["said"]
+    assert mail["action"] == {"id": "sign-in", "label": "Sign in to Microsoft 365"}
+    assert 'href="#outlook">Sign in to Microsoft 365' in TestClient(web.create_app(settings, store)).get("/settings").text
+    settings.token_cache_path.write_text("{}", encoding="utf-8")  # what a sign-in leaves
+    assert _lines(store, settings)["mail"]["word"] == "Connected"
+
+
+def test_microsoft_365_set_up_by_it_is_connected_once_mail_was_read(store, settings):
+    settings.azure_client_id, settings.azure_client_secret = "configured", "secret"
+    mail = _lines(store, settings)["mail"]
+    assert (mail["state"], mail["word"], mail["action"]) == ("off", "Not read yet", None)
+    store.set_state("last_sync_at", "2026-10-20T15:00:00+00:00")
+    assert _lines(store, settings)["mail"]["word"] == "Connected"
+
+
+def test_a_model_on_another_computer_is_said(store, settings):
+    model = _lines(store, settings, SimpleNamespace(active=True, mode="auto", model="small-one", elsewhere="10.0.0.5"))["model"]
+    assert model["state"] == "on" and "10.0.0.5" in model["said"] and "not on this computer" in model["said"]
+
+
+def test_both_views_say_the_same(store, settings, ready):
+    outlook_sync.connect(store, calendar=False)
+    client = TestClient(web.create_app(settings, store))
+    said = {line["said"] for line in client.get("/api/state", headers={"X-CloseDesk": "1"}).json()["standing"]}
+    for page in ("/", "/settings", "/bills"):
+        html = client.get(page).text.replace("&#39;", "'")
+        assert all(words in html for words in said), page
+
+
+def test_only_addresses_that_are_there_are_asked(store, settings):
+    app = web.create_app(settings, store)
+    client = TestClient(app)
+    there = [part for part in ("model", "outlook") if client.get(f"/api/setup/{part}", headers={"X-CloseDesk": "1"}).status_code == 200]
+    assert client.get("/api/state", headers={"X-CloseDesk": "1"}).json()["setup"] == there

@@ -101,8 +101,8 @@ that you leave open while you use it. Use whichever you like.
 - **The window's part couldn't be installed** (no internet at the first start, say). Opening CloseDesk with the
   shortcut tries again, once a day.
 
-**Deleted the shortcut?** It isn't put back. To add it again: **Settings → This copy and its check → Add the CloseDesk
-shortcut again** (on a Mac, **Add CloseDesk to Applications again**; in the classic pages, **Settings → This copy**), or
+**Deleted the shortcut?** It isn't put back. To add it again: **Settings → Version and check → Add the CloseDesk
+shortcut again** (on a Mac, **Add CloseDesk to Applications again**; the classic pages have it in the same place), or
 run `CloseDesk.bat --shortcut` (Mac: `bash ~/CloseDesk/CloseDesk.command --shortcut`).
 
 **Moved or renamed CloseDesk's folder?** The shortcut can't find it until you double-click `CloseDesk.bat` (or
@@ -130,7 +130,7 @@ the message names that one.)
 ## Updating
 
 Each copy has a version number, its date year first, shown with the first characters of its commit: **CloseDesk
-2026.11.16 (e8926db)**. You see it at the bottom of the side bar, in **Settings → This copy and its check**, and on the
+2026.11.16 (e8926db)**. You see it at the bottom of the side bar, in **Settings → Version and check**, and on the
 first line of the self-check. The date is the commit's day in UTC, as GitHub gives it.
 
 When CloseDesk opens, and once a day while it is open, it asks GitHub for the newest version's number; nothing about
@@ -166,14 +166,14 @@ After CloseDesk-Update or an update by hand, open CloseDesk as usual. Every star
 
 ### Check the set-up
 
-In the workspace, **Settings → This copy and its check → Check the set-up** lists what is in order, what is optional and missing, and what to do about the rest. If CloseDesk doesn't open:
+In the workspace, **Settings → Version and check → Check the set-up** lists what is in order, what is optional and missing, and what to do about the rest. If CloseDesk doesn't open:
 
 - **Windows:** open CloseDesk's folder, click the address bar, type `cmd`, press Enter, then type `CloseDesk.bat --check` and press Enter.
 - **Mac:** open **Terminal**, type `bash ~/CloseDesk/CloseDesk.command --check` and press Return.
 
 ## Every morning
 
-1. **Classic Outlook on Windows: connect it once.** Click **Open the new workspace →** at the bottom of the side bar, then **Settings → Sync inbox → Connect to Outlook**. CloseDesk says what it will do and asks first: it copies your mail and attachments, and your calendar if you leave **Read my calendar too** ticked, and keeps them up to date while it's open. It only reads: nothing in Outlook is changed, moved, marked read, flagged, deleted or sent. Mail you delete in Outlook disappears from CloseDesk on the next sync (a copy of a held email that a colleague forwarded stays locked). Which folders, how often and how far back are under **Advanced** (the Inbox and the folders inside it, every 15 minutes, the last 30 days, until you change them). If CloseDesk was closed for longer than that, it copies everything that came since it last read the folder, and what you deleted in Outlook meanwhile goes here too. **Disconnect** stops it: the mail it copied stays, and the meetings read from your Outlook calendar are removed from CloseDesk (not from Outlook). If you use this, skip the dragging below.
+1. **Classic Outlook on Windows: connect it once.** Click **Open the new workspace →** at the top of the side bar, then **Settings → Sync inbox → Connect to Outlook**. CloseDesk says what it will do and asks first: it copies your mail and attachments, and your calendar if you leave **Read my calendar too** ticked, and keeps them up to date while it's open. It only reads: nothing in Outlook is changed, moved, marked read, flagged, deleted or sent. Mail you delete in Outlook disappears from CloseDesk on the next sync (a copy of a held email that a colleague forwarded stays locked). Which folders, how often and how far back are under **Advanced** (the Inbox and the folders inside it, every 15 minutes, the last 30 days, until you change them). If CloseDesk was closed for longer than that, it copies everything that came since it last read the folder, and what you deleted in Outlook meanwhile goes here too. **Disconnect** stops it: the mail it copied stays, and the meetings read from your Outlook calendar are removed from CloseDesk (not from Outlook). If you use this, skip the dragging below.
 
    **Otherwise, get yesterday's mail out of Outlook** into the `inbox/incoming` folder in CloseDesk's folder (**Open the drop folder** on the first page and in Settings opens it):
    - **Classic Outlook (Windows):** click the first message, Shift+click the last, and drag the selection onto `inbox\incoming` in File Explorer. Each becomes a `.msg` with its attachments inside.
@@ -196,8 +196,10 @@ Every day's digest is kept under **Past digests**, so you can look back at what 
 
 ## Getting around
 
-CloseDesk has two views of the same mail: the classic pages it opens on, and the **workspace**, which works like a mail app. **Open the new workspace →** at the bottom of the side bar switches to it, and **Classic view** in the same place comes back. The email or page you are on opens in the other view, or Today when only one has it. The calendar, related mail and connecting Outlook are in the workspace.
+CloseDesk has two views of the same mail: the classic pages it opens on, and the **workspace**, which works like a mail app. **Open the new workspace →** at the top of the side bar switches to it, and **Classic view** at the bottom of the workspace's comes back. The email or page you are on opens in the other view, or Today when only one has it. The calendar, related mail and connecting Outlook are in the workspace.
 
+- **What is connected:** at the bottom of the side bar, on every page, a line each for your mail, your calendar and the local model. Click one for that part of Settings, where it says what to do. None of them has to be on: **Off** is only a fact, and a line stands out when something that was working has stopped.
+- **Find a setting:** Settings starts with how things stand and is in plain groups; what is seldom needed is folded under **More settings**. The search box finds a setting by its name, too.
 - **Open an email:** click it anywhere (the focus list, a folder, search results), and it opens in a panel on the right. **Esc** closes it. In the workspace, **Page Down**, **Page Up** and the space bar scroll the open email, **r** drafts a reply and **f** opens its first file.
 - **Open in Outlook:** opens the original `.msg` or `.eml` with your mail app. The sample, and mail read through the Microsoft 365 sign-in, downloads as an `.eml` copy instead.
 - **Draft a reply** (**Draft reply** in the workspace): writes a draft to copy, or opens it in your mail app. In the workspace, what you change in it is kept while you look at a file or another email, and when CloseDesk is closed, for a month or until you close the draft. With no model you get a starter template; what you type for the reply isn't in it, and it says so. A meeting that is cancelled, or someone's answer to an invitation, is not accepted. An email from a billing service (Xero, QuickBooks, Bill.com and the like) with no warning on it is answered to the address it asks replies to go to, and the note says which: check it is theirs. Not when the **What you know** box says to check who they are. A slow model gets as long as it needs, at least the wait in Settings → **Local model**; a draft it ran out of room for says it was cut off. A payment-change email, and a follow-up to one, gets "verify by phone" advice instead of a reply. For an email marked **Check before paying**, the starter text only says that you have it: call first.
@@ -268,7 +270,7 @@ Leave LM Studio's server running overnight. In the morning, double-click CloseDe
 
 1. The CloseDesk shortcut (or double-clicking `CloseDesk.bat` / `CloseDesk.command`) opens the dashboard.
 2. A message dragged into `inbox/incoming` shows up on the Today page after **Process new mail**.
-3. The rail at the bottom-left says **Local model** with a green dot and the model's name (or you are happy with script-only filing).
+3. The rail at the bottom-left says **Local AI model: On** (Settings names the model) (or you are happy with script-only filing).
 
 ## If something is off
 
@@ -294,9 +296,9 @@ Leave LM Studio's server running overnight. In the morning, double-click CloseDe
 | Windows: *Problem with Shortcut*, or the Mac: *CloseDesk can't find its folder* | CloseDesk's folder was moved or renamed. Double-click `CloseDesk.bat` (or `CloseDesk.command`) once in its new place: the shortcut follows it (and is put back if you let Windows delete it). |
 | Windows: *Python venv launcher is sorry to say ... did not find executable* | The Python CloseDesk was set up with is gone (uninstalled, often after a newer one was installed). Double-click `CloseDesk.bat` once: it sets CloseDesk up again with the Python that is there, and the shortcut works again. |
 | The CloseDesk shortcut says *CloseDesk couldn't open*, or does nothing | What went wrong is in its log, the one the message names: `%LOCALAPPDATA%\CloseDesk\CloseDesk-app.log` (Windows; with the Microsoft Store's Python, in `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.x_qbz5n2kfra8p0\LocalCache\Local\CloseDesk`) or `~/Library/Logs/CloseDesk/CloseDesk-app.log` (Mac). Double-clicking `CloseDesk.bat` / `CloseDesk.command` shows the same start in its window, and [Check the set-up](#check-the-set-up) says what isn't in order. |
-| The CloseDesk shortcut or the Mac's CloseDesk is gone | It isn't put back once deleted. **Settings → This copy and its check → Add the CloseDesk shortcut again** (Mac: **Add CloseDesk to Applications again**), or see "The CloseDesk shortcut and window". |
+| The CloseDesk shortcut or the Mac's CloseDesk is gone | It isn't put back once deleted. **Settings → Version and check → Add the CloseDesk shortcut again** (Mac: **Add CloseDesk to Applications again**), or see "The CloseDesk shortcut and window". |
 | Mac: CloseDesk.app opens Terminal and the browser, not a window | CloseDesk's folder, or a folder `.env` puts elsewhere (the data, the mail drop, the AP cost codes), is in Desktop, Documents, Downloads, iCloud Drive, another cloud drive or on another disk, where macOS would ask first. Move it into your home folder (and change its line in `.env`), then double-click `CloseDesk.command` once. |
-| Local model: **not running** | Open LM Studio and start the server. CloseDesk loads a model the next time it starts; or choose one in Settings → **Model that answers your questions**. Then click **Process new mail** again. Settings → **Local model** → **Check again** says whether it answers now. |
+| Local AI model: **Off** | Open LM Studio and start the server. CloseDesk loads a model the next time it starts; or choose one in Settings → **Model that answers your questions**. Then click **Process new mail** again. Settings → **Local model** → **Check again** says whether it answers now. |
 | "CloseDesk couldn't load … in LM Studio" when it starts | LM Studio couldn't load the model CloseDesk chose (usually not enough memory). The mail is filed without a model meanwhile. Close other apps, or choose a smaller model in Settings → **Model that answers your questions**. |
 | CloseDesk loaded a model I didn't want | It loads one only when none is loaded. Choose another in Settings → **Model that answers your questions** (it is used from then on), or load yours in LM Studio before you start CloseDesk. |
 | The overnight note says *Stopped reading: … takes over 816 s an email on this computer* | The model sent nothing for twice the wait CloseDesk gives it between words (Settings → **Local model** shows that wait), so it is too big to read mail at a useful speed here. Choose the smaller model the note names (or any 3B–8B one) in Settings → **Local model**. A model that writes slowly but steadily is not stopped. |

@@ -59,7 +59,7 @@ NOTICES = {
     "trust-there": "That name is on the list again already.",
     "needs-me": "It is on Today until you mark it done.",
     "needs-me-back": "Put back: it is filed as it was.",
-    "digest-written": "Today's digest is written again.",
+    "digest-written": "Today's digest is written.",
     "files-seen": "Taken off Today. The files stay in their folder.",
     "sample-loaded": "The sample mailbox is loaded.",
     "filed-done": "Marked done: the filed emails you looked over. Undo is on the line they came from, until tomorrow.",

@@ -21,13 +21,17 @@ const SHORTCUTS = [
   ["?", "All shortcuts"],
 ];
 
-// The page's sections, in the order of the side list, grouped as it shows them.
-const SECTIONS = [
-  ["Mail", [["mail-in", "Getting mail in"], ["outlook", "Sync inbox"], ["schedule", "Every morning"], ["cost-codes", "AP cost codes"], ["teaching", "Teaching it"], ["sample", "Sample mailbox"]]],
-  ["Workspace", [["appearance", "Appearance"], ["profile", "Inbox profile"], ["timezone", "Time zone"]]],
-  ["Help", [["backups", "Backups"], ["about", "This copy and its check"], ["keys", "Keyboard"], ["classic", "Classic view"]]],
-  ["Local model", [["model", "Model and status"], ["context", "Context length"], ["vision", "Reading scans"], ["search", "Search by meaning"]]],
+// The page's groups, each with its sections in the order they are shown and named in the side list. The last group is
+// folded away: what most people never need. A link to a section in it opens it.
+const GROUPS = [
+  ["mail", "Your mail", [["outlook", "Sync inbox"], ["mail-in", "Getting mail in"], ["teaching", "Teaching it"], ["cost-codes", "AP cost codes"], ["profile", "Kind of inbox"]]],
+  ["calendar", "Your calendar", [["calendar", "Calendar"]]],
+  ["model", "The local AI model", [["model", "Model and status"]]],
+  ["look", "How it looks", [["appearance", "Appearance"], ["timezone", "Time zone"]]],
+  ["safety", "Safety", [["backups", "Backups"], ["about", "Version and check"]]],
+  ["more", "More settings", [["schedule", "Every morning"], ["search", "Search by meaning"], ["vision", "Reading scans"], ["context", "Context length"], ["sample", "Sample mailbox"], ["keys", "Keyboard"], ["classic", "Classic view"]]],
 ];
+const FOLDED = "more";
 
 const STATE_LABELS = { on: "Ready", fallback: "Older method", off: "Off" };
 // The section a change's message shows in, when it isn't the change's own name.
@@ -67,6 +71,7 @@ export function createSettings(ctx) {
   let lastFinished = ""; // when the last run ended, as the page last saw it
   let observer = null;
   let root = null; // the page drawn now
+  let chosen = ""; // the section ("set-about") last gone to: in the side list, by a link, or the address's
   const dirty = new Set(); // sections (or MODEL_FORMS) changed here and not saved yet: drawing again leaves them as they are
   let draft = null; // what is chosen under Sync inbox → Advanced and not saved yet, as it is sent when it is
   let checks = null; // what "Check the set-up" found last
@@ -85,7 +90,11 @@ export function createSettings(ctx) {
     try {
       const fresh = await getJSON(`/api/settings${recheck ? "?recheck=1" : ""}`);
       if (mine !== token || !ctx.isShown()) return;
+      // "Type the code ...": typed, or run out, whoever asked first (the page itself, or what is connected changing).
+      const codeOver = data && data.graph_sign_in.state === "waiting" && fresh.graph_sign_in.state !== "waiting";
+      if (codeOver && after !== "graph" && flash && flash.id === "graph") flash = null;
       data = fresh;
+      ctx.stood(fresh.standing); // the side bar and the lines on top say what this page says, now
       draw({ keepScroll });
     } catch (error) {
       if (mine !== token || !ctx.isShown()) return;
@@ -135,8 +144,12 @@ export function createSettings(ctx) {
       // Opened at a section (/app/settings#set-outlook, from a link elsewhere): shown there. The page is drawn after
       // it loads, too late for the browser to go there by itself.
       const target = !keepScroll && location.hash.startsWith("#set-") ? root.querySelector(location.hash) : null;
-      if (target) requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
+      if (target) {
+        unfold(target);
+        requestAnimationFrame(() => target.scrollIntoView({ block: "start" }));
+      }
     } else {
+      stand();
       for (const [id, build] of Object.entries(BUILDERS)) {
         const old = $(`#set-${id}`, root);
         if (!old) continue;
@@ -195,8 +208,17 @@ export function createSettings(ctx) {
   /** Show the section ``id`` ("set-about") of the page as it is. False when the page isn't drawn. */
   function goTo(id) {
     const sec = root && root.isConnected ? root.querySelector(`#${CSS.escape(id)}`) : null;
-    if (sec) sec.scrollIntoView({ block: "start" });
+    if (sec) {
+      chosen = id;
+      unfold(sec);
+      sec.scrollIntoView({ block: "start" });
+    }
     return Boolean(sec);
+  }
+
+  /** What is folded away around ``part``, and ``part`` itself, opened. */
+  function unfold(part) {
+    for (let fold = part.closest("details"); fold; fold = fold.parentElement.closest("details")) fold.open = true;
   }
 
   /** ``line`` (a status line on the page) saying what ``fresh`` (one just built) says. Words it says already are left
@@ -296,7 +318,7 @@ export function createSettings(ctx) {
     return h(
       "section",
       { class: "card set-sec", id: `set-${id}`, "aria-labelledby": `set-${id}-title` },
-      h("header", { class: "set-sec-head" }, h("h2", { class: "set-title", id: `set-${id}-title`, tabindex: "-1" }, icon(iconName, 16), title), desc ? h("p", { class: "set-desc" }, desc) : null),
+      h("header", { class: "set-sec-head" }, h("h3", { class: "set-title", id: `set-${id}-title`, tabindex: "-1" }, icon(iconName, 16), title), desc ? h("p", { class: "set-desc" }, desc) : null),
       ...body
     );
   }
@@ -393,7 +415,7 @@ export function createSettings(ctx) {
           "label",
           { class: "set-check" },
           words,
-          h("span", { class: "set-check-text" }, b("Show Critical, High, Medium or Low on each email"), h("span", null, "Writes it on each email in the lists and the daily digest (not its printable page), or Held for fraud on one held as possible fraud. Without it, only Critical, High and held emails are marked, by a colored edge, and a held one still says so. With a Windows contrast theme (high contrast) on, that edge is the same for all three: tick this to tell them apart."))
+          h("span", { class: "set-check-text" }, b("Show Critical, High, Medium or Low on each email"), h("span", null, "Writes it on each email in the lists and the daily digest (not its printable page), or Held for fraud on one held as possible fraud. Without it, only Critical, High and held emails are marked, by a colored edge, and a held one still says so. (On Bills to pay the edge says how near the due day is.) With a Windows contrast theme (high contrast) on, that edge is the same for all three: tick this to tell them apart."))
         ),
         status("colors")
       )
@@ -519,14 +541,15 @@ export function createSettings(ctx) {
     );
     return section(
       "model",
-      "Local model",
+      "Model and status",
       "chat",
-      `An optional model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the text CloseDesk takes from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
+      `An optional AI model${m.elsewhere ? "" : " on this computer"}, through LM Studio, reads the text CloseDesk takes from each email, writes summaries and tasks, and answers in Ask CloseDesk. ` +
         (m.elsewhere ? `It is set to run at ${m.elsewhere}, which is not this computer: the text of your mail is sent there.` : "Nothing leaves this computer."),
       h("div", { class: "set-banner-row" }, banner, recheck),
       status("model"),
-      h("h3", { class: "set-sub" }, "Models CloseDesk uses"),
+      h("h4", { class: "set-sub" }, "Models CloseDesk uses"),
       table,
+      h("p", { class: "set-help" }, "Whether the model reads scanned papers is chosen in ", h("a", { href: "#set-vision" }, "Reading scans"), "."),
       m.loaded.length ? h("p", { class: "set-help" }, `Loaded in ${m.server} now: ${m.loaded.join(", ")}`) : null,
       chatModel(),
       modelWait(),
@@ -584,7 +607,7 @@ export function createSettings(ctx) {
       return h(
         "div",
         { class: "set-block", id: "set-chat-model" },
-        h("h3", { class: "set-sub" }, "Model that answers your questions"),
+        h("h4", { class: "set-sub" }, "Model that answers your questions"),
         h("p", { class: "set-help" }, "The model that answers (", b(chat.env_model), ") is fixed in CloseDesk's settings file, ", code(".env"), " in its folder. Delete the line naming it there to choose it here.")
       );
     }
@@ -617,7 +640,7 @@ export function createSettings(ctx) {
           save("chat", "/api/settings/chat-model", { model: select.value }, $("button[type=submit]", event.currentTarget), { busyText: "Loading in LM Studio…" });
         },
       },
-      h("h3", { class: "set-sub" }, "Model that answers your questions"),
+      h("h4", { class: "set-sub" }, "Model that answers your questions"),
       modelTip(chat.tip),
       h("div", { class: "set-inline" }, select, h("button", { type: "submit", id: "set-model-load", class: "btn btn-primary btn-sm", disabled: Boolean(loading) }, loading ? loading.text : "Load and use")),
       warning,
@@ -648,7 +671,7 @@ export function createSettings(ctx) {
           save("wait", "/api/settings/model-wait", { model: fit.model, minutes: minutes.value.trim() }, $("button[type=submit]", event.currentTarget));
         },
       },
-      h("h3", { class: "set-sub" }, "Context and wait"),
+      h("h4", { class: "set-sub" }, "Context and wait"),
       h("p", { class: "set-fit", id: "set-fit-line" }, fit.line),
       h("div", { class: "set-inline" }, h("label", { class: "set-label", for: "set-wait-minutes" }, "Wait up to"), minutes, h("span", null, "minutes"), h("button", { type: "submit", id: "set-model-wait-save", class: "btn btn-primary btn-sm", "aria-label": "Save the wait" }, "Save"),
         fit.yours ? h("button", { type: "button", id: "set-model-wait-auto", class: "btn btn-sm", onclick: (event) => save("wait", "/api/settings/model-wait", { model: fit.model, minutes: null }, event.currentTarget) }, "Automatic") : null),
@@ -884,26 +907,26 @@ export function createSettings(ctx) {
       "mail-in",
       "Getting mail in",
       "mail",
-      "No Outlook add-in or IT approval needed: save messages into the drop folder and CloseDesk reads them.",
+      "No Outlook add-in or IT approval needed: save emails into the drop folder (it is called “incoming”) and CloseDesk reads them.",
       h(
         "ol",
         { class: "set-steps" },
         h("li", null, b("Classic Outlook (Windows):"), " select yesterday's mail (click the first, Shift+click the last), then drag the selection onto the ", code("incoming"), " folder in File Explorer. Each message is saved as a ", code(".msg"), " with its attachments inside."),
         h("li", null, b("New Outlook / Outlook on the web:"), " open a message, choose ", b("… → Save as"), " (or ", b("Download"), "), and save the ", code(".eml"), " into the ", code("incoming"), " folder. Dragging to the folder works too."),
         h("li", null, b("Outlook for Mac:"), " drag messages from the list into the ", code("incoming"), " folder in Finder."),
+        h("li", null, b("An email someone sent you as a file"), " (", code(".msg"), " or ", code(".eml"), "): save it into the same folder."),
         h("li", null, "Then click ", b("Process new mail"), " here or at the top of the page, or open CloseDesk again.")
       ),
-      h("p", { class: "set-help" }, "A desktop shortcut to the drop folder makes this a ten-second job. Dropping the same email twice is fine — it is recognized and not filed twice."),
-      data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " below connects it once and copies your mail in by itself, read only.") : null,
-      facts([
+      h("p", { class: "set-help" }, "Dropping the same email twice is fine: it is filed once."),
+      data.outlook.available ? h("p", { class: "set-help" }, "Using classic Outlook on this computer? ", h("a", { href: "#set-outlook" }, "Sync inbox"), " connects it once and copies your mail in by itself, read only.") : null,
+      h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder")),
+      h("details", { class: "set-more", id: "set-mail-in-more" }, h("summary", null, "Where the folders are"), facts([
         pathRow("Drop folder", f.incoming),
         pathRow("Read files move to", f.processed),
         pathRow("Attachments unpacked to", f.extracted),
         pathRow("Couldn't be read", f.failed),
         pathRow("Attachments saved apart", `${f.attachments}/<same name as the message>/`),
-      ]),
-      h("p", { class: "set-help" }, "Anything that cannot be read goes to the folder above with a note saying why."),
-      h("div", { class: "set-actions" }, h("button", { type: "button", id: "set-process-mail", class: "btn btn-primary btn-sm", "aria-disabled": running ? "true" : null, onclick: () => running || ctx.processMail() }, icon("play", 13), running ? "Processing…" : "Process new mail"), h("button", { type: "button", class: "btn btn-sm", "data-once": true, onclick: () => ctx.openDropFolder() }, icon("folder", 13), "Open the drop folder"))
+      ]), h("p", { class: "set-help" }, "An email or file that can't be read is moved to “Couldn't be read”, with a note saying why, and Today names it."))
     );
   }
 
@@ -960,8 +983,8 @@ export function createSettings(ctx) {
       "Teaching it",
       "pen",
       "",
-      h("p", null, "When a category is wrong, open the message and use ", b("Wrong category?"), ". Write one sentence on why. Mail like it from that sender follows your correction, the model never overwrites the message you fixed, and the example is saved to ", code(data.corrections_file), "."),
-      facts([["Corrections saved", String(data.corrections)]]),
+      h("p", null, "When an email is filed wrongly, open it, choose ", b("Wrong category?"), " at its foot, and say in a few words why. Mail like it from that sender is filed the same way from then on, and the local model never changes what you corrected."),
+      facts([["Corrections saved", String(data.corrections)], pathRow("Kept in", data.corrections_file)]),
       h("p", { class: "set-help" }, "A saved correction cannot clear a payment-instruction warning on a new message."),
       ...(data.lessons || []).map((row) =>
         h(
@@ -1013,10 +1036,7 @@ export function createSettings(ctx) {
       if (!ctx.isShown() || !data || data.graph_sign_in.state !== "waiting") return;
       try {
         const now = await getJSON("/api/settings/graph-sign-in");
-        if (now.state !== "waiting") {
-          if (flash && flash.id === "graph") flash = null; // "Type the code ...": typed, or run out
-          return load({ keepScroll: true });
-        }
+        if (now.state !== "waiting") return load({ keepScroll: true });
       } catch (error) {
         /* CloseDesk isn't answering: asked again */
       }
@@ -1315,11 +1335,12 @@ export function createSettings(ctx) {
       "Backups",
       "copy",
       "Once a day CloseDesk copies its database: your mail as filed, tasks, corrections and settings. If the database is ever damaged, CloseDesk says so and asks whether to put the newest copy back.",
-      facts([["Last copy", kept.last || "none yet: the first is made once your own mail is in"], pathRow("Copies", kept.folder), ["Kept", `the newest ${kept.keep}, one a day`]]),
+      facts([["Last daily copy", kept.last || "none yet: the first is made once your own mail is in"], pathRow("Copies", kept.folder), ["Kept", `the newest ${kept.keep}, one a day`]]),
       // (Not twice: a backup that just failed says why beside its button.)
       kept.problem && !(flash && flash.id === "backups" && flash.tone === "error") ? h("p", { class: "set-status error" }, icon("alert", 14), h("span", null, kept.problem)) : null,
       h("p", { class: "set-help" }, "Mail held as possible payment fraud stays held in a copy. An email or conversation deleted since stays in the copies made before, until newer ones replace them."),
-      h("p", null, b("Back up now"), " downloads one zip to keep somewhere else: the database, your settings file (", code(".env"), ", with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The messages and attachments themselves stay in the ", code("inbox"), " folder and aren't in it."),
+      h("p", null, b("Back up now"), " downloads one zip to keep somewhere else: the database, your settings file (", code(".env"), ", with any keys in it) and your AP cost codes. It holds your mail, so keep it where you would keep your mail. The emails and attachments as files are not in it. To keep those too, copy this folder to the same place, in File Explorer or Finder:"),
+      h("p", null, h("span", { class: "set-path" }, code(data.folders.inbox))),
       actions("backups", h("button", { type: "button", id: "set-backups-now", class: "btn btn-sm", onclick: now }, icon("download", 14), "Back up now"))
     );
   }
@@ -1354,7 +1375,7 @@ export function createSettings(ctx) {
     };
     return section(
       "about",
-      "This copy and its check",
+      "Version and check",
       "help",
       "",
       facts([["Version", a.version], ["Python", a.python], pathRow("Folder", a.folder)]),
@@ -1452,30 +1473,138 @@ export function createSettings(ctx) {
     return section("classic", "Classic view", "classic", "", h("p", null, "Every page of the classic dashboard still works, and links back here. ", h("a", { href: ctx.classicUrl() }, "Open the classic view"), "."));
   }
 
+  /** The calendar: whether it is read, and the button that changes that. It comes with the mail from Outlook, and is a
+      yes of its own (the box in Outlook's card is the same one). */
+  function calendarSection() {
+    // From the same answer as the button under it, so that the two never say different things.
+    const line = (data.standing || []).find((one) => one.id === "calendar");
+    const o = data.outlook;
+    const set = (on, busyText) => (event) => save("calendar", "/api/settings/outlook/calendar", { on }, event.currentTarget, { busyText });
+    let button = null;
+    if (o.available && !o.consent) button = h("button", { type: "button", id: "set-calendar-connect", class: "btn btn-sm", onclick: connectOutlook }, "Connect to Outlook");
+    else if (o.consent && !o.calendar) button = h("button", { type: "button", id: "set-calendar-on", class: "btn btn-primary btn-sm", onclick: set(true, "Connecting…") }, "Read my calendar too");
+    else if (o.consent) button = h("button", { type: "button", id: "set-calendar-off", class: "btn btn-sm btn-quiet", onclick: set(false, "Stopping…") }, "Stop reading my calendar");
+    return section(
+      "calendar",
+      "Calendar",
+      "calendar",
+      "Your meetings beside the mail about them. CloseDesk only reads them: when, where and who, not their notes.",
+      line ? h("p", null, line.said) : null,
+      actions("calendar", button, h("a", { class: "btn btn-sm btn-quiet", href: "/app/calendar", dataset: { nav: "" } }, "Open the calendar", icon("right", 14)))
+    );
+  }
+
+  /** To Outlook's part of the page, where Connect asks first. */
+  function connectOutlook() {
+    goTo("set-outlook");
+    const connect = $("#set-outlook-connect", root);
+    if (connect) connect.click();
+  }
+
+  /* ---------- How things stand ---------- */
+
+  /** The mail, the calendar, the model and the backups, a line each, with the one button a line needs. */
+  function standingLines() {
+    const kept = data.backups;
+    const newer = data.update && data.update.newer;
+    const lines = [...(ctx.standing() || data.standing || [])];
+    if (newer) lines.push({ id: "about", label: "CloseDesk", state: "off", said: "A newer version is ready.", action: { id: "show", label: "Update…" } });
+    if (kept) {
+      lines.push(
+        kept.problem
+          ? { id: "backups", label: "Backups", state: "trouble", said: kept.problem, action: { id: "show", label: "Show me" } }
+          : { id: "backups", label: "Backups", state: kept.last ? "on" : "off", said: kept.last ? `Last copy ${kept.last}. One is made every day.` : "The first copy is made once your own mail is in." }
+      );
+    }
+    return lines;
+  }
+
+  const DOES = {
+    connect: () => connectOutlook(),
+    sync: () => ctx.syncOutlook(),
+    "sign-in": () => signIn(),
+    add: () => ctx.openSetting("mail-in"),
+  };
+  /** To Microsoft 365's card, asking for a code there; one asked for already stays as it is. */
+  function signIn() {
+    goTo("set-outlook");
+    const button = $("#set-graph-sign-in", root);
+    if (button && data.graph_sign_in.state !== "waiting") button.click();
+  }
+
+  const GOES = { mail: "outlook" }; // the section a line is about, when it isn't the line's own name
+  const SAYS = { on: "Fine", busy: "Under way", off: "Off", trouble: "Needs a look" };
+
+  function standingCard() {
+    return h(
+      "section",
+      { class: "card set-standing", id: "set-standing", "aria-label": "How things stand" },
+      standingLines().map((line) =>
+        h(
+          "div",
+          { class: `set-stand ${line.state}`, dataset: { stand: line.id } },
+          h("span", { class: "set-stand-mark", role: "img", "aria-label": SAYS[line.state] }, line.state === "off" ? h("span", { class: "dot" }) : icon({ on: "ok", busy: "refresh", trouble: "alert" }[line.state], 16)),
+          h("b", null, line.label),
+          h("span", { class: "set-stand-said" }, line.said),
+          line.action
+            ? h("button", { type: "button", id: `set-standing-${line.id}`, class: "btn btn-sm", onclick: () => (DOES[line.action.id] || (() => ctx.openSetting(GOES[line.id] || line.id)))() }, line.action.label)
+            : null
+        )
+      )
+    );
+  }
+
+  /** The lines at the top as they stand now, on the page as it is. ``lines``: what the server says of them now; when
+      that isn't what this page was drawn from (changed in another window), the page is asked for again. */
+  function stand(lines = null) {
+    const old = root && root.isConnected ? $("#set-standing", root) : null;
+    if (!old || !data) return;
+    if (lines && JSON.stringify(lines) !== JSON.stringify(data.standing)) load({ keepScroll: true });
+    const fresh = standingCard();
+    if (fresh.isEqualNode(old)) return;
+    const focused = old.contains(document.activeElement) ? document.activeElement.id : "";
+    old.replaceWith(fresh);
+    if (focused) (document.getElementById(focused) || $("#set-outlook-title", root))?.focus({ preventScroll: true });
+  }
+
   /* ---------- The page ---------- */
 
   function nav() {
+    const link = (id, label) => h("a", { href: `#set-${id}`, class: "set-nav-link", dataset: { section: id } }, label);
     return h(
       "nav",
       { class: "set-nav", "aria-label": "Settings sections" },
-      SECTIONS.map(([group, items]) =>
-        h("div", { class: "set-nav-group" }, h("span", { class: "set-nav-heading" }, group), items.map(([id, label]) => h("a", { href: `#set-${id}`, class: "set-nav-link", dataset: { section: id } }, label)))
+      GROUPS.map(([key, name, items]) =>
+        key === FOLDED
+          ? h("div", { class: "set-nav-group" }, link(key, name), h("div", { class: "set-nav-folded", hidden: true }, items.map(([id, label]) => link(id, label))))
+          : h("div", { class: "set-nav-group" }, h("span", { class: "set-nav-heading" }, name), items.map(([id, label]) => link(id, label)))
       )
     );
   }
 
   function page() {
-    const main = h("div", { class: "set-main" }, Object.values(BUILDERS).map((build) => build()));
+    const group = ([key, name, items]) => {
+      const body = items.map(([id]) => BUILDERS[id]());
+      if (key !== FOLDED) return h("div", { class: "set-group", role: "group", "aria-labelledby": `set-group-${key}` }, h("h2", { class: "set-group-title", id: `set-group-${key}` }, name), body);
+      return h(
+        "details",
+        {
+          class: "set-group set-fold",
+          id: `set-${key}`,
+          ontoggle: (event) => {
+            const folded = $(".set-nav-folded", node);
+            if (folded) folded.hidden = !event.currentTarget.open;
+          },
+        },
+        h("summary", null, h("h2", { class: "set-group-title" }, name), h("span", { class: "set-help" }, "Rarely needed: starting by itself, search by meaning, reading scans, context length, the sample mailbox, the keyboard and the classic view.")),
+        body
+      );
+    };
+    const main = h("div", { class: "set-main" }, standingCard(), GROUPS.map(group));
     const node = h(
       "div",
       { class: "page settings" },
-      h(
-        "div",
-        { class: "page-inner set-layout" },
-        h("header", { class: "set-head" }, h("h1", { class: "page-title" }, "Settings and setup"), h("p", { class: "lede" }, "How CloseDesk gets and reads your mail on this computer, and how it looks.")),
-        nav(),
-        main
-      )
+      h("div", { class: "page-inner set-layout" }, h("header", { class: "set-head" }, h("h1", { class: "page-title" }, "Settings")), nav(), main)
     );
     // A control changed and not saved yet keeps its section as it is when the page is drawn again.
     const touched = (event) => {
@@ -1490,25 +1619,25 @@ export function createSettings(ctx) {
     return node;
   }
 
-  // In the order of SECTIONS.
   const BUILDERS = {
-    "mail-in": mailIn,
     outlook,
-    schedule,
-    "cost-codes": costCodes,
+    "mail-in": mailIn,
     teaching,
-    sample,
-    appearance,
+    "cost-codes": costCodes,
     profile,
+    calendar: calendarSection,
+    model: modelSection,
+    appearance,
     timezone,
     backups,
     about,
+    schedule,
+    search,
+    vision: visionSection,
+    context,
+    sample,
     keys,
     classic,
-    model: modelSection,
-    context,
-    vision: visionSection,
-    search,
   };
 
   // The side list marks the section being read: the last one whose top is above a line a third of the way down
@@ -1517,12 +1646,31 @@ export function createSettings(ctx) {
     if (observer) observer.disconnect();
     const links = new Map($$(".set-nav-link", node).map((link) => [`set-${link.dataset.section}`, link]));
     const mark = (id) => {
-      for (const [key, link] of links) link.classList.toggle("on", key === id);
+      for (const [key, link] of links) {
+        link.classList.toggle("on", key === id);
+        if (key !== id || !link.offsetParent) continue;
+        // The side list scrolls by itself in a low window: the section being read stays in it.
+        const list = $(".set-nav", node).getBoundingClientRect();
+        const at = link.getBoundingClientRect();
+        if (at.bottom > list.bottom) $(".set-nav", node).scrollTop += at.bottom - list.bottom + 12;
+        else if (at.top < list.top) $(".set-nav", node).scrollTop -= list.top - at.top + 12;
+      }
     };
+    chosen = location.hash.slice(1);
+    $(".set-nav", node).addEventListener("click", (event) => {
+      const link = event.target.closest(".set-nav-link");
+      if (link) mark((chosen = `set-${link.dataset.section}`));
+    });
     const reading = () => {
       const line = window.innerHeight / 3;
       let id = "";
-      for (const sec of $$(".set-sec", node)) if (sec.getBoundingClientRect().top <= line) id = sec.id;
+      const shown = $$(".set-sec", node).filter((sec) => sec.getClientRects().length); // not those folded away
+      for (const sec of shown) if (sec.getBoundingClientRect().top <= line) id = sec.id;
+      // The one just chosen is marked while it is where the page brought it: at the top, though a short card there has
+      // the next one above the line too; or lower, near the end of the page, which can't bring it up to that line.
+      const at = shown.find((sec) => sec.id === chosen)?.getBoundingClientRect();
+      if (at && at.top >= 0 && at.top <= line) return chosen;
+      if (at && node.getBoundingClientRect().bottom <= window.innerHeight + 60 && at.top < window.innerHeight * 0.8 && at.bottom > 0) return chosen;
       return id || ($(".set-sec", node) || { id: "" }).id;
     };
     if (links.has(location.hash.slice(1))) mark(location.hash.slice(1)); // opened at a section (#set-outlook)
@@ -1556,5 +1704,5 @@ export function createSettings(ctx) {
     fill.style.width = now.total ? `${Math.round((100 * now.done) / now.total)}%` : "30%";
   }
 
-  return { open, goTo, redraw: () => draw(), job };
+  return { open, goTo, redraw: () => draw(), stand, job };
 }

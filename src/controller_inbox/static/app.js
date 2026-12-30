@@ -859,6 +859,8 @@
       const part = new DOMParser().parseFromString(html, "text/html").querySelector("#graph-sign-in");
       if (!part) return;
       clearInterval(watch);
+      // What is connected, at the top of the page and in the side bar, too.
+      for (const name of [".stand-list", ".stand-box"]) if ($(name, part.ownerDocument)) $(name).replaceWith($(name, part.ownerDocument));
       $("#graph-sign-in").replaceWith(part);
     }, 3000);
   }
@@ -2430,6 +2432,8 @@
           return openCodes();
         case "open-failed":
           return openFolder("/files-not-read/open");
+        case "print":
+          return window.print();
         case "open-drop-folder":
           return openFolder("/drop-folder/open");
         case "draft":

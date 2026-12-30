@@ -3,16 +3,17 @@
 import { h, icon, keepTabIn, replace } from "./dom.js";
 import { getJSON } from "./api.js";
 import { folded, hasWords, startsWords, typedWords } from "./lists.js";
+import { FINDABLE } from "./settings_names.js";
 
 const SHORTCUTS = [
-  ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
-  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["v", "All about the vendor"], ["z", "Undo the last one, then the one before"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
+  ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["PageDown", "Scroll the open email"], ["PageUp", "Scroll it back"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
+  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["r", "Draft a reply"], ["f", "Open its first file"], ["v", "All about the vendor"], ["z", "Undo the last one, then the one before"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
   ["Going", [["g t", "Today"], ["g m", "Calendar"], ["g i", "Important"], ["g n", "Informational"], ["g r", "Reference"], ["g a", "All mail"], ["g k", "Tasks"], ["g l", "Later"], ["g f", "Fraud check"], ["g c", "AP coding"], ["g b", "Bills to pay"], ["g e", "Month-end"], ["g d", "Digest"], ["g s", "Settings"]]],
   ["Calendar", [["d w m", "Day, week or month"], ["t", "Back to today"], ["← →", "Earlier or later"]]],
   ["Layout", [["[", "Collapse the side bar"], ["?", "This sheet"]]],
 ];
 
-export function createOverlays({ overlay, commands, about, localMail, ask, openMail, openVendor }) {
+export function createOverlays({ overlay, commands, about, localMail, ask, openMail, openVendor, openSetting }) {
   let mode = "";
   let returnFocus = null;
 
@@ -38,7 +39,7 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
   /* ---------- Palette ---------- */
 
   function palette(initial = "") {
-    const input = h("input", { type: "text", placeholder: "Jump to a folder, find an email, or ask a question", "aria-label": "Search or jump", autocomplete: "off", spellcheck: "false" });
+    const input = h("input", { type: "text", placeholder: "Find an email, a page or a setting, or ask a question", "aria-label": "Search or jump", autocomplete: "off", spellcheck: "false" });
     const list = h("ul", { class: "pal-list", role: "listbox", id: "pal-list" });
     input.setAttribute("aria-controls", "pal-list");
     const panel = h(
@@ -68,6 +69,10 @@ export function createOverlays({ overlay, commands, about, localMail, ask, openM
       if (own.length) out.push({ group: "This email" }, ...own);
       const cmds = commands().filter(asked);
       if (cmds.length) out.push({ group: "Go to and do" }, ...cmds.slice(0, words.length ? 6 : 12));
+      // A setting by its name or by what people call it; without words typed, Settings itself is on the list above.
+      const settings = words.length ? FINDABLE.filter(([, label, others]) => matches(folded(`${label} ${others} settings`), words)) : [];
+      const named = settings.map(([id, label]) => ({ label, hint: "Settings", icon: "settings", run: () => openSetting(id) }));
+      if (named.length) out.push({ group: "Settings" }, ...named.slice(0, 5));
       const seen = new Set();
       const mail = [];
       const later = []; // the words typed are only in the middle of others

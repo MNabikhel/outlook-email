@@ -58,6 +58,8 @@ CONSENT_KEY = "outlook_consent"
 CALENDAR_KEY = "outlook_calendar"
 CALENDAR_LAST_KEY = "outlook_calendar_last"
 CALENDAR_READ_KEY = "outlook_calendar_read"  # the days it was read for (``calendar_read``)
+# Why the calendar couldn't be read when last tried ({"at", "error"}), though the mail was: "" once it is read.
+CALENDAR_ERROR_KEY = "outlook_calendar_error"
 CALENDAR_EVERY = timedelta(minutes=60)
 
 INTERVALS = (5, 15, 30, 60)  # minutes between automatic syncs while CloseDesk is open
@@ -159,14 +161,15 @@ def connect(store: Store, *, calendar: bool, now: datetime | None = None) -> Non
     store.set_state(CONSENT_KEY, (now or datetime.now(timezone.utc)).isoformat(timespec="seconds"))
     store.set_state(AUTO_KEY, "1")
     store.set_state(CALENDAR_KEY, "1" if calendar else "0")
-    store.set_state(LAST_ERROR_KEY, "")  # a sync that ended after Disconnect isn't this connection's
+    for key in (LAST_ERROR_KEY, CALENDAR_ERROR_KEY):
+        store.set_state(key, "")  # a sync that ended after Disconnect isn't this connection's
 
 
 def disconnect(store: Store) -> None:
     """Stop reading Outlook. The mail copied stays; the meetings read from its calendar go (they would only go
     stale); connecting again asks again."""
     store.set_state(CONSENT_KEY, "revoked")
-    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
+    for key in (CALENDAR_KEY, CALENDAR_LAST_KEY, CALENDAR_READ_KEY, CALENDAR_ERROR_KEY, LAST_SYNC_KEY, READ_TO_KEY, ASK_AGAIN_KEY, LAST_ERROR_KEY, MISSING_KEY):
         store.set_state(key, "")
     store.set_state(AUTO_KEY, "0")
     store.forget_meetings("outlook")
@@ -180,11 +183,29 @@ def note_failure(store: Store, error: str, now: datetime | None = None, *, conn=
 
 def last_failure(store: Store) -> dict:
     """The last sync that didn't work, {"at", "error"}, or {} when the last one worked."""
+    return _failure(store, LAST_ERROR_KEY)
+
+
+def calendar_failure(store: Store) -> dict:
+    """Why Outlook's calendar couldn't be read in the last sync that tried, {"at", "error"}; {} once it is read. The mail
+    may well have been read all the same."""
+    return _failure(store, CALENDAR_ERROR_KEY)
+
+
+def _failure(store: Store, key: str) -> dict:
     try:
-        said = json.loads(store.get_state(LAST_ERROR_KEY) or "{}")
+        said = json.loads(store.get_state(key) or "{}")
     except ValueError:
         return {}
     return said if isinstance(said, dict) and said.get("error") else {}
+
+
+def _calendar_not_read(store: Store, report: dict, error: str, now: datetime) -> None:
+    report["failed"].append({"folder": "Calendar", "error": error[:300]})
+    with store.transaction() as conn:
+        if calendar_on(store, conn):  # else turned off while it was read: no trouble
+            stamp = now.astimezone(timezone.utc).isoformat()
+            store.set_state(CALENDAR_ERROR_KEY, json.dumps({"at": stamp, "error": error[:300]}), conn=conn)
 
 
 def missing(store: Store) -> list[dict]:
@@ -198,6 +219,7 @@ def missing(store: Store) -> list[dict]:
 
 def set_calendar(store: Store, on: bool) -> None:
     store.set_state(CALENDAR_KEY, "1" if on else "0")
+    store.set_state(CALENDAR_ERROR_KEY, "")
     if not on:
         store.set_state(CALENDAR_LAST_KEY, "")
         store.set_state(CALENDAR_READ_KEY, "")
@@ -519,12 +541,12 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         except OutlookError as exc:
             if gone(exc):
                 return _outlook_gone(store, report, now)
-            report["failed"].append({"folder": "Calendar", "error": str(exc)[:300]})
+            _calendar_not_read(store, report, str(exc), now)
         except Exception as exc:  # the calendar never undoes a mail sync that worked
             if gone(exc):
                 return _outlook_gone(store, report, now)
             log.warning("Couldn't read Outlook's calendar", exc_info=True)
-            report["failed"].append({"folder": "Calendar", "error": trouble("Outlook's calendar couldn't be read just now", exc)[:300]})
+            _calendar_not_read(store, report, trouble("Outlook's calendar couldn't be read just now", exc), now)
     stamp = now.astimezone(timezone.utc).isoformat()
     with store.transaction() as conn:
         if not _connected(store, conn):
@@ -628,6 +650,7 @@ def sync_calendar(store: Store, session, *, now: datetime | None = None) -> int:
         since = start.astimezone(timezone.utc).isoformat(timespec="seconds")
         kept = store.replace_meetings("outlook", meetings, start=since, end=upto, conn=conn)
         store.set_state(CALENDAR_LAST_KEY, now.astimezone(timezone.utc).isoformat(), conn=conn)
+        store.set_state(CALENDAR_ERROR_KEY, "", conn=conn)
         said = {key: getattr(reached, key).astimezone(timezone.utc).isoformat() for key in ("start", "end", "at")}
         store.set_state(CALENDAR_READ_KEY, json.dumps(said | {"whole": whole}), conn=conn)
     return kept
