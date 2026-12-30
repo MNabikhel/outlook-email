@@ -4911,8 +4911,10 @@ _SERVER_FAILED = when_used(r"Server error|\[Errno|\[WinError|Server disconnected
 _LIKE = "LIKE ? ESCAPE '\\'"
 # Mail the fraud check let through, or that the user said wasn't fraud (for sender and domain history).
 _NOT_FLAGGED = (
+    # What nearly all mail has is told at once, without looking for each of the four in it.
+    """(flags IN ('[]', '["needs_model"]', '["asks_you"]', '["month_end"]') OR """
     f"(COALESCE(flags, '') {_LIKE} OR (COALESCE(flags, '') NOT {_LIKE} AND COALESCE(flags, '') NOT {_LIKE}"
-    f" AND COALESCE(flags, '') NOT {_LIKE}))"
+    f" AND COALESCE(flags, '') NOT {_LIKE})))"
 )
 # Most urgent first; the text values would sort alphabetically (critical, high, low, medium).
 _PRIORITY_ORDER = "CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END"
