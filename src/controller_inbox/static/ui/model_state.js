@@ -15,10 +15,10 @@ const GIVE_UP_DOING_MS = 30000;
 
 const RUNNING = ["ready", "elsewhere"];
 const GETTING_READY = ["starting", "loading", "downloading"];
-const NOT_RUNNING = ["off", "not_installed", "never_opened", "closed", "no_model"];
+const NOT_RUNNING = ["off", "not_installed", "never_opened", "closed", "no_model", "paused", "away"]; // the last two: ``known``
 const STOPPED = ["blocked", "failed"];
 // What the page can ask for itself; any other button leads to Settings.
-const CAN_DO = ["start", "download", "stop_download", "again"];
+const CAN_DO = ["start", "download", "stop_download", "again", "get"];
 
 const is = (kind, now) => Boolean(now) && kind.includes(now.state);
 export const gettingReady = (now) => is(GETTING_READY, now);
@@ -31,6 +31,8 @@ export function modelLine(now, { percent = true } = {}) {
   if (now.state === "elsewhere") return "Ready. The model is on another computer: mail text is sent there.";
   if (now.state === "downloading") return `The local model is being downloaded${far}. You can ask now.`;
   if (gettingReady(now)) return `The local model is getting ready${far}. You can ask now.`;
+  if (now.state === "paused") return `The download of the local model is paused${far}. Looking things up works.`;
+  if (now.state === "away") return "The computer with the model isn't answering. Looking things up works.";
   if (is(NOT_RUNNING, now)) return "No local model running. Looking things up works.";
   if (is(STOPPED, now)) return "The local model has stopped. Looking things up works.";
   if (now.state === "unanswered") return "CloseDesk isn't answering.";
@@ -99,7 +101,14 @@ export function watchModel({ changed, open, waits }) {
     changed();
   }
 
-  const known = (got) => (got && typeof got.state === "string" ? got : { state: "unknown" });
+  /** CloseDesk's answer, with a word of its own for two cases it says in others: a download that stands still until
+      its button is pressed, and a model on another computer that doesn't answer (it names no model then). */
+  function known(got) {
+    if (!got || typeof got.state !== "string") return { state: "unknown" };
+    if (got.state === "downloading" && got.action && got.action.id === "download") return { ...got, state: "paused" };
+    if (got.state === "elsewhere" && !got.model) return { ...got, state: "away" };
+    return got;
+  }
 
   function again() {
     clearTimeout(timer);
@@ -147,11 +156,12 @@ export function watchModel({ changed, open, waits }) {
     doing = true;
     problem = "";
     changed();
+    const offered = now && now.suggested && now.suggested.name; // a yes is to the model the page showed
     const stop = new AbortController();
     const late = setTimeout(() => stop.abort(), GIVE_UP_DOING_MS);
     let failed = "";
     try {
-      set(known(await postJSON(ADDRESS, { do: id }, { signal: stop.signal })));
+      set(known(await postJSON(ADDRESS, id === "download" && offered ? { do: id, name: offered } : { do: id }, { signal: stop.signal })));
     } catch (error) {
       if (unanswered(error)) set({ state: "unanswered" });
       failed = unanswered(error) ? "That didn't reach CloseDesk. Try again once it answers." : inSentence(error, (why) => `That didn't work: ${why}`);

@@ -206,6 +206,8 @@ def _waits(page, later, question, token="t1"):
     (OFF, "No local model running. Looking things up works.", "", "no local model running"),
     ({**OFF, "state": "no_model"}, "No local model running. Looking things up works.", "", "no local model running"),
     ({**OFF, "state": "failed"}, "The local model has stopped. Looking things up works.", "", "the local model has stopped"),
+    # Set to another computer, which doesn't answer: no model is named, and it isn't ready.
+    ({**OFF, "state": "elsewhere"}, "The computer with the model isn't answering. Looking things up works.", "", "no local model running"),
 ])
 def test_the_line_and_the_dot_say_the_same(page, later, model, line, dot, title):
     later.model = model
@@ -628,3 +630,17 @@ def test_a_look_asked_for_while_one_is_on_its_way_is_not_answered_by_the_older_o
         held[0].fulfill(json=READY)
         # At once, not with the page's next look around.
         page.wait_for_function("() => document.querySelector('.chat-model .model-line').textContent.startsWith('No local model')", timeout=4000)
+
+
+def test_a_paused_download_is_not_said_to_go_on_and_its_model_is_named_when_it_is_asked_for(page, later):
+    """CloseDesk says it with the state "downloading" and the button to go on."""
+    later.model = {**LOADING, "state": "downloading", "model": "", "action": {"id": "download", "label": "Go on with it"}, "suggested": {"name": "small-instruct", "gb": 2.1}}
+    later.after = {**LOADING, "state": "downloading"}
+    sent = []
+    page.on("request", lambda request: sent.append(request.post_data_json) if request.method == "POST" and request.url.endswith("/api/setup/model") else None)
+    with serving(later) as base:
+        _open(page, base)
+        _line(page, "The download of the local model is paused (42%). Looking things up works.")
+        page.click(".chat-model button:has-text('Go on with it')")
+        _line(page, "The local model is being downloaded (42%). You can ask now.")
+    assert sent == [{"do": "download", "name": "small-instruct"}]

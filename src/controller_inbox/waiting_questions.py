@@ -37,8 +37,8 @@ NOT_RUNNING = "The local model isn't running, so this is a straight lookup."
 # says how the model is, with its button, an answer starts with what was found.
 _SAID_ABOVE = (
     f"{NOT_RUNNING} ", NOT_RUNNING,
-    "\nStart LM Studio's server for written answers; Settings shows the model status.",
-    " Start LM Studio's server and I'll write full answers.",
+    "\nFor a written answer the local model has to run: the line at the top of this chat says how it stands.",
+    " With a local model I write fuller answers: the line at the top of this chat says how it stands.",
 )
 
 # Asked for something written, which a list of what was found doesn't answer.

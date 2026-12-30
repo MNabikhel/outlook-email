@@ -691,8 +691,8 @@ HELP_TEXT = (
     "- **Add mail:** in Outlook, drag emails into the `inbox/incoming` folder, then click **Process new mail**.\n"
     "- **Classic Outlook on Windows:** Settings → Sync inbox → **Connect to Outlook**, and CloseDesk copies your mail "
     "by itself. It only reads Outlook.\n"
-    "- **Local model (optional):** open LM Studio, load a small instruct model, and start its server "
-    "(Developer tab → Start). CloseDesk finds it on its own; Settings shows the status.\n"
+    "- **Local model (optional):** the line at the top of this chat says how it stands, and has a button when "
+    "it needs something from you; so does Settings → **Local model**.\n"
     "- **No model?** Everything still works: mail is sorted, summarized, and the digest is written.\n"
     "- **Inbox type:** Settings → *What kind of inbox is this?* (General or Finance).\n"
     "- **Backup:** Settings → Backups → **Back up now**.\n"
@@ -2604,7 +2604,7 @@ def offline_answer(
     if not found and not about_today and not keywords(question):
         return (
             "Hi! I can find mail and walk you through today. Try *what's urgent today*, a person's name, "
-            "or an invoice number." + ("" if model_failed else " Start LM Studio's server and I'll write full answers.")
+            "or an invoice number." + ("" if model_failed else " With a local model I write fuller answers: the line at the top of this chat says how it stands.")
         )
     if calendar_empty and not found:
         return calendar_empty
@@ -2664,7 +2664,7 @@ def offline_answer(
             lines += count.lines()
         return "\n".join(lines)
     # A model that failed runs: the note above the answer says what went wrong.
-    start = "" if model_failed else "\nStart LM Studio's server for written answers; Settings shows the model status."
+    start = "" if model_failed else "\nFor a written answer the local model has to run: the line at the top of this chat says how it stands."
     if beside:
         return f"{note} {beside}\nNo email was found about that either: try a person's name, a company, or an invoice number."
     return f"I couldn't find emails about that. Try a person's name, a company, or an invoice number.{start}"

@@ -1293,7 +1293,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     def model_state() -> str:
         """How the local model is, as GET /api/setup/model says; "" when nothing here knows."""
-        find = getattr(app.state, "model_setup", None)
+        find = getattr(app.state, "model_setup", None) or getattr(getattr(app.state, "model_ready", None), "view", None)
         try:
             return str((find() or {}).get("state") or "") if find else ""
         except Exception as exc:
