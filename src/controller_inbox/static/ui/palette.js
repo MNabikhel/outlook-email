@@ -6,8 +6,8 @@ import { folded, hasWords, startsWords, typedWords } from "./lists.js";
 import { FINDABLE } from "./settings_names.js";
 
 const SHORTCUTS = [
-  ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
-  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["v", "All about the vendor"], ["z", "Undo the last one, then the one before"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
+  ["Moving", [["j", "Next in the list"], ["k", "Previous in the list"], ["Enter", "Open the selected email"], ["PageDown", "Scroll the open email"], ["PageUp", "Scroll it back"], ["u", "Back to the list"], ["Esc", "Close what's open"]]],
+  ["Acting", [["e", "Mark done or review a payment warning"], ["l", "Put away until later"], ["r", "Draft a reply"], ["f", "Open its first file"], ["v", "All about the vendor"], ["z", "Undo the last one, then the one before"], ["c", "Show or hide Ask CloseDesk"], ["/", "Search"], ["Ctrl K", "Jump, find or ask"]]],
   ["Going", [["g t", "Today"], ["g m", "Calendar"], ["g i", "Important"], ["g n", "Informational"], ["g r", "Reference"], ["g a", "All mail"], ["g k", "Tasks"], ["g l", "Later"], ["g f", "Fraud check"], ["g c", "AP coding"], ["g b", "Bills to pay"], ["g e", "Month-end"], ["g d", "Digest"], ["g s", "Settings"]]],
   ["Calendar", [["d w m", "Day, week or month"], ["t", "Back to today"], ["← →", "Earlier or later"]]],
   ["Layout", [["[", "Collapse the side bar"], ["?", "This sheet"]]],
