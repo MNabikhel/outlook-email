@@ -802,3 +802,11 @@ def test_your_verdict_on_an_email_that_fails_is_taken(store: Store, settings: Se
     fraud.record_fraud_verdict(store, settings, "odd", verdict="fraud", scope=scope, now=NOW)
     assert set(store.held_ids()) == {"odd"} and bills.board(store, settings, TODAY)["totals"] == []
     assert "Code and enter" not in client.get("/api/tasks").text
+
+
+def test_your_verdict_counts_for_an_email_stored_before_the_fraud_check(store: Store, settings: Settings, monkeypatch):
+    _came(store, settings, "odd", "Invoice AB-1", "ar@harborsteel.example", _invoice("AB-1", "$1,200.00"))
+    monkeypatch.setattr(store, "fraud_check", lambda email_id: None)
+    monkeypatch.setattr(fraud, "assess_email", lambda *args, **kwargs: 1 / 0)
+    fraud.record_fraud_verdict(store, settings, "odd", verdict="fraud", scope="email", now=NOW)
+    assert set(store.held_ids()) == {"odd"} and bills.board(store, settings, TODAY)["totals"] == []

@@ -1068,18 +1068,22 @@ def _by_heading(text: str, received: date) -> tuple[tuple[ExtractedFields, str],
     return tuple(found)
 
 
-# The line over the number of the invoice this one was made in place of.
-_IN_PLACE_OF = when_used(r"(?i)\b(?:replac|supersed|correct|cancel|void|amend)\w{0,12}\b")
+# The line over the number of an invoice this one only names: made in its place, a copy of it, or paid before.
+_IN_PLACE_OF = when_used(
+    r"(?i)\b(?:(?:replac|supersed|correct|cancel|void|amend|revis|duplicat|referenc|reissu)\w{0,12}|cop(?:y|ies)|original|(?:previous\w{0,2}|prior|earlier)(?!\s+balance)|related|already|paid|same\s+as)\b")
+_A_SUM = when_used(r"\d[.,]\d\d(?!\d)")
 
 
 def _two_alike(found: list[tuple[ExtractedFields, str]], received: date) -> bool:
     """Whether these are two bills for the same sum, as one month's rent and the next's: the second has a day of its own, and
-    isn't only named as the one the first was made in place of."""
+    isn't only named by the first, as the one it revises or repeats."""
     if len(found) != 2 or found[0][0].payable != found[1][0].payable:
         return False
     (_first, before), (second, words) = found
     over = before.rstrip().rpartition("\n")[2]
-    return invoice_date(words, received, second.invoice_numbers[0]) is not None and not (len(over) <= 80 and _IN_PLACE_OF.search(over))
+    # Not a line of figures ("Less credit: $0.00"), nor one printed over each of them ("ORIGINAL").
+    names_it = len(over) <= 80 and _IN_PLACE_OF.search(over) and not _A_SUM.search(over) and [line.strip() for line in before.splitlines()].count(over.strip()) == 1
+    return invoice_date(words, received, second.invoice_numbers[0]) is not None and not names_it
 
 
 def _backs_up(first: ExtractedFields, amounts: list[float | None]) -> bool:

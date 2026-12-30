@@ -445,7 +445,7 @@ def mark_paying(
         raise Invalid(notice="bill-marked" if marked_fraud(email.flags) else "bill-held")
     if state == "hold" and note_id and bill == "all":  # every bill the colleague's email may be about
         ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
-        if ask is None or not ask["all"]:
+        if ask is None or not ask["all"] or ask["unread"]:
             raise Invalid(notice="bill-asked")
         for one in ask["all"]:
             store.add_pay_mark(one["id"], one["key"], "hold", who=email.sender_name or email.sender_email, address=email.sender_email.lower(), said_on=ask["day"], reason=ask["words"][:300], note_id=note_id)
@@ -463,7 +463,7 @@ def mark_paying(
     if note_id:
         ask = next((one for one in bills.board(store, settings, today)["asks"] if one["id"] == note_id), None)
         note = store.get_email(note_id)
-        if state != "hold" or ask is None or note is None:
+        if state != "hold" or ask is None or ask["unread"] or note is None:  # words that couldn't be read hold nothing
             raise Invalid(notice="bill-asked")
         who, address, reason, said_on = note.sender_name or note.sender_email, note.sender_email.lower(), ask["words"][:300], ask["day"]
     elif state == "ok":

@@ -13,7 +13,7 @@ from controller_inbox.documents import extract_document
 from controller_inbox.extract import extract_fields
 from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.store import Store
-from tests.pdffactory import Text, build_pdf
+from pdffactory import Text, build_pdf
 
 TODAY = date(2026, 12, 22)
 NOW = datetime(2026, 12, 22, 14, tzinfo=timezone.utc)
@@ -124,6 +124,23 @@ def test_a_second_invoice_whose_figures_happen_to_subtract_is_still_a_bill(store
 
 def test_two_invoices_for_the_same_sum_are_two_bills(store: Store, settings: Settings):
     text = "Acme Co\nINVOICE 5120\nDate: 12/01/2026\nRent: $1,000.00\nTotal due: $1,000.00\nINVOICE 5121\nDate: 12/08/2026\nRent: $1,000.00\nTotal due: $1,000.00"
+    _put(settings, "both", "Invoices", "Please see the attached.", files=(("both.txt", ("text", "plain"), text.encode()),))
+    ingest_folder(store, settings, now=NOW)
+    assert {bill["invoice"]: bill["amount"] for bill in _shown(store, settings)} == {"5120": 1000.0, "5121": 1000.0}
+
+
+@pytest.mark.parametrize("over", ["Revised from", "Duplicate of", "Copy of original invoice", "Previous invoice:", "Reference:", "Paid:"])
+def test_an_invoice_that_one_only_names_is_no_second_bill_for_the_same_sum(store: Store, settings: Settings, over: str):
+    text = f"Acme Co\nINVOICE HS-71001\nDate: 12/01/2026\nTotal due: $1,250.00\n{over}\nINVOICE HS-71002\nDate: 12/01/2026\nTotal: $1,250.00"
+    _put(settings, "one", "Invoice HS-71001", "Please see the attached.", files=(("one.txt", ("text", "plain"), text.encode()),))
+    ingest_folder(store, settings, now=NOW)
+    assert sum(bill["amount"] or 0 for bill in _shown(store, settings)) <= 1250.0
+
+
+@pytest.mark.parametrize("over", ["Credits:", "Previous balance:", "Paid to date: $0.00", "ORIGINAL"])
+def test_a_line_that_ends_or_heads_each_invoice_hides_none(store: Store, settings: Settings, over: str):
+    head = "ORIGINAL\n" if over == "ORIGINAL" else ""
+    text = f"Acme Co\n{head}INVOICE 5120\nDate: 12/01/2026\nTotal due: $1,000.00\n{over}\nINVOICE 5121\nDate: 12/08/2026\nTotal due: $1,000.00"
     _put(settings, "both", "Invoices", "Please see the attached.", files=(("both.txt", ("text", "plain"), text.encode()),))
     ingest_folder(store, settings, now=NOW)
     assert {bill["invoice"]: bill["amount"] for bill in _shown(store, settings)} == {"5120": 1000.0, "5121": 1000.0}

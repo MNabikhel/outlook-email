@@ -445,7 +445,8 @@ const discountsSaid = (data) => (data.discounts.line ? h("p", { class: "bills-di
 /** "Which bill is this about?": a colleague asked to hold something, and it isn't clear which bill. ``pay`` saves the
     answer. */
 function askWhich(data, pay) {
-  if (!data.asks.length) return null;
+  const asked = data.asks.filter((ask) => !ask.unread);
+  if (!asked.length) return null;
   const open = data.groups.flatMap((group) => group.bills);
   const one = (ask) => {
     const hold = (id, key) => pay({ id, bill: key, state: "hold", note: ask.id });
@@ -481,8 +482,29 @@ function askWhich(data, pay) {
     { class: "card card-ask" },
     h("h2", { class: "rd-h" }, "Which bill is this about?"),
     h("p", { class: "muted small" }, "A colleague asked to hold a payment. The bill you choose is put on hold with their words."),
-    data.asks.slice(0, 3).map(one),
-    data.asks.length > 3 ? h("p", { class: "muted small" }, `${data.asks.length - 3} more after these.`) : null
+    asked.slice(0, 3).map(one),
+    asked.length > 3 ? h("p", { class: "muted small" }, `${asked.length - 3} more after these.`) : null
+  );
+}
+
+/** Colleagues' emails whose words couldn't be gone through: one may ask to hold a payment, so each is there to open. */
+function askUnread(data, pay) {
+  const unread = data.asks.filter((ask) => ask.unread);
+  if (!unread.length) return null;
+  return h(
+    "section",
+    { class: "card card-ask" },
+    h("h2", { class: "rd-h" }, "Colleagues' emails CloseDesk couldn't go through"),
+    h("p", { class: "muted small" }, "One of them may ask to hold a payment. Open each to see; a bill it is about can be put on hold in its own row."),
+    unread.slice(0, 3).map((ask) =>
+      h(
+        "div",
+        { class: "ask-which" },
+        h("p", null, `${ask.who}, ${ask.day_label} `, h("a", { href: `/app/mail/${enc(ask.id)}?in=bills`, dataset: { nav: "", focus: "said" } }, "Open the email")),
+        h("div", { class: "row-actions" }, h("button", { type: "button", class: "btn btn-sm btn-quiet", onclick: () => pay({ id: ask.id, state: "not" }) }, "It holds no payment"))
+      )
+    ),
+    unread.length > 3 ? h("p", { class: "muted small" }, `${unread.length - 3} more after these.`) : null
   );
 }
 
@@ -539,7 +561,7 @@ function retainageHeld(data) {
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), askUnread(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -562,6 +584,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
       billWeeks(data, show),
       notes,
       askWhich(data, pay),
+      askUnread(data, pay),
       data.held.length
         ? h(
             "section",

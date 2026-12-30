@@ -2294,7 +2294,11 @@ def record_fraud_verdict(
     taught_held = verdict == "safe" and (store.email_correction(email.id) or {}).get("corrected_category") == "payment_instruction_change"
     before = store.fraud_check(email.id)
     ctx = trust_context(store, settings)
-    signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
+    try:
+        signals = before["signals"] if before else assess_email(store, ctx, email).signal_dicts()
+    except Exception as exc:  # noqa: BLE001 - what you say of it counts, though its words can't be gone through
+        trouble.in_one_email(email.id, exc)
+        signals = []
 
     keep, drop = ("fraud_cleared", "fraud_confirmed") if verdict == "safe" else ("fraud_confirmed", "fraud_cleared")
     also = []
