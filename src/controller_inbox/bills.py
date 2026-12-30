@@ -110,6 +110,7 @@ _CORRECTED = when_used(
     r"|\b(?:replaces|supersedes)\s+(?:(?:no\.?|\#)\s{0,3})?(?!(?:po|so|wo)-?\d)[a-z]{0,4}-?\d{3}|\b(?:replaces|supersedes|in\s+place\s+of|to\s+replace)\s+(?:the\s+|our\s+|your\s+)?(?:\w{1,20}\s+){0,2}?(?:invoice|bill|one|copy|version)\b",
     re.I,
 )
+_SAYS_CORRECTED = when_used(r"corrected|revised|amended", re.I)
 # One that is asked for, promised or ruled out: "if you need a corrected invoice", "this is not a corrected invoice".
 _NOT_YET = when_used(r"\b(?:if|when|once|unless|until|not|never|no|need\w*|request\w*|require\w*|will|would|can|could|should|may|ask\w*|wait\w*|any)\b|n't\b|\?", re.I)
 _RETAINAGE = when_used(r"\b(?:retainage|retention)\b", re.I)
@@ -1041,6 +1042,8 @@ def _presents(sentence: str, number: str) -> bool:
     """Whether a sentence puts this invoice forward as the corrected one by its number alone: "Corrected TC-101",
     "Here is the revised TC-101", "corrected TC-101 attached", and nothing more. One that goes on ("... attached was sent
     in error", "... schedule for the second draw") may say anything of it, and takes no bill off the total."""
+    if not _SAYS_CORRECTED.search(sentence):
+        return False  # nearly every sentence: no pattern is made for them
     named = rf"(?:corrected|revised|amended)\s+(?:#\s?)?(?:{cancelled.pattern(number).pattern})"
     opening = r"\W*(?:(?:hi|hello|hey)\b[^,.!?\n]{0,30},\s*)?(?:(?:attached\s+is|here\s+is|here['\u2019]s)\s+(?:(?:the|a|an|our|your)\s+)?)?"
     return bool(re.fullmatch(rf"{opening}{named}(?:\s+(?:is\s+)?attached)?(?:,?\s+(?:thanks|thank\s+you))?[\s.!)]*", sentence, re.I))

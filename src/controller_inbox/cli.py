@@ -1202,11 +1202,12 @@ def _link_stored_mail(settings: Settings, store: Store, job=None, settle: float 
         calendar_events.catch_up_invites(store, settings)
     except Exception:
         log.warning("Couldn't read the stored invitations yet", exc_info=True)
-    from controller_inbox import month_end, services, vendor_page
+    from controller_inbox import month_end, services, usual, vendor_page
 
     time.sleep(settle)
     month_end.ready(store, settings, services.board_day(store, settings))  # so the page opens at once the first time too
     vendor_page.index(store, settings)  # and the first email opened has its links to hand
+    usual.ready(store, settings, services.board_day(store, settings))  # and Bills to pay what each vendor usually charges
     from controller_inbox import patterns
 
     patterns.make_ready()  # and the first question asked isn't kept waiting on them

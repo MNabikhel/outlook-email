@@ -10,7 +10,7 @@ import time
 import pytest
 from test_statements import NOW, TODAY, _earlier, _invoice, _mail, _sent, _statement, _task
 
-from controller_inbox import cli, month_end, on_hold, overnight, patterns, services, statements, vendor_page, web_api
+from controller_inbox import cli, month_end, on_hold, overnight, patterns, services, statements, usual, vendor_page, web_api
 
 
 @pytest.fixture(autouse=True)
@@ -161,9 +161,10 @@ def test_month_end_is_worked_out_after_the_first_page_has_had_its_turn(store, se
     monkeypatch.setattr(cli.time, "sleep", lambda seconds: order.append(("wait", seconds)))
     monkeypatch.setattr(month_end, "ready", lambda *_a: order.append(("month-end",)))
     monkeypatch.setattr(vendor_page, "index", lambda *_a: order.append(("vendors",)))
+    monkeypatch.setattr(usual, "ready", lambda *_a: order.append(("usual bills",)))
     monkeypatch.setattr(patterns, "make_ready", lambda: None)  # it rests between patterns: not this test's waits
     cli._link_stored_mail(settings, store, settle=cli.FIRST_PAGE_FIRST)
-    assert order == [("wait", cli.FIRST_PAGE_FIRST), ("month-end",), ("vendors",)]
+    assert order == [("wait", cli.FIRST_PAGE_FIRST), ("month-end",), ("vendors",), ("usual bills",)]
     assert cli.FIRST_PAGE_FIRST >= 8
 
 
@@ -190,6 +191,7 @@ def test_process_new_mail_is_done_before_month_end_is_worked_out(store, settings
     monkeypatch.setattr(overnight, "run_overnight", lambda *_a, **how: asked.update(how) or {})
     monkeypatch.setattr(services.threading, "Timer", Timer)
     monkeypatch.setattr(month_end, "ready", lambda *_a: ready.append(1))
+    monkeypatch.setattr(usual, "ready", lambda *_a: ready.append("usual bills"))
     assert services.start_processing(store, settings, Job()) == "processing"
     assert asked["page_ahead"] is False and not ready
     monkeypatch.setattr(vendor_page, "index", lambda *_a: ready.append("links"))
@@ -197,7 +199,7 @@ def test_process_new_mail_is_done_before_month_end_is_worked_out(store, settings
     assert (links_after, seconds) == (services.LINKS_AFTER, services.MONTH_END_AFTER)
     links()
     work()
-    assert ready == ["links", 1]
+    assert ready == ["links", 1, "usual bills"]
 
 
 def test_what_the_first_question_needs_is_made_ready_after_the_start(store, settings, monkeypatch):

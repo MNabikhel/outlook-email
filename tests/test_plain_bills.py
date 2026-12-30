@@ -54,6 +54,8 @@ BILLS = {
     "pest": ("Quarterly spray", "We treated the warehouse today. Balance $118.00. Please remit within 30 days.\n\nVarga Pest", 118, "2026-10-22"),
     "insurance": ("Policy CP-20118: second installment", "Dear policyholder,\n\nYour second installment of $1,884.50 is due on October 12, 2026. Please mail payment with your policy number.\n\nTallgrass Mutual", 1884.5, "2026-10-12"),
     "dunning": ("Your account is past due", "Our records show a past due balance of $912.40 on your account. Please send payment today to avoid a hold.\n\nCredit dept, Orrin Supply", 912.4, None),
+    "freight, and an offer under it": ("Freight charges", "Linehaul and fuel\nPlease pay this amount: $813.13\nTerms: 15 days\n\nRefer a friend and you both get $50 off.", 813.13, "2026-10-07"),
+    "premium, said in the subject": ("Your premium is due", "Policy CP-2281\nMinimum due: $612.00\nDue date: October 12, 2026\n\nTallgrass Mutual", 612, "2026-10-12"),
     "freight": ("Freight charges, pro 55-20913", "Line haul 780.00\nFuel surcharge 117.00\nLiftgate 65.00\nTotal due 962.00\n\nRemit to: Orrin Freight, PO Box 9", 962, None),
     "column": ("Sept mowing", "Pat, here's what I have for you this month:\n\nMain office, 4 cuts      220.00\nYard, 4 cuts             160.00\nEdging                    45.00\n                         425.00\n\nCheck or Venmo is fine.\n\nLou", 425, None),
     "bare numbers": ("two loads", "gravel 12 ton       300\ndelivery             75\ntotal 375\n\ncan you mail me a check when you get a chance\n\nlou", 375, None),

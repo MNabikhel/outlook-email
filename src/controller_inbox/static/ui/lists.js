@@ -196,7 +196,7 @@ export function listSpec(key) {
           emailId: d.id,
           kind: "bill",
           data: d,
-          text: folded(`${d.vendor} ${d.who} ${d.billed_to} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.po_label || ""} ${d.pay_app || ""} ${d.file || ""} ${d.amount_label} ${d.due_label || ""} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")}`),
+          text: folded(`${d.vendor} ${d.who} ${d.billed_to} ${d.vendor_email} ${d.subject} ${d.invoice} ${d.po} ${d.po_label || ""} ${d.pay_app || ""} ${d.file || ""} ${d.amount_label} ${d.due_label || ""} ${d.codes.join(" ")} ${d.said.map((one) => `${one.who} ${one.words}`).join(" ")} ${d.unusual ? d.unusual.line : ""}`),
         })),
       title: () => "Bills to pay",
     };
@@ -417,6 +417,11 @@ const saidLine = (one) =>
 const discountLine = (one) =>
   h("div", { class: "bill-discount" }, h("b", null, one.line), h("small", null, `${one.how}. The bill says: “${one.quote}”`));
 
+/** An amount well away from what the vendor billed before (usual.py): a note, so it looks like the rest of the row. The
+    bills it goes by are in its title here, and listed with links on the email. */
+const usualLine = (one) =>
+  h("div", { class: "bill-usual", title: [...one.earlier.map((bill) => [bill.day_label, bill.number, bill.amount_label].filter(Boolean).join("  ")), one.more ? `and ${one.more} more` : ""].filter(Boolean).join("\n") }, one.line);
+
 function billRow(d) {
   const late = d.due && (d.group === "overdue" || d.group === "old");
   return [
@@ -435,6 +440,7 @@ function billRow(d) {
     d.billed_to ? h("div", { class: "item-snip" }, `Billed to ${d.billed_to}`) : null,
     [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
     d.discount ? discountLine(d.discount) : null,
+    d.unusual ? usualLine(d.unusual) : null,
     d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length
       ? h(
           "div",

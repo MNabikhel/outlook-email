@@ -31,8 +31,8 @@
   {% include "_mail_tools.html" %}
   </div>
 
-  {# A hold, an OK or a credit is seen before the bill is worked on; with none, the card only offers to add one. #}
-  {% set wrote = namespace(any=false) %}{% for bill in paying %}{% if bill.said or bill.hold or bill.ok or bill.wrote or bill.credit %}{% set wrote.any = true %}{% endif %}{% endfor %}
+  {# A hold, an OK, a credit or an unusual amount is seen before the bill is worked on; with none, the card only offers to add one. #}
+  {% set wrote = namespace(any=false) %}{% for bill in paying %}{% if bill.unusual or bill.said or bill.hold or bill.ok or bill.wrote or bill.credit %}{% set wrote.any = true %}{% endif %}{% endfor %}
   {% for app in pay_apps %}{% include "_pay_app.html" %}{% endfor %}
   {% if wrote.any %}{% include "_paying_panel.html" %}{% endif %}
   <section class="panel">

@@ -594,8 +594,8 @@ def no_bill_yet(own: str) -> bool:
     return bool(_AUDITORS.search(text)) or not _NAMES_A_BILL.search(text)
 
 
-# "Balance: $145.00" on a line of its own: a bill's, also over "leave us a review".
-_SUM_LINE = when_used(r"^[^\S\n]*(?:total\s+)?(?:balance|(?:amount|balance|total)\s+due)\b[^:\n$]{0,20}:[^\S\n]*\$\s?\d", re.IGNORECASE | re.MULTILINE)
+# "Balance: $145.00" on a line of its own, "Please pay this amount: $813.13": a bill's, also over "leave us a review".
+_SUM_LINE = when_used(r"^[^\S\n]*(?:please\s+pay\s+this\s+amount|(?:total\s+)?balance|(?:total\s+)?(?:amount|balance|total)\s+due)\b[^:\n$]{0,20}:[^\S\n]*\$\s?\d", re.IGNORECASE | re.MULTILINE)
 
 
 # "The deposit is paid, the balance of X is due": what is paid is the deposit, and the balance is still a bill.
@@ -636,6 +636,8 @@ def of_mail(subject: str, own: str, *, asked: bool = False, as_of: date | None =
     amount, how = amount_said(text)
     if amount is None and re.search(r"\$\s?\d", subject):
         amount, how = amount_said(subject)
+    if amount is None and _A_PREMIUM.search(subject):
+        amount, how = amount_said(f"{subject}\n{text}")  # "Your premium is due", over "Minimum due: $612.00"
     if amount is None or (how == "only" and _YOUR_CHOICE.search(said) and not _WORK_DONE.search(text)) or not (asked or _wants_paying(text, how)):
         return None
     return PlainBill(amount, reminds(subject, own))

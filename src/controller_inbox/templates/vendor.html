@@ -48,6 +48,25 @@
   {% endif %}
   <p><a href="/bills">Bills to pay</a></p>
 </section>
+{% if v.charged %}
+{# One bar a bill, from zero. The list below it says every day and amount, for whoever can't see the bars or read them off. #}
+{% set odd = v.charged.points | selectattr("unusual") | list %}
+<section class="panel" aria-labelledby="v-charged">
+  <h3 id="v-charged">What they charged</h3>
+  <p>{{ v.charged.line }}</p>
+  <div class="charged" role="img" aria-label="A bar for each bill, the first on the left. The list below has every day and amount." style="max-width: {{ v.charged.points | length * 40 }}px">
+    <span class="charged-top">{{ v.charged.top_label }}</span>
+    <div class="charged-bars">{% for one in v.charged.points %}<div title="{{ one.day_label }}  {{ one.number }}  {{ one.amount_label }}"><i{% if one.unusual %} class="odd"{% endif %} style="height: {{ (100 * one.amount / v.charged.top) | round(2) }}%"></i></div>{% endfor %}</div>
+    <div class="charged-days"><span>{{ v.charged.points[0].day_label }}</span><span>{{ v.charged.points[-1].day_label }}</span></div>
+  </div>
+  {% if odd %}<p class="charged-odd">Striped: well away from the bills before it.</p>{% endif %}
+  {% if v.charged.other_currency %}<p class="muted">Bills in another currency aren't drawn.</p>{% endif %}
+  <details>
+    <summary>Each bill, with its day and amount</summary>
+    <ul class="vendor-earlier">{% for one in v.charged.points | reverse %}<li><span>{{ one.day_label }}</span> {{ mail(one.id, one.number or "No number") }} <b>{{ one.amount_label }}</b>{% if one.unusual %} <span class="muted">well away from the bills before it</span>{% endif %}</li>{% endfor %}</ul>
+  </details>
+</section>
+{% endif %}
 <section class="panel" aria-labelledby="v-statement">
   <h3 id="v-statement">Their last statement</h3>
   {% if v.statement %}

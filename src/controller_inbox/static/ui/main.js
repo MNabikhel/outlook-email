@@ -932,6 +932,8 @@ async function ensureList(key, { force = false, quiet = false } = {}) {
     renderItems();
     updateRail(navId());
     if (S.route && !S.route.emailId && S.route.list) showOverview();
+    // Bills to pay came before every amount was compared (usual.py): asked for again until all are.
+    if (data.compared === false) setTimeout(() => token === S.listToken && ensureList(spec.key, { force: true, quiet: true }), 3000);
   } catch (error) {
     if (token !== S.listToken) return S.list;
     if (S.list.loading) {
@@ -1165,7 +1167,7 @@ function showOverview() {
   const { spec, data } = S.list;
   document.title = `${spec.title(data)} · CloseDesk`;
   const failed = !data && S.list.error;
-  const key = `overview:${spec.key}:${data ? "data" : failed ? "failed" : "none"}:${S.meta ? S.meta.version : ""}`;
+  const key = `overview:${spec.key}:${data ? "data" : failed ? "failed" : "none"}:${S.meta ? S.meta.version : ""}${data && data.compared === false ? ":comparing" : ""}`;
   if (S.shown === key) return;
   if (!data) return setReader(failed ? emptyReader("Nothing to show yet. It comes here once the list has loaded.", false) : skeletonReader(), key, { animate: false });
   // The same page after a change (mail filed beside it, an email marked done): where it was being read, and its keys.

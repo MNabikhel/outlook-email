@@ -1057,6 +1057,13 @@ table.bills .bill-note.bad { color: var(--danger); }
 table.bills .bill-said a { color: inherit; }
 .pay-said li { margin: 4px 0; }
 .pay-said.earlier .bill-said { color: var(--muted); font-weight: 400; }
+/* An amount well away from the vendor's usual one: a note, in the quiet colour of the words around it. */
+.bill-usual { color: var(--muted); font-size: smaller; }
+.bill-usual summary { cursor: pointer; }
+.pay-usual p { margin: 0 0 4px; }
+.usual-bills { list-style: none; margin: 4px 0 10px; padding: 0; font-size: calc(13px * var(--size)); color: var(--muted); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usual-bills li { display: flex; flex-wrap: wrap; gap: 0 12px; padding: 2px 0; }
+.usual-bills li > span:first-child { min-width: 88px; }
 .bill-asks { margin-bottom: 14px; }
 .pay-bill + .pay-bill { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
 .pay-bill h4 { margin: 0 0 6px; }
@@ -1132,7 +1139,7 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
   table.mail td { padding: 5px 6px; overflow-wrap: anywhere; }
   table.mail td.words { min-width: 7em; }
   table.mail td.words.long { min-width: 11em; }
-  table.mail small, table.mail .flag, table.mail .tag { font-size: 10px; }
+  table.mail small, table.mail .bill-usual, table.mail .flag, table.mail .tag { font-size: 10px; }
   table.mail .pill { font-size: 11px; }
   table.mail tr, .focus-item, .stack li, .file-card, .bill-totals { break-inside: avoid; }
   h2, h3, .section-title { break-after: avoid; }
@@ -1208,6 +1215,16 @@ pre.body { max-height: none; }
 .vendor-bills .num { text-align: right; font-variant-numeric: tabular-nums; }
 .vendor-bills td.num { font-weight: 600; }
 .vendor-bills .uncounted td.num { color: var(--muted); font-weight: normal; }
+/* What they charged: a bar a bill, from zero. One well away from the others is striped, and said so in words. */
+.charged { min-width: min(100%, 230px); margin: 12px 0; font-size: calc(12.5px * var(--size)); color: var(--muted); font-variant-numeric: tabular-nums; }
+.charged-top { display: block; border-bottom: 1px dashed var(--line); }
+.charged-bars { display: flex; height: 120px; border-bottom: 1px solid var(--field-edge); }
+.charged-bars > div { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.charged-bars i { position: relative; width: 70%; max-width: 26px; min-height: 3px; background: var(--field-edge); border-radius: 2px 2px 0 0; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.charged-bars i.odd { border: 1.5px solid var(--navy); background: repeating-linear-gradient(135deg, var(--navy) 0 2px, var(--card) 2px 5px); }
+.charged-days { display: flex; justify-content: space-between; gap: 12px; margin-top: 3px; }
+.charged-odd::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 6px; vertical-align: -1px; border: 1.5px solid var(--navy); background: repeating-linear-gradient(135deg, var(--navy) 0 2px, var(--card) 2px 5px); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+@media (forced-colors: active) { .charged-bars i { background: CanvasText; } .charged-bars i.odd, .charged-odd::before { background: Canvas; border-color: CanvasText; } }
 .vendor-earlier li > span:first-child { display: inline-block; min-width: 96px; color: var(--muted); }
 @media screen and (max-width: 820px) {
   table.vendor-bills tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; }

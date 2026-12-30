@@ -665,6 +665,21 @@ export function toKept(name) {
   if (control) control.focus({ preventScroll: true });
 }
 
+/** What is said of an amount well away from the vendor's usual one (usual.py), with the bills it goes by. */
+const usualNote = (one) =>
+  h(
+    "div",
+    { class: "pay-usual" },
+    h("h3", { class: "pay-earlier" }, "Not what they usually charge"),
+    h("p", null, one.line),
+    h(
+      "ul",
+      null,
+      one.earlier.map((bill) => h("li", null, h("span", null, bill.day_label), h("a", { href: `/app/mail/${enc(bill.id)}`, dataset: { nav: "" } }, bill.number || "No number"), h("span", null, bill.amount_label))),
+      one.more ? h("li", null, `and ${one.more} more`) : null
+    )
+  );
+
 /** One bill of the email. What is typed and not saved is kept (kept.js), and the form it is in stays open. */
 function payingBill(d, bill, ctx) {
   const name = `pay:${bill.key}`;
@@ -752,6 +767,7 @@ function payingBill(d, bill, ctx) {
     now.length || bill.credit
       ? h("ul", { class: "pay-said" }, now.map((one) => saidRow(one, ctx)), bill.credit ? saidRow({ ...bill.credit, kind: "credit" }, ctx) : null)
       : null,
+    bill.unusual ? usualNote(bill.unusual) : null,
     bill.said.length ? null : h("p", { class: "muted" }, "No one has written about paying this bill in the mail CloseDesk has read."),
     earlier.length ? [h("h3", { class: "pay-earlier" }, "Also written"), h("ul", { class: "pay-said earlier" }, earlier.map((one) => saidRow(one, ctx)))] : null,
     h(
@@ -1343,7 +1359,7 @@ function payApp(d, ctx) {
 /* ---------- The email ---------- */
 
 export function emailView(d, ctx) {
-  const wrote = d.paying.some((bill) => bill.said.length || bill.hold || bill.ok || bill.wrote || bill.credit);
+  const wrote = d.paying.some((bill) => bill.unusual || bill.said.length || bill.hold || bill.ok || bill.wrote || bill.credit);
   // A warning of the fraud check is a box with the rest to act on; one that found nothing is background.
   const check = fraudPanel(d, ctx);
   const warns = !check.matches("details");
@@ -1364,7 +1380,7 @@ export function emailView(d, ctx) {
         d.summary ? h("p", { class: "rd-summary" }, d.summary) : null,
         payApp(d, ctx),
         knownBox(d),
-        // A hold, an OK or a credit is seen before the bill is worked on; with none, the card only offers to add one.
+        // A hold, an OK, a credit or an unusual amount is seen before the bill is worked on; with none, the card only offers to add one.
         wrote ? payingCard(d, ctx) : null,
         tasks(d, ctx),
         message(d),

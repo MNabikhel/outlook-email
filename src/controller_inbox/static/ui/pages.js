@@ -607,10 +607,14 @@ function retainageHeld(data) {
   );
 }
 
+/** Just after a start, with very many bills: the notes on unusual amounts come once the earlier bills are read. */
+const stillComparing = (data) =>
+  data.compared === false ? h("p", { class: "muted small bills-comparing" }, "CloseDesk is still comparing these bills with what each vendor billed before. A note then shows on any that is not the usual amount.") : null;
+
 /** Bills to pay above its list, in a window too narrow for the overview beside it: the total, the weeks, what the
     total leaves out and the spreadsheet, and what was taken off. */
 export function billsBrief(data, { show, putBack, pay }) {
-  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
+  return [data.count ? h("p", { class: "bills-total" }, billsTotal(data)) : null, holdSaid(data), discountsSaid(data), stillComparing(data), askWhich(data, pay), billWeeks(data, show), ...billsNotes(data), retainageHeld(data), doneLately(data, putBack), takenOff(data, putBack)].filter(Boolean);
 }
 
 /** Bills to pay: what each week adds up to, the ones not to pay, and what is long past due. ``clearOld`` marks
@@ -638,6 +642,7 @@ export function billsView(data, { clearOld, show, putBack, pay }) {
       billWeeks(data, show),
       notes,
       discountsSaid(data),
+      stillComparing(data),
       older,
       held,
       askWhich(data, pay),

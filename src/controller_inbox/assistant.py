@@ -3183,7 +3183,7 @@ def _known(store: Store, settings: Settings, question: str, sources: list[EmailR
     if listed is not None:
         return _listed_answer(head if listed.bills is not None else "CloseDesk's own list:", listed, sources, numbers, away=away)
     if stands is not None:
-        return bills_asked.answer(head, stands, numbers) if stands.kind == "retainage" else ""
+        return bills_asked.answer(head, stands, numbers) if stands.kind in ("retainage", "unusual") else ""
     if not today or not (rows := _one_bill(store, settings, question, current, today)):
         return ""
     lines = [head]
