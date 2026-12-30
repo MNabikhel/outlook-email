@@ -2297,7 +2297,7 @@ class Store:
             return frozenset(tuple(row) for row in conn.execute(
                 "SELECT email_id, bill, mark FROM bill_marks WHERE email_id IN (SELECT email_id FROM bill_marks WHERE mark = 'not_bill')"))
 
-    def different_answers(self) -> frozenset[tuple[str, str]]:
+    def different_pairs(self) -> frozenset[tuple[str, str]]:
         """Every two emails you said bring another bill each (``different_bills``)."""
         with self.connect() as conn:
             return frozenset(tuple(row) for row in conn.execute("SELECT email_id, other_id FROM copy_answers WHERE answer = 'different'"))

@@ -135,7 +135,7 @@ def _worked_out(store: Store, settings: Settings, today: date, month: date, word
     """The page without your ticks. ``word`` and ``mail``: ``Store.bills_word`` as the page was asked for, "" when it can't
     be told."""
     ours = company.ours(store, settings)
-    goes_by = (str(store.path), mail, today, month, ours, str(settings.tz), settings.model_dump_json(), store.not_bills(), store.different_answers())
+    goes_by = (str(store.path), mail, today, month, ours, str(settings.tz), settings.model_dump_json(), store.not_bills(), store.different_pairs())
     make = lambda: pickle.dumps(_from_mail(store, settings, today, month, ours), pickle.HIGHEST_PROTOCOL)  # noqa: E731
     page, sent = pickle.loads(kept(store, _FROM_MAIL, goes_by, word, make))
     if not page["empty"]:
