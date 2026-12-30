@@ -238,7 +238,7 @@ def _read_waiting(
             store.upsert_email(current)
         except Changed:
             continue
-        store.set_state(READ_CUT + email.id, "1" if left_out_held(given) else "")
+        store.set_state(READ_CUT + email.id, "1" if left_out_held(given) or given.subject_held else "")
         result["read_ids"].append(email.id)
     result["stats"] = reader.stats
     result["model"] = reader.model  # the one in use at the end, if swapped part way

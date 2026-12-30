@@ -32,7 +32,8 @@ class AnswerLog:
 
     def __init__(self) -> None:
         self.text = ""
-        self.data: dict = {"sources": [], "steps": [], "notes": [], "drew_on": []}
+        # "whole": ``drew_on`` has every email it is written from. An earlier version left some out (``chats._names_held``).
+        self.data: dict = {"sources": [], "steps": [], "notes": [], "drew_on": [], "whole": True}
 
     def take(self, event: dict) -> None:
         kind = event.get("type")

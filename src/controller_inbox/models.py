@@ -436,6 +436,8 @@ class EmailRecord:
     done_with: tuple = field(default=(), compare=False, repr=False)
     # A mark of how it was filed when it was loaded (``Store.upsert_email``); none on one that was just read.
     read_as: bytes = field(default=b"", compare=False, repr=False)
+    # On the copy a model is given (``fraud.as_model_reads``): its subject is one held as possible payment fraud came with.
+    subject_held: bool = field(default=False, compare=False, repr=False)
 
     @property
     def titled(self) -> str:

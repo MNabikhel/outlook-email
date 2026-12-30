@@ -1808,6 +1808,7 @@ def source_cards(sources: list[EmailRecord], settings: Settings | None = None, s
             "caution": doubted(email),
             # The model was given it without the held mail it quotes or passes on (``chats._turn_cites_locked_mail``).
             **({"held_left_out": True} if left_out_held(email) else {}),
+            **({"subject_held": True} if email.subject_held else {}),  # nor the held email's subject, which it has too
             "chat": email.source == "chat",
             "calendar": email.source == "calendar",
             **({"meetings": email.meetings} if isinstance(email, CalendarSource) else {}),
@@ -2654,9 +2655,12 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
         return _bills_answer(note, listed, sources, numbers, for_model=for_model)
     wanted = {email.id for email in listed.emails}
     emails = [email for email in sources if email.id in wanted and email.id != current_id
-              and not (listed.limit is not None and left_out_held(email) and not _amount_fits(email, listed.limit))]  # that amount was the held email's
+              and not (listed.limit is not None and (left_out_held(email) or email.subject_held) and not _amount_fits(email, listed.limit))]  # that amount was the held email's
+    warned = [fraud_warning(emails)] if any(is_fraud(email) for email in emails) else []
+    if listed.window is not None:
+        emails = [email for email in emails if _days_to_say(email, listed.window)]  # nor one whose day was
     if not emails:
-        return "\n".join([f"{note} Nothing {f'with “{listed.who}” ' if listed.who else ''}is {listed.said}.", *([] if for_model else _also(listed))])
+        return "\n".join([f"{note} Nothing {f'with “{listed.who}” ' if listed.who else ''}is {listed.said}.", *warned, *([] if for_model else _also(listed))])
     lines = [f"{note} {'This is' if len(emails) == 1 else 'These are'} {listed.said}:"]
     rows: list[tuple[date, str]] = []  # by day, when a day is asked about: an email with two says both
     for email in emails[:MAX_DUE]:
@@ -2680,9 +2684,7 @@ def _listed_answer(note: str, listed: Listed, sources: list[EmailRecord], number
         lines.append(f"The first {MAX_DUE} are listed: ask about " + ("a shorter period" if listed.window is not None else "a larger amount") + " for the rest.")
     if listed.overdue_bills:
         lines.append(f"Overdue bills in Bills to pay come to {listed.overdue_bills}: ask *which bills are overdue?* to see them.")
-    if any(is_fraud(email) for email in emails):
-        lines.append(fraud_warning(emails))
-    return "\n".join([*lines, *([] if for_model else _also(listed))])
+    return "\n".join([*lines, *warned, *([] if for_model else _also(listed))])
 
 
 def _due_on(email: EmailRecord) -> date | None:
@@ -3729,6 +3731,9 @@ def answer_stream(
         read = {email.id: email for email in sources}
         came.emails = [read[email.id] if email.id in read else email
                        for email in bills.as_shown(store, settings.tz, [_unworded(email) for email in came.emails])]
+        if came.limit is not None:  # one whose amount was the held email's isn't "over $5,000"
+            fits = [email for email in came.emails if attachments_locked(email) or not (left_out_held(email) or email.subject_held) or _amount_fits(email, came.limit)]
+            came.total, came.emails = came.total - len(came.emails) + len(fits), fits
     # Mail held as possible payment fraud: its text and files never reach the model. Asked about while it is open,
     # the answer is a fixed one (why it is held, and what to do); among other mail, the model is told only that it
     # is there (who sent it, when, its subject) and that it is held (``_source_block``).
@@ -3793,6 +3798,7 @@ def answer_stream(
             event["about"] = [follows[0].id]
         for card in event["sources"]:
             # Its subject is said as it is, so the answer isn't one a model may be given later (``chats``).
+            card.pop("subject_held", None)
             if card.pop("held_left_out", False):
                 card["held_before"] = True
     # Held mail the question itself is about (its words found it, it is open, or on the focus list the model answers
@@ -3984,6 +3990,8 @@ def answer_stream(
                 _wait_again(store, settings, ws, state)  # for the longer prompt the longer context takes
         ws.call["held"] = ws.turned_held
         yield from _own_first(_model_answer(ws, question, state, history=history, focus=focus if about_today else None, today=today), state)
+        if ws.turned_held():  # in another window, while its last words came: they aren't left standing
+            raise HeldMeanwhile
     except NotCheckedYet:  # a reading of Outlook began while the model was answering
         yield {"type": "mode", "mode": "lookup", "note": f"{MODEL_WAITS} This answer comes from looking things up."}
         if state["wrote"]:

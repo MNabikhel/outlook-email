@@ -432,10 +432,10 @@ class Workspace:
 
     def turned_held(self) -> bool:
         """Whether an email the model has read, or is about to be given, has been held or reported since the question
-        was asked. Not one that was given without its held mail from the start."""
+        was asked. One that was given without its held mail from the start counts only when it is held itself."""
         without = {email.id for email in self.sources if left_out_held(email)}
         ids = [one for one in self.opened | self.drew_on | {email.id for email in self.sources if not attachments_locked(email)} if one not in without and one != "calendar" and not one.startswith("chat-")]
-        return bool(ids) and bool(held_among(self.store, ids))
+        return bool(ids) and bool(held_among(self.store, ids)) or any(attachments_locked(email) for email in self.store.get_emails(list(without), brief=True).values())
 
     def number(self, email: EmailRecord) -> int:
         for index, item in enumerate(self.sources, start=1):

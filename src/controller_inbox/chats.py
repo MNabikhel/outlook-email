@@ -282,9 +282,26 @@ def _held_since(store: Store, turn: dict[str, Any]) -> bool:
     cards = [card for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("id") and not card.get("fraud")]
     # And not a lookup answer about mail that already carried held mail: it was worked out knowing that (``held_before``).
     apart = [card["id"] for card in cards if card.get("held_left_out") or card.get("held_before")]
-    if any(attachments_locked(email) for email in store.get_emails(apart).values()):
+    if any(attachments_locked(email) for email in store.get_emails(apart).values()) or _names_held(store, turn):
         return True
     return drew_on_held(store, [*(card["id"] for card in cards if card["id"] not in apart), *(turn.get("drew_on") or [])])
+
+
+def _names_held(store: Store, turn: dict[str, Any]) -> bool:
+    """For an answer looked up by an earlier version, which didn't keep every email it drew on (Month-end's, a payment
+    run's): whether it says a name, a number or an amount that a held email has. It can't be told that these aren't that
+    email's, so it is left out, and the question can be asked again. Not one held already when it was asked."""
+    if "whole" in turn or turn.get("mode") != "lookup" or turn.get("role", "assistant") != "assistant" or not (held := store.held_ids()):
+        return False
+    text = " ".join((turn.get("text") or "").casefold().split())
+    then = {card.get("id") for card in turn.get("sources") or [] if isinstance(card, dict) and card.get("fraud")}
+    for email in store.get_emails([one for one in held if one not in then]).values():
+        fields = email.extracted
+        for said in (email.sender_name, *fields.invoice_numbers, *(f"{amount:,.2f}" for amount in fields.amounts)):
+            said = " ".join((said or "").casefold().split())
+            if len(said) >= 4 and re.search(rf"(?<!\w){re.escape(said)}(?!\w)", text):
+                return True
+    return False
 
 
 def file_cards(store: Store, chat_id: str) -> list[dict[str, Any]]:
@@ -328,7 +345,10 @@ def _turn_cites_locked_mail(store: Store, turn: dict[str, Any]) -> bool:
         return True
     if turn.get("mode") == "model" and "drew_on" not in turn and not cards and store.held_ids():
         return True  # written from the focus list by an earlier version, which didn't keep whose tasks were on it
-    return drew_on_held(store, [*(card["id"] for card in cards if not card.get("held_left_out")), *(turn.get("drew_on") or [])])
+    if _names_held(store, turn) or drew_on_held(store, [card["id"] for card in cards if card.get("subject_held") and not card.get("held_left_out")]):
+        return True
+    # With the subject of a held email in it, too, which a plain "Will do" to that email has.
+    return drew_on_held(store, [*(card["id"] for card in cards if not card.get("held_left_out") and not card.get("subject_held")), *(turn.get("drew_on") or [])], subjects=True)
 
 
 def drawn_on(turns: list[dict[str, Any]]) -> list[str]:
@@ -336,7 +356,7 @@ def drawn_on(turns: list[dict[str, Any]]) -> list[str]:
     ids: dict[str, None] = {}
     for turn in turns:
         cards = [card for card in turn.get("sources") or [] if isinstance(card, dict)]
-        ids.update(dict.fromkeys([str(card.get("id") or "") for card in cards if not card.get("held_left_out") and not card.get("fraud")]))
+        ids.update(dict.fromkeys([str(card.get("id") or "") for card in cards if not card.get("held_left_out") and not card.get("subject_held") and not card.get("fraud")]))
         ids.update(dict.fromkeys(turn.get("drew_on") or []))
     return [one for one in ids if one and one != "calendar"]
 

@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, chats, fraud, outlook_sync, pay_run, services
+from controller_inbox import assistant, chats, fraud, link_judge, outlook_sync, pay_run, services
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message
 from controller_inbox.web import create_app
@@ -215,3 +215,92 @@ def test_nor_by_the_look_up_that_stood_in_for_its_answer(forward, model, monkeyp
     model.clear()
     ask(forward, "anything about lunch?", chat=events[0]["id"])
     assert model and not [prompt for prompt in model if "ZQX-77410" in prompt or "Marzipan" in prompt]
+
+
+# A reply with nothing quoted has the held email's subject, and what that says ----------------------------------------------
+
+SUBJECT = "Invoice ZQX-77410 Marzipan $48,613.27 due September 28"
+
+
+@pytest.fixture
+def answered(desk, settings):
+    """A held email whose subject gives its amount and day, and a colleague's reply to it with nothing quoted."""
+    put(desk, settings, "H", SUBJECT, LETTER, **VENDOR, minutes=1800)
+    put(desk, settings, "R", f"[EXTERNAL] RE: {SUBJECT}", "Can you reply today?\n\nDana", sender="dana@taz.com", name="Dana Reed", minutes=600, answers="H")
+    services.write_digest(desk, settings, TODAY, NOW)
+    return desk
+
+
+@pytest.mark.parametrize("email", ["", "R"])
+@pytest.mark.parametrize("question", ["what's urgent today?", "what did Dana send this week?", "what does Dana want?", "what is due by October 1?", "emails over $5,000", "what came in this week over $5,000?"])
+def test_the_model_is_not_told_a_held_subject_by_a_reply(answered, model, question, email):
+    ask(answered, question, email=email)
+    assert model
+    for prompt in model:
+        assert not [word for word in ("ZQX-77410", "Marzipan", "48,613", "September 28") if word in prompt], prompt
+
+
+@pytest.mark.parametrize("question", ["emails over $5,000", "what came in this week over $5,000?", "what is due next week?"])
+def test_the_amount_and_the_day_in_a_held_subject_are_not_the_replys(answered, question):
+    said, _events = ask(answered, question)
+    assert "Dana Reed" not in said and "48,613" not in said, said
+    assert "This is due next week:" not in said and "[EXTERNAL]" in ask(answered, "what did Dana send this week?")[0]
+
+
+def test_an_answer_that_gave_a_held_subject_is_not_given_to_the_model_again(answered, model, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(assistant, "llm_active", lambda _settings: False)
+        said, events = ask(answered, "what did Dana send this week?")
+    assert "ZQX-77410" in said
+    ask(answered, "anything about lunch?", chat=events[0]["id"])
+    assert model and not [prompt for prompt in model if "ZQX-77410" in prompt]
+    ask(answered, "what does Dana want?", chat=events[0]["id"])  # one that wasn't told it may be given again
+    assert not [prompt for prompt in model if "ZQX-77410" in prompt]
+    assert chats.history_for_model(answered, answered.chat_turns(events[0]["id"]))[-1]["text"] != chats.LOCKED_ANSWER
+
+
+def test_nor_do_two_emails_compared_share_its_words(answered, settings):
+    reply = fraud.as_model_reads(answered, answered.get_email("R"))
+    other = put(answered, settings, "S", "Marzipan ZQX-77410", "Where are the belts?", sender="kim@taz.com", name="Kim Yao", minutes=60)
+    assert "ZQX-77410" not in link_judge.shown(reply) and not link_judge.shared(reply, other)
+
+
+@pytest.mark.parametrize("before, subject, answers", [(True, "PO 4410 delivery", "H"), (False, "Invoice", "")])
+def test_a_subject_that_is_not_the_held_emails_own_is_still_said(desk, settings, model, before, subject, answers):
+    """The conversation had it before the held email came, or it is only a word that another email has too."""
+    if before:
+        put(desk, settings, "P", subject, "Delivery is on Thursday at nine.", **VENDOR, minutes=4000)
+    put(desk, settings, "H", f"RE: {subject}" if before else subject, LETTER, **VENDOR, minutes=1800, answers="P" if before else "")
+    assert fraud.attachments_locked(desk.get_email("H"))
+    put(desk, settings, "R", f"RE: {subject}", "Can you reply today?\n\nDana", sender="dana@taz.com", name="Dana Reed", minutes=600, answers=answers)
+    ask(desk, "what does Dana want?", email="R")
+    assert any(f"RE: {subject}" in prompt for prompt in model)
+
+
+def test_a_forward_you_mark_as_fraud_while_the_model_reads_it_takes_its_answer_back(forward, settings, model, monkeypatch):
+    """In another window. The model was given it without the held email, but its own words are held now too."""
+    def stream(_settings, _messages, **_more):
+        yield "Jamie wants it paid "
+        services.fraud_verdict(forward, settings, "F", "fraud", now=NOW)
+        yield "with the Tuesday run [1]."
+
+    monkeypatch.setattr(assistant, "stream_text", stream)
+    said, events = ask(forward, "what does Jamie want?", email="F")
+    assert assistant.HELD_MEANWHILE in [event.get("text") for event in events], events
+
+
+@pytest.mark.parametrize("held, question, words", [("LEE", ONE, "Marzipan"), ("old2", ONE, "$4,090.00"), ("BIG", ALL, "$9,777.00"), ("LEE", NOTE, "Marzipan"), ("SMALL", NOTE, "Harbor Steel")])
+def test_an_answer_kept_by_an_earlier_version_goes_too(run, settings, held, question, words):
+    """It kept only the emails it named. An answer that names nothing of the held email stays."""
+    said, _events = ask(run, question)
+    assert words in said or question == ALL, said
+    old = {"sources": [], "mode": "lookup", "applied": None, "drew_on": []}
+    for chat, text in (("aaaaaaaaaaaa", said if question != ALL else said + " The largest is Cascade Packaging's, $9,777.00."), ("bbbbbbbbbbbb", "Nothing is put away until later.")):
+        run.create_chat(chat)
+        run.add_chat_turn(chat, "user", question, {"email_id": ""})
+        run.add_chat_turn(chat, "assistant", text, old)
+    services.fraud_verdict(run, settings, held, "fraud", now=NOW)
+    turn = run.client.get("/chats/aaaaaaaaaaaa").json()["turns"][-1]
+    assert words not in turn["text"] and chats.HELD_SINCE in turn["text"]
+    assert words not in json.dumps(chats.history_for_model(run, run.chat_turns("aaaaaaaaaaaa")))
+    assert run.client.get("/chats/bbbbbbbbbbbb").json()["turns"][-1]["text"] == "Nothing is put away until later."
