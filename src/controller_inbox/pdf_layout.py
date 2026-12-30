@@ -412,9 +412,10 @@ def page_text(glyphs: list[Glyph], previous: list[Table] | None = None, rules: l
     ``rules``: the cell borders drawn on the page, which mark column edges exactly."""
     if not glyphs:
         return PageText("", [])
-    if sum(1 for g in glyphs if _CID.fullmatch(g.text)) > 0.2 * len(glyphs):
+    known = [g for g in glyphs if len(g.text) == 1 or not _CID.fullmatch(g.text)]
+    if len(glyphs) - len(known) > 0.2 * len(glyphs):
         return PageText("", [], unreadable=True)
-    lines = _lines([g for g in glyphs if not _CID.fullmatch(g.text)])
+    lines = _lines(known)
     for line in lines:
         line.glyphs = _without_leaders(line.glyphs)
         line.words, line.piece_gap = _words(line)
@@ -507,19 +508,25 @@ def _dedupe(glyphs: list[Glyph]) -> list[Glyph]:
     for glyph in glyphs:
         # The copy sits over most of the first one. The same letter twice in a word ("ll" in a condensed
         # font) starts a whole letter further on, which can be less than a fifth of the type size.
-        near = min(0.2 * glyph.size, 0.5 * (glyph.x1 - glyph.x0))
-        if any(other.text == glyph.text and abs(other.x0 - glyph.x0) < near for other in out[-3:]):
-            continue
+        same = [other for other in out[-3:] if other.text == glyph.text]
+        if same:
+            near = min(0.2 * glyph.size, 0.5 * (glyph.x1 - glyph.x0))
+            if any(abs(other.x0 - glyph.x0) < near for other in same):
+                continue
         out.append(glyph)
     return out
 
 
 _LEADER_DOTS = {".": 1, "·": 1, "․": 1, "‥": 2, "…": 3}
+# Two of those with nothing but blanks between: a line without that has no leaders.
+_DOT_AFTER_DOT = when_used(r"[.·․‥…]\s*[.·․‥…]")
 
 
 def _without_leaders(glyphs: list[Glyph]) -> list[Glyph]:
     """Dot leaders ("Cash and cash equivalents . . . . . $290,291") lead the eye from a label to its figures
     across the gap between two cells: they are that gap, not text. Up to three dots are an ellipsis."""
+    if not _DOT_AFTER_DOT.search("".join([glyph.text for glyph in glyphs])):
+        return glyphs
     out: list[Glyph] = []
     run: list[Glyph] = []
 

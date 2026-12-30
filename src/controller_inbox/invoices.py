@@ -528,6 +528,29 @@ def _its_own_date(text: str, at: int, *, sent: bool = False) -> bool:
     return own > other if sent else own > other or other < 0
 
 
+# Written like the letters i, s and k when capitals don't count: a text with one of them is looked through the slow way.
+_LIKE_ANOTHER = when_used("[\u0130\u0131\u017f\u212a]")
+
+
+def _where_named(text: str, number: str) -> list[tuple[int, int]]:
+    """Where a number starts and ends in a text, capitals or not, never from the middle of a word: what the pattern
+    ``(?<![\\w-])number`` finds. Making a pattern of every invoice's number took longer than reading for it."""
+    if not number:
+        return []
+    if not number.isascii() or _LIKE_ANOTHER.search(text):
+        return [match.span() for match in re.finditer(rf"(?<![\w-]){re.escape(number)}", text, re.I)]
+    low, wanted, found = text.lower(), number.lower(), []
+    at = low.find(wanted)
+    while at >= 0:
+        before = text[at - 1] if at else " "
+        if before.isalnum() or before in "_-":
+            at = low.find(wanted, at + 1)
+            continue
+        found.append((at, at + len(wanted)))
+        at = low.find(wanted, at + len(wanted))
+    return found
+
+
 # Working out one bill asks this two or three times over, one call after another: a few are kept.
 @lru_cache(maxsize=8)
 def invoice_date(text: str, received: date, number: str = "") -> date | None:
@@ -560,9 +583,8 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
         lines = [line for line in text[:4000].split("\n") if line.strip() and not _MARKER.match(line)]
         return [match.group(1) for line in lines[:16] if (match := _DATE_LINE.fullmatch(line))]
 
-    # Where the number stands. The days beside it are patterns of their own, made once: a long one for each number took longer
-    # than the reading.
-    named = re.compile(rf"(?<![\w-]){re.escape(number)}", re.I) if number else None
+    # Where the number stands. The days beside it are patterns of their own, made once.
+    named = _where_named(text, number)
 
     def at_the_end() -> Iterable[str]:
         # "Ridgeline Build                         9/21/26": beside who it is billed to, with nothing to say it is another day.
@@ -580,20 +602,20 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
 
     def with_number() -> Iterable[str]:
         near = text[:4000]
-        for match in named.finditer(near) if named else ():
-            if not (ends := _ENDS_IN_DATE.match(near, match.end())):
+        for start, end in _where_named(near, number) if named else ():
+            if not (ends := _ENDS_IN_DATE.match(near, end)):
                 continue
-            starts = near.rfind("\n", 0, match.start()) + 1
-            if match.start() - starts <= 40:
+            starts = near.rfind("\n", 0, start) + 1
+            if start - starts <= 40:
                 above = near[:starts].rstrip().rpartition("\n")[2]
                 if not re.search(r"(?i)\bdue\b", f"{above}\n{near[starts : ends.end()]}"):
                     yield ends.group(1)
-        for match in named.finditer(text) if named else ():  # "08/05/26  Inv 55102       246.80   terms net 30"
-            before = max(0, match.start() - 200)
-            starts = text.rfind("\n", before, match.start()) + 1
-            if (not starts and before) or re.match(r"[\w-]", text[match.end() : match.end() + 1]):
+        for start, end in named:  # "08/05/26  Inv 55102       246.80   terms net 30"
+            before = max(0, start - 200)
+            starts = text.rfind("\n", before, start) + 1
+            if (not starts and before) or re.match(r"[\w-]", text[end : end + 1]):
                 continue
-            if found := _DATE_BEFORE.fullmatch(text, starts, match.start()):
+            if found := _DATE_BEFORE.fullmatch(text, starts, start):
                 above = text[max(0, starts - 400) : starts].rstrip().rpartition("\n")[2]
                 if not re.search(r"(?i)\bdue\b", above):
                     yield found.group(1)
@@ -605,7 +627,7 @@ def invoice_date(text: str, received: date, number: str = "") -> date | None:
 
     for given in (
         labelled(),
-        [found.group(1) for match in named.finditer(text) if (found := _DATE_BESIDE.match(text, match.end()))] if named else [],
+        [found.group(1) for _start, end in named if (found := _DATE_BESIDE.match(text, end))],
         with_number(),
         # One still to come is more likely the day it is due than the day it was made.
         bill_lines.date_beside(text, number, lambda cell: _DATE_LINE.fullmatch(cell) is not None and _gone_day(cell, received, day_first) is not None) if number else [],

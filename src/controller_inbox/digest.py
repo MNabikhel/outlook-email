@@ -120,7 +120,7 @@ def build_digest(
         limit=-1,  # every email in the window, so the counts are right however busy the mailbox (SQLite: no limit)
         brief=True,
     )
-    total_emails = store.counts()["emails"]
+    counted = store.counts()
     today = as_of.isoformat()
     # A bill asked for sooner than it falls due goes by its own day once the day asked for has gone by.
     open_actions = store.list_actions(status="open")
@@ -165,7 +165,7 @@ def build_digest(
     # except a payment-change warning whose phone check is still open, which stays in them.
     # Mail put away until later (later.py) leaves them the same way, and is back on its day.
     away = set(store.later_days())
-    done = store.done_ids() | away
+    done = marked | away
     to_do = [e for e in window_emails if _needs_you(e, done)]
     other_critical = [e for e in to_do if e.importance == Importance.CRITICAL and e.id not in alert_ids]
     high = [e for e in window_emails if e.importance in {Importance.CRITICAL, Importance.HIGH}]
@@ -196,7 +196,7 @@ def build_digest(
     close_day = month_end(as_of)
     kpis = {
         "emails": len(window_emails),
-        "total_emails": total_emails,
+        "total_emails": counted["emails"],
         "need_you": came["need_you"],
         "dealt_with": len(window_emails) - len(to_do),
         "worth_knowing": len(by_folder["informational"]),
@@ -205,7 +205,7 @@ def build_digest(
         "open_actions": len(open_actions),
         "overdue_actions": late,
         "due_today": now_due,
-        "fraud_alerts": store.counts()["fraud_alerts"],  # all that is held, as the menu counts it
+        "fraud_alerts": counted["fraud_alerts"],  # all that is held, as the menu counts it
         "attachments": sum(len(e.attachments) for e in window_emails),
         # Held mail is never read by the model, so it isn't waiting for it (as Store.counts has it).
         "waiting_on_bionic": sum(1 for e in window_emails if e.model_status == "script_draft" and not attachments_locked(e)),

@@ -492,27 +492,26 @@ def register_workspace(
             if folder not in FOLDER_LABELS:
                 raise HTTPException(status_code=404, detail="Unknown folder")
             filters = dict(folder=folder, done=bool(done), q=q or None, only=only or None)
-            emails = store.list_emails(**filters, order="score", limit=limit, offset=offset)
+            emails = store.list_emails(**filters, order="score", limit=limit, offset=offset, brief=True)
             items = [mail_card(email, settings.tz, today, done=bool(done)) for email in emails]
             if folder in today_page.CLEARED_FOLDERS and not done:  # those one button marks done together
                 clear = today_page.closable(store, emails)
                 items = [item | {"closable": item["id"] in clear} for item in items]
-            return {"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]}
+            return JSONResponse({"items": items, **counted(filters, len(items)), "done_count": store.done_count(folder), "title": FOLDER_LABELS[folder]})
         if q:
             cost_codes.refresh_if_changed(store, settings)
         filters = dict(importance=importance or None, category=category or None, flag=flag or None, q=q[:200] or None, only=only or None)
-        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset)
-        done_ids = store.done_ids() if emails else set()
-        away = store.later_days() if emails else {}
+        emails = store.list_emails(**filters, order="starts" if order == "starts" else None, limit=limit, offset=offset, brief=True)
+        done_ids, away = store.done_or_away([email.id for email in emails])
         items = [mail_card(email, settings.tz, today, done=email.id in done_ids, back_on=away.get(email.id, "")) for email in emails]
-        return {"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"}
+        return JSONResponse({"items": items, **counted(filters, len(items)), "title": "Search results" if q else "All mail"})  # as in ``focus``
 
     @api.get("/later")
     def put_away_mail():
         """The emails put away until a day (later.py), the first to come back first."""
         today = board_date()
         away = store.later_days()
-        emails = store.get_emails(list(away))
+        emails = store.get_emails(list(away), brief=True)
         items = [mail_card(emails[key], settings.tz, today, done=False, back_on=day) for key, day in away.items() if key in emails]
         return {"items": items, "total": len(items), "title": "Later"}
 

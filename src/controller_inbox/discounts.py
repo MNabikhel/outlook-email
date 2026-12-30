@@ -77,6 +77,10 @@ _NOT_AN_OFFER = when_used(
     r"(?:does|do|will)\s+not\s+apply|(?:doesn|don|won)['’]t\s+apply|not\s+applicable|discount\s+(?:is\s+)?not|"
     r"not\s+(?:\w+\s+)?(?:allowed|available|offered|earned|eligible)|wasn['’]t|unearned|discontinu\w*|former\w*|previous|you\s+took|we\s+(?:took|deducted)|"
     r"(?:was|were|been|already|you|we)\s+(?:\w+\s+)?(?:taken|deducted|applied)|expired|lapsed|missed|lost|ended)\b", re.I)
+# An offer has a percentage, terms written with a bar, or a sum with its currency: looked for first, as most of a bill's
+# lines have none and the patterns above take far longer. And the words one of which ``_SAID_OFF`` has.
+_MAY_BE_AN_OFFER = when_used(r"[%/$€£]|percent|USD|EUR|GBP|CAD|AUD", re.I)
+_SAID_OFF_WORD = when_used(r"take|save|deduct|subtract|discount|less", re.I)
 # A discount that is already off what the bill comes to: "Less 2% discount -$40.00", "Discount ($40.00)".
 _ALREADY_OFF = when_used(
     r"^.*\bdiscount\b.*(?:(?<![\w.])-\s?[$€£]\s?\d|\(\s?[$€£]\s?\d[\d,.]*\s?\))|^\s*less\b.*\bdiscount\b.*[$€£]\s?\d[\d,.]*\s*$", re.I | re.M)
@@ -169,7 +173,7 @@ def _counted_from(dated: date | None, days: int) -> tuple[date | None, str]:
 
 
 def _in_clause(clause: str, received: date, dated: date | None, day_first: bool) -> _Found | None:
-    if _NOT_AN_OFFER.search(clause):
+    if not _MAY_BE_AN_OFFER.search(clause) or _NOT_AN_OFFER.search(clause):
         return None
 
     def day_of(raw: str) -> date | None:
@@ -203,7 +207,7 @@ def _in_clause(clause: str, received: date, dated: date | None, day_first: bool)
     said_pct = re.search(_PCT, clause, re.I)
     if said_pct and pct is None and _OFF.search(clause) and _PAYS.search(clause):
         pct = _percent(said_pct["pct"])
-    if match := _SAID_OFF.search(clause):
+    if _SAID_OFF_WORD.search(clause) and (match := _SAID_OFF.search(clause)):
         off = _figure(match, "money", "named")
     if match := _PAY_IF.search(clause) or _PAY_THIS.search(clause):
         pay = _figure(match, "early")

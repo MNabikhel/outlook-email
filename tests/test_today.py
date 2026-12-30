@@ -427,4 +427,6 @@ def test_mail_with_a_file_that_could_not_be_read_is_not_marked_done_with_the_oth
     came = today.board(store, settings, now.date(), services.digest_now(store, settings, now.date(), whole=True))["came_in"]
     assert "scan-new" in {item["id"] for item in came["filed"]} and "scan-new" not in came["closable"]
     assert "a file that couldn't be read" in came["kept_said"]
+    # A folder's list is read without what the files say: that one couldn't be read is still known, and so it is once read.
+    assert today.closable(store, store.list_emails(folder="informational", brief=True)) == {"news-new", "news-old"}
     assert sorted(today.mark_filed_done(store, settings, now.date(), ids, folder=True)) == ["news-new", "news-old"]

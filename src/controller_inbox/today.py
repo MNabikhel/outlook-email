@@ -11,12 +11,13 @@ fraud, or past due in Bills to pay, in the same sentence. Nothing here changes a
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from datetime import date, timedelta
 from typing import Any
 
-from controller_inbox import services
+from controller_inbox import memo, services
 from controller_inbox.clock import clock_time, parse_stamp
 from controller_inbox.config import Settings
 from controller_inbox.fraud import attachments_locked, CAUTION_FLAGS
@@ -39,18 +40,30 @@ _CAUTIONS = CAUTION_FLAGS
 
 # How many early-payment discounts Today names; the rest are on Bills to pay.
 _DISCOUNTS_SHOWN = 3
+# Whether a text, by its hash and the day it came, could make an offer: a yes or no each, so thousands are nothing.
+_OFFERS = memo.LRU(20_000)
+# By the word the mail has (``Store.bills_word``): whether each email looked at has a file that couldn't be read.
+_UNREAD = memo.LRU(2)
+
+
+def _could_offer(text: str, received: date) -> bool:
+    """``discounts.could_offer`` of what a text shows, kept: Today asks it of the same bills each time it is drawn."""
+    from controller_inbox import discounts
+    from controller_inbox.extract import on_show
+
+    key = (hashlib.sha256(text.encode("utf-8", "surrogatepass")).digest(), received)
+    return _OFFERS.get_or(key, lambda: discounts.could_offer(on_show(text), received))
 
 
 def discounts_soon(store: Store, settings: Settings, as_of: date) -> dict[str, Any]:
     """The discounts for paying early that end within a week, the first first (bills.py says which)."""
     from controller_inbox import bills, discounts
     from controller_inbox.actions import received_day
-    from controller_inbox.extract import on_show
 
     # Working out the bills takes a moment: it isn't done for Today when no bill's own words make an offer. Most mail
     # with a date in it has one of the words a discount could be said with, so the words alone don't tell.
     texts = store.texts_speaking_of(store.unpaid_invoice_ids(), discounts.WORDS)
-    if not any(discounts.could_offer(on_show(text), received_day(came, settings.tz, fallback=as_of)) for came, text in texts):
+    if not any(_could_offer(text, received_day(came, settings.tz, fallback=as_of)) for came, text in texts):
         return {"rows": [], "more": 0}
     found = bills.board(store, settings, as_of)
     soon = sorted(
@@ -154,7 +167,7 @@ def came_in(store: Store, payload: dict[str, Any]) -> dict[str, Any]:
         for item in rows
     ]
     closable = [item["id"] for item in rows if not _left_to_do(item["tasks"], item["due"], item["id"] in bills, item["flags"])]
-    unread = {email.id for email in store.get_emails(closable).values() if names_not_read(email)}
+    unread = _with_unread_files(store, closable)
     closable = [one for one in closable if one not in unread]
     kept = len(shown) - len(closable)
     stays = "it has a task, a date, a bill or a file that couldn't be read, or asks" if kept == 1 else "they have a task, a date, a bill or a file that couldn't be read, or ask"
@@ -174,15 +187,25 @@ def _left_to_do(tasks: int, due: str | None, bill: bool, flags: list[str]) -> bo
     return bool(tasks or due or bill or _CAUTIONS & set(flags))
 
 
+def _with_unread_files(store: Store, ids: list[str]) -> set[str]:
+    """Which of these emails have a file that couldn't be read. A folder's list comes without what the files say, so each
+    email's own are read here, once: kept until the mail changes, a file read again being such a change."""
+    mail = store.bills_word()[1]
+    known: dict[str, bool] = _UNREAD.get_or((str(store.path), mail), dict) if mail else {}
+    if new := [one for one in ids if one not in known]:
+        known.update({email.id: bool(names_not_read(email)) for email in store.get_emails(new).values()})
+    return {one for one in ids if known.get(one)}
+
+
 def closable(store: Store, emails: list[EmailRecord]) -> set[str]:
     """Which of these emails of Informational and Reference, not done yet, have nothing left to do, so they can be marked
     done together there. The same stay as on Today, with what is held as possible payment fraud and what Today lists."""
-    bills = store.bringing_invoices([email.id for email in emails])
+    bills, unread = store.bringing_invoices([email.id for email in emails]), _with_unread_files(store, [email.id for email in emails if email.attachments])
     listed = store.asked_ids() | store.back_days().keys()
     return {
         email.id for email in emails
         if email.folder in CLEARED_FOLDERS and email.id not in listed and not attachments_locked(email)
-        and not names_not_read(email)
+        and email.id not in unread
         and not _left_to_do(sum(action.status != ActionStatus.DONE for action in email.actions), email.due_day, email.id in bills, email.flags)
     }
 

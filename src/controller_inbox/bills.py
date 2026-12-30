@@ -133,6 +133,7 @@ _BOARDS = memo.LRU(12)
 _SHARED = memo.LRU(2)
 _NEAR = memo.LRU(2)
 _COPIES = memo.LRU(4)
+_LATELY = memo.LRU(4)
 _ONE_BILL = memo.LRU(8_000)
 _WORKING = threading.RLock()
 
@@ -155,8 +156,30 @@ def taken_off(store: Store, settings: Settings, today: date) -> list[dict[str, A
     return _kept(store, settings, today)["apart"]
 
 
+class _OnePage:
+    """The store, as the bills of one page ask it: which bills you said are different ones is read once for all of them."""
+
+    def __init__(self, store: Store):
+        self._store, self._different = store, store.different_answers()
+
+    def different_bills(self, email_id: str) -> Collection[str]:
+        return self._different.get(email_id, frozenset())
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._store, name)
+
+
+def of_the_mail(store: Store, settings: Settings, today: date) -> dict[str, Any]:
+    """What ``_board`` worked out from the mail alone (``shared``), for whoever works out more bills beside it. Marks, tasks
+    and what is done are never in it. One of the caller's own when it can't be told whether the mail changed."""
+    mail = store.bills_word()[1]
+    now = (str(store.path), today, company.ours(store, settings), str(settings.tz), settings.model_dump_json())
+    return _SHARED.get_or((mail, now), dict) if mail else {}
+
+
 def _kept(store: Store, settings: Settings, today: date, also: EmailRecord | None = None, only: set[str] | None = None) -> dict[str, Any]:
     word, mail = store.bills_word()  # before it is worked out: what changes meanwhile is for the next one
+    settings = settings.model_copy()  # so is another time zone chosen meanwhile: this page is all in one
     ours = company.ours(store, settings)
     now = (str(store.path), today, ours, str(settings.tz), settings.model_dump_json())
     key = (word, now, also.id if also is not None else None, frozenset(only) if only is not None else None)
@@ -216,14 +239,15 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
             bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
             {"done": dealt, "not_bill": aside}.get(mark.get("mark"), bills).append(bill)
     every = payapp.known(store, settings, near=near)
-    done = _mark_copies(store, bills, dealt, ours)
-    _mark_alike(store, settings, bills, dealt, today, ours)
+    store = _OnePage(store)
+    done = _mark_copies(store, bills, dealt, ours, shared)
+    _mark_alike(store, settings, bills, dealt, today, ours, near=near, shared=shared)
     # What later mail says of a bill, asked for once and only if a bill wants it.
-    spoken = cache(lambda: store.emails_speaking_of((*cancelled.WORDS, "received", "thank you for your payment"), subject=True))
-    _mark_rests_with_no_number(store, settings, bills, today, spoken)
-    _mark_pay_apps(bills, every, done={one.email_id for one in every if store.is_done(one.email_id)} | {bill["id"] for bill in dealt})
+    spoken = cache(lambda: shared.get("spoken") or shared.setdefault("spoken", _Spoken.of(store.emails_speaking_of((*cancelled.WORDS, "received", "thank you for your payment"), subject=True))))
+    _mark_rests_with_no_number(store, settings, bills, today, spoken, near=near, shared=shared)
+    _mark_pay_apps(bills, every, done={*store.done_as([one.email_id for one in every])} | {bill["id"] for bill in dealt})
     # What was marked done and is the same bill, or an older one of it: a hold on it is on this one too.
-    gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near)
+    gone = _marked_done(store, settings, [email_id for email_id in _same_app_done(store, bills, every) | done if email_id not in ids and (also is None or email_id != also.id)], today, near=near, shared=shared)
     _mark_done_copies(store, bills, [*dealt, *gone])
     _mark_behind_not_bills(store, bills, aside)
     _keep_earlier_day(store, [*bills, *dealt, *extra], [*dealt, *gone], every, today)
@@ -232,7 +256,7 @@ def _board(store: Store, settings: Settings, today: date, also: EmailRecord | No
     _say_copies(bills)
     _mark_kin(store, [*bills, *dealt, *extra, *gone], every)
     _mark_asked_of_held(bills, [*warnings, *put_aside, *locked])
-    said = pay_word.attach(store, settings, bills, today, dealt=[*dealt, *aside, *extra], gone=gone, near=near, talks=shared.setdefault("talks", {}), ours=ours)
+    said = pay_word.attach(store, settings, bills, today, dealt=[*dealt, *aside, *extra], gone=gone, near=near, shared=shared, ours=ours)
     for bill in bills:
         if bill["_beside"] is not None and bill["_beside"]["hold"] and not bill["hold"]:
             bill["note"] += ". That one is on hold"
@@ -444,11 +468,15 @@ def of_one(store: Store, settings: Settings, email: EmailRecord, today: date, *,
     marked, done = store.bill_marks([email.id]).get(email.id, {}), store.done_day(email.id)
     rows, ours, sent = [], company.ours(store, settings) if found else (), vendors.sending(store) if found else ()
     for invoice in found:
-        bill = _bill(own, invoice, received, today, settings, ours, sent)
-        mark = marked.get(invoice.key) or marked.get(invoices.WHOLE_EMAIL) or ({"mark": "done", "at": done} if done else {})
-        bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
-        rows.append(bill)
+        rows.append(_with_mark(_bill(own, invoice, received, today, settings, ours, sent), marked, done))
     return rows
+
+
+def _with_mark(bill: dict[str, Any], marked: dict[str, dict[str, str]], done: str) -> dict[str, Any]:
+    """A bill with what its email's marks say of it: "done" when the email is, since ``done``."""
+    mark = marked.get(bill["key"]) or marked.get(invoices.WHOLE_EMAIL) or ({"mark": "done", "at": done} if done else {})
+    bill["mark"], bill["marked_at"] = mark.get("mark", ""), mark.get("at", "")
+    return bill
 
 
 def _held_bill(email: EmailRecord, received: date, today: date, settings: Settings) -> dict[str, Any]:
@@ -484,19 +512,30 @@ def _two_days(invoice: invoices.Invoice, received: date) -> str:
     return f"It gives two due days, {said[0]} and {said[1]}: check which is right" if len(days) == 2 else "It gives several due days: check which is right"
 
 
-def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = (), sent: Collection[str] = ()) -> dict[str, Any]:
+def _bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str] = (), sent: Collection[str] = (), *, bare: bool = False) -> dict[str, Any]:
     """``_work_out_bill``, kept: reading new mail lists every bill again, and nearly all of them are as they were. The key
-    is everything it is worked out from, the whole email included, and each caller gets a copy of its own."""
+    is everything it is worked out from, the whole email included, and each caller gets a copy of its own. ``bare``: without
+    its ``_SHOWN_ONLY``, for a caller that shows neither; kept apart, so nobody who shows them is given one without."""
     given = (email, invoice, received, today, settings.model_dump_json(), ours)
     key = hashlib.sha256(pickle.dumps(given, pickle.HIGHEST_PROTOCOL)).digest()
-    kept = _ONE_BILL.get(key)
-    # Of the domains that write here (``sent``), a bill goes by the few it asked about: a new one elsewhere changes nothing.
-    if kept is not None and all((domain in sent) == was for domain, was in kept[0].items()):
-        return pickle.loads(kept[1])
+    for its in (key, (key, "bare")) if bare else (key,):
+        kept = _ONE_BILL.get(its)
+        # Of the domains that write here (``sent``), a bill goes by the few it asked about: a new one elsewhere changes nothing.
+        if kept is not None and all((domain in sent) == was for domain, was in kept[0].items()):
+            return _as_asked(kept[1], bare)
     asked = _Asked(sent)
-    bill = pickle.dumps(_work_out_bill(email, invoice, received, today, settings, ours, asked), pickle.HIGHEST_PROTOCOL)
-    _ONE_BILL.put(key, (asked.answers, bill))
-    return pickle.loads(bill)
+    bill = pickle.dumps(_work_out_bill(email, invoice, received, today, settings, ours, asked, bare), pickle.HIGHEST_PROTOCOL)
+    _ONE_BILL.put((key, "bare") if bare else key, (asked.answers, bill))
+    return _as_asked(bill, bare)
+
+
+# What takes longest to work out of a bill and is only for showing it.
+_SHOWN_ONLY = ("note", "discount")
+
+
+def _as_asked(kept: bytes, bare: bool) -> dict[str, Any]:
+    bill = pickle.loads(kept)
+    return {name: value for name, value in bill.items() if name not in _SHOWN_ONLY} if bare else bill
 
 
 class _Asked:
@@ -510,7 +549,7 @@ class _Asked:
         return found
 
 
-def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str]) -> dict[str, Any]:
+def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date, today: date, settings: Settings, ours: Collection[str], sent: Collection[str], bare: bool = False) -> dict[str, Any]:
     try:
         day = date.fromisoformat(invoice.due)
     except ValueError:
@@ -595,7 +634,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
     if invoice.more and not (settled or credited or voided or scam or locked):
         notes.append(invoice.more)
     # Another reading of the total or the day, on the same paper or in the email.
-    if not (app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
+    if not (bare or app or settled or credited or voided or scam or locked or invoice.part or invoice.file is None) and len(set(invoice.file.extracted_fields.invoice_numbers)) <= 1:
         # The file's own words: the invoice's text has the email's after them.
         said, printed_on_it = own_words(email.body_text or ""), on_show(invoice.file.extracted_text or "")
         if said and len(invoices.of_email(email, today)) > 1:
@@ -675,7 +714,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         "copy_of": None,  # the bill that is counted instead, when this is another copy of it
         "done_copy": None,  # the one marked done (its email and key) that keeps this copy of it out of the total
         # What comes off for paying early (discounts.py), when it can still be had.
-        "discount": None if locked or app or settled or credited or voided or scam or paying.maybe else _discount(invoice, email.body_text or "", received, today),
+        "discount": None if bare or locked or app or settled or credited or voided or scam or paying.maybe else _discount(invoice, email.body_text or "", received, today),
         "cancelled": "",  # that its sender wrote later it is cancelled
         "paid_word": "",  # that its sender wrote later they received the money
         "replaced": "",  # by which corrected invoice
@@ -823,21 +862,40 @@ def _no_hurry(store: Store, bills: list[dict[str, Any]], held: list[EmailRecord]
                             bill["discount"] = None
 
 
-def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
+class _Spoken:
+    """What later mail may say of a bill, made ready once for all of them: that it is cancelled, that the money came, or
+    what is left of it."""
+
+    def __init__(self, cancels: list[tuple[str, str]], received: list[tuple[str, str]], balances: list[str]):
+        self.cancels, self.received, self.balances = cancels, received, balances
+
+    @classmethod
+    def of(cls, texts: list[tuple[str, str]]) -> _Spoken:
+        """From each email's id and text: its text in small letters where it has a word of cancelling, and without its
+        commas, for the figures in it, where it says a payment came. ``balances``: the ids of those with a word for what is left."""
+        return cls(
+            [(email_id, low) for email_id, text in texts if any(word in (low := text.casefold()) for word in cancelled.WORDS)],
+            [(email_id, text.replace(",", "")) for email_id, text in texts if _GOT_PAYMENT.search(text)],
+            [email_id for email_id, text in texts if _BALANCE_WORD.search(text)],
+        )
+
+
+def _say_cancelled(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], _Spoken]) -> None:
     """A bill its own sender wrote later is cancelled says so. It stays on the list and in the total: you decide."""
     from controller_inbox.actions import received_day
 
     wanted = [bill for bill in bills if bill["counted"] and bill["_from"] and len(bill["invoice"]) >= 3]
     if not wanted:
         return
-    spoken = [(email_id, low) for email_id, text in spoken_of() if any(word in (low := text.casefold()) for word in cancelled.WORDS)]
+    spoken, about = spoken_of().cancels, []
     for bill in wanted:
         core = cancelled.core(bill["invoice"]).casefold()
-        ids = [email_id for email_id, text in spoken if core in text and email_id != bill["id"]]
-        if not ids:
-            continue
+        if ids := [email_id for email_id, text in spoken if core in text and email_id != bill["id"]]:
+            about.append((bill, ids))
+    emails = store.get_emails([email_id for _its, ids in about for email_id in ids])
+    for bill, ids in about:
         number, last = cancelled.pattern(bill["invoice"]), None
-        for email in sorted(store.get_emails(ids).values(), key=lambda one: one.received_at or ""):
+        for email in sorted((emails[one] for one in ids if one in emails), key=lambda one: (one.received_at or "", one.id)):
             if fraud.attachments_locked(email) or _place(email.sender_email) != bill["_from"] or (email.received_at or "") <= (bill["received_at"] or ""):
                 continue
             said = cancelled.says(number, email)
@@ -880,7 +938,7 @@ def _says_got(sentence: str, figure: str, received: date, came: date) -> bool:
     return not any(day and day < received.isoformat() for day in days)
 
 
-def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
+def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], _Spoken]) -> None:
     """A bill whose own sender wrote later that they received its sum, for its invoice or account, says so. It stays on
     the list and in the total: a receipt closes nothing, you check it."""
     from controller_inbox.actions import received_day
@@ -888,15 +946,16 @@ def _say_received(store: Store, settings: Settings, bills: list[dict[str, Any]],
     wanted = [bill for bill in bills if bill["counted"] and bill["_from"] and bill["amount"] and not bill["locked"]]
     if not wanted:
         return
-    spoken = [(email_id, text) for email_id, text in spoken_of() if _GOT_PAYMENT.search(text)]
+    spoken, about = spoken_of().received, []
     for bill in wanted:
         figure = in_figures(bill["amount"], bill["currency"])
-        ids = [email_id for email_id, text in spoken if figure in text.replace(",", "") and email_id != bill["id"]]
-        if not ids:
-            continue
-        own = store.get_email(bill["id"])
+        if ids := [email_id for email_id, text in spoken if figure in text and email_id != bill["id"]]:
+            about.append((bill, figure, ids))
+    emails = store.get_emails([email_id for bill, _figure, ids in about for email_id in (bill["id"], *ids)])
+    for bill, figure, ids in about:
+        own = emails.get(bill["id"])
         ours = "\n".join([own.subject or "", own.body_text or "", *(file.extracted_text or "" for file in own.attachments)]) if own else ""
-        for email in sorted(store.get_emails(ids).values(), key=lambda one: one.received_at or ""):
+        for email in sorted((emails[one] for one in ids if one in emails), key=lambda one: (one.received_at or "", one.id)):
             if (fraud.attachments_locked(email) or cancelled._DOUBTED & set(email.flags) or _place(email.sender_email) != bill["_from"]
                     or (email.reply_to and _place(email.reply_to) != bill["_from"]) or (email.received_at or "") <= (bill["received_at"] or "")):
                 continue
@@ -971,7 +1030,11 @@ def _corrects(email: EmailRecord, invoice: invoices.Invoice, own: bool) -> bool:
         said += [email.subject, *(pay_sentences.sentences(pay_sentences.typed(email.body_text or "")[:4000]) if own else ())]
     if any(_CORRECTED.search(one) and not _NOT_YET.search(one) for one in said):
         return True
-    return len(invoice.number) >= 3 and any(_presents(one, invoice.number) for one in said)
+    return len(invoice.number) >= 3 and any(_presents(one, invoice.number) for one in said if _SAID_CORRECTED.search(one))
+
+
+# In every sentence ``_presents`` says yes to: making a pattern of each invoice's number takes far longer than looking for these.
+_SAID_CORRECTED = when_used(r"corrected|revised|amended", re.I)
 
 
 def _presents(sentence: str, number: str) -> bool:
@@ -983,10 +1046,16 @@ def _presents(sentence: str, number: str) -> bool:
     return bool(re.fullmatch(rf"{opening}{named}(?:\s+(?:is\s+)?attached)?(?:,?\s+(?:thanks|thank\s+you))?[\s.!)]*", sentence, re.I))
 
 
+# One of these is in all that ``_REPLACES`` finds: most bills have none, and aren't gone through a sentence at a time.
+_REPLACE_WORD = when_used(r"replace|supersedes|place", re.I)
+
+
 def _replaced_numbers(email: EmailRecord, invoice: invoices.Invoice) -> frozenset[str]:
     """The numbers of the invoices this one says it takes the place of (as ``invoice_key`` writes them)."""
     found = set()
     for text in (on_show(invoice.text)[:4000], email.subject or "", own_words(email.body_text or "")[:4000]):
+        if not _REPLACE_WORD.search(text):
+            continue
         for sentence in re.split(r"(?<=[.!?])\s+|\n", text):
             if not _NOT_YET.search(sentence):
                 found |= {invoice_key(number) for number in _REPLACES.findall(sentence)}
@@ -1233,7 +1302,32 @@ def _same_name_on(bill: dict[str, Any], other: dict[str, Any]) -> bool:
     return bill["vendor"].casefold() == other["vendor"].casefold() or bill["_read_as"] == other["_read_as"] and not (bill["_named"] and other["_named"])
 
 
-def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], ours: Collection[str] = ()) -> set[str]:
+class _Numbered:
+    """The invoices of every bill in the mail (``Store.bill_invoices``), by their number and by the one it was made from."""
+
+    def __init__(self, rows: list[tuple[str, str, str, str]]):
+        self.by_number: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
+        self.by_first: dict[str, list[tuple[str, str, str, str]]] = defaultdict(list)
+        for row in rows:
+            self.by_number[row[0]].append(row)
+            self.by_first[_first_number(row[0])].append(row)
+
+
+def numbered(store: Store, shared: dict[str, Any]) -> _Numbered:
+    return shared.get("numbered") or shared.setdefault("numbered", _Numbered(store.bill_invoices()))
+
+
+def _copies_known(store: Store, ids: list[str], ours: Collection[str], shared: dict[str, Any]) -> dict[str, set[str] | None]:
+    """The names on the files of each of these emails, or None for one that only writes about an invoice (``_only_about_one``)."""
+    known = shared.setdefault("copies", {})
+    if new := [email_id for email_id in dict.fromkeys(ids) if email_id not in known]:
+        talk = _only_about_one(store, new)
+        for one in store.get_emails(new).values():
+            known[one.id] = None if one.id in talk else {name for att in one.attachments if (name := invoices.made_out_to(att.extracted_text or "", ours))}
+    return known
+
+
+def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], ours: Collection[str], shared: dict[str, Any]) -> set[str]:
     """Another copy of a bill (the same number and amount) is counted once: the first received is the bill, or, when
     that one is from too long ago to be in the total, the first that is ("Second notice", with a new day). With the same number and another amount both count
     and say so, unless the later says it is the corrected one (``_corrects``) and is from the same sender: then the one before isn't added up. One says so, too, whose invoice was marked done already (an email, or one
@@ -1247,13 +1341,18 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     done: dict[str, list[tuple[str, str]]] = defaultdict(list)  # by number, where each done one came from and its file
     before = {_first_number(number) for bill in bills if bill["_corrects"] and (number := invoice_key(bill["invoice"]) or "") != _first_number(number)}
     before |= {number for bill in bills if bill["_corrects"] for number in bill["_replaces"]}
-    every_done = store.done_invoices() if by_number else []
-    known = [one for one in every_done if one[0] in by_number or one[0] in before or _first_number(one[0]) in before]
-    talk = _only_about_one(store, [email_id for _number, _address, _sha256, email_id in known])
-    named = {one.id: {name for att in one.attachments if (name := invoices.made_out_to(att.extracted_text or "", ours))} for one in store.get_emails([row[3] for row in known]).values()}
+    every = numbered(store, shared) if by_number else _Numbered([])
+    families: dict[str, list[str]] = defaultdict(list)
+    for key in by_number:
+        families[_first_number(key)].append(key)
+    same_number = [row for number in {*by_number, *before} for row in every.by_number.get(number, ())] + [row for first in before for row in every.by_first.get(first, ())]
+    with_ending = [row for first, older in families.items() for row in every.by_first.get(first, ()) if any(_made_from(row[0], one) for one in older)]
+    is_done = store.done_as([row[3] for row in (*same_number, *with_ending)])
+    known = [row for row in dict.fromkeys(same_number) if is_done.get(row[3]) == "done"]
+    named = _copies_known(store, [row[3] for row in known], ours, shared)
     for number, address, sha256, email_id in known:
-        if email_id not in talk:
-            done[number].append((_place(address), sha256, named.get(email_id, set())))
+        if (names := named.get(email_id, set())) is not None:
+            done[number].append((_place(address), sha256, names))
     for key, same in by_number.items():
         same.sort(key=lambda bill: (bill["group"] == "old", bill["_asks"], bill["received_at"] or ""))
         anyones = not links.one_senders(same[0]["invoice"])
@@ -1318,9 +1417,6 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
     _say_replaced_by_another_number(store, bills, by_number)
     # "GC-1180R" beside "GC-1180": the retainage on it, or GC-1180 again, corrected. The invoice says which, or nobody does.
     _mark_balances_that_only_mention(store, bills)
-    families: dict[str, list[str]] = defaultdict(list)
-    for key in by_number:
-        families[_first_number(key)].append(key)
     for key, same in by_number.items():
         plain = _WITH_ENDING.fullmatch(key)
         earlier = [number for number in families[_first_number(key)] if _made_from(key, number)] if plain else []
@@ -1332,10 +1428,10 @@ def _mark_copies(store: Store, bills: list[dict[str, Any]], dealt: list[dict[str
                 beside = number == plain.group(1) and bill["counted"] and other["counted"]
                 if beside and not bill["note"] and bill["_from"] == other["_from"] and not bill["_retainage"]:
                     bill["note"], bill["_beside"] = f"{other['invoice']} is on this list too: check this isn't a corrected copy of it", other
-    closed = {one[3] for one in store.done_invoices(copies=True) if one[0] in by_number} if by_number else set()
+    closed = {row[3] for row in same_number if row[0] in by_number and is_done.get(row[3]) == "copy"}
     # "CP-5521-R" marked done: it is read too, to tell whether it took the place of the CP-5521 on the list.
-    ended = {email_id for number, _address, _sha256, email_id in every_done if any(_made_from(number, older) for older in families.get(_first_number(number), ()))}
-    return {email_id for _number, _address, _sha256, email_id in known if email_id not in talk} | closed | ended
+    ended = {row[3] for row in with_ending if is_done.get(row[3]) == "done"}
+    return {row[3] for row in known if named.get(row[3], ()) is not None} | closed | ended
 
 
 # A new charge under the same number, whose words may speak of a balance too: "Phase 2 of 6051 ... contract balance after this".
@@ -1482,7 +1578,7 @@ def _only_one_bill(store: Store, rest: dict[str, Any], theirs: list[dict[str, An
     return None if named - known else bill
 
 
-def _mark_rests_with_no_number(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], list[tuple[str, str]]]) -> None:
+def _mark_rests_with_no_number(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, spoken_of: Callable[[], _Spoken], *, near: Any, shared: dict[str, Any]) -> None:
     """"Thank you for your payment of $400.00. The remaining balance is $600.00", with no invoice number: what is left of
     the $1,000.00 bill from the same sender is counted once, on the later mail. When it isn't certain which bill is meant,
     or that one is, both stay in the total and say to check: a bill too many is seen where one too few isn't."""
@@ -1493,10 +1589,10 @@ def _mark_rests_with_no_number(store: Store, settings: Settings, bills: list[dic
     places = {bill["_from"] for bill in bills if bill["counted"] and bill["_from"]}
     # One you marked done still stands for the bill it was the rest of.
     here = {bill["id"] for bill in bills}
-    said = [email_id for email_id, text in spoken_of() if email_id not in here and _BALANCE_WORD.search(text)] if places else []
+    said = [email_id for email_id in spoken_of().balances if email_id not in here] if places else []
     if said:
         times = store.done_times(said)
-        rests += [bill for bill in _marked_done(store, settings, list(times)[:_MOST_DONE], today) if asks_for_a_rest(bill) and bill["_from"] in places]
+        rests += [bill for bill in _marked_done(store, settings, list(times)[:_MOST_DONE], today, near=near, shared=shared) if asks_for_a_rest(bill) and bill["_from"] in places]
     for rest in sorted(rests, key=lambda one: one["received_at"] or ""):
         apart = store.different_bills(rest["id"])
         theirs = [
@@ -1599,7 +1695,7 @@ def copies(store: Store, settings: Settings, today: date, actions: Collection[Ac
 
 def _copy_bills(store: Store, settings: Settings, today: date) -> dict[tuple[str, str], dict[str, str]]:
     """The copies on the page, by email and bill: kept on their own, so Today and Tasks don't unpack the whole page."""
-    word = store.bills_word()[0]
+    word, settings = store.bills_word()[0], settings.model_copy()  # as in ``_kept``
     key = (word, str(store.path), today, company.ours(store, settings), settings.model_dump_json())
     found = _COPIES.get(key) if word else None
     if found is None:
@@ -1666,7 +1762,19 @@ def _mark_replaced(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> 
 def lately(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     """The bills whose email was marked done in the last days, the last first, each to put back, and ``said``: how far
     back they go. None of held mail, and none that was marked not a bill. A bill that came twice is one row; and a
-    reminder, or another copy, marked done while its bill is still to pay took none off, so it isn't here."""
+    reminder, or another copy, marked done while its bill is still to pay took none off, so it isn't here. Kept as the
+    page itself is (``board``)."""
+    word, settings = store.bills_word()[0], settings.model_copy()  # as in ``_kept``
+    key = (word, str(store.path), today, company.ours(store, settings), str(settings.tz), settings.model_dump_json())
+    kept = _LATELY.get(key) if word else None
+    if kept is None:
+        kept = pickle.dumps(_lately(store, settings, today), pickle.HIGHEST_PROTOCOL)
+        if word:
+            _LATELY.put(key, kept)
+    return pickle.loads(kept)
+
+
+def _lately(store: Store, settings: Settings, today: date) -> dict[str, Any]:
     first = today - timedelta(days=LATELY_DAYS)
     since = datetime.combine(first, time.min, settings.tz).astimezone(timezone.utc).isoformat(timespec="seconds")
     done = store.done_bills_since(since, MOST_LATELY + 1)
@@ -1743,13 +1851,23 @@ def _each_once(store: Store, rows: list[dict[str, Any]]) -> list[dict[str, Any]]
     return kept
 
 
-def _marked_done(store: Store, settings: Settings, email_ids: list[str], today: date, *, near=None) -> list[dict[str, Any]]:
+def _marked_done(store: Store, settings: Settings, email_ids: list[str], today: date, *, near=None, shared: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """The bills of emails marked done, only to know what was written about paying them. None of held mail."""
-    out = []
-    for email in store.get_emails(email_ids).values() if email_ids else ():
-        if not fraud.attachments_locked(email):
-            out += [{**bill, "_gone": True} for bill in of_one(store, settings, email, today, near=near) if bill["mark"] != "not_bill"]
-    return out
+    if not email_ids:
+        return []
+    known = {} if shared is None else shared.setdefault("gone", {})  # by email, its bills before any mark
+    if new := [email_id for email_id in email_ids if email_id not in known]:
+        ours, sent = company.ours(store, settings), vendors.sending(store)
+        for email in store.get_emails(new).values():
+            if fraud.attachments_locked(email):
+                known[email.id] = []
+                continue
+            received = received_day(email.received_at, settings.tz, fallback=today)
+            own, found = _brought(store, email, received, near=near)
+            known[email.id] = [_bill(own, invoice, received, today, settings, ours, sent) for invoice in found]
+    marks = store.bill_marks(email_ids)
+    bills = [_with_mark({**bill, "_gone": True}, marks.get(email_id, {}), at) for email_id, at in store.done_days(email_ids).items() for bill in known.get(email_id, ())]
+    return [bill for bill in bills if bill["mark"] != "not_bill"]
 
 
 def _leaving(store: Store, bills: list[dict[str, Any]]) -> dict[str, int]:
@@ -1821,7 +1939,7 @@ def _asks_again(bill: dict[str, Any], first: dict[str, Any]) -> bool:
     return (same and (near or bool(bill["due"]))) or bill["_reminds"]
 
 
-def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], today: date, ours: Collection[str]) -> None:
+def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], today: date, ours: Collection[str], *, near: Any, shared: dict[str, Any]) -> None:
     """The copies of a bill that has no number, which ``_mark_copies`` tells by it: the same sender and amount, and the same
     email again or a reminder of it. When only the sender and the amount are the same, both count and the later says so. One
     asked for again after you marked it done counts too, and says that you did."""
@@ -1835,7 +1953,7 @@ def _mark_alike(store: Store, settings: Settings, bills: list[dict[str, Any]], d
     done: dict[tuple[str, float, str], list[dict[str, Any]]] = defaultdict(list)
     places = {place for place, _amount, _currency in by_sum}
     ids = [email_id for email_id, address in store.done_bill_senders() if _place(address) in places][:_MOST_DONE]
-    gone = _marked_done(store, settings, ids, today)
+    gone = _marked_done(store, settings, ids, today, near=near, shared=shared)
     times = store.done_times([bill["id"] for bill in gone]) if gone else {}
     for bill in [*dealt, *gone]:
         done[bill["_from"], bill["amount"], bill["currency"]].append(bill)
@@ -2122,12 +2240,21 @@ def vendor_named(theirs: list[dict[str, Any]]) -> str:
     return max(names, key=names.count) if names else ""
 
 
-def vendor_said(theirs: list[dict[str, Any]], every: list[list[dict[str, Any]]]) -> str:
-    """The name of one of the vendors in ``every``, with where its mail is from when another there has the same."""
+def _by_name(every: list[list[dict[str, Any]]]) -> dict[str, set[str]]:
+    """The vendors that go by each name."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for theirs in every:
+        found[vendors.plain(vendor_named(theirs))].add(theirs[0]["vendor_key"])
+    return found
+
+
+def vendor_said(theirs: list[dict[str, Any]], every: list[list[dict[str, Any]]], names: dict[str, set[str]] | None = None) -> str:
+    """The name of one of the vendors in ``every``, with where its mail is from when another there has the same.
+    ``names``: ``_by_name(every)``, for whoever asks it of all of them."""
     name, key = vendor_named(theirs), theirs[0]["vendor_key"]
     if not name or not key:
         return name or theirs[0]["vendor"]
-    twins = any(other[0]["vendor_key"] != key and vendors.plain(vendor_named(other)) == vendors.plain(name) for other in every)
+    twins = (_by_name(every) if names is None else names).get(vendors.plain(name), set()) - {key}
     return f"{name} ({vendors.where(key)})" if twins else name
 
 
@@ -2137,13 +2264,13 @@ def owed_to(found: dict[str, Any]) -> list[dict[str, Any]]:
     rows = [bill for group in found["groups"] for bill in group["bills"] if is_owed(bill)]
     often = Counter(bill["currency"] for bill in rows if bill["amount"] is not None)
     every = by_vendor(rows)
-    said = []
+    said, names = [], _by_name(every)
     for theirs in every:
         read = [bill for bill in theirs if bill["amount"] is not None]
         most = min((bill["currency"] for bill in read), key=lambda one: (-often[one], one), default="")
         dated = sorted((bill for bill in theirs if bill["due"]), key=lambda bill: bill["due"])
         said.append({
-            "name": vendor_said(theirs, every), "key": theirs[0]["vendor_key"], "id": (dated or theirs)[0]["id"],
+            "name": vendor_said(theirs, every, names), "key": theirs[0]["vendor_key"], "id": (dated or theirs)[0]["id"],
             "count": len(theirs), "totals": totals(theirs), "unread": len(theirs) - len(read),
             "due_label": dated[0]["due_label"] if dated else "", "late": any(bill["group"] == "overdue" for bill in theirs),
             "check": any(bill["caution"] or bill["warned"] for bill in theirs),

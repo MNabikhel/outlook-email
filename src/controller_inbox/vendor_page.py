@@ -16,15 +16,16 @@ from collections import Counter, defaultdict
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import date
+from functools import lru_cache
 from types import SimpleNamespace
 from typing import Any
 
-from controller_inbox import bills, company, fraud, invoices, links, memo, on_hold, pay_accounts, senders, statements, vendors
+from controller_inbox import bills, company, fraud, invoices, links, memo, month_end, on_hold, pay_accounts, senders, statements, vendors
 from controller_inbox.actions import marked_fraud, received_day
 from controller_inbox.classify import own_words
 from controller_inbox.config import Settings
 from controller_inbox.later import day_label
-from controller_inbox.models import DocumentType
+from controller_inbox.models import DocumentType, EmailRecord
 from controller_inbox.money import fmt_money, symbol_for
 from controller_inbox.patterns import when_used
 from controller_inbox.store import Store, _fold, invoice_key
@@ -109,6 +110,7 @@ def _index(store: Store, ours: Collection[str]) -> Index:
     return found
 
 
+@lru_cache(maxsize=8_192)  # every name of the mail is compared with a vendor's, each time its page is opened
 def _comparable(name: str) -> str:
     """A company's name for telling whether another uses it too, however it is written: "Summit E1ectric" and one with a
     Cyrillic letter read as "Summit Electric". "" for "Billing" and other names that are nobody's."""
@@ -159,6 +161,7 @@ def find(store: Store, settings: Settings, words: str, limit: int = 3) -> list[d
 def page(store: Store, settings: Settings, key: str, today: date) -> dict[str, Any] | None:
     """Everything the page shows; None when no mail or bill of that vendor is here. A vendor is never guessed: one whose
     mail is all held is told in the same words as one never heard of (``NOBODY``)."""
+    settings = settings.model_copy()  # all of it in one time zone, whatever is chosen meanwhile (``bills._kept``)
     known = index(store, settings)
     key = vendors.settled(key, known.sent)
     board = bills.board(store, settings, today)
@@ -294,9 +297,9 @@ def _contested(others: list[dict[str, Any]], copied: bool) -> str:
 def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[dict[str, Any]], direct: list, days: _Days) -> list[dict[str, Any]]:
     numbers = {invoice_key(bill["invoice"]) for bill in rows if bill["invoice"] and not links.one_senders(bill["invoice"])}
     held = []
-    for email in store.list_emails(held=True, limit=-1, brief=True):
+    for email, looks_like in _held(store):
         theirs = vendors.of_address(email.sender_email, email.sender_name, email.reply_to, known.sent) == key
-        if theirs or _copies(store, email.id, key) or _comparable(email.sender_name) in names - {""} or numbers & {invoice_key(number) for number in email.extracted.invoice_numbers if number}:
+        if theirs or any(detail.endswith(f" looks like {key}") for detail in looks_like) or _comparable(email.sender_name) in names - {""} or numbers & {invoice_key(number) for number in email.extracted.invoice_numbers if number}:
             held.append(email)
     out = []
     if held:
@@ -319,10 +322,15 @@ def _alerts(store: Store, known: Index, key: str, names: set[str], rows: list[di
     return out
 
 
-def _copies(store: Store, email_id: str, key: str) -> bool:
-    """Whether the fraud check found that an email is from an address made to pass for this vendor's."""
-    check = store.fraud_check(email_id) or {}
-    return any(signal["key"] == "lookalike_domain" and signal["detail"].endswith(f" looks like {key}") for signal in check.get("signals", []))
+def _held(store: Store) -> list[tuple[EmailRecord, list[str]]]:
+    """The held emails, without their texts, each with what the fraud check says of an address made to pass for another
+    one's. Kept for as long as the mail stays as it is: read only what the mail itself says of them, no task or mark."""
+    def read() -> list[tuple[EmailRecord, list[str]]]:
+        return [(email, [signal["detail"] for signal in (store.fraud_check(email.id) or {}).get("signals", []) if signal["key"] == "lookalike_domain"])
+                for email in store.list_emails(held=True, limit=-1, brief=True)]
+
+    mail = store.bills_word()[1]
+    return _READ.get_or((str(store.path), mail, "held"), read) if mail else read()
 
 
 # What the fraud check says of a signal in its own words, never the email's.
@@ -548,13 +556,16 @@ def _statement(store: Store, settings: Settings, known: Index, key: str, heads: 
     last = next((head for head in heads if head.statement), None)
     if last is None:
         return None
-    word = store.bills_word()[0]
+    word, mail = store.bills_word()
+    looked_up = statements._Mail(store, settings)
 
     def check() -> dict[str, Any] | None:
         email = store.get_email(last.id)
-        return statements.check(store, settings, email, today, bills_too=False) if email else None
+        return statements.check(store, settings, email, today, mail=looked_up, bills_too=False) if email else None
 
-    found = _READ.get_or((str(store.path), word, last.id, today, "statement"), check) if word else check()
+    # Nothing below says the words beside an invoice, so what was marked done since leaves it as it is (month_end.py).
+    goes_by = (last.id, month_end.check_goes_by(store, settings, today, mail, looked_up), "statement") if word else ()
+    found = month_end.kept(store, _READ, goes_by, word, check)
     if found is None:
         return None
     out = {"id": last.id, "came": days.said(last.received_at), "text": found["why"], "facts": []}

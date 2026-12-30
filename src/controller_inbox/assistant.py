@@ -1306,7 +1306,8 @@ def _found_in(email: EmailRecord, terms: list[str]) -> list[str]:
 def _has_term(spaced: str, term: str) -> bool:
     """The term in text ``_spaced`` gives, starting a word: "invoice" in "invoices", but "irs" not in "first" nor
     "ach" in "attached"."""
-    return re.search(rf"(?<![a-z0-9]){re.escape(_spaced(term))}", spaced) is not None
+    term = _spaced(term)
+    return term in spaced and re.search(rf"(?<![a-z0-9]){re.escape(term)}", spaced) is not None
 
 
 # An email's text as ``_found_in`` looks in it, by the text itself: asked several times a question.
@@ -3231,7 +3232,7 @@ def _plain_wording(store: Store, settings: Settings, question: str, today: date)
 
     board = bills.board(store, settings, today)
     vendors = {bill["vendor"] for group in board["groups"] for bill in group["bills"]}
-    people = {email.sender_name for email in store.list_emails(held=False, limit=500, brief=True) if email.sender_name}
+    people = store.sender_names(500)
     return wordings.plain(question, sorted(name for name in vendors if not name.startswith("Vendor not read")), sorted(people - vendors))
 
 
