@@ -872,6 +872,8 @@ def read_with_model(store: Store, settings: Settings, job) -> None:
     until = time.monotonic() + READ_WAIT
     while job.snapshot()["state"] == "running" and time.monotonic() < until:
         time.sleep(1)
+    if (job.snapshot()["result"] or {}).get("model"):
+        return  # it was read with the model already, as much of it as one run reads
     if not job.stopping and store.counts()["waiting_on_bionic"]:  # not after Stop: the person wants none of it now
         job.start(run, about={"kind": "startup", "auto": True})
 

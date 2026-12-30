@@ -64,6 +64,8 @@ class Keeper:
         self._seen: dict | None = None
         self._seen_at = 0.0
         self._was_up = False
+        self._settled = False  # a model answered since LM Studio came up: its server isn't asked again each time
+        self._tried_with: set[str] | None = None  # the downloaded models when one was last loaded: not over and over
         self._gone_since: float | None = None
         self._brought_back = False
         self._last_tick: float | None = None
@@ -159,6 +161,7 @@ class Keeper:
             return _view("starting", "LM Studio is busy and hasn't answered yet.")
         loaded = model_choice.loaded_chat(status)
         if status.active and (loaded or not status.lm_studio or not local_llm.loading_now()):
+            self._trouble, self._settled = None, True
             later = "" if loaded or not status.lm_studio else " It loads when you ask something."
             return _view("ready", f"The model is ready: {status.model}.{later}", model=status.model)
         if local_llm.loading_now():
@@ -358,6 +361,7 @@ class Keeper:
         if (wanted := self._kept_download()) and not self._download(wanted):
             return False
         status = check_model(self.settings, use_cache=False)
+        self._tried_with = set(status.chat_models)
         if not model_choice.loaded_chat(status) and not model_choice.pinned(self.settings):
             key = model_choice.auto_choice(self.settings, status)
             if key:
@@ -411,7 +415,8 @@ class Keeper:
             self._gone_since = now if self._gone_since is None else self._gone_since
             if now - self._gone_since < GONE_SECONDS:
                 return
-            self._was_up, self._gone_since, self._place = False, None, None
+            self._was_up = self._settled = False
+            self._gone_since = self._place = None
             if self._brought_back:  # brought back already: the person closes it on purpose
                 self._ends("closed", LEFT, START)
                 return
@@ -425,14 +430,12 @@ class Keeper:
 
     def _up(self) -> None:
         """LM Studio's server answers."""
-        first, self._was_up, self._gone_since, self._place = not self._was_up, True, None, None
-        view = self.view()
-        if first and view["state"] == "ready":
-            self._trouble = None
-        elif view["state"] in ("closed", "no_model") or (first and view["state"] != "ready"):
-            status = check_model(self.settings)
-            if status.lm_studio and not status.active and (model_choice.auto_choice(self.settings, status) or self._kept_download()):
-                self.start()
+        self._was_up, self._gone_since, self._place = True, None, None
+        if self._settled or self.view()["state"] == "ready":
+            return
+        status = check_model(self.settings)
+        if status.lm_studio and not status.active and self._tried_with != set(status.chat_models) and (model_choice.auto_choice(self.settings, status) or self._kept_download()):
+            self.start()
 
 
 GET = {"id": "get", "label": "Get LM Studio"}
