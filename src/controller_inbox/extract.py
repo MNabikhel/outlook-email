@@ -160,17 +160,35 @@ def _po_numbers(text: str) -> list[str]:
 
 # An amount written European style ("4.210,50", "€48.000", "12,50"): thousands dots or decimal cents, so it
 # reads the same with a currency mark or without.
-_EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3})+(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
+# Every repeated group has a most: without one, a long run of figures and commas in a file took minutes to read.
+_EU_FIGURE = r"[0-9]{1,3}(?:\.[0-9]{3}){1,8}(?:,[0-9]{2})?|[0-9]+,[0-9]{2}"
+# India groups by lakhs: "1,20,000.00" is a hundred and twenty thousand, "12,34,567" twelve lakh and a bit. A list
+# ("$25,50,100 gift cards", "pages 10,12,100") is written the same way, so it is one sum only with a rupee mark, INR,
+# its cents or a total label, and never after "$", "€", "£", USD or EUR.
+_LAKH_GROUPS = r"[0-9]{1,2}(?:,[0-9]{2}){1,6},[0-9]{3}"
+_NOT_DOLLARS = r"(?<![$€£])(?<![$€£][\s(\-])(?<![$€£]\s\s)" + "".join(rf"(?<!{code})(?<!{code}\s)(?<!{code}\s\s)" for code in ("USD", "EUR", "GBP"))
+_RUPEES_BEFORE = r"(?:(?<=₹)|(?<=₹\s)|(?<=₹\s\s)|(?<=Rs)|(?<=Rs[.\s])|(?<=Rs\.\s)|(?<=Rs\.\s\s)|(?<=INR)|(?<=INR\s)|(?<=INR\s\s))"
+_LAKHS = (
+    _RUPEES_BEFORE + _LAKH_GROUPS + r"(?:\.[0-9]{2})?|" + _NOT_DOLLARS + _LAKH_GROUPS + r"(?:\.[0-9]{2}|(?=[ \u00a0]?INR\b))"
+)
+# After a total label the cents may be left off.
+_LAKHS_TOTAL = _NOT_DOLLARS + _LAKH_GROUPS + r"(?:\.[0-9]{2})?"
 # Canadian dollars: "CA$1,200", "C$1,200", "CAD $1,200", "CDN$1,200". With no "$" the figure needs its thousands mark or
 # cents, as "CAD 2024" is a drawing program.
 # Mexican, Australian and New Zealand dollars and Swiss francs are written the same ways.
 # Hong Kong, Singapore, Brazil and the rest too (money.SIGNS_OF, money.VAGUE).
 _SIGN = r"(?<![A-Za-z])(?:HK|SG?|NT|R)\$|(?:JP|CN)?[¥￥]|[₹₩₪₺₱₫฿₦₽]|(?<![A-Za-z])(?-i:kr|zł|Kč|Rs\.?)"
+# Rand and ringgit: "R 1,200.00", "RM450.00". Only before a figure with its cents, and not one like "R1.10" (a revision)
+# or "RM 101" (a room). "R 1 200.00" is left alone rather than read as 1.
+_RAND = (
+    r"(?<![A-Za-z0-9.])(?-i:RM|R)(?=[ \u00a0]?(?:[0-9]{1,3}(?:,[0-9]{3}){1,8}\.[0-9]{2}|[0-9]{1,3}(?:\.[0-9]{3}){1,8},[0-9]{2}|"
+    r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2}|[0-9]{2,}\.[0-9]{2}|[0-9]+,[0-9]{2})(?![0-9]|[.,][0-9]))"
+)
 _OTHER_MARK = (
-    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|"
-    r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
+    r"(?:CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|" + _RAND + r"|"
+    r"(?:CAD|CDN|MXN|AUD|NZD|CHF)(?=\s*(?:[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2})(?![\w]|[.,]\d))|"
     # A code in capitals before a figure written as money: "DKK 4.500,00", "JPY 120,000". "try 1,000 times" is no lira.
-    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:[0-9]{1,3}(?:[.,'][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2})(?![\w]|[.,]\d))"
+    r"(?-i:" + money.MORE_CODES + r")(?=[ \u00a0]?(?:" + _LAKH_GROUPS + r"(?:\.[0-9]{2})?|[0-9]{1,3}(?:[.,'][0-9]{3}){1,8}(?:[.,][0-9]{2})?|[0-9]+[.,][0-9]{2}|[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2})(?![\w]|[.,]\d))"
 )
 _KNOWN_CODE = r"USD|EUR(?:OS?)?|GBP|CAD|CDN|MXN|AUD|NZD|CHF"
 _CODE = r"(?:" + _KNOWN_CODE + r"|(?-i:" + money.MORE_CODES + r"))"
@@ -180,31 +198,32 @@ _CODE_AFTER = r"(?:" + _KNOWN_CODE + r"|" + _MORE_AFTER + r")"
 # On the next line, a code belongs to the figure above only when it stands alone there: "HKD Trading Ltd" is a name.
 _ALONE_BELOW = r"\s*(?=(?-i:" + money.MORE_CODES + r")[^\S\n]*(?:\n|\Z))"
 # "3 480,00": thousands apart by a space, read only with its cents.
-_SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3})+,[0-9]{2}"
+_SPACED_FIGURE = r"[0-9]{1,3}(?:[ \u00a0\u202f][0-9]{3}){1,8},[0-9]{2}"
 _MARK = r"(?:USD\s?\$|USD|US\$|" + _OTHER_MARK + r"|\$|EUR|€|GBP|£)"
 # After a currency mark, cents are optional ("$48,000"). Not followed by a further digit group,
 # so "$1,2345" is not read as $1.
 AMOUNT_RE = when_used(
-    r"(?<!\w)" + _MARK + r"\s*(" + _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
+    r"(?<!\w)" + _MARK + r"\s*(" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|"
     + _EU_FIGURE
     + r")(?![\w]|[.,]\d)"
 )
 # Without a currency mark a bare whole number ("total 3 items") is not an amount: it needs
 # thousands separators or cents.
-_BARE_FIGURE = _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
+_BARE_FIGURE = _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+\.[0-9]{2}|" + _EU_FIGURE
+_TOTAL_FIGURE = _LAKHS_TOTAL + r"|" + _BARE_FIGURE  # the same, after a total label
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
 AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
 AMOUNT_WORDS_RE = when_used(
     r"\b(?:amount(?:\s+(?:due|payable|owed|owing))?|total(?:\s+(?:amount|invoice))?(?:\s+(?:due|payable|amount))?|balance(?:\s+(?:due|owed|owing))?|grand\s+total|"
     r"net\s+(?:due|payable)|please\s+pay)\s*(?:\(" + _CODE + r"\)\s*)?[:\-]?\s*" + _MARK + r"?\s*"
-    r"(" + _BARE_FIGURE + r")(?![\w]|[.,]\d)",
+    r"(" + _TOTAL_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
 # A table row read from a file ("Qty: Amount Due | Price: not listed | Ext: 250.00"): the label is one cell and
 # its amount the next filled one, as the Page tab reads it.
 AMOUNT_CELL_RE = when_used(
     r":\s*((?:amount|total|balance)(?:\s+due)?|grand\s+total|net\s+due\s+this\s+(?:request|application|draw))\s*(?:\|[^|:\n]*:\s*not listed\s*)*\|[^|:\n]*:\s*" + _MARK + r"?\s*"
-    r"(" + _BARE_FIGURE + r")(?![\w]|[.,]\d)",
+    r"(" + _TOTAL_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
 # A workbook's own row for what is owed, "A10: Total Due | B10: not listed | D10: 510". Excel writes 510 and 4500.5
@@ -212,7 +231,7 @@ AMOUNT_CELL_RE = when_used(
 _SHEET_OWED_RE = when_used(
     r"\b[A-Z]{1,3}\d{1,7}(?: \([^)\n]{0,60}\))?:[ \t]*((?:total|amount|balance)[ \t]+due|net[ \t]+due[ \t]+this[ \t]+(?:request|application|draw)|invoice[ \t]+total|grand[ \t]+total|total[ \t]*\(?(?:£|€|\$|gbp\b)\)?)[ \t]*:?[ \t]*"
     r"(?:\|[^|:\n]*:[ \t]*not listed[ \t]*)*\|[^|:\n]*:[ \t]*" + _MARK + r"?[ \t]*"
-    r"([0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
+    r"(" + _NOT_DOLLARS + _LAKH_GROUPS + r"(?:\.[0-9]{1,2})?|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{1,2})?|[0-9]{1,9}(?:\.[0-9]{1,2})?)(?=(?:[ \t]*\|[^|:\n]*:[ \t]*not listed)*[ \t]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
 # A workbook's total of 372.5 is 372.50: after its label on the same row, with only empty cells between.
@@ -298,7 +317,7 @@ _NOT_FOR_THE_BILL = when_used(r"(?i)\b(?:disput\w*|return\w*|claims?|report\w*|n
 _DISCOUNT = when_used(r"(?i)\bdiscount\b|\d\s*%\s*off\b|\bto\s+save\b")
 
 # What a figure on an invoice is called when it is what is to be paid. "Previous balance due" isn't.
-_FIGURE = _MARK + r"\s*(?:" + _SPACED_FIGURE + r"|[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _BARE_FIGURE
+_FIGURE = _MARK + r"\s*(?:" + _SPACED_FIGURE + r"|" + _LAKHS_TOTAL + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _TOTAL_FIGURE
 _LABEL_END = (
     r"[ \t]*(?:\([^()\n]{1,14}\)[ \t]*)?(?:(?:is|of|now|today)\b[ \t]*){0,2}"
     r"(?:(?:by|on|before)\b[^:$€£|\n]{4,28}?)?[:=\-\u2013]?\s*"
@@ -1136,7 +1155,7 @@ def _basename(filename: str) -> str:
     return filename.replace("\\", "/").split("/")[-1]
 
 
-_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|\$|" + _CODE + r"|[€£])\s*$")
+_MARK_BEFORE = when_used(r"(?i)((?:US|CA?|MX|AU?|NZ|(?:CAD|CDN|MXN|AUD|NZD|" + money.MORE_CODES + r")\s?)\$|" + _SIGN + r"|(?<![A-Za-z0-9.])(?-i:RM|R)|\$|" + _CODE + r"|[€£])\s*$")
 # "$1,200.00 (NZD)" are New Zealand dollars. "$1,200.00 (HKD 9,360.00)" are not Hong Kong's: the code goes with the figure after it.
 _MARK_AFTER = when_used(
     r"(?i)(?:[^\S\n]*|\s*\((?=" + _CODE + r"\s*\))|\s*(?=(?:" + _KNOWN_CODE + r")\b(?!\s*[$€£]?\s?\d)|[€£])|" + _ALONE_BELOW + r")"
@@ -1147,13 +1166,16 @@ _CURRENCY_OF = {
     "€": "EUR", "EUR": "EUR", "EURO": "EUR", "EUROS": "EUR", "£": "GBP", "GBP": "GBP", "$": "$", "USD": "USD", "US": "USD", "CAD": "CAD", "CDN": "CAD", "CA": "CAD", "C": "CAD",
     "MXN": "MXN", "MX": "MXN", "AUD": "AUD", "AU": "AUD", "A": "AUD", "NZD": "NZD", "NZ": "NZD", "CHF": "CHF",
     **{code: code for code in money.MORE_CODES.split("|")}, "RMB": "CNY",
-    **{sign.upper(): code for sign, code in money.SIGNS_OF.items()}, "￥": "¥", "¥": "¥", "KR": "kr", "RS": "Rs", "RS.": "Rs",
+    **{sign.upper(): code for sign, code in money.SIGNS_OF.items()}, "￥": "¥", "¥": "¥", "KR": "kr", "RS": "Rs", "RS.": "Rs", "R": "ZAR", "RM": "MYR",
 }
 # Those written with a "$": said of a whole document, a "$" alone in it is one of these.
 _DOLLARS = {"CAD", "MXN", "AUD", "NZD", "HKD", "SGD", "TWD", "ARS", "CLP", "COP", "UYU", "JMD", "TTD", "BSD", "FJD"}
 # What stands after a code that is one: the line's end, a mark, or how a sentence goes on. "$1,200.00 HKD Trading Ltd" is a name.
 _CODE_ENDS = when_used(r"(?i)[^\S\n]*(?:\n|\Z|[^\w\s]|(?:due|by|on|is|are|was|for|and|or|to|from|in|as|at|per|plus|net|total|payable|before|within|with|incl\w*|excl\w*)\b)")
 _MORE = set(money.MORE_CODES.split("|"))
+# "R" and "RM" are also a letter before a reference ("Tax code R 45.00"), so any other mark on the same sum wins.
+_RAND_CODES = {"ZAR", "MYR"}
+_WITH_THOUSANDS = when_used(r"\d[,. \u00a0\u202f]\d{3}")
 # Those that write thousands with a point, "$" or not: "$120.000 CLP" is a hundred and twenty thousand.
 _COMMA_DOLLARS = {"ARS", "CLP", "COP", "UYU"}
 # "All amounts are in Canadian dollars", "Currency: EUR", "Amount (GBP)".
@@ -1180,25 +1202,31 @@ def _currency(match: re.Match, group: int) -> str:
     if after:
         named = _CURRENCY_OF[after.group(1).upper()]
         # After a "$", only a code of dollars or one long known: "$1,200.00 PHP development", "$450.00 CRC Brakleen".
-        if not found or (found == "$" and (named not in _MORE or (named in _DOLLARS and _CODE_ENDS.match(match.string, after.end())))) or named in money.VAGUE.get(found, ()):
+        if not found or mark in {"R", "RM"} or (found == "$" and (named not in _MORE or (named in _DOLLARS and _CODE_ENDS.match(match.string, after.end())))) or named in money.VAGUE.get(found, ()):
             return named
     return found
 
 
-def _currencies(marked: list[tuple[float, str]], text: str) -> dict[str, str]:
+def _currencies(marked: list[tuple[float, str]], text: str, firm: set[str]) -> dict[str, str]:
     """The figures that aren't in dollars, each with its currency (``ExtractedFields.currencies``), from every figure
     read and its mark. One with no mark is in what the document says of all its amounts, or in the one currency its
     other figures are marked with; a "$" alone is Canadian (or Mexican, Australian) only when the document says so."""
     stated = {_CURRENCY_WORDS.get(re.sub(r"\s+", " ", word).upper(), word.upper()) for m in _STATED_CURRENCY.finditer(text) for word in m.groups() if word}
     said = stated.pop() if len(stated) == 1 else ""
-    marks = {mark for _amount, mark in marked if mark}
+    # A sum with no mark is in rand or ringgit only when one of those is under a total label or has its thousands.
+    marks = {mark for _amount, mark in marked if mark and (mark not in _RAND_CODES or mark in firm)}
+    otherwise = {f"{amount:.2f}" for amount, mark in marked if mark and mark not in _RAND_CODES}
     unmarked = said or (marks.pop() if len(marks) == 1 else "")
     out: dict[str, str] = {}
     for amount, mark in marked:
         if mark == "$":
             currency = said if said in _DOLLARS else ""
+        elif mark in _RAND_CODES:
+            currency = said or mark
         else:
             currency = said if said in money.VAGUE.get(mark, ()) else mark or unmarked
+        if currency in _RAND_CODES and f"{amount:.2f}" in otherwise:
+            continue
         if currency in money.SYMBOLS:
             out.setdefault(f"{amount:.2f}", currency)
     return out
@@ -1211,7 +1239,7 @@ def _marked(match: re.Match, group: int) -> str:
     after = _MARK_AFTER.match(match.string, match.end(group))
     mark = before.group(1) if before else ""
     mark_is = re.sub(r"\s", "", mark).upper()
-    if mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and after.group(1).upper() in _COMMA_DOLLARS):
+    if mark_is in {"R", "RM"} or mark_is.removesuffix("$") in _COMMA_DOLLARS or (mark_is == "$" and after and after.group(1).upper() in _COMMA_DOLLARS):
         mark = ""
     elif (_CURRENCY_OF.get(mark_is) or _CURRENCY_OF.get(mark_is.removesuffix("$"))) in (_DOLLARS - _COMMA_DOLLARS) | {"CHF", "CNY", "INR", "JPY", "¥"}:
         mark = "CAD "  # printed with a point, as dollars are, whichever they are and however they are written
@@ -1226,6 +1254,12 @@ def _figure_start(match: re.Match, group: int) -> int:
     """Where a figure starts with the currency mark before it, as ``_NOT_OWED_RE`` stops at it."""
     before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
     return before.start(1) if before else match.start(group)
+
+
+def labelled_figures(text: str) -> set[int]:
+    """Where each figure that stands right after a total or amount label starts, its currency mark included."""
+    found = {_figure_start(m, 1) for m in AMOUNT_WORDS_RE.finditer(text)}
+    return found | {m.start("figure") for pattern in (OWED_RE, _TOTAL_RE, _FINAL_RE, _PLEASE_RE) for m in pattern.finditer(text)}
 
 
 def parse_amount(raw: str) -> float | None:
@@ -2560,7 +2594,7 @@ def _invoice_numbers(text: str, *, as_of: date) -> list[str]:
     return [value for value in _unique([*sure, *less]) if not printed or value in printed or value not in in_name]
 
 
-_CELL_FIGURE = when_used(r"-?" + _MARK + r"?\s?-?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(?: \(.*\))?")
+_CELL_FIGURE = when_used(r"-?" + _MARK + r"?\s?-?(" + _LAKHS + r"|\d{1,3}(?:,\d{3}){1,8}(?:\.\d+)?|\d+(?:\.\d+)?)(?: \(.*\))?")
 
 
 _QUARTER = when_used(r"(?i)(?:q[1-4]|[1-4]q|(?:1st|2nd|3rd|4th)\s+q(?:uarter|tr))(?:\W{0,2}(?:fy)?\s?(?:20)?\d\d)?")
@@ -2693,12 +2727,31 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
     cells = [(m.group(1), _marked(m, 2)) for m in in_cells]
     figures = [(m, 1) for pattern in (AMOUNT_RE, AMOUNT_WORDS_RE, AMOUNT_AFTER_RE) for m in pattern.finditer(text)] + [(m, 2) for m in in_cells]
     placed: list[tuple[int, float]] = []
+    read = []
     for match, group in figures:
         if _counted_first(match, group):
             continue
         amount = parse_amount(_marked(match, group))
         if amount is not None and 0.01 <= amount <= MAX_AMOUNT:
-            marked.append((amount, _currency(match, group)))
+            read.append((match, group, amount, _currency(match, group)))
+    # A lone "R" or "RM" figure with no thousands mark is money only right after a total or amount label: elsewhere it is
+    # a revision, a section or a room ("Version R12.01").
+    firm: set[str] = set()
+    stray: set[int] = set()
+    if any(mark in _RAND_CODES for *_found, mark in read):
+        labelled = labelled_figures(text) | {_figure_start(m, 2) for m in in_cells}
+        for match, group, _amount, mark in read:
+            if mark not in _RAND_CODES:
+                continue
+            before = _MARK_BEFORE.search(match.string, match.start(), match.start(group))
+            sign = before.group(1) if before else ""  # "ZAR" and "MYR" written out are never a reference
+            if sign not in {"R", "RM"} or _figure_start(match, group) in labelled or _WITH_THOUSANDS.search(match.group(group)):
+                firm.add(mark)
+            else:
+                stray.add(_figure_start(match, group))
+    for match, group, amount, mark in read:
+        if _figure_start(match, group) not in stray:
+            marked.append((amount, mark))
             placed.append((_figure_start(match, group), amount))
     # "Legal invoices over $10,000": a limit, and no amount of the email's when that is all it is.
     limits = {m.end() for pattern in (_LIMIT_RE, _COVER_RE) for m in pattern.finditer(text)}
@@ -2761,7 +2814,7 @@ def extract_fields(text: str, *, as_of: date, extra_vendor: str | None = None) -
         payable=payable,
         not_owed=[amount for amount in not_owed if amount in amounts[:8]],
         credit_number=credit,
-        currencies={key: code for key, code in _currencies(marked, text).items() if key in {f"{amount:.2f}" for amount in amounts[:8]}},
+        currencies={key: code for key, code in _currencies(marked, text, firm).items() if key in {f"{amount:.2f}" for amount in amounts[:8]}},
         due_dates=due_dates[:6],
         vendor_candidates=vendors[:6],
         account_last4=_unique(last4)[:6],
@@ -2774,7 +2827,7 @@ def currencies_in(text: str) -> dict[str, str]:
     """The amounts of a text that aren't in dollars, each with its currency, as ``extract_fields`` reads them. Cheap
     for the text that names no other currency, which is nearly all of it."""
     if not re.search(
-        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:(?<![A-Za-z])(?:kr|Rs)(?![A-Za-z])|zł|Kč)|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?<![A-Za-z])(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)(?![A-Za-z])|(?-i:(?<![A-Za-z])(?:" + money.MORE_CODES + r")(?![A-Za-z]))"
+        r"[€£¥￥₹₩₪₺₱₫฿₦₽円]|(?-i:(?<![A-Za-z])(?:kr|Rs)(?![A-Za-z])|zł|Kč|(?<![A-Za-z0-9.])RM?(?=[ \u00a0]?[0-9]))|\b(?:C(?:A|DN)?|MX|AU?|NZ|HK|SG?|NT|R)\$|(?<![A-Za-z])(?:EUR|GBP|CAD|CDN|MXN|AUD|NZD|CHF)(?![A-Za-z])|(?-i:(?<![A-Za-z])(?:" + money.MORE_CODES + r")(?![A-Za-z]))"
         r"|(?:canadian|australian|zealand|kong|singapore)\s+dollars|\beuros?\b|pesos|francs|pounds\s+sterling|kron|\byen\b", text, re.I):
         return {}
     return extract_fields(text, as_of=date.today()).currencies
