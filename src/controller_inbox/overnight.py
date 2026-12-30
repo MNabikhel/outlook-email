@@ -25,7 +25,7 @@ from controller_inbox.pipeline import finish_filing
 from controller_inbox.local_llm import LocalReader, check_model, hung_up, llm_active, server_called, stoppable
 from controller_inbox.models import Changed
 from controller_inbox.profile import is_finance
-from controller_inbox.fraud import READ_CUT, as_model_reads, attachments_locked, finish_rechecks, left_out_held, rechecks_waiting
+from controller_inbox.fraud import READ_CUT, as_model_reads, attachments_locked, finish_rechecks, left_out_held, model_waits, rechecks_waiting
 from controller_inbox.reading import build_packet, overlay_reading
 from controller_inbox.semantic import index_mail
 from controller_inbox.services import board_day, refresh_digest
@@ -157,6 +157,10 @@ def read_queue(
     # until it is in order, whichever run this is.
     if not _in_order(store, settings, now, on_progress):
         result["note"] = "Your newest mail isn't all checked for payment fraud yet, so the model reads it later. CloseDesk tries again by itself."
+        result["unchecked"] = True
+        return result
+    if model_waits(store):
+        result["note"] = "Not all your mail is here from Outlook yet, so it isn't all checked for payment fraud, and the model reads it once it is. Open Outlook if it is closed: the rest comes in by itself."
         result["unchecked"] = True
         return result
     batch = limit if limit is not None else settings.overnight_batch

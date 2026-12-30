@@ -65,6 +65,10 @@ GROUPS = (
 
 APART = ("hold", "old")  # not in the total owed: each has its own sum
 
+# Its email came with a reading of Outlook that isn't through (``fraud.not_checked_yet``): it may be held by the end of it.
+UNCHECKED = f"Not checked for payment fraud yet: {fraud.STILL_CHECKING}. Don't pay it before that is done"
+# Or with one you ended by disconnecting: nothing more is coming to compare it with.
+PART_READ = "Compared only with the mail that was here when you disconnected Outlook: check a vendor you don't know by phone"
 WARNED = "A held email names this invoice: don't use bank details from it"
 # A colleague's copy of an email held as possible payment fraud: what it asks to be paid is what the held one asks.
 PASSES_HELD = "It passes on an email held as possible payment fraud: not added up"
@@ -146,7 +150,25 @@ def board(store: Store, settings: Settings, today: date, *, also: EmailRecord | 
     settings or the day. The caller's own to change."""
     found = _kept(store, settings, today, also, only)
     del found["apart"], found["from"], found["leaving"]
+    _say_unchecked(store, [*(bill for group in found["groups"] for bill in group["bills"]), *found["extra"]])
     return found
+
+
+def _say_unchecked(store: Store, bills: list[dict[str, Any]]) -> None:
+    """``unchecked``: what to say of a bill whose email isn't checked for payment fraud against all your mail, or "".
+    Worked out for each page: it goes by how far the reading of Outlook is, not by the mail that is here."""
+    from controller_inbox import outlook_sync
+
+    for bill in bills:
+        bill["unchecked"] = ""
+    if not store.get_state(outlook_sync.READING_KEY):
+        return
+    ids = {bill["id"] for bill in bills}
+    waiting = fraud.unchecked_among(store, ids)
+    since = "" if waiting else outlook_sync.part_read_since(store)
+    part = {one for one, email in store.get_emails(list(ids), brief=True).items() if (email.created_at or "") >= since and "fraud_cleared" not in email.flags and email.source != "chat"} if since else ()
+    for bill in bills:
+        bill["unchecked"] = UNCHECKED if bill["id"] in waiting else PART_READ if bill["id"] in part else ""
 
 
 def leaving(store: Store, settings: Settings, email_id: str, today: date) -> int:
@@ -2162,7 +2184,7 @@ def as_csv(found: dict[str, Any]) -> str:
             writer.writerow([
                 bill["due"], label, cell(bill["vendor"]), cell(bill["vendor_email"]), cell(bill["invoice"]), cell(bill["po"]),
                 "" if bill["amount"] is None else in_figures(bill["amount"], bill["currency"]), bill["currency"] or "USD", "yes" if is_owed(bill) else "no",
-                "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill["who"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "", fraud.CHECK_FIRST if bill["caution"] else "") if part)), cell(bill["subject"]),
+                "; ".join(bill["codes"]), bill["codes_status"], *_said_cells(bill), cell("; ".join(part for part in (bill.get("unchecked", ""), bill["who"], bill["due_note"], bill["note"], bill["check"], WARNED if bill["warned"] else "", fraud.CHECK_FIRST if bill["caution"] else "") if part)), cell(bill["subject"]),
                 bill["received_on"] if bill["received_at"] else "", bill["id"], bill["pay_app"], bill["retainage_label"],
                 *((cell(bill["discount"]["line"]), bill["discount"]["day"], cell(bill["discount"]["quote"])) if bill["discount"] else ("", "", "")),
                 cell(bill["billed_to"]),

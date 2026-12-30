@@ -436,6 +436,8 @@ def _open_bill(bill: dict[str, Any], every: list[dict[str, Any]], key: str, run:
     facts = [odd] if (odd := _odd(bill, every)) else []
     if run:
         facts.insert(0, f"In payment run {run}, not paid yet")
+    if bill["unchecked"]:
+        facts.append(bill["unchecked"])
     if bill["warned"]:
         facts.append(bills.WARNED)
     counted = bill["copy_of"]
@@ -499,6 +501,8 @@ def _old_bill(bill: dict[str, Any], days: _Days, run: int = 0) -> dict[str, Any]
     state = {"done": "Done", "not_bill": "Not a bill"}.get(bill["mark"], bill["due_in"] or "Came long ago")
     if run:
         state += f". In payment run {run}, not paid yet"
+    if bill.get("unchecked") and not bill["mark"]:
+        state += f". {bill['unchecked']}"
     return {"id": bill["id"], "number": _named(bill), "amount": bill["amount_label"] or "No amount read", "came": days.said(bill["received_at"]), "state": state}
 
 

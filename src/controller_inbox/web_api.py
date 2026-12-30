@@ -342,6 +342,7 @@ def register_workspace(
         sorting = services.sort_offer(store, snapshot)
         not_read = services.not_read(store, settings)
         files_waiting = services.files_waiting(store, settings, snapshot)
+        first_read = outlook_state.first_read(store, settings, snapshot)
         return {
             **services.today_fields(today, sample=sample),
             "finance": active_profile(settings, store) == "finance",
@@ -376,6 +377,8 @@ def register_workspace(
             "failed_folder": str(settings.inbox_failed),
             # Classic Outlook can be read on this computer, or a Microsoft 365 connection is set up.
             "outlook_ready": not outlook_state.cant_connect(store)[0] or settings.graph_configured,
+            # Connected, and its first reading isn't through: how that stands, in words, else "".
+            "outlook_reading": first_read,
             "folders": [{"key": key, "label": label} for key, label in FOLDER_LABELS.items()],
             "categories": [{"value": key.value, "label": label} for key, label in DOCUMENT_LABELS.items()],
             # The colors and importance words chosen in Settings, so a page left open follows a change made elsewhere.
@@ -383,7 +386,7 @@ def register_workspace(
             # Changes whenever a count, what is in a list or the day does ("Due today" is overdue after midnight, and
             # another time zone moves every time), so the page knows when its lists are out of date.
             "version": hashlib.sha256(
-                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, files_waiting], sort_keys=True).encode()
+                json.dumps([today.isoformat(), settings.tz.key, counts, coding, store.marker(), last_run, snapshot["finished_at"], tip and [tip["current"], tip["suggested"]], sorting, not_read, files_waiting, fraud.model_waits(store), bool(first_read)], sort_keys=True).encode()
             ).hexdigest()[:12],
         }
 
@@ -1209,6 +1212,8 @@ def register_workspace(
         return {
             "flagged": flagged,
             "counts": store.flagged_counts(),
+            # Said over the counts while mail is still being read and checked, else "".
+            "checking": fraud.NOT_ALL_CHECKED if fraud.model_waits(store) else "",
             "log": log,
             "high_at": fraud.HIGH_AT,
             "caution_at": fraud.CAUTION_AT,

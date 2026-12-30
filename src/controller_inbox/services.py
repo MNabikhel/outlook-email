@@ -309,7 +309,7 @@ def mail_mark(store: Store, settings: Settings) -> str:
     as it was written (static/app.js: followDay)."""
     from controller_inbox.folder_mail import waiting_files
 
-    return hashlib.sha256(repr([store.marker(), coding_counts(store, settings), waiting_files(store, settings)]).encode()).hexdigest()[:12]
+    return hashlib.sha256(repr([store.marker(), fraud.model_waits(store), coding_counts(store, settings), waiting_files(store, settings)]).encode()).hexdigest()[:12]
 
 
 def coding_counts(store: Store, settings: Settings) -> dict:

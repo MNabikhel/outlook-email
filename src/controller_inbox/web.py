@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from controller_inbox import (
     agent, answers, appearance, backups, bills, chats, company, connections, cost_codes, documents, drop_watch, fraud, graph_sign_in, later, learn, links, local_llm, mail_drop, model_choice, model_fit, model_roles, month_end, ocr,
-    on_hold, outlook_sync, pay_run, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
+    on_hold, outlook_state, outlook_sync, pay_run, pay_word, payapp, open_email, payment_questions, same_bill, semantic, services, sheet_preview, shared_folder, shortcut, sort_again, statements, table_finder, trouble, under_way, unread_files, updates, vendor_page, version, vision,
 )
 from controller_inbox import calendar_events
 from controller_inbox import today as today_page
@@ -679,7 +679,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     @app.get("/", response_class=HTMLResponse)
     def home(request: Request, all: int = 0):
         if not store.list_emails(limit=1):
-            return render(request, "empty.html", page="home", not_read=services.not_read(store, settings))
+            return render(request, "empty.html", page="home", outlook_reading=outlook_state.first_read(store, settings, job.snapshot()), not_read=services.not_read(store, settings))
         today = board_date()
         payload = services.digest_now(store, settings, today, whole=True, wait=False)
         return render(
@@ -908,7 +908,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         verdict = "safe" if "fraud_cleared" in email.flags else "fraud" if "fraud_confirmed" in email.flags else ""
         # Held by what you taught about its sender: the check may have found nothing, and the panel says so.
         taught = f"{fraud.TAUGHT_HOLD}, so this email is held." if fraud.taught_hold(email) else ""
-        return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught}
+        return {**saved, "verdict": verdict, "held": fraud.attachments_locked(email), "held_reason": taught,
+                "not_checked": fraud.NOTHING_FOUND_YET if not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email) else ""}
 
     def drawn(email, att) -> str:
         """How its page shows the file as it looks, as in the workspace (static/ui/preview.js): "pages" for a TIFF or
@@ -988,6 +989,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             marked=marked,
             locked=locked,
             locked_copy=locked and not fraud.attachments_locked(email),
+            waits=bool(locked) and not fraud.attachments_locked(email) and fraud.not_checked_yet(store, email),
             downloadable=Path(seen).suffix.lower() in DOWNLOADABLE and kept,
             viewable=not locked and Path(seen).suffix.lower() in agent.VIEWABLE and kept and not empty,
             search="" if email.source == "chat" else semantic.file_states(store, settings, email).get(att.id, "no_text"),
@@ -1113,6 +1115,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             ],
             flagged=fraud.flagged(store, limit=pages["page_size"], offset=pages["offset"]),
             flagged_counts=flagged_counts,
+            checking=fraud.NOT_ALL_CHECKED if fraud.model_waits(store) else "",
             **pages,
             log=store.fraud_log(limit=60),
             high_at=fraud.HIGH_AT,

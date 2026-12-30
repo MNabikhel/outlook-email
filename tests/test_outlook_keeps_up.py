@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import assistant, fraud, links, local_llm, outlook_desktop, outlook_found, outlook_pace, outlook_state, outlook_sync, overnight, sort_again, web, web_api
+from controller_inbox import assistant, bills, fraud, links, local_llm, outlook_desktop, outlook_found, outlook_pace, outlook_state, outlook_sync, overnight, sort_again, web, web_api
 from controller_inbox.outlook_desktop import FolderInfo, OutlookError, OutlookSession, Seen
 from controller_inbox.outlook_pace import Pace
 from controller_inbox.store import Store
@@ -699,7 +699,10 @@ def test_no_model_reads_a_cut_off_reading_before_its_fraud_checks_are_done(store
     if then == "ordering fails":
         assert given == [] and "checked for payment fraud" in str(result) and scans == []
         return
-    assert given and subject not in given
+    if then == "drop folder":  # one of the vendor's own emails is still to come: read once it is here
+        assert given == [] and "isn't all checked for payment fraud" in str(result)
+    else:
+        assert given and subject not in given
     (odd,) = [email for email in store.list_emails(limit=-1) if email.subject == subject]
     assert "do_not_process" in odd.flags and store.fraud_check(odd.id)["level"]
 
@@ -848,3 +851,107 @@ def test_a_reading_cut_off_isnt_said_to_be_done(store, settings, outlook, monkey
     overnight._sync_outlook(store, settings, True, NOW + timedelta(minutes=5), progress)
     shares = [answer["percent"] for _note, answer in said if answer["percent"] is not None]
     assert shares[0] >= 30 and shares == sorted(shares) and shares[-1] == 100
+
+
+# A reading cut off part way: what of it can't be told yet ------------------------------------------------------------
+
+
+def _outlook_closes_early(store, settings, outlook, monkeypatch):
+    """Outlook closes with the lookalike's letter and bill here, and none of the real vendor's mail. The page's client."""
+    monkeypatch.setattr(outlook_sync, "AT_ONCE", 5)
+    monkeypatch.setattr(outlook_found, "look", lambda: outlook_found.Found(True, True, False, False, True, True, ""))
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    _a_lookalikes_letter_first(outlook)
+    outlook.mail("lookbill", "Invoice HP-105", "Invoice HP-105 is attached.", days=0.2, sender="ap@harborpolnt.com", name="Harborpoint AP",
+                 attachments=[bill("HP-105", "3,300.00", "Harborpoint Supply", "November 9, 2026")])
+    outlook.mail("good", "Invoice CT-9001", "Invoice attached.", days=0.3, sender="billing@contoso.com", attachments=[bill("CT-9001", "980.00", "Contoso Ltd", "November 4, 2026")])
+    outlook.closes_after = 12
+    client = TestClient(web.create_app(settings, store), headers=PAGE)
+    _run(store, settings, outlook, monkeypatch)
+    assert len(outlook.copied) == 12
+    return client
+
+
+def _to_pay(client) -> dict:
+    return {one["invoice"]: one for group in client.get("/api/bills").json()["groups"] for one in group["bills"] if not one["locked"]}
+
+
+def test_what_a_reading_outlook_closed_on_brought_waits_for_the_rest(store, settings, outlook, monkeypatch):
+    client = _outlook_closes_early(store, settings, outlook, monkeypatch)
+    letter = _letter(store)
+    assert not fraud.attachments_locked(letter), "nothing here is like that address yet"
+    assert fraud.model_waits(store) and [client.get(path).status_code for path in _file_pages(letter)] == [403] * 4
+    assert "If Outlook is closed, open it" in client.get(_file_pages(letter)[0]).text
+    to_pay = _to_pay(client)
+    assert all("Not checked for payment fraud yet" in one["unchecked"] for one in to_pay.values()) and set(to_pay) == {"HP-105", "CT-9001"}
+    # Another sync that doesn't get through changes nothing, nor does CloseDesk started again.
+    outlook.closes_after = 2
+    _run(store, settings, outlook, monkeypatch, now=NOW + timedelta(minutes=15))
+    assert fraud.model_waits(store) and client.get(_file_pages(letter)[0]).status_code == 403
+    outlook.closes_after = None
+    _run(store, settings, outlook, monkeypatch, now=NOW + timedelta(minutes=30))
+    assert not fraud.model_waits(store) and outlook_sync._Reading.of(store) is None
+    assert fraud.attachments_locked(_letter(store)) and client.get(_file_pages(letter)[0]).status_code == 403
+    to_pay = _to_pay(client)
+    assert to_pay["CT-9001"]["unchecked"] == "" and to_pay["HP-105"]["caution"], "compared with the vendor's own mail now"
+
+
+def test_disconnected_part_way_what_is_here_opens_and_its_bills_say_so(store, settings, outlook, monkeypatch):
+    """Nothing more is coming then, so waiting for it would keep the files shut and the model off for good."""
+    client = _outlook_closes_early(store, settings, outlook, monkeypatch)
+    outlook_sync.disconnect(store)
+    assert not fraud.model_waits(store) and client.get(_file_pages(_letter(store))[0]).status_code == 200
+    assert {one["unchecked"] for one in _to_pay(client).values()} == {bills.PART_READ}
+    assert "when you disconnected Outlook" in client.get("/bills").text and "when you disconnected Outlook" in client.get("/bills.csv").text
+    outlook_sync.connect(store, calendar=False)
+    assert fraud.model_waits(store) and client.get(_file_pages(_letter(store))[0]).status_code == 403
+    outlook.closes_after = None
+    _run(store, settings, outlook, monkeypatch, now=NOW + timedelta(minutes=30))
+    assert fraud.attachments_locked(_letter(store)) and not fraud.model_waits(store)
+
+
+def test_bills_not_checked_yet_say_so_wherever_they_are_given(store, settings, outlook, monkeypatch):
+    client = _outlook_closes_early(store, settings, outlook, monkeypatch)
+    said = "Not checked for payment fraud yet"
+    assert client.get("/bills").text.count(said) == 2 and client.get("/bills.csv").text.count(said) == 2
+    vendor = next(one["vendor_key"] for one in _to_pay(client).values() if one["invoice"] == "HP-105")
+    assert said in client.get(f"/vendor/{vendor}").text
+
+    def ask(question):
+        return "".join(event["text"] for event in assistant.answer_stream(store, settings, question, today="2026-10-20") if event["type"] == "delta")
+
+    for question in ("What bills do I have to pay?", "How much is invoice HP-105?", "What do we owe Harborpoint?", "When is HP-105 due?"):
+        assert ask(question).count(said) == 1, question
+    assert said not in ask("What can you do?")
+    outlook.closes_after = None
+    _run(store, settings, outlook, monkeypatch, now=NOW + timedelta(minutes=30))
+    assert said not in client.get("/bills").text + client.get("/bills.csv").text + ask("What bills do I have to pay?")
+
+
+def test_a_fraud_check_that_isnt_through_doesnt_say_nothing_is_wrong(store, settings, outlook, monkeypatch):
+    client = _outlook_closes_early(store, settings, outlook, monkeypatch)
+    one = next(email for email in store.list_emails(limit=-1) if email.subject == "Invoice HP-105")
+    assert "still reading your mail" in client.get(f"/api/mail/{one.id}").json()["fraud"]["not_checked"]
+    page = client.get(f"/inbox/{one.id}").text
+    assert "not checked yet" in page and "nothing suspicious" not in page
+    assert "may not be all" in client.get("/api/fraud").json()["checking"] and "may not be all" in client.get("/fraud").text
+    mark = client.get("/api/day").json()["mail"], client.get("/api/state").json()["version"]
+    outlook.closes_after = None
+    _run(store, settings, outlook, monkeypatch, now=NOW + timedelta(minutes=30))
+    good = next(email for email in store.list_emails(limit=-1) if email.subject == "Invoice CT-9001")
+    assert client.get(f"/api/mail/{good.id}").json()["fraud"]["not_checked"] == "" and client.get("/api/fraud").json()["checking"] == ""
+    assert "nothing suspicious" in client.get(f"/inbox/{good.id}").text and "may not be all" not in client.get("/fraud").text
+    now = client.get("/api/day").json()["mail"], client.get("/api/state").json()["version"]
+    assert mark[0] != now[0] and mark[1] != now[1]
+
+
+def test_while_the_first_reading_is_on_nobody_is_told_to_save_emails_as_files(store, settings, outlook, monkeypatch):
+    monkeypatch.setattr(outlook_found, "look", lambda: outlook_found.Found(True, True, False, False, True, True, ""))
+    monkeypatch.setattr(outlook_desktop, "available", lambda: "")
+    outlook_sync.connect(store, calendar=False)
+    client = TestClient(web.create_app(settings, store), headers=PAGE)
+    assert client.get("/api/state").json()["outlook_reading"] == "The first reading starts in a minute."
+    page = client.get("/").text
+    assert "Your mail comes from Outlook" in page and "Load sample mailbox" not in page
+    outlook_sync.disconnect(store)
+    assert client.get("/api/state").json()["outlook_reading"] == "" and "Load sample mailbox" in client.get("/").text

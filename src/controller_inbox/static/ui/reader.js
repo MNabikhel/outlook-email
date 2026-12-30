@@ -858,9 +858,11 @@ function fraudPanel(d, ctx) {
   if (f.verdict !== "fraud") choices.push(btn("This is fraud", { class: "btn-sm btn-danger", onclick: () => verdict("fraud:email") }));
   if (d.sender_email) choices.push(btn("Report this sender", { class: "btn-sm btn-danger-quiet", onclick: () => verdict("fraud:sender") }));
   const unread = (d.flags || []).includes("not_read"); // encrypted: only its subject and sender could be looked at
-  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : unread ? "Not checked: it couldn't be read" : "Nothing suspicious";
+  const label = level === "high" ? "Possible payment fraud" : f.held ? "Held as possible payment fraud" : level === "caution" ? "Double-check before paying" : f.verdict === "safe" ? "Marked not fraud" : unread ? "Not checked: it couldn't be read" : f.not_checked ? "Not checked yet" : "Nothing suspicious";
+  const waits = Boolean(f.not_checked) && level === "none" && !f.held; // nothing is known of it yet: no score, and not in green
   const tone = level === "high" || f.held ? "high" : level;
   const body = [
+    f.not_checked ? h("p", { class: "note" }, f.not_checked) : null,
     f.held_reason ? h("p", { class: "note" }, `${f.held_reason} Its files are locked and the model doesn't read it until you mark it Not fraud. To stop holding this sender's mail for it, take that correction back (Stop filing mail this way) or trust the sender.`) : null,
     f.verdict === "safe" ? h("p", { class: "note" }, "You marked this email as not fraud.") : f.verdict === "fraud" ? h("p", { class: "note" }, "You reported this email as fraud.") : null,
     f.signals && f.signals.length
@@ -873,7 +875,7 @@ function fraudPanel(d, ctx) {
     h("div", { class: "verdict" }, note, h("div", { class: "row-actions" }, choices)),
     h("p", { class: "muted small" }, "Every answer goes to the fraud log and changes how much these signals count next time. A request to change bank details always gets at least a caution, even from someone you trust."),
   ];
-  const head = h("span", { class: `tag ${tone === "high" ? "tag-fraud" : tone === "caution" || unread ? "tag-due_soon" : "tag-ok"}` }, `${label} · score ${f.score}`);
+  const head = h("span", { class: `tag ${tone === "high" ? "tag-fraud" : tone === "caution" || unread || waits ? "tag-due_soon" : "tag-ok"}` }, waits ? label : `${label} · score ${f.score}`);
   const panel =
     tone === "none"
       ? h("details", { class: "rd-sec rd-fold", id: "rd-fraud", open: left.open ? true : null }, h("summary", { class: "rd-h" }, "Fraud check", h("span", { class: "rd-h-aside" }, head)), ...body)

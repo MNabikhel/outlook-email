@@ -39,6 +39,7 @@ from controller_inbox import (
     chats,
     claim_check,
     documents,
+    fraud,
     later,
     limits,
     mail_words,
@@ -3218,6 +3219,31 @@ def warned_when_cited(stream):
     return warned
 
 
+def unchecked_when_given(stream):
+    """Ends an answer that is from email not checked for payment fraud yet (``fraud.not_checked_yet``) with one line that
+    says so, as Bills to pay and the payment runs do. Held mail has its own warning (``warned_when_cited``)."""
+
+    @functools.wraps(stream)
+    def told(store, settings, *args, **kwargs) -> Iterator[dict[str, Any]]:
+        given: set[str] = set()
+        cards: dict[int, str] = {}
+        said = ""
+        with contextlib.closing(stream(store, settings, *args, **kwargs)) as events:
+            for event in events:
+                if event["type"] == "sources":
+                    cards = {card["n"]: card["id"] for card in event["sources"]}
+                    given |= set(event.get("drew_on") or ())
+                elif event["type"] in ("delta", "revise"):
+                    said = (said if event["type"] == "delta" else "") + str(event.get("text") or "")
+                elif event["type"] == "done" and bills.UNCHECKED not in said:
+                    given |= {cards[n] for n in chats.cited(said) if n in cards}
+                    if fraud.unchecked_among(store, given):
+                        yield {"type": "delta", "text": f"\n\n{bills.UNCHECKED}."}
+                yield event
+
+    return told
+
+
 _ASKS_SUM = when_used(r"\b(?:how\s+much|totals?|sum|add\b[^?.!]{0,30}\bup)\b", re.I)
 _ONE_BILL = when_used(r"\b(?:due|owed?|owing|overdue|payable|how\s+much|amount|total)\b", re.I)
 
@@ -3306,6 +3332,7 @@ def _plain_wording(store: Store, settings: Settings, question: str, today: date)
 
 @limits.checked
 @warned_when_cited
+@unchecked_when_given
 def answer_stream(
     store: Store,
     settings: Settings,

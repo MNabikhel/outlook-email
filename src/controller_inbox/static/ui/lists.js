@@ -435,11 +435,12 @@ function billRow(d) {
     d.billed_to ? h("div", { class: "item-snip" }, `Billed to ${d.billed_to}`) : null,
     [d.hold, d.ok, d.wrote, d.credit && { ...d.credit, kind: "credit" }].filter(Boolean).map(saidLine),
     d.discount ? discountLine(d.discount) : null,
-    d.locked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length || d.run
+    d.locked || d.unchecked || d.note || d.check || d.retainage_label || d.warned || d.caution || d.later || d.due_note || d.codes.length || d.run
       ? h(
           "div",
           { class: "item-meta" },
           d.locked ? heldChip(d) : null,
+          d.unchecked && !d.locked ? chip(d.unchecked, "chip-warn", "alert") : null,
           d.run ? chip(`In payment run ${d.run}`) : null,
           d.warned ? chip(d.warned, "chip-danger", "fraud") : null,
           d.check ? chip(d.check, "chip-warn", "alert") : null,

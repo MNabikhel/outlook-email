@@ -4,8 +4,8 @@
 <section class="panel fraud-panel {{ 'high' if check.held else doubt }}">
   <h3>Fraud check
     <small{% if check.held %} class="held-score"{% endif %}>
-      {% if doubt == 'high' %}possible payment fraud{% elif check.held %}held as possible payment fraud{% elif doubt == 'caution' %}double-check before paying{% elif check.verdict == 'safe' %}marked not fraud{% elif 'not_read' in email.flags %}not checked: it couldn't be read{% else %}nothing suspicious{% endif %}
-      · score {{ check.score }}
+      {% if doubt == 'high' %}possible payment fraud{% elif check.held %}held as possible payment fraud{% elif doubt == 'caution' %}double-check before paying{% elif check.verdict == 'safe' %}marked not fraud{% elif 'not_read' in email.flags %}not checked: it couldn't be read{% elif check.not_checked %}not checked yet{% else %}nothing suspicious{% endif %}
+      {% if doubt != 'none' or check.held or not check.not_checked %}· score {{ check.score }}{% endif %}
     </small>
   </h3>
   {% if check.held and check.verdict == 'fraud' %}
@@ -17,6 +17,9 @@
   {% endif %}
   {% if check.held_reason %}
   <p class="note">{{ check.held_reason }} Its files are locked and the model doesn't read it until you mark it Not fraud. To stop holding this sender's mail for it, take that correction back (Stop filing mail this way) or trust the sender.</p>
+  {% endif %}
+  {% if check.not_checked %}
+  <p class="note">{{ check.not_checked }}</p>
   {% endif %}
   {% if check.verdict == 'safe' %}
   <p class="note">You marked this email as not fraud.</p>

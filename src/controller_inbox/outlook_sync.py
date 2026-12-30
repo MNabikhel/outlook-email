@@ -544,17 +544,18 @@ class _Reading:
     began: datetime  # to the second
     unsorted: bool = True  # mail came in since it was last put in order
     total: int = 0  # how many emails there are once it is through
+    rest: bool = True  # some of them aren't here yet
 
     @classmethod
     def of(cls, store: Store) -> _Reading | None:
         try:
             kept = json.loads(store.get_state(READING_KEY) or "{}")
-            return cls(datetime.fromisoformat(kept["began"]), bool(kept["unsorted"]), int(kept.get("total") or 0))
+            return cls(datetime.fromisoformat(kept["began"]), bool(kept["unsorted"]), int(kept.get("total") or 0), bool(kept.get("rest", True)))
         except (ValueError, KeyError, TypeError):
             return None
 
     def keep(self, store: Store) -> None:
-        store.set_state(READING_KEY, json.dumps({"began": self.began.isoformat(), "unsorted": self.unsorted, "total": self.total}))
+        store.set_state(READING_KEY, json.dumps({"began": self.began.isoformat(), "unsorted": self.unsorted, "total": self.total, "rest": self.rest}))
 
     def came(self, received: datetime) -> datetime:
         if received <= self.began:  # two years, in millionths of this second: about a minute each
@@ -565,13 +566,24 @@ class _Reading:
 
 
 def unsorted_since(store: Store) -> str:
-    """While a reading the newest first isn't in order yet: since when its mail counts as stored (a stamp), else "".
-    Until then its checks for payment fraud lack the earlier mail they compare with, so an email of it that isn't held
-    may still be: ``fraud.not_checked_yet`` keeps its files shut, and the model is asked nothing (``fraud.model_waits``)."""
+    """While a reading the newest first isn't through: since when its mail counts as stored (a stamp), else "". Until then
+    its checks for payment fraud lack the earlier mail they compare with, so an email of it that isn't held may still
+    be: ``fraud.not_checked_yet`` keeps its files shut, and the model is asked nothing (``fraud.model_waits``). So too
+    when Outlook closed on the way, until the rest is in: a near copy of a vendor's address looks like any new vendor
+    while that vendor's own mail isn't here. Once you disconnect nothing more is coming, so it goes by what is here
+    (``part_read_since``)."""
     if not store.get_state(READING_KEY):
         return ""
     reading = _Reading.of(store)
-    return reading.began.isoformat() if reading is not None and reading.unsorted else ""
+    return reading.began.isoformat() if reading is not None and (reading.unsorted or reading.rest and _connected(store)) else ""
+
+
+def part_read_since(store: Store) -> str:
+    """The same for a reading you ended half-way by disconnecting: its mail is checked, but only against what is here."""
+    if not store.get_state(READING_KEY) or _connected(store):
+        return ""
+    reading = _Reading.of(store)
+    return reading.began.isoformat() if reading is not None and reading.rest and not reading.unsorted else ""
 
 
 _REPLY = when_used(r"^(?:\s*[^\W\d_]{2,4}\s*(?:\[\d+\])?\s*[:\uff1a])+\s*")
@@ -615,15 +627,20 @@ IN_ORDER_SO_FAR = "Putting the mail copied so far in order"  # the reading was c
 def put_in_order(store: Store, settings: Settings, *, now: datetime | None = None, on_progress: Progress | None = None, whole: bool = False) -> None:
     """File what a reading the newest first brought as if it had come in its order (``sort_again.put_in_order``). Nothing is
     asked of Outlook. Called when the mail is in, when Outlook closed on the way, and, for a CloseDesk that was closed
-    on the way, before the next sync: so before a model reads any of it. ``whole``: all of it is in."""
+    on the way, before the next sync: so before a model reads any of it. ``whole``: all of it is in, and its checks for
+    payment fraud are done with it."""
     from controller_inbox import sort_again
 
     reading = _Reading.of(store)
-    if reading is None or not reading.unsorted:
+    if reading is None:
+        return
+    if not reading.unsorted:
+        if whole and reading.rest:  # what was left to copy isn't in Outlook any more
+            replace(reading, rest=False).keep(store)
         return
     said = (lambda done, of: on_progress("outlook", done, of, IN_ORDER if whole else IN_ORDER_SO_FAR)) if on_progress else None
     sort_again.put_in_order(store, settings, reading.began.isoformat(), now=now or datetime.now(timezone.utc), on_progress=said)
-    replace(reading, unsorted=False).keep(store)
+    replace(reading, unsorted=False, rest=reading.rest and not whole).keep(store)
 
 
 # What Outlook is being asked just now, an object for each request; None between them. A request can hang for as long as
@@ -811,7 +828,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
         reading = _Reading(now.astimezone(timezone.utc).replace(microsecond=0))
     if reading is not None and fresh:
         # Before the first is copied: CloseDesk may be closed at any moment.
-        replace(reading, unsorted=True, total=len(store.outlook_items()) + len(fresh)).keep(store)
+        replace(reading, unsorted=True, rest=True, total=len(store.outlook_items()) + len(fresh)).keep(store)
         fresh = _newest_first(fresh)
     else:
         fresh.sort(key=lambda item: item.received)
@@ -866,7 +883,7 @@ def sync(store: Store, settings: Settings, session, *, now: datetime | None = No
             report["new_ids"].append(email_id)
 
     if reading is not None:
-        put_in_order(store, settings, now=now, on_progress=on_progress, whole=True)
+        put_in_order(store, settings, now=now, on_progress=on_progress, whole=bool(read))  # no folder read: what is left is still to come
 
     # Outlook says "not found" for a message of a mailbox that isn't open (a shared mailbox gone from the profile, an
     # archive closed or offline) as it does for a deleted one, so nothing is asked about such mail: it stays as it is.

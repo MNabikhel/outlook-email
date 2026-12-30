@@ -1260,9 +1260,12 @@ LOCKED_COPY_ORIGINAL_GONE = LOCKED_COPY_ORIGINAL.replace(_GONE, _GONE_NOW)
 
 # While much mail is read from Outlook the newest first, and for the short while after it that puts it in order.
 STILL_CHECKING = "CloseDesk is still reading your mail and checking it for payment fraud"
-LOCKED_FILES_UNCHECKED = f"{STILL_CHECKING}, so this email's files don't open yet. They open by themselves once it is done."
+LOCKED_FILES_UNCHECKED = f"{STILL_CHECKING}, so this email's files don't open yet. They open by themselves once it is done. If Outlook is closed, open it: the rest of your mail is read from it."
 LOCKED_ORIGINAL_UNCHECKED = f"{STILL_CHECKING}, so this email doesn't open in your mail app or download yet. It does once that is done."
-MODEL_WAITS = f"{STILL_CHECKING}, so the local model isn't asked anything until it is done."
+# The same in the fraud check of an email the finished checks may still hold, and over the ones flagged so far.
+NOTHING_FOUND_YET = f"{STILL_CHECKING}. What it finds about this email shows here by itself once that is done."
+NOT_ALL_CHECKED = f"{STILL_CHECKING}: what is flagged so far may not be all."
+MODEL_WAITS = f"{STILL_CHECKING}, so the local model isn't asked anything until it is done. If Outlook is closed, open it: the rest of your mail is read from it."
 
 
 def attachments_locked(email: "EmailRecord") -> bool:
@@ -1283,6 +1286,14 @@ def not_checked_yet(store: "Store", email: "EmailRecord") -> bool:
         return False
     since = unsorted_since(store)
     return bool(since) and (email.created_at or "") >= since
+
+
+def unchecked_among(store: "Store", email_ids: "Iterable[str]") -> set[str]:
+    """Which of these emails aren't checked for payment fraud yet (``not_checked_yet``), and aren't held as they are."""
+    if not model_waits(store):
+        return set()
+    found = store.get_emails(list(dict.fromkeys(email_ids)), brief=True)
+    return {email.id for email in found.values() if not attachments_locked(email) and not_checked_yet(store, email)}
 
 
 def model_waits(store: "Store") -> bool:

@@ -122,6 +122,15 @@ def now(store: Store, settings: Settings, job: dict, found: outlook_found.Found 
     return is_("connected", f"Connected to Outlook. {'Reading new mail now.' if syncing else how}{since}")
 
 
+def first_read(store: Store, settings: Settings, job: dict) -> str:
+    """How the first reading stands, in words, while mail comes in by itself and none has to be added as files. "" when it
+    is through, wasn't agreed to, or doesn't work here."""
+    if not outlook_sync.first_reading(store):
+        return ""
+    stands = now(store, settings, job)
+    return stands["said"] if stands["state"] in ("reading", "closed", "connected") else ""
+
+
 def _both(said: tuple[str, str]) -> str:
     return " ".join(filter(None, said))
 

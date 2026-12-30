@@ -768,7 +768,7 @@ function renderItems() {
     const none =
       !items.length && S.filter === "all"
         ? empty
-          ? "No mail yet."
+          ? S.meta.outlook_reading ? "Your mail is being read from Outlook." : "No mail yet."
           : spec.kind === "coding" && !S.list.data.counts.all
           ? "No AP invoices here yet."
           : spec.kind === "focus" && S.list.data.today.finished
@@ -776,7 +776,7 @@ function renderItems() {
           : also
           ? "Nothing new needs you."
           : spec.folder && S.meta && !S.meta.counts.emails
-          ? "No mail yet. Process new mail to fill it."
+          ? S.meta.outlook_reading ? "Your mail is being read from Outlook." : "No mail yet. Process new mail to fill it."
           : spec.kind === "task" && spec.status !== "done" && !S.meta?.counts?.emails
           ? "No tasks yet. They show here once your mail is in."
           : spec.empty
@@ -1427,7 +1427,7 @@ async function showFile(d, n, tab, token) {
         // (its fraud check, where it can be marked safe).
         const held = error.status === 403;
         const back = h("a", { class: "btn btn-sm", href: mailUrl(d.id), dataset: { nav: "", focus: held ? "fraud" : "heading" } }, held ? "See the fraud check" : "Back to the email");
-        setReader(errorView(error.message, null, back), "error");
+        setReader(errorView(error.message, null, back), held ? `shut:${key}` : "error");
       } else {
         const again = () => showFile(d, n, tab, token);
         setReader(errorView(error.message, again), whenBack(error, again));
@@ -1458,7 +1458,7 @@ function redrawEmail() {
   else if (file && S.shown.startsWith(`file:${id}:`) && (locked || attachments.some((one) => one.n === file && one.locked))) {
     S.files.delete(`${id}:${file}`);
     showFile(S.email, file, S.route.tab, S.emailToken);
-  }
+  } else if (file && S.shown === `shut:${id}:${file}`) showFile(S.email, file, S.route.tab, S.emailToken); // open now, or shut for another reason
 }
 
 /** The open email again, after a run or a change made elsewhere: drawn again only when something in it changed. What was
@@ -1745,7 +1745,7 @@ function showMonthEnd(route, { again = false, quiet = false } = {}) {
       // A note or tick on its way: asked again, so an answer from before it isn't drawn over it.
       if (quiet && (saves !== monthSaves || sending.size)) return void setTimeout(() => wanted() && showMonthEnd(route, { again, quiet }), 1000);
       // With no mail the page is Get started, which also names the files that couldn't be read: one taken off changes it.
-      const drawn = JSON.stringify(data.empty ? [data, S.meta && S.meta.not_read] : data);
+      const drawn = JSON.stringify(data.empty ? [data, S.meta && [S.meta.not_read, S.meta.outlook_reading]] : data);
       if (quiet && drawn === drawnFrom) return;
       drawnFrom = drawn;
       if (data.empty) return setReader(getStarted(S.meta, todayActions), key);

@@ -4,6 +4,13 @@
 {% block body %}
 {% include "_job.html" %}
 {% include "_not_read.html" %}
+{% if outlook_reading %}
+<article class="panel hero">
+  <h2>Your mail comes from Outlook</h2>
+  <p>CloseDesk is connected to Outlook. Your mail shows here by itself, the newest first: there is nothing to save or add.</p>
+  <p>{{ outlook_reading }} <a data-full href="/app/settings#set-outlook">Settings, Sync inbox</a></p>
+</article>
+{% else %}
 <article class="panel hero">
   <h2>Three steps to your first focus digest</h2>
   <div class="steps">
@@ -36,4 +43,5 @@
     </div>
   </div>
 </article>
+{% endif %}
 {% endblock %}

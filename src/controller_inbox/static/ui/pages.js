@@ -51,6 +51,21 @@ export function emptyReader(text, hints = true) {
 /* With no mail at all, Today says how to get some in, as the classic "Get started" page does. */
 export function getStarted(meta, actions) {
   const running = meta.job && meta.job.state === "running";
+  if (meta.outlook_reading)
+    return h(
+      "div",
+      { class: "page" },
+      h(
+        "div",
+        { class: "page-inner narrow get-started" },
+        h("p", { class: "kicker" }, meta.today_long),
+        h("h1", { class: "page-title" }, "Your mail comes from Outlook"),
+        h("p", { class: "lede" }, "CloseDesk is connected to Outlook. Your mail shows here by itself, the newest first: there is nothing to save or add."),
+        h("p", null, meta.outlook_reading),
+        ...notRead(meta.not_read, actions),
+        h("p", { class: "muted small" }, "How the reading is set up: ", h("a", { href: "/app/settings#set-outlook", dataset: { nav: "" } }, "Settings → Sync inbox"), ".")
+      )
+    );
   return h(
     "div",
     { class: "page" },
@@ -349,8 +364,8 @@ export function meetingsCard(meetings) {
 }
 
 /* The same two numbers as the side bar (held) and the emails' own notes (caution): mail the user cleared is neither. */
-function flaggedSaid({ held, caution }) {
-  if (!held && !caution) return "Nothing is flagged right now.";
+function flaggedSaid({ held, caution }, checking) {
+  if (!held && !caution) return checking ? "Nothing is flagged so far." : "Nothing is flagged right now.";
   if (!held) return `${plural(caution, "email")} to double-check before paying.`;
   return `${plural(held, "email")} held right now${caution ? `, ${caution} more to double-check` : ""}.`;
 }
@@ -364,7 +379,8 @@ export function fraudView(data) {
     h(
       "div",
       { class: "page-inner" },
-      h("h1", { class: "page-title" }, flaggedSaid(data.counts)),
+      h("h1", { class: "page-title" }, flaggedSaid(data.counts, data.checking)),
+      data.checking ? h("p", { class: "note" }, data.checking) : null,
       data.counts.all > data.flagged.length ? h("p", { class: "muted small" }, `The list shows the first ${data.flagged.length} of ${data.counts.all}.`) : null,
       h("p", { class: "lede" }, "Before you pay or change anything, phone the sender on a number you already have. Until you answer the fraud check of a held email, nothing on it is processed and its files stay locked."),
       h(

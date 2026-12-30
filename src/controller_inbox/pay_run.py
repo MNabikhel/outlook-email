@@ -40,8 +40,7 @@ from controller_inbox.store import Store, invoice_key
 ABOUT = "It is a list on your computer: CloseDesk pays nothing and sends nothing."
 USE_FILE = "Pay to the bank details you already have on file for each vendor, never to details in an email."
 HELD = "Now held as possible payment fraud: don't pay it. Check it by phone first"
-# Its email came with a reading of Outlook that isn't through (``fraud.not_checked_yet``): it may be held by the end of it.
-UNCHECKED = f"Not checked for payment fraud yet: {fraud.STILL_CHECKING}. Don't pay it before that is done"
+UNCHECKED = bills.UNCHECKED
 NO_AMOUNT = "No amount was read: write it in from the bill. It isn't in the total"
 LONG_AGO = f"Due more than {bills.OLD_DAYS} days ago: {bills.CHECK_PAID}"
 LONG_HERE = f"It came long ago and has no due day: {bills.CHECK_PAID}"
@@ -322,7 +321,7 @@ def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others:
     if codes and bill["codes_status"] == "suggested":
         codes += " (suggested)"
     checks = [
-        fraud.CHECK_FIRST if bill["caution"] else "", bills.WARNED if bill["warned"] else "", said(bill["note"]), said(bill["check"]), paid_before,
+        bill["unchecked"], fraud.CHECK_FIRST if bill["caution"] else "", bills.WARNED if bill["warned"] else "", said(bill["note"]), said(bill["check"]), paid_before,
         (LONG_AGO if bill["due"] else LONG_HERE) if bill["group"] == "old" else "",
         said(bill["wrote"]["line"]) if bill["wrote"] else "", said(bill["credit"]["line"], bill["credit"]["numbers"]) if bill["credit"] else "",
         NO_AMOUNT if bill["amount"] is None else "",
@@ -375,7 +374,6 @@ class _Now:
 
     def __init__(self, store: Store, settings: Settings, today: date):
         self.store, self.today = store, today
-        self.checking = fraud.model_waits(store)  # mail is still being read, and checked for payment fraud after that
         self.runs = store.pay_runs()
         self.board = bills.board(store, settings, today)
         self.open = {(bill["id"], bill["key"]): bill for group in self.board["groups"] for bill in group["bills"]}
@@ -404,14 +402,7 @@ class _Now:
 
     def cant(self, bill: dict[str, Any]) -> str:
         """Why a bill that is still to pay can't be in a run now; "" when it can."""
-        return _cant(bill, self.numbers) or (UNCHECKED if self.unchecked(bill["id"]) else "")
-
-    def unchecked(self, email_id: str) -> bool:
-        """Whether its email isn't checked for payment fraud yet, and isn't held as it is."""
-        if not self.checking:
-            return False
-        email = self.store.get_email(email_id)
-        return email is not None and not _doubted(email) and fraud.not_checked_yet(self.store, email)
+        return _cant(bill, self.numbers) or (UNCHECKED if bill["unchecked"] == UNCHECKED else "")
 
     def paid_before(self, bill: dict[str, Any]) -> str:
         if run := self.paid_itself.get((bill["id"], bill["key"])):
