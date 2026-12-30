@@ -59,6 +59,15 @@ def url(app):
         yield address
 
 
+DROP = """(files) => { const d = new DataTransfer(); for (const [name, text] of files) d.items.add(new File([text], name));
+  document.querySelector('.setup').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: d})); }"""
+
+
+def _choose(page, *files):  # noqa: F811
+    """Through the page's own file chooser."""
+    page.locator(".su-ways input[type=file]").first.set_input_files([{"name": name, "mimeType": "", "buffer": text.encode()} for name, text in files])
+
+
 def _step(page, name):  # noqa: F811
     return page.locator(f'[data-step="{name}"]')
 
@@ -124,15 +133,18 @@ def test_in_a_narrow_window_an_email_chosen_brings_today_too(page, there, url, s
     page.locator("#list .item", has_text="accrual").first.wait_for()
 
 
-def test_an_email_dropped_beside_the_box_counts_and_a_workbook_is_refused(page, url, store):  # noqa: F811
+def test_an_email_dropped_beside_the_box_counts(page, url, store):  # noqa: F811
     page.goto(url + "/app")
     page.locator(".su-drop").wait_for()
-    drop = """([name, text]) => { const d = new DataTransfer(); if (name) d.items.add(new File([text], name));
-      document.querySelector('.page-title').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: d})); }"""
-    page.evaluate(drop, ["budget.xlsx", "x"])
-    page.get_by_text("budget.xlsx isn't an email").wait_for()
-    page.evaluate(drop, ["dana.eml", MAIL])
+    page.evaluate(DROP, [["dana.eml", MAIL]])
     page.get_by_text("June accrual").first.wait_for()
+
+
+def test_a_workbook_chosen_is_refused_in_words(page, url, settings):  # noqa: F811
+    page.goto(url + "/app")
+    _choose(page, ("budget.xlsx", "x"))
+    page.get_by_text("budget.xlsx isn't an email").wait_for()
+    assert not list(settings.inbox_incoming.glob("*.xlsx"))
 
 
 def test_emails_put_in_the_drop_folder_are_noticed(page, url, store, settings):  # noqa: F811
@@ -163,25 +175,22 @@ def test_a_file_copied_in_slowly_is_read_once_it_is_whole(page, url, store, sett
     assert store.real_mail_count() == 1
 
 
-DROP = """(files) => { const d = new DataTransfer(); for (const [name, text] of files) d.items.add(new File([text], name));
-  document.querySelector('.setup').dispatchEvent(new DragEvent('drop', {bubbles: true, cancelable: true, dataTransfer: d})); }"""
-
-
 def test_emails_dropped_while_others_are_added_are_added_too(page, url, store):  # noqa: F811
     page.goto(url + "/app")
     page.locator(".su-drop").wait_for()
-    sent = []
-    page.on("request", lambda request: sent.append(request.url) if "/api/setup/mail" in request.url else None)
     page.evaluate(DROP, [["one.eml", MAIL]])
     page.evaluate(DROP, [["two.eml", MAIL.replace("Subject: ", "Subject: Second ").replace("Message-ID: <", "Message-ID: <second-")]])
-    page.get_by_text("June accrual").first.wait_for()
-    assert len(sent) == 2
+    for _ in range(100):
+        if store.real_mail_count() == 2:
+            return
+        page.wait_for_timeout(200)
+    raise AssertionError(f"{store.real_mail_count()} of 2 came in")
 
 
 def test_what_wasnt_added_stays_to_be_read(page, url, store):  # noqa: F811
     page.goto(url + "/app")
     page.locator(".su-drop").wait_for()
-    page.evaluate(DROP, [["dana.eml", MAIL], ["budget.xlsx", "x"]])
+    _choose(page, ("dana.eml", MAIL), ("budget.xlsx", "x"))
     page.get_by_text("1 email is in.").wait_for()
     page.wait_for_timeout(3500)
     assert page.get_by_text("budget.xlsx isn't an email").is_visible()
@@ -224,6 +233,38 @@ def test_outlook_with_no_mail_in_it_still_leaves_the_other_ways(page, there, url
     assert page.get_by_role("button", name="Load sample mailbox").is_visible()
 
 
+@pytest.mark.parametrize("state", ["no_outlook", "new_outlook_only", "blocked"])
+def test_where_outlook_cant_be_connected_mail_comes_in_as_files(page, there, url, state):  # noqa: F811
+    there.outlook.update(state=state, said="Why it can't be.", action={"id": "drop", "label": "Add mail files"})
+    page.goto(url + "/app")
+    page.get_by_text("Why it can't be.").wait_for()
+    assert page.locator(".su-main").all_inner_texts() == ["Choose emails…"]
+    with page.expect_file_chooser():
+        page.locator(".su-main").click()
+    assert there.sent == []
+
+
+def test_connected_with_outlook_closed_says_so_and_what_to_press(page, there, url):  # noqa: F811
+    there.outlook.update(state="closed", said="Outlook is closed, so no new mail comes in.", action={"id": "again", "label": "Open Outlook and read"}, mail={"on": True, "read": 0})
+    page.goto(url + "/app")
+    page.get_by_text("Outlook is closed, so no new mail comes in.").wait_for()
+    assert "0 emails" not in _step(page, "mail").inner_text()
+    page.get_by_role("button", name="Open Outlook and read").click()
+    page.wait_for_timeout(300)
+    assert there.sent == [("outlook", {"do": "again"})]
+
+
+def test_a_drop_the_page_has_taken_isnt_added_twice(page, url):  # noqa: F811
+    page.goto(url + "/app")
+    page.locator(".su-drop").wait_for()
+    sent = []
+    page.on("request", lambda request: sent.append(request.url) if "/api/setup/mail" in request.url else None)
+    page.evaluate("window.addEventListener('drop', (event) => event.preventDefault(), true)")
+    page.evaluate(DROP, [["one.eml", MAIL]])
+    page.wait_for_timeout(800)
+    assert sent == []
+
+
 def test_not_now_goes_on_and_is_not_asked_again(page, there, url):  # noqa: F811
     there.outlook.update(state="connected", action=None, mail={"on": True, "read": 0})
     page.goto(url + "/app")
@@ -255,7 +296,9 @@ def test_what_went_wrong_is_said_in_its_step_and_can_be_pressed_again(page, url,
     monkeypatch.setattr(outlook_desktop, "available", lambda: "")
     answers = iter([409, 200])
     page.route("**/api/settings/outlook/connect", lambda route: route.fulfill(status=next(answers), json={"detail": "Outlook didn't answer. Open it, then try again."}))
-    page.goto(url + "/app")  # neither address is there: what CloseDesk has today does it
+    # A CloseDesk without the steps' own addresses: what it has does it.
+    page.route("**/api/setup", lambda route: route.fulfill(json={**route.fetch().json(), "has": []}))
+    page.goto(url + "/app")
     page.get_by_role("button", name="Connect Outlook").click()
     page.get_by_text("Outlook didn't answer").wait_for()
     page.get_by_role("button", name="Connect Outlook").click()

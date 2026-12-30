@@ -292,7 +292,8 @@ export function createSetup(ctx) {
   }
 
   // A file let go anywhere on the page counts: beside the box, a browser would open the email instead of this page.
-  const carriesFiles = (event) => node.isConnected && event.dataTransfer && [...event.dataTransfer.types].includes("Files") && !(event.target.closest && event.target.closest("#chat"));
+  // (One that the page has taken already is left to it: it isn't added twice.)
+  const carriesFiles = (event) => !event.defaultPrevented && node.isConnected && event.dataTransfer && [...event.dataTransfer.types].includes("Files") && !(event.target.closest && event.target.closest("#chat"));
   function over(event) {
     if (!carriesFiles(event)) return;
     event.preventDefault();
@@ -343,8 +344,12 @@ export function createSetup(ctx) {
     const none = setup.emails ? "" : "No mail yet. ";
     if (state !== "open") {
       const nothing = outlook.mail.on && !setup.own && !progress && outlook.state === "connected";
+      // Connected, and something is in the way (Outlook is closed, say): what, and what to press.
+      const stands = outlook.mail.on && !progress && !["connected", "reading"].includes(outlook.state) && outlook.said;
       return [
-        progress || h("p", null, nothing ? "Outlook is connected, and no mail was found there yet." : `${plural(setup.own, "email is", "emails are")} in.`),
+        stands ? h("p", null, outlook.said) : null,
+        stands && outlook.action && outlook.action.id !== "drop" ? buttons(button(outlook.action.id, outlook.action.label, () => outlookAction(outlook.action))) : null,
+        stands && !setup.own ? null : progress || h("p", null, nothing ? "Outlook is connected, and no mail was found there yet." : `${plural(setup.own, "email is", "emails are")} in.`),
         outlook.mail.on ? h("p", { class: "su-quiet" }, `CloseDesk copies ${setup.copies}. `, link(`${ctx.settings}#set-outlook`, "Other folders, or further back")) : null,
         words("mail"),
         nothing ? more("Add emails yourself", ways()) : outlook.mail.on ? null : more("Add more mail", ways()),
@@ -365,12 +370,14 @@ export function createSetup(ctx) {
         more("Add emails yourself instead", ways()),
         sample(),
       ];
+    // "drop": mail comes in as files here, which is what stands below.
+    const press = outlook.action && outlook.action.id !== "drop" ? outlook.action : null;
     const why = outlook.state === "not_windows" ? "On this computer you add the emails yourself. A few are enough to begin with." : outlook.said || "";
     return [
       none || why ? h("p", null, none + why) : null,
-      outlook.action ? buttons(button(outlook.action.id, outlook.action.label, () => outlookAction(outlook.action), { main: true })) : null,
+      press ? buttons(button(press.id, press.label, () => outlookAction(press), { main: true })) : null,
       words("mail"),
-      ways(!outlook.action),
+      ways(!press),
       sample(),
     ];
   }
@@ -380,10 +387,10 @@ export function createSetup(ctx) {
     const pick = h("input", { type: "file", multiple: true, accept: ".msg,.eml", hidden: true, onchange: () => add([...pick.files]) });
     return h("div", { class: "su-ways" },
       h("div", { class: "su-drop" },
-        h("p", null, h("b", null, "Drag emails from Outlook to here"), ", or choose ones you saved."),
+        h("p", null, h("b", null, "Drop saved emails here"), ", or choose them. From classic Outlook they can be dragged straight here."),
         pick,
         buttons(button("choose", "Choose emails…", () => pick.click(), { main })),
-        h("p", { class: "su-quiet" }, "To save one from the new Outlook or Outlook on the web: open it, click the three dots (…), then Save as (or Download).")),
+        h("p", { class: "su-quiet" }, "To save one in the new Outlook, right-click it and choose Save as. In Outlook on the web, right-click it and choose Download.")),
       h("details", { class: "su-folder", open: true },
         h("summary", null, "Or use the drop folder"),
         h("p", null, "Emails you put in this folder are read by themselves while this page is open: ", h("code", null, now.setup.drop_folder)),
