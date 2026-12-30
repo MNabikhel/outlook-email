@@ -120,7 +120,7 @@ def first_line(
 ) -> tuple[str, str]:
     """Today's first line, and the sentences after it."""
     if left:
-        lead = f"New since you finished: {left}." if new else f"{left} left today."
+        lead = f"New since you finished: {left}." if new else f"{left} left on today's list."
         # One sentence for all that is held, on the list or off it (its task ticked, the question not answered).
         kept = held + held_off
         said = [f"{overdue} {_are(overdue)} overdue." if overdue else "",

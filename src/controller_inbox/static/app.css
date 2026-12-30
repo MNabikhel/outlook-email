@@ -194,7 +194,7 @@ table.mail td form { margin: 0; }
   table.mail td.words:is(.who, :has(> .from)) { min-width: 14em; }
 }
 /* Beside the menu in a smaller window, or in large text, the names give way so the row's end stays in sight. */
-@media screen and (min-width: 821px) and (max-width: 1240px) {
+@media screen and (min-width: 821px) and (max-width: 1340px) {
   table.mail td.words { min-width: 9.5em; }
   table.mail td.words:is(.who, :has(> .from)) { min-width: 11.5em; }
   table.mail td.words.long { min-width: 12em; }
@@ -501,7 +501,7 @@ table.mail tr.is-open td { background: #f1ead9; }
 .focus-item.is-open { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); }
 
 .drawer-backdrop { position: fixed; inset: 0; background: rgba(18, 36, 63, 0.18); z-index: 40; }
-.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(600px, 100vw); background: var(--card); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(18, 36, 63, 0.16); z-index: 50; display: flex; flex-direction: column; animation: slide-in 0.16s ease-out; }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(600px, 100%); background: var(--card); border-left: 1px solid var(--line); box-shadow: -12px 0 32px rgba(18, 36, 63, 0.16); z-index: 50; display: flex; flex-direction: column; animation: slide-in 0.16s ease-out; }
 @keyframes slide-in { from { transform: translateX(24px); opacity: 0.4; } to { transform: none; opacity: 1; } }
 .drawer-bar { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: #f7f3ea; }
 .drawer-full { font-weight: 600; }
@@ -549,18 +549,20 @@ table.mail tr.is-open td { background: #f1ead9; }
 .draft-row { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .draft-row .draft-ask { flex: 1; min-width: 200px; }
 
+@media (max-width: 400px) {
+  .top-search .ic { display: none; }
+  .top-tools .top-search input { padding-left: 8px; }
+}
 .chat-fab { display: flex; gap: 8px; align-items: center; font-weight: 600; white-space: nowrap; }
 @media (max-width: 380px) {
   .top-tools .chat-fab { font-size: calc(13px * var(--size)); padding-inline: 9px; }
-  .top-search .ic { display: none; }
-  .top-tools .top-search input { padding-left: 8px; }
   .kpis > * { justify-content: space-between; }
 }
 .chat-fab.hidden-fab { visibility: hidden; }
 /* No local model: a hollow ring; one running: a filled dot, so they differ by more than their colour. */
 .chat-fab .dot { width: 9px; height: 9px; border-radius: 50%; background: transparent; box-shadow: inset 0 0 0 1.5px var(--dot-off); }
 .chat-fab .dot.on { background: var(--dot-on); box-shadow: none; }
-.chat { position: fixed; right: 22px; bottom: 22px; z-index: 60; width: min(420px, calc(100vw - 24px)); height: min(600px, calc(100vh - 44px)); max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 16px 48px rgba(18, 36, 63, 0.28); display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease, height 0.18s ease; }
+.chat { position: fixed; right: 22px; bottom: 22px; z-index: 60; width: min(420px, calc(100% - 24px)); height: min(600px, calc(100vh - 44px)); max-width: calc(100% - 24px); max-height: calc(100vh - 24px); background: var(--card); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 16px 48px rgba(18, 36, 63, 0.28); display: flex; flex-direction: column; overflow: hidden; transition: width 0.18s ease, height 0.18s ease; }
 .chat.large { width: min(880px, calc(100vw - 44px)); height: calc(100vh - 44px); }
 .chat.resizing { transition: none; user-select: none; }
 /* Beside an open email: as wide as the room left of it, however large it was made. */
@@ -664,7 +666,7 @@ body.chat-window .msg { max-width: min(88%, 760px); }
   .top-search input { width: 100%; font-size: calc(16px * var(--size)); padding-right: 8px; }
   .top-search { width: 100%; }
   .top-search kbd { display: none; }
-  .chat, body.drawer-open .chat { right: 12px; max-width: calc(100vw - 24px); }
+  .chat, body.drawer-open .chat { right: 12px; max-width: calc(100% - 24px); } /* of the window beside its scroll bar */
 }
 
 .profile-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin: 4px 0 8px; }
@@ -1037,7 +1039,8 @@ table.bills th:nth-child(5) { width: 142px; } table.bills th:nth-child(6) { widt
 /* Large text: the buttons take less, so a name and an address keep their words whole. */
 :root[data-text-size="larger"] table.bills th:nth-child(6) { width: 126px; }
 :root[data-text-size="larger"] table.bills .review-warning { white-space: normal; }
-table.bills .cost-code { overflow-wrap: anywhere; }
+/* A code too long for its column goes on in a second line, not over its edge. */
+table.bills .cost-code { white-space: normal; overflow-wrap: anywhere; }
 table.bills .review-warning { display: inline-block; white-space: nowrap; }
 table.bills td:last-child form { display: inline-block; margin: 0 6px 4px 0; }
 table.bills td:last-child button { white-space: nowrap; }
@@ -1074,6 +1077,7 @@ table.bills .uncounted td.num { text-decoration: line-through; color: var(--mute
   table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: 118px; }
   table.bills th:nth-child(5) { width: 126px; } table.bills th:nth-child(6) { width: 112px; }
   table.bills .review-warning { white-space: normal; }
+  table.bills .cost-code { padding-inline: 3px; } /* 1100.6110.100 on one line */
 }
 @media screen and (min-width: 821px) and (max-width: 1100px) { table.mail.bills :is(th, td) { padding-inline: 6px; } }
 #bills-retainage table.bills { table-layout: auto; }
@@ -1216,12 +1220,27 @@ dialog.sure { max-width: min(420px, 92vw); margin: auto; padding: 18px 20px; bor
 dialog.sure::backdrop { background: rgba(10, 16, 28, 0.55); }
 dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
 
-table.mail.one-kind .col-kind { display: none; }
+table.mail.one-kind .col-kind, table.mail .kind-under { display: none; }
+/* In a small window the category is said under the subject, so that the amount at the row's end stays in sight. */
+@media screen and (min-width: 821px) and (max-width: 1220px) {
+  table.mail .col-kind { display: none; }
+  table.mail:not(.one-kind) .kind-under { display: block; }
+}
+@media screen and (min-width: 821px) and (max-width: 1100px) {
+  table.mail td.nowrap:not(.num) { white-space: normal; }
+}
+@media screen and (min-width: 821px) and (max-width: 1040px) {
+  table.mail :is(th, td) { padding-inline: 5px; }
+  table.mail td.words:is(.who, :has(> .from)) { min-width: 10.6em; }
+  table.mail td.words.long { min-width: 11.4em; }
+}
+.table-wrap + .lede { margin-top: 12px; }
 /* On a phone the discounts take little room: a line for each name, in smaller letters. */
 @media (max-width: 640px) {
   .panel.day-discounts { padding: 10px 12px; font-size: calc(14px * var(--size)); }
   .day-discounts h2 { margin-bottom: 4px; font-size: calc(16px * var(--size)); }
-  .day-discounts p { margin: 4px 0; }
+  .day-discounts p { margin: 3px 0; }
+  .day-discounts br { display: none; } /* the name is a line of its own */
   .day-discounts a[href^="/inbox/"] { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 }
 

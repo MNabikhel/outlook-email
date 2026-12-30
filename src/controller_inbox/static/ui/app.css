@@ -1276,6 +1276,10 @@ a.kpi:hover { border-color: var(--border-strong); text-decoration: none; }
 @container (max-width: 599px) {
   .today-overview .kpis { display: grid; grid-template-columns: repeat(3, 1fr); }
   .today-overview .kpi { padding: 4px; }
+  .today-overview .kpis:has(> :nth-child(4):last-child) { grid-template-columns: repeat(4, 1fr); }
+}
+@container (max-width: 459px) {
+  .today-overview .kpis:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, 1fr); } /* not three and one */
 }
 @container (min-width: 520px) {
   .today-overview .meetings li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; column-gap: 16px; }
@@ -1713,8 +1717,6 @@ body:has(> .folder-warning:not([hidden])) .set-nav { max-height: calc(72vh - var
 @media (max-width: 900px) {
   :root { --rail-w: 56px; --list-w: 1fr; }
   .rail-label, .brand-name, .rail-count, .rail-heading { display: none; }
-  /* Mail held as possible fraud keeps its red dot, as in a side bar put away by hand. */
-  .rail-item .rail-count.danger:not(.zero) { display: block; position: absolute; top: 3px; right: 6px; width: 8px; height: 8px; padding: 0; font-size: 0; }
   .rail-head { flex-direction: column; justify-content: center; padding: 10px 0 0; gap: 2px; height: auto; min-height: var(--top-h); }
   .rail-item, .rail-chip { justify-content: center; padding: 8px 0; }
   .rail-toggle { display: none; }
@@ -2065,6 +2067,9 @@ dialog.update-ask progress { width: 100%; }
 .pay-bill summary { cursor: pointer; }
 .rd-body mark { background: var(--warn-soft); color: inherit; border-radius: 3px; padding: 1px 2px; scroll-margin: 80px; }
 /* Above the list, in a window too narrow for the overview beside it. */
+@media (min-width: 901px) and (max-width: 1180px) {
+  .bill-weeks:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, 1fr); }
+}
 .list-brief .bill-weeks { grid-template-columns: repeat(auto-fit, minmax(calc(138px * var(--size)), 1fr)); margin: 0; }
 .list-brief .bill-week { padding: 8px 10px; }
 .list-brief:has(> .bill-weeks) { padding-bottom: 12px; border-bottom: 1px solid var(--border); }
@@ -2262,7 +2267,8 @@ dialog.sure p { margin: 0 0 14px; overflow-wrap: anywhere; }
 .rail-stand { display: flex; flex-direction: column; }
 .rail-chip.stand { min-width: 0; padding-block: 3px; font-size: calc(12.5px * var(--size)); }
 .rail-chip.stand .ic { flex: none; }
-.rail-chip.stand .stand-word { margin-left: auto; overflow: hidden; text-overflow: ellipsis; }
+.rail-chip.stand .rail-label { flex: none; }
+.rail-chip.stand .stand-word { flex: 0 1 auto; min-width: 0; margin-left: auto; white-space: normal; overflow-wrap: anywhere; text-align: right; }
 .rail-chip.stand.on .stand-word { color: var(--ok); }
 .rail-chip.stand.trouble, .rail-chip.stand.trouble .stand-word { color: var(--warn); font-weight: 600; }
 
