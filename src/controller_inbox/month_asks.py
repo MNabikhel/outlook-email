@@ -49,7 +49,7 @@ _OWN = frozenset("match matched change changed changes changing writing write cl
 _NOTHING = frozenset("the a an our my us still yet now already just any currently exactly really actually else please pls plz thanks thx thank hey hi hello morning ok okay um so also again there usual then maybe quick question far lol haha btw fyi anyway honestly".split())
 _ASIDE = when_used(
     r"\b(?:(?:can|could|would|will) you(?: please)?|(?:do you )?know (?:if|whether|what)|(?:tell|show|give) (?:me|us)|let me know|(?:i am |we are )?trying to (?:work out|see|find(?: out)?|figure out)|"
-    r"(?:i )?(?:need|want) (?:a )?list of|(?:i )?(?:need|want) to (?:know|see)|(?:a )?list of|(?:i am )?wondering(?: if)?|(?:boss|manager|controller|cfo) (?:wants|asks|is asking)(?: to know)?|(?:please )?pull(?: up)?|by any chance|in total)\b|^(?:list|show|check)\b|^(?:if|whether)\b")
+    r"(?:i )?(?:need|want) (?:a )?list of|(?:i )?(?:need|want) to (?:know|see)|(?:a )?list of|(?:i am )?wondering(?: if)?|(?:boss|manager|controller|cfo) (?:wants|asks|is asking)(?: to know)?|(?:please )?pull(?: up)?|by any chance|in total)\b|^(?:list|show|check(?:ing)?)\b|^(?:if|whether)\b")
 _TOKEN = when_used(r"20\d\d-\d\d?|\d{1,2}/(?:20)?\d\d(?![/\d])|[a-z0-9&+]+(?:['\u2019][a-z]+)?")
 
 
@@ -86,7 +86,8 @@ def _plain(sentence: str, *, slips: bool) -> str:
     text = " ".join(out)
     while (less := " ".join(_ASIDE.sub(" ", text).split())) != text:  # "can u check if"
         text = less
-    return " ".join(word for word in text.split() if word not in _NOTHING)
+    text = " ".join(word for word in text.split() if word not in _NOTHING)
+    return " ".join(_ASIDE.sub(" ", _ASIDE.sub(" ", text).strip()).split())  # "hi, check whether"
 
 
 # Other words for the same, put in the ones the kinds below know. Only a question that can't be read as typed is put so,
@@ -108,12 +109,20 @@ _OTHER_WORDS = tuple((when_used(said), meant) for said, meant in (
     (r"\bno shows?(?= (?:for|in) @)(?<=are no shows)", "missing"),
     (rf"^no shows?(?= for @| in @|$)|\b{_BILLS} no shows?\b", "bills missing"),
     (r"\b(?:lacking|awol|absent|unaccounted for)\b", "missing"),
-    (rf"\b(?:forgot(?:ten)?|forget|failed|neglected|yet|left) to (?:bill|invoice|send)\b|\b(?:skipp?(?:ed|ing)?|missed) (?:(?:sending|their|on|a) )*{_BILLS}\b", "not billed"),
+    (rf"\b(?:forgot(?:ten)?|forget|failed|neglected|yet) to (?:bill|invoice|send)\b|\b(?:skipp?(?:ed|ing)?|missed) (?:(?:sending|their|on|a) )*{_BILLS}\b", "not billed"),
     (rf"\bnot (?:heard|hear) (?:back )?from\b(?=.*\b{_BILLS}\b)|(?<=vendors )(?:we |i )?(?:have |did )?not (?:heard|hear) (?:back )?from\b|(?<=vendor )(?:we |i )?(?:have |did )?not (?:heard|hear) (?:back )?from\b", "not billed"),
     (rf"\b(?:(?:is|are|has|have) )?(?:gone|been|is|are|went) (?:quiet|silent|dark)\b(?=.*\b(?:{_BILLS}|billing wise)\b)|(?<=vendors )(?:have |has )?(?:gone|been|is|are|went) (?:quiet|silent|dark)\b", "has not billed"),
     (r"(?<=vendors )(?:have|did) not (?:we|i) (?:heard|hear) (?:back )?from\b", "have not billed"),
     (r"\b(?:is |are |have |has )?everyone @ bills? (?=in$|here$)", "are all @ bills "),
     (r"\baccounted for\b", "here"),
+    (r"\b(?:outstanding|missing|due|expected) from vendors\b", "missing"),
+    (rf"(?<=vendors )(?:who |that )?(?:need|have) to (?:send|submit|provide) (?=(?:@ )?{_BILLS}\b)", "have not sent "),
+    (r"\b(?P<sent>send|sent) @ one$", "\\g<sent> @ bill"),
+    (r"^how much (?:more )?(?=is left to do\b)", "what "),
+    (r"^are we (?:all )?(?:done|finished) with @$", "is @ complete"),
+    (r"\b(?:after|since) new years?$", "late"),
+    (r"\bneeds? accruals?$", "need to be accrued"),
+    (r"^(?:i |we )?(?:need )?@ accruals? list$", "what to accrue for @"),
     (rf"\b(?P<what>{_BILLS}) (?:do )?(?:we|i) need(?= for @$)", "\\g<what> we are missing"),
     (rf"(?<=vendors) (?:that |who )?(?:have |has )?not (?:submitted|turned in|provided) (?:their |a )?{_BILLS}\b", " not billed"),
     (r"(?<=\S) (?:or )?(?:(?:is|are) )?(?:who|which|someone|anyone) (?:(?:has|have|is) )?(?:not|missing)$(?<!any vendors missing)", ""),  # "did everyone bill us, or is somebody missing?"
@@ -279,7 +288,7 @@ _KINDS = (
         "monthend them give gave billing sending late behind outstanding"),
         when_used(
             rf"\b(?:missing|unreceived|mia|absent|chas(?:e|ing)|nag|nudge|remind|expect(?:ed|ing|s)?)\b|\bwaiting (?:on|for|to)\b|\b(?:are|am) (?:we|i) (?:waiting|short)\b|\b(?:we|i) (?:are|am) short\b|"
-            rf"\b(?:not|never|no)\b(?: \w+){{0,5}} (?:{_ARRIVED}|have)\b|^(?:who|which vendors?|anyone) owes? (?:@ )?(?:bills?|invoices?)\b|\b(?:have|get|got|received) everything for @|\b(?:have|get|got|received) (?:all|every)\b.*\b(?:bills?|invoices?|statements?)\b|^(?:has|have|did|is|are|do)\b(?: \w+){{0,3}} (?:everyone|everything|all|every)\b(?: [\w@]+){{0,4}} {_ARRIVED}\b|^(?:all|everyone|everything)\b(?: \w+){{0,2}} (?:in|here|received|billed)$|"
+            rf"\b(?:not|never|no)\b(?: \w+){{0,5}} (?:{_ARRIVED}|have)\b|^(?:who|which vendors?|vendors who|anyone) owes? (?:@ )?(?:bills?|invoices?)\b|\b(?:have|get|got|received) everything for @|\b(?:have|get|got|received) (?:all|every)\b.*\b(?:bills?|invoices?|statements?)\b|^(?:has|have|did|is|are|do)\b(?: \w+){{0,3}} (?:everyone|everything|all|every)\b(?: [\w@]+){{0,4}} {_ARRIVED}\b|^(?:all|everyone|everything)\b(?: \w+){{0,2}} (?:in|here|received|billed)$|"
             rf"\b(?:to come|should be coming|to arrive)\b|\b(?:late|behind) (?:with|on|in|billing|sending)\b"),
         when_used(rf"{_OURS}|\$|\bremind (?:me|i|we)\b|{_THEY_GOT}|\b(?:we|i) (?:are |am )?(?:late|behind)\b|\b(?:are|am) (?:we|i) (?:late|behind)\b|^(?:who|which|what|is|are)(?: (?:vendors?|compan(?:y|ies)|anyone|everyone))?(?: (?:is|are))?(?: not)? (?:chasing|waiting|nagging)\b|"
                   rf"\bnot (?:be )?(?:missing|monthly)\b|\bnever (?:bill|send|invoice)|\b(?:bills?|invoices?|everything)(?: \w+){{0,2}} sent\b|\bdo(?:es)? not (?:bill|invoice|send)\b|\bi expect\b|\bexpected of\b|\bmissing (?:in|on|from) (?:@ )?(?:bill|invoice)\b|\bnot (?:come|came|arrived?) late\b|{_WHEN_ELSE}|"
@@ -310,9 +319,9 @@ _ASKS = when_used(r"\b(?:what|which|who|whose|where|how|any\w*|left|missing|stat
 _NEEDS_MORE = when_used(r"@|#|\b(?:bills?|invoices?|statements?|billed|invoiced|billing|vendors?|compan(?:y|ies)|utilit(?:y|ies)|subscriptions?|regulars)\b|\b(?:usually|normally|always)\b")
 _ALONE = when_used(r"(?:(?:(?:what |who )?are (?:we |i )|(?:what is |is |are )?(?:anything |we |i )?)missing(?: anything)?)")
 
-_IS_NOTE = when_used(r"\b(?:note|summary|summari[sz]e|update|write\s*up|recap|email)\b")
+_IS_NOTE = when_used(r"\b(?:note|summary|summari[sz]e|update|write\s*up|recap|email|something (?:for|to|i|we))\b")
 _NOTE = when_used(
-    r"(?:(?:write|summari[sz]e|draft|make|do|prepare|get|need|give|up|put|together)\s+)*(?:me\s+)?(?:up\s+)?(?:(?:tidy|short|quick|status|copyable|little)\s+)*(?:note|summary|update|write\s*up|recap|status\s+note|email)?(?:\s+(?:for|to|of|on|about|i|we|can|send|copy|manager|boss|controller|cfo|what|where|how|stands?|things|is|left|open|outstanding|@|#|month|status))*\W*")
+    r"(?:(?:write|summari[sz]e|draft|make|do|prepare|get|need|give|up|put|together)\s+)*(?:me\s+)?(?:up\s+)?(?:(?:@|#|%|close|tidy|short|quick|status|copyable|little)\s+)*(?:note|summary|update|write\s*up|recap|something|status\s+note|email)?(?:\s+(?:for|to|of|on|about|i|we|can|send|copy|manager|boss|controller|cfo|what|where|how|stands?|things|are|with|at|is|left|open|outstanding|@|#|month|status))*\W*")
 
 # "Close the books for December", "wrap up November", "December close", "month end": "#". Only "close": "%".
 _CLOSING = when_used(
@@ -417,7 +426,7 @@ def _goes_on(part: str, last: Ask, today: date, names: _Names | None) -> Ask | N
 # "Close out the year", "year-end close", "wrap up 2026".
 _YEAR = when_used(r"(?<=\s)(?:for\s+)?(?:the\s+)?(?:(?P<which>20\d\d)\s+)?(?:(?:fiscal|calendar)\s+)?year(?:[\s-]*end)?\b(?=\W*(?:close|$|out|yet|books|what|on|up))|(?<=close)\s+(?:out\s+)?(?P<said>20\d\d)\b(?!-)|^\W*year[\s-]*end\b", re.I)
 _ALREADY = when_used(r"^(?!.*\b(?:how|what|which)\b).*\balready\b", re.I)
-_SHORT = when_used(r"\$ (?:(?:for|in) )?@")  # "Granite Rentals Dec??"
+_SHORT = when_used(r"\$ (?:(?:for|in) )?@(?: (?:and|or|through|to) @)*")  # "Granite Rentals Dec??"
 
 
 _THIS_LAST = when_used(r"\b(?:this|last|prev|previous|prior|current)\s+(?:month|mo|mth|mnth)\b", re.I)
@@ -510,7 +519,7 @@ def _kind_of(whole: str, who: str, ask: Ask) -> Ask | None:
             return replace(ask, kind="accrue" if "accru" in whole else "late", months=months, ahead=False)
         if kind.name == "close" and len(ask.months) > 1:
             continue
-        if kind.name == "came" and not words & {"bill", "bills", "invoice", "invoices", "billed", "invoiced", "~"} and not re.search(r"\$.* (?:did|has) (?:it|that) |^(?:is|are) \$ missing\b|^(?:has|have|did) \$ (?:not )?sen[dt] (?:for )?@|\b(?:have|got|get|received) \$ for @$|\bwaiting (?:on|for) \$", whole):
+        if kind.name == "came" and not words & {"bill", "bills", "invoice", "invoices", "billed", "invoiced", "~"} and not re.search(r"\$.* (?:did|has) (?:it|that) |^(?:is|are) \$ missing\b|^(?:has|have|did) \$ (?:not )?sen[dt] (?:for )?@|\b(?:have|got|get|received) \$ for @$|^is \$ (?:not )?in for @$|\bwaiting (?:on|for) \$", whole):
             continue
         if ask.year and kind.name != "close":
             return None
