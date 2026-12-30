@@ -75,11 +75,23 @@ def _same(line: str) -> str:
 _TAKEN_OFF = when_used(r"\s*(?:less|credits?|deposits?|prior|previous|earlier|applied)\b[^|:\d$]{0,60}:\s*", re.IGNORECASE)
 
 
-def _comes_off(lines: list[str], at: int) -> bool:
-    """Whether a figure under the heading at this line is taken off one above it, and what is left stands in the text too.
-    Else "Credits:" was only the last line of an invoice, with nothing beside it, and the next one starts here."""
-    above, under, every = ({_cents(figure) for figure in _ONE_SUM.findall("\n".join(some))} - {0} for some in (lines[:at], lines[at : at + 12], lines))
-    return any(whole - off in every for whole in above for off in under if off < whole)
+# Words that say so whatever stands under them. "Credits:", "Previous balance:" may only be an invoice's last line, left empty.
+_IS_TAKEN_OFF = when_used(r"\bless\b|\bcredit\s{1,5}memo|\bapplied\b", re.IGNORECASE)
+_LEFT_TO_PAY = when_used(r"\b(?:totals?|due|pay|payable|balance|owed|owing)\b", re.IGNORECASE)
+_ASKED_FOR = when_used(r"\b(?:due|pay|payable|owed|owing)\b", re.IGNORECASE)
+
+
+def _comes_off(lines: list[str], at: int, over: str) -> bool:
+    """Whether the invoice named at this line is taken off the one above it: the line ``over`` it says so or its figure has a
+    minus, that is the first figure under it, and what is left of the last one above stands next, as what is to be paid. In
+    doubt it is a bill of its own: one listed too many is seen, and one left out isn't."""
+    above, under = _figures("\n".join(lines[:at])), _figures("\n".join(lines[at : at + 12]))
+    if not above or not under:
+        return False
+    (off, its_line), rest = under[0], above[-1][0] - abs(under[0][0])
+    if off >= 0 and not _IS_TAKEN_OFF.search(over) or _ASKED_FOR.search(its_line) or rest <= 0 or rest == abs(off):
+        return False
+    return any(_LEFT_TO_PAY.search(line) and rest in map(_cents, _ONE_SUM.findall(line)) for line in ([under[1][1]] if len(under) > 1 else lines[:at]))
 
 
 @dataclass(frozen=True)
@@ -102,7 +114,8 @@ def split(text: str) -> tuple[Piece, ...]:
     starts: list[tuple[int, str]] = []
     for n, line in enumerate(lines):
         if (number := title(line)) and (not starts or invoice_key(starts[-1][1]) != invoice_key(number)):
-            if starts and _TAKEN_OFF.fullmatch(next((above for above in reversed(lines[max(0, n - 3) : n]) if above.strip()), "")) and _comes_off(lines, n):
+            over = next((above for above in reversed(lines[max(0, n - 3) : n]) if above.strip()), "")
+            if starts and _TAKEN_OFF.fullmatch(over) and _comes_off(lines, n, over):
                 continue
             if any(invoice_key(number) == invoice_key(other) for _at, other in starts):
                 return ()

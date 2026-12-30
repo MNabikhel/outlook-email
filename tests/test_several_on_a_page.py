@@ -109,6 +109,27 @@ def test_an_empty_credits_line_ends_one_invoice_and_the_next_still_starts(store:
     assert {bill["invoice"]: bill["amount"] for bill in _shown(store, settings)} == {"5120": 100.0, "5121": 250.0}
 
 
+@pytest.mark.parametrize("last", ["Credits:", "Less deposits:", "Previous balance:", "Less credit memo:", "Credits applied:"])
+@pytest.mark.parametrize("first, second", [((600, 400), (400, 500)), ((600, 400), (500,)), ((600, 400), (400,)), ((1000,), (400, 200)), ((700, 300), (300, 300, 100))])
+def test_a_second_invoice_whose_figures_happen_to_subtract_is_still_a_bill(store: Store, settings: Settings, last: str, first: tuple, second: tuple):
+    def one(number: str, sums: tuple) -> str:
+        lines = "\n".join(f"Work {n} {figure:,.2f}" for n, figure in enumerate(sums, 1))
+        return f"INVOICE {number}\nDate: 12/01/2026\n{lines}\nTotal due: ${sum(sums):,.2f}"
+
+    text = f"Acme Co\n{one('5120', first)}\n{last}\n{one('5121', second)}"
+    _put(settings, "both", "Invoices", "Please see the attached.", files=(("both.txt", ("text", "plain"), text.encode()),))
+    ingest_folder(store, settings, now=NOW)
+    assert {bill["invoice"]: bill["amount"] for bill in _shown(store, settings)} == {"5120": float(sum(first)), "5121": float(sum(second))}
+
+
+@pytest.mark.parametrize("over, figure", [("Less credit memo:", "Total: $100.00"), ("Credits applied:", "Amount: -$100.00"), ("Credits:", "Amount: ($100.00)"), ("Less invoice:", "Total: $100.00")])
+def test_an_invoice_that_is_taken_off_is_no_bill(store: Store, settings: Settings, over: str, figure: str):
+    text = f"Acme Co\nINVOICE 5120\nDate: 12/01/2026\nTotal: $1,350.00\n{over}\nInvoice # 5100\n{figure}\nAmount due: $1,250.00"
+    _put(settings, "one", "Invoice 5120", "Please see the attached.", files=(("one.txt", ("text", "plain"), text.encode()),))
+    ingest_folder(store, settings, now=NOW)
+    assert [(bill["invoice"], bill["amount"]) for bill in _shown(store, settings)] == [("5120", 1250.0)]
+
+
 @pytest.mark.parametrize("text", [
     # One invoice that names another, and has more than one total.
     "[page 1]\nInvoice number: HS-7701\nPrevious invoice number: HS-7650\nTotal: $1,150.00\nTotal due: $1,250.00",

@@ -1684,11 +1684,22 @@ def left_out_advice(marked: bool) -> str:
     return "you marked that mail as fraud, so don't pay anything because of it" if marked else "verify by phone before paying anything"
 
 
+# For one that couldn't be gone through: what it has of a held email isn't known, so nothing of it opens.
+LOCKED_NOT_KNOWN = (
+    "CloseDesk couldn't tell whether this is from an email held as possible payment fraud, so it doesn't open here. "
+    "Verify it by phone, then open it from Outlook."
+)
+
+
 def why_file_locked(store: "Store", email: "EmailRecord", att) -> str:
     """Why this file of the email isn't shown or downloaded, or "" when it is."""
     if attachments_locked(email):
         return LOCKED_FILES_MARKED if _marked(email) else LOCKED_FILES
-    held = _held_in(store, email)
+    try:
+        held = _held_in(store, email)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return LOCKED_NOT_KNOWN
     return (LOCKED_COPY_GONE if held.gone else LOCKED_COPY) if att.id in held.files else ""
 
 
@@ -1697,7 +1708,11 @@ def why_original_locked(store: "Store", email: "EmailRecord") -> str:
     files in it, which would open from there."""
     if attachments_locked(email):
         return LOCKED_ORIGINAL_MARKED if _marked(email) else LOCKED_ORIGINAL
-    held = _held_in(store, email)
+    try:
+        held = _held_in(store, email)
+    except Exception as exc:
+        trouble.in_one_email(email.id, exc)
+        return LOCKED_NOT_KNOWN
     return (LOCKED_COPY_ORIGINAL_GONE if held.gone else LOCKED_COPY_ORIGINAL) if held.files else ""
 
 

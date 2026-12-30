@@ -337,7 +337,9 @@ def answer(note: str, stands: Stands, numbers: dict[str, int], *, for_model: boo
         if len(added) > 1 and (sums := bills.totals(added)):
             lines.append(f"{f'Without the {waits} on hold, they' if waits else 'They'} add up to {' and '.join(sums)}.")
     if stands.kind == "hold" and not stands.named:
-        if asks := len(stands.board["asks"]):
+        if unread := sum(ask["unread"] for ask in stands.board["asks"]):
+            lines.append(f"{'An email' if unread == 1 else f'{unread} emails'} from {'a colleague' if unread == 1 else 'colleagues'} couldn't be gone through: open {'it' if unread == 1 else 'them'} from Bills to pay to see whether a payment is to be held.")
+        if asks := len(stands.board["asks"]) - unread:
             lines.append(f"{'A colleague' if asks == 1 else f'{asks} emails from colleagues'} also asked to hold a payment, and it isn't clear which bill is meant: choose it on Bills to pay.")
         if held := len(stands.board["held"]):
             lines.append(f"{held} email{' held as possible payment fraud is' if held == 1 else 's held as possible payment fraud are'} not among these: {fraud.left_out_advice(all(bill.get('said_fraud') for bill in stands.board['held']))}.")

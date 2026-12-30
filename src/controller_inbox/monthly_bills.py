@@ -19,7 +19,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import lru_cache
@@ -205,18 +205,14 @@ def _read(store: Store, settings: Settings, email: EmailRecord, today: date, nea
 
     came = received_day(email.received_at, settings.tz, fallback=today)
     own, found = bills._brought(store, email, came, near=near)
-    try:
-        asks = bool(found) and not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments) and only_asks_when_paid(email)
-    except Exception as exc:
-        trouble.in_one_email(email.id, exc)
-        asks, found = False, [bills.in_short(one) for one in found]
+    bare = not any(att.document_type == DocumentType.AP_INVOICE for att in email.attachments)
     out = []
     for one in found:
         try:
-            out.append(_facts(settings, email, own, one, came, today, ours, asks))
+            out.append(_facts(settings, email, own, one, came, today, ours, bare and only_asks_when_paid(email)))
         except Exception as exc:
             trouble.in_one_email(email.id, exc)
-            out.append(_facts(settings, email, own, bills.in_short(one), came, today, ours, asks))
+            out.append(_facts(settings, bills.emptied(email), bills.emptied(own), bills.in_short(one), came, today, ours, False))
     return tuple(out)
 
 
@@ -224,7 +220,7 @@ def _facts(settings: Settings, email: EmailRecord, own: EmailRecord, one: invoic
     bill = bills._bill(own, one, came, today, settings, ours)
     short = bool(bill.get("_short"))  # as Bills to pay has it: none of its words, and it is here all the same
     if short:
-        one, own = bills.in_short(one), replace(own, body_text="", attachments=[])
+        one, email, own = bills.in_short(one), bills.emptied(email), bills.emptied(own)
     text = one.text if one.file is not None else own_words(own.body_text or "")
     dated = invoices.invoice_date(text, came, one.number)
     # A file dropped in the folder on its own came when it was dropped: its own date says more.
@@ -258,7 +254,7 @@ def statement_of(store: Store, settings: Settings, email: EmailRecord, today: da
         own = fraud.as_model_reads(store, email, near=near)
     except Exception as exc:
         trouble.in_one_email(email.id, exc)
-        own = replace(email, subject="", body_text="", attachments=[])  # that a statement came is all that is known
+        own = email = bills.emptied(email)  # that a statement came is all that is known
     vendor, goes_by = _whose(email, email.sender_name or email.sender_email, False, "", ours)
     if not goes_by:
         return None

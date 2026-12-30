@@ -111,12 +111,12 @@ def _stored(store: Store, settings: Settings) -> None:
     assert len(ingest_folder(store, settings, now=NOW)) == 2
 
 
-def test_a_stored_bill_that_fails_is_listed_as_it_was_read_and_says_so(store: Store, settings: Settings, monkeypatch):
+def test_a_stored_bill_that_fails_is_listed_with_no_amount_and_says_so(store: Store, settings: Settings, monkeypatch):
     _stored(store, settings)
     _fails_on_mark(monkeypatch, (invoices, "on_show"), (bills, "own_words"), (extract, "in_english"))
     shown = {bill["invoice"]: bill for bill in _shown(store, settings)}
     assert set(shown) == {"AB-1", "AB-2"}
-    assert shown["AB-1"]["amount"] == 1200.0 and bills.NOT_READ_AGAIN in shown["AB-1"]["note"]
+    assert shown["AB-1"]["amount"] is None and bills.NOT_READ_AGAIN in shown["AB-1"]["note"]
     assert shown["AB-2"]["amount"] == 75.0 and shown["AB-2"]["note"] == ""
     assert month_end.board(store, settings, TODAY, TODAY.replace(day=1))
     client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"}, raise_server_exceptions=False)
@@ -298,7 +298,7 @@ def test_a_bill_that_fails_can_be_marked_by_its_own_buttons(store: Store, settin
         monkeypatch.setattr(bills, "_vendor", lambda email, invoice, *rest: 1 / 0 if MARK in invoice.text else real(email, invoice, *rest))
         memo.clear_all()
     [bill] = _shown(store, settings)
-    assert (bill["key"], bill["amount"], bill["counted"]) == (was["key"], 1200.0, True) and bills.NOT_READ_AGAIN in bill["note"]
+    assert (bill["key"], bill["amount"], bill["counted"]) == (was["key"], None, False) and bills.NOT_READ_AGAIN in bill["note"]
     client = TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"}, raise_server_exceptions=False)
     assert services.mark_paying(store, settings, "one", bill["key"], "hold", TODAY) == "bill-on-hold"
     assert [one["group"] for one in _shown(store, settings)] == ["hold"]
@@ -528,7 +528,8 @@ def test_a_done_invoice_that_fails_stops_no_page(store: Store, settings: Setting
     _fails_on_mark(monkeypatch, (invoices, "made_out_to"))
     memo.clear_all()
     page = bills.board(store, settings, TODAY)
-    assert page["totals"] == [] and "one you marked done" in _shown(store, settings)[0]["note"]
+    # What it came to isn't known now, so the later one is still added up, and says to check.
+    assert page["totals"] == ["$1,200.00"] and "You marked an email with this invoice number done" in _shown(store, settings)[0]["note"]
 
 
 def test_a_colleagues_forward_that_fails_leaves_the_pages_of_the_other_emails(store: Store, settings: Settings, monkeypatch):
@@ -549,3 +550,187 @@ def test_the_email_that_the_page_says_to_open_does_open(store: Store, settings: 
     [bill] = _shown(store, settings)
     assert bills.NOT_READ_AGAIN in bill["note"]
     assert _pages(store, settings, "/inbox/one", "/api/mail/one") == {}
+
+
+# --- What a page, the chat and a hold say of what can't be gone through -------------------------------------------------
+
+
+def _client(store: Store, settings: Settings) -> TestClient:
+    return TestClient(create_app(settings, store), headers={"X-CloseDesk": "1"}, raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize("words", ["", "This corrected invoice replaces the one before.", "Paid by direct debit on December 1.", "We paid this already."])
+@pytest.mark.parametrize("files", [True, False], ids=["a file", "only words"])
+def test_the_bill_of_an_email_that_fails_never_has_an_amount(store: Store, settings: Settings, monkeypatch, words: str, files: bool):
+    said = f"{_invoice('AB-1', '$1,200.00')}\n{words}\n{MARK}"
+    _came(store, settings, "one", "Invoice AB-1", "ar@harborsteel.example", "Please see the attached." if files else said, (("AB-1.txt", said.encode()),) if files else ())
+    _cannot_be_read(monkeypatch)
+    [bill] = _shown(store, settings)
+    assert (bill["amount"], bill["counted"]) == (None, False) and bills.NOT_READ_AGAIN in bill["note"]
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+@pytest.mark.parametrize("place", ["reading", "the bill", "asking", "what is held, and asking"])
+def test_nothing_of_a_held_invoice_comes_back_when_its_quote_fails(store: Store, settings: Settings, monkeypatch, place: str):
+    """Whatever fails: a reminder that quotes the held invoice has none of its sum."""
+    from controller_inbox import pipeline
+
+    _came(store, settings, "o1", "Invoice OF-7731", "greta@olsenfreight.example", OLSEN)
+    _came(store, settings, "again", "Invoice OF-7731", "greta@olsenfreight.example",
+          f"Invoice OF-7731 for $27,615.30 is due January 8, 2027. Please pay. {MARK}\n\nGreta\n\nFrom: Greta Olsen <greta@olsenfreight.example>\nSent: Tuesday, December 22, 2026 7:00 AM\nSubject: Invoice OF-7731\n\n{OLSEN}", minutes=20)
+    services.fraud_verdict(store, settings, "o1", "fraud", now=NOW)
+    assert set(store.held_ids()) == {"o1"}
+    if place == "reading":
+        _cannot_be_read(monkeypatch)
+    else:
+        _fails_for(monkeypatch, *((bills, "_kept_bill") if place == "the bill" else (pipeline, "entered_elsewhere")), "again")
+        if place.startswith("what is held"):
+            _fails_for(monkeypatch, fraud, "_held_in", "again")
+    assert [(bill["id"], bill["amount"], bill["counted"]) for bill in _shown(store, settings)] == [("again", None, False)]
+    assert bills.board(store, settings, TODAY)["totals"] == []
+
+
+def test_month_end_opens_when_whose_bill_it_is_cannot_be_told(store: Store, settings: Settings, monkeypatch):
+    from controller_inbox import senders
+
+    _file_bill(store, settings, "odd", "AB-1", "$1,200.00", words=MARK)
+    _file_bill(store, settings, "fine", "AB-2", "$75.00")
+    real = senders.many_senders
+    monkeypatch.setattr(senders, "many_senders", lambda email, *rest: 1 / 0 if any(MARK in (att.extracted_text or "") for att in email.attachments) else real(email, *rest))
+    memo.clear_all()
+    assert month_end.board(store, settings, TODAY, TODAY.replace(day=1))
+    assert _pages(store, settings) == {}
+
+
+def _three_with_holds(store: Store, settings: Settings) -> None:
+    for number, total, vendor in (("AB-1", "$1,200.00", "harborsteel"), ("AB-2", "$75.00", "lumen"), ("AB-3", "$310.00", "oakrow")):
+        _came(store, settings, number, f"Invoice {number}", f"ar@{vendor}.example", "Please see the attached.", ((f"{number}.txt", _invoice(number, total).encode()),))
+    for n, number in enumerate(("AB-1", "AB-2")):
+        _came(store, settings, f"hold{n}", number, "mike@taz.example", f"Dana, please hold payment on invoice {number}.", minutes=5)
+
+
+@pytest.mark.parametrize("odd", ["AB-1", "AB-3"])
+def test_a_bill_that_trips_the_matching_takes_no_hold_with_it(store: Store, settings: Settings, monkeypatch, odd: str):
+    _three_with_holds(store, settings)
+    was = {bill["invoice"]: bool(bill["hold"]) for bill in _shown(store, settings)}
+    assert was == {"AB-1": True, "AB-2": True, "AB-3": False}
+    real = pay_word._vendor_words
+    monkeypatch.setattr(pay_word, "_vendor_words", lambda bill, *rest: 1 / 0 if odd in bill["subject"] else real(bill, *rest))
+    memo.clear_all()
+    page = bills.board(store, settings, TODAY)
+    shown = {bill["invoice"]: bill for bill in _shown(store, settings)}
+    assert {number: bool(bill["hold"]) for number, bill in shown.items()} == was and page["asks"] == []
+    assert {number for number, bill in shown.items() if pay_word.NOT_COMPARED in bill["note"]} == {odd}
+    assert shown[odd]["amount"] is not None, "it was read: only the comparing failed"
+
+
+def test_an_email_that_trips_the_matching_is_the_one_that_is_unread(store: Store, settings: Settings, monkeypatch):
+    _three_with_holds(store, settings)
+    real = pay_word._named_in
+    monkeypatch.setattr(pay_word, "_named_in", lambda text, note, *rest: 1 / 0 if note.id == "hold0" else real(text, note, *rest))
+    memo.clear_all()
+    page = bills.board(store, settings, TODAY)
+    assert [(ask["id"], ask["unread"]) for ask in page["asks"]] == [("hold0", True)]
+    assert {bill["invoice"]: bool(bill["hold"]) for bill in _shown(store, settings)} == {"AB-1": False, "AB-2": True, "AB-3": False}
+    assert not any(pay_word.NOT_COMPARED in bill["note"] for bill in _shown(store, settings))
+
+
+def test_the_chat_does_not_call_an_email_it_could_not_read_a_hold(store: Store, settings: Settings, monkeypatch):
+    from controller_inbox import bills_asked
+
+    _three_with_holds(store, settings)
+    real = pay_word.read
+    monkeypatch.setattr(pay_word, "read", lambda subject, body: 1 / 0 if "AB-1" in body else real(subject, body))
+    memo.clear_all()
+    question = "Which bills are on hold?"
+    said = bills_asked.answer("", bills_asked.look(store, settings, question, TODAY), {})
+    assert "also asked to hold a payment" not in said
+    assert "An email from a colleague couldn't be gone through" in said
+
+
+def _own_pages(client: TestClient, email_id: str) -> dict[str, str]:
+    """The email's own page in each view, which all open."""
+    pages = {}
+    for path in (f"/inbox/{email_id}", f"/inbox/{email_id}/preview", f"/api/mail/{email_id}"):
+        got = client.get(path)
+        assert got.status_code == 200, path
+        pages[path] = got.text
+    return pages
+
+
+@pytest.mark.parametrize("place", ["said_in", "statement", "known", "copy", "paying", "files", "related", "facts", "code", "left"])
+def test_an_emails_own_page_opens_whatever_fails_beside_it(store: Store, settings: Settings, monkeypatch, place: str):
+    from controller_inbox import cost_codes, links, payment_questions, same_bill, semantic, statements
+
+    module, name = {
+        "said_in": (pay_word, "said_in"), "statement": (statements, "check"), "known": (payment_questions, "known"), "copy": (same_bill, "view"), "paying": (bills, "paying"), "files": (semantic, "file_states"),
+        "related": (links, "related"), "facts": (bills, "read_facts"), "code": (cost_codes, "refresh"), "left": (bills, "left_to_pay")}[place]
+    _file_bill(store, settings, "one", "AB-1", "$1,200.00", words="The words of the file")
+    monkeypatch.setattr(module, name, lambda *args, **kwargs: 1 / 0)
+    memo.clear_all()
+    pages = _own_pages(_client(store, settings), "one")
+    assert "Please see the attached." in pages["/inbox/one"] and "Please see the attached." in pages["/api/mail/one"]
+    assert "part of what this page shows of it is missing" in pages["/api/mail/one"]
+
+
+def test_an_email_whose_held_check_fails_opens_as_held(store: Store, settings: Settings, monkeypatch):
+    _held_and_passed_on(store, settings)
+    _fails_for(monkeypatch, fraud, "_held_in", "j1")
+    client = _client(store, settings)
+    pages = _own_pages(client, "j1")
+    for text in pages.values():
+        assert "so it is shown as if it were held" in text.replace("&#39;", "'")
+    shown = client.get("/api/mail/j1").json()
+    assert shown["locked"] and shown["original_locked"] and [file["locked"] for file in shown["attachments"]] == [True]
+    assert "27,615" not in str({**shown, "body": "", "tasks": "", "related": ""}), "no figure read from it"
+    assert client.get("/inbox/j1/files/1").status_code == 403
+    for path in ("/inbox/j1/files/1/download", "/inbox/j1/files/1/view", "/inbox/j1/original"):
+        assert client.get(path).status_code == 403, path
+    assert "fraud_risk" not in store.get_email("j1").flags, "only the page has it so"
+
+
+def test_a_file_that_seems_to_hold_several_says_so_beside_what_you_marked_done(store: Store, settings: Settings):
+    """The note that it came after one you marked done doesn't take the place of the other."""
+    from test_several_on_a_page import _beside
+
+    pdf = _beside()
+    _came(store, settings, "old", "Invoice HS-7701", "ar@harborsteel.example", "Please see the attached.", (("old.txt", _invoice("HS-7701", "$1,350.00").encode()),), days=3)
+    services.mark_done(store, "old", True)
+    process_message(RawMessage(
+        id="new", subject="Invoices", sender_name="Harbor", sender_email="ar@harborsteel.example", received_at=NOW - timedelta(minutes=5), body_text="Please see the attached.", body_preview="", has_attachments=True,
+        internet_message_id="<new@x>", source="folder", threading={"to": ["pat@taz.example"]}, attachments=[RawAttachment(id="1", filename="three.pdf", content_type="application/pdf", size_bytes=len(pdf), content=pdf)],
+    ), store, settings, now=NOW)
+    [bill] = _shown(store, settings)
+    assert "You marked an email with this invoice number done" in bill["note"] and "seems to hold 3 invoices" in bill["note"]
+
+
+def test_a_bill_that_fails_says_so_beside_what_you_marked_done(store: Store, settings: Settings, monkeypatch):
+    _file_bill(store, settings, "one", "AB-1", "$1,200.00", words=MARK)
+    _file_bill(store, settings, "two", "AB-1", "$1,200.00", minutes=5)
+    _cannot_be_read(monkeypatch)
+    real = bills._mark_copies
+
+    def another_note(store, listed, *rest):
+        done = real(store, listed, *rest)
+        for bill in listed:
+            bill["note"] = "Another note"
+        return done
+
+    monkeypatch.setattr(bills, "_mark_copies", another_note)
+    memo.clear_all()
+    notes = {bill["id"]: bill["note"] for bill in _shown(store, settings)}
+    assert "Another note" in notes["one"] and bills.NOT_READ_AGAIN in notes["one"] and bills.NOT_READ_AGAIN not in notes["two"]
+
+
+def test_one_stored_bill_that_fails_stops_none_of_the_others_from_being_read_again(store: Store, settings: Settings, monkeypatch):
+    from controller_inbox import teach
+
+    for n in range(3):
+        _file_bill(store, settings, f"b{n}", f"AB-{n + 1}", "$75.00", words=MARK if n == 1 else "")
+    seen = []
+    real = teach.bill_read_again
+    monkeypatch.setattr(teach, "bill_read_again", lambda store, settings, email: 1 / 0 if email.id == "b1" else seen.append(email.id) or real(store, settings, email))
+    store.set_state("figures_read", "0:all")
+    while teach.bills_read_again(store, settings, batch=2):
+        pass
+    assert seen == ["b0", "b2"] and store.get_state("figures_read").endswith(":all")

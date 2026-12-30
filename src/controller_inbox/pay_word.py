@@ -27,7 +27,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from functools import cached_property, lru_cache
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from typing import Any
 from urllib.parse import quote
 
@@ -691,32 +691,63 @@ def attach(store: Store, settings: Settings, bills: list[dict[str, Any]], today:
         return {"asks": [], "any_ok": False}
     found = notes(store, settings, today, near=near, ours=ours)
     talks = {} if talks is None else talks
+    every = [*bills, *dealt, *gone]
 
-    def said(found: list[Note]) -> dict[str, Any]:
-        return _attached(store, settings, bills, today, found, dealt, gone, talks)
+    def said(some: list[Note], plain: list[dict[str, Any]]) -> dict[str, Any]:
+        """``_attached``, with ``plain`` taken for bills of which only the number is known."""
+        stands = {id(bill): bill | {"vendor": "Vendor not read", **dict.fromkeys(_ITS_WORDS, "")} for bill in plain}
+        given = _attached(store, settings, *([stands.get(id(bill), bill) for bill in these] for these in (bills, dealt, gone)), today, some, talks)
+        for bill in plain:
+            bill.update({name: stands[id(bill)][name] for name in _GIVEN})
+        return given
 
     try:
-        return said(found)
-    except Exception as exc:
-        # One email that can't be gone through, for whatever reason, takes nothing from the others: which one is it?
-        # Half of them at a time, and only the half that fails is halved again.
-        look = [found]
-        while look:
-            some = look.pop()
-            try:
-                said(some)
-            except Exception as its:
-                if len(some) > 1:
-                    look += [some[: len(some) // 2], some[len(some) // 2 :]]
-                elif some:
-                    trouble.in_one_email(some[0].id, its)
-                    some[0].unread = True
-        if not any(note.unread for note in found):
-            raise exc
-        return said(found)
+        return said(found, [])
+    except Exception:
+        # One bill or one email can't be gone through, for whatever reason: which? It takes nothing from the others.
+        # An email is unread when it fails also where only the number of each bill is known.
+        for note in _that_fail(found, lambda some: said(some, every)):
+            note.unread = True
+        # What still fails is a bill, unless more than a few do: then it is an email, on every bill it may be about.
+        few = min(3, max(1, len(every) - 1))
+        odd = _that_fail(every, lambda some: said(found, [bill for bill in every if not any(bill is one for one in some)]), few)
+        if len(odd) > few:
+            odd = []
+            for note in _that_fail([note for note in found if not note.unread], lambda some: said(some, [])):
+                note.unread = True
+    try:
+        given = said(found, odd)
+    except Exception:
+        odd, given = every, said(found, every)
+    for bill in odd:
+        bill["_says"] = ". ".join(part for part in (bill["_says"], NOT_COMPARED) if part)
+    return given
 
 
-def _attached(store: Store, settings: Settings, bills: list[dict[str, Any]], today: date, found: list[Note], dealt: list[dict[str, Any]], gone: list[dict[str, Any]], talks: dict[str, set[str]]) -> dict[str, Any]:
+NOT_COMPARED = "CloseDesk couldn't compare it with what your colleagues wrote about paying: look whether one of them asks to hold it"
+# What of a bill is words, to be compared with an email's; and what ``_attached`` gives it.
+_ITS_WORDS = ("sender", "vendor_email", "via", "subject", "file", "pay_app")
+_GIVEN = ("said", "hold", "ok", "wrote", "credit", "undo", "label", "_number", "_app")
+
+
+def _that_fail(some: list[Any], work: Callable[[list[Any]], Any], most: int = 10**6) -> list[Any]:
+    """Which of these bills or emails ``work`` fails on: half of them at a time, and only the half that fails is halved
+    again. It stops looking when they are more than ``most``."""
+    look, found = [some], []
+    while look and len(found) <= most:
+        half = look.pop()
+        try:
+            work(half)
+        except Exception as exc:
+            if len(half) > 1:
+                look += [half[: len(half) // 2], half[len(half) // 2 :]]
+            elif half:
+                trouble.in_one_email(getattr(half[0], "id", "") or half[0]["id"], exc)
+                found += half
+    return found
+
+
+def _attached(store: Store, settings: Settings, bills: list[dict[str, Any]], dealt: list[dict[str, Any]], gone: list[dict[str, Any]], today: date, found: list[Note], talks: dict[str, set[str]]) -> dict[str, Any]:
     """``attach``, with the emails that wrote about paying."""
     pool = _Pool([*bills, *dealt, *gone])
     for bill in pool:
@@ -1116,7 +1147,7 @@ def _couldnt_read(unread: list[Note], today: date) -> list[dict[str, Any]]:
     it is about none of the bills."""
     said = "CloseDesk couldn't go through this email. Open it to see whether it holds a payment"
     return [
-        {"id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said, "line": f"{note.who}, {_day(note.day, today)}: {said}", "bills": [], "all": []}
+        {"id": note.id, "who": note.who, "day": note.day.isoformat(), "day_label": _day(note.day, today), "words": said, "line": f"{note.who}, {_day(note.day, today)}: {said}", "bills": [], "all": [], "unread": True}
         for note in reversed(unread)
     ]
 
@@ -1148,6 +1179,7 @@ def _asked(store: Store, asks: list[tuple[Note, Said, list[dict[str, Any]]]], bi
             "bills": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in _one_of_each(offered)[:3]],
             # "Hold off paying Lakeside" may be about every bill of theirs: one answer puts them all on hold.
             "all": [{"id": bill["id"], "key": bill["key"], "label": bill["label"]} for bill in fits] if len(fits := _one_of_each(offered)) > 1 else [],
+            "unread": False,
         })
     return out
 
