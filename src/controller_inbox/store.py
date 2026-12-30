@@ -1629,7 +1629,10 @@ class Store:
             "queue": "CASE folder WHEN 'important' THEN 0 WHEN 'informational' THEN 1 ELSE 2 END, "
             "importance_score DESC, received_at ASC",
         }.get(order, "received_at DESC")
-        words = search_words(q or "")[:8] if order == "starts" else []
+        if q and order == "starts":
+            words = self._words_asked(q, "emails", _MATCH_ANY)
+        else:
+            words = []
         if words:
             order_sql = f"({' AND '.join([_STARTS_WORD] * len(words))}) DESC, {order_sql}"
             params.extend(pattern + _like_escape(word) + "%" for word in words for pattern in _BEFORE_A_WORD)
@@ -1648,8 +1651,21 @@ class Store:
         with self.connect() as conn:
             return conn.execute(f"SELECT COUNT(*) AS n FROM emails WHERE {' AND '.join(clauses)}", params).fetchone()["n"]
 
-    @staticmethod
+    def _words_asked(self, q: str | None, table: str, match: str) -> list[str]:
+        """The words of a search (``search_words``). A number with punctuation round it stays as typed when something
+        in ``table`` has it so ("#4471", a ticket), and is looked for without it only when nothing does."""
+        words = []
+        for word, bare in _typed_terms(q or "")[:8]:
+            if bare != word:
+                clause, params = _word_clause(word, match)
+                with self.connect() as conn:
+                    if not conn.execute(f"SELECT 1 FROM {table} WHERE {clause} LIMIT 1", params).fetchone():
+                        word = bare
+            words.append(word)
+        return words
+
     def _email_filters(
+        self,
         *,
         importance: str | None = None,
         category: str | None = None,
@@ -1694,12 +1710,10 @@ class Store:
             # Flags are a JSON list of strings; match the quoted string so "fraud" doesn't match "fraud_risk".
             clauses.append(f"flags {_LIKE}")
             params.append(_json_contains(flag))
-        for word in search_words(q or "")[:8]:
-            spellings = amount_spellings(word)
-            clauses.append(f"({' OR '.join([_MATCH_ANY] * len(spellings))})")
-            for spelling in spellings:
-                # A phrase in quotation marks may be broken over two lines in the email.
-                params.extend([_contains(spelling).replace(" ", "_")] * _MATCH_ANY.count("?"))
+        for word in self._words_asked(q, "emails", _MATCH_ANY):
+            clause, found = _word_clause(word, _MATCH_ANY)
+            clauses.append(clause)
+            params.extend(found)
         return clauses, params
 
     def quick_counts(self, **filters: Any) -> dict[str, int]:
@@ -2730,8 +2744,7 @@ class Store:
         with self.connect() as conn:
             return conn.execute(f"SELECT COUNT(*) FROM cost_codings c JOIN emails e ON e.id = c.email_id WHERE {where}", params).fetchone()[0]
 
-    @staticmethod
-    def _coding_where(status: str | None, q: str | None) -> tuple[str, list[Any]]:
+    def _coding_where(self, status: str | None, q: str | None) -> tuple[str, list[Any]]:
         clauses, params = ["1=1"], []
         if status in ("review", "suggested", "unmatched"):
             clauses.append(_TO_CODE_SQL)  # one marked done is under "all" only
@@ -2740,12 +2753,9 @@ class Store:
         elif status:
             clauses.append("c.status = ?")
             params.append(status)
-        for word in search_words(q or "")[:8]:
+        for word in self._words_asked(q, "cost_codings c JOIN emails e ON e.id = c.email_id", _MATCH_CODING):
             like = _contains(word).replace(" ", "_")
-            clauses.append(
-                f"(fold(c.codes) {_LIKE} OR fold(e.subject) {_LIKE} OR fold(e.sender_name) {_LIKE}"
-                f" OR fold(e.sender_email) {_LIKE} OR fold(e.extracted) {_LIKE})"
-            )
+            clauses.append(_MATCH_CODING)
             params.extend([like] * 5)
         return " AND ".join(clauses), params
 
@@ -4913,6 +4923,22 @@ _MATCH_ANY = (
 )
 
 
+_MATCH_CODING = (
+    f"(fold(c.codes) {_LIKE} OR fold(e.subject) {_LIKE} OR fold(e.sender_name) {_LIKE}"
+    f" OR fold(e.sender_email) {_LIKE} OR fold(e.extracted) {_LIKE})"
+)
+
+
+def _word_clause(word: str, match: str) -> tuple[str, list[str]]:
+    """The condition that finds one word of a search in an email, in any way its amount is written."""
+    spellings = amount_spellings(word)
+    params = []
+    for spelling in spellings:
+        # A phrase in quotation marks may be broken over two lines in the email.
+        params.extend([_contains(spelling).replace(" ", "_")] * match.count("?"))
+    return f"({' OR '.join([match] * len(spellings))})", params
+
+
 # Letters whose mark isn't a separate accent, and the quotation marks and dashes Outlook types by itself.
 _TYPED_AS = str.maketrans({"ł": "l", "ø": "o", "đ": "d", "ħ": "h", "ı": "i", "æ": "ae", "œ": "oe", "ß": "ss",
                            "’": "'", "‘": "'", "ʼ": "'", "“": '"', "”": '"', "–": "-", "—": "-", "‑": "-", "⁄": "/"})
@@ -4936,14 +4962,26 @@ def _fold(text: str | None) -> str | None:
     return _NOT_ASCII.sub(lambda m: _plain_letter(m[0]), text)
 
 
-def search_words(typed: str) -> list[str]:
-    """What a search box asks for: each word, and a phrase in quotation marks as one ("change order"). As ``_fold``
-    writes them, each at most ``_TERM_CHARS`` long; static/ui/lists.js reads the filter boxes the same way."""
+# What is often copied along with a number: a bracket or "#" before it, a full stop or a bracket after it.
+_MARKS_ROUND = when_used(r"^[(\[#]{1,8}|[.,;:!?)\]]{1,8}$")
+
+
+def _typed_terms(typed: str) -> list[tuple[str, str]]:
+    """What a search box asks for, each as typed and without the punctuation round a number ("(88231)", "INV-7.",
+    "#12"). The two are the same for a phrase in quotation marks, and for a word with no number of two digits."""
     found = []
     for phrase, word in re.findall(r'"([^"]+)"|([^\s"]+)', _fold(typed) or ""):
         if term := " ".join(phrase.split()) or word:
-            found.append(term[:_TERM_CHARS])
+            # Not "1." or "4?": one digit is in nearly every email.
+            bare = _MARKS_ROUND.sub("", term) if word and sum(c.isdigit() for c in word) > 1 else term
+            found.append((term[:_TERM_CHARS], bare[:_TERM_CHARS]))
     return found
+
+
+def search_words(typed: str) -> list[str]:
+    """What a search box asks for: each word, and a phrase in quotation marks as one ("change order"). As ``_fold``
+    writes them, each at most ``_TERM_CHARS`` long; static/ui/lists.js reads the filter boxes the same way."""
+    return [term for term, _bare in _typed_terms(typed)]
 
 
 _CODE_WEIGHT = 100
