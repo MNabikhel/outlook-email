@@ -82,6 +82,11 @@ def meetings_on(store: Store, settings: Settings, first: date, last: date) -> li
     return [calendar_events.shown(meeting, settings.tz) for meeting in meetings if _meeting_overlaps(meeting, first, last)]
 
 
+def own_meetings(meetings: list[dict]) -> list[dict]:
+    """Those (as ``meetings_on`` gives them) that are the user's: not on a calendar shared with them."""
+    return [meeting for meeting in meetings if not (meeting.get("source") == "outlook" and meeting.get("calendar"))]
+
+
 def _meeting_overlaps(meeting: dict, first: date, last: date) -> bool:
     """All-day meetings are kept by date: they overlap the days, whatever the time zone."""
     if not meeting["all_day"]:

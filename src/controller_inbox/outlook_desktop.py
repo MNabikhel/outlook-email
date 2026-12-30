@@ -11,7 +11,8 @@ file calls only the reads listed there, so a call that isn't one fails until it 
 The calendar is read the same way (``calendar``): the meetings in a window, each property read off the item, nothing
 saved. The one thing set is ``IncludeRecurrences`` on the list of calendar items CloseDesk asked for, which tells
 Outlook to list each occurrence of a repeating meeting; it is a setting of that list, held only while it is read,
-and changes nothing in Outlook. The meeting's text (where Teams links and dial-in PINs are) isn't read.
+and changes nothing in Outlook. The meeting's text (where Teams links and dial-in PINs are) isn't read. Of a meeting
+marked private or confidential in Outlook only its time is read, not its title, its place or its people.
 
 Outlook for Windows must be the classic one (the "New Outlook" has no such interface). If Outlook isn't running,
 Windows starts it in the background when CloseDesk asks for it.
@@ -23,7 +24,7 @@ import re
 import sys
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator
 
@@ -34,6 +35,8 @@ from controller_inbox.clock import aware_utc
 _INBOX, _DELETED, _JUNK, _CALENDAR = 6, 3, 23, 9
 _BUSY = {0: "free", 1: "tentative", 2: "busy", 3: "away", 4: "working elsewhere"}
 _CANCELLED = {5, 7}  # olMeetingCanceled, olMeetingReceivedAndCanceled
+_OPEN = {0, 1}  # olNormal, olPersonal: any other sensitivity is private (2) or confidential (3)
+_DECLINED = 4  # olResponseDeclined
 MAX_CALENDAR_ITEMS = 3000  # read at most, however the window's filter was understood
 _MAIL_FOLDER = 0  # Folder.DefaultItemType for mail
 _PUBLIC_FOLDERS = 2  # Store.ExchangeStoreType for Exchange Public Folders
@@ -98,12 +101,14 @@ class Seen:
 class CalendarRead(list):
     """The meetings ``OutlookSession.calendar`` read, and whether it stopped at ``MAX_CALENDAR_ITEMS`` with more
     left (``cut_short``): the meetings past the last one read weren't looked at, so they aren't gone from Outlook.
-    ``unreadable``: how many meetings Outlook wouldn't hand over (they aren't gone from Outlook either)."""
+    ``unreadable``: how many meetings Outlook wouldn't hand over (they aren't gone from Outlook either).
+    ``declined``: the ids of the meetings the user declined and Outlook still lists: they aren't among the meetings."""
 
-    def __init__(self, meetings=(), *, cut_short: bool = False, unreadable: int = 0) -> None:
+    def __init__(self, meetings=(), *, cut_short: bool = False, unreadable: int = 0, declined: list[str] | None = None) -> None:
         super().__init__(meetings)
         self.cut_short = cut_short
         self.unreadable = unreadable
+        self.declined = declined or []
 
 
 def available() -> str:
@@ -318,21 +323,43 @@ class OutlookSession:
             )
         return seen
 
-    def calendar(self, start: datetime, end: datetime) -> CalendarRead:
-        """The meetings in the default calendar between ``start`` and ``end``, each occurrence of a repeating one,
+    def _calendar_folder(self, mailbox: str):
+        """The user's own calendar, or with ``mailbox`` (a name as in ``FolderInfo.mailbox``) that mailbox's."""
+        if not mailbox:
+            return self.ns.GetDefaultFolder(_CALENDAR)
+        wanted = {info.store_id for info in self.folders() if info.mailbox == mailbox}
+        for i in range(1, self.ns.Stores.Count + 1):
+            try:
+                store = self.ns.Stores.Item(i)
+                found = str(store.StoreID) in wanted
+            except Exception as exc:  # another mailbox that is offline
+                _stop_if_gone(exc)
+                continue
+            folder = store.GetDefaultFolder(_CALENDAR) if found else None
+            if folder is not None:  # Outlook gives nothing for a mailbox with no calendar
+                return folder
+        raise OutlookError(f"The calendar of {mailbox} isn't open in Outlook. What was read of it stays.")
+
+    def calendar(self, start: datetime, end: datetime, mailbox: str = "") -> CalendarRead:
+        """The meetings in the user's own calendar (or ``mailbox``'s) between ``start`` and ``end``, each occurrence of a repeating one,
         earliest first: subject, times (UTC; dates for all-day ones), place, organizer, attendees, busy, cancelled,
-        and the series id. The meeting's text isn't read. ``cut_short`` says Outlook listed more than
+        and the series id. The meeting's text isn't read, and of a private one only its time is (``_meeting``). One the
+        user declined is left out (``declined``). ``cut_short`` says Outlook listed more than
         ``MAX_CALENDAR_ITEMS`` (counting those left out for ending before ``start``) and the rest weren't read."""
+        whose = f"The calendar of {mailbox}" if mailbox else "Outlook's calendar"
         try:
-            items = self.ns.GetDefaultFolder(_CALENDAR).Items
+            items = self._calendar_folder(mailbox).Items
             items.Sort("[Start]")
             # Must be set after Sort and before Restrict for Outlook to list each occurrence.
             items.IncludeRecurrences = True
             listed = items.Restrict(f"[End] >= '{_jet_date(start - timedelta(days=1))}' AND [Start] <= '{_jet_date(end + timedelta(days=1))}'")
+        except OutlookError:
+            raise
         except Exception as exc:
-            raise OutlookError(trouble("Outlook's calendar couldn't be read just now", exc)) from None
+            raise OutlookError(trouble(f"{whose} couldn't be read just now", exc)) from None
         low, high = aware_utc(start), aware_utc(end)
         found: list[dict] = []
+        declined: list[str] = []
         cut_short = False
         unreadable = 0
         try:
@@ -349,19 +376,22 @@ class OutlookSession:
                     begins = meeting.pop("_starts")
                     if begins > high:
                         break  # earliest first: the rest start later
-                    if meeting.pop("_ends") >= low:
+                    ended, no = meeting.pop("_ends") < low, meeting.pop("_declined")
+                    if no:
+                        declined.append(meeting["uid"])
+                    elif not ended:
                         found.append(meeting)
                 item = listed.GetNext()
             else:
                 cut_short = item is not None
         except Exception as exc:
-            raise OutlookError(trouble("Outlook's calendar couldn't be read just now", exc)) from None
+            raise OutlookError(trouble(f"{whose} couldn't be read just now", exc)) from None
         if unreadable and not found:
             raise OutlookError(
-                "Outlook didn't let CloseDesk read your calendar. If Outlook asked whether to allow access, choose Allow; "
+                f"Outlook didn't let CloseDesk read {f'the calendar of {mailbox}' if mailbox else 'your calendar'}. If Outlook asked whether to allow access, choose Allow; "
                 "the calendar is read again with the next sync."
             )
-        return CalendarRead(found, cut_short=cut_short, unreadable=unreadable)
+        return CalendarRead(found, cut_short=cut_short, unreadable=unreadable, declined=declined)
 
     def save_copy(self, entry_id: str, store_id: str, dest: Path) -> None:
         """Save a copy of the message as a .msg file. The message in Outlook is not changed."""
@@ -421,32 +451,62 @@ def _walk(folder, path: str, depth: int):
 
 def _meeting(item) -> dict | None:
     """One calendar item's details, or None for one with no start. Raises when Outlook won't hand them over (its
-    access prompt refused, or busy): ``calendar`` counts those, so they aren't taken for deleted."""
-    starts, ends = local_time(item.Start), local_time(item.End)
+    access prompt refused, or busy): ``calendar`` counts those, so they aren't taken for deleted. Whether it is private
+    is read first: of a private or confidential one, the title, place and people aren't read at all."""
+    private = item.Sensitivity not in _OPEN
+    # Outlook's own UTC times: right at the clock change, and after the computer's time zone changed.
+    starts, ends = _utc_time(item.StartUTC), _utc_time(item.EndUTC)
     if starts is None:
         return None
     ends = ends or starts
     all_day = bool(item.AllDayEvent)
-    people = [p.strip()[:200] for field in (item.RequiredAttendees, item.OptionalAttendees) for p in str(field or "")[:50_000].split(";") if p.strip()]
-    start = item.Start.date().isoformat() if all_day else starts.isoformat(timespec="seconds")
-    end = item.End.date().isoformat() if all_day else ends.isoformat(timespec="seconds")
-    return {
-        "uid": str(item.GlobalAppointmentID or "") or f"{item.Subject}|{start}",
+    if all_day:
+        first = _whole_day(item.Start, item.StartInStartTimeZone)
+        last = max(_whole_day(item.End, item.EndInEndTimeZone), first + timedelta(days=1))
+        start, end = first.isoformat(), last.isoformat()
+    else:
+        start, end = starts.isoformat(timespec="seconds"), ends.isoformat(timespec="seconds")
+    said = {
+        "uid": str(item.GlobalAppointmentID or ""),
         "start": start,
         "end": end,
         "all_day": all_day,
+        "private": private,
+        "busy": _BUSY.get(item.BusyStatus, ""),
+        "cancelled": item.MeetingStatus in _CANCELLED,
+        "recurring": bool(item.IsRecurring),
+        "_starts": starts,
+        "_ends": ends,
+        "_declined": item.ResponseStatus == _DECLINED,
+    }
+    if private:
+        return said | {"uid": said["uid"] or f"private|{start}"}
+    people = [p.strip()[:200] for field in (item.RequiredAttendees, item.OptionalAttendees) for p in str(field or "")[:50_000].split(";") if p.strip()]
+    return said | {
+        "uid": said["uid"] or f"{item.Subject}|{start}",
         "subject": str(item.Subject or "")[:300],
         "location": str(item.Location or "")[:300],
         # The name Outlook shows: asking Outlook for an address can make it warn that a program is reading
         # e-mail addresses, and looks each one up in the directory.
         "organizer": str(item.Organizer or "")[:200],
         "attendees": people[:60],
-        "busy": _BUSY.get(item.BusyStatus, ""),
-        "cancelled": item.MeetingStatus in _CANCELLED,
-        "recurring": bool(item.IsRecurring),
-        "_starts": starts,
-        "_ends": ends,
     }
+
+
+def _utc_time(value) -> datetime | None:
+    """A time Outlook gives in UTC (``StartUTC``), whatever pywin32 labels it. Outlook's "no date" is None."""
+    if value is None or not isinstance(value, datetime) or value.year >= 4500:
+        return None
+    return value.replace(tzinfo=timezone.utc)
+
+
+def _whole_day(here: datetime, there: datetime) -> date:
+    """The day an all-day meeting starts or ends on, from that midnight on this computer's clock (``here``) and in the
+    time zone it was set up in (``there``). One set up in another time zone isn't at midnight here, and is there."""
+    for value in (here, there):
+        if (value.hour, value.minute) == (0, 0):
+            return value.date()
+    return (here + timedelta(hours=12)).date()  # the nearest midnight
 
 
 def _jet_date(value: datetime) -> str:
