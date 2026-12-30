@@ -846,3 +846,4 @@ def test_what_those_patterns_read_is_read_as_before():
     assert extract.in_figures(f"Pay {sum_said} dollars") == "Pay $999,999,999"
     assert extract.in_figures("one two " * 60 + "dollars") == "one two " * 60 + "dollars", "more than one figure is none"
     assert second_reading._IN_WORDS.search(f"in words: {sum_said} dollars and twelve cents")["a"].strip() == sum_said
+    assert extract.in_figures("Please send each one a thousand dollars.") == "Please send each one $1,000."

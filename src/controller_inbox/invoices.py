@@ -26,7 +26,7 @@ from itertools import islice
 
 from controller_inbox import bill_lines, bills_in_blocks, memo, money, part_payments, plain_bills, who_owes
 from controller_inbox.clock import day_words
-from controller_inbox.extract import _ANY_DATE, _MONTH, _WAS_DUE, _one_row_tables, due_days_listed, ends_in_credit, extract_fields, in_english, on_show, parse_due_date, reads_day_first
+from controller_inbox.extract import _ANY_DATE, _MONTH, _one_row_tables, due_days_listed, ends_in_credit, extract_fields, in_english, on_show, parse_due_date, reads_day_first
 from controller_inbox.models import AttachmentRecord, DocumentType, EmailRecord, ExtractedFields
 from controller_inbox.patterns import when_used
 from controller_inbox.store import invoice_key
@@ -667,7 +667,7 @@ _SAID_SUM = when_used(r"(?:[$\u20ac\u00a3]|(?<![A-Za-z])(?:USD|EUR|GBP|CAD)\s?[$
 _NOT_TO_ADD_UP = when_used(r"\b(?:paid|credit\w*|void\w*|replac\w*|instead|cancel\w*|correct\w*|duplicate|revised|short|applied|settled|received|not\s+due|cleared|on\s+hold|(?:do\s+not|don['\u2019]t)\s+pay|disput\w*|taken\s+care|got\s+your|for\s+sending)\b", re.I)
 _NOT_PAID_YET = when_used(r"(?:\bnot|n['\u2019]t|\bnever)\s+(?:\w+\s+){0,2}?(?:paid|received|settled|applied)\b", re.I)
 _DAYS_IN = when_used(_A_DAY_SAID, re.I)
-_SAID_DUE = when_used(r"\b(?:due|pay(?:able|ment)?|by)\b", re.I)
+_SAID_DUE = when_used(r"\b(?:due|overdue|pay(?:able|ment)?|by)\b", re.I)
 # What makes one open: "is due", "net 30", "still outstanding", "attached for payment". Without it, nothing more may be told of it.
 _SAID_OPEN = when_used(r"\b(?:due|payable|net\s+\d\d|owed?|open|outstanding|unpaid|overdue|attached|enclosed|please|(?:not|never|n['\u2019]t)\s+(?:yet\s+)?(?:been\s+)?(?:paid|received))\b", re.I)
 _TELLS_MORE = when_used(r"\b(?:was|were|went|has|have|had|been|sent|got|it|you|we|i|they|he|she|cover\w*|will|follow\w*|with|against|toward\w*|on\s+top)\b", re.I)
@@ -676,6 +676,46 @@ _TELLS_MORE = when_used(r"\b(?:was|were|went|has|have|had|been|sent|got|it|you|w
 def _is_open(piece: str) -> bool:
     """Whether the words after an invoice's name say it is open, or tell nothing else of it, as "was sent to Owen" does."""
     return bool(_SAID_OPEN.search(piece)) or not _TELLS_MORE.search(piece)
+
+
+# Words that say a day due has been, and those that only say the bill is open: it may still be to come.
+_IS_LATE = when_used(
+    r"\b(?:was|were)\s+(?:(?:originally|initially|first|already|actually|last|supposed\s+to\s+be|to\s+be)\s+)?(?:due|payable|expected)\b|\b(?:came|fell)\s+due\b|\bdue(?:\s+date)?\s+was\b"
+    r"|\b(?:past[\s-]+due|overdue)\b(?!\s+(?:after|if|fees?|interest|charges?|amounts?|balances?|notices?))", re.I)
+_STILL_OPEN = when_used(r"\b(?:still|remains?)\s+(?:\w+\s+)?(?:unpaid|open|outstanding|owed|due)\b", re.I)
+# "Will be overdue after 10/15", "to avoid it being past due": it isn't yet.
+_NOT_YET_LATE = when_used(r"\b(?:not|n['\u2019]t|will|would|be|being|becom\w+|goes|go|gets?|if|once|when|until|unless|before|avoid)\s+(?:\w+\s+){0,2}?(?:past[\s-]+due|overdue)\b", re.I)
+# "And your overdue invoice 3309": said of the one it stands before.
+_NEXT_IS_LATE = when_used(r"\b(?:and|your|our|the|an)\s+(?:past[\s-]+due|overdue)[ \t]*$", re.I)
+# "Both are overdue", "these invoices are past due:", and "Past due:" over a list, where one may be of another month.
+_ALL_ARE_LATE = when_used(r"(?:\b(?:both|all|they|these|which|following|invoices|bills)\s+|,\s*)(?:are|were)\s+(?:(?:both|all|now|already)\s+){0,2}(?:past[\s-]+due|overdue)\b", re.I)
+_LATE_HEADING = when_used(r"\b(?:past[\s-]+due|overdue)\b[^:\n]{0,20}:\s*$", re.I)
+# Up to here the words are of the bill named before them: the next sentence is of another thing, unless it says "it".
+_NEXT_SENTENCE = when_used(r"[;\n](?!\s*(?:it|this|that)(?:['\u2019]s|\s+(?:\w+\s+)?(?:is|was))\b)", re.I)
+
+
+def _days_due(piece: str, received: date, day_first: bool, *, late: bool, listed_late: bool) -> list[str]:
+    """The days a bill is due, of the words that follow its name. One without a year is last year's only where that bill is
+    said to be late, not a deposit in the next sentence or the bill named after it. ``late``: said so before its name;
+    ``listed_late``: under a heading that says so."""
+    if not (due := _SAID_DUE.search(piece)):
+        return []
+    days = list(_DAYS_IN.finditer(piece, due.start())) or list(_DAYS_IN.finditer(piece))
+    if not days:
+        return []
+    end = _NEXT_SENTENCE.search(piece, days[-1].end())
+    said = _NEXT_IS_LATE.sub(" ", _NOT_YET_LATE.sub(" ", piece[: end.start()] if end else piece))
+    late = late or _IS_LATE.search(said) is not None
+    found = []
+    for match in days:
+        day = parse_due_date(match.group(), as_of=received, day_first=day_first, past=late)
+        if day and not late and (listed_late or _STILL_OPEN.search(said)):
+            # "Due 9/15, is still unpaid", written in January: the nearer of the two.
+            gone = parse_due_date(match.group(), as_of=received, day_first=day_first, past=True)
+            day = min(day, gone or day, key=lambda one: abs((date.fromisoformat(one) - received).days))
+        if day:
+            found.append(day)
+    return found
 
 
 def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
@@ -690,7 +730,7 @@ def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
             break  # "Previous invoices:" and what is under it
         names, sums = _NAMES_ONE.search(part), _SAID_SUM.search(part)
         if len(part) > 600 or _NOT_TO_ADD_UP.search(_NOT_PAID_YET.sub("", part)) or bool(names) != bool(sums) or not (names or (runs[-1] and _SAID_DUE.search(part))):
-            runs.append("")
+            runs.append(f"{part}\n" if len(part) <= 80 and _LATE_HEADING.search(part) else "")
         else:
             runs[-1] += f"{part}\n"
     for part in runs:
@@ -709,7 +749,12 @@ def said_apart(text: str, received: date) -> list[tuple[str, float, str]]:
             sums[-1].pop()  # "..., total $6,755.00": what they come to
         if len({invoice_key(number) for number in numbers}) < len(numbers) or any(len(one) != 1 for one in sums):
             continue
-        days = [[day for raw in _DAYS_IN.findall(piece[due.start() :]) or _DAYS_IN.findall(piece) if (day := parse_due_date(raw, as_of=received, day_first=day_first, past=_WAS_DUE.search(piece) is not None))] if (due := _SAID_DUE.search(piece)) else [] for piece in pieces]
+        first = part[: named[0].start()]
+        all_late, heading = _ALL_ARE_LATE.search(_NOT_YET_LATE.sub(" ", part)) is not None, _LATE_HEADING.search(first) is not None
+        days = [
+            _days_due(piece, received, day_first, late=all_late or _NEXT_IS_LATE.search(before) is not None, listed_late=heading)
+            for piece, before in zip(pieces, [first, *pieces], strict=False)
+        ]
         if not any(days[:-1]) and len(days[-1]) in (1, len(numbers)):  # "are due September 28 and October 12", "both due October 1"
             days = [[day] for day in (days[-1] if len(days[-1]) > 1 else days[-1] * len(numbers))]
         if any(len(one) > 1 for one in days):

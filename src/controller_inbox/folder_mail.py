@@ -20,11 +20,10 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from email.header import decode_header, make_header
 from email.parser import BytesParser
-from email.policy import EmailPolicy
 from email.utils import parseaddr, parsedate_to_datetime
 from pathlib import Path
 
-from controller_inbox import backups, config, links, long_scans, sealed, tnef, trouble, unread_files
+from controller_inbox import backups, config, links, long_scans, mail_headers, sealed, tnef, trouble, unread_files
 from controller_inbox.actions import local_today
 from controller_inbox.body_pictures import BodyPictures, is_picture
 from controller_inbox.config import Settings, plain_form
@@ -700,37 +699,6 @@ NOT_AN_EMAIL = "This file is not an email: it may be another kind of file named 
 _MAIL_HEADERS = {"from", "to", "subject", "date", "message-id", "received", "content-type", "mime-version"}
 
 
-class _Headers(EmailPolicy):
-    """How Python's own reader takes a header apart, with a very long one cut first: it goes over what it has read again
-    for every word, so one of a hundred thousand letters took minutes. A list of addresses is read apart from it
-    (``_address_header``), and the emails an answer refers to are only a line of text to it."""
-
-    def header_fetch_parse(self, name: str, value: str):
-        if len(value) > MAX_HEADER and name.lower() not in ("references", "in-reply-to"):
-            value = _what_counts(value) if name.lower().startswith("content-") else value[:MAX_HEADER]
-        return super().header_fetch_parse(name, value)
-
-
-MAX_HEADER = 5_000
-_REMARK = when_used(r'("[^"]*")|\([^()"]*\)')
-_SETTING = when_used(r';\s*([\w*-]{1,40})\s*=\s*("[^"]*"|[^;]*)')
-_SETTINGS_READ = re.compile(r"(?i)(?:boundary|charset|name|filename)[\d*]*")
-
-
-def _what_counts(value: str) -> str:
-    """A very long Content-… header without what only makes it long: remarks in brackets, and settings an email is read
-    without. Just cut, it lost where the parts begin or how they are written, and with that the text itself: Outlook
-    still showed it, and the check for payment fraud didn't see it."""
-    value = _REMARK.sub(lambda found: found.group(1) or " ", value).strip()
-    if len(value) <= MAX_HEADER:
-        return value
-    kept = [f"{name}={said.strip()}" for name, said in _SETTING.findall(value) if _SETTINGS_READ.fullmatch(name) and len(said) <= 1_000]
-    return "; ".join([value.partition(";")[0].strip()[:200], *kept[:20]])
-
-
-MAIL_POLICY = _Headers()
-
-
 def parsed_mail(data: bytes, *, headers_only: bool = False):
     """A MIME message from its bytes. A file can hold more than the message as it was sent: a byte-order mark or blank
     lines first, UTF-16 letters, line ends doubled by a program that copied it. The headers would then be taken for text
@@ -740,7 +708,7 @@ def parsed_mail(data: bytes, *, headers_only: bool = False):
     data = data.removeprefix(b"\xef\xbb\xbf").lstrip()
     if b"\r\r\n" in data[:2000]:
         data = data.replace(b"\r\r\n", b"\r\n")
-    return BytesParser(policy=MAIL_POLICY).parsebytes(data, headersonly=headers_only)
+    return BytesParser(policy=mail_headers.MailPolicy()).parsebytes(data, headersonly=headers_only)
 
 
 def _parse_eml(path: Path) -> RawMessage:
@@ -768,14 +736,23 @@ def eml_threading(message) -> dict:
         in_reply_to=_header(message, "in-reply-to"),
         references=_header(message, "references"),
         thread_index=_header(message, "thread-index"),
-        to=links.addresses(_address_header(message, "to"), _address_header(message, "cc")),
+        to=links.addresses(_recipients(message, "to"), _recipients(message, "cc")),
     )
+
+
+def _recipients(message, name: str) -> str:
+    """A To or Cc header, for its addresses. Python gives up a whole list over one name with a comma in it, so of a long
+    one only the addresses are handed on."""
+    raw = next((str(raw) for key, raw in message.raw_items() if key.lower() == name), "")
+    return mail_headers.addresses_alone(raw) if len(raw) > mail_headers.LONG else _address_header(message, name)
 
 
 def _address_header(message, name: str) -> str:
     """A From or Reply-To header as written, encoded words decoded. The parsed header keeps only the name when it
     looks like an address ("ap@taz.com <ap@evil-pay.net>" reads as ap@taz.com), so ``_split_address`` reads this."""
     for key, raw in message.raw_items():
+        if key.lower() == name and len(raw) > mail_headers.LONG:
+            return mail_headers.words(raw)
         if key.lower() == name and not any("\udc80" <= char <= "\udcff" for char in raw):
             try:
                 return tidy(str(make_header(decode_header(raw))))
