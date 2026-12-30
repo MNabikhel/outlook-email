@@ -15,7 +15,7 @@ import re
 import threading
 from datetime import date, datetime
 
-from controller_inbox import cost_codes, fraud, sort_again, vision
+from controller_inbox import cost_codes, fraud, memo, sort_again, vision
 from controller_inbox.actions import held_words, local_today, MARKED_LABEL, marked_fraud
 from controller_inbox.classify import month_end
 from controller_inbox.clock import day_words
@@ -618,10 +618,24 @@ def held_from(store: Store, scope: str, who: str, *, but: str = "") -> bool:
     who = who.strip().lower().lstrip("@").strip(".")
     if not who:
         return False
-    for email_id, sender in store.held_senders():  # every one, however old
+    for email_id, sender in _held_senders(store):
         if email_id != but and (sender == who if scope == "sender" else fraud.same_or_under(fraud.domain_of(sender), who)):
             return True
     return False
+
+
+def _held_senders(store: Store) -> tuple[tuple[str, str], ...]:
+    """The id and the sender's address of every held email, however old. Kept until the mail changes: each email opened asks
+    twice, and held mail is read whole for it."""
+
+    def read() -> tuple[tuple[str, str], ...]:
+        return tuple((email.id, (email.sender_email or "").lower()) for email in store.list_emails(held=True, limit=-1))
+
+    mail = store.bills_word()[1]
+    return _HELD_SENDERS.get_or((str(store.path), mail), read) if mail else read()
+
+
+_HELD_SENDERS = memo.LRU(2)
 
 
 def held_with(store: Store, email) -> dict[str, bool]:

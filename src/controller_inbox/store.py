@@ -3629,13 +3629,9 @@ class Store:
 
     def later_days(self) -> dict[str, str]:
         """Every email put away: the day it comes back, by its id."""
-
-        def look() -> dict[str, str]:
-            with self.connect() as conn:
-                rows = conn.execute("SELECT id, later_until FROM emails WHERE COALESCE(later_until, '') != '' ORDER BY later_until, received_at DESC")
-                return {row["id"]: row["later_until"] for row in rows.fetchall()}
-
-        return dict(self._until_changed(_counted, ("later_days",), look))
+        with self.connect() as conn:
+            rows = conn.execute("SELECT id, later_until FROM emails WHERE COALESCE(later_until, '') != '' ORDER BY later_until, received_at DESC")
+            return {row["id"]: row["later_until"] for row in rows.fetchall()}
 
     def back_days(self) -> dict[str, str]:
         """Every email that came back from later and isn't dealt with yet: the day it came back, by its id."""
@@ -4108,11 +4104,6 @@ class Store:
         they were deleted in Outlook (``held_gone``)."""
         with self.connect() as conn:
             return [row[0] for row in conn.execute(f"SELECT id FROM emails WHERE {_HELD_SQL} UNION SELECT email_id FROM held_gone ORDER BY 1")]
-
-    def held_senders(self) -> list[tuple[str, str]]:
-        """Who sent each email held as possible payment fraud and still here: (its id, the address in small letters)."""
-        with self.connect() as conn:
-            return [(row[0], (row[1] or "").lower()) for row in conn.execute(f"SELECT id, sender_email FROM emails WHERE {_HELD_SQL}")]
 
     def held_gone(self, email_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
         """Of these emails, the ones that were held when they were deleted in Outlook: ``files`` and ``texts`` (the
