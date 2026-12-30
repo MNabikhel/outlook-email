@@ -667,6 +667,7 @@ def _work_out_bill(email: EmailRecord, invoice: invoices.Invoice, received: date
         "cancelled": "",  # that its sender wrote later it is cancelled
         "paid_word": "",  # that its sender wrote later they received the money
         "replaced": "",  # by which corrected invoice
+        "replaced_by": None,  # and its email and which it is there
         "rest_on": "",  # part paid: the email whose bill asks for what is left
         "to_check": bool(scam),
         "_statement": not locked and invoice.file is None and not invoice.number and bool(_CALLS_ITSELF_STATEMENT.search(f"{email.subject}\n{own_words(email.body_text or '')}")),
@@ -1532,6 +1533,7 @@ def _replaces(newer: dict[str, Any], bill: dict[str, Any], apart: Collection[str
 def _mark_replaced(bill: dict[str, Any], by: dict[str, Any], done: str = "") -> None:
     came = date.fromisoformat(by["received_on"])
     bill["counted"], bill["replaced"] = False, f"replaced by the corrected one of {came:%b} {came.day}{done}"
+    bill["replaced_by"] = by["id"], by["key"]
     bill["note"] = f"{bill['replaced'][:1].upper()}{bill['replaced'][1:]}: not added up"
 
 
@@ -1787,6 +1789,7 @@ def _mark_pay_apps(bills: list[dict[str, Any]], every: list[payapp.PayApp], *, d
         if (newer := payapp.replaced_by(one, every)) is not None:
             came = f" of {date.fromisoformat(newer.day):%b} {date.fromisoformat(newer.day).day}" if newer.day else ""
             bill["counted"], bill["note"] = False, f"Replaced by the {payapp.label(newer.app)}{came}: not added up"
+            bill["replaced_by"] = newer.email_id, newer.key
             continue
         failed = next((check for check in payapp.checks(one, every) if check["level"] == "wrong"), None)
         bill["check"] = ". ".join(part for part in (failed["short"][:1].upper() + failed["short"][1:] if failed else "", bill["check"]) if part)

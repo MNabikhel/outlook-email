@@ -496,6 +496,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     apply_saved_timezone(settings, store)
     vision.apply_saved_mode(settings, store)
     local_llm.remember_learned(store)
+    pay_run.settle_all(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
     if saved_context and saved_context.isdigit():
         set_min_context(settings, int(saved_context), starting=True)

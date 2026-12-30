@@ -7,8 +7,8 @@ is shown: a bill that was paid elsewhere, put on hold, cancelled, corrected or h
 that gives another amount now, is said to be so, isn't in the sum and isn't marked paid with the rest.
 
 What can be chosen is what Bills to pay adds up, and nothing else. Held mail is never offered, and is refused when it is
-asked for. A bill is in one open run at most, or it could be paid twice. A bill with no amount can be in a run, is in no
-sum, and says so.
+asked for. A bill is in one open run at most, or it could be paid twice; the same invoice in two of them (a corrected
+one, another copy) says so in both. A bill with no amount can be in a run, is in no sum, and says so.
 
 The page is taken to a bank: no account number, payment link or pay-app address is on it, whatever the mail says
 (``no_bank``, which rather leaves out too much).
@@ -31,7 +31,7 @@ from controller_inbox.config import Settings
 from controller_inbox.extract import redact_financial_secrets
 from controller_inbox.money import NO_CENTS, symbol_for
 from controller_inbox.patterns import when_used
-from controller_inbox.services import Invalid, Missing, mark_bill, one_at_a_time
+from controller_inbox.services import BILLS_LOCK, Invalid, Missing, mark_bill, one_at_a_time
 from controller_inbox.store import Store, invoice_key
 
 ABOUT = "It is a list on your computer: CloseDesk pays nothing and sends nothing."
@@ -41,6 +41,8 @@ NO_AMOUNT = "No amount was read: write it in from the bill. It isn't in the tota
 NO_OK = "No one at your company has written an OK for it"
 GONE = "Its email isn't here any more"
 READ_AGAIN = "Its email was read again: choose the bill again"
+HELD_SINCE = "Its email is held as possible payment fraud since: check this payment by phone"
+SAID_IN_HELD = "What was written about it is in an email held as possible payment fraud since: check this payment by phone"
 NOT_MARKED = "Not marked: CloseDesk was closed before it was done"
 LEFT_OUT = "bank details left out"
 NUMBER_OUT = "number left out"  # nothing beside it says that it is an account's
@@ -48,7 +50,12 @@ LINK_OUT = "link left out"
 ADDRESS_OUT = "pay address left out"
 STATES = {"open": "Not paid yet", "paid": "Paid", "aside": "Set aside"}
 # What stays with a bill in a run, as it was when it was chosen or marked paid.
-_KEPT = ("vendor", "who", "address", "invoice", "what", "billed_to", "due", "due_label", "amount", "currency", "amount_label", "saving", "subject", "received", "ok", "checks")
+_KEPT = (
+    "vendor", "who", "address", "invoice", "what", "billed_to", "due", "due_label", "due_note", "amount", "currency", "amount_label", "saving", "saving_by", "subject", "received",
+    "ok", "no_ok", "checks", "quoted",
+)
+# What may not read otherwise since a bill was chosen without its being chosen again.
+_SAME = ("amount", "currency", "invoice", "vendor")
 
 
 # --- Words from the mail, with no bank details -------------------------------------------------------------------
@@ -244,16 +251,25 @@ def _row(bill: dict[str, Any], coding: dict[str, Any], paid_before: str, others:
     checks = [
         fraud.CHECK_FIRST if bill["caution"] else "", bills.WARNED if bill["warned"] else "", said(bill["note"], others), said(bill["check"], others), paid_before,
         said(bill["wrote"]["line"]) if bill["wrote"] else "", said(bill["credit"]["line"], bill["credit"]["numbers"]) if bill["credit"] else "",
-        NO_OK if bill["no_ok"] else "", NO_AMOUNT if bill["amount"] is None else "", said(bill["due_note"]),
+        NO_AMOUNT if bill["amount"] is None else "",
     ]
+    due = {"due": bill["due"], "due_note": said(bill["due_note"])}
     return {
         "vendor": said(bill["vendor"]), "who": said(bill["who"]), "address": said(bill["vendor_email"]), "invoice": said(bill["invoice"]),
         "what": [part for part in (said(bill["pay_app"]), said(bill["po_label"]), said(codes, [code.get("code", "") for code in coding.get("codes", [])]), said(bill["file"] or "")) if part],
-        "billed_to": said(bill["billed_to"]), "due": bill["due"], "due_label": bill["due_label"], "amount": bill["amount"], "currency": bill["currency"],
-        "amount_label": bill["amount_label"], "saving": said(bill["discount"]["line"]) if bill["discount"] else "",
+        "billed_to": said(bill["billed_to"]), **due, "due_label": bill["due_label"], "amount": bill["amount"], "currency": bill["currency"],
+        "amount_label": bill["amount_label"], "saving": said(bill["discount"]["line"]) if bill["discount"] else "", "saving_by": bill["discount"]["day"] if bill["discount"] else "",
         "subject": said(bill["subject"]), "received": bill["received_on"] if bill["received_at"] else "", "ok": said(bill["ok"]["line"]) if bill["ok"] else "",
-        "checks": [check.rstrip(".") for check in checks if check],
+        # That nobody has written an OK is said, and stops nothing: most bills have none.
+        "no_ok": NO_OK if bill["no_ok"] else "", "checks": [check.rstrip(".") for check in [*checks, *_day_checks(due)] if check],
+        # The emails some of these words are from: held one day, their words go from the runs that were paid too.
+        "quoted": sorted({one["email_id"] for one in (bill["wrote"], bill["ok"], bill["credit"], bill["hold"]) if one and one["email_id"]}),
     }
+
+
+def _day_checks(due: dict[str, Any]) -> list[str]:
+    """A note on the due day ("Net 30 from Dec 2") only explains it, unless it stands in place of one."""
+    return [due["due_note"]] if due["due_note"] and not due["due"] else []
 
 
 def _cant(bill: dict[str, Any]) -> str:
@@ -289,8 +305,14 @@ class _Now:
         # The bills of paid runs, by number: asked for again, perhaps by an email that came since.
         self.paid: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
         self.paid_itself: dict[tuple[str, str], dict[str, Any]] = {}  # and by which bill it is, with a number or without
+        self.waiting: dict[tuple[str, ...], list[tuple[int, dict[str, Any]]]] = {}  # and the bills of open runs, by what another of the same invoice has
         for run in self.runs:
             _settle(store, run)
+            for one in run["bills"] if run["state"] == "open" else ():
+                there = self.open.get((one["email_id"], one["bill"]), {})
+                for name in (("number", invoice_key(one["said"].get("invoice") or "")), ("by", *(there.get("replaced_by") or ("",))), ("copy", (there.get("copy_of") or {}).get("id", ""))):
+                    if name[1]:
+                        self.waiting.setdefault(name, []).append((run["n"], one))
             for one in run["bills"] if run["state"] == "paid" else ():
                 if one["marked"]:
                     self.paid_itself.setdefault((one["email_id"], one["bill"]), run)
@@ -308,9 +330,39 @@ class _Now:
                 return f"An invoice with this number and amount was marked paid in payment run {run['n']} on {day_words(run['paid_on'])}: {bills.CHECK_PAID}"
         return ""
 
-    def row(self, bill: dict[str, Any]) -> dict[str, Any]:
+    def in_another(self, bill: dict[str, Any], n: int | None) -> str:
+        """Whether another open run than ``n`` has this same invoice: the one it corrects or gives the rest of, or another
+        copy. That run's page may be on somebody's desk to be approved. Not said of two vendors' invoice 1001."""
+        for name in (("by", bill["id"], bill["key"]), ("copy", bill["id"]), ("number", invoice_key(bill["invoice"] or ""))):
+            for run, one in self.waiting.get(name, ()) if name[1] else ():
+                which, said = (one["email_id"], one["bill"]), one["said"]
+                if run == n or which[0] == bill["id"] or which[0] in self.store.different_bills(bill["id"]):
+                    continue
+                there = self.open.get(which)
+                if there is None and (which in self.off or self.store.done_day(which[0])):
+                    continue  # paid since: Bills to pay says so itself
+                same = (said.get("amount"), said.get("currency")) == (bill["amount"], bill["currency"])
+                theirs = there["vendor_key"] == bill["vendor_key"] != "" if there else said.get("address") == bill["vendor_email"] != ""
+                customers = said.get("billed_to"), bill["billed_to"]
+                if name[0] == "by" or same or (name[0] == "number" and theirs and (not all(customers) or customers[0] == customers[1])):
+                    return f"{_ALSO_IN}{run} too, not paid yet: take it out there first, or it could be paid twice"
+        return ""
+
+    def row(self, bill: dict[str, Any], n: int | None) -> dict[str, Any]:
+        """A bill as the run ``n`` has it, or a new one (None)."""
         coding = self.codings.get(bill["id"], {}) if bill["codes"] else {}
-        return _row(bill, coding, self.paid_before(bill), self.numbers)
+        row = _row(bill, coding, self.paid_before(bill), self.numbers)
+        if other := self.in_another(bill, n):
+            row["checks"].append(other)
+        return row
+
+
+_ALSO_IN = "This invoice is in payment run "
+
+
+def _to_keep(row: dict[str, Any]) -> dict[str, Any]:
+    """A bill as its run keeps it. What another run has is so only for now."""
+    return {**{name: row[name] for name in _KEPT}, "checks": [check for check in row["checks"] if not check.startswith(_ALSO_IN)]}
 
 
 # --- Choosing -----------------------------------------------------------------------------------------------------
@@ -325,7 +377,7 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
         raise Missing(str(n))
     if run is not None and run["state"] != "open":
         raise Invalid("This run isn't open any more, so its bills can't be changed.")
-    mine = {(one["email_id"], one["bill"]) for one in run["bills"]} if run else set()
+    mine = {(one["email_id"], one["bill"]): one["said"] for one in run["bills"]} if run else {}
     elsewhere = {(one["email_id"], one["bill"]): other["n"] for other in now.runs if other["state"] == "open" and other["n"] != n for one in other["bills"]}
     groups = []
     for group in now.board["groups"]:
@@ -333,10 +385,10 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
         for bill in group["bills"]:
             which = bill["id"], bill["key"]
             cant = _cant(bill) or (f"In payment run {elsewhere[which]}, not paid yet" if which in elsewhere else "")
-            row = now.row(bill)
+            row = now.row(bill, n)
             rows.append({
                 **row, "id": bill["id"], "bill": bill["key"], "symbol": symbol_for(bill["currency"]), "no_cents": symbol_for(bill["currency"]) in NO_CENTS, "due_in": bill["due_in"], "which": no_bank(bill.get("which", ""), (bill["invoice"], bill["po"])),
-                "cant": cant, "look": not cant and _look(bill, row), "chosen": not cant and which in mine, "later": bill["later"],
+                "cant": cant, "look": not cant and _look(bill, row), "chosen": not cant and which in mine and _reads_same(row, mine[which]), "later": bill["later"],
             })
         if rows:
             groups.append({"key": group["key"], "label": group["label"], "bills": rows})
@@ -347,6 +399,10 @@ def choices(store: Store, settings: Settings, today: date, n: int | None = None)
         "gone": [{"key": "#".join(which), "name": _said_name(one["said"]) + (f" ({HELD[0].lower()}{HELD[1:]})" if now.held(one["email_id"]) else "")} for one in (run["bills"] if run else ()) if (which := (one["email_id"], one["bill"])) not in still],
         "made_of": _made_of(run), "runs": [_head(one, now) for one in now.runs], "about": ABOUT, "use_file": USE_FILE,
     }
+
+
+def _reads_same(fresh: dict[str, Any], said: dict[str, Any]) -> bool:
+    return all(fresh[part] == said.get(part) for part in _SAME)
 
 
 def _made_of(run: dict[str, Any] | None) -> str:
@@ -382,8 +438,8 @@ def save(store: Store, settings: Settings, today: date, chosen: Any, n: int | No
             raise Invalid(f"{name} can't be in a run. {why}.")
         if one.get("amount_label") != bill["amount_label"]:
             raise Invalid(f"{name} says {bill['amount_label'] or 'no amount'} now, not what the page showed. The list is as it is now: look again.")
-        picked[which] = now.row(bill)
-    made, taken = store.save_pay_run(n, [(*which, {name: said[name] for name in _KEPT}) for which, said in picked.items()], made_on=today.isoformat())
+        picked[which] = now.row(bill, n)
+    made, taken = store.save_pay_run(n, [(*which, _to_keep(said)) for which, said in picked.items()], made_on=today.isoformat())
     if taken:
         raise Invalid(f"{_name(now.open[taken])} is in another payment run that isn't paid yet.")
     if made is None:
@@ -403,7 +459,12 @@ def _said_name(said: dict[str, Any]) -> str:
 def _is_held(store: Store, email_id: str) -> bool:
     """Held as possible payment fraud, or held when it was deleted in Outlook."""
     email = store.get_email(email_id)
-    return fraud.attachments_locked(email) if email is not None else bool(store.held_gone([email_id]))
+    return _doubted(email) if email is not None else bool(store.held_gone([email_id]))
+
+
+def _doubted(email: Any) -> bool:
+    """Held as possible payment fraud, or passing on an email that is."""
+    return fraud.attachments_locked(email) or "carries_held_mail" in email.flags
 
 
 def _name(bill: dict[str, Any]) -> str:
@@ -438,7 +499,7 @@ def _head(run: dict[str, Any], now: _Now) -> dict[str, Any]:
 
 def _view(run: dict[str, Any], now: _Now) -> dict[str, Any]:
     rows = _rows(run, now)
-    seen = json.dumps([run["state"], [[row["id"], row["bill"], row["counted"], row["amount_label"], row["vendor"], row["invoice"], row["due"], row["why"], row["checks"]] for row in rows]])
+    seen = json.dumps([run["state"], [[row["id"], row["bill"], row["counted"], row["amount_label"], row["vendor"], row["invoice"], row["due"], row["due_note"], row["no_ok"], row["why"], row["checks"]] for row in rows]])
     return {
         **_head(run, now), "bills": [row for row in rows if row["counted"]], "out": [row for row in rows if not row["counted"]],
         "today": day_words(now.today.isoformat()), "about": ABOUT, "use_file": USE_FILE, "seen": hashlib.sha256(seen.encode()).hexdigest()[:20],
@@ -451,37 +512,47 @@ def _rows(run: dict[str, Any], now: _Now) -> list[dict[str, Any]]:
     rows = []
     for one in run["bills"]:
         which = one["email_id"], one["bill"]
-        said = {"checks": [], "what": [], **one["said"]}
+        said = {"checks": [], "what": [], "quoted": [], "due_note": "", "no_ok": "", **one["said"]}
         email, bill = emails.get(which[0]), now.open.get(which)
-        held = fraud.attachments_locked(email) if email is not None else which[0] in held_gone  # deleted since, it is no safer
+        held = _doubted(email) if email is not None else which[0] in held_gone  # deleted since, it is no safer
         said.update(due_label=day_words(said.get("due") or "", now.today), received_label=day_words(said.get("received") or "", now.today))
-        row = {**said, "id": which[0], "bill": which[1], "here": email is not None, "held": held, "counted": False, "why": ""}
+        row = {**said, "quoted": [], "id": which[0], "bill": which[1], "here": email is not None, "held": held, "counted": False, "why": ""}
         if run["state"] == "paid":
             row["counted"] = bool(one["marked"])  # as it was then
             row["why"] = "" if one["marked"] else one["left_out"] or NOT_MARKED
+            since = [SAID_IN_HELD] if any(_is_held(now.store, email_id) for email_id in said["quoted"] if email_id != which[0]) else []
+            if since:
+                row.update(ok="", checks=since, why=row["why"] and SAID_IN_HELD)
             if one["marked"] and held:
-                row["checks"] = ["Its email is held as possible payment fraud since: check this payment by phone"]
+                row["checks"] = [HELD_SINCE]
             elif one["marked"] and bill is not None:
-                row["checks"] = ["Put back since: it is on Bills to pay again"]
+                row["checks"] = ["Put back since: it is on Bills to pay again", *since]
         elif held:
             row["why"] = HELD
         elif bill is None:
             row["why"] = _gone(which, email, now)
         elif why := _cant(bill):
             row["why"] = why
+            if bill["hold"] and bill["hold"]["email_id"]:
+                row["quoted"] = [bill["hold"]["email_id"]]  # the reason may be a colleague's words
         else:
-            fresh = now.row(bill)
-            if [fresh[part] for part in ("amount", "currency", "invoice", "vendor")] != [said.get(part) for part in ("amount", "currency", "invoice", "vendor")]:
+            fresh = now.row(bill, run["n"])
+            if not _reads_same(fresh, said):
                 was, is_ = (" ".join(part for part in (one_["vendor"], one_["invoice"], one_["amount_label"] or "no amount") if part) for one_ in ({"vendor": "", "invoice": "", "amount_label": "", **said}, fresh))
                 row["why"] = f"It reads differently since it was chosen: {is_} now, {was} then. Change the bills of this run to take it as it is now"
             else:
                 row.update(fresh, counted=True)
+                if said.get("saving") and not fresh["saving"]:
+                    what = re.split(r" if paid by | for paying early", said["saving"])[0]
+                    row["checks"] = [*row["checks"], f"The saving for paying {f'by {day_words(by)}' if (by := said.get('saving_by')) else 'early'} can't be had any more: {what}"]
                 if fresh["due"] != said.get("due"):
-                    row["checks"] = [*fresh["checks"], f"Its due day was {said.get('due_label') or 'not known'} when it was chosen"]
+                    row["checks"] = [*row["checks"], f"Its due day was {said.get('due_label') or 'not known'} when it was chosen"]
+        if not row["counted"]:  # why it isn't is all there is to say of it; the rest may be the words of an email held since
+            row.update(checks=[], ok="", no_ok="")
         if held:  # nothing more of held mail than what names it
             row.update(what=[], subject="", saving="", ok="", who="")
             if not row["counted"]:
-                row.update(amount=None, amount_label="", checks=[])
+                row.update(amount=None, amount_label="")
         rows.append(row)
     return rows
 
@@ -514,10 +585,25 @@ _ON_ITS_WAY = "?"
 
 
 def _settle(store: Store, run: dict[str, Any]) -> None:
-    """A run read while CloseDesk was closed between marking a bill and noting it on the run: whether it was marked."""
+    """A run read after CloseDesk was closed between marking a bill and noting it on the run: whether it was marked. Noted
+    then, so a bill marked by hand later isn't taken for the run's; not while a run is being marked just now."""
     for one in run["bills"]:
-        if one["marked"] == _ON_ITS_WAY:
+        if one["marked"] != _ON_ITS_WAY:
+            continue
+        free = BILLS_LOCK.acquire(blocking=False)
+        try:
             one["marked"] = _stamp(store, one["email_id"], one["bill"])
+            if free:
+                store.settle_run_mark(run["n"], one["email_id"], one["bill"], one["marked"])
+        finally:
+            if free:
+                BILLS_LOCK.release()
+
+
+def settle_all(store: Store) -> None:
+    """As CloseDesk is opened, before anything else is marked."""
+    for run in store.pay_runs("paid"):
+        _settle(store, run)
 
 
 @one_at_a_time
@@ -537,20 +623,20 @@ def mark_paid(store: Store, settings: Settings, today: date, n: int, seen: str) 
     if not moved:
         raise Invalid("This run is marked paid already.")
     for row in shown["out"]:
-        store.set_run_marks(n, {(row["id"], row["bill"]): ("", row["why"], _as_kept(run, row))})
+        store.set_run_marks(n, {(row["id"], row["bill"]): ("", row["why"], {**_as_kept(run, row), "quoted": row["quoted"]})})
     marked = 0
     for row in shown["bills"]:
         try:
             if on := _stamp(store, row["id"], row["bill"]):  # from another page, since the run was worked out
                 stamp, why = "", f"Already marked done{_on(on)}: {bills.CHECK_PAID}"
             else:
-                store.set_run_marks(n, {(row["id"], row["bill"]): (_ON_ITS_WAY, "", {name: row[name] for name in _KEPT})})
+                store.set_run_marks(n, {(row["id"], row["bill"]): (_ON_ITS_WAY, "", _to_keep(row))})
                 mark_bill(store, settings, row["id"], row["bill"], "done", today)
                 stamp, why = _stamp(store, row["id"], row["bill"]), ""
         except (Missing, Invalid):
             stamp, why = "", HELD if _is_held(store, row["id"]) else READ_AGAIN
         marked += bool(stamp)
-        store.set_run_marks(n, {(row["id"], row["bill"]): (stamp, why, {name: row[name] for name in _KEPT})})
+        store.set_run_marks(n, {(row["id"], row["bill"]): (stamp, why, {**_to_keep(row), "quoted": row["quoted"] if stamp else []})})
     if not marked:
         store.move_pay_run(n, "paid", "open")
         raise Invalid("None of these bills could be marked. The page is as it is now: look again.")
@@ -581,7 +667,7 @@ def undo_paid(store: Store, settings: Settings, today: date, n: int) -> dict[str
         try:
             if _stamp(store, *which) != one["marked"]:
                 raise Invalid
-            mark_bill(store, settings, *which, "", today)
+            _put_back(store, settings, *which, today)
             back += 1
         except (Missing, Invalid):
             left += 1
@@ -589,6 +675,15 @@ def undo_paid(store: Store, settings: Settings, today: date, n: int) -> dict[str
     store.set_run_marks(n, {(one["email_id"], one["bill"]): ("", "", one["said"]) for one in run["bills"]})
     _reopen(store, run, "paid", "This run isn't marked paid any more.")
     return {"back": back, "left": left}
+
+
+def _put_back(store: Store, settings: Settings, email_id: str, bill: str, today: date) -> None:
+    keys = {one.key for one in bills.of_email(store, settings, store.get_email(email_id), today)}
+    if not keys and store.done_day(email_id):
+        store.set_done(email_id, False)  # it passes on an email held since, and brings no bill any more: only the email is put back
+    else:  # its file was read since, so the bill goes by another key: "" is the one the email has
+        known = bill in keys or bill in store.bill_marks([email_id]).get(email_id, {})
+        mark_bill(store, settings, email_id, bill if known else "", "", today)
 
 
 @one_at_a_time
@@ -628,12 +723,12 @@ def as_csv(found: dict[str, Any]) -> str:
     """A run as a spreadsheet: a row a bill, those that aren't in its sum last, with why (``view``)."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["payment_run", "vendor", "invoice", "for", "billed_to", "due", "amount", "currency", "in_total", "early_payment", "check_first", "ok", "from", "email_subject", "received", "email_id"])
+    writer.writerow(["payment_run", "vendor", "invoice", "for", "billed_to", "due", "due_note", "amount", "currency", "in_total", "early_payment", "check_first", "ok", "from", "email_subject", "received", "email_id"])
     cell = fraud._cell
     for row in [*found["bills"], *found["out"]]:
         writer.writerow([
-            found["n"], cell(row["vendor"]), cell(row["invoice"]), cell("; ".join(row["what"])), cell(row.get("billed_to", "")), row["due"],
+            found["n"], cell(row["vendor"]), cell(row["invoice"]), cell("; ".join(row["what"])), cell(row.get("billed_to", "")), row["due"], cell(row["due_note"]),
             "" if row["amount"] is None else f"{row['amount']:.2f}", row["currency"] or "USD", "yes" if row["counted"] and row["amount"] is not None else "no",
-            cell(row["saving"]), cell("; ".join([row["why"], *row["checks"]] if row["why"] else row["checks"])), cell(row["ok"]), cell(row["address"]), cell(row["subject"]), row["received"], row["id"],
+            cell(row["saving"]), cell("; ".join([row["why"], *row["checks"]] if row["why"] else row["checks"])), cell(row["ok"] or row["no_ok"]), cell(row["address"]), cell(row["subject"]), row["received"], row["id"],
         ])
     return buf.getvalue()

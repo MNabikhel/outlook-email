@@ -8,10 +8,16 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from controller_inbox import pay_run
+from controller_inbox import pay_run, services
 from controller_inbox.web import create_app
 from helpers import PAGE
-from test_pay_run import _make, _two, bill, colleague  # noqa: F401  (the fixture)
+from test_pay_run import TODAY, _make, _two, bill, colleague  # noqa: F401  (the fixture)
+
+
+@pytest.fixture(autouse=True)
+def _the_day(monkeypatch):
+    """The pages are of the day the mail here is from, whatever the clock says."""
+    monkeypatch.setattr(services, "board_day", lambda *_args, **_named: TODAY)
 
 
 def _pages(store, settings, n):

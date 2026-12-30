@@ -2669,6 +2669,11 @@ class Store:
             conn.executemany("UPDATE pay_run_bills SET marked = ?, left_out = ?, said = ? WHERE run = ? AND email_id = ? AND bill = ?",
                              [(marked, why, _dumps(said), n, email_id, bill) for (email_id, bill), (marked, why, said) in marks.items()])
 
+    def settle_run_mark(self, n: int, email_id: str, bill: str, marked: str) -> None:
+        """What became of a bill whose marking was cut short ("?"), unless that was noted meanwhile."""
+        with self.connect() as conn:
+            conn.execute("UPDATE pay_run_bills SET marked = ? WHERE run = ? AND email_id = ? AND bill = ? AND marked = '?'", (marked, n, email_id, bill))
+
     def done_bill_senders(self) -> list[tuple[str, str]]:
         """The emails to enter in AP that are marked done, and who each came from, newest first."""
         with self.connect() as conn:

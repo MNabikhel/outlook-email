@@ -22,6 +22,7 @@
   th { overflow-wrap: normal;  border-bottom: 2px solid #111; font-size: 12px; }
   .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-right: 12px; }
   .when { white-space: nowrap; }
+  .when small { white-space: normal; max-width: 11em; }
   small { display: block; font-size: 12px; color: #333; }
   .check { font-weight: 600; color: #111; }
   .check::before { content: "Check: "; }
@@ -55,8 +56,8 @@
   <tr>
     <td><b>{{ row.vendor }}</b>{% if row.who %}<small>{{ row.who }}</small>{% endif %}{% if row.billed_to %}<small>Billed to {{ row.billed_to }}</small>{% endif %}</td>
     <td>{{ row.invoice or 'No number' }}</td>
-    <td>{{ row.what | join(' · ') }}{% if row.subject %}<small>Email: {{ row.subject }}</small>{% endif %}<small>{{ [row.address, row.received_label] | select | join(', ') }}</small>{% if row.ok %}<small>{{ row.ok }}</small>{% endif %}{% for check in row.checks %}<small class="check">{{ check }}</small>{% endfor %}</td>
-    <td class="when">{{ row.due_label or 'No due date' }}</td>
+    <td>{{ row.what | join(' · ') }}{% if row.subject %}<small>Email: {{ row.subject }}</small>{% endif %}<small>{{ [row.address, row.received_label] | select | join(', ') }}</small>{% if row.ok or row.no_ok %}<small>{{ row.ok or row.no_ok }}</small>{% endif %}{% for check in row.checks %}<small class="check">{{ check }}</small>{% endfor %}</td>
+    <td class="when">{{ row.due_label or 'No due date' }}{% if row.due and row.due_note %}<small>{{ row.due_note }}</small>{% endif %}</td>
     <td class="num">{{ row.amount_label or '________' }}{% if row.saving %}<small>{{ row.saving }}</small>{% endif %}</td>
   </tr>
   {% endfor %}

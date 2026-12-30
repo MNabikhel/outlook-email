@@ -349,13 +349,13 @@ T = TypeVar("T")
 
 # What is said about a bill is worked out from the others of its email, or of its payment run, and then written: one
 # change at a time, or two windows miss what the other just did.
-_BILLS = threading.RLock()
+BILLS_LOCK = threading.RLock()
 
 
 def one_at_a_time(change: Callable[..., T]) -> Callable[..., T]:
     @wraps(change)
     def alone(*args: Any, **named: Any) -> T:
-        with _BILLS:
+        with BILLS_LOCK:
             return change(*args, **named)
 
     return alone
