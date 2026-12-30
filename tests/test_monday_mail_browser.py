@@ -163,3 +163,26 @@ def test_a_second_click_where_done_was_does_not_undo_it(site, page, loaded, path
     page.locator("#reader").get_by_role("button", name="Done", exact=True).wait_for()
     page.wait_for_timeout(300)
     assert not loaded.is_done("copy-000")
+
+
+# ---------- The last task ticked while a reply is being written ----------
+
+
+@pytest.mark.parametrize("which", ["Next email", "Previous email"])
+def test_with_a_reply_open_the_email_stays_and_the_arrows_go_on_from_its_place(site, page, loaded, which):
+    _ready(page, f"{site}/app")
+    rows = [row.get_attribute("href").split("/mail/")[1].split("?")[0] for row in page.locator("#list .item .item-main").all()]
+    one = next(n for n, email in enumerate(rows) if 0 < n < len(rows) - 1 and len(loaded.get_email(email).actions) == 1 and not loaded.bringing_invoices([email])
+               and not fraud.attachments_locked(loaded.get_email(email)))
+    page.locator("#list .item").nth(one).click()
+    page.wait_for_selector(f'.rd[data-email="{rows[one]}"]')
+    page.locator("#reader").get_by_role("button", name="Draft reply").click()
+    page.locator(".draft-text").wait_for()
+    page.locator("#reader .task-check").click()
+    page.locator(".toast", has_text="so the email is done too").wait_for()
+    page.wait_for_function("(gone) => ![...document.querySelectorAll('#list .item-main')].some((a) => a.href.includes(gone))", arg=rows[one])
+    assert _open_email(page) == rows[one] and page.locator(".draft-text").is_visible()
+    assert page.locator(".rd-pos-text").inner_text().endswith(" more")
+    page.get_by_role("button", name=which).click()
+    then = rows[one + 1] if which == "Next email" else rows[one - 1]
+    page.wait_for_selector(f'.rd[data-email="{then}"]')

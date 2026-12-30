@@ -1139,15 +1139,24 @@ function openIndex(shown) {
   return i >= 0 ? i : shown.findIndex((item) => item.emailId === S.email.id);
 }
 
+/** The row that took the place of the open email's, which went with its last task while a reply is being written on it;
+    -1 when its own is there. */
+function afterGone(shown) {
+  if (!S.email || S.gone !== S.email.id || openIndex(shown) >= 0) return -1;
+  return shown.findIndex((item) => item.key === S.sel);
+}
+
 const ctx = {
   position() {
     const shown = visible();
-    return { index: openIndex(shown), total: keptCount(shown) };
+    return { index: openIndex(shown), next: afterGone(shown), total: keptCount(shown) };
   },
   step(dir) {
     const shown = visible();
     let i = openIndex(shown);
-    if (i < 0) return;
+    const place = afterGone(shown);
+    if (place >= 0) i = dir > 0 ? place - 1 : place; // Next is the row that took its place
+    else if (i < 0) return;
     // Past the other rows of the same email, to the next email.
     do i += dir;
     while (shown[i] && shown[i].emailId === S.email.id);

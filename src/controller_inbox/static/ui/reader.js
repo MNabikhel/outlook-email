@@ -40,13 +40,14 @@ document.addEventListener("focusin", (event) => {
     changes; nothing to say for an email that isn't in it (opened from a search, a link, a meeting). */
 export function showPosition(box, ctx) {
   const pos = ctx.position();
-  const known = pos.total > 0 && pos.index >= 0;
+  const gone = pos.index < 0 && pos.next >= 0; // its row has gone from the list, and the arrows go on from there
+  const known = pos.total > 0 && (pos.index >= 0 || gone);
   box.hidden = !known;
   if (!known) return;
-  box.querySelector(".rd-pos-text").textContent = `${pos.index + 1} of ${pos.total}`;
+  box.querySelector(".rd-pos-text").textContent = gone ? `${pos.total} more` : `${pos.index + 1} of ${pos.total}`;
   const [up, down] = box.querySelectorAll("button");
-  up.disabled = pos.index <= 0;
-  down.disabled = pos.index >= pos.total - 1;
+  up.disabled = (gone ? pos.next : pos.index) <= 0;
+  down.disabled = !gone && pos.index >= pos.total - 1;
 }
 
 // Where Done was clicked last: Undo done then stands there, and a second click on the same spot isn't meant for it.
