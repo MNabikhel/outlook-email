@@ -79,6 +79,14 @@ _NAMED_A_SUM = when_used(
     r"(?i)(?:=|\b(?:total(?:\s+for\s+\w{1,15})?|amount|balance|due|owed?|owes|owing|owe\s+(?:us|me)|pay|send|remit|payment|fee|cost|bill|invoice|sum|rent|premium|deposit|for|is|of|comes\s+to))"
     r"(?:[ \t]{0,3}\([^()\n]{1,12}\))?\s{0,3}[:=|\-\u2013]?\s{0,3}$"
 )
+# What names a figure that has its cents and a space in it: "Total $3 200.00". Not "for" or "is" by itself, as in "2 visits
+# for $75 150.00", where 75 is the price and 150.00 the total.
+_NAMED_DIRECTLY = when_used(
+    r"(?i)(?:=|\b(?:total(?:\s+for\s+\w{1,15})?|amount|balance|due|owed?|owes|owing|owe\s+(?:us|me)|pay|send|remit|payment|fee|cost|bill|invoice|sum|rent|premium|deposit|comes\s+to))"
+    r"(?:[ \t]{1,3}(?:is|of|due|now|us|me)\b){0,2}(?:[ \t]{0,3}\([^()\n]{1,12}\))?\s{0,3}[:=|\-\u2013]?\s{0,3}$"
+)
+# After a figure nothing names: "$12 500.00 is due" is one sum or nothing that can be told.
+_SAID_OWED = when_used(r"(?i)[ \t]{0,3}(?:(?:is|are|now|still)[ \t]{1,3}){0,2}(?:due|owed|owing|outstanding|payable)\b")
 # "$1, 200.00", a space beside the thousands mark; "$5k", "$2 million": read as printed, each gives only its first figures.
 _CUT_SHORT = when_used(
     r"(?<![A-Za-z])(?:" + _CURRENCY + r")[ \u00a0]?\d{1,3}(?:(?:, \d{3}\.\d\d| ,\d{3}(?:\.\d\d)?)(?!\d)|(?:\.\d{1,2})?(?:(?:[kKmM]|bn|mn)\b|[ \t]?(?i:thousand|million|billion)\b))"
@@ -89,6 +97,9 @@ _NAMED_SPACED = when_used(
     r"(?i)(?P<name>\b(?:(?:(?:amount|balance|total)[ \t]+(?:due|payable)|you[ \t]+owe(?:[ \t]+(?:us|me))?)[ \t]{0,3}:?|(?:total|balance)[ \t]{0,3}:)[ \t]{0,3}(?:R[ \u00a0]?)?)"
     r"(?P<figure>[1-9]\d{0,2}(?:[ \u00a0\u202f]\d{3}){1,4}\.\d\d)(?!\d|[.,]\d)"
 )
+# "Total: 8 680.00" with no currency: 8,680.00, or 8 of something and a total of 680.00.
+_BARE_TOTAL = when_used(r"(?i)total[ \t]{0,3}:[ \t]{0,3}")
+_CURRENCY_NEXT = when_used(r"(?i)[ \t\u00a0]?" + _CURRENCY)
 UNREAD = "[sum not clear]"  # stands where a figure can't be read whole, so that no part of it is taken for the sum
 
 
@@ -97,18 +108,37 @@ def _spaced_sum(found: re.Match[str]) -> str:
     mark, figure, cents = found.group("mark"), found.group("figure"), found.group("cents") or ""
     if cents.startswith(",") and not mark.endswith("$"):
         return found.group(0)  # "€3 480,00" is read as it stands
-    mixed = "," in figure  # "$1,200 000"
-    if mixed or not (cents or _NAMED_A_SUM.search(found.string[max(0, found.start() - 60) : found.start()])):
+    before = found.string[max(0, found.start() - 60) : found.start()]
+    if "," in figure:  # "$1,200 000"
         return UNREAD
+    # A figure that is all there is, as in a table's cell, is one sum.
+    alone = not (found.string[: found.start()].strip(" \t(+-\u2212") or found.string[found.end() :].strip(" \t)-\u2212"))
+    if not cents:
+        if not _NAMED_A_SUM.search(before):
+            return UNREAD
+    elif not (alone or _NAMED_DIRECTLY.search(before)):
+        # "Cleaning visit $75 150.00" is a rate and a total, and stays as written. "$3 200.00" may well be one sum, so its
+        # "3" is not to be taken for it.
+        if len(re.split(r"\s", figure)[0]) == 1 or _SAID_OWED.match(found.string, found.end()):
+            return UNREAD
+        return found.group(0)
     apart = " " if found.string[found.end() : found.end() + 1].isalpha() else ""  # "$3 200USD"
     return mark + found.group("gap") + re.sub(r"\s", ",", figure) + cents.replace(",", ".") + apart
+
+
+def _named_sum(found: re.Match[str]) -> str:
+    """A figure with spaces and no currency mark before it, after words that name it, written with commas."""
+    name, figure = found.group("name"), found.group("figure")
+    if _BARE_TOTAL.fullmatch(name) and len(re.split(r"\s", figure)[0]) == 1 and not _CURRENCY_NEXT.match(found.string, found.end()):
+        return name + UNREAD  # nor is the 680.00 to be taken for it
+    return name + re.sub(r"\s", ",", figure)
 
 
 def with_commas(text: str) -> str:
     """The text with each sum's thousands written with commas, so that it is read whole: "12'480.00" is 12,480.00, not
     480.00, and "Total $3 200" is 3,200, not 3. A sum that can't be read whole for certain is taken out."""
     text = _APOSTROPHES.sub(lambda figure: re.sub(r"['\u2019]", ",", figure.group(0)), _FRANCS.sub("CHF ", text))
-    text = _NAMED_SPACED.sub(lambda found: found.group("name") + re.sub(r"\s", ",", found.group("figure")), text)
+    text = _NAMED_SPACED.sub(_named_sum, text)
     return _CUT_SHORT.sub(UNREAD, _SPACE_APART.sub(_spaced_sum, text))
 
 

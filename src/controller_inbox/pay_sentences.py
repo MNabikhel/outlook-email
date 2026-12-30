@@ -157,7 +157,7 @@ _THIS_ONE = (
     r"|\b(?:this|that)(?:\s+(?:one|invoice|bill))?|\bit|(?<![\w/.-])(?:(?:invoice|bill)\s+#?\s?)?[a-z]{0,8}-?\d{3,20}[\w-]{0,20})"
 )
 _SAYS_PAID = when_used(
-    r"(?:^\W*(?:(?:hi|hey|hello)\s+)?(?:(?-i:[A-Z])[a-z]{1,20}\s*[,:-]\s*)?|\btaken\s+care\s+of(?:\s+(?:this|it))?(?:\s+already)?\s*[,;-]\s*)(?:fyi\b[\s,:-]*)?(?:(?:already|just)\s+)?paid\b" + _DONE
+    r"(?:^\W*(?:(?:hi|hey|hello)\s+)?(?:(?-i:[A-Z])[a-z]{1,20}\s*[,:-]\s*)?|\btaken\s+care\s+of(?:\s+(?:this|it))?(?:\s+already)?\s*[,;-]\s*)(?:fyi\b[\s,:-]*)?(?:(?:already|just)\s+)?paid\b(?!\s+this\s+(?:week|month|quarter|year)['\u2019]s)" + _DONE
     + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:this|it|that)(?:\s+(?:one|invoice|bill))?" + _AFTER_PAID
     + r"|\b(?:i|we)(?:'ve|\s+have)?\s+(?:(?:already|just)\s+)?paid\s+(?:the\s+)?(?:deposit|half|part|some|balance)\s+(?:of|on)\s+(?:this|it|that)\b"
     # "was paid", "has been paid"
@@ -172,6 +172,9 @@ _SAYS_PAID = when_used(
 _NOT_YET_PAID = when_used(
     r"\b(?:once|until|till|after|when(?:ever)?|if|unless|before|whether|make\s+sure|ensure|confirm|let\s+me\s+know|check|see|verify|not|never|\w{1,30}n't|doubt\w*|think|hope|assum\w*|maybe|might|(?-i:may)|perhaps|probably|should)\b", _I
 )
+
+# "Paid this morning, this one is still open.": the sentence says itself that this bill isn't paid.
+_STILL_TO_PAY = when_used(r"\b(?:still\s+(?:open|owed|owing|unpaid|outstanding)|not\s+yet)\b", _I)
 
 # With one of these anywhere in the note, an OK is only "wrote about this".
 CARE = when_used(
@@ -378,7 +381,7 @@ def _kind(clause: str, before: str, sentence: str, subject: str, text: str, quot
         return "doubt"
     if asked:
         return ""
-    if (paid := _SAYS_PAID.search(left)) and not _NOT_YET_PAID.search(f"{before} {left[: paid.start()]}"):
+    if (paid := _SAYS_PAID.search(left)) and not _NOT_YET_PAID.search(f"{before} {left[: paid.start()]}") and not _STILL_TO_PAY.search(sentence):
         return "paid"
     if idle:
         return "wrote"

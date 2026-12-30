@@ -1255,3 +1255,20 @@ def test_the_email_that_gives_the_ok_does_not_take_it_back_by_speaking_of_paying
     _bill(store, settings)
     _mail(store, settings, "ok", "Payment run", words, days=2)
     assert _states(store, settings) == {"TCC-20418": "ok"}
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Paid this month's rent, this one is still open.",
+        "Paid this week\u2019s run.",
+        "Paid this quarter's premium.",
+        "Paid this year's dues, not yet this.",
+        "Paid this morning, this one is still owed.",
+    ],
+)
+def test_word_of_another_payment_does_not_take_back_the_ok(store, settings, said):
+    _bill(store, settings)
+    _mail(store, settings, "ok", "TCC-20418", "OK to pay TCC-20418.", days=2)
+    _mail(store, settings, "note", "TCC-20418", said, days=1)
+    assert _states(store, settings) == {"TCC-20418": "ok"}
