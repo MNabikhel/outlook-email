@@ -160,7 +160,7 @@ def test_what_a_vendor_billed_month_by_month(ask):
     assert ids == ["AF-2026-12-10", "AF-2026-11-05", "AF-2026-11-19"]
     assert said.index("**December 2026**: 1 bill") < said.index("AF-932 $1,310.00") < said.index("**November 2026**: 2 bills") < said.index("AF-901 $1,200.00"), said
     said, ids = ask("what did harbor steel bill us in november")
-    assert "**November 2026**: no bills" in said and not ids, said
+    assert "No bills from **Harbor Steel** arrived in November 2026" in said and not ids, said
     said, _ids = ask("what did harbor bill in december")
     assert "HS-7790 amount not read" in said, said
 
@@ -250,7 +250,7 @@ def test_held_mail_from_a_vendor_is_said_and_never_counted(ask, store, settings)
     came = month_asks.answer(store, settings, "has the lakeside telecom bill come for december?", JAN5)
     assert came.text.startswith("No. ") and "held as possible payment fraud" in came.text and "LT-1226" not in came.text and "lt-held" not in [one.id for one in came.emails]
     billed = month_asks.answer(store, settings, "what did lakeside telecom bill us in december", JAN5)
-    assert "no bills" in billed.text and "held as possible payment fraud" in billed.text and "LT-1226" not in billed.text and "88812345" not in billed.text
+    assert "No bills" in billed.text and "held as possible payment fraud" in billed.text and "LT-1226" not in billed.text and "88812345" not in billed.text
 
 
 def test_why_a_vendor_is_on_hold_that_has_no_bill_on_hold_is_answered(ask):
