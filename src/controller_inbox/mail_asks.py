@@ -10,7 +10,7 @@ from datetime import date, timedelta
 
 from controller_inbox import mail_words
 from controller_inbox.mail_words import sentences, unwrap
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 _WEEKDAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 _ANY_DAY = (
@@ -76,13 +76,13 @@ _MUST = when_used(r"^\W*(?:renew|file|send|submit|return|cancel|pay|call|apply|r
 def _so_long_before(day: date, said: re.Match) -> date:
     if "count" not in said.groupdict():
         return day - timedelta(days=1)
-    count = int(said.group("count")) if said.group("count").isdigit() else _FEW[said.group("count").lower()]
-    if (said.group("kind") or "").strip().lower() in ("business", "working"):
+    count = int(said.group("count")) if said.group("count").isdigit() else _FEW[plain_letters(said.group("count"))]
+    if plain_letters(said.group("kind") or "").strip() in ("business", "working"):
         while count:
             day -= timedelta(days=1)
             count -= day.weekday() < 5
         return day
-    return day - timedelta(days=count * (7 if said.group("unit").lower() == "week" else 1))
+    return day - timedelta(days=count * (7 if plain_letters(said.group("unit")) == "week" else 1))
 
 
 def last_of_two_days(sentence: str, *, as_of: date) -> str | None:

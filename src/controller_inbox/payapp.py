@@ -28,7 +28,7 @@ from controller_inbox import company
 from controller_inbox.documents import HIDDEN_TEXT_RE
 from controller_inbox.models import ActionItem, ActionStatus, DocumentType, EmailRecord, ExtractedFields, Importance
 from controller_inbox.money import fmt_money, symbol_for
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 if TYPE_CHECKING:
     from controller_inbox.config import Settings
@@ -372,7 +372,7 @@ def _period(text: str) -> str:
         if iso_year:
             return date(int(iso_year), int(iso_month), int(iso_day)).isoformat()
         if name:
-            return date(int(name_year), _MONTHS.index(name[:3].lower()) + 1, int(name_day)).isoformat()
+            return date(int(name_year), _MONTHS.index(plain_letters(name[:3])) + 1, int(name_day)).isoformat()
         return date(int(year) + (2000 if len(year) == 2 else 0), int(month), int(day)).isoformat()
     except ValueError:
         return ""

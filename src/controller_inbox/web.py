@@ -497,7 +497,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
     vision.apply_saved_mode(settings, store)
     local_llm.remember_learned(store)
     saved_context = store.get_state(MIN_CONTEXT_KEY)
-    if saved_context and saved_context.isdigit():
+    if saved_context and saved_context.isdecimal():
         set_min_context(settings, int(saved_context), starting=True)
     app = FastAPI(title="CloseDesk", docs_url=None, redoc_url=None)
     app.add_middleware(DatabaseKept, store=store)
@@ -2259,11 +2259,11 @@ def _done_said(params) -> str:
         return _PUT_BACK[params["last"]]
     if params.get("last") in _TICKED:
         return f"Task done.{_TICKED[params['last']]} It is under Tasks, Done, if you want it back."
-    if not params.get("closed", "").isdigit():
+    if not params.get("closed", "").isdecimal():
         return ""
     tasks, bills = int(params["closed"]), params.get("bills", "")
     along = f", with its {'open task' if tasks == 1 else f'{tasks} open tasks'}" if tasks else ""
-    off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdigit() and int(bills) else ""
+    off = " Its bill is off Bills to pay too." if bills == "1" else f" Its {int(bills)} bills are off Bills to pay too." if bills.isdecimal() and int(bills) else ""
     call = " The call to make before paying stays in Tasks." if params.get("call") == "1" else ""
     return f"Marked done{along}.{call}{off} It is in All mail, where Undo done puts it back."
 

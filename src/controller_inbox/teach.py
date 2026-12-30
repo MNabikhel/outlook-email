@@ -914,7 +914,7 @@ def bills_read_again(store: Store, settings, *, batch: int = 50) -> int:
         rows = conn.execute(
             "SELECT e.rowid, e.id FROM emails e WHERE e.rowid > ? AND (e.category = 'ap_invoice' OR EXISTS ("
             "SELECT 1 FROM attachments a WHERE a.email_id = e.id AND a.document_type = 'ap_invoice')) ORDER BY e.rowid LIMIT ?",
-            (int(after) if version == FIGURES_VERSION and after.isdigit() else 0, batch),
+            (int(after) if version == FIGURES_VERSION and after.isdecimal() else 0, batch),
         ).fetchall()
     for _rowid, email_id in rows:
         email = store.change_email(email_id, read)

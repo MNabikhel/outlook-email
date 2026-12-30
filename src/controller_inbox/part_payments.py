@@ -15,7 +15,7 @@ from functools import lru_cache
 
 from controller_inbox.extract import _MONTH, parse_due_date, reads_day_first
 from controller_inbox.models import ExtractedFields
-from controller_inbox.patterns import when_used
+from controller_inbox.patterns import plain_letters, when_used
 
 _NOT_TWO_BILLS = when_used(
     r"\breceived\b|\breceipt\b|(?<!\bbe )\bpaid\b|\bsettled\b|\btaken\b|\bdirect debit\b|\bdebited\b|\bcollected\b(?=[^.\n]{0,40}\b(?:direct debit|from your)\b)|\b(?:we|have|has)\s+(?:been\s+|now\s+)?collected\b|\bthank(?:s| you) for (?:your |the )?(?:payment|deposit)\b|\brefund\w*|\bstatement\b|"
@@ -186,7 +186,7 @@ def whole(text: str, received: date) -> tuple[float | None, str, str] | None:
     if not every or not _PAY_WORD.search(said) or _NOT_TWO_BILLS.search(said) or _EITHER.search(said) or _ALREADY.search(said) or (_A_LATER_ONE.search(said) and not _ITS_START.search(said)):
         return None
     counted = _COUNT.search(said)
-    count = (_COUNTS.get((counted[1] or counted[2]).lower()) or int(counted[1] or counted[2])) if counted else len({_named(found[0].split()[0]) for found in _ORDINAL.finditer(said)})
+    count = (_COUNTS.get(plain_letters(counted[1] or counted[2])) or int(counted[1] or counted[2])) if counted else len({_named(found[0].split()[0]) for found in _ORDINAL.finditer(said)})
     with_sum = [clause for clause in _clauses(said) if _SUM.search(clause)]
     now_and_later = any(_NOW.search(clause) and not _AFTERWARDS.search(clause) for clause in with_sum) and any(_AFTERWARDS.search(clause) and not _NOW.search(clause) for clause in with_sum)
     if not (count > 1 or (_FIRST.search(said) and _LATER.search(said)) or now_and_later):

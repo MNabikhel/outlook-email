@@ -194,7 +194,7 @@ class Checks:
             return any(base[0].name == sheet.name and base[1].name == column.by for base in self.bases(use, frozenset()))
 
         # GROUP BY 1 is the first result.
-        numbers = [int(self.read.tokens[at].text) for at, last in self.read.split(select.group) if last - at == 1 and self.read.tokens[at].text.isdigit()]
+        numbers = [int(self.read.tokens[at].text) for at, last in self.read.split(select.group) if last - at == 1 and self.read.tokens[at].text.isdecimal()]
         group = [select.items[number - 1].span for number in numbers if 0 < number <= len(select.items)]
         spans = [select.group, *group] if call.over is None else [call.over]
         if any(says(use) for span in spans for use in self.read.uses(select, span, conditions=True)):
