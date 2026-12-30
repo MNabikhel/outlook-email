@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from openpyxl import Workbook
 
-from controller_inbox import teach, web
+from controller_inbox import extract, teach, to_pay, web
 from controller_inbox.config import Settings
 from controller_inbox.demo import _pdf
 from controller_inbox.documents import xlsx_text
@@ -20,7 +20,7 @@ from controller_inbox.folder_mail import ingest_folder
 from controller_inbox.models import RawAttachment, RawMessage
 from controller_inbox.pipeline import process_message, rescore_stored
 from controller_inbox.store import Store
-from helpers import PAGE
+from helpers import PAGE, in_time
 from msgfactory import PDF, XLSX
 
 
@@ -691,3 +691,53 @@ def test_a_workbooks_total_with_one_decimal_is_read(last):
 def test_this_invoice_under_the_fee_and_what_was_billed_is_what_is_due(text, due):
     fields = extract_fields(f"INVOICE\nInvoice number: A-1\n{text}", as_of=date(2026, 9, 22))
     assert fields.primary_amount == due
+
+
+# --- A label over a page of empty lines -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("label", ["Total", "Amount due", "Balance", "Net due", "Please pay", "Invoice total", "Closing balance", "Pay by", "A1: x | B1: total |", "Factuur nr", "Invoice"])
+@pytest.mark.parametrize("blank", [" \n", "\n", " ", "\t", "\u00a0"])
+def test_a_label_over_a_page_of_empty_lines_is_looked_at_in_time(label, blank):
+    """Each empty line held a space, as an email's page writes them. A few hundred after "Total" stopped the reading of
+    mail, and every page with it, for minutes."""
+    def look(lines):
+        text = f"Hello\n{label}{blank * lines}x"
+        for pattern in (extract.AMOUNT_WORDS_RE, extract.AMOUNT_CELL_RE, extract.OWED_RE, extract._TOTAL_RE, extract._FINAL_RE, extract._PLEASE_RE, extract.DUE_RE,
+                        extract._ASKED_RE, extract._DUE_ON, extract._BALANCE_SAID, extract._CALLED, extract._FOREIGN_WORDS[10][0], to_pay.NOTHING_DUE):
+            assert not pattern.search(text)
+
+    in_time(look, 200, 0.3)
+
+
+@pytest.mark.parametrize(
+    ("printed", "amount"),
+    [("Total $5.00", 5.0), ("Total due (USD): $ 1,205.00", 1205.0), ("Balance due - 1,200.00", 1200.0), ("Total\n \n \n 45.00", 45.0), ("Total: USD 512.40", 512.4),
+     ("Net due\n(CAD)\n:\n1,240.50", 1240.5), ("Amount due" + " \n" * 30 + "$88.10", 88.1)],
+)
+def test_the_sum_after_a_label_is_read_past_blanks(printed, amount):
+    assert amount in extract_fields(printed, as_of=date(2026, 9, 22)).amounts
+
+
+def test_long_runs_of_empty_lines_are_kept_short_whatever_they_hold():
+    kept = extract.without_long_blanks
+    assert kept("Total" + " \n" * 2000 + "Thanks") == "Total \n\n\n\n\n\n\n\nThanks"
+    assert kept("a" + "\n" * 300 + "b") == "a" + "\n" * 8 + "b"
+    assert kept("a" + "\n\u00a0\t" * 300 + "b") == "a" + "\n" * 8 + "\u00a0\tb"
+    ordinary = "Hello\n \n \nTotal" + "\n  " * 8 + "$5.00\n\n  indented\n"
+    assert kept(ordinary) == ordinary
+    in_time(lambda length: [kept((piece * length)[:length]) for piece in (" \n", " " * 39 + "\n", "\n" * 7 + "x", "\n" + " " * 60)], 400_000, 2)
+
+
+def test_an_email_with_a_page_of_empty_lines_after_its_total_is_read_in_time(store, settings):
+    def read(lines):
+        message = EmailMessage()
+        message["From"], message["To"], message["Subject"] = "Harbor Supply <billing@harbor.example>", "ap@taz.com", "Your order"
+        message["Date"], message["Message-ID"] = format_datetime(datetime(2026, 9, 21, 14, tzinfo=timezone.utc)), f"<{lines}@harbor.example>"
+        message.set_content("<p>Hello</p><div>Total</div>" + "<div>&nbsp;</div>" * lines + "<div>See the portal for the figure.</div>", subtype="html")
+        settings.ensure_data_dir()
+        (settings.inbox_incoming / f"{lines}.eml").write_bytes(bytes(message))
+        ingest_folder(store, settings)
+
+    in_time(read, 250, 3)
+    assert all("See the portal" in store.get_email(one.id).body_text for one in store.list_emails(limit=-1))

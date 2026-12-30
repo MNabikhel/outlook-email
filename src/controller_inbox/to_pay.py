@@ -15,7 +15,7 @@ from controller_inbox import mail_words, money, who_owes
 from controller_inbox.patterns import when_used
 
 # The quick look for "amount due 0.00", before the rest is read (who_owes.says_nothing_due).
-NOTHING_DUE = when_used(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*[:|\-]?\s*(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*0[.,]00\b(?!\d)", re.I)
+NOTHING_DUE = when_used(r"\b(?:amount|balance|total)\s+(?:now\s+)?due\s*+[:|\-]?\s*+(?:US\$|CA\$|[$€£]|USD|CAD|EUR|GBP)?\s*+0[.,]00\b(?!\d)", re.I)
 
 # An order confirmation or the like: it asks for no money itself, and the invoice comes later.
 NOT_TO_BE_PAID = when_used(r"\bdo\s+not\s+pay\s+from\s+this\s+(?:document|confirmation|acknowledge?ment|order\b|quot(?:e|ation)|notice)", re.I)

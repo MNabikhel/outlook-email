@@ -216,16 +216,18 @@ _BARE_FIGURE = _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS + r"|[0-9]{1
 _TOTAL_FIGURE = _LAKHS_TOTAL + r"|" + _BARE_FIGURE  # the same, after a total label
 # The mark after the figure: "1.234,56 €", "845.50 USD", and in Quebec "1 240,50 $".
 AMOUNT_AFTER_RE = when_used(r"(?<![\w.,/$€£-])(?=[0-9])(" + _BARE_FIGURE + r")(?:\s?(?:[€£円]|(?-i:kr|zł|Kč)(?!\w)|(?:" + _KNOWN_CODE + r")\b)|(?:[^\S\n]?|" + _ALONE_BELOW + r")" + _MORE_AFTER + r"\b|(?<=,\d\d)\s?\$(?!\s?\d))", re.IGNORECASE)
+# A run of blanks keeps all it took ("*+") wherever two of them may stand side by side: else a label over a page of empty
+# lines is tried with every way to share them out, which takes minutes. What comes next never starts with a blank.
 AMOUNT_WORDS_RE = when_used(
     r"\b(?:amount(?:\s+(?:due|payable|owed|owing))?|total(?:\s+(?:amount|invoice))?(?:\s+(?:due|payable|amount))?|balance(?:\s+(?:due|owed|owing))?|grand\s+total|"
-    r"net\s+(?:due|payable)|please\s+pay)\s*(?:\(" + _CODE + r"\)\s*)?[:\-]?\s*" + _MARK + r"?\s*"
+    r"net\s+(?:due|payable)|please\s+pay)\s*+(?:\(" + _CODE + r"\)\s*+)?[:\-]?\s*+" + _MARK + r"?\s*+"
     r"(" + _TOTAL_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
 # A table row read from a file ("Qty: Amount Due | Price: not listed | Ext: 250.00"): the label is one cell and
 # its amount the next filled one, as the Page tab reads it.
 AMOUNT_CELL_RE = when_used(
-    r":\s*((?:amount|total|balance)(?:\s+due)?|grand\s+total|net\s+due\s+this\s+(?:request|application|draw))\s*(?:\|[^|:\n]*:\s*not listed\s*)*\|[^|:\n]*:\s*" + _MARK + r"?\s*"
+    r":\s*+((?:amount|total|balance)(?:\s+due)?|grand\s+total|net\s+due\s+this\s+(?:request|application|draw))\s*+(?:\|[^|:\n]*:\s*+not listed\s*+)*\|[^|:\n]*:\s*+" + _MARK + r"?\s*+"
     r"(" + _TOTAL_FIGURE + r")(?![\w]|[.,]\d)",
     re.IGNORECASE,
 )
@@ -294,7 +296,7 @@ _DUE_DAY = (
     + _DAY_END + r"(?![ \t]*,?[ \t]*(?:on|of|the|next|this|in)\b)|(?<!days of )today|tomorrow|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|(?:Mon|Tues?|Wed|Thu(?:rs?)?|Fri)\b)"
 )
 # "Past due since October 15" counts only for the bill it is said of (_late_since), and is no day to do a task by.
-DUE_RE = when_used(r"\b(?:(?P<owed>(?:past[ \t-]+due|overdue)\s+since|" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
+DUE_RE = when_used(r"\b(?:(?P<owed>(?:past[ \t-]+due|overdue)\s+since|" + _OWED_BY + ")|" + _ASKED_BY + r"|before)\s*+[:\-]?\s*+" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # What a sentence that asks says ("I need it before the 5th"), and what one that promises or expects does ("we will ship
 # it by Friday", "expected to arrive by Dec 23"), which sets the reader no day.
 _ASKING = when_used(r"(?i)\b(?:please|kindly|needs?|must|has\s+to|have\s+to|can\s+you|could\s+you|would\s+you|will\s+you|requires?|required|remember|make\s+sure|let\s+(?:me|us)\s+know|if|unless|deadline)\b")
@@ -308,7 +310,7 @@ _PROMISED = when_used(
     r"(?:be\s+)?(?:arriv\w*|ship\w*|deliver\w*|land|reach|there|ready|done|complete\w*|released|posted|sent|paid))\b"
 )
 # What a request says ("send it before Friday"), where "before" is a deadline too.
-_ASKED_RE = when_used(r"\b(?:" + _OWED_BY + "|" + _ASKED_BY + r"|before)\s*[:\-]?\s*" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
+_ASKED_RE = when_used(r"\b(?:" + _OWED_BY + "|" + _ASKED_BY + r"|before)\s*+[:\-]?\s*+" + _BEFORE_DAY + _DUE_DAY.replace("(", "(?P<day>", 1), re.IGNORECASE)
 # "Completed by December 4", "were shipped by Friday": when something was done. Not "must be received by", nor
 # "needed by", which ask.
 _WAS_DONE = when_used(r"(?i)\b(?:was|were|been)\s+(?:\w+ly\s+)?\w+\s*$")
@@ -322,8 +324,8 @@ _DISCOUNT = when_used(r"(?i)\bdiscount\b|\d\s*%\s*off\b|\bto\s+save\b")
 # What a figure on an invoice is called when it is what is to be paid. "Previous balance due" isn't.
 _FIGURE = _MARK + r"\s*(?:" + _THOUSANDTHS + r"|" + _SPACED_FIGURE + r"|" + _LAKHS_TOTAL + r"|[0-9]{1,3}(?:,[0-9]{3}){1,8}(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?|" + _EU_FIGURE + r")|" + _TOTAL_FIGURE
 _LABEL_END = (
-    r"[ \t]*(?:\([^()\n]{1,14}\)[ \t]*)?(?:(?:is|of|now|today)\b[ \t]*){0,2}"
-    r"(?:(?:by|on|before)\b[^:$€£|\n]{4,28}?)?[:=\-\u2013]?\s*"
+    r"[ \t]*+(?:\([^()\n]{1,14}\)[ \t]*+)?(?:(?:is|of|now|today)\b[ \t]*+){0,2}"
+    r"(?:(?:by|on|before)\b[^:$€£|\n]{4,28}?)?[:=\-\u2013]?\s*+"
 )
 OWED_RE = when_used(
     r"(?<![\w-])(?=[abcilmnoprt])(?P<not>(?:previous|prior|past|last|old|opening|original|minimum|min\.?)\s+(?:statement\s+)?)?"
@@ -336,7 +338,7 @@ _ANY_DATE_SAID = r"\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{4}-\d{2}-\d{2}|" + _MONTH + 
 # "Please remit $900.00 by October 1, 2026": the day that goes with the sum asked for.
 _PLEASE_BY = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}please[ \t]+(?:pay|remit)[ \t]+(?P<figure>" + _FIGURE + r")[ \t]+by[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # "Total due $412.87 on 2027-01-08": the sum that is due and, straight after it, the day.
-_DUE_ON = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?:total|amount|balance)[ \t]+due[ \t]*:?[ \t]*(?P<figure>" + _FIGURE + r")[ \t]+(?:on|by)[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
+_DUE_ON = when_used(r"(?:^|(?<=[.!|:]))[ \t]{0,20}(?:total|amount|balance)[ \t]+due[ \t]*+:?[ \t]*+(?P<figure>" + _FIGURE + r")[ \t]+(?:on|by)[ \t]+(?P<day>" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$", re.IGNORECASE | re.MULTILINE)
 # A row of a schedule that says it is paid: its day is nobody's to pay by.
 _PAID_ROW = when_used(r"\(paid\)|\|[ \t]*(?:[^|:\n]{0,30}:[ \t]*)?paid(?:[ \t]+in[ \t]+full)?[ \t]*(?=\||$)", re.IGNORECASE)
 # "TOTAL AMOUNT TO PAY | $212.50": the same label and its sum, in two cells of a row of their own.
@@ -345,7 +347,7 @@ _TO_PAY_ROW = when_used(r"^[ \t]*(?:(?:total[ \t]+)?amount[ \t]+to[ \t]+(?:pay|b
 # Not "For rush delivery please remit $40.00".
 # After a dash too when the sum stands in the next box: "PREPAID & ADD - PLEASE PAY | USD 412.60".
 _PLEASE_RE = when_used(
-    r"(?:(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b|(?<= [-\u2013\u2014] )please\s+(?:pay|remit)\b(?=[ \t]*\|))[ \t]*\|?"
+    r"(?:(?:^|(?<=[.!|:]))[ \t]{0,20}(?P<label>please\s+(?:pay|remit))\b|(?<= [-\u2013\u2014] )please\s+(?:pay|remit)\b(?=[ \t]*\|))[ \t]*+\|?"
     + _LABEL_END + r"(?P<figure>" + _FIGURE + r")(?=[ \t|]*$|[ \t]+by[ \t]+(?:" + _ANY_DATE_SAID + r")[ \t]*\.?[ \t|]*$)",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -1736,7 +1738,7 @@ _FOR_THE_MONEY = when_used(r"\b(?:pay\w*|paid|remit\w*|settl\w+|money|cheques?|c
 _SINCE = when_used(r"(?i)\bsince\b")
 _OTHER_DAY_TO_PAY = when_used(r"(?i)\bnet[ \t-]*\d{1,3}\b|\bdue\s+(?:date|on|by|upon)\b|(?<!amount )(?<!balance )(?<!total )\bdue\s*:|\b(?:is|are|falls|was)\s+(?:due|payable)\b|\bpay(?:able|ment)?\s+(?:by|within)\b")
 _NOT_THIS_ONE = when_used(r"(?i)n't\b|\?|\b(?:other|others|another|account|accounts|nothing|none|no|not|never|previous|prior|earlier|last|if|when|any|balance|statement)\b|[$€£]\s?0(?:\.00)?(?![\d.])")
-_CALLED = when_used(r"(?i)\b(?:invoice|inv|bill)\b\.?[ \t]*(?:number|no\b\.?|num\b\.?|#)?[ \t]*[:#]?[ \t]*([a-z]{0,6}-?\d[\w-]*)")
+_CALLED = when_used(r"(?i)\b(?:invoice|inv|bill)\b\.?[ \t]*+(?:number|no\b\.?|num\b\.?|#)?[ \t]*+[:#]?[ \t]*+([a-z]{0,6}-?\d[\w-]*)")
 
 
 def _late_since(text: str, match: re.Match[str]) -> bool:
@@ -2436,7 +2438,7 @@ def _owed(text: str, figures: list[tuple[int, float]], as_of: date) -> tuple[flo
 # What a statement comes to, by the lines that say so. At nothing, the sums listed above it are not owed.
 _STATEMENT_HEAD = when_used(r"(?i)\bstatement\b(?!\s+of\s+work)")
 _BALANCE_SAID = when_used(
-    r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*[:=|]?\s*" + _MARK + r"?\s*(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
+    r"(?im)\b(?:(?:balance|amount|total)\s+(?:now\s+)?due|(?:closing|current|ending|outstanding|account|new|total)\s+balance(?:\s+due)?)\s*+[:=|]?\s*+" + _MARK + r"?\s*+(?P<figure>\d[\d,]*\.\d\d)(?![\d.])"
 )
 
 _PAID_IN = when_used(r"(?i)\b(?:payments?|paid|credits?)\b[^\n\d]{0,40}\d")
@@ -2495,7 +2497,7 @@ _FOREIGN_WORDS = (
     (when_used(r"(?<!\w)(?:f[äa]llig(?:keit(?:sdatum)?)?(?:\s+(?:am|bis))?|zahlbar\s+bis(?:\s+zum)?|bis\s+(?:sp[äa]testens\s+)?zum|[àa]\s+(?:r[ée]gler|payer)\s+avant\s+le|"
                 r"(?:date\s+d['’]\s?)?[ée]ch[ée]ance(?:\s+le)?|(?:con\s+|fecha\s+de\s+)?vencimiento(?:\s+el)?|vence\s+el|(?:data\s+di\s+)?scadenza)\s*:?\s*(?=[\d|])", re.IGNORECASE), "due "),
     (when_used(r"\bfactuurdatum\b", re.IGNORECASE), "invoice date"),
-    (when_used(r"\bfactuur(?:[ \t]{0,3}(?:nummer|nr\.?))[ \t]*:?[ \t]*(?=\|?[ \t]*[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
+    (when_used(r"\bfactuur(?:[ \t]{0,3}(?:nummer|nr\.?))[ \t]*+:?[ \t]*+(?=\|?[ \t]*+[A-Z]{0,6}[-/]?\d)", re.IGNORECASE), "invoice no. "),
     (when_used(r"\b(?:vervaldatum|uiterste[ \t]{1,9}betaaldatum)\b[ \t]*:?[ \t]*(?=[\d|])", re.IGNORECASE), "due "),
     (when_used(r"\b(?:totaal[ \t]{1,9})?te[ \t]{1,9}(?:voldoen|betalen)\b(?=[ \t]*[:|]?[ \t]*(?:€|EUR|\d))", re.IGNORECASE), "total due"),
 )
@@ -2696,11 +2698,13 @@ def on_show(text: str) -> str:
 
 # A line padded out with blanks, or a page of empty lines: each label's pattern would go over them again from every place.
 _LONG_BLANK = when_used(r"([^\S\n]{40})[^\S\n]+|(\n{8})\n+")
+# The same for empty lines that hold a space or two, as an email's page writes them ("<div>&nbsp;</div>").
+_BLANK_LINES = when_used(r"\n(?:[^\S\n]*+\n){8,}+")
 
 
 def without_long_blanks(text: str) -> str:
-    """The text with at most 40 spaces, or 8 line ends, one after another."""
-    return _LONG_BLANK.sub(r"\1\2", text)
+    """The text with at most 40 spaces, or 8 line ends, one after another, whether or not those lines hold spaces."""
+    return _BLANK_LINES.sub("\n" * 8, _LONG_BLANK.sub(r"\1\2", text))
 
 
 # "Qty 3 500,00 €" is three at 500,00, not three thousand five hundred: neither is read.
