@@ -181,6 +181,17 @@ def shared_read(store: Store, conn=None) -> dict[str, dict]:
     return said if isinstance(said, dict) else {}
 
 
+def shared_choices(store: Store) -> list[dict]:
+    """The other mailboxes' calendars the user can pick: those of the mailboxes Outlook has open, and those picked
+    before, each its ``name``, whether it is ``on``, and why it couldn't be read the last time (``error``). None while
+    the user's own calendar isn't read."""
+    if not calendar_on(store):
+        return []
+    picked, said = shared_calendars(store), shared_read(store)
+    names = dict.fromkeys([*(row.get("mailbox") for row in folder_list(store)), *picked])
+    return [{"name": name, "on": name in picked, "error": (said.get(name) or {}).get("error", "")} for name in names if name]
+
+
 def _note_shared(store: Store, name: str, conn, *, at: str = "", error: str = "") -> None:
     said = shared_read(store, conn)
     said[name] = {"at": at or (said.get(name) or {}).get("at", ""), "error": error}

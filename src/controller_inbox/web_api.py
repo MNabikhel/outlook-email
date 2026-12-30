@@ -432,7 +432,7 @@ def register_workspace(
                 "outlook_available": not outlook_state.cant_connect(store)[0],
                 "connected": cfg["consent"],
                 "calendar": cfg["calendar"],
-                "calendar_last": format_when(store.get_state(outlook_sync.CALENDAR_LAST_KEY) or "", settings.tz),
+                "calendar_last": format_when(at.isoformat() if (at := outlook_sync.calendar_seen(store)) else "", settings.tz),
                 # Only the sample mailbox is loaded: its meetings are the sample calendar's, not from any invitation.
                 "sample": store.only_sample(),
             },
@@ -1751,6 +1751,7 @@ def register_workspace(
         except ValueError:
             last = {}
         failed = outlook_sync.last_failure(store)
+        seen = outlook_sync.calendar_seen(store)
         return {
             **cfg,
             # Connected before, the card stays whatever is found now: it says what is wrong, and Disconnect is on it.
@@ -1766,7 +1767,8 @@ def register_workspace(
             "last_error": failed.get("error", ""),
             "last_error_at": format_when(failed.get("at", ""), settings.tz),
             "copied": len(store.outlook_items()),
-            "calendar_last": format_when(store.get_state(outlook_sync.CALENDAR_LAST_KEY) or "", settings.tz),
+            "calendar_last": format_when(seen.isoformat() if seen else "", settings.tz),
+            "shared": outlook_sync.shared_choices(store),
             "consented_label": format_when(cfg["consented_at"], settings.tz) if cfg["consented_at"] else "",
         }
 
@@ -1858,10 +1860,19 @@ def register_workspace(
 
     @api.post("/settings/outlook/calendar")
     def settings_outlook_calendar(data: dict = Depends(json_body)):
+        """The calendar's own yes; with ``of``, that other mailbox's calendar, each a yes of its own too."""
         must_be_connected()
-        on = _yes(data.get("on"))
+        on, of = _yes(data.get("on")), data.get("of")
+        if of is not None:
+            if not outlook_sync.calendar_on(store):
+                raise HTTPException(status_code=409, detail="Tick Read my calendar too first.")
+            if of not in [row["name"] for row in outlook_sync.shared_choices(store)]:
+                raise HTTPException(status_code=400, detail="That calendar isn't open in Outlook. Choose from the list.")
+            others = [name for name in outlook_sync.shared_calendars(store) if name != of]
+            outlook_sync.set_shared_calendars(store, [*others, of] if on else others)
+            return {"ok": True, "message": f"The calendar of {of} is read with the next sync." if on else f"The calendar of {of} is no longer read."}
         outlook_sync.set_calendar(store, on)
-        return {"ok": True, "message": "Your Outlook calendar is read with your mail, once an hour." if on else "The calendar is no longer read from Outlook."}
+        return {"ok": True, "message": "Your Outlook calendar is read with your mail." if on else "The calendar is no longer read from Outlook."}
 
     @api.post("/settings/outlook")
     def settings_outlook(data: dict = Depends(json_body)):

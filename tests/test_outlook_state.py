@@ -252,3 +252,27 @@ def test_disconnecting_while_the_folders_are_listed_keeps_no_name(store, setting
     outlook.account = lambda: outlook_sync.disconnect(store) or "maya@taz.com"
     assert outlook_sync.sync(store, settings, outlook)["new"] == 0
     assert not store.get_state(outlook_sync.ACCOUNT_KEY) and not outlook_sync.folder_list(store)
+
+
+def test_another_mailboxs_calendar_is_read_only_once_it_is_picked(computer, store, settings):
+    """Settings lists the calendars of the other mailboxes Outlook has open while the person's own is read, none of
+    them ticked; ticking one is its own yes, and only for a mailbox that is there."""
+    with TestClient(web.create_app(settings), headers=PAGE) as client:
+        ask = lambda **said: client.post("/api/settings/outlook/calendar", json=said)  # noqa: E731
+        shown = lambda: client.get("/api/settings").json()["outlook"]["shared"]  # noqa: E731
+        assert ask(of="AP Team", on=True).status_code == 409, "not before the yes to Outlook"
+        outlook_sync.connect(store, calendar=False)
+        rows = [{"path": "Inbox", "depth": 0, "inbox": True, "trash": False, "mailbox": ""},
+                {"path": "AP Team/Inbox", "depth": 1, "inbox": False, "trash": False, "mailbox": "AP Team"},
+                {"path": "Payroll/Inbox", "depth": 1, "inbox": False, "trash": False, "mailbox": "Payroll"}]
+        store.set_state(outlook_sync.FOLDER_LIST_KEY, json.dumps(rows))
+        assert shown() == [] and ask(of="AP Team", on=True).status_code == 409, "not while the person's own isn't read"
+        outlook_sync.set_calendar(store, True)
+        assert shown() == [{"name": "AP Team", "on": False, "error": ""}, {"name": "Payroll", "on": False, "error": ""}]
+        assert ask(of="Somebody else", on=True).status_code == 400 and outlook_sync.shared_calendars(store) == []
+        assert "AP Team" in ask(of="AP Team", on=True).json()["message"]
+        assert ask(of="Payroll", on=True).status_code == 200 and ask(of="AP Team", on=False).status_code == 200
+        assert outlook_sync.shared_calendars(store) == ["Payroll"] and [row["on"] for row in shown()] == [False, True]
+        store.set_state(outlook_sync.FOLDER_LIST_KEY, "")
+        assert shown() == [{"name": "Payroll", "on": True, "error": ""}], "one no longer open can still be unticked"
+        assert ask(of="Payroll", on=False).status_code == 200 and shown() == []

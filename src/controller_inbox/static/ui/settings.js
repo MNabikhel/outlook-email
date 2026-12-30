@@ -1179,6 +1179,19 @@ export function createSettings(ctx) {
       checked: o.calendar,
       saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { on: box.checked }, box, { settled }),
     });
+    // The calendars of the other mailboxes open in Outlook, each its own yes.
+    const shared = o.shared.map((row, i) =>
+      h(
+        "label",
+        { class: "set-check set-shared-calendar" },
+        busyBox({
+          id: `set-outlook-shared-${i}`,
+          checked: row.on,
+          saveIt: (box, settled) => save("outlook", "/api/settings/outlook/calendar", { of: row.name, on: box.checked }, box, { settled }),
+        }),
+        h("span", { class: "set-check-text" }, b(`Read the calendar of ${row.name}`), h("span", null, row.on && row.error ? row.error : "Its meetings are shown as that calendar's, not as yours."))
+      )
+    );
     const disconnect = async (event) => {
       const button = event.currentTarget;
       if (!(await confirmAfterKeys("Stop reading Outlook? The mail CloseDesk copied stays here. Meetings read from your Outlook calendar are removed from CloseDesk's calendar (not from Outlook). Connecting again asks again."))) return;
@@ -1213,7 +1226,8 @@ export function createSettings(ctx) {
           ["Copied so far", plural(o.copied, "email")],
           ["Connected", o.consented_label || "Before this version asked"],
         ]),
-        h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}, then once an hour. Their notes aren't read.` : "Read with the next sync, then once an hour. Their notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
+        h("label", { class: "set-check" }, calendar, h("span", { class: "set-check-text" }, b("Read my calendar too"), h("span", null, o.calendar ? (o.calendar_last ? `Meetings read ${o.calendar_last}. The two weeks ahead are read with every sync, the rest once an hour. Their notes aren't read.` : "Read with the next sync. Their notes aren't read.") : "Shows your meetings in CloseDesk's calendar, beside the mail about them. Only read; their notes aren't read."))),
+        ...shared,
         actions(
           "outlook",
           h("button", { type: "button", id: "set-outlook-sync", class: "btn btn-primary btn-sm", disabled: running, onclick: () => ctx.syncOutlook() }, icon("refresh", 13), syncing ? "Syncing…" : "Sync now"),

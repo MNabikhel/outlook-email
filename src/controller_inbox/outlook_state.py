@@ -123,8 +123,8 @@ def _both(said: tuple[str, str]) -> str:
 def _calendar(store: Store, settings: Settings, cfg: dict) -> dict:
     if not (cfg["consent"] and cfg["calendar"]):
         return {"on": False, "said": "Your calendar isn't read."}
-    read = store.get_state(outlook_sync.CALENDAR_LAST_KEY) or ""
-    return {"on": True, "said": f"Your calendar was read {format_when(read, settings.tz)}." if read else "Your calendar is read with the next mail."}
+    read = outlook_sync.calendar_seen(store)
+    return {"on": True, "said": f"Your calendar was read {format_when(read.isoformat(), settings.tz)}." if read else "Your calendar is read with the next mail."}
 
 
 def _mailboxes(store: Store) -> list[str]:

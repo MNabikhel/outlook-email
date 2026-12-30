@@ -65,7 +65,9 @@ CANNOT_RELEASE = {
     "/settings/shortcut", "/api/settings/shortcut", "/settings/colors", "/api/settings/colors", "/settings/text-size",
     "/api/settings/text-size", "/settings/profile", "/api/settings/profile", "/api/settings/outlook",
     "/api/settings/outlook/connect", "/api/settings/outlook/disconnect", "/api/settings/outlook/calendar",
-    "/api/settings/outlook/check",
+    "/api/settings/outlook/check", "/api/setup/outlook",
+    # files dropped on the page: put in the drop folder, and read as that folder is
+    "/api/mail/drop",
 }
 
 
