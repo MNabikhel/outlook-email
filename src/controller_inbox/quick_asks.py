@@ -289,6 +289,9 @@ def due_sooner(store: Store, before: list[str], of_bills: set[str], day: str) ->
     return bool(others) and any(email.id in others for _task, email in store.list_actions(due_on_or_before=day))
 
 
+_MOST = 12  # bills an answer lists, as the other lists of bills do
+
+
 def _due_first(it: Asked) -> Told | None:
     if not _FIRST_DUE.match(it.question) or it.opened is not None:
         return None
@@ -317,15 +320,22 @@ def _due_first(it: Asked) -> Told | None:
         return Told(f"No bill with a due date is waiting in Bills to pay{held}.")
     soonest = min(bill["due"] for bill in rows)
     first = [bill for bill in rows if bill["due"] == soonest]
-    after = sorted((bill for bill in rows if bill["due"] > soonest), key=lambda bill: bill["due"])[:1]
+    after = sorted((bill for bill in rows if bill["due"] > soonest), key=lambda bill: bill["due"])
+    others = sum(1 for bill in after if bill["due"] == after[0]["due"]) - 1  # and due that next day too
+    after = after[:1]
     # One on hold isn't the one to pay first, but it isn't left out without a word.
-    kept = [bill for bill in _rows(it) if bill["hold"] and bill["due"] and bill["due"] <= soonest and (not of_those or bill["id"] in set(it.before))][:3]
-    emails, numbers = _cited(it, [*first[:8], *after, *kept])
+    kept = [bill for bill in _rows(it) if bill["hold"] and bill["due"] and bill["due"] <= soonest and (not of_those or bill["id"] in set(it.before))]
+    waiting, kept = len(kept) - 3, kept[:3]
+    left, first = len(first) - _MOST, first[:_MOST]
+    emails, numbers = _cited(it, [*first, *after, *kept])
     late = " It is already overdue." if soonest < it.day.isoformat() else ""
-    said = [f"{'- ' if len(first) > 1 else ''}{_bill_said(bill, numbers[bill['id']], it.day)}" for bill in first[:8]]
+    said = [f"{'- ' if len(first) > 1 else ''}{_bill_said(bill, numbers[bill['id']], it.day)}" for bill in first]
     said[-1] += f".{late}" if len(first) == 1 else ""
-    return Told("\n".join([*(["Due first, on the same day:"] if len(first) > 1 else []), *said, *(f"After that: {_bill_said(bill, numbers[bill['id']], it.day)}." for bill in after),
-                           *(f"On hold, and due by then too: {_bill_said(bill, numbers[bill['id']], it.day)}." for bill in kept)]), emails)
+    if left > 0:
+        said.append(f"{left} more {'is' if left == 1 else 'are'} due that day: Bills to pay, in the left menu, has them all.")
+    too = f" {others} more {'is' if others == 1 else 'are'} due that day too." if others > 0 else ""
+    return Told("\n".join([*(["Due first, on the same day:"] if len(first) > 1 else []), *said, *(f"After that: {_bill_said(bill, numbers[bill['id']], it.day)}.{too}" for bill in after),
+                           *(f"On hold, and due by then too: {_bill_said(bill, numbers[bill['id']], it.day)}." for bill in kept), *([f"{waiting} more on hold {'is' if waiting == 1 else 'are'} due by then."] if waiting > 0 else [])]), emails)
 
 
 _BILLS_HERE = _whole(
