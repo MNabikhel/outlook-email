@@ -1065,9 +1065,10 @@ pre.body mark { background: var(--warn-soft); color: inherit; scroll-margin: 90p
 table.bills .uncounted td.num { text-decoration: line-through; color: var(--muted); font-weight: normal; }
 @media (max-width: 1100px) {
   table.bills th:nth-child(1) { width: 108px; } table.bills th:nth-child(4) { width: 118px; }
-  table.bills th:nth-child(6) { width: 116px; }
+  table.bills th:nth-child(5) { width: 126px; } table.bills th:nth-child(6) { width: 112px; }
   table.bills .review-warning { white-space: normal; }
 }
+@media screen and (min-width: 821px) and (max-width: 1100px) { table.mail.bills :is(th, td) { padding-inline: 6px; } }
 #bills-retainage table.bills { table-layout: auto; }
 #bills-retainage table.bills th { width: auto; }
 /* A pay application: its lines as on the form, and what checking them says. */
